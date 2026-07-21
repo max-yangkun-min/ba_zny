@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -8,6 +9,7 @@ from blade_agent.core.events import Event
 from blade_agent.server.bridge import (
     SocketBridge,
     _RAW_EVENT_FLUSH_INTERVAL,
+    _RAW_SOCKET_PAYLOAD_LIMIT,
     shared_viewer_room,
     status_room,
 )
@@ -396,6 +398,106 @@ async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() ->
             "stream_sequence": 1,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["中" * 2_000_000, "\x00" * 100_000])
+async def test_socket_bridge_chunks_large_tool_result_without_oversized_messages(
+    content: str,
+) -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="tool:result:done",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call-1",
+                "content": content,
+                "duration_ms": 42,
+            },
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    batches = [
+        payload
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == "session-1"
+    ]
+    assert len(batches) > 1
+    assert all(
+        len(json.dumps(payload).encode("utf-8"))
+        <= _RAW_SOCKET_PAYLOAD_LIMIT
+        for payload in batches
+    )
+
+    events = [event for batch in batches for event in batch["events"]]
+    assert events[-1]["type"] == "tool:result:done"
+    assert events[-1]["payload"]["content_from_deltas"] is True
+    assert events[-1]["payload"]["content"] == ""
+    assert events[0]["payload"]["content_reset"] is True
+    assert "".join(
+        event["payload"]["content"]
+        for event in events
+        if event["type"] == "tool:result:delta"
+    ) == content
+
+
+@pytest.mark.asyncio
+async def test_active_turn_replay_joins_room_before_live_flush() -> None:
+    replay_started = asyncio.Event()
+    release_replay = asyncio.Event()
+    timeline: list[str] = []
+
+    class _ReplaySocketServer(_FakeSocketServer):
+        async def emit(
+            self,
+            event: str,
+            payload: dict[str, object],
+            room: str | None = None,
+            to: str | None = None,
+        ) -> None:
+            del event, payload
+            if to is not None:
+                timeline.append("replay")
+                replay_started.set()
+                await release_replay.wait()
+            elif room is not None:
+                timeline.append("live")
+
+        async def leave_room(self, sid: str, room: str) -> None:
+            del sid, room
+            timeline.append("leave")
+
+        async def enter_room(self, sid: str, room: str) -> None:
+            del sid, room
+            timeline.append("enter")
+
+    sio = _ReplaySocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+
+    subscribe_task = asyncio.create_task(
+        bridge.replay_and_subscribe("sid-1", "session-1")
+    )
+    await replay_started.wait()
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"content": "new"},
+        )
+    )
+    bridge._flush_raw_events()
+    release_replay.set()
+    await subscribe_task
+    await asyncio.sleep(0)
+
+    assert timeline == ["leave", "live", "replay", "enter", "live"]
 
 
 class _CountingAgentBoardStore:

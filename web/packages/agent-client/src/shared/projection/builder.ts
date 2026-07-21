@@ -451,7 +451,9 @@ export class ClientProjectionBuilder {
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
     const toolCallId = String(payload.tool_call_id ?? "")
-    const content = payload.content ?? ""
+    const streamedResult = state.toolCalls.find((toolCall) => toolCall.id === toolCallId)?.result
+    const content =
+      payload.content_from_deltas === true ? (streamedResult ?? "") : payload.content ?? ""
     const status = toolStatusFromResult(content)
     const rawDuration = payload.duration_ms
     const durationMs =
@@ -476,6 +478,7 @@ export class ClientProjectionBuilder {
       state,
       String(payload.tool_call_id ?? ""),
       String(payload.content ?? ""),
+      payload.content_reset === true,
     )
     return this.syncPatch(state)
   }

@@ -101,6 +101,7 @@ export function appendToolResultDelta(
   state: TurnState,
   toolCallId: string,
   delta: string,
+  reset = false,
 ): void {
   if (!toolCallId || !delta) return
 
@@ -113,14 +114,14 @@ export function appendToolResultDelta(
     if (tc.id !== toolCallId) continue
     toolName = tc.tool_name
     displayName = tc.display_name
-    if (typeof tc.result === "string") currentResult = tc.result
+    if (!reset && typeof tc.result === "string") currentResult = tc.result
     state.toolCalls[i] = { ...tc, result: currentResult + delta }
     break
   }
 
   for (const block of state.blocks) {
     if (block.type !== "tool_result" || block.tool_call_id !== toolCallId) continue
-    if (typeof block.content === "string") currentResult = block.content
+    if (!reset && typeof block.content === "string") currentResult = block.content
     break
   }
 

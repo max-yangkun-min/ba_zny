@@ -96,6 +96,11 @@ _AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:
 # Five visible updates per second keep text perceptibly streaming while avoiding
 # tiny Socket.IO packets that dominate event-loop scheduling under concurrency.
 _RAW_EVENT_FLUSH_INTERVAL = 0.2
+# Keep raw Socket.IO messages well below common Engine.IO / WebSocket frame
+# limits. Large text tool results are streamed in smaller deltas, and batches
+# are capped independently so several normal events cannot form one huge frame.
+_RAW_SOCKET_PAYLOAD_LIMIT = 512 * 1024
+_TOOL_RESULT_CHUNK_BYTES = 256 * 1024
 # session -> agent-board project 的归属在会话生命周期内基本不变，但存在
 # 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
@@ -158,6 +163,7 @@ class SocketBridge(EventHandler):
         self._event_buffer: list[dict[str, Any]] = []
         self._pending_raw_events: list[dict[str, Any]] = []
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
+        self._raw_emit_lock = asyncio.Lock()
         self._raw_stream_sequence = 0
 
     def update_session_shared(self, shared: bool) -> None:
@@ -237,14 +243,71 @@ class SocketBridge(EventHandler):
     def _forward_raw_event(self, event: Event) -> None:
         if event.type not in _RAW_FORWARDED_EVENTS:
             return
-        wire = self._to_wire_event(event)
-        self._raw_stream_sequence += 1
-        wire["stream_sequence"] = self._raw_stream_sequence
-        self._event_buffer.append(wire)
-        self._pending_raw_events.append(wire)
+        for wire in self._to_wire_events(event):
+            self._raw_stream_sequence += 1
+            wire["stream_sequence"] = self._raw_stream_sequence
+            self._event_buffer.append(wire)
+            self._pending_raw_events.append(wire)
         # 原始事件统一进入短批次。过去非 delta 事件会立即冲刷，
         # 高频 tool-call 参数片段因此退化为“一事件一 emit”。
         self._schedule_raw_event_flush()
+
+    def _to_wire_events(self, event: Event) -> list[dict[str, Any]]:
+        wire = self._to_wire_event(event)
+        if event.type != "tool:result:done":
+            return [wire]
+        payload = wire["payload"]
+        content = payload.get("content", "")
+        if (
+            not isinstance(content, str)
+            or len(json.dumps(content).encode("utf-8")) <= _TOOL_RESULT_CHUNK_BYTES
+        ):
+            return [wire]
+
+        delta_payload = {
+            key: payload[key]
+            for key in ("loop_name", "tool_call_id")
+            if key in payload
+        }
+        chunks = self._split_text_by_json_bytes(content, _TOOL_RESULT_CHUNK_BYTES)
+        events = [
+            {
+                "type": "tool:result:delta",
+                "payload": {
+                    **delta_payload,
+                    "content": chunk,
+                    **({"content_reset": True} if index == 0 else {}),
+                },
+            }
+            for index, chunk in enumerate(chunks)
+        ]
+        events.append(
+            {
+                "type": "tool:result:done",
+                "payload": {**payload, "content": "", "content_from_deltas": True},
+            }
+        )
+        return events
+
+    @staticmethod
+    def _split_text_by_json_bytes(content: str, limit: int) -> list[str]:
+        chunks: list[str] = []
+        start = 0
+        while start < len(content):
+            end = min(start + limit, len(content))
+            if len(json.dumps(content[start:end]).encode("utf-8")) > limit:
+                low = start + 1
+                high = end
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    if len(json.dumps(content[start:middle]).encode("utf-8")) <= limit:
+                        low = middle
+                    else:
+                        high = middle - 1
+                end = low
+            chunks.append(content[start:end])
+            start = end
+        return chunks
 
     def _to_wire_event(self, event: Event) -> dict[str, Any]:
         if event.type == "llm:content:delta":
@@ -295,21 +358,44 @@ class SocketBridge(EventHandler):
             self._raw_event_flush_handle = None
         if not self._pending_raw_events:
             return
-        payload = {
-            "session_id": self.session_id,
-            "events": self._pending_raw_events,
-        }
-        observe_socket_emit("turn:events", payload)
-        asyncio.create_task(self.sio.emit("turn:events", payload, room=self.session_id))
-        if self._session_is_shared():
-            asyncio.create_task(
-                self.sio.emit(
+        pending = self._pending_raw_events
+        self._pending_raw_events = []
+        asyncio.create_task(self._emit_raw_events(pending))
+
+    def _raw_event_payloads(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        payloads: list[dict[str, Any]] = []
+        batch: list[dict[str, Any]] = []
+        for event in events:
+            candidate = {"session_id": self.session_id, "events": [*batch, event]}
+            size = len(
+                json.dumps(candidate, separators=(",", ":")).encode("utf-8")
+            )
+            if batch and size > _RAW_SOCKET_PAYLOAD_LIMIT:
+                payloads.append({"session_id": self.session_id, "events": batch})
+                batch = [event]
+            else:
+                batch.append(event)
+        if batch:
+            payloads.append({"session_id": self.session_id, "events": batch})
+        return payloads
+
+    async def _emit_raw_events(self, events: list[dict[str, Any]]) -> None:
+        async with self._raw_emit_lock:
+            payloads = self._raw_event_payloads(events)
+            for payload in payloads:
+                observe_socket_emit("turn:events", payload)
+                await self.sio.emit(
                     "turn:events",
                     payload,
-                    room=shared_viewer_room(self.session_id),
+                    room=self.session_id,
                 )
-            )
-        self._pending_raw_events = []
+            if self._session_is_shared():
+                for payload in payloads:
+                    await self.sio.emit(
+                        "turn:events",
+                        payload,
+                        room=shared_viewer_room(self.session_id),
+                    )
 
     def _flush_raw_events_then_chat_end(self, terminal: dict[str, Any]) -> None:
         """Emit the final raw batch before the terminal control event."""
@@ -318,26 +404,32 @@ class SocketBridge(EventHandler):
             self._raw_event_flush_handle = None
         pending = self._pending_raw_events
         self._pending_raw_events = []
-        raw_payload = {"session_id": self.session_id, "events": pending}
         shared = self._session_is_shared()
 
         async def emit_ordered() -> None:
-            if pending:
-                observe_socket_emit("turn:events", raw_payload)
-                await self.sio.emit("turn:events", raw_payload, room=self.session_id)
-                if shared:
+            async with self._raw_emit_lock:
+                payloads = self._raw_event_payloads(pending)
+                for raw_payload in payloads:
+                    observe_socket_emit("turn:events", raw_payload)
                     await self.sio.emit(
                         "turn:events",
                         raw_payload,
+                        room=self.session_id,
+                    )
+                if shared:
+                    for raw_payload in payloads:
+                        await self.sio.emit(
+                            "turn:events",
+                            raw_payload,
+                            room=shared_viewer_room(self.session_id),
+                        )
+                await self.sio.emit("chat:end", terminal, room=self.session_id)
+                if shared:
+                    await self.sio.emit(
+                        "chat:end",
+                        terminal,
                         room=shared_viewer_room(self.session_id),
                     )
-            await self.sio.emit("chat:end", terminal, room=self.session_id)
-            if shared:
-                await self.sio.emit(
-                    "chat:end",
-                    terminal,
-                    room=shared_viewer_room(self.session_id),
-                )
 
         asyncio.create_task(emit_ordered())
 
@@ -355,6 +447,39 @@ class SocketBridge(EventHandler):
     def get_event_buffer(self) -> list[dict[str, Any]]:
         """返回当前 streaming turn 的事件缓冲区，供 subscribe 时 replay。"""
         return list(self._event_buffer)
+
+    def get_event_payloads(self) -> list[dict[str, Any]]:
+        """Return frame-safe batches for replaying the active turn."""
+        return self._raw_event_payloads(self.get_event_buffer())
+
+    async def replay_and_subscribe(self, sid: str, room: str) -> None:
+        """Replay the active turn before atomically joining its live room."""
+        # Let a flush task that was already scheduled enter the lock first. Any
+        # events still pending once we own the lock are covered by the replay
+        # snapshot and must not be broadcast again after this socket joins.
+        await asyncio.sleep(0)
+        async with self._raw_emit_lock:
+            if self._raw_event_flush_handle is not None:
+                self._raw_event_flush_handle.cancel()
+                self._raw_event_flush_handle = None
+            pending = self._pending_raw_events
+            self._pending_raw_events = []
+            await self.sio.leave_room(sid, room)
+            pending_payloads = self._raw_event_payloads(pending)
+            for event_payload in pending_payloads:
+                observe_socket_emit("turn:events", event_payload)
+                await self.sio.emit("turn:events", event_payload, room=self.session_id)
+            if self._session_is_shared():
+                for event_payload in pending_payloads:
+                    await self.sio.emit(
+                        "turn:events",
+                        event_payload,
+                        room=shared_viewer_room(self.session_id),
+                    )
+            payloads = self.get_event_payloads()
+            for event_payload in payloads:
+                await self.sio.emit("turn:events", event_payload, to=sid)
+            await self.sio.enter_room(sid, room)
 
     @staticmethod
     def _tool_name_from_event_payload(payload: dict[str, Any]) -> str:

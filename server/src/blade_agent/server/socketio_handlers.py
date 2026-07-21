@@ -609,7 +609,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
-        await sio.enter_room(sid, room)
+        bg = get_background_sessions()
+        is_running = session_id in bg and not bg[session_id].done()
+        active_bridge = (
+            _active_socket_bridges.get(session_id)
+            if is_running and access_level == "owner"
+            else None
+        )
+        if active_bridge is not None:
+            await active_bridge.replay_and_subscribe(sid, room)
+        else:
+            await sio.enter_room(sid, room)
         await _refresh_session_access_host(sio, sid, session_id)
         engine = get_engine()
         session = engine.get_session(session_id)
@@ -618,19 +628,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         workspace_path = engine.get_session_sandbox(session_id)
         if isinstance(workspace_path, Path):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
-        bg = get_background_sessions()
-        is_running = session_id in bg and not bg[session_id].done()
-        if is_running and access_level == "owner":
-            active_bridge = _active_socket_bridges.get(session_id)
-            if active_bridge is not None:
-                buffer = active_bridge.get_event_buffer()
-                if buffer:
-                    await sio.emit(
-                        "turn:events",
-                        {"session_id": session_id, "events": buffer},
-                        to=sid,
-                    )
-        elif payload.resume:
+        if not is_running and payload.resume:
             terminal = _recent_raw_terminal_events.get(session_id)
             if terminal is not None:
                 await sio.emit("chat:end", terminal, to=sid)

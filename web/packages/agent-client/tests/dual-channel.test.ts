@@ -7,6 +7,7 @@ import {
   withTurns,
 } from "../src/session/state"
 import type { TurnProjection } from "../src/schemas/projection"
+import { ClientProjectionBuilder } from "../src/shared/projection"
 import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
 
 /**
@@ -55,6 +56,61 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("分片工具结果完成后保留重组内容", () => {
+    const builder = new ClientProjectionBuilder()
+    const updates = builder.processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "tool-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "read-1",
+          function: { name: "Read", arguments: "{}" },
+        },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [{ id: "read-1", function: { name: "Read", arguments: "{}" } }],
+        },
+      },
+      {
+        type: "tool:result:delta",
+        payload: { loop_name: "root", tool_call_id: "read-1", content: "stale stream" },
+      },
+      {
+        type: "tool:result:delta",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "read-1",
+          content: "large ",
+          content_reset: true,
+        },
+      },
+      {
+        type: "tool:result:delta",
+        payload: { loop_name: "root", tool_call_id: "read-1", content: "result" },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "read-1",
+          content: "",
+          content_from_deltas: true,
+        },
+      },
+    ])
+    const update = updates[updates.length - 1]
+    if (!update || update.kind !== "upsert") throw new Error("missing streamed turn")
+
+    expect(update.turn.tool_calls[0]?.result).toBe("large result")
+    expect(update.turn.blocks.find((block) => block.type === "tool_result")?.content).toBe(
+      "large result",
+    )
+  })
+
   it("REST 一次性加载与流式逐条推进产出等价 messages", () => {
     const [u1, a1, m1] = finalTurns()
 
