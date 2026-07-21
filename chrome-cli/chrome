@@ -61,6 +61,11 @@ DAEMON_LOG = f"/tmp/blade-chrome-cli{_session_suffix()}.log"
 #: 重生后 _current_tid 会归零，若只靠内存，pick() 就摔回最老的 pages[0]——表现为
 #: 「搜了杭州却一直读成最先打开的西安」。落盘让指针跨 daemon 重生存活。
 CUR_TID_FILE = f"/tmp/blade-chrome-cur{_session_suffix()}"
+#: click/press/fill 操作前后的静默截图（按会话，固定路径覆盖，不进 LLM 上下文）。
+#: 只有判断不出"操作有没有生效"时才会把这两张图的路径交给 LLM 对比，见
+#: execute_verb 里的 check_outcome。
+BEFORE_SHOT = f"/tmp/blade-chrome-before{_session_suffix()}.png"
+AFTER_SHOT = f"/tmp/blade-chrome-after{_session_suffix()}.png"
 #: daemon 空闲自杀阈值（秒，默认 5 分钟）——盖住「修复 30-60s 再回来测试」的间隙，
 #: 高频测试循环基本全程热路径。不能取太长：daemon 握着 CDP 连接期间 browserd 的
 #: 「空闲即杀 Chrome」不会触发（它靠数 9222 端口的既存连接判断），daemon 自杀后
@@ -79,7 +84,10 @@ VERBS = {
     "goto", "reload", "url", "title", "click", "fill", "type", "press", "text", "attr",
     "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
 }
-BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm"}
+BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
+#: click/press/fill 操作后判定是否网络空闲的等待上限（候选 B：网络空闲优先于固定
+#: 轮询，能提前结束；超时不当错误，直接进入后续判定）。后续按真实慢站点实测调整。
+NETWORKIDLE_SETTLE_MS = 4000
 
 HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏览器」面板镜像同一台 Chrome）
 
@@ -94,7 +102,8 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
   chrome html  [选择器]            取 HTML（默认整页）
   chrome attr  <选择器> <属性>     取属性值
   chrome eval  "<js>"              页面内执行 JS 并打印返回（JSON）
-  chrome wait  <选择器>            等待元素出现
+  chrome wait  <选择器>            等待元素出现；或 --for-url <子串> 等地址出现该子串、
+                                    --for-text <文字> 等页面出现该文字、--networkidle 等网络空闲
   chrome screenshot [文件] [--full]  截图（默认 screenshot.png）
   chrome pdf   [文件]              导出 PDF
   chrome tabs                      列出标签页（序号 / 标题 / url，只含本会话的）
@@ -103,6 +112,9 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
 
   会话隔离: Chrome 按用户共享（登录态互通），标签页按会话分组——本 CLI 只看、
             只操作归属当前会话的 tab，并发会话互不干扰（每会话上限 10 个标签）。
+  自动核对: click/press/fill 执行后自动核对有没有真正生效（新标签/跳转/页面内容
+            变化/表单值变化），"ok" 后面跟着的 "↳ " 提示要认真看；判断不出来时
+            会附上操作前后两张截图路径，供对比确认。
   通用选项: --tab <序号> | --url <子串>  选目标标签页（默认=当前操作的 tab，
             即上次操作过或刚 new 的那个；显式指定可跨 tab）
             --timeout <ms>（默认 15000）  --cdp <地址>
@@ -794,65 +806,188 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         except Exception:
             pass
 
-    def notice_new_tabs(before_ids: set | None, pages_before: set | None = None) -> None:
-        """click/press 后探测新开的标签页：认领 + 告知调用方。
+    def _dom_fingerprint(page):
+        """页面内容的廉价指纹：可见文本长度 + 标题。只用来判断"内容有没有变"，
+        不追求识别具体是什么面板/组件——精确定位交给 chrome text 或截图。"""
+        try:
+            return page.evaluate("() => document.body.innerText.length + '|' + document.title")
+        except Exception:
+            return None
 
-        很多站点（B站搜索、target=_blank 链接）把结果开在新标签——当前 tab 的
-        URL 不变，光看 location.href 会误判"没生效"而反复重试。且表单型弹窗
-        （form target=_blank）的 CDP target 常常**没有 openerId**，opener 链收养
-        不到。这里用因果归属：动作是本会话发起的，动作后 ~2.5s 内冒出来的无主
-        tab 就是它弹的——直接认领给本会话，并把新 tab 报到 stdout。
+    def _live_url(page):
+        """实测发现：click/press 后紧跟一段纯 time.sleep + HTTP 轮询（无任何
+        Playwright API 调用）的循环里，`page.url` 这个缓存属性不会跟着
+        location.hash / history.pushState 这类"不产生真实导航"的地址变化刷新
+        （即使真实等待时间早已超过变化发生的时刻）——多半是 Playwright
+        sync API 的驱动同步只在有 API 调用"顺带"处理消息队列时才刷新缓存字段。
+        `evaluate` 是一次真正的 CDP 往返，直接读远端 `location.href`，不存在
+        这个陷阱，代价是一次同步调用（几毫秒级），可忽略。"""
+        try:
+            return page.evaluate("() => location.href")
+        except Exception:
+            try:
+                return page.url
+            except Exception:
+                return None
 
-        只弹出一个新 tab 时**自动把它设为当前操作 tab**（等价于 chrome new
-        的行为）——不这样做的话，LLM 点了链接却忘记后续每条命令都要带
-        --url，默认操作会悄悄留在旧 tab 上（真实事故：点进个人空间的链接在
-        新 tab 打开，后续在空间里搜索的命令却因为没跟上 --url 打回了旧
-        tab）。多个新 tab（意图不明确）不自动切，保持原样只提示。"""
-        if before_ids is None:
-            return
-        for _ in range(8):
-            time.sleep(0.3)
-            tabs = browserd_tabs()
-            if tabs is None:
-                return
-            fresh = [
-                t for t in tabs
-                if t.get("id") not in before_ids
-                and (t.get("session") or "") in ("", SESSION_ID)
-            ]
-            if not fresh:
-                continue
-            time.sleep(0.5)  # 让新页把 URL/标题挂出来再报，避免打出 about:blank
-            latest = {t.get("id"): t for t in (browserd_tabs() or [])}
-            for t in fresh:
-                if not t.get("session"):
-                    claim_tab(t["id"])
-                info = latest.get(t.get("id"), t)
-                print(
-                    f"↳ 已在新标签页打开: {info.get('title') or ''} {info.get('url') or ''}"
-                    "（已自动切到这个新标签，后续命令默认作用于它）"
+    def _read_value(page, selector):
+        """读输入类元素当前的值，供 press 后对比"值有没有变"。selector 为空时
+        读 document.activeElement（press 没带选择器时作用于当前焦点元素）。
+        取不到值（比如目标根本不是表单控件）返回 None，调用方据此转而依赖
+        内容指纹判断，不会误判"值没变"。"""
+        try:
+            if selector:
+                return page.locator(selector).first.evaluate(
+                    "e => ('value' in e) ? e.value : e.textContent"
                 )
-            if len(fresh) == 1:
-                new_id = fresh[0].get("id")
-                # 创建时绑定：动作前后 ctx.pages 的对象差集就是这次弹出的新 page，直接把
-                # 因果拿到的 target id 盖到它身上（不靠 URL 匹配，重复 URL 也能唯一区分——
-                # 这是 #1277 冷启动重复 URL 不可见问题在"新开 tab"这条路上的根治）。
-                # playwright 的 ctx.pages 事件流会滞后，等它冒出来；同时也保证 pick()
-                # 下一条命令能在 pages 里找到这个 tid，不至于静默摔回最老的 tab。
-                for _ in range(15):
-                    if pages_before is not None:
-                        new_pages = [p for p in ctx.pages if id(p) not in pages_before]
-                        if len(new_pages) == 1:
-                            new_pages[0]._blade_tinfo = (new_id, "")
+            return page.evaluate(
+                "() => { const e = document.activeElement;"
+                " return e ? (('value' in e) ? e.value : e.textContent) : null; }"
+            )
+        except Exception:
+            return None
+
+    def _snapshot_silent(page, path):
+        """静默截图落盘，不打印、不进 LLM 上下文——纯粹给"万一后面判断为模糊态"
+        预留一份操作前的真实状态。截图动作和"要不要用这张图"的判断彻底解耦：
+        判断可以晚做（等文本信号都查完），但图必须在操作发生的当下就已经拍下，
+        不会出现"事后才想起来该截图，但原始状态已经变了"的情况。截图本身成本
+        很低（一次 CDP 往返），真正贵的是把图喂给视觉模型看，那一步只在真判断
+        不出来时才发生。"""
+        try:
+            page.screenshot(path=path, timeout=1500)
+        except Exception:
+            pass
+
+    def check_outcome(
+        page,
+        kind: str,
+        before_ids: set | None,
+        pages_before: set | None,
+        before_url: str | None,
+        before_fp,
+        before_value=None,
+        value_selector: str | None = None,
+    ) -> None:
+        """click/press/fill 操作后核对"有没有真正生效"，按明确到模糊分层判断，
+        每层查到就直接报、不往下走：
+
+        1. 新标签：很多站点（B站搜索、target=_blank 链接）把结果开在新标签——
+           当前 tab 的 URL 不变，光看 location.href 会误判"没生效"而反复重试。
+           且表单型弹窗（form target=_blank）的 CDP target 常常**没有
+           openerId**，opener 链收养不到。这里用因果归属：动作是本会话发起的，
+           动作后 ~2.5s 内冒出来的无主 tab 就是它弹的——直接认领给本会话，并把
+           新 tab 报到 stdout。只弹出一个新 tab 时自动把它设为当前操作 tab
+           （等价于 chrome new 的行为），否则 LLM 点了链接却忘记后续命令要带
+           --url，默认操作会悄悄留在旧 tab 上。多个新 tab（意图不明确）不自动
+           切，保持原样只提示。
+        2. 同页跳转（SPA 路由变化等，没开新标签但 URL 变了）。
+        3. 表单值对比（仅 press）：值变了就是正常生效，不用再往下判断。
+        4. DOM 内容指纹变化：覆盖"就地展开/弹出面板"这类既不开新标签、也不
+           跳转、纯前端渲染的变化（如携程点「订」原地展开选座面板、12306
+           fill 站点名后弹出联想列表）——只看"内容变没变"，不需要认识具体是
+           什么面板/组件，可靠性和维护成本都更可控。
+        5. 真正的模糊态：以上都判"没变" → 这时才用上操作前已经静默截好的图，
+           补截一张"操作后"图，把两张路径一起交给 LLM 对比。
+        """
+        # 1) 新标签
+        if before_ids is not None:
+            for _ in range(8):
+                time.sleep(0.3)
+                tabs = browserd_tabs()
+                if tabs is None:
+                    break  # browserd 探测不到时，退化到下面纯走 Playwright 的判断
+                fresh = [
+                    t for t in tabs
+                    if t.get("id") not in before_ids
+                    and (t.get("session") or "") in ("", SESSION_ID)
+                ]
+                if not fresh:
+                    continue
+                time.sleep(0.5)  # 让新页把 URL/标题挂出来再报，避免打出 about:blank
+                latest = {t.get("id"): t for t in (browserd_tabs() or [])}
+                for t in fresh:
+                    if not t.get("session"):
+                        claim_tab(t["id"])
+                    info = latest.get(t.get("id"), t)
+                    print(
+                        f"↳ 已在新标签页打开: {info.get('title') or ''} {info.get('url') or ''}"
+                        "（已自动切到这个新标签，后续命令默认作用于它）"
+                    )
+                if len(fresh) == 1:
+                    new_id = fresh[0].get("id")
+                    # 创建时绑定：动作前后 ctx.pages 的对象差集就是这次弹出的新 page，直接把
+                    # 因果拿到的 target id 盖到它身上（不靠 URL 匹配，重复 URL 也能唯一区分——
+                    # 这是 #1277 冷启动重复 URL 不可见问题在"新开 tab"这条路上的根治）。
+                    # playwright 的 ctx.pages 事件流会滞后，等它冒出来；同时也保证 pick()
+                    # 下一条命令能在 pages 里找到这个 tid，不至于静默摔回最老的 tab。
+                    for _ in range(15):
+                        if pages_before is not None:
+                            new_pages = [p for p in ctx.pages if id(p) not in pages_before]
+                            if len(new_pages) == 1:
+                                new_pages[0]._blade_tinfo = (new_id, "")
+                                break
+                        # 无 pages_before 快照时退化到 URL 匹配（唯一 URL 仍能对上）
+                        ids_now = resolve_page_ids(browser, ctx)
+                        if any(info[0] == new_id for info in ids_now.values()):
                             break
-                    # 无 pages_before 快照时退化到 URL 匹配（唯一 URL 仍能对上）
-                    ids_now = resolve_page_ids(browser, ctx)
-                    if any(info[0] == new_id for info in ids_now.values()):
-                        break
-                    time.sleep(0.2)
-                _set_current(new_id)
-                activate_tab_id(new_id)
+                        time.sleep(0.2)
+                    _set_current(new_id)
+                    activate_tab_id(new_id)
+                return
+
+        # 网络空闲优先、轮询兜底（候选 B），让就地渲染/异步内容有机会落定；
+        # 超时（长轮询站点等）不当错误处理，直接进入下面的判断，不阻塞驱动。
+        try:
+            page.wait_for_load_state("networkidle", timeout=NETWORKIDLE_SETTLE_MS)
+        except Exception:
+            pass
+
+        # 2) 同页跳转
+        after_url = _live_url(page)
+        if before_url is not None and after_url is not None and after_url != before_url:
+            print(f"↳ 未开新标签，但当前页面已跳转到 {after_url}")
             return
+
+        # 3) 表单值对比（press 专属；selector 为空时对比 document.activeElement）
+        press_value_flat = False
+        if kind == "press":
+            after_value = _read_value(page, value_selector)
+            if before_value is not None and after_value != before_value:
+                return  # 值变了，视为正常生效，不用再往下判断
+            press_value_flat = before_value is not None  # 有值可比、且确认没变
+
+        # 4) DOM 内容指纹
+        after_fp = _dom_fingerprint(page)
+        if after_fp != before_fp:
+            if kind == "fill":
+                # fill 场景（如 12306 填站点名弹出联想列表）直接附截图，不只是
+                # 文字提示——"列表里有哪几项"这种信息视觉比文字读起来更直接。
+                _snapshot_silent(page, AFTER_SHOT)
+                print(
+                    "↳ 填入后页面内容发生变化，可能弹出了联想/建议列表；"
+                    f"已截图对比操作前 {BEFORE_SHOT}、操作后 {AFTER_SHOT}，"
+                    "建议核对后再决定下一步是否需要选中某一项"
+                )
+            else:
+                print(
+                    "↳ 未开新标签/未跳转，但页面内容发生了变化（可能就地展开/弹出面板），"
+                    "建议 chrome text 确认具体变化"
+                )
+            return
+
+        # 5) 真正的模糊态：三层信号都没查出变化
+        _snapshot_silent(page, AFTER_SHOT)
+        hint = (
+            "输入框内容未变化，若目标是从联想列表选中一项，可能未命中——建议先 "
+            "press ArrowDown 高亮候选项，或直接 click 目标项"
+            if press_value_flat
+            else "未检测到明显变化"
+        )
+        print(
+            f"↳ {hint}；已截图对比操作前 {BEFORE_SHOT}、操作后 {AFTER_SHOT}，"
+            "建议用文件读取工具打开对比"
+        )
 
     def all_tab_ids() -> set | None:
         tabs = browserd_tabs()
@@ -876,15 +1011,20 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         p = pick()
         before = all_tab_ids()
         pages_before = {id(pg) for pg in ctx.pages}
+        before_url, before_fp = _live_url(p), _dom_fingerprint(p)
+        _snapshot_silent(p, BEFORE_SHOT)
         show_cursor_at(p, pos[0])
         p.click(pos[0], timeout=timeout_ms)
         log("ok")
-        notice_new_tabs(before, pages_before)
+        check_outcome(p, "click", before, pages_before, before_url, before_fp)
     elif verb == "fill":
         p = pick()
+        before_url, before_fp = _live_url(p), _dom_fingerprint(p)
+        _snapshot_silent(p, BEFORE_SHOT)
         show_cursor_at(p, pos[0])
         human_type(p, pos[0], pos[1] if len(pos) > 1 else "", clear=True)
         log("ok")
+        check_outcome(p, "fill", None, None, before_url, before_fp)
     elif verb == "type":
         p = pick()
         show_cursor_at(p, pos[0])
@@ -894,13 +1034,20 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         p = pick()
         before = all_tab_ids()
         pages_before = {id(pg) for pg in ctx.pages}
+        before_url, before_fp = _live_url(p), _dom_fingerprint(p)
+        value_selector = pos[0] if len(pos) > 1 else None
+        before_value = _read_value(p, value_selector)
+        _snapshot_silent(p, BEFORE_SHOT)
         if len(pos) > 1:
             show_cursor_at(p, pos[0])
             p.press(pos[0], pos[1], timeout=timeout_ms)
         else:
             p.keyboard.press(pos[0])
         log("ok")
-        notice_new_tabs(before, pages_before)
+        check_outcome(
+            p, "press", before, pages_before, before_url, before_fp,
+            before_value=before_value, value_selector=value_selector,
+        )
     elif verb == "text":
         p = pick()
         sel = pos[0] if pos else "body"
@@ -915,7 +1062,21 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         r = pick().evaluate(pos[0])
         log("undefined" if r is None else r)
     elif verb == "wait":
-        pick().wait_for_selector(pos[0], timeout=timeout_ms)
+        p = pick()
+        if flags.get("networkidle"):
+            p.wait_for_load_state("networkidle", timeout=timeout_ms)
+        elif flags.get("for-url"):
+            pattern = str(flags.get("for-url"))
+            p.wait_for_url(lambda u, pat=pattern: pat in u, timeout=timeout_ms)
+        elif flags.get("for-text"):
+            text = str(flags.get("for-text"))
+            p.wait_for_function(
+                "(t) => document.body.innerText.includes(t)",
+                arg=text,
+                timeout=timeout_ms,
+            )
+        else:
+            p.wait_for_selector(pos[0], timeout=timeout_ms)
         log("ok")
     elif verb in ("screenshot", "shot"):
         shared_screenshot(ctx, pick(), flags, pos, timeout_ms)
@@ -941,7 +1102,7 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         log(out)
     elif verb == "new":
         # 因果定位新 tab 的 target id（动作前后 diff browserd 列表），不对新页
-        # 开 per-page CDP——与 notice_new_tabs 同一套零挂起策略。
+        # 开 per-page CDP——与 check_outcome 同一套零挂起策略。
         before = all_tab_ids()
         np = ctx.new_page()
         new_id = None
