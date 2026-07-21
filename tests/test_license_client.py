@@ -42,6 +42,12 @@ def _json(body: dict):
     return handler
 
 
+@pytest.fixture(autouse=True)
+def _ignore_local_license_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+    monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
+
+
 class TestLicenseClient:
     @pytest.mark.asyncio
     async def test_validate_success(self, monkeypatch):

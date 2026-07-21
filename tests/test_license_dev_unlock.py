@@ -49,6 +49,8 @@ def _reset(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(dev_license_unlock, "_PUBLIC_KEY_PEM", _TEST_PUB_PEM)
     monkeypatch.delenv("BLADE_DEV_LICENSE_UNLOCK", raising=False)
     monkeypatch.delenv("BLADE_ENV", raising=False)
+    monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+    monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
     yield
     dev_license_unlock._cached = None
 

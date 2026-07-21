@@ -27,6 +27,11 @@ from blade_agent.server.runtime_model_config import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _ignore_local_model_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("API_KEY", raising=False)
+
+
 def _auth(user_id: str) -> AuthenticatedUser:
     return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
 
