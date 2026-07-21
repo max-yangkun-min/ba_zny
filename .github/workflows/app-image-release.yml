@@ -560,7 +560,8 @@ jobs:
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}
 
           发布包：
-          - NPM: @blade-hq/agent-kit@${RELEASE_TAG#v}
+          - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
+          - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
           - PyPI: blade-agent-kit==${RELEASE_TAG#v}
 
           镜像层复用：
