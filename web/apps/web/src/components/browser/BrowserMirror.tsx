@@ -156,7 +156,18 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
     // (b) 每次接管操作都重置闲置计时；停手 N 秒后自动交还跟随。
     if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
-    followIdleTimerRef.current = setTimeout(() => resumeFollow(), FOLLOW_RESUME_IDLE_MS)
+    followIdleTimerRef.current = setTimeout(() => {
+      // 输入法组合中不能自动交还：组合期间鼠标/键盘都不会再触发 pauseFollow 重置
+      // 计时，若候选词选了超过 N 秒，面板会在组合完成前被拽回 agent 标签；随后
+      // compositionEnd 把攒好的文本发去当前 target，就会送进 agent 标签而不是
+      // 用户正在打字的那个页面（Codex review #1330 发现）。组合中就继续续期，
+      // 交还推迟到组合结束后才发生。
+      if (composingRef.current) {
+        pauseFollow()
+        return
+      }
+      resumeFollow()
+    }, FOLLOW_RESUME_IDLE_MS)
   }
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
@@ -916,6 +927,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           onCompositionEnd={() => {
             composingRef.current = false
             flushIme()
+            pauseFollow() // 组合结束后重新起一个完整的闲置窗口，而不是沿用组合期间续期剩下的零头
           }}
           onInput={() => {
             // 组合中的中间态（isComposing 的 input 事件）不发；只有非组合插入
