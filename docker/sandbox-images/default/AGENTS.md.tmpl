@@ -8,11 +8,13 @@
 
 - **运行时与 CLI**：python 3.12 (pip), node 24 LTS + npm + pnpm, bash, git, curl, wget,
   ripgrep, fd-find, jq, tree, less, vi, pandoc, rsync, openssh-client,
-  unzip / zip / p7zip, postgresql-client, mysql-client, sqlite3, redis-tools
+  unzip / zip / p7zip, duckdb, postgresql-client, mysql-client, sqlite3, redis-tools
 - **编译工具链**：gcc / g++（支持 C++17）、make、cmake、pkg-config、rustc、cargo、
   coreutils timeout、findutils、grep -P、awk。离线环境里可直接编译 C/C++ 与无外部 crate 的 Rust 项目；
   不要先尝试 apt-get、rustup 或下载编译器。
-- **文档转换 (CLI)**：libreoffice（Office ↔ PDF 互转，含中文），poppler-utils, antiword, ghostscript
+- **Office 文档 (CLI)**：优先使用 officecli 创建、读取、编辑和校验 DOCX/XLSX/PPTX；libreoffice 负责旧格式转换及 Office ↔ PDF（含中文）；大量表格聚合或跨数据源关联使用 duckdb
+- **专业 DOCX Skill**：BladeHub 的 MiniMax DOCX Skill 可读取并修改其 C# Samples；镜像已提供 `minimax-docx`、.NET SDK 8 和离线 NuGet 依赖，复杂模板、业务校验或 OpenXML 修复按该 Skill 指引执行
+- **PDF / 文档转换 (CLI)**：poppler-utils, antiword, ghostscript
 - **OCR 与图像 (CLI)**：tesseract-ocr（含中英简繁语言包），imagemagick, exiftool
 - **音视频 (CLI)**：ffmpeg, sox, mediainfo
 - **Office / PDF (Python)**：python-docx, python-pptx, openpyxl, pymupdf, weasyprint
@@ -23,7 +25,6 @@
 - **Web / DB 客户端**：httpx, asyncpg, sqlalchemy, redis, pymongo
 - **AI / NLP**：tiktoken, chromadb, faiss-cpu, jieba, edge-tts
 - **MCP / API 转 CLI**：`mcp2cli`——把 MCP server / OpenAPI / GraphQL 端点直接当命令行调用（用法见 mcp2cli 技能）
-- **OpenXML 文档工具**：`minimax-docx`——创建/编辑/校验/分析 DOCX 文档（基于 OpenXML），支持 create / edit / apply-template / validate / analyze / diff 等子命令（用法：`minimax-docx --help`）
 - **字体**：中文（思源 / 文泉驿）+ 西文（DejaVu / MS core）已装齐；matplotlib 已默认配置 CJK 字体，直接用 `plt.title("中文标题")` / `plt.xlabel("中文")` 可正常出图，生成图像前不要重置 `font.family` / `font.sans-serif` 到 DejaVu-only
 
 精确版本或上面未列出的包：

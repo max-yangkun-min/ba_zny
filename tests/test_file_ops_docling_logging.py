@@ -35,22 +35,22 @@ async def test_read_logs_light_reader_without_user_facing_banner(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider = FileToolProvider(_FakeFileSystem(tmp_path))
-    target = tmp_path / "report.docx"
-    target.write_text("stub", encoding="utf-8")
+    target = tmp_path / "report.pdf"
+    target.write_bytes(b"%PDF-1.4")
 
     monkeypatch.setattr(
         file_ops_module,
         "read_document",
         lambda path, *, pages=None: (
             "Line 1\nLine 2",
-            {"parser": "light", "document_kind": "docx"},
+            {"parser": "light", "document_kind": "pdf"},
         ),
     )
 
     with caplog.at_level(logging.INFO, logger="blade_agent.host.tool_host.file_ops"):
         result = await provider.call_tool(
             "Read",
-            {"file_path": "report.docx"},
+            {"file_path": "report.pdf"},
             context=_context(tmp_path),
         )
 
@@ -67,22 +67,22 @@ async def test_read_logs_docling_reader_without_user_facing_banner(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider = FileToolProvider(_FakeFileSystem(tmp_path))
-    target = tmp_path / "report.docx"
-    target.write_text("stub", encoding="utf-8")
+    target = tmp_path / "report.pdf"
+    target.write_bytes(b"%PDF-1.4")
 
     monkeypatch.setattr(
         file_ops_module,
         "read_document",
         lambda path, *, pages=None: (
             "Heavy line 1\nHeavy line 2",
-            {"parser": "docling", "document_kind": "docx"},
+            {"parser": "docling", "document_kind": "pdf"},
         ),
     )
 
     with caplog.at_level(logging.INFO, logger="blade_agent.host.tool_host.file_ops"):
         result = await provider.call_tool(
             "Read",
-            {"file_path": "report.docx"},
+            {"file_path": "report.pdf"},
             context=_context(tmp_path),
         )
 

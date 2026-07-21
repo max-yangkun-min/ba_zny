@@ -18,38 +18,59 @@
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0
 ARG NODE_IMAGE=node:24-slim
+ARG MINIMAX_DOCX_COMMIT=60aaae52bb2af8162732751a4332f62a5fef518b
+ARG MINIMAX_DOCX_ARCHIVE_SHA256=83715bcaf8ca5577fe352d67ba55193e7f9b6e9c7d9692376e4c2e3a7dfa853b
 
 # ---- Node.js runtime -------------------------------------------------------
 # 与 CI 使用同一 LTS 大版本，避免 Debian 仓库中的旧版 Node.js 无法运行新版 pnpm。
 FROM ${NODE_IMAGE} AS node-runtime
 
-# ---- minimax-docx builder（独立 stage，缓存友好）-------------------------
-# 层 1: SDK 镜像本身（极少变）
-# 层 2: NuGet restore（仅 csproj 变时才失效）
-# 层 3: dotnet publish（源码变时才失效）
-# 主镜像从本 stage 既 COPY 自包含 CLI 二进制，也 COPY 整套 .NET SDK（启用写 C# 路径）。
+# ---- MiniMax DOCX + .NET SDK ----------------------------------------------
+# BladeHub 分发完整 Skill；这里从官方固定 commit 构建 CLI 并预热 NuGet，
+# 使智能体在断网沙盒中仍能修改 Skill 自带的 C# Samples 后直接编译。
 FROM ${DOTNET_SDK_IMAGE} AS minimax-docx-builder
 ARG TARGETARCH
-
-COPY docker/sandbox-images/default/minimax-docx-src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj /src/MiniMaxAIDocx.Cli/
-COPY docker/sandbox-images/default/minimax-docx-src/MiniMaxAIDocx.Core/MiniMaxAIDocx.Core.csproj /src/MiniMaxAIDocx.Core/
-RUN dotnet restore /src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj
-
-COPY docker/sandbox-images/default/minimax-docx-src/ /src/
-RUN DOTNET_RID="linux-$([ "$TARGETARCH" = "amd64" ] && echo x64 || echo $TARGETARCH)" && \
-    dotnet publish /src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj \
-    -c Release -r "$DOTNET_RID" --self-contained true \
-    -p:PublishSingleFile=true -p:PublishTrimmed=false \
-    -o /out
+ARG MINIMAX_DOCX_COMMIT
+ARG MINIMAX_DOCX_ARCHIVE_SHA256
+ENV NUGET_PACKAGES=/opt/blade/nuget \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+RUN set -e; \
+    archive=/tmp/minimax-skills.tar.gz; \
+    root="skills-${MINIMAX_DOCX_COMMIT}"; \
+    curl --fail --location --retry 3 \
+        "https://github.com/MiniMax-AI/skills/archive/${MINIMAX_DOCX_COMMIT}.tar.gz" \
+        --output "$archive"; \
+    echo "${MINIMAX_DOCX_ARCHIVE_SHA256}  $archive" | sha256sum -c -; \
+    mkdir -p /src/minimax-docx; \
+    tar -xzf "$archive" --strip-components=3 -C /src/minimax-docx \
+        "$root/skills/minimax-docx"; \
+    case "${TARGETARCH}" in \
+        amd64) dotnet_rid=linux-x64 ;; \
+        arm64) dotnet_rid=linux-arm64 ;; \
+        *) echo "unsupported MiniMax DOCX architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    project=/src/minimax-docx/scripts/dotnet/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj; \
+    dotnet restore "$project" -r "$dotnet_rid"; \
+    dotnet publish "$project" -c Release -r "$dotnet_rid" \
+        --self-contained true --no-restore \
+        -p:PublishSingleFile=true -p:PublishTrimmed=false \
+        -o /out; \
+    /out/MiniMaxAIDocx.Cli --help >/dev/null; \
+    rm -f "$archive"
 
 # ---- 主镜像 ---------------------------------------------------------------
 FROM ${PYTHON_IMAGE}
 
+ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG APT_HTTP_PROXY=
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
 ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+ARG DUCKDB_VERSION=1.5.4
+ARG OFFICECLI_VERSION=1.0.139
 
 ARG APT_MIRROR
 ARG APT_HTTP_PROXY
@@ -164,6 +185,48 @@ COPY docker/sandbox-images/default/requirements-sci.txt /tmp/requirements-sci.tx
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-sci.txt requirements-sci
 
+# OfficeCLI 负责 Office 文档的语义读取；DuckDB 负责大型表格的 SQL 分析。
+# 两者固定版本随镜像交付，DuckDB Excel 扩展运行期不访问扩展仓库。
+RUN set -e; \
+    case "${TARGETARCH}" in \
+        amd64) officecli_arch=x64 ;; \
+        arm64) officecli_arch=arm64 ;; \
+        *) echo "unsupported OfficeCLI architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    officecli_asset="officecli-linux-${officecli_arch}"; \
+    officecli_base="https://github.com/iOfficeAI/OfficeCLI/releases/download/v${OFFICECLI_VERSION}"; \
+    curl --fail --location --retry 3 "${officecli_base}/${officecli_asset}" \
+        --output "/tmp/${officecli_asset}"; \
+    curl --fail --location --retry 3 "${officecli_base}/SHA256SUMS" \
+        --output /tmp/officecli-SHA256SUMS; \
+    cd /tmp; \
+    awk -v asset="${officecli_asset}" '$2 == asset { print; found=1 } END { exit !found }' \
+        officecli-SHA256SUMS | sha256sum -c -; \
+    install -m 0755 "/tmp/${officecli_asset}" /usr/local/bin/officecli; \
+    rm -f "/tmp/${officecli_asset}" /tmp/officecli-SHA256SUMS; \
+    officecli --version
+
+RUN set -e; \
+    case "${TARGETARCH}" in \
+        amd64) duckdb_arch=amd64 ;; \
+        arm64) duckdb_arch=arm64 ;; \
+        *) echo "unsupported DuckDB architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --location --retry 3 \
+        "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb_cli-linux-${duckdb_arch}.zip" \
+        --output /tmp/duckdb-cli.zip; \
+    unzip -q /tmp/duckdb-cli.zip -d /tmp/duckdb-cli; \
+    install -m 0755 /tmp/duckdb-cli/duckdb /usr/local/bin/duckdb; \
+    rm -rf /tmp/duckdb-cli /tmp/duckdb-cli.zip; \
+    duckdb --version
+
+RUN set -e; \
+    mkdir -p /opt/blade/duckdb-extensions; \
+    duckdb -init /dev/null :memory: \
+        "SET extension_directory='/opt/blade/duckdb-extensions'; INSTALL excel; LOAD excel;"; \
+    chmod -R a+rX /opt/blade/duckdb-extensions
+COPY docker/sandbox-images/default/duckdb-init.sql /opt/blade/duckdb-init.sql
+
 # 2) 办公文档
 COPY docker/sandbox-images/default/requirements-office.txt /tmp/requirements-office.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
@@ -234,37 +297,23 @@ ENV HOME=/root \
 # 固化到镜像后，沙盒内 git clone、pip install git+https、go get 等都自动走代理。
 RUN git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/"
 
-# ---- minimax-docx CLI（从 builder stage 拷贝发布产物）---------------------
+# ---- MiniMax DOCX CLI + .NET SDK 8.0 + 离线 NuGet 缓存 ---------------------
 COPY --from=minimax-docx-builder /out/ /usr/local/lib/minimax-docx/
-RUN ln -s /usr/local/lib/minimax-docx/MiniMaxAIDocx.Cli /usr/local/bin/minimax-docx
-
-# ---- .NET SDK 8.0 + 预热 NuGet 缓存 + minimax-docx 源码 --------------------
-# 启用 minimax-docx 技能的「写 C#」结构化路径（表格/分栏/图片/样式等 CLI 表达不了的）。
-# SDK 直接从 minimax-docx-builder（即 dotnet/sdk:8.0）整目录拷入；libicu 由基础镜像
-# 已自带（Debian 13 的 libicu76），无需额外 apt 安装。
-# NuGet 全局缓存与 dotnet home 放 /opt：持久化 user-home 卷会挂载遮蔽 /root，
-# 放 /root 下的缓存运行时会消失。
+COPY --from=minimax-docx-builder /src/minimax-docx/LICENSE \
+     /usr/local/share/licenses/minimax-docx/LICENSE
 COPY --from=minimax-docx-builder /usr/share/dotnet /usr/share/dotnet
-RUN ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+COPY --from=minimax-docx-builder /opt/blade/nuget /opt/blade/nuget
+RUN ln -sf /usr/local/lib/minimax-docx/MiniMaxAIDocx.Cli /usr/local/bin/minimax-docx \
+ && ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
 ENV DOTNET_ROOT=/usr/share/dotnet \
     NUGET_PACKAGES=/opt/blade/nuget \
     DOTNET_CLI_HOME=/opt/blade/dotnet-home \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
-# 源码（供智能体写 C# 时 ProjectReference 复用 Core，并拷其中的 NuGet.Config）
-# + 华为云 NuGet 源 + 预还原 OpenXML 依赖到 /opt/blade/nuget（运行期离线即可编译）。
-COPY docker/sandbox-images/default/minimax-docx-src/ /opt/blade/minimax-docx-src/
-RUN printf '%s\n' \
-      '<?xml version="1.0" encoding="utf-8"?>' \
-      '<configuration>' \
-      '  <packageSources>' \
-      '    <clear />' \
-      '    <add key="huaweicloud" value="https://repo.huaweicloud.com/repository/nuget/v3/index.json" />' \
-      '  </packageSources>' \
-      '</configuration>' > /opt/blade/minimax-docx-src/NuGet.Config \
- && dotnet build /opt/blade/minimax-docx-src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj -c Release \
- && chmod -R a+rX /opt/blade/nuget /opt/blade/dotnet-home /opt/blade/minimax-docx-src
+RUN mkdir -p /opt/blade/dotnet-home \
+ && chmod -R a+rX /opt/blade/nuget /opt/blade/dotnet-home \
+ && minimax-docx --help >/dev/null
 
 WORKDIR /root
 

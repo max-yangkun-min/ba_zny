@@ -254,7 +254,10 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "file_ops:Read" not in guidance
     assert "builtin:AskUserQuestion" not in guidance
     assert "优先使用 `Read`" in guidance
-    assert "PDF、Word、Excel" in guidance
+    assert "PDF、Word、PowerPoint、Excel" in guidance
+    assert "OfficeCLI" in guidance
+    assert "才使用 DuckDB" in guidance
+    assert "才写有界 Python" in guidance
     assert "严禁用 `Write`" in guidance
     assert ".docx" in guidance
     assert "仅支持写入纯文本格式" in guidance

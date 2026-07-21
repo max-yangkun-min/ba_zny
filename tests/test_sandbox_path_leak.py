@@ -176,14 +176,10 @@ async def test_read_document_metadata_uses_sandbox_path_when_enabled(
     )
 
     assert result.is_error is False
-    assert result.metadata == {
-        "total_lines": 2,
-        "offset": 1,
-        "parser": "light",
-        "document_kind": "docx",
-            "path": f"{DISPLAY_ROOT}/report.docx",
-        "readonly": True,
-    }
+    assert result.metadata is not None
+    assert result.metadata["path"] == f"{DISPLAY_ROOT}/report.docx"
+    assert result.metadata["readonly"] is True
+    assert result.metadata["officecli_available"] is False
 
 
 @pytest.mark.asyncio

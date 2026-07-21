@@ -21,7 +21,7 @@ func NewRoot() *cobra.Command {
 		Short: "Blade Agent CLI",
 		Long: `Blade Agent 的命令行工具。
 
-支持 Blade Hub 资源、记忆（memory）、历史会话（session）、大文件查询（file）、后台任务（bg）和应用发布。
+支持 Blade Hub 资源、记忆（memory）、历史会话（session）、后台任务（bg）和应用发布。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 
@@ -40,7 +40,6 @@ func NewRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&flagAPITok, "api-token", "", "API token（覆盖 BLADE_API_TOKEN）")
 
 	root.AddCommand(newMemoryCmd())
-	root.AddCommand(newFileCmd())
 	root.AddCommand(newResourceCmd())
 	root.AddCommand(newBgCmd())
 	root.AddCommand(newDeployCmd())

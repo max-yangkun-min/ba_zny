@@ -446,7 +446,7 @@ class PromptBuilder:
             lines.extend(
                 [
                     "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
-                    '- 读取 PDF、Word、Excel（如发票、合同、报表）直接用 `Read(file_path="xxx.pdf")`，工具会自动抽取文本，不要写 python 脚本调用 pymupdf/openpyxl 等库。PDF 篇幅很长时可用 `pages="1-3"` 指定页码范围（最多 20 页）。',
+                    '- 读取 PDF、Word、PowerPoint、Excel 先用 `Read`。小型 Office 文档会直接返回完整内容；较大或复杂的 Office 文档按 Read 指引使用 OfficeCLI，只有大量表格聚合、SQL 过滤或跨数据源关联才使用 DuckDB。大文本按 Read 指引使用 rg、jq 或 DuckDB。不要通过 offset/limit 搬运全文；只有推荐 CLI 不可用或需要自定义处理时才写有界 Python。PDF 可用 `pages="1-3"` 指定页码范围（最多 20 页）。',
                     "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
                 ]
             )
@@ -455,7 +455,8 @@ class PromptBuilder:
                 [
                     "- `Write` 仅支持写入纯文本格式（如 .md、.txt、.yaml、.json、.csv、.py 等），写入的内容会按字节原样保存。",
                     "- 严禁用 `Write` 生成 .docx、.pdf、.xlsx、.pptx、.doc、.xls、.ppt 等二进制格式——把纯文本写入这些扩展名只会生成后缀伪造的假文件，绝不要向用户声称这是 Word/PDF/Excel 文档。",
-                    "- 用户要求输出 Word/PDF/Excel 时，请生成 .md 文件并在回复中说明当前只能提供 Markdown 版本。",
+                    "- 用户要求输出 Word/Excel/PowerPoint 时，优先通过 Bash 调用 OfficeCLI 创建对应文件；先用 `officecli help` 确认命令，不要猜测语法。PDF 可由 OfficeCLI 或现有文档工具导出。",
+                    "- 仅当推荐 CLI 不可用时才回退到 Markdown，并明确告知用户环境限制。",
                 ]
             )
         lines.extend(

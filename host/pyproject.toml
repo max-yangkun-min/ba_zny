@@ -18,7 +18,6 @@ dependencies = [
     "mcp>=1.26.0,<2",
     "openai>=1.109.1",
     "pydantic-settings>=2.11.0",
-    "python-calamine>=0.3.0",
     "python-dotenv>=1.1.1",
     "tokenizers>=0.20.0",
     "pywin32>=308; platform_system == 'Windows'",

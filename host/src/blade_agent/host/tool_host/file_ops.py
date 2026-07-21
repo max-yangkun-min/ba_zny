@@ -33,6 +33,14 @@ from ._artifact_helpers import (
     resize_image,
 )
 from ._document_readers import detect_document_kind, read_document
+from ._file_read_guidance import (
+    _DOCUMENT_OUTPUT_MAX_BYTES as _DOCUMENT_OUTPUT_MAX_BYTES,
+    _LARGE_TEXT_THRESHOLD,
+    _bound_document_output,
+    _command_is_missing,
+    _large_text_guidance,
+    _office_cli_guidance,
+)
 from ._plan_skill_validators import (
     format_plan_parse_feedback,
     is_skill_md_path,
@@ -48,7 +56,8 @@ logger = logging.getLogger(__name__)
 
 
 _READ_DEFAULT_LIMIT = 2000
-_LARGE_TEXT_THRESHOLD = 8_000
+_OFFICECLI_READ_TIMEOUT_SECONDS = 35
+_OFFICECLI_TEXT_MAX_LINES = 200
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.IGNORECASE)
@@ -151,60 +160,6 @@ def _format_read_output(
         )
     final_output = f"{output}{note}" if output or note else "（未提取到文本内容）"
     return ToolResult(output=final_output, metadata={"total_lines": total_lines})
-
-
-def _large_text_guidance(
-    file_path: str,
-    *,
-    sampled_content: str,
-    total_lines: int,
-    inspect_summary: dict[str, Any] | None = None,
-) -> ToolResult | None:
-    """Replace oversized text read results with a bounded structure summary."""
-    estimated_chars = len(sampled_content)
-    if estimated_chars <= _LARGE_TEXT_THRESHOLD:
-        return None
-
-    if inspect_summary is not None:
-        summary_output = json.dumps(inspect_summary, ensure_ascii=False, indent=2)
-        output = (
-            "这是一个较大的文本或结构化文件，未把文件正文直接放入上下文。\n\n"
-            "已自动获取文件类型、结构和有限样例：\n"
-            f"{summary_output}\n\n"
-            "请根据上述结构使用 blade file query 精确查询所需信息；"
-            "不要通过 offset/limit 反复分页读取完整文件。"
-        )
-        return ToolResult(
-            output=output,
-            metadata={
-                "large_file": True,
-                "total_lines": inspect_summary.get("total_lines", total_lines),
-                "estimated_chars": inspect_summary.get("total_chars", estimated_chars),
-                "inspect_summary": inspect_summary,
-            },
-        )
-
-    quoted_path = shlex.quote(file_path)
-    output = (
-        "这是一个较大的文本或结构化文件，未把当前读取内容直接放入上下文。\n\n"
-        f"文件: {file_path}\n"
-        f"行数: {total_lines}\n"
-        f"估算字符数: 至少 {estimated_chars}\n"
-        f"触发阈值: {_LARGE_TEXT_THRESHOLD} 字符\n\n"
-        "请按需选择一种精确查询方式：\n"
-        f"blade file query {quoted_path} --keywords '<关键词>'\n"
-        f"blade file query {quoted_path} --filter '<jq 表达式>'\n"
-        f"blade file query {quoted_path} --sql 'SELECT ... FROM data LIMIT 20'\n\n"
-        "不要通过 offset/limit 反复分页读取完整文件；只查询完成当前任务所需的信息。"
-    )
-    return ToolResult(
-        output=output,
-        metadata={
-            "large_file": True,
-            "total_lines": total_lines,
-            "estimated_chars": estimated_chars,
-        },
-    )
 
 
 def _line_number_at(text: str, index: int) -> int:
@@ -318,60 +273,106 @@ class FileToolProvider:
         self._tool_result_image_mode = tool_result_image_mode
         self._command_runner = command_runner
 
-    async def _inspect_large_file(
+    async def _read_office_with_officecli(
         self,
         resolved_path: ResolvedWorkspacePath,
         *,
         context: ToolCallContext,
-    ) -> dict[str, Any] | None:
+        document_kind: str,
+    ) -> ToolResult:
+        display = resolved_path.as_display()
+        if document_kind in {"doc", "ppt", "xls", "xlsb"}:
+            return _office_cli_guidance(
+                display,
+                document_kind=document_kind,
+                officecli_available=self._command_runner is not None,
+            )
         if self._command_runner is None:
-            return None
-        try:
-            workspace = Path(context.cwd).resolve()
-            relative_path = resolved_path.as_host_path().resolve().relative_to(workspace).as_posix()
-            workspace_display = resolve_tool_path(
-                context.cwd,
-                user_workspace=context.cwd,
-            ).as_display()
-            command = f"blade file inspect {shlex.quote(relative_path)} --json"
+            return _office_cli_guidance(
+                display,
+                document_kind=document_kind,
+                officecli_available=False,
+            )
+
+        workspace_display = resolve_tool_path(
+            context.cwd,
+            user_workspace=context.cwd,
+        ).as_display()
+        quoted_path = shlex.quote(display)
+
+        async def _run(mode: str) -> Any:
+            command = (
+                "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "
+                f"{quoted_path} {mode}"
+            )
             with activation_scope(self._command_runner, context.session_id):
-                result = await self._command_runner.run_command(
+                return await self._command_runner.run_command(
                     command,
                     cwd=workspace_display,
-                    timeout=15,
+                    timeout=_OFFICECLI_READ_TIMEOUT_SECONDS,
                 )
-            if result.exit_code not in (0, None) or result.timed_out or result.truncated:
-                logger.warning(
-                    "large file inspect failed: path=%s exit=%s timed_out=%s truncated=%s",
-                    relative_path,
-                    result.exit_code,
-                    result.timed_out,
-                    result.truncated,
+
+        try:
+            outline_result = await _run("outline")
+            if (
+                outline_result.exit_code not in (0, None)
+                or outline_result.timed_out
+                or outline_result.truncated
+            ):
+                return _office_cli_guidance(
+                    display,
+                    document_kind=document_kind,
+                    preview=(
+                        None
+                        if _command_is_missing(outline_result)
+                        else f"OfficeCLI 读取失败：{outline_result.output}"
+                    ),
+                    officecli_available=not _command_is_missing(outline_result),
                 )
-                return None
-            payload = json.loads(result.output)
-            if not isinstance(payload, dict) or payload.get("ok") is not True:
-                return None
-            allowed_fields = (
-                "file_path",
-                "detected_type",
-                "total_bytes",
-                "total_chars",
-                "total_lines",
-                "columns",
-                "row_count",
-                "structure",
-                "sample",
-                "guidance",
-            )
-            return {key: payload[key] for key in allowed_fields if key in payload}
+
+            text_result = await _run(f"text --max-lines {_OFFICECLI_TEXT_MAX_LINES}")
+            if text_result.exit_code not in (0, None) or text_result.timed_out:
+                return _office_cli_guidance(
+                    display,
+                    document_kind=document_kind,
+                    outline=outline_result.output,
+                    preview=f"OfficeCLI 文本读取失败：{text_result.output}",
+                )
         except Exception:
-            logger.warning(
-                "large file inspect unavailable: path=%s",
-                resolved_path.as_display(),
-                exc_info=True,
+            logger.warning("officecli read unavailable: path=%s", display, exc_info=True)
+            return _office_cli_guidance(
+                display,
+                document_kind=document_kind,
+                officecli_available=False,
             )
-            return None
+
+        preview = text_result.output.strip()
+        complete = (
+            not text_result.truncated
+            and "... (showed " not in preview
+            and len(preview) <= _LARGE_TEXT_THRESHOLD
+        )
+        if not complete:
+            return _office_cli_guidance(
+                display,
+                document_kind=document_kind,
+                outline=outline_result.output,
+                preview=preview,
+            )
+
+        structure_label = "工作簿结构" if document_kind == "xlsx" else "文档结构"
+        empty_label = "（没有提取到可读内容）"
+        output = f"{structure_label}：\n{outline_result.output.strip()}\n\n完整内容：\n{preview or empty_label}"
+        return ToolResult(
+            output=_bound_document_output(output),
+            metadata={
+                "parser": "officecli",
+                "document_kind": document_kind,
+                "complete": True,
+                "path": display,
+                "readonly": True,
+            },
+        )
 
     def list_tools(self) -> list[ToolSpec]:
         image_desc = (
@@ -388,14 +389,18 @@ class FileToolProvider:
                     f"{image_desc}"
                     "表格数据（.csv/.tsv）、结构化数据（.jsonl/.ndjson/.xml）、"
                     "日志（.log）、SQL（.sql）、Markdown（.md）、HTML（.html）、"
-                    "PDF（.pdf）、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
+                    "PDF（.pdf）、Word（.docx/.doc）、PowerPoint（.pptx/.ppt）和 Excel（.xlsx/.xls/.xlsb）。"
                     "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
-                    "文档类型（PDF/Word/Excel）为只读，不可通过 Edit 修改。"
-                    "较大的文本或结构化文件不会直接返回正文；Read 会自动返回 "
-                    "blade file inspect 的有限结构摘要，并引导使用 query 按需查询，"
+                    "文档类型（PDF/Word/PowerPoint/Excel）为只读，不可通过 Edit 修改。"
+                    "较大的文本或结构化文件不会直接返回正文；Read 会返回有限样例，"
+                    "并引导使用 rg、jq 或 DuckDB 按需查询，"
                     "不要通过 offset/limit 反复分页搬运全文。"
-                    "对 PDF/Word/Excel 等文档类文件，limit 无效（内部自动截断）；"
-                    "offset 仍可用于读取后续行（DOCX/XLSX 长文档用 offset，PDF 用 pages）。"
+                    "较大的 Word/PowerPoint/Excel 会返回 OfficeCLI 结构概览和查询指引；"
+                    "扫描 PDF 默认返回概览，只有指定 pages 时才按页返回有限图片。"
+                    "对 PDF/Word/PowerPoint/Excel 等文档类文件，limit 无效（内部自动截断）；"
+                    "PDF 使用 pages；小型 Office 文档直接返回完整内容；"
+                    "大型或复杂 Office 文档优先返回 OfficeCLI 指引，"
+                    "需要 SQL 聚合或跨数据源关联时再使用 DuckDB。"
                 ),
                 parameters={
                     "type": "object",
@@ -409,9 +414,9 @@ class FileToolProvider:
                         "limit": {
                             "type": "integer",
                             "description": (
-                                "仅对纯文本文件生效，图片/PDF/Word/Excel 会忽略此参数。"
+                                "仅对纯文本文件生效，图片/PDF/Word/PowerPoint/Excel 会忽略此参数。"
                                 "读取行数，默认 2000。"
-                                "大文件会自动返回有限结构摘要和 blade file query 指引，"
+                                "大文件会自动返回有限概览和适合该格式的工具指引，"
                                 "不应通过调整 limit 分页读取全文。"
                             ),
                         },
@@ -568,13 +573,23 @@ class FileToolProvider:
 
             display = resolved_path.as_display()
             supports_image_input = _context_supports_image_input(context)
+            document_kind = detect_document_kind(resolved_host_path)
+
+            if document_kind in {"docx", "doc", "pptx", "ppt", "xlsx", "xls", "xlsb"}:
+                if pages is not None:
+                    return _json_error("pages 参数仅支持 PDF 文件。")
+                return _wrap_result(await self._read_office_with_officecli(
+                    resolved_path,
+                    context=context,
+                    document_kind=document_kind,
+                ))
 
             reader_host_path = resolved_host_path
             sandbox_file_bytes: bytes | None = None
             temp_reader_path: Path | None = None
             should_export_for_local_reader = (
                 resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
-                or detect_document_kind(resolved_host_path) is not None
+                or document_kind == "pdf"
             )
             if should_export_for_local_reader:
                 try:
@@ -664,8 +679,8 @@ class FileToolProvider:
                     temp_reader_path.unlink(missing_ok=True)
                 return image_result
 
-            # --- Step 3: 文档文件（PDF/Word/Excel）---
-            if detect_document_kind(reader_host_path):
+            # --- Step 3: PDF（Office 文档已在上方交给 OfficeCLI）---
+            if detect_document_kind(reader_host_path) == "pdf":
                 try:
                     content, metadata = read_document(reader_host_path, pages=pages)
                 except Exception as exc:
@@ -679,6 +694,7 @@ class FileToolProvider:
                     and supports_image_input
                     and str(metadata.get("document_kind")) == "pdf"
                     and _pdf_text_effectively_empty(content)
+                    and pages is not None
                 ):
                     try:
                         urls, total_pages = render_pdf_pages_as_data_urls(
@@ -715,6 +731,12 @@ class FileToolProvider:
                         if temp_reader_path is not None:
                             temp_reader_path.unlink(missing_ok=True)
                         return _wrap_result(result)
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return _json_error(
+                        "所选 PDF 页面图片超过单次读取预算。"
+                        "请将 pages 缩小为单个页码后重试。"
+                    )
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
                 document_lines = document_lines[start:]
@@ -725,7 +747,7 @@ class FileToolProvider:
                     note = (
                         "\n\n"
                         f"（文件共 {total_document_lines} 行，本次返回第 {start + 1}-{start + cap} 行。"
-                        "PDF 请使用 pages 参数指定页码；DOCX/XLSX 请使用 offset 参数读取后续内容。）"
+                        "PDF 请使用 pages 参数指定页码，或使用 offset 读取后续文本。）"
                     )
                 output = (
                     _format_lines_with_numbers(document_lines, start_line=start + 1)
@@ -734,6 +756,39 @@ class FileToolProvider:
                 )
                 if note:
                     output = f"{output}{note}"
+                default_document_read = pages is None and start == 0
+                scanned_pdf = (
+                    str(metadata.get("document_kind")) == "pdf"
+                    and _pdf_text_effectively_empty(content)
+                )
+                if scanned_pdf and pages is not None:
+                    output = (
+                        f"所选 PDF 页面未提取到有效文字: {display}\n"
+                        "当前模型不支持图片输入或图片返回已禁用，未发送页面图片。"
+                        "文件仍保存在工作区，可切换支持图片的模型后按单页重新读取。"
+                    )
+                large_guidance = _large_text_guidance(
+                    display,
+                    sampled_content=(output if len(output) >= len(content) else content),
+                    total_lines=total_document_lines,
+                    force=(
+                        scanned_pdf and default_document_read
+                    ) or bool(metadata.get("truncated")),
+                )
+                if large_guidance is not None and default_document_read:
+                    large_guidance.output += (
+                        "\n\nPDF 可先用 `pdfinfo` 查看页数，用 `pdftotext` 提取文本，"
+                        "再通过 `rg` 搜索；需要视觉检查时用 Read 的 pages 参数读取具体页面。"
+                    )
+                    if scanned_pdf:
+                        large_guidance.output += (
+                            "\n\n该 PDF 未提取到有效文字。"
+                            "请使用 Read 的 pages 参数按需读取具体页面图片。"
+                        )
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return _wrap_result(large_guidance)
+                output = _bound_document_output(output)
                 result = ToolResult(
                     output=output,
                     metadata={"total_lines": total_document_lines, "offset": start + 1},
@@ -774,17 +829,6 @@ class FileToolProvider:
                 total_lines=result.total_lines,
             )
             if large_guidance is not None:
-                inspect_summary = await self._inspect_large_file(
-                    resolved_path,
-                    context=context,
-                )
-                if inspect_summary is not None:
-                    large_guidance = _large_text_guidance(
-                        display,
-                        sampled_content=formatted_result.output,
-                        total_lines=result.total_lines,
-                        inspect_summary=inspect_summary,
-                    )
                 return _wrap_result(large_guidance)
             return _wrap_result(formatted_result)
 

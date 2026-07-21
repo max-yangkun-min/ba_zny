@@ -69,30 +69,6 @@ def _display_path(tmp_path: Path, filename: str) -> str:
     return f"/root/智能助手工作空间/{tmp_path.name}/{filename}"
 
 
-def _write_minimal_docx(path: Path) -> None:
-    document_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>
-    <w:p><w:r><w:t>妞ゅ湱娲扮粻鈧禒?/w:t></w:r></w:p>
-    <w:p><w:r><w:t>缁楊兛绔村▓鍨劀閺?/w:t></w:r></w:p>
-    <w:tbl>
-      <w:tr>
-        <w:tc><w:p><w:r><w:t>閸?</w:t></w:r></w:p></w:tc>
-        <w:tc><w:p><w:r><w:t>閸?</w:t></w:r></w:p></w:tc>
-      </w:tr>
-      <w:tr>
-        <w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
-        <w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
-      </w:tr>
-    </w:tbl>
-  </w:body>
-</w:document>
-"""
-    with ZipFile(path, "w") as archive:
-        archive.writestr("[Content_Types].xml", "")
-        archive.writestr("word/document.xml", document_xml)
-
-
 def _write_minimal_xlsx(path: Path) -> None:
     workbook_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -142,60 +118,12 @@ def _write_minimal_xlsx(path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_reads_docx_in_light_mode(
+async def test_file_tool_provider_routes_xlsx_to_bounded_python_on_old_sandbox(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = FileToolProvider(FakeFileSystem(tmp_path))
-    target = tmp_path / "report.docx"
-    _write_minimal_docx(target)
-
-    monkeypatch.setattr(
-        file_ops_module,
-        "read_document",
-        lambda path, *, pages=None: (
-            "--- DOCX ---\n????\n?????\n[table]\n?1 | ?2",
-            {"parser": "light", "document_kind": "docx"},
-        ),
-    )
-
-    result = await provider.call_tool(
-        "Read",
-        {"file_path": "report.docx"},
-        context=_context(tmp_path),
-    )
-
-    assert "docling" not in result.output
-    assert "????" in result.output
-    assert "?????" in result.output
-    assert "?1 | ?2" in result.output
-    assert result.metadata == {
-        "total_lines": 5,
-        "offset": 1,
-        "parser": "light",
-        "document_kind": "docx",
-            "path": _display_path(tmp_path, "report.docx"),
-        "readonly": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_reads_xlsx_in_light_mode(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "sheet.xlsx"
     _write_minimal_xlsx(target)
-
-    monkeypatch.setattr(
-        file_ops_module,
-        "read_document",
-        lambda path, *, pages=None: (
-            "--- Sheet: Sheet1 ---\nrow 1: ?? | ??\nrow 2: ??A | 120\nrow 3: ??B | 80",
-            {"parser": "light", "document_kind": "xlsx"},
-        ),
-    )
 
     result = await provider.call_tool(
         "Read",
@@ -203,37 +131,21 @@ async def test_file_tool_provider_reads_xlsx_in_light_mode(
         context=_context(tmp_path),
     )
 
-    assert "docling" not in result.output
-    assert "Sheet1" in result.output
-    assert "row 1: ?? | ??" in result.output
-    assert "row 2: ??A | 120" in result.output
-    assert result.metadata == {
-        "total_lines": 4,
-        "offset": 1,
-        "parser": "light",
-        "document_kind": "xlsx",
-            "path": _display_path(tmp_path, "sheet.xlsx"),
-        "readonly": True,
-    }
+    assert "旧镜像" in result.output
+    assert "openpyxl" in result.output
+    assert "read_only=True" in result.output
+    assert result.metadata is not None
+    assert result.metadata["complete"] is False
+    assert result.metadata["officecli_available"] is False
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_reads_xls_via_legacy_reader(
+async def test_file_tool_provider_routes_xls_through_libreoffice(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "sheet.xls"
     target.write_bytes(b"stub")
-
-    monkeypatch.setattr(
-        file_ops_module,
-        "read_document",
-        lambda path, *, pages=None: (
-            "--- Sheet: Sheet1 ---\nrow 1: Name | Amount\nrow 2: Plan A | 120",
-            {"parser": "legacy", "document_kind": "xls"},
-        ),
-    )
 
     result = await provider.call_tool(
         "Read",
@@ -241,17 +153,12 @@ async def test_file_tool_provider_reads_xls_via_legacy_reader(
         context=_context(tmp_path),
     )
 
-    assert "Sheet1" in result.output
-    assert "row 2: Plan A | 120" in result.output
-    assert "??docling" not in result.output
-    assert result.metadata == {
-        "total_lines": 3,
-        "offset": 1,
-        "parser": "legacy",
-        "document_kind": "xls",
-            "path": _display_path(tmp_path, "sheet.xls"),
-        "readonly": True,
-    }
+    assert "LibreOffice" in result.output
+    assert "--convert-to xlsx" in result.output
+    assert "officecli view" not in result.output
+    assert "openpyxl" in result.output
+    assert result.metadata is not None
+    assert result.metadata["complete"] is False
 
 
 @pytest.mark.asyncio
@@ -321,7 +228,7 @@ async def test_file_tool_provider_reads_image_pdf_as_multimodal_when_supported(
 
     result = await provider.call_tool(
         "Read",
-        {"file_path": "scan.pdf"},
+        {"file_path": "scan.pdf", "pages": "1-2"},
         context=_context(tmp_path),
     )
 
@@ -335,6 +242,71 @@ async def test_file_tool_provider_reads_image_pdf_as_multimodal_when_supported(
     assert result.metadata["document_kind"] == "pdf"
     assert result.metadata["preview_pages"] == 2
     assert result.metadata["readonly"] is True
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_asks_for_one_page_when_pdf_preview_exceeds_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
+    target = tmp_path / "scan.pdf"
+    target.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(
+        file_ops_module,
+        "read_document",
+        lambda path, *, pages=None: (
+            "--- Page 1 / 2 ---\n\n--- Page 2 / 2 ---",
+            {"parser": "light", "document_kind": "pdf"},
+        ),
+    )
+    monkeypatch.setattr(
+        file_ops_module,
+        "render_pdf_pages_as_data_urls",
+        lambda path, *, pages=None: ([], 2),
+    )
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "scan.pdf", "pages": "1-2"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert "pages" in result.output
+    assert "单个页码" in result.output
+    assert result.extra_content is None
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_explains_scan_pdf_when_images_are_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FileToolProvider(FakeFileSystem(tmp_path), tool_result_image_mode="disabled")
+    target = tmp_path / "scan.pdf"
+    target.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(
+        file_ops_module,
+        "read_document",
+        lambda path, *, pages=None: (
+            "--- Page 1 / 1 ---",
+            {"parser": "light", "document_kind": "pdf"},
+        ),
+    )
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "scan.pdf", "pages": "1"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert "未提取到有效文字" in result.output
+    assert "未发送页面图片" in result.output
+    assert "支持图片的模型" in result.output
+    assert result.extra_content is None
 
 
 @pytest.mark.asyncio
@@ -375,58 +347,10 @@ async def test_file_tool_provider_keeps_text_for_pdf_with_extractable_text(
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_prefers_docling_when_available(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = FileToolProvider(FakeFileSystem(tmp_path))
-    target = tmp_path / "report.docx"
-    target.write_text("stub", encoding="utf-8")
-
-    monkeypatch.setattr(
-        file_ops_module,
-        "read_document",
-        lambda path, *, pages=None: (
-            "Heavy line 1\nHeavy line 2",
-            {"parser": "docling", "document_kind": "docx"},
-        ),
-    )
-
-    result = await provider.call_tool(
-        "Read",
-        {"file_path": "report.docx"},
-        context=_context(tmp_path),
-    )
-
-    assert "docling" not in result.output
-    assert "Heavy line 1" in result.output
-    assert result.metadata == {
-        "total_lines": 2,
-        "offset": 1,
-        "parser": "docling",
-        "document_kind": "docx",
-            "path": _display_path(tmp_path, "report.docx"),
-        "readonly": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_reads_doc_via_legacy_reader(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_file_tool_provider_routes_doc_through_libreoffice(tmp_path: Path) -> None:
     provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "legacy.doc"
     target.write_bytes(b"binary")
-
-    monkeypatch.setattr(
-        file_ops_module,
-        "read_document",
-        lambda path, *, pages=None: (
-            "legacy doc body",
-            {"parser": "legacy", "document_kind": "doc"},
-        ),
-    )
 
     result = await provider.call_tool(
         "Read",
@@ -435,12 +359,6 @@ async def test_file_tool_provider_reads_doc_via_legacy_reader(
     )
 
     assert result.is_error is False
-    assert "legacy doc body" in result.output
-    assert result.metadata == {
-        "total_lines": 1,
-        "offset": 1,
-        "parser": "legacy",
-        "document_kind": "doc",
-            "path": _display_path(tmp_path, "legacy.doc"),
-        "readonly": True,
-    }
+    assert "LibreOffice" in result.output
+    assert "--convert-to docx" in result.output
+    assert "python-docx" in result.output

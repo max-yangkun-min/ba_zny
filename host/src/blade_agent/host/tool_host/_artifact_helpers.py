@@ -14,7 +14,8 @@ _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
 _PRESENTATION_EXTENSIONS = frozenset({".pptx", ".ppt", ".pptm"})
 _BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | _PRESENTATION_EXTENSIONS | frozenset({".pdf"})
 _IMAGE_MAX_DIMENSION = 1280
-_PDF_IMAGE_PREVIEW_MAX_PAGES = 6
+_PDF_IMAGE_PREVIEW_MAX_PAGES = 2
+_PDF_IMAGE_PREVIEW_MAX_BASE64_BYTES = 384 * 1024
 
 
 def resize_image(
@@ -152,13 +153,32 @@ def render_pdf_pages_as_data_urls(
         page_indices = _parse_pdf_page_indices(pages, total_pages=total_pages)
         page_indices = page_indices[:_PDF_IMAGE_PREVIEW_MAX_PAGES]
         urls: list[str] = []
-        for index in page_indices:
+        remaining_budget = _PDF_IMAGE_PREVIEW_MAX_BASE64_BYTES
+        for position, index in enumerate(page_indices):
             page = doc[index]
             pix = page.get_pixmap(alpha=False)
             png_bytes = pix.tobytes("png")
-            resized_bytes, mime_type, _, _ = resize_image(png_bytes, f"{file_path.name}.png")
-            encoded = base64.b64encode(resized_bytes).decode("ascii")
-            urls.append(f"data:{mime_type};base64,{encoded}")
+            remaining_pages = len(page_indices) - position
+            page_budget = remaining_budget // max(remaining_pages, 1)
+            encoded = _encode_pdf_page_preview(png_bytes, page_budget)
+            if encoded is None:
+                break
+            urls.append(f"data:image/jpeg;base64,{encoded}")
+            remaining_budget -= len(encoded)
         return urls, total_pages
     finally:
         doc.close()
+
+
+def _encode_pdf_page_preview(raw: bytes, base64_budget: int) -> str | None:
+    image = Image.open(io.BytesIO(raw)).convert("RGB")
+    for dimension in (1280, 1024, 800, 640, 480):
+        candidate = image.copy()
+        candidate.thumbnail((dimension, dimension), Image.Resampling.LANCZOS)
+        for quality in (80, 70, 60, 50, 40):
+            buffer = io.BytesIO()
+            candidate.save(buffer, format="JPEG", quality=quality, optimize=True)
+            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+            if len(encoded) <= base64_budget:
+                return encoded
+    return None
