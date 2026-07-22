@@ -8,4 +8,5 @@ local_skills:
   - agent_board
   - product-design
   - functional-test
+  - deploy
 imported_skills: []

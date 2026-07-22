@@ -1,0 +1,170 @@
+"""软件工厂 → blade-os 的 compose 部署 REST 路由。
+
+deploy skill 在沙盒容器里用现成的 ``$BLADE_API_URL``/``$BLADE_API_TOKEN``
+(会话级凭证)回调这里；server 端再用它私有的 ``BLADE_OS_SERVICE_TOKEN``
+转发给 blade-os。沙盒本身从不接触 blade-os 的 service token——见
+``blade_agent.services.blade_os_client``。
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+
+from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START, _is_port_available
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth, get_publish_service
+from blade_agent.services.app_publish import PublishError, PublishService
+
+router = APIRouter(prefix="/api/deploy-to-os", tags=["deploy-to-os"])
+logger = logging.getLogger(__name__)
+
+_ACTIONS = {"stop", "start", "retry"}
+
+
+class DeployToOSRequest(BaseModel):
+    session_id: str
+    app_name: str
+    app_dir: str | None = None
+    working_dir: str | None = None
+    title: str | None = None
+
+
+def _http_error(exc: PublishError) -> HTTPException:
+    message = str(exc)
+    status_code = 403 if "无权" in message else 400
+    if "不存在" in message or "尚未部署" in message or "未找到" in message:
+        status_code = 404
+    return HTTPException(status_code=status_code, detail=message)
+
+
+def _unexpected_error(action: str, exc: Exception) -> HTTPException:
+    logger.exception("deploy-to-os %s failed", action)
+    message = str(exc).strip() or exc.__class__.__name__
+    return HTTPException(status_code=500, detail=f"{action}失败：{message}")
+
+
+@router.post("")
+async def deploy_to_os(
+    body: DeployToOSRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.deploy_to_blade_os(
+            session_id=body.session_id,
+            user_id=auth.user_id,
+            app_name=body.app_name,
+            app_dir=body.app_dir,
+            working_dir=body.working_dir,
+            title=body.title,
+            username=auth.username,
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("部署到 Blade OS", exc) from exc
+
+
+@router.get("/allocate-port")
+async def allocate_deploy_port(
+    start: int = Query(DEPLOY_PORT_START, ge=1, le=65535),
+    end: int = Query(DEPLOY_PORT_END, ge=1, le=65535),
+    _auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, int]:
+    """在 [start, end] 里挑一个当前真的能 bind 的宿主端口,给 deploy skill 生成
+    docker-compose.yaml 之前用——不用再靠 agent 自己瞎猜端口号、撞了再改。
+
+    这里跟老版 ``blade deploy`` CLI(``DeployManager``)复用同一份探测逻辑
+    ``_is_port_available``:真做 socket bind 测试,不是查数据库/内存记录。server
+    进程(box-ba)本身是 host 网络模式,直接坐在宿主机网络栈上——跟 blade-os 实际
+    发布容器端口时用的是同一台机器,这里测出来的结果才是准的(blade-os、
+    blade-agent、blade-hub 本来就部署在同一台机器上,不存在"测的是另一台机器"
+    这个问题)。
+
+    路由必须写在 ``/{session_id}`` 之前——不然 "allocate-port" 会被当成
+    session_id 吃掉。
+    """
+    if start > end:
+        raise HTTPException(status_code=422, detail="start 不能大于 end")
+    candidates = list(range(start, end + 1))
+    random.shuffle(candidates)  # 打乱顺序,减少并发下都挑中同一个口的概率
+    for port in candidates:
+        if _is_port_available(port):
+            return {"port": port}
+    raise HTTPException(status_code=409, detail=f"[{start}, {end}] 范围内没有可用端口")
+
+
+@router.get("/{session_id}")
+async def get_deploy_to_os(
+    session_id: str,
+    app_name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.get_blade_os_deploy(
+            session_id=session_id, user_id=auth.user_id, app_name=app_name,
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("查询 Blade OS 部署状态", exc) from exc
+
+
+@router.get("/{session_id}/logs")
+async def get_deploy_to_os_logs(
+    session_id: str,
+    app_name: str,
+    tail: int = 200,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.get_blade_os_deploy_logs(
+            session_id=session_id, user_id=auth.user_id, app_name=app_name, tail=tail,
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("获取 Blade OS 部署日志", exc) from exc
+
+
+@router.post("/{session_id}/{action}")
+async def deploy_to_os_action(
+    session_id: str,
+    action: str,
+    app_name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    if action not in _ACTIONS:
+        raise HTTPException(status_code=404, detail="unsupported action")
+    try:
+        return await service.blade_os_deploy_action(
+            session_id=session_id, user_id=auth.user_id, app_name=app_name, action=action,
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error(f"{action} Blade OS 部署", exc) from exc
+
+
+@router.delete("/{session_id}")
+async def delete_deploy_to_os(
+    session_id: str,
+    app_name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.blade_os_deploy_action(
+            session_id=session_id, user_id=auth.user_id, app_name=app_name, action="delete",
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("拆除 Blade OS 部署", exc) from exc

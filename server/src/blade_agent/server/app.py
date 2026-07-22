@@ -58,6 +58,7 @@ from .routes import (
     admin_model_config,
     admin_env,
     api_keys,
+    blade_os_deploy,
     config,
     daemon,
     env,
@@ -805,6 +806,7 @@ def create_app(
     app.include_router(stats.router)
     app.include_router(observability.router)
     app.include_router(published_apps.router)
+    app.include_router(blade_os_deploy.router)
     app.include_router(prod_solution.router)
     app.include_router(prod_agents.router)
     app.include_router(prod_users.router)
