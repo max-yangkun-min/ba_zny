@@ -136,7 +136,7 @@ class BladeOsClient:
             "POST",
             "/api/v1/services/managed/upload",
             files={"file": ("deploy.zip", archive, "application/zip")},
-            data=data,
+            form_data=data,
             timeout=_UPLOAD_TIMEOUT,
         )
 
@@ -187,7 +187,7 @@ class BladeOsClient:
         *,
         json: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
-        data: dict[str, Any] | None = None,
+        form_data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         timeout: float | None = None,
     ) -> BladeOsResult:
@@ -199,7 +199,7 @@ class BladeOsClient:
                 transport=self._transport,
             ) as client:
                 response = await client.request(
-                    method, path, headers=headers, json=json, files=files, data=data, params=params,
+                    method, path, headers=headers, json=json, files=files, data=form_data, params=params,
                 )
         except httpx.HTTPError as exc:
             logger.warning("Blade OS request failed: method=%s path=%s error=%s", method, path, exc)
