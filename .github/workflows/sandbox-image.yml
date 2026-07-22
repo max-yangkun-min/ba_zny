@@ -87,6 +87,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # amd64 hosted runner 预装了本构建不使用的 Android、GHC、CodeQL 和 .NET SDK。
+      # 沙盒最终镜像较大，BuildKit 解包和导出镜像时需要额外临时空间；保留这些
+      # 预装工具会耗尽 runner 磁盘，甚至导致 Actions worker 无法写入自身日志。
+      - name: Free disk space for sandbox build
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/dotnet
+          df -h /
+
       - uses: docker/setup-buildx-action@v3
         with:
           name: blade-sandbox-${{ matrix.arch }}
