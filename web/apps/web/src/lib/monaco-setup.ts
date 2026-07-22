@@ -1,13 +1,19 @@
 import { loader } from "@monaco-editor/react"
 import * as monaco from "monaco-editor"
+import cssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker"
+import htmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
+import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker"
+import typescriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker"
+import { createMonacoWorker } from "@/lib/monaco-worker-routing"
 
 /**
  * Monaco 默认通过 jsdelivr CDN 拉取自己的运行时；本项目部署在离线环境，
  * 必须改用打包进产物的本地 monaco（见 CLAUDE.md 的「禁止外部 CDN」约束）。
  *
- * 只注册 editor.worker：语法高亮（Monarch 分词）在主线程完成，
- * 其余 language worker 只服务于 IntelliSense/诊断，只读预览用不到。
+ * Monaco 会按模型语言自动请求诊断、提示等语言能力，即使编辑器是只读的。
+ * 因此必须按 language label 返回匹配的 worker；统一返回 editor.worker 会导致
+ * TypeScript 等语言请求缺少 requestHandler，并产生未处理的 Promise rejection。
  *
  * 体积说明：barrel 引入会把全部内置语言打进 MonacoCodeView 的懒加载 chunk
  * （~3.6MB，gzip ~0.9MB），只在首次打开代码文件时下载、之后走缓存；
@@ -62,7 +68,14 @@ export function setupMonaco() {
   configured = true
 
   ;(self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
-    getWorker: () => new editorWorker(),
+    getWorker: (_moduleId: string, label: string) =>
+      createMonacoWorker(label, {
+        editor: editorWorker,
+        json: jsonWorker,
+        css: cssWorker,
+        html: htmlWorker,
+        typescript: typescriptWorker,
+      }),
   }
 
   loader.config({ monaco })
