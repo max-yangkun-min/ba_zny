@@ -2984,6 +2984,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/deploy-to-os": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deploy To Os */
+        post: operations["deploy_to_os_api_deploy_to_os_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/deploy-to-os/allocate-port": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Allocate Deploy Port
+         * @description 在 [start, end] 里挑一个当前真的能 bind 的宿主端口,给 deploy skill 生成
+         *     docker-compose.yaml 之前用——不用再靠 agent 自己瞎猜端口号、撞了再改。
+         *
+         *     这里跟老版 ``blade deploy`` CLI(``DeployManager``)复用同一份探测逻辑
+         *     ``_is_port_available``:真做 socket bind 测试,不是查数据库/内存记录。server
+         *     进程(box-ba)本身是 host 网络模式,直接坐在宿主机网络栈上——跟 blade-os 实际
+         *     发布容器端口时用的是同一台机器,这里测出来的结果才是准的(blade-os、
+         *     blade-agent、blade-hub 本来就部署在同一台机器上,不存在"测的是另一台机器"
+         *     这个问题)。
+         *
+         *     路由必须写在 ``/{session_id}`` 之前——不然 "allocate-port" 会被当成
+         *     session_id 吃掉。
+         */
+        get: operations["allocate_deploy_port_api_deploy_to_os_allocate_port_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/deploy-to-os/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Deploy To Os */
+        get: operations["get_deploy_to_os_api_deploy_to_os__session_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Deploy To Os */
+        delete: operations["delete_deploy_to_os_api_deploy_to_os__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/deploy-to-os/{session_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Deploy To Os Logs */
+        get: operations["get_deploy_to_os_logs_api_deploy_to_os__session_id__logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/deploy-to-os/{session_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deploy To Os Action */
+        post: operations["deploy_to_os_action_api_deploy_to_os__session_id___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prod_solution": {
         parameters: {
             query?: never;
@@ -5427,6 +5527,19 @@ export interface components {
             viewport?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** DeployToOSRequest */
+        DeployToOSRequest: {
+            /** Session Id */
+            session_id: string;
+            /** App Name */
+            app_name: string;
+            /** App Dir */
+            app_dir?: string | null;
+            /** Working Dir */
+            working_dir?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /** EnsureFromRegistryRequest */
         EnsureFromRegistryRequest: {
@@ -12858,6 +12971,207 @@ export interface operations {
             header?: never;
             path: {
                 session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deploy_to_os_api_deploy_to_os_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeployToOSRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    allocate_deploy_port_api_deploy_to_os_allocate_port_get: {
+        parameters: {
+            query?: {
+                start?: number;
+                end?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_deploy_to_os_api_deploy_to_os__session_id__get: {
+        parameters: {
+            query: {
+                app_name: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_deploy_to_os_api_deploy_to_os__session_id__delete: {
+        parameters: {
+            query: {
+                app_name: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_deploy_to_os_logs_api_deploy_to_os__session_id__logs_get: {
+        parameters: {
+            query: {
+                app_name: string;
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deploy_to_os_action_api_deploy_to_os__session_id___action__post: {
+        parameters: {
+            query: {
+                app_name: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+                action: string;
             };
             cookie?: never;
         };

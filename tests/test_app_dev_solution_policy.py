@@ -14,14 +14,14 @@ def test_app_dev_role_keeps_workflow_and_product_design_skills() -> None:
         (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
     )
 
-    assert role["local_skills"] == ["agent_board", "product-design", "functional-test"]
+    assert role["local_skills"] == ["agent_board", "product-design", "functional-test", "deploy"]
     assert role["imported_skills"] == []
 
 
 def test_app_dev_has_no_unreferenced_local_skills() -> None:
     skill_dirs = {path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()}
 
-    assert skill_dirs == {"agent_board", "product-design", "functional-test"}
+    assert skill_dirs == {"agent_board", "product-design", "functional-test", "deploy"}
 
 
 def test_app_dev_functional_test_skill_requires_business_evidence() -> None:
