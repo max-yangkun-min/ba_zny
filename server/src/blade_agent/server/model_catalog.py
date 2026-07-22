@@ -155,6 +155,8 @@ def build_effective_catalog(
             if capabilities is not None
             else 0
         )
+        if settings.service_config.context_window > 0:
+            context_window = settings.service_config.context_window
         if override is not None and override.context_window is not None:
             context_window = override.context_window
         models.append(

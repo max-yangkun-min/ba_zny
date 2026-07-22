@@ -127,6 +127,45 @@ def test_catalog_keeps_all_non_asr_models_and_merges_sparse_overrides() -> None:
     assert vision.overridden is True
 
 
+def test_catalog_context_window_priority_is_default_then_gateway_then_explicit() -> None:
+    capabilities = ExtractedModels(
+        ids=["gateway/a", "gateway/b"],
+        context_window_by_id={
+            "gateway/a": 225000,
+            "gateway/b": 225000,
+        },
+    )
+    discovered_catalog = build_effective_catalog(
+        RuntimeModelSettings(
+            service_config=EngineConfig(model="gateway/a", context_window=0),
+            auth_mode="current_user",
+        ),
+        capabilities,
+    )
+    discovered = discovered_catalog.get("gateway/a")
+    assert discovered is not None
+    assert discovered.context_window == 225000
+
+    explicit_catalog = build_effective_catalog(
+        RuntimeModelSettings(
+            service_config=EngineConfig(model="gateway/a", context_window=128000),
+            auth_mode="current_user",
+            model_overrides=(
+                RuntimeModelOverride("gateway/b", context_window=64000),
+            ),
+        ),
+        capabilities,
+    )
+
+    gateway_default = explicit_catalog.get("gateway/a")
+    assert gateway_default is not None
+    assert gateway_default.context_window == 128000
+
+    user_overridden = explicit_catalog.get("gateway/b")
+    assert user_overridden is not None
+    assert user_overridden.context_window == 64000
+
+
 def test_default_priority_and_stale_user_preference_cleanup() -> None:
     settings = RuntimeModelSettings(
         service_config=EngineConfig(model="gateway/b"),
