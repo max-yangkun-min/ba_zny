@@ -37,6 +37,8 @@ type browserCommandResp struct {
 type browserScreenshotMetadata struct {
 	ScreenshotWidth  float64 `json:"screenshot_width"`
 	ScreenshotHeight float64 `json:"screenshot_height"`
+	DisplayedWidth   float64 `json:"displayed_width,omitempty"`
+	DisplayedHeight  float64 `json:"displayed_height,omitempty"`
 	ViewportWidth    float64 `json:"viewport_width"`
 	ViewportHeight   float64 `json:"viewport_height"`
 	DevicePixelRatio float64 `json:"device_pixel_ratio,omitempty"`
@@ -584,6 +586,27 @@ func renderBrowserReadSummary(summary map[string]any) string {
 	if activeRegion, _ := summary["active_region"].(string); strings.TrimSpace(activeRegion) != "" {
 		parts = append(parts, "当前区域："+strings.TrimSpace(activeRegion))
 	}
+	if focused, ok := summary["focused_editable"].(map[string]any); ok {
+		label := strings.TrimSpace(fmt.Sprint(focused["label"]))
+		role := strings.TrimSpace(fmt.Sprint(focused["role"]))
+		if label == "<nil>" {
+			label = ""
+		}
+		if role == "<nil>" {
+			role = ""
+		}
+		if label != "" {
+			parts = append(parts, "当前输入焦点："+label)
+		} else if role != "" {
+			parts = append(parts, "当前输入焦点："+role)
+		}
+	}
+	if hasContentAbove, _ := summary["has_content_above"].(bool); hasContentAbove {
+		parts = append(parts, "页面上方还有内容")
+	}
+	if hasContentBelow, _ := summary["has_content_below"].(bool); hasContentBelow {
+		parts = append(parts, "页面下方还有内容")
+	}
 	if pageBusy, _ := summary["page_busy"].(bool); pageBusy {
 		parts = append(parts, "页面有生成/处理中信号")
 	}
@@ -628,24 +651,22 @@ func formatSummaryStringList(values []any, limit int) string {
 }
 
 func renderBrowserScreenshotCoordinateHint(data map[string]any) string {
-	width := formatSummaryNumber(data["screenshot_width"])
-	height := formatSummaryNumber(data["screenshot_height"])
+	displayedWidth := formatSummaryNumber(data["displayed_width"])
+	displayedHeight := formatSummaryNumber(data["displayed_height"])
 	viewportWidth := formatSummaryNumber(data["viewport_width"])
 	viewportHeight := formatSummaryNumber(data["viewport_height"])
-	dpr := formatSummaryNumber(data["device_pixel_ratio"])
-	if width == "<nil>" || height == "<nil>" || viewportWidth == "<nil>" || viewportHeight == "<nil>" {
+	if viewportWidth == "<nil>" || viewportHeight == "<nil>" {
 		return ""
 	}
-	if dpr == "<nil>" {
-		dpr = "1"
+	if displayedWidth == "<nil>" || displayedHeight == "<nil>" {
+		return "截图坐标：读图上像素坐标后，用 blade browser click --x/--y --screenshot-coordinates --expect-text 点击，CLI 会换算为 viewport 坐标。优先用 read → click --ref。\n"
 	}
 	return fmt.Sprintf(
-		"截图坐标：blade browser click --x/--y 使用网页 viewport CSS pixel。\n本次截图原始尺寸：%sx%s；viewport：%sx%s；devicePixelRatio：%s。\n如果后续 Read 工具显示图片被缩放，请先把缩放图坐标换算回本次截图原始尺寸，再按 screenshot 到 viewport 的比例换算成 viewport 坐标后再点击。\n",
-		width,
-		height,
+		"截图坐标：读图上像素坐标后，用 blade browser click --x/--y --screenshot-coordinates --expect-text 点击，CLI 会用截图元数据换算为 viewport 坐标。\n本次图片显示尺寸：%sx%s（与 Read 看到的一致）；viewport：%sx%s。优先用 read → click --ref；截图坐标用于无语义控件（canvas 等）。\n",
+		displayedWidth,
+		displayedHeight,
 		viewportWidth,
 		viewportHeight,
-		dpr,
 	)
 }
 
@@ -676,9 +697,13 @@ func browserScreenshotMetadataFromData(data map[string]any) (browserScreenshotMe
 		return browserScreenshotMetadata{}, false
 	}
 	dpr, _ := browserNumber(data["device_pixel_ratio"])
+	displayedWidth, _ := browserNumber(data["displayed_width"])
+	displayedHeight, _ := browserNumber(data["displayed_height"])
 	return browserScreenshotMetadata{
 		ScreenshotWidth:  screenshotWidth,
 		ScreenshotHeight: screenshotHeight,
+		DisplayedWidth:   displayedWidth,
+		DisplayedHeight:  displayedHeight,
 		ViewportWidth:    viewportWidth,
 		ViewportHeight:   viewportHeight,
 		DevicePixelRatio: dpr,
@@ -822,7 +847,7 @@ func newBrowserClickCmd() *cobra.Command {
 	var fromImageWidth, fromImageHeight int
 	var expectedText string
 	var allowUnknownTarget bool
-	var viewportCoordinatesConfirmed bool
+	var screenshotCoordinates bool
 	var description string
 	c := &cobra.Command{
 		Use:   "click",
@@ -833,10 +858,10 @@ func newBrowserClickCmd() *cobra.Command {
 			if ref != "" {
 				cmdArgs["ref"] = ref
 			} else if cmd.Flags().Changed("x") && cmd.Flags().Changed("y") {
-				if err := validateBrowserCoordinateClick(expectedText, allowUnknownTarget, viewportCoordinatesConfirmed, fromImageWidth, fromImageHeight); err != nil {
+				if err := validateBrowserCoordinateClick(expectedText, allowUnknownTarget); err != nil {
 					return err
 				}
-				clickX, clickY, err := browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight)
+				clickX, clickY, err := browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight, screenshotCoordinates)
 				if err != nil {
 					return err
 				}
@@ -859,54 +884,57 @@ func newBrowserClickCmd() *cobra.Command {
 	c.Flags().StringVar(&ref, "ref", "", "元素引用（read 输出中的 ref_xxx）")
 	c.Flags().IntVar(&x, "x", 0, "点击横坐标")
 	c.Flags().IntVar(&y, "y", 0, "点击纵坐标")
-	c.Flags().IntVar(&fromImageWidth, "from-image-width", 0, "x/y 来自 Read 缩放图时，填写该图显示宽度，CLI 自动换算为 viewport 坐标")
-	c.Flags().IntVar(&fromImageHeight, "from-image-height", 0, "x/y 来自 Read 缩放图时，填写该图显示高度，CLI 自动换算为 viewport 坐标")
+	c.Flags().IntVar(&fromImageWidth, "from-image-width", 0, "手动覆盖截图显示宽度（会启用截图坐标换算）")
+	c.Flags().IntVar(&fromImageHeight, "from-image-height", 0, "手动覆盖截图显示高度（会启用截图坐标换算）")
 	c.Flags().StringVar(&expectedText, "expect-text", "", "坐标点击前要求命中元素或最近可点击元素包含该文本")
 	c.Flags().BoolVar(&allowUnknownTarget, "allow-unknown-target", false, "显式允许没有目标文本的坐标点击；仅用于无法提供业务文本的低风险目标")
-	c.Flags().BoolVar(&viewportCoordinatesConfirmed, "viewport-coordinates-confirmed", false, "确认 x/y 已是 viewport CSS pixel；截图后使用裸坐标时必须显式声明")
+	c.Flags().BoolVar(&screenshotCoordinates, "screenshot-coordinates", false, "x/y 来自最近一次截图；使用截图元数据换算为 viewport 坐标")
 	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
 }
 
-func validateBrowserCoordinateClick(expectedText string, allowUnknownTarget bool, viewportCoordinatesConfirmed bool, fromImageWidth, fromImageHeight int) error {
+func validateBrowserCoordinateClick(expectedText string, allowUnknownTarget bool) error {
 	if strings.TrimSpace(expectedText) == "" && !allowUnknownTarget {
 		return client.NewInputError("坐标点击需要 --expect-text <目标文字>，让插件在点击前校验命中目标；如果确实没有可描述目标，才显式使用 --allow-unknown-target")
-	}
-	hasImageWidth := fromImageWidth > 0
-	hasImageHeight := fromImageHeight > 0
-	if hasImageWidth || hasImageHeight || viewportCoordinatesConfirmed {
-		return nil
-	}
-	if _, err := os.Stat(browserLastScreenshotMetadataPath); err == nil {
-		return client.NewInputError("检测到最近浏览器截图坐标元数据。若 x/y 来自 Read 缩放图，请使用 --from-image-width 和 --from-image-height 让 CLI 换算；若 x/y 已确认是 viewport CSS pixel，请加 --viewport-coordinates-confirmed")
 	}
 	return nil
 }
 
-func browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight int) (int, int, error) {
+// browserClickCoordinatesFromFlags 把 click --x/--y 换算为 viewport CSS pixel 坐标。
+//   - 默认：x/y 是 viewport CSS pixel（如 read 输出的 rect/point），不受历史截图状态影响。
+//   - --screenshot-coordinates：x/y 来自最近截图，按 displayed 尺寸换算为 viewport。
+//   - --from-image-*：显式启用截图坐标换算，并手动覆盖截图显示尺寸。
+func browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight int, screenshotCoordinates bool) (int, int, error) {
 	hasImageWidth := fromImageWidth > 0
 	hasImageHeight := fromImageHeight > 0
 	if hasImageWidth != hasImageHeight {
 		return 0, 0, client.NewInputError("--from-image-width 和 --from-image-height 必须同时提供")
 	}
-	if !hasImageWidth {
+	if !screenshotCoordinates && !hasImageWidth {
 		return x, y, nil
 	}
 	raw, err := os.ReadFile(browserLastScreenshotMetadataPath)
 	if err != nil {
-		return 0, 0, client.NewInputError("缺少最近截图坐标元数据；请先运行 blade browser screenshot，再用 --from-image-width/--from-image-height 换算缩放图坐标")
+		return 0, 0, client.NewInputError("缺少最近截图坐标元数据；请先运行 blade browser screenshot，再使用 --screenshot-coordinates")
 	}
 	var meta browserScreenshotMetadata
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return 0, 0, client.NewInputError("最近截图坐标元数据不可读；请重新运行 blade browser screenshot")
 	}
-	if meta.ScreenshotWidth <= 0 || meta.ScreenshotHeight <= 0 || meta.ViewportWidth <= 0 || meta.ViewportHeight <= 0 {
+	if meta.ViewportWidth <= 0 || meta.ViewportHeight <= 0 {
 		return 0, 0, client.NewInputError("最近截图坐标元数据不完整；请重新运行 blade browser screenshot")
 	}
-	rawX := float64(x) * meta.ScreenshotWidth / float64(fromImageWidth)
-	rawY := float64(y) * meta.ScreenshotHeight / float64(fromImageHeight)
-	clickX := int(math.Round(rawX * meta.ViewportWidth / meta.ScreenshotWidth))
-	clickY := int(math.Round(rawY * meta.ViewportHeight / meta.ScreenshotHeight))
+	// image 尺寸 = 模型读坐标所依据的图宽高。默认取 displayed（扩展已把最长边压到 ≤1280、host 不再二次缩放）；
+	// --from-image-* 手动覆盖。
+	imageWidth, imageHeight := meta.DisplayedWidth, meta.DisplayedHeight
+	if hasImageWidth {
+		imageWidth, imageHeight = float64(fromImageWidth), float64(fromImageHeight)
+	}
+	if imageWidth <= 0 || imageHeight <= 0 {
+		return 0, 0, client.NewInputError("最近截图元数据缺少显示尺寸（displayed_width/height）；请重新运行 blade browser screenshot，或用 --from-image-width/--from-image-height 提供图上尺寸")
+	}
+	clickX := int(math.Round(float64(x) * meta.ViewportWidth / imageWidth))
+	clickY := int(math.Round(float64(y) * meta.ViewportHeight / imageHeight))
 	return clickX, clickY, nil
 }
 

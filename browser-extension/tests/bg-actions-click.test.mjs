@@ -75,4 +75,19 @@ await check("rejectIfBladeOverlayAt 透传脚本结果", async () => {
   assert.equal(r.code, "blade_control_overlay");
 });
 
+await check("ref 点击：元素瞬时不可交互 → 轮询重试而非甩回，随后派发（治 H1）", async () => {
+  // getElementCoords 依次返回：淡入中不可命中(error) → 可交互坐标 → H5 复核坐标。
+  scriptQueue = [
+    [{ result: { error: "not clickable", code: "element_not_clickable" } }],
+    [{ result: { x: 50, y: 60 } }],
+    [{ result: { x: 50, y: 60 } }],
+  ];
+  const r = await executeClick(1, { ref_id: "ref_7" });
+  assert.equal(r.success, true);
+  const evs = mouseEvents();
+  assert.deepEqual(evs.map((e) => e.params.type), ["mouseMoved", "mousePressed", "mouseReleased"]);
+  assert.equal(evs[1].params.x, 50);
+  assert.equal(evs[1].params.y, 60);
+});
+
 console.log(`\nbg-actions-click: ${passed} 项全部通过`);

@@ -304,7 +304,12 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
             onCommand={(commandId) => {
               if (commandId === "stop-control" && sessionId) void unbindSession(sessionId)
             }}
-            classNames={{ root: "blade-sidepanel-chat", chatInputRoot: "blade-sidepanel-composer" }}
+            classNames={{
+              root: "blade-sidepanel-chat",
+              assistantText: "blade-sidepanel-assistant-text",
+              userMessage: "blade-sidepanel-user-message",
+              chatInputRoot: "blade-sidepanel-composer",
+            }}
           />
         ) : sessionId ? (
           <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-muted/15 px-5 text-center text-sm text-muted-foreground">

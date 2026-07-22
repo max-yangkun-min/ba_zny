@@ -108,4 +108,34 @@ await check("onDetach 监听清除对应 tab 记录", async () => {
   assert.ok(!debuggerAttached.has(7));
 });
 
+await check("cdp 命令超时 → 主动 detach 并抛 command_timeout（根因 D1）", async () => {
+  await attachDebugger(11);
+  calls.detach.length = 0;
+  // sendCommand 永不 resolve，模拟页面挂起
+  sendImpl = () => new Promise(() => {});
+  await assert.rejects(
+    () => cdp(11, "Page.navigate", {}, { timeout: 30 }),
+    (e) => e.code === "command_timeout",
+  );
+  // 超时后应主动 detach 解锁
+  assert.ok(calls.detach.includes(11));
+  sendImpl = async () => ({ ok: true });
+});
+
+await check("cdp 超时 detach 后不重新 attach 或重发迟到命令", async () => {
+  calls.attach.length = 0;
+  calls.send.length = 0;
+  sendImpl = () => new Promise((_resolve, reject) => {
+    setTimeout(() => reject(new Error("Detached while handling command")), 30);
+  });
+  await assert.rejects(
+    () => cdp(12, "Input.dispatchMouseEvent", {}, { timeout: 10 }),
+    (e) => e.code === "command_timeout",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(calls.send.length, 1);
+  assert.equal(calls.attach.filter((tabId) => tabId === 12).length, 1);
+  sendImpl = async () => ({ ok: true });
+});
+
 console.log(`\nbg-cdp: ${passed} 项全部通过`);

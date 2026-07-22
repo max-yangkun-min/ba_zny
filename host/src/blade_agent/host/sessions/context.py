@@ -372,6 +372,9 @@ class ContextBuilder:
             if isinstance(message, dict):
                 copied = dict(message)
                 copied.pop("_display_content", None)
+                runtime_content = copied.pop("_runtime_content", None)
+                if runtime_content is not None:
+                    copied["content"] = runtime_content
                 entry_id = entry.get("id")
                 if isinstance(entry_id, str) and entry_id in deprecated_ids:
                     copied["content"] = cls._prefix_deprecated(copied.get("content"))

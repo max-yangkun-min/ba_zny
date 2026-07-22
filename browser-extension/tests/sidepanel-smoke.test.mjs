@@ -9,6 +9,7 @@ const manifest = JSON.parse(
   await readFile(path.join(extensionDir, "manifest.json"), "utf8"),
 );
 const background = await readFile(path.join(extensionDir, "background.js"), "utf8");
+const visualIndicator = await readFile(path.join(extensionDir, "visual-indicator.js"), "utf8");
 // background.js 模块化后，部分能力迁到 src/bg/*.js。合并源码用于"能力仍存在于 SW 体系"的断言。
 const bgDir = path.join(extensionDir, "src/bg");
 let backgroundModules = background;
@@ -353,18 +354,18 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /@blade-hq\/agent-kit\/chat[\s\S]*ChatView|ChatView[\s\S]*@blade-hq\/agent-kit\/chat/,
+  /(?:@blade-hq\/agent-kit\/chat|#blade-agent-ui\/components\/chat)[\s\S]*ChatView|ChatView[\s\S]*(?:@blade-hq\/agent-kit\/chat|#blade-agent-ui\/components\/chat)/,
   "sidepanel React shell should reuse the BA agent-kit ChatView instead of owning a separate chat surface",
 );
-assert.equal(
-  extensionPackageJson?.scripts?.build,
-  "vite build",
+assert.match(
+  extensionPackageJson?.scripts?.build ?? "",
+  /vite build/,
   "browser extension should have a Vite build that bundles the React sidepanel locally",
 );
-assert.equal(
-  extensionPackageJson?.dependencies?.["@blade-hq/agent-kit"],
-  "workspace:*",
-  "browser extension package should depend on the local BA agent-kit package",
+assert.ok(
+  extensionPackageJson?.dependencies?.["@blade-hq/agent-kit"] === "workspace:*" ||
+    /["']#blade-agent-ui["']:[\s\S]*web\/apps\/web\/src\/agent/.test(extensionViteConfig),
+  "browser extension should consume the local first-party agent UI source",
 );
 assert.match(
   extensionViteConfig,
@@ -413,8 +414,8 @@ assert.match(
 );
 assert.match(
   await readFile(path.join(extensionDir, "src/sidepanel/sidepanel-app.css"), "utf8"),
-  /@source "\.\/\*\*\/\*\.\{ts,tsx\}"[\s\S]*@source "\.\.\/\.\.\/\.\.\/web\/packages\/agent-kit\/src\/react"/,
-  "React sidepanel stylesheet should tell Tailwind to scan extension and BA agent-kit chat source files",
+  /@source "\.\/\*\*\/\*\.\{ts,tsx\}"[\s\S]*@source "\.\.\/\.\.\/\.\.\/web\/(?:packages\/agent-kit\/src\/react|apps\/web\/src\/agent)"/,
+  "React sidepanel stylesheet should tell Tailwind to scan extension and first-party agent UI source files",
 );
 assert.match(
   sidepanelChatAdapterTs,
@@ -701,9 +702,24 @@ assert.match(
   "background should keep a short pending agent-action window for new-tab inheritance",
 );
 assert.match(
+  backgroundModules,
+  /items = computeItems\(\)[\s\S]*match = matchOption\(items\)[\s\S]*if \(match\) break/,
+  "custom select polling should wait for the requested option instead of stopping at unrelated options",
+);
+assert.match(
   background,
   /schedulePendingNavigationCleanup[\s\S]*hasPendingOpenedTabCandidate[\s\S]*pendingNavigationActions\.delete/s,
   "background should clear settled pending tab-open actions so manual tabs are not misclassified as agent-opened",
+);
+assert.match(
+  background,
+  /settled_at[\s\S]*USER_PAGE_INTERACTION[\s\S]*occurredAt > pending\.settled_at[\s\S]*pendingNavigationActions\.delete/s,
+  "a real user interaction after an agent action settles should cancel delayed tab takeover",
+);
+assert.match(
+  visualIndicator,
+  /event\.isTrusted[\s\S]*USER_PAGE_INTERACTION[\s\S]*pointerdown[\s\S]*keydown/s,
+  "the page should report trusted pointer and keyboard interactions for tab-takeover attribution",
 );
 assert.match(
   background,
@@ -797,8 +813,8 @@ assert.match(
 );
 assert.match(
   sidepanelChatAdapterTs,
-  /--from-image-width[\s\S]*--from-image-height[\s\S]*--expect-text/,
-  "browser runtime context should tell agents to use code-based scaled screenshot coordinate conversion with target text validation",
+  /--screenshot-coordinates[\s\S]*--expect-text[\s\S]*裸 x\/y 始终是 viewport 坐标/,
+  "browser runtime context should require explicit screenshot coordinates while keeping bare viewport coordinates stable",
 );
 assert.match(
   accessibilityTree,
@@ -809,6 +825,11 @@ assert.match(
   accessibilityTree,
   /function renderOverlaySummaries/,
   "accessibility tree should render overlay_summary blocks before legacy popup summaries",
+);
+assert.match(
+  accessibilityTree,
+  /function isBehaviorEditable[\s\S]*readOnly[\s\S]*aria-readonly/,
+  "accessibility tree should not advertise native or ARIA read-only fields as editable",
 );
 assert.match(
   accessibilityTree,

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import os
-import resource
 import threading
+from types import ModuleType
+
+try:
+    import resource
+except ModuleNotFoundError:
+    resource = None
 
 from fastapi import APIRouter
 
@@ -12,6 +17,16 @@ from blade_agent.host.sandbox.docker import get_docker_client_stats
 from blade_agent.server.sdk_version import version_payload
 
 router = APIRouter(tags=["health"])
+
+
+def _get_fd_limit(resource_module: ModuleType | None = resource) -> dict[str, int] | None:
+    if resource_module is None:
+        return None
+    soft_limit, hard_limit = resource_module.getrlimit(resource_module.RLIMIT_NOFILE)
+    return {
+        "soft": soft_limit,
+        "hard": hard_limit,
+    }
 
 
 @router.get("/api/version")
@@ -43,7 +58,6 @@ def get_health_docker_client_stats() -> dict[str, object]:
 
 @router.get("/api/health/runtime")
 def get_health_runtime() -> dict[str, object]:
-    soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
     fd_count: int | None = None
     fd_dir = "/dev/fd" if os.path.isdir("/dev/fd") else "/proc/self/fd"
     try:
@@ -55,9 +69,6 @@ def get_health_runtime() -> dict[str, object]:
         "ppid": os.getppid(),
         "fd_count": fd_count,
         "fd_dir": fd_dir,
-        "fd_limit": {
-            "soft": soft_limit,
-            "hard": hard_limit,
-        },
+        "fd_limit": _get_fd_limit(),
         "thread_count": threading.active_count(),
     }

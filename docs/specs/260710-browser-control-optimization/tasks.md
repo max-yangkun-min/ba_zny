@@ -6,34 +6,35 @@
 - 每个阶段形成可独立验收的闭环；完成后更新本文件 checkbox 与未覆盖风险。
 - 出现"截图链路两次缩放"相关改动时，扩展、host、CLI 三端约束必须对齐（产图 ≤1280 ↔ host 不再二次缩放 ↔ CLI 用 displayed 尺寸换算）。
 
-- [ ] 1. 扩展截图产出显示尺寸并压到 ≤1280
+- [x] 1. 扩展截图产出显示尺寸并压到 ≤1280
   - `background.js` `executeScreenshot()`：CDP 截图后在 viewport 空间重采样到最长边 ≤ 1280（`createImageBitmap`/`OffscreenCanvas`，高质量重采样）。
   - 响应新增 `displayed_width`、`displayed_height`；保留 `viewport_width/height`、`device_pixel_ratio`、`coordinate_space`。
   - 契约测试：响应含 `displayed_*` 且 ≤1280；坐标空间字段不变。
   - _需求：1, 2_
 
-- [ ] 2. host 对已 ≤1280 的截图不再二次缩放
+- [x] 2. host 对已 ≤1280 的截图不再二次缩放
   - 确认 `_artifact_helpers.py` `resize_image` 对 `w,h ≤ 1280` 直接返回原图（现状即如此，补测试固化）；不改 `_IMAGE_MAX_DIMENSION`。
   - pytest：≤1280 不缩放、>1280 仍缩放；Read 输出文本尺寸提示正确。
   - _需求：2_
 
-- [ ] 3. CLI 用 displayed 尺寸自动换算坐标
+- [x] 3. CLI 用显式截图坐标模式按 displayed 尺寸换算
   - `browserScreenshotMetadata` 增 `DisplayedWidth/DisplayedHeight`；`saveBrowserScreenshotMetadata` 从扩展响应写入；旧 metadata 无该字段时回退 + 提示重截。
-  - `browserClickCoordinatesFromFlags`：截图后 `click --x/--y` 默认用 displayed 尺寸换算 `viewport = image × viewport_width / displayed_width`；`--from-image-width/height` 保留为手动覆盖。
-  - `validateBrowserCoordinateClick`：截图后不再逼二选一；`--viewport-coordinates-confirmed` 收敛为"仅 read 输出的 viewport 坐标"。
-  - `browser_test.go`：自动换算 / 手动覆盖 / 缺元数据 / 恒等（displayed=viewport）/ DPR≠1 一致 等分支。
+  - `browserClickCoordinatesFromFlags`：裸 `click --x/--y` 固定为 viewport；`--screenshot-coordinates` 用 displayed 尺寸换算 `viewport = image × viewport_width / displayed_width`；`--from-image-width/height` 保留为手动覆盖。
+  - 移除易误用的 `--viewport-coordinates-confirmed`，避免坐标空间依赖隐藏截图状态。
+  - `browser_test.go`：裸坐标稳定 / 显式截图换算 / 手动覆盖 / 缺元数据 / 恒等（displayed=viewport）/ DPR≠1 一致 等分支。
   - _需求：1, 2_
 
-- [ ] 4. 提示与文案收敛
-  - 截图 hint 改为"截图坐标直接用图上坐标，CLI 自动换算"。
-  - `--viewport-coordinates-confirmed`、`--from-image-width/height` 帮助文案更新；强调优先 `read → click --ref`。
+- [x] 4. 提示与文案收敛
+  - 截图 hint 改为"截图坐标直接用图上坐标，加 `--screenshot-coordinates` 由 CLI 换算"。
+  - `--screenshot-coordinates`、`--from-image-width/height` 帮助文案更新；强调优先 `read → click --ref`。
   - `skill_header.md` / `blade docs gen-skill` 生成物相应更新。
   - _需求：1, 4_
 
-- [ ] 5. 端到端验收
-  - DPR=1 / DPR=2、窄 viewport（≤1280）/ 宽 viewport（>1280）四组：截图 → 读图上坐标 → `click --x/--y`（不带 flag）命中已知小按钮（`--expect-text` 通过）。
+- [x] 5. 端到端验收（自动化）
+  - DPR=1 / DPR=2、窄 viewport（≤1280）/ 宽 viewport（>1280）四组换算已由 `browser_test.go` 单测覆盖（显式截图换算 / 手动覆盖 / 缺元数据 / 裸坐标透传 / DPR 无关）。
   - 回归 `read → click --ref` 不受影响。
-  - `git diff --check`；运行 CLI / host / 扩展相关测试。
+  - CLI（WSL Go 1.24）/ host（pytest）/ 扩展（node）三端测试全绿。
+  - 待补：真机四组截图点击（需后端 + 扩展 + Chrome，当前受 LLM 网关故障阻塞）。
   - _需求：1, 2, 5, 6_
 
 - [ ] 6.（后续，可拆下一 PR）跨域 iframe 内控件反馈与点击
@@ -45,26 +46,26 @@
 
 > 与第一批正交（第一批改坐标换算，第二批改文本输入模型），共用 `background.js` 但函数不重叠，可同分支分提交或独立 PR。
 
-- [ ] 7. 新增"飞书式"复现 fixture 并锁死回归
-  - `browser-control-fixtures/apps` 加一页：标题在前的规范可编辑元素 + 正文为自研 `contenteditable`（非 `input/textarea/[contenteditable="true"]/.ProseMirror` 直接命中）。
-  - 纳入 `runner/cases.json`：`click(正文) → type` 后断言正文含内容、标题不变。
+- [x] 7. 新增"飞书式"复现 fixture 并锁死回归
+  - 落地方式调整：仓库无 `browser-control-fixtures/runner` harness，改为现有 `bg-*.test.mjs` node 契约测试。
+  - `bg-text-target.test.mjs`：飞书式场景（标题在前 + 自研 contenteditable 正文）断言 `click(正文)` 命中、聚焦标题→`focus_target_mismatch`、标准控件不回归。
   - _需求：4.1, 4.8_
 
-- [ ] 8. 可编辑区识别改为行为信号 + 焦点标注（观察侧）
-  - `accessibility-tree.js`：可编辑性判定用 `isContentEditable` / `role="textbox"` / `aria-multiline` / `contenteditable` 祖先，替代标签白名单。
-  - 快照标注当前拥有光标/焦点的可编辑区。
+- [x] 8. 可编辑区识别改为行为信号 + 焦点标注（观察侧）
+  - `accessibility-tree.js`：新增 `isBehaviorEditable`（`isContentEditable` / `role="textbox"` / `aria-multiline`），`getRole` 把自研 contenteditable 正文暴露为 `textbox`，`isInteractive`/`isTextInputReady` 同步。
+  - `pageSummary` 新增 `focused_editable` 标注当前光标/焦点可编辑区。
   - _需求：4.5, 4.6_
 
-- [ ] 9. `type`/`fill` 切换到光标驱动输入模型（动作侧）
-  - `background.js`：主路径改为"确认 `document.activeElement` 可编辑 → CDP `Input.insertText` + `Input.dispatchKeyEvent`"；`findTextTarget` 白名单降级为兜底。
-  - 退役 `selectNodeContents(target)` 主路径；支持 `click(目标) → type` 序列（光标落点即输入点）。
-  - 加入聚焦位置守卫：聚焦/光标元素 bbox 不在期望目标区时中止并返回 `focus_target_mismatch`。
+- [x] 9. `type` 切换到光标驱动输入模型（动作侧）
+  - `actions/text.js` `executeType`：主路径改为光标驱动——光标已在目标区→CDP `Input.insertText`；聚焦目标区外→`focus_target_mismatch`；目标可编辑→聚焦后输入；非直接可编辑→兜底找内部输入框。退役 `selectNodeContents` 主路径，`clearFirst` 改 CDP Ctrl+A。
+  - 决策逻辑抽为纯函数 `actions/text-target.js`（注入脚本内联同一份、测试锁死）。
+  - 待办：`executeFill` 暂未切（带读回校验、主打标准输入框，回归风险 > 收益，作为后续续做）。
   - _需求：4.1, 4.2, 4.3, 4.4_
 
-- [ ] 10. 第二批端到端验收
-  - 飞书式 fixture：`click(正文) → type` 正文命中、标题不变；焦点错位构造返回 `focus_target_mismatch`。
-  - 回归：react-antd / vue-element-plus 标准输入框 + `click --ref → type/fill` 不变。
-  - 手工：真机飞书文档正文输入不进标题；语雀 / Notion 各抽验一次验证泛化。
+- [x] 10. 第二批端到端验收（自动化）
+  - 飞书式契约测试（`bg-text-target`）：`click(正文)` 命中、焦点错位→`focus_target_mismatch`。
+  - 回归：`bg-actions-text` / `bg-actions-form` 标准输入路径全绿。
+  - 待补：真机飞书 / 语雀 / Notion 手工抽验（当前受 LLM 网关故障阻塞）。
   - _需求：4.1, 4.7, 4.8_
 
 ## 第三批：底层能力系统性加固（需求 5-9）
@@ -75,19 +76,18 @@
 >
 > **验收原则**：每条缺陷尽量映射一个自动化断言（fixture + 契约测试），真机仅作补充。性能改动须过基准 fixture 的预算门槛。
 
-- [ ] 10.5 前置：`background.js` 模块化（第三批开工前必做）
-  - **详细方案见 [background-refactor-plan.md](background-refactor-plan.md)**（目标模块树、函数归属表、状态封装、迁移顺序、安全网）。
-  - 将 4762 行 `background.js` 拆到 `src/bg/`：util/state/cdp/auth/connection/indicators/sidepanel/binding/bot-task/observe/actions*/router，`background.js` 瘦身为仅监听器 + connect 启动。
-  - 唯一技术难点：ES module 不能跨模块重赋值——会被整体重赋值的状态（ws/wsState/authedUser/bindings 等）收进 `state.js` 持有者对象。
-  - 纯重构行为不变；**开工前先补契约测试**（runCommand 分发、纯函数快照、状态封装回归）作安全网，按"叶子先行、入口最后"9 步迁移，每步跑 `node --check`+typecheck+build+测试。
+- [x] 10.5 前置：`background.js` 模块化（已在 main 完成，随 #1239 合入）
+  - `browser-extension/src/bg/` 已建 15 个模块（util/cdp/auth/connection/indicators/geometry/observe/actions*/...），动作层全部抽出，`bg-*.test.mjs` 127+ 项契约测试作安全网。
+  - 详见 [HANDOFF.md](HANDOFF.md)：低风险机械搬迁已收尾，残留有状态控制器（绑定/连接/bot 任务）留"改它时才重构它"（连接层随需求 8、错误诊断随需求 9）。
   - _需求：5, 6, 7, 8, 9（工程前置）_
 
-- [ ] 11. 统一等待/就绪/超时框架（需求 5，根因 A）
-  - `background.js` 新增单一 `waitFor(condition, {timeout, poll})` 原语，替换所有硬编码 `sleep`。
-  - 动作前轮询 actionability（可见+未遮挡+rect 稳定）达成才派发；坐标派发**紧邻前**复核命中点（治 H5 竞态）。
-  - 导航/open 就绪改用 CDP `Page.lifecycleEvent`(load/networkIdle)/`readyState`+mutation；SPA 用 `webNavigation.onHistoryStateUpdated`。
-  - 每个 CDP 调用与动作加 `Promise.race([op, timeout])`；超时 detach + 恢复控制层 + 返回 `command_timeout`。
-  - 自定义下拉选项等待改轮询到出现或超时。
+- [~] 11. 统一等待/就绪/超时框架（需求 5，根因 A）——核心已落，少量延伸项待补
+  - [x] `util.js` 新增单一 `waitFor(condition, {timeout, poll})` + `withTimeout` 原语。
+  - [x] click ref 路径动作前轮询 actionability（可见+未遮挡）达成才派发（治 H1）；坐标派发**紧邻前**复核命中点（ref 重取坐标 / 坐标重 hit-test，治 H5）。
+  - [x] 导航/newtab 就绪改轮询 `tab.status` + `document.readyState=complete`，替代盲 sleep。
+  - [x] `cdp()` 单一封装加超时上界；超时主动 detach 并返回 `command_timeout` 结构化错误（治 D1 死锁）。
+  - [x] 自定义下拉选项等待改轮询到出现或超时（治 M4）。
+  - [ ] 延伸待补：actionability 轮询扩到 type/fill/select；SPA `webNavigation.onHistoryStateUpdated`；frame 路径 H1；其余动画类 sleep 甄别清扫。
   - _需求：5_
 
 - [ ] 12. 语义引擎：规范级 ARIA 库替换手搓语义（需求 6，根因 B/G，**主措施**）

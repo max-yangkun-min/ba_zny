@@ -2,7 +2,7 @@
 
 ## 简介
 
-本设计解决**坐标点击命中不准**：让"从截图上读出的坐标 → 网页真实点击坐标"的换算变成确定性、由系统自动完成，不再依赖模型手工判断缩放比例，也不再依赖易误用的 `--viewport-coordinates-confirmed`。
+本设计解决**坐标点击命中不准**：让"从截图上读出的坐标 → 网页真实点击坐标"的换算变成确定性；智能体显式声明截图坐标来源，系统用元数据完成换算，不再依赖模型手工判断缩放比例，也不让裸坐标语义受隐藏状态影响。
 
 ## 现状链路梳理（问题定位）
 
@@ -40,9 +40,9 @@
 - click(300,310) `--viewport-coordinates-confirmed` → 命中外层 div，被 `--expect-text` 拦下（保护有效）。
 - click(295,285) `--viewport-coordinates-confirmed` → "已点击。命中元素：div … rect=0,56,1411x471"——点在巨大的外层容器上，未命中真实控件。
 
-## 目标架构：单一缩放阶段 + CLI 自动换算
+## 目标架构：单一缩放阶段 + 显式坐标来源
 
-核心思路：**把两次缩放收敛成一次已知缩放，并让 CLI 用元数据自动换算，模型直接用图上坐标。**
+核心思路：**把两次缩放收敛成一次已知缩放；裸坐标固定为 viewport，截图坐标通过显式 flag 触发元数据换算。**
 
 ```
 ① viewport CSS px
@@ -50,8 +50,8 @@
       ▼
 ③ 模型看到的图（= displayed 尺寸；host 因 ≤1280 不再二次缩放）
       ▲
-      │  CLI 自动换算：viewport = image × viewport_width / displayed_width
-      └── click --x/--y（图上坐标，无需 flag）
+      │  CLI 换算：viewport = image × viewport_width / displayed_width
+      └── click --x/--y --screenshot-coordinates（显式截图坐标）
 ```
 
 ### 改动点
@@ -72,16 +72,16 @@
 #### 3. CLI（`browser.go`）
 
 - `browserScreenshotMetadata` 增 `DisplayedWidth/DisplayedHeight`；`saveBrowserScreenshotMetadata` 从扩展响应写入。
-- `browserClickCoordinatesFromFlags`：截图后 `click --x/--y` **默认**用 `displayed_width/height` 自动换算：
+- `browserClickCoordinatesFromFlags`：裸 `click --x/--y` 始终按 viewport CSS px 原样传递；只有显式使用 `--screenshot-coordinates` 时，才用 `displayed_width/height` 换算：
   `viewport_x = round(image_x × viewport_width / displayed_width)`（`displayed_height` 同理）。
 - `--from-image-width/height` 保留为**手动兜底**：当模型看到的是别的缩放图（非最近一次截图）时覆盖 displayed 尺寸。
-- `validateBrowserCoordinateClick`：截图后不再逼模型二选一——默认自动换算即可；`--viewport-coordinates-confirmed` 仅用于"坐标本就是 viewport px（read 的 rect/point）"，文案与校验同步收敛。
-- 若 `displayed_width == viewport_width`（无缩放，如小 viewport），换算为恒等，`--viewport-coordinates-confirmed` 也天然正确。
+- `validateBrowserCoordinateClick`：仍要求 `--expect-text` 或显式风险豁免；坐标空间由 `--screenshot-coordinates` 明确，不读取隐藏状态猜测来源。
+- 若 `displayed_width == viewport_width`（无缩放，如小 viewport），截图坐标换算为恒等。
 
 #### 4. 提示 / 文案（`skill_header.md` / 截图 hint / 命令帮助）
 
-- 截图 hint 从"如后续 Read 缩放请自行换算"改为"**截图坐标直接用图上坐标，CLI 自动换算为网页坐标**"。
-- `--viewport-coordinates-confirmed` 帮助收敛为"仅用于 read 输出的 viewport 坐标"。
+- 截图 hint 从"如后续 Read 缩放请自行换算"改为"**截图坐标直接用图上坐标，并加 `--screenshot-coordinates` 由 CLI 换算**"。
+- CLI 帮助明确裸坐标是 viewport，`--screenshot-coordinates` 才读取最近截图元数据。
 - 强调优先 `read → click --ref`，坐标点击为兜底。
 
 ## 换算正确性推导
@@ -93,27 +93,27 @@ viewport_x = image_x × VW / DW
 ```
 
 - DPR 不出现在最终式 → 需求 1.3 满足。
-- `DW = VW`（无缩放）时 `viewport_x = image_x` → 恒等，`--viewport-coordinates-confirmed` 正确。
+- `DW = VW`（无缩放）时 `viewport_x = image_x` → 截图坐标换算为恒等。
 - 与旧公式 `image_x × VW / from_image_width` 一致，只是 `from_image_width` 由元数据 `DW` 自动提供，不再要模型手填。
 
 ## 测试策略
 
 ### 单元 / 静态
 
-- **CLI**（`browser_test.go`）：`browserClickCoordinatesFromFlags` 覆盖——有 displayed 元数据自动换算、`--from-image-width` 覆盖、缺元数据报错、`displayed == viewport` 恒等、DPR≠1 结果与 DPR=1 一致。
+- **CLI**（`browser_test.go`）：`browserClickCoordinatesFromFlags` 覆盖——裸坐标不受截图状态影响、显式截图坐标按 displayed 元数据换算、`--from-image-width` 覆盖、缺元数据报错、`displayed == viewport` 恒等、DPR≠1 结果与 DPR=1 一致。
 - **host**（pytest）：`resize_image` 对 ≤1280 图不缩放；>1280 仍缩放。
 - **扩展**（`*.test.mjs`）：`executeScreenshot` 响应含 `displayed_width/height` 且 ≤1280；契约断言坐标空间字段。
 
 ### 手工验证
 
-- 在 DPR=1 与 DPR=2 两台环境，对一个已知位置的小按钮：截图 → 读图上坐标 → `click --x/--y`（不带 flag）→ 命中该按钮（`--expect-text` 通过）。
+- 在 DPR=1 与 DPR=2 两台环境，对一个已知位置的小按钮：截图 → 读图上坐标 → `click --x/--y --screenshot-coordinates` → 命中该按钮（`--expect-text` 通过）。
 - 宽 viewport（>1280）与窄 viewport（≤1280）各验一次，确认换算都命中。
 - 回归：`read → click --ref` 路径不受影响。
 
 ## 安全与兼容
 
 - 纯坐标换算与截图尺寸调整，不改鉴权、绑定、会话链路。
-- `--from-image-width/height`、`--viewport-coordinates-confirmed` 作为兼容入口保留，旧调用不破。
+- `--from-image-width/height` 作为截图显示尺寸的手动覆盖入口；本功能尚未发布，不保留易误用的 `--viewport-coordinates-confirmed`。
 - 项目未发布，无需向后兼容包袱；若旧 metadata 无 `displayed_*`，CLI 回退到 `screenshot_width`（= 物理尺寸）行为并提示重截，避免误换算。
 
 ## 风险与对策

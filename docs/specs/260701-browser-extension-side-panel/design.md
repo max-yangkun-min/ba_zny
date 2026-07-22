@@ -586,6 +586,19 @@ pnpm --filter @blade/browser-extension build
 
 ## 测试策略
 
+### 侧边栏紧凑样式与运行协议隔离
+
+侧边栏继续复用 `@blade-hq/agent-kit/chat`，仅通过 `.blade-sidepanel` 命名空间和 `ChatView.classNames` 覆盖消息正文、输入编辑器、输入区留白及操作按钮尺寸，避免修改共享组件默认值并影响 BA Web。
+
+浏览器运行协议采用“公开内容与模型内容物理分离”的历史结构：
+
+- `message.content` 和 `_display_content` 保存用户实际输入，供实时投影、历史回放及任何降级消费者展示；
+- `_runtime_content` 仅保存包含运行协议的模型内容，不参与投影；
+- `ContextBuilder` 在构建 LLM 上下文时恢复 `_runtime_content`，随后移除内部字段；
+- 旧历史没有 `_runtime_content` 时继续使用原有 `content`，保持历史兼容。
+
+测试覆盖服务端发送路由的 `display_message` 契约、模型上下文恢复，以及侧边栏构建和静态 smoke 校验。
+
 - **server 单测**：OAuth token 换取/刷新/撤销、session source metadata、Blade group 绑定、跨 session/group/tab 权限校验、高风险动作确认事件落历史
 - **插件单测/静态校验**：side panel 状态机、token refresh、BA URL 修改清理授权、background 与 side panel 消息 schema、绑定 tab 与当前 active tab 不一致时的提示
 - **前端类型检查**：extension-safe client 与 `@bladeai/agent-core` 类型兼容

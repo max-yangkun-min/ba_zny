@@ -54,7 +54,11 @@ input {
 }
 
 .blade-sidepanel [data-testid="chat-message-input"] {
-  font-size: 0.8125rem;
+  min-height: 28px;
+  max-height: 160px;
+  padding: 6px 12px;
+  font-size: 0.75rem;
+  line-height: 1.45;
 }
 
 .blade-sidepanel button,
@@ -70,6 +74,18 @@ input {
     linear-gradient(180deg, hsl(var(--background)) 0%, hsl(var(--muted) / 0.28) 100%);
 }
 
+.blade-sidepanel-assistant-text,
+.blade-sidepanel-assistant-text .chat-prose,
+.blade-sidepanel-user-message .chat-prose {
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+
+.blade-sidepanel-assistant-text .chat-prose :where(p, li),
+.blade-sidepanel-user-message .chat-prose :where(p, li) {
+  line-height: inherit;
+}
+
 .blade-sidepanel-chat [data-radix-scroll-area-viewport],
 .blade-sidepanel-chat [class*="overflow-y-auto"],
 .blade-sidepanel-chat [class*="overflow-auto"] {
@@ -78,8 +94,19 @@ input {
 }
 
 .blade-sidepanel-composer {
+  padding: 8px 12px;
   background: hsl(var(--background));
   box-shadow: 0 -1px 0 hsl(var(--border));
+}
+
+.blade-sidepanel-composer [aria-label="添加内容"],
+.blade-sidepanel-composer [aria-label="帮助"],
+.blade-sidepanel-composer [aria-label="开始语音输入"],
+.blade-sidepanel-composer [aria-label="语音输入未开启"],
+.blade-sidepanel-composer [aria-label="发送消息"],
+.blade-sidepanel-composer [aria-label="停止生成"] {
+  width: 32px;
+  height: 32px;
 }
 
 .blade-settings-layer {

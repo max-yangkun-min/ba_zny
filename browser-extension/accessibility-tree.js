@@ -94,7 +94,37 @@
     "aside",
   ]);
 
+  // 可编辑性靠行为信号识别，而非标签白名单（需求 4.5）：
+  // isContentEditable 由浏览器沿祖先链计算，覆盖飞书/语雀/Notion 等自研 contenteditable 正文；
+  // role=textbox/searchbox、aria-multiline 覆盖用 ARIA 声明的自定义编辑器。
+  function isBehaviorEditable(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (
+      el.disabled ||
+      el.readOnly ||
+      el.getAttribute?.("aria-disabled") === "true" ||
+      el.getAttribute?.("aria-readonly") === "true"
+    ) return false;
+    if (el.getAttribute?.("contenteditable") === "false") return false;
+    const tag = el.tagName?.toLowerCase?.() || "";
+    if (tag === "textarea") return true;
+    if (tag === "input") {
+      const type = (el.getAttribute("type") || "text").toLowerCase();
+      return !["hidden", "button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color"].includes(type);
+    }
+    const role = el.getAttribute?.("role");
+    if (role === "textbox" || role === "searchbox") return true;
+    if (el.getAttribute?.("aria-multiline") === "true") return true;
+    if (el.isContentEditable) return true;
+    return false;
+  }
+
   function getRole(el) {
+    // 主措施（需求 6.1）：规范级 ARIA 角色优先，覆盖 slider/spinbutton 等手搓映射盲区、穿透 input[type]。
+    // 引擎缺失（bundle 未加载）或仅得 generic 时，回退到显式 role / 行为信号 / TAG_ROLE_MAP。
+    const spec = globalThis.__bladeAria?.role?.(el);
+    if (spec && spec !== "generic") return spec;
+
     const explicit = el.getAttribute("role");
     if (explicit) return explicit;
 
@@ -103,7 +133,18 @@
       const type = el.getAttribute("type") || "text";
       return INPUT_TYPE_ROLE[type] || "textbox";
     }
-    return TAG_ROLE_MAP[tag] || "generic";
+    // 自研 contenteditable 正文无标准标签/角色，用行为信号暴露为可输入目标
+    if (isBehaviorEditable(el)) return "textbox";
+    return spec || TAG_ROLE_MAP[tag] || "generic";
+  }
+
+  // 无可访问名的 canvas / 大面积纯视觉区：无 AX 语义，作为占位节点入快照并标 needs_visual，
+  // 提示智能体改走视觉引擎（截图 + 坐标），不得静默漏掉（需求 6.7 / 9.6）。
+  function isNeedsVisualCandidate(el) {
+    if (el.tagName?.toLowerCase?.() !== "canvas") return false;
+    if (getLabel(el)) return false; // 有 aria-label 的 canvas 走图表 summary
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 40 && rect.height >= 40;
   }
 
   function isSensitive(el) {
@@ -134,6 +175,13 @@
       const selected =
         el.querySelector("option[selected]") || el.options[el.selectedIndex];
       if (selected?.textContent) return selected.textContent.trim();
+    }
+
+    // 主措施（需求 6.1）：规范级可访问名优先，覆盖 aria-labelledby/describedby 等手写 label 逻辑漏掉的来源。
+    // 敏感字段（密码等）仍走下方脱敏分支，不用可访问名。
+    if (!isSensitive(el)) {
+      const specName = globalThis.__bladeAria?.accessibleName?.(el);
+      if (specName?.trim()) return specName.trim().substring(0, 200);
     }
 
     // 依次尝试各种标签来源
@@ -271,7 +319,7 @@
         "radio",
         "option",
       ].includes(role) ||
-      el.getAttribute("contenteditable") === "true"
+      isBehaviorEditable(el)
     );
   }
 
@@ -491,11 +539,36 @@
       .join("\n");
   }
 
+  // 页面滚动上下文（需求 6.6）：让智能体判断"视口外是否还有内容、是否需要滚动"，
+  // 而不是把视口外元素误判为"不存在"。
+  function scrollContext() {
+    const doc = document.scrollingElement || document.documentElement;
+    if (!doc) return {};
+    const scrollTop = Math.round(doc.scrollTop || 0);
+    const scrollHeight = Math.round(doc.scrollHeight || 0);
+    const viewportHeight = window.innerHeight;
+    return {
+      scroll_top: scrollTop,
+      scroll_height: scrollHeight,
+      has_content_above: scrollTop > 4,
+      has_content_below: scrollTop + viewportHeight < scrollHeight - 4,
+    };
+  }
+
   function pageSummary(interactiveCount) {
     const active = document.activeElement;
     const activeRegion = active && active !== document.body
       ? (getLabel(active) || getRole(active) || active.tagName.toLowerCase())
       : "";
+    // 标注当前拥有光标/焦点的可编辑区（需求 4.6）：让智能体明确"往哪里输"，
+    // 也是 type 聚焦守卫的观察侧对照。
+    const focusedEditable = active && active !== document.body && isBehaviorEditable(active)
+      ? {
+          label: cleanText(getLabel(active) || directVisibleText(active, 60), 60),
+          role: getRole(active),
+          rect: rectSummary(active),
+        }
+      : null;
     const conversation = conversationStateSummary();
     const popup = controlPopupSummary();
     const overlays = collectVisibleOverlays();
@@ -510,6 +583,8 @@
       has_iframe: Boolean(document.querySelector("iframe")),
       has_tablist: Boolean(document.querySelector('[role="tablist"]')),
       active_region: activeRegion,
+      focused_editable: focusedEditable,
+      ...scrollContext(),
       page_busy: conversation.pageBusy,
       input_ready: conversation.inputReady,
       latest_question: conversation.latestQuestion,
@@ -864,18 +939,13 @@
 
   function isTextInputReady(el) {
     if (!el || !isVisible(el)) return false;
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
-    const tag = el.tagName.toLowerCase();
-    const type = (el.getAttribute("type") || "text").toLowerCase();
-    return (
-      tag === "textarea" ||
-      (tag === "input" && !["hidden", "button", "submit", "checkbox", "radio"].includes(type)) ||
-      el.getAttribute("contenteditable") === "true"
-    );
+    return isBehaviorEditable(el);
   }
 
   function textInputReady() {
-    return Array.from(document.querySelectorAll("textarea,input,[contenteditable='true']"))
+    return Array.from(
+      document.querySelectorAll("textarea,input,[contenteditable],[role='textbox'],[role='searchbox']")
+    )
       .filter((el) => !isBladeOverlayElement(el))
       .some(isTextInputReady);
   }
@@ -949,12 +1019,13 @@
       }
     }
 
-    if (opts.filter === "interactive") return isInteractive(el);
+    if (opts.filter === "interactive") return isInteractive(el) || isNeedsVisualCandidate(el);
 
     return (
       isInteractive(el) ||
       isLandmark(el) ||
       getLabel(el).length > 0 ||
+      isNeedsVisualCandidate(el) ||
       (getRole(el) !== "generic" && getRole(el) !== "image")
     );
   }
@@ -1453,8 +1524,20 @@
           if (expanded !== null) line += ` expanded="${expanded}"`;
           const selected = el.getAttribute("aria-selected");
           if (selected !== null) line += ` selected="${selected}"`;
-          const checked = el.getAttribute("aria-checked");
+          // 状态入主快照（需求 6.3）：aria-checked 优先，回退原生 checkbox/radio 的 .checked，
+          // 不再只在专用 summary 里可读。
+          let checked = el.getAttribute("aria-checked");
+          if (checked === null) {
+            const inputType = (el.getAttribute("type") || "").toLowerCase();
+            if (el.tagName.toLowerCase() === "input" && (inputType === "checkbox" || inputType === "radio")) {
+              checked = el.checked ? "true" : "false";
+            }
+          }
           if (checked !== null) line += ` checked="${checked}"`;
+          // 原生 readonly / aria-readonly（输入只读状态）
+          if (el.readOnly === true || el.getAttribute("aria-readonly") === "true") line += " readonly";
+          // 无语义 canvas / 大面积视觉区：标 needs_visual，提示改走视觉引擎（截图 + 坐标，需求 6.7/9.6）
+          if (isNeedsVisualCandidate(el)) line += " needs_visual";
           if (isInteractive(el)) {
             line += ` region="${elementRegion(el)}" rect="${rectSummary(el)}"`;
             const context = nearestContext(el);
@@ -1487,10 +1570,20 @@
 
         // 递归子元素（select 已处理则跳过）
         const tag = el.tagName.toLowerCase();
-        if (!(tag === "select" && isSensitive(el)) && el.children) {
+        if (!(tag === "select" && isSensitive(el))) {
           const nextLevel = include ? level + 1 : level;
-          for (const child of el.children) {
-            walk(child, nextLevel);
+          // 穿透 open shadow root，使 Web Components 内部控件可见（需求 6.2）。
+          // closed shadow 返回 null（走需求 6.9 的 CDP 兜底）；slotted 光 DOM 仍由下方 el.children 覆盖，
+          // shadow 内的 <slot> 元素无子节点，不会重复遍历。
+          if (el.shadowRoot) {
+            for (const child of el.shadowRoot.children) {
+              walk(child, nextLevel);
+            }
+          }
+          if (el.children) {
+            for (const child of el.children) {
+              walk(child, nextLevel);
+            }
           }
         }
       }

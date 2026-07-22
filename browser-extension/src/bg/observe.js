@@ -11,7 +11,57 @@ import {
   setAgentIntent,
   clearAgentIntent,
 } from "./indicators.js";
-import { getViewportMetrics } from "./geometry.js";
+import { getViewportMetrics, computeDisplayedSize } from "./geometry.js";
+
+/** base64 → Blob（不经过受 extension CSP 限制的 data: URL fetch）。 */
+function base64ToBlob(data, mime) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/** Blob → base64（分块避免超长字符串栈溢出）。 */
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * 把 CDP 物理像素截图重采样到 displayed 尺寸（viewport CSS 空间、最长边 ≤ 1280）。
+ * 消除"物理→viewport"与"host 1280 二次缩放"两段叠加，使坐标换算确定性。
+ * 返回 { data, width, height }；无需缩放时（尺寸已一致）原样返回。
+ */
+async function resampleToDisplayed(data, format, displayed) {
+  const mime = format === "jpeg" ? "image/jpeg" : "image/png";
+  const bitmap = await createImageBitmap(await base64ToBlob(data, mime));
+  try {
+    // viewport 尺寸未知时无法算 displayed，退回物理尺寸（不缩放），保证返回图与上报尺寸一致。
+    if (!(displayed.width > 0) || !(displayed.height > 0)) {
+      return { data, width: bitmap.width, height: bitmap.height };
+    }
+    if (bitmap.width === displayed.width && bitmap.height === displayed.height) {
+      return { data, width: displayed.width, height: displayed.height };
+    }
+    const canvas = new OffscreenCanvas(displayed.width, displayed.height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, displayed.width, displayed.height);
+    const blobOptions = mime === "image/jpeg" ? { type: mime, quality: 0.85 } : { type: mime };
+    const blob = await canvas.convertToBlob(blobOptions);
+    return { data: await blobToBase64(blob), width: displayed.width, height: displayed.height };
+  } finally {
+    bitmap.close?.();
+  }
+}
 
 export async function executeScreenshot(tabId, args = {}) {
   const includeControlUi = Boolean(args.include_control_ui || args.includeControlUi);
@@ -25,15 +75,22 @@ export async function executeScreenshot(tabId, args = {}) {
       format: args.format || "png",
       quality: args.quality || 80,
     });
+    const format = args.format || "png";
     const dpr = Number(viewportMetrics.device_pixel_ratio || 1) || 1;
     const viewportWidth = Number(viewportMetrics.viewport_width || viewportMetrics.visual_viewport_width || 0) || 0;
     const viewportHeight = Number(viewportMetrics.viewport_height || viewportMetrics.visual_viewport_height || 0) || 0;
+    // displayed = 模型将看到的图：viewport CSS 空间、最长边 ≤ 1280。
+    // 扩展侧一次性重采样到此尺寸，host 不再二次缩放，CLI 用 displayed 尺寸确定性换算。
+    const displayed = computeDisplayedSize(viewportWidth, viewportHeight, 1280);
+    const resampled = await resampleToDisplayed(result.data, format, displayed);
     return {
-      image: result.data,
-      format: args.format || "png",
+      image: resampled.data,
+      format,
       viewport_metrics: viewportMetrics,
       screenshot_width: Math.round(viewportWidth * dpr),
       screenshot_height: Math.round(viewportHeight * dpr),
+      displayed_width: resampled.width,
+      displayed_height: resampled.height,
       viewport_width: viewportWidth,
       viewport_height: viewportHeight,
       device_pixel_ratio: dpr,
@@ -114,7 +171,10 @@ export async function executeReadPage(tabId, args = {}) {
       ...main.result,
       pageContent,
       viewport_metrics: await getViewportMetrics(tabId),
-      summary: mergeReadSummaries(readableResults.map((item) => item.result.summary)),
+      summary: mergeReadSummaries(
+        readableResults.map((item) => item.result.summary),
+        main.result.summary,
+      ),
       hint: frameId !== null
         ? [main.result.hint, "当前为 iframe frame_" + frameId + " 的局部读取。"]
           .filter(Boolean)
@@ -233,7 +293,7 @@ export function limitMergedPageContent(content, maxChars) {
   return prefix + `\n[truncated: ${content.length} chars total, showing first ${limit}. Use filter="interactive" or refId to narrow scope]`;
 }
 
-export function mergeReadSummaries(summaries) {
+export function mergeReadSummaries(summaries, primarySummary = null) {
   const merged = {};
   let interactiveCount = 0;
   let overlayCount = 0;
@@ -315,6 +375,18 @@ export function mergeReadSummaries(summaries) {
     merged.visible_options = preferredConversation.visible_options.slice(0, 12);
   } else if (options.length > 0) {
     merged.visible_options = [...new Set(options)].slice(0, 12);
+  }
+  const primary = primarySummary || (summaries || []).find(Boolean);
+  for (const key of [
+    "focused_editable",
+    "scroll_top",
+    "scroll_height",
+    "has_content_above",
+    "has_content_below",
+  ]) {
+    if (primary && Object.prototype.hasOwnProperty.call(primary, key)) {
+      merged[key] = primary[key];
+    }
   }
   return merged;
 }

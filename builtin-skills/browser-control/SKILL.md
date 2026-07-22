@@ -32,7 +32,7 @@ blade browser open <url> [--new]       # 开新页面并绑定到本会话；同
 blade browser navigate <url>           # 已绑定页面跳转
 blade browser read [--filter all] [--max-chars N] [--iframe frame_18] [--ref ref_12]   # 读页面结构
 blade browser screenshot [-o path] [--include-control-ui]     # 截图存为 PNG 文件，默认隐藏控制层
-blade browser click --ref ref_12       # 点击元素；坐标点击必须带目标文本，截图坐标需声明缩放尺寸或 viewport 坐标
+blade browser click --ref ref_12       # 点击元素；坐标点击必须带目标文本，截图坐标还要显式声明来源
 blade browser drag --from-x 100 --from-y 200 --to-x 100 --to-y 320  # 坐标拖拽，viewport CSS pixel
 blade browser intent --clear           # 任务结束时清空虚拟鼠标旁的意图气泡
 blade browser select --ref ref_12 --option "每天"     # 选择下拉框/组合框选项（或 --value / --index）
@@ -66,15 +66,15 @@ blade browser wait <秒数>              # 等待页面加载（≤30 秒）
   - 保存路径只能用 `--output <path>` 或 `-o <path>`。
   - 不支持 `--file`。
   - 默认隐藏 Blade 控制层（虚拟鼠标、意图气泡、停止按钮、发光边框），避免污染业务截图；需要展示操作过程时才用 `--include-control-ui`。
-  - 输出会包含本次截图原始尺寸、viewport 尺寸、DPR 和坐标空间；如果后续 Read 工具显示图片被缩放，必须先换算回截图原始尺寸，再按 screenshot 到 viewport 的比例换算成 viewport CSS pixel。
+  - 扩展已把截图压到"显示尺寸"（最长边 ≤ 1280、viewport CSS 空间），Read 工具看到的就是这个尺寸、不会再二次缩放；输出会包含该显示尺寸、viewport 尺寸和坐标空间。你直接读图上像素坐标即可，无需自己换算。
 - `click`：
   - 优先用 `--ref <ref>`。
   - 正确格式只能是 `blade browser click --ref ref_12`；禁止写成 `blade browser click ref_12`。
   - `--x <x> --y <y>` 只允许作为最后降级：当前页面没有稳定 ref、无法通过 `key`/`choose`/`select`/`fill` 完成、且有目标描述和 hit-test 匹配证据时才使用。
   - 坐标点击默认必须加 `--expect-text "<目标文字>"`；如果点击前命中元素不包含该文字，插件会拒绝点击，避免误点相邻模板、导航或菜单项。
   - 只有确实没有可描述目标、且风险可接受时，才显式加 `--allow-unknown-target` 绕过目标文本要求；不要把它用于按钮、菜单、卡片、验证码复选框等有可见语义的目标。
-  - 如果 x/y 来自 Read 工具展示的缩放截图，不要手算后再传；先确保刚运行过 `blade browser screenshot`，然后使用 `--from-image-width <Read显示宽度> --from-image-height <Read显示高度>`，CLI 会自动换算成 viewport 坐标。
-  - 如果最近运行过 `blade browser screenshot`，但 x/y 确认来自 `read` 输出的 `rect`、`drop_before_point` 等 viewport 坐标源，而不是截图图片坐标，必须加 `--viewport-coordinates-confirmed`。
+  - 裸 `--x/--y` 始终是 viewport CSS pixel，适用于 `read` 输出的 `rect`、`drop_before_point` 等坐标，不受最近截图状态影响。
+  - 如果 x/y 来自截图，直接读取图上像素坐标，并显式加 `--screenshot-coordinates`；CLI 会用最近截图元数据换算成 viewport 坐标，不要自己心算。`--from-image-width/height` 仅用于手动覆盖截图显示尺寸。
   - 坐标点击返回命中元素摘要；如果命中元素不是目标文本或目标区域，立刻停止复用该坐标，重新 `read` 或重新截图。
   - 同一目标坐标失败最多 2 次；之后必须 fresh `read`/重新截图或换 ref、键盘、drag 等策略。
   - 不能只提供一个坐标。
@@ -117,6 +117,8 @@ blade browser wait <秒数>              # 等待页面加载（≤30 秒）
   - 可选 `--ref <ref>`；不传时输入到当前聚焦元素。
   - 可选 `--clear`。
   - 优先用 `fill`；`type` 主要作为低层兜底。
+  - **输入落点 = 当前光标/聚焦处**，不是在 ref 里猜哪个节点。复杂/自研富文本编辑器（飞书、语雀、Notion 等）标准序列是**先 `click` 正文落光标，再 `type`**，光标在哪就输到哪。
+  - `type --ref` 带**聚焦位置守卫**：若当前焦点落在目标区之外（如想输正文却聚焦在标题），返回 `focus_target_mismatch` 而非静默写错位置——此时先 `click` 目标位置再重试。
 - `key <按键>`：必须传 1 个按键，例如 `Enter`、`Escape`、`ArrowDown`。
 - `scroll`：
   - 可选 `--ref <ref>` 滚动到元素。
@@ -208,6 +210,7 @@ blade browser read
   - `choice_group_summary`：单选、分段、风险等级等选项组的 option ref 和 selected 状态。
   - `transfer_summary`：穿梭框面板、条目勾选状态、方向按钮 ref 和 direction。
   - `sortable_summary`：拖拽/排序项 label、rect、drop_before_point/drop_after_point 和可访问移动按钮。
+  - `focused_editable`：当前拥有光标/焦点的可编辑区（label/role/rect）。输入前据此确认光标落在目标区；富文本正文即使是自研 `contenteditable`，也会以 `role="textbox"` 暴露为可输入目标。
   命令成功不等于任务完成；只有这些摘要或页面业务文本明确匹配目标，才标记子任务完成。
 - 如果页面包含 iframe，iframe 内元素会显示成 `frame_<id>:ref_<n>`，后续 `click --ref`、
   `fill --ref`、`choose --ref`、`type --ref`、`scroll --ref` 可以直接使用这个完整 ref。
@@ -223,17 +226,16 @@ blade browser read --ref frame_18:ref_3 --filter all
 - `screenshot`：需要确认视觉布局、图片内容、或 read 结果难以理解时使用。
   输出 PNG 文件路径，用 Read 工具查看
 - 截图命令只表示图片已保存，不代表你已经看过图片。只有实际用 Read 工具查看图片后，才能说“从截图看到”。
-- 从浏览器截图估坐标时，`blade browser click --x/--y` 默认接收网页 viewport CSS pixel，不是 Read 工具里缩放后的图片像素。
-- 如果 Read 显示“原始 1411x937, 缩放至 1280x850”，并且你在缩放图上估到目标点 `(370,820)`，必须执行：
+- 从浏览器截图估坐标时，直接读你在 Read 图片上看到的像素坐标传给 `--x/--y`，并加 `--screenshot-coordinates`；CLI 会用最近一次 `screenshot` 的元数据换算成 viewport CSS pixel，不要自己心算，也不用 `--from-image-width/height`。
+- 例如你在截图上估到目标点 `(370,820)`，直接执行：
 
 ```bash
-blade browser click --x 370 --y 820 --from-image-width 1280 --from-image-height 850 --expect-text "工作周报"
+blade browser click --x 370 --y 820 --screenshot-coordinates --expect-text "工作周报"
 ```
 
-  CLI 会读取最近一次 `screenshot` 保存的坐标元数据并自动换算；不要自己心算后再传。
-- 不知道 Read 缩放尺寸、没有最近截图元数据、页面已明显变化，或无法给出 `--expect-text` 时，不允许坐标点击，先重新 `read` 或重新截图。
-- 截图后直接写 `blade browser click --x 288 --y 308` 会被 CLI 拒绝，因为它既没有目标文本，也没有说明坐标来自缩放图还是 viewport。
-- 只有当坐标来自 `read` 输出的 viewport 坐标源时，才使用 `--viewport-coordinates-confirmed`，例如：`blade browser click --x 408 --y 248 --expect-text "Are you a robot?" --viewport-coordinates-confirmed`。
+- 没有最近截图元数据、页面已明显变化，或无法给出 `--expect-text` 时，不允许坐标点击，先重新 `read` 或重新截图。
+- 截图后直接写 `blade browser click --x 288 --y 308`（无 `--expect-text`）会被 CLI 拒绝，因为它没有目标文本供点击前校验。
+- 坐标来自 `read` 输出的 viewport 坐标源（`rect`、`drop_before_point` 等）时直接使用裸 `--x/--y`；不要加 `--screenshot-coordinates`。例如：`blade browser click --x 408 --y 248 --expect-text "Are you a robot?"`。
 - 如果当前模型或环境无法查看截图，必须降级使用 `read`、`read --ref`、状态摘要或页面业务文本验证；不能用不可查看的截图当完成证据。
 - ref 在页面变化（导航、刷新、大幅 DOM 更新）后会失效，**操作前用最近一次
   read 的 ref**，过时就重新 read

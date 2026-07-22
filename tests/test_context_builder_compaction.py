@@ -73,6 +73,30 @@ def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: P
     ]
 
 
+def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "user",
+                "content": "帮我填写当前网页",
+                "_display_content": "帮我填写当前网页",
+                "_runtime_content": "[浏览器助手运行协议]\n\n帮我填写当前网页",
+            },
+        }
+    )
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert context == [
+        {
+            "role": "user",
+            "content": "[浏览器助手运行协议]\n\n帮我填写当前网页",
+        }
+    ]
+
+
 def test_context_builder_excludes_child_loop_messages_from_root_context(
     tmp_path: Path,
 ) -> None:

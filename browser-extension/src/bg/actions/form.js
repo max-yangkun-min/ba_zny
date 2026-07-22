@@ -145,17 +145,16 @@ export async function executeSelect(tabId, args) {
 
       el.scrollIntoView({ behavior: "auto", block: "center", inline: "center" });
       dispatchPress(el);
-      await sleep(250);
 
-      const controlledIds = [
-        ...(el.getAttribute("aria-controls") || "").split(/\s+/),
-        ...(el.getAttribute("aria-owns") || "").split(/\s+/),
-      ].filter(Boolean);
-      const roots = controlledIds
-        .map((id) => document.getElementById(id))
-        .filter(Boolean);
-      if (roots.length === 0) roots.push(document.body);
-
+      const disabledOptionRoot = (node) => node.closest?.([
+        "[disabled]",
+        "[aria-disabled='true']",
+        ".ant-select-item-option-disabled",
+        ".rc-select-item-option-disabled",
+        ".el-select-dropdown__item.is-disabled",
+        ".select__option--is-disabled",
+        "[data-disabled='true']",
+      ].join(","));
       const selectors = [
         '[role="option"]',
         '[role="menuitem"]',
@@ -167,33 +166,45 @@ export async function executeSelect(tabId, args) {
         '.el-select-dropdown__item',
         '.select__option',
       ].join(",");
-      const seen = new Set();
-      const nodes = [];
-      for (const root of roots) {
-        for (const node of Array.from(root.querySelectorAll(selectors))) {
-          if (seen.has(node) || !isVisible(node)) continue;
-          seen.add(node);
-          nodes.push(node);
+      const computeItems = () => {
+        const controlledIds = [
+          ...(el.getAttribute("aria-controls") || "").split(/\s+/),
+          ...(el.getAttribute("aria-owns") || "").split(/\s+/),
+        ].filter(Boolean);
+        const roots = controlledIds
+          .map((id) => document.getElementById(id))
+          .filter(Boolean);
+        if (roots.length === 0) roots.push(document.body);
+        const seen = new Set();
+        const nodes = [];
+        for (const root of roots) {
+          for (const node of Array.from(root.querySelectorAll(selectors))) {
+            if (seen.has(node) || !isVisible(node)) continue;
+            seen.add(node);
+            nodes.push(node);
+          }
         }
-      }
-      const disabledOptionRoot = (node) => node.closest?.([
-        "[disabled]",
-        "[aria-disabled='true']",
-        ".ant-select-item-option-disabled",
-        ".rc-select-item-option-disabled",
-        ".el-select-dropdown__item.is-disabled",
-        ".select__option--is-disabled",
-        "[data-disabled='true']",
-      ].join(","));
-      const items = nodes.map((node, index) => ({
-        node,
-        index,
-        text: optionLabel(node),
-        value: optionValue(node),
-        disabled: node.getAttribute("aria-disabled") === "true" || node.hasAttribute("disabled") || Boolean(disabledOptionRoot(node)),
-      })).filter((item) => item.text || item.value);
+        return nodes.map((node, index) => ({
+          node,
+          index,
+          text: optionLabel(node),
+          value: optionValue(node),
+          disabled: node.getAttribute("aria-disabled") === "true" || node.hasAttribute("disabled") || Boolean(disabledOptionRoot(node)),
+        })).filter((item) => item.text || item.value);
+      };
 
-      const match = matchOption(items);
+      // 轮询到选项出现或超时（治 M4：慢菜单固定 sleep(250) 后选项未出现即误报 option_not_found）。
+      let items = [];
+      let match = null;
+      const optionDeadline = Date.now() + 2000;
+      for (;;) {
+        items = computeItems();
+        match = matchOption(items);
+        if (match) break;
+        if (Date.now() >= optionDeadline) break;
+        await sleep(50);
+      }
+
       if (!match) {
         const textTarget = el.matches?.("input,textarea,[contenteditable='true']")
           ? el

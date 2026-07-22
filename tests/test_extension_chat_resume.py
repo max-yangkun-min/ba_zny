@@ -110,6 +110,7 @@ async def test_fresh_task_prepends_safety_context_without_askuser(patched):
     call = engine.chat_calls[0]
     assert call["askuser_answer"] is None
     assert call["message"] == "CTX\n\n帮我填这个表"
+    assert call["display_message"] == "帮我填这个表"
 
 
 @pytest.mark.asyncio

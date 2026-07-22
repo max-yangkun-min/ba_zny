@@ -70,5 +70,27 @@ check("mergeReadSummaries 汇总 popup_summary", () => {
   assert.equal(m.popup_summary.blocking_dialogs, 3);
   assert.equal(m.popup_summary.control_popups, 1);
 });
+check("mergeReadSummaries 保留主 frame 的焦点与滚动上下文", () => {
+  const main = {
+    focused_editable: { label: "正文", role: "textbox", rect: "10,20,300x200" },
+    scroll_top: 120,
+    scroll_height: 2400,
+    has_content_above: true,
+    has_content_below: true,
+  };
+  const iframe = {
+    focused_editable: null,
+    scroll_top: 0,
+    scroll_height: 300,
+    has_content_above: false,
+    has_content_below: false,
+  };
+  const m = mergeReadSummaries([iframe, main], main);
+  assert.deepEqual(m.focused_editable, main.focused_editable);
+  assert.equal(m.scroll_top, 120);
+  assert.equal(m.scroll_height, 2400);
+  assert.equal(m.has_content_above, true);
+  assert.equal(m.has_content_below, true);
+});
 
 console.log(`\nbg-observe: ${passed} 项全部通过`);

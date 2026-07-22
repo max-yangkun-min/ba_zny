@@ -29,10 +29,10 @@
 
 #### 验收标准
 
-1. 当智能体对最近一次截图执行坐标点击时，如果坐标是从模型看到的截图上读出的，那么 CLI **应该**用元数据里记录的"显示尺寸"自动换算为 viewport 坐标，无需模型提供 `--from-image-width/height`。
+1. 当智能体对最近一次截图执行坐标点击时，如果坐标是从模型看到的截图上读出的，那么智能体**应该**显式使用 `--screenshot-coordinates`，CLI 再用元数据里的"显示尺寸"换算为 viewport 坐标，无需模型提供 `--from-image-width/height`。
 2. 当截图产出时，扩展/CLI **应该**把"模型将看到的图的显示宽高（displayed_width/height）"写入截图元数据，保证与 host `resize_image` 的最终尺寸一致（即扩展侧就把最长边压到 ≤ 1280，避免 host 再缩一次造成第二段未知缩放）。
 3. 当 devicePixelRatio ≠ 1 时，坐标换算结果**应该**与 DPR = 1 时一致（DPR 不得进入最终点击坐标）。
-4. 当智能体使用 `--viewport-coordinates-confirmed` 时，该 flag **应该**仅适用于"本就是 viewport CSS px 的坐标（如 read 输出的 rect / point）"；对截图来源坐标不再需要、也不推荐该 flag。
+4. 当智能体使用裸 `--x/--y` 时，CLI **应该**始终把它解释为 viewport CSS px，不得因最近存在截图元数据而改变坐标空间；截图来源坐标必须显式使用 `--screenshot-coordinates`。
 5. 当点击落点与期望目标不符时，现有 `--expect-text` 命中校验**应该**保持不变（点前校验、命中不符即取消）。
 6. 坐标换算相关逻辑**应该**有单元测试覆盖（缩放比、DPR、缺元数据、显示尺寸=物理尺寸等分支）。
 

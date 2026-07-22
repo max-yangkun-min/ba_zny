@@ -1,31 +1,27 @@
 // src/bg/actions/navigate.js 的行为锁定测试（background.js 模块化重构安全网）。
+// 就绪判定改为轮询 tab.status=complete + document.readyState=complete（需求 5，替代盲 sleep）。
 // 运行：node browser-extension/tests/bg-actions-navigate.test.mjs
 import assert from "node:assert/strict";
 
 // navigate.js 间接 import cdp.js（顶层注册 chrome.debugger.onDetach），需先注入 chrome mock。
 let tabsUpdate = [];
 let tabsCreate = [];
-let updatedListeners = [];
-let getResult = { url: "https://final", title: "T" };
+let getResult = { status: "complete", url: "https://final", title: "T" };
+let readyState = "complete";
 globalThis.chrome = {
   debugger: { onDetach: { addListener() {} }, detach: async () => {} },
   tabs: {
     update: async (tabId, info) => {
       tabsUpdate.push({ tabId, info });
-      // 立即触发 complete，模拟导航完成
-      for (const fn of updatedListeners) fn(tabId, { status: "complete" });
-    },
-    onUpdated: {
-      addListener: (fn) => updatedListeners.push(fn),
-      removeListener: (fn) => {
-        updatedListeners = updatedListeners.filter((f) => f !== fn);
-      },
     },
     create: async (info) => {
       tabsCreate.push(info);
       return { id: 42 };
     },
     get: async () => getResult,
+  },
+  scripting: {
+    executeScript: async () => [{ result: readyState }],
   },
 };
 
@@ -43,22 +39,25 @@ await check("executeNavigate 无 url 报错", async () => {
   assert.deepEqual(r, { error: "navigate requires url" });
 });
 
-await check("executeNavigate 更新 tab 并在 complete 后返回", async () => {
+await check("executeNavigate 更新 tab 并在就绪（status+readyState complete）后返回", async () => {
   tabsUpdate = [];
+  getResult = { status: "complete", url: "https://x", title: "T" };
+  readyState = "complete";
   const r = await executeNavigate(5, { url: "https://x" });
-  assert.deepEqual(r, { success: true, url: "https://x" });
+  assert.deepEqual(r, { success: true, url: "https://x", ready: true });
   assert.deepEqual(tabsUpdate, [{ tabId: 5, info: { url: "https://x" } }]);
-  assert.equal(updatedListeners.length, 0, "监听器应已移除，无泄漏");
 });
 
-await check("executeNewTab 创建并返回新 tab 信息", async () => {
+await check("executeNewTab 创建并在就绪后返回新 tab 信息", async () => {
   tabsCreate = [];
-  getResult = { url: "https://final", title: "标题" };
+  getResult = { status: "complete", url: "https://final", title: "标题" };
+  readyState = "complete";
   const r = await executeNewTab({ url: "https://x" });
   assert.equal(r.success, true);
   assert.equal(r.tabId, 42);
   assert.equal(r.url, "https://final");
   assert.equal(r.title, "标题");
+  assert.equal(r.ready, true);
   assert.deepEqual(tabsCreate, [{ url: "https://x", active: true }]);
 });
 

@@ -744,8 +744,18 @@ class ChatOrchestrator:
                 snapshot_prev_tip,
                 history_store=history_store,
             )
-            stored_user_message = dict(runtime_user_message or {})
-            stored_user_message["_display_content"] = display_content
+            # Runtime-only prefixes (for example the browser assistant protocol)
+            # must not live in the public content field. Projection consumers may
+            # legitimately fall back to ``content``; keeping it user-visible by
+            # construction prevents an internal prompt from flashing in the UI.
+            runtime_content = (runtime_user_message or {}).get("content")
+            stored_user_message = {
+                **(runtime_user_message or {}),
+                "content": display_content,
+                "_display_content": display_content,
+            }
+            if runtime_content != display_content:
+                stored_user_message["_runtime_content"] = runtime_content
             current_turn_start_entry_id = history_store.append(
                 {
                     "kind": "message",

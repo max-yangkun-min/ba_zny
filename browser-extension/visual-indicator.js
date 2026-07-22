@@ -1145,6 +1145,16 @@
     retractBotFromWork("");
   }
 
+  const notifyUserPageInteraction = (event) => {
+    if (!event.isTrusted) return;
+    chrome.runtime.sendMessage({
+      type: "USER_PAGE_INTERACTION",
+      occurred_at: Date.now(),
+    }).catch(() => null);
+  };
+  window.addEventListener("pointerdown", notifyUserPageInteraction, true);
+  window.addEventListener("keydown", notifyUserPageInteraction, true);
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === "SHOW_AGENT_INDICATORS") { activate(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_AGENT_INDICATORS") { deactivate(); sendResponse({ success: true }); }

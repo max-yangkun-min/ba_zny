@@ -616,8 +616,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         "loop_name": "root",
         "message": {
             "role": "user",
-            "content": "inject-1\n\ninject-2\n\nhello",
+            "content": "hello",
             "_display_content": "hello",
+            "_runtime_content": "inject-1\n\ninject-2\n\nhello",
         },
     }
     assert history_entries[2]["kind"] == "memory_inject"
@@ -640,8 +641,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
             "loop_name": "root",
             "message": {
                 "role": "user",
-                "content": "inject-1\n\ninject-2\n\nhello",
+                "content": "hello",
                 "_display_content": "hello",
+                "_runtime_content": "inject-1\n\ninject-2\n\nhello",
             },
         },
         "branch-root",

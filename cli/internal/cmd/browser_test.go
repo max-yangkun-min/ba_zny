@@ -176,6 +176,12 @@ func TestBrowserReadRendersStructuredSummary(t *testing.T) {
 					"has_dialog":        true,
 					"has_iframe":        false,
 					"active_region":     "发布技能",
+					"focused_editable": map[string]any{
+						"label": "简历正文",
+						"role":  "textbox",
+					},
+					"has_content_above": true,
+					"has_content_below": true,
 					"page_busy":         true,
 					"input_ready":       true,
 					"latest_question":   "你希望生成的简历是什么样的视觉风格？",
@@ -191,7 +197,7 @@ func TestBrowserReadRendersStructuredSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"页面：Blade Agent", "地址：http://localhost:5927", "可交互元素 18 个", "检测到弹窗", "页面有生成/处理中信号", "页面可输入或可选择", "最近问题：你希望生成的简历是什么样的视觉风格？", "可见选项：简洁商务风 / 现代设计风", "ref_1", "页面内容已截断", "优先操作弹窗"} {
+	for _, want := range []string{"页面：Blade Agent", "地址：http://localhost:5927", "可交互元素 18 个", "检测到弹窗", "当前输入焦点：简历正文", "页面上方还有内容", "页面下方还有内容", "页面有生成/处理中信号", "页面可输入或可选择", "最近问题：你希望生成的简历是什么样的视觉风格？", "可见选项：简洁商务风 / 现代设计风", "ref_1", "页面内容已截断", "优先操作弹窗"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}
@@ -379,7 +385,7 @@ func TestBrowserClickRendersCoordinateHit(t *testing.T) {
 		})
 	})
 
-	out, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "280", "--y", "180", "--expect-text", "知识库", "--viewport-coordinates-confirmed")
+	out, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "280", "--y", "180", "--expect-text", "知识库")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +419,7 @@ func TestBrowserClickSendsExpectedTextForCoordinateGuard(t *testing.T) {
 		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
 	})
 
-	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "60", "--y", "580", "--expect-text", "工作周报", "--viewport-coordinates-confirmed")
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "60", "--y", "580", "--expect-text", "工作周报")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +428,103 @@ func TestBrowserClickSendsExpectedTextForCoordinateGuard(t *testing.T) {
 	}
 }
 
-func TestBrowserClickRejectsAmbiguousCoordinatesAfterScreenshot(t *testing.T) {
+func TestBrowserClickConvertsExplicitScreenshotCoordinatesUsingDisplayedSize(t *testing.T) {
+	t.Chdir(t.TempDir())
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	var clicked browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		switch got.Action {
+		case "screenshot":
+			// 扩展已把最长边压到 ≤1280：viewport 1411x937 → displayed 1280x850。
+			writeJSON(t, w, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"image":             payload,
+					"format":            "png",
+					"screenshot_width":  1411,
+					"screenshot_height": 937,
+					"displayed_width":   1280,
+					"displayed_height":  850,
+					"viewport_width":    1411,
+					"viewport_height":   937,
+				},
+			})
+		case "click":
+			clicked = got
+			writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+		default:
+			t.Fatalf("unexpected action %s", got.Action)
+		}
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", filepath.Join(t.TempDir(), "shot.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 从 displayed(1280x850) 图上读出的坐标，显式声明截图来源后换算到 viewport。
+	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "370", "--y", "820", "--screenshot-coordinates", "--expect-text", "Are you a robot?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// viewport_x = 370 × 1411/1280 = 408；viewport_y = 820 × 937/850 = 904。
+	if clicked.Args["x"] != float64(408) || clicked.Args["y"] != float64(904) {
+		t.Fatalf("converted screenshot click args = %#v", clicked.Args)
+	}
+}
+
+func TestBrowserClickAutoConvertIgnoresDevicePixelRatio(t *testing.T) {
+	t.Chdir(t.TempDir())
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	var clicked browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		switch got.Action {
+		case "screenshot":
+			// DPR=2：物理 2822x1762，但 displayed 与 viewport 决定换算，DPR 不进最终坐标。
+			writeJSON(t, w, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"image":              payload,
+					"format":             "png",
+					"screenshot_width":   2822,
+					"screenshot_height":  1762,
+					"displayed_width":    1280,
+					"displayed_height":   799,
+					"viewport_width":     1411,
+					"viewport_height":    881,
+					"device_pixel_ratio": 2,
+				},
+			})
+		case "click":
+			clicked = got
+			writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+		default:
+			t.Fatalf("unexpected action %s", got.Action)
+		}
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", filepath.Join(t.TempDir(), "shot.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "640", "--y", "400", "--screenshot-coordinates", "--expect-text", "登录")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// viewport_x = 640 × 1411/1280 = 706；viewport_y = 400 × 881/799 = 441。物理 2822 不参与。
+	if clicked.Args["x"] != float64(706) || clicked.Args["y"] != float64(441) {
+		t.Fatalf("DPR-independent click args = %#v", clicked.Args)
+	}
+}
+
+func TestBrowserClickErrorsWhenScreenshotMetadataMissingDisplayed(t *testing.T) {
 	t.Chdir(t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -432,6 +534,7 @@ func TestBrowserClickRejectsAmbiguousCoordinatesAfterScreenshot(t *testing.T) {
 		}
 		switch got.Action {
 		case "screenshot":
+			// 旧截图元数据无 displayed 字段。
 			writeJSON(t, w, map[string]any{
 				"ok": true,
 				"data": map[string]any{
@@ -454,18 +557,38 @@ func TestBrowserClickRejectsAmbiguousCoordinatesAfterScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "288", "--y", "308", "--expect-text", "Are you a robot?")
+	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "288", "--y", "308", "--screenshot-coordinates", "--expect-text", "Are you a robot?")
 	if err == nil || ExitCodeFor(err) != 2 {
 		t.Fatalf("expected input error, got %v", err)
 	}
-	for _, want := range []string{"--from-image-width", "--from-image-height", "--viewport-coordinates-confirmed"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error missing %q: %v", want, err)
-		}
+	if !strings.Contains(err.Error(), "displayed_width") {
+		t.Fatalf("error missing re-screenshot hint: %v", err)
 	}
 }
 
-func TestBrowserClickAllowsConfirmedViewportCoordinatesAfterScreenshot(t *testing.T) {
+func TestBrowserClickTreatsBareCoordinatesAsViewportWithoutScreenshot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var clicked browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		clicked = got
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+	})
+
+	// 无最近截图元数据：--x/--y 视为 viewport 坐标（read 输出的 rect/point 场景），原样透传。
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "120", "--y", "240", "--expect-text", "登录")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clicked.Args["x"] != float64(120) || clicked.Args["y"] != float64(240) {
+		t.Fatalf("passthrough click args = %#v", clicked.Args)
+	}
+}
+
+func TestBrowserClickKeepsBareViewportCoordinatesAfterScreenshot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	var clicked browserCommandRequest
@@ -481,10 +604,12 @@ func TestBrowserClickAllowsConfirmedViewportCoordinatesAfterScreenshot(t *testin
 				"data": map[string]any{
 					"image":             payload,
 					"format":            "png",
-					"screenshot_width":  1411,
-					"screenshot_height": 937,
-					"viewport_width":    1411,
-					"viewport_height":   937,
+					"screenshot_width":  1920,
+					"screenshot_height": 1080,
+					"displayed_width":   1280,
+					"displayed_height":  720,
+					"viewport_width":    1920,
+					"viewport_height":   1080,
 				},
 			})
 		case "click":
@@ -505,17 +630,16 @@ func TestBrowserClickAllowsConfirmedViewportCoordinatesAfterScreenshot(t *testin
 		"browser",
 		"click",
 		"--x",
-		"408",
+		"960",
 		"--y",
-		"248",
+		"540",
 		"--expect-text",
 		"Are you a robot?",
-		"--viewport-coordinates-confirmed",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clicked.Args["x"] != float64(408) || clicked.Args["y"] != float64(248) {
+	if clicked.Args["x"] != float64(960) || clicked.Args["y"] != float64(540) {
 		t.Fatalf("click args = %#v", clicked.Args)
 	}
 	if clicked.Args["expected_text"] != "Are you a robot?" {
@@ -1151,6 +1275,8 @@ func TestBrowserScreenshotRendersCoordinateMetadata(t *testing.T) {
 				"format":             "png",
 				"screenshot_width":   2822,
 				"screenshot_height":  1762,
+				"displayed_width":    1280,
+				"displayed_height":   799,
 				"viewport_width":     1411,
 				"viewport_height":    881,
 				"device_pixel_ratio": 2,
@@ -1165,9 +1291,9 @@ func TestBrowserScreenshotRendersCoordinateMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"截图坐标：blade browser click --x/--y 使用网页 viewport CSS pixel",
-		"本次截图原始尺寸：2822x1762；viewport：1411x881；devicePixelRatio：2",
-		"如果后续 Read 工具显示图片被缩放",
+		"--screenshot-coordinates",
+		"本次图片显示尺寸：1280x799（与 Read 看到的一致）；viewport：1411x881",
+		"优先用 read → click --ref",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)

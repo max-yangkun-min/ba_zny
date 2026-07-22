@@ -103,6 +103,24 @@ export async function hitTestPoint(tabId, x, y) {
   }
 }
 
+/**
+ * 计算截图的"显示尺寸"：把 viewport CSS 尺寸按最长边 ≤ maxEdge 等比缩放。
+ * 这一步在扩展侧完成，使模型看到的图 = displayed 尺寸，host 不再二次缩放，
+ * CLI 得以用 displayed 尺寸确定性换算截图坐标。纯函数。
+ */
+export function computeDisplayedSize(viewportWidth, viewportHeight, maxEdge = 1280) {
+  const w = Math.max(0, Math.round(Number(viewportWidth) || 0));
+  const h = Math.max(0, Math.round(Number(viewportHeight) || 0));
+  if (w <= 0 || h <= 0) return { width: w, height: h };
+  const longest = Math.max(w, h);
+  if (longest <= maxEdge) return { width: w, height: h };
+  const scale = maxEdge / longest;
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
 /** 将坐标夹取到当前视口范围内并取整（视口尺寸未知时不设上界）。纯函数。 */
 export function normalizeViewportPoint(x, y, metrics = {}) {
   const width = Number(metrics.visual_viewport_width || metrics.viewport_width || 0);
