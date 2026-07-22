@@ -133,7 +133,6 @@ export function ToolCallBlock({
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
     const canAnswer =
       toolCall.status === "awaiting_answer" &&
-      resolvedSessionStatus === "waiting_for_input" &&
       Boolean(resolvedOnAnswer)
     if (askData) {
       const questionBlock = (

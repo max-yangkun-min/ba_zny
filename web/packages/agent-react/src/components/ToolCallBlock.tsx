@@ -54,13 +54,16 @@ export function ToolCallBlock({
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
     const canAnswer =
       toolCall.status === "awaiting_answer" &&
-      sessionStatus === "waiting_for_input" &&
       Boolean(onAnswer)
     if (askData) {
       return (
         <AskUserQuestionBlock
           data={askData}
-          answered={Boolean(answered) || toolCall.status === "done"}
+          answered={
+            toolCall.status === "awaiting_answer"
+              ? false
+              : Boolean(answered) || toolCall.status === "done"
+          }
           toolCallId={toolCall.id}
           sessionStatus={sessionStatus ?? ""}
           answerData={answerData}

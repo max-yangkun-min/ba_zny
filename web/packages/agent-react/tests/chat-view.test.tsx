@@ -1,7 +1,8 @@
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { AgentSession } from "@blade-hq/agent-client"
 import { ChatView } from "../src/components/ChatView"
+import { ToolCallBlock } from "../src/components/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
 describe("ChatView", () => {
@@ -42,6 +43,44 @@ describe("ChatView", () => {
     await waitFor(() => {
       expect(screen.getByText("开始对话")).toBeTruthy()
     })
+  })
+})
+
+describe("AskUserQuestion", () => {
+  it("工具仍在等待回答时不受陈旧会话状态影响", () => {
+    const onAnswer = vi.fn()
+    render(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-1",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                question: "继续使用 Docker 吗？",
+                options: [
+                  { label: "继续", description: "保持当前部署方式" },
+                  { label: "改用 Podman", description: "切换容器运行时" },
+                ],
+              },
+            ],
+          }),
+          status: "awaiting_answer",
+        }}
+        answered
+        sessionStatus="completed"
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /继续\s+保持当前部署方式/ }))
+    fireEvent.click(screen.getByRole("button", { name: "确认" }))
+
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.stringContaining("继续"),
+      "ask-1",
+      { selections: { 0: [0] }, custom: {} },
+    )
   })
 })
 
