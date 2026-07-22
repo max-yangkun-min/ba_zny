@@ -18,6 +18,10 @@ from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from _core_loop_helpers import _FakeLLM, _tool_call
 
 
+def _socket_auth(token: str) -> dict[str, str]:
+    return {"token": token, "sdk": "test-client", "sdk_version": "1"}
+
+
 def test_safe_error_message_distinguishes_sandbox_daemon_permission_error() -> None:
     message = socketio_handlers._safe_error_message(
         PermissionError("[Errno 13] Permission denied: '/tmp/blade-agent-daemon/1000/session'")
@@ -162,6 +166,20 @@ def test_chat_send_schema_accepts_headless_fields() -> None:
 
 
 @pytest.mark.asyncio
+async def test_connect_rejects_client_without_sdk_identity() -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    with pytest.raises(ConnectionRefusedError) as caught:
+        await sio.handlers["/"]["connect"]("sid-old-sdk", {}, {"token": "token"})
+
+    detail = caught.value.args[0]
+    assert detail["code"] == "sdk_version_mismatch"
+    assert detail["client_sdk"] == "undeclared"
+    assert "1.1.1" in detail["hint"]
+
+
+@pytest.mark.asyncio
 async def test_connect_rejects_provider_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -196,7 +214,7 @@ async def test_connect_rejects_provider_token(
     connected = await sio.handlers["/"]["connect"](
         "sid-provider",
         {},
-        {"token": "provider-token"},
+        _socket_auth("provider-token"),
     )
 
     assert connected is False
@@ -966,7 +984,7 @@ async def test_connect_accepts_casdoor_token(
     connected = await sio.handlers["/"]["connect"](
         "sid-casdoor",
         {},
-        {"token": "casdoor-token"},
+        _socket_auth("casdoor-token"),
     )
 
     assert connected is None
@@ -1045,7 +1063,7 @@ async def test_connect_rejects_revoked_v2_api_key(
 
     sio.save_session = fake_save_session  # type: ignore[method-assign]
 
-    connected = await sio.handlers["/"]["connect"]("sid-v2", {}, {"token": token})
+    connected = await sio.handlers["/"]["connect"]("sid-v2", {}, _socket_auth(token))
 
     assert connected is False
     assert saved_sessions == []

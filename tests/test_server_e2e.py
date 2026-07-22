@@ -25,6 +25,10 @@ from auth_test_utils import get_current_auth_harness
 pytestmark = pytest.mark.e2e
 
 
+def _socket_auth(token: str) -> dict[str, str]:
+    return {"token": token, "sdk": "test-client", "sdk_version": "1"}
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -458,7 +462,7 @@ async def test_workspace_files_changed_emits_when_subscribed_workspace_changes(
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.call("session:subscribe", {"session_id": session_id}, timeout=2)
             workspace = tmp_path / "workspace" / session_id / "workspace"
@@ -505,7 +509,7 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit(
                 "session:subscribe",
@@ -805,8 +809,12 @@ async def test_server_shared_session_socket_allows_viewer_subscribe_but_blocks_c
         viewer_collector.bind(viewer_sio)
         owner_collector.bind(owner_sio)
 
-        await viewer_sio.connect(base_url, auth={"token": viewer_token}, socketio_path="/socket.io")
-        await owner_sio.connect(base_url, auth={"token": owner_token}, socketio_path="/socket.io")
+        await viewer_sio.connect(
+            base_url, auth=_socket_auth(viewer_token), socketio_path="/socket.io"
+        )
+        await owner_sio.connect(
+            base_url, auth=_socket_auth(owner_token), socketio_path="/socket.io"
+        )
         try:
             await viewer_sio.emit("session:subscribe", {"session_id": session_id})
             await owner_sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
@@ -851,7 +859,7 @@ async def test_server_socket_askuser_resume_e2e(tmp_path: Path) -> None:
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
 
@@ -943,7 +951,7 @@ async def test_server_socket_stop_emits_interrupted_turn(tmp_path: Path) -> None
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
             await sio.emit("chat:send", {"session_id": session_id, "message": "please stop"})
@@ -988,7 +996,7 @@ async def test_server_socket_stop_cancels_outer_task_before_engine_chat(
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
             await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
@@ -1037,7 +1045,7 @@ async def test_server_socket_stop_during_engine_chat_setup_emits_interrupted_cha
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
             await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
@@ -1085,7 +1093,7 @@ async def test_server_socket_stop_gis_before_chat_emits_interrupted_chat_end(
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
             response = await sio.call(
@@ -1136,7 +1144,7 @@ async def test_server_socket_engine_chat_setup_error_emits_failed_chat_end(
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
         try:
             await sio.emit("session:subscribe", {"session_id": session_id})
             await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
@@ -1166,7 +1174,9 @@ async def test_server_socket_stop_requires_owner(tmp_path: Path) -> None:
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
         collector.bind(sio)
-        await sio.connect(base_url, auth={"token": intruder_token}, socketio_path="/socket.io")
+        await sio.connect(
+            base_url, auth=_socket_auth(intruder_token), socketio_path="/socket.io"
+        )
         try:
             await sio.emit("chat:stop", {"session_id": session_id})
             error = await collector.wait_for(

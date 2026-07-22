@@ -4,15 +4,23 @@ export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 
-// ============================== 版本握手 ==============================
-export { VersionMismatchError, SDK_NAME, SDK_VERSION, MIN_SERVER_VERSION } from "./version"
-export type { ServerVersionInfo } from "./version"
+// ============================== SDK 身份 ==============================
+export { SDK_NAME, SDK_VERSION } from "./version"
 
 // ============================== 实时会话 ==============================
 export { AgentSession } from "./session/agent-session"
 export type { SendOptions } from "./session/agent-session"
 export { SessionHub } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
+export { SessionSetupError } from "./session/definition"
+export type {
+  SessionConfig,
+  SessionDefinition,
+  SessionSetupStage,
+  SkillDefinition,
+  TextFile,
+  SolutionDefinition,
+} from "./session/definition"
 export { createInitialSessionState } from "./session/state"
 export type {
   AskUserAnswerData,
@@ -30,11 +38,13 @@ export type { CommandEnvelope, InboundAction, InboundEnvelope } from "./commands
 export { isCommandEnvelope, isInboundEnvelope } from "./commands/protocol"
 
 // ============================== 资源方法 ==============================
-// 只有会话、登录、headless 三类进入类型化公共面。其余后端接口（技能、记忆、
-// 模型、场景……）SDK 一律不封装：对照后端 Swagger（<baseUrl>/docs）用原生
+// 只有会话、登录、模型目录、headless 进入类型化公共面。其余后端接口（技能、记忆、
+// 场景……）SDK 一律不封装：对照后端 Swagger（<baseUrl>/docs）用原生
 // fetch 调用，把 client.token 填进 Authorization 头即可。
 export type { AuthResource, ProvidersResponse, UserInfo } from "./resources/auth"
 export type { HeadlessResource } from "./resources/headless"
+export { ModelsResource } from "./resources/models"
+export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
 export type {
   CreateSessionRequest,

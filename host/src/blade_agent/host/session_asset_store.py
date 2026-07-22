@@ -98,6 +98,18 @@ class SessionAssetStore:
         """Validate and store a solution zip as a temporary session asset."""
         return await asyncio.to_thread(self._upload_solution_sync, user_id, zip_bytes)
 
+    async def upload_solution_files(
+        self,
+        user_id: str,
+        files: list[tuple[str, str]],
+    ) -> AssetMetadata:
+        """Validate and store declarative UTF-8 solution files."""
+        return await asyncio.to_thread(
+            self._upload_solution_files_sync,
+            user_id,
+            files,
+        )
+
     def load_solution(self, user_id: str, asset_id: str) -> Solution:
         """Load a non-expired uploaded solution without registering it globally."""
         asset_dir = self._asset_dir(user_id, asset_id)
@@ -144,6 +156,10 @@ class SessionAssetStore:
         """Remove expired asset directories and return the number removed."""
         return await asyncio.to_thread(self._cleanup_expired_sync)
 
+    async def delete_asset(self, user_id: str, asset_id: str) -> bool:
+        """Delete one asset owned by the user; missing assets are already clean."""
+        return await asyncio.to_thread(self._delete_asset_sync, user_id, asset_id)
+
     def _upload_solution_sync(self, user_id: str, zip_bytes: bytes) -> AssetMetadata:
         if len(zip_bytes) > MAX_ZIP_SIZE_BYTES:
             raise SessionAssetTooLargeError(
@@ -189,6 +205,84 @@ class SessionAssetStore:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise
 
+    def _upload_solution_files_sync(
+        self,
+        user_id: str,
+        files: list[tuple[str, str]],
+    ) -> AssetMetadata:
+        if not files:
+            raise SessionAssetValidationError("solution files cannot be empty")
+        if len(files) > MAX_FILE_COUNT:
+            raise SessionAssetTooLargeError(
+                f"solution exceeds {MAX_FILE_COUNT} files"
+            )
+        if self.count_user_assets(user_id) >= MAX_ASSETS_PER_USER:
+            raise SessionAssetQuotaExceededError(
+                f"user {user_id!r} has reached the session asset quota"
+            )
+
+        asset_id = self._new_asset_id(user_id)
+        user_dir = self._user_dir(user_id)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = user_dir / f"{asset_id}.tmp"
+        final_dir = user_dir / asset_id
+        unpacked_dir = tmp_dir / "unpacked"
+        total_size = 0
+        seen_targets: set[Path] = set()
+
+        try:
+            if tmp_dir.exists() or final_dir.exists():
+                raise SessionAssetArchiveError(
+                    f"session asset {asset_id!r} already exists"
+                )
+            unpacked_dir.mkdir(parents=True)
+            root = unpacked_dir.resolve()
+            for raw_path, content in files:
+                relative_path = self._safe_relative_path(raw_path, root)
+                target = root / relative_path
+                if target in seen_targets:
+                    raise SessionAssetArchiveError(
+                        f"solution contains duplicate file path {raw_path!r}"
+                    )
+                seen_targets.add(target)
+                encoded = content.encode("utf-8")
+                total_size += len(encoded)
+                if total_size > MAX_UNPACKED_SIZE_BYTES:
+                    raise SessionAssetTooLargeError(
+                        f"solution exceeds {MAX_UNPACKED_SIZE_BYTES} bytes"
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(encoded)
+
+            manifest = self._load_manifest_for_upload(unpacked_dir)
+            roles = [role.id for role in manifest.roles] or ["default"]
+            now = datetime.now(UTC)
+            metadata = AssetMetadata(
+                asset_id=asset_id,
+                user_id=user_id,
+                solution_id=manifest.id,
+                roles=roles,
+                created_at=now.isoformat(),
+                expires_at=(now + ASSET_TTL).isoformat(),
+                size_bytes=total_size,
+                unpacked_size_bytes=total_size,
+                file_count=len(files),
+            )
+            self._write_metadata(tmp_dir, metadata)
+            tmp_dir.rename(final_dir)
+            return metadata
+        except SessionAssetError:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+        except (OSError, UnicodeError) as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise SessionAssetArchiveError(
+                f"failed to store solution files: {exc}"
+            ) from exc
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
     def _extract_zip(self, zip_bytes: bytes, dest_dir: Path) -> tuple[int, int]:
         root = dest_dir.resolve()
         total_size = 0
@@ -205,7 +299,7 @@ class SessionAssetStore:
                 if info.is_dir() or not self._is_regular_zip_entry(info):
                     continue
 
-                relative_path = self._safe_zip_path(info.filename, root)
+                relative_path = self._safe_relative_path(info.filename, root)
                 target = root / relative_path
                 if target in seen_targets:
                     raise SessionAssetArchiveError(
@@ -242,9 +336,9 @@ class SessionAssetStore:
 
         return total_size, file_count
 
-    def _safe_zip_path(self, filename: str, root: Path) -> Path:
+    def _safe_relative_path(self, filename: str, root: Path) -> Path:
         if "\\" in filename:
-            raise SessionAssetArchiveError(f"zip entry has unsafe path {filename!r}")
+            raise SessionAssetArchiveError(f"solution file has unsafe path {filename!r}")
         normalized = filename.replace("\\", "/")
         windows_path = PureWindowsPath(filename)
         if (
@@ -254,17 +348,17 @@ class SessionAssetStore:
             or windows_path.is_absolute()
             or windows_path.drive
         ):
-            raise SessionAssetArchiveError(f"zip entry has unsafe path {filename!r}")
+            raise SessionAssetArchiveError(f"solution file has unsafe path {filename!r}")
 
         path = PurePosixPath(normalized)
         if not path.parts or ".." in path.parts:
-            raise SessionAssetArchiveError(f"zip entry has unsafe path {filename!r}")
+            raise SessionAssetArchiveError(f"solution file has unsafe path {filename!r}")
 
         target = (root / Path(*path.parts)).resolve(strict=False)
         try:
             target.relative_to(root)
         except ValueError as exc:
-            raise SessionAssetArchiveError(f"zip entry has unsafe path {filename!r}") from exc
+            raise SessionAssetArchiveError(f"solution file has unsafe path {filename!r}") from exc
         return target.relative_to(root)
 
     def _is_regular_zip_entry(self, info: zipfile.ZipInfo) -> bool:
@@ -343,6 +437,19 @@ class SessionAssetStore:
                     continue
                 removed += 1
         return removed
+
+    def _delete_asset_sync(self, user_id: str, asset_id: str) -> bool:
+        asset_dir = self._asset_dir(user_id, asset_id)
+        metadata = self._read_metadata(asset_dir)
+        if metadata is None or metadata.user_id != user_id:
+            return False
+        try:
+            shutil.rmtree(asset_dir)
+        except OSError as exc:
+            raise SessionAssetArchiveError(
+                f"failed to delete session asset {asset_id!r}: {exc}"
+            ) from exc
+        return True
 
     def _new_asset_id(self, user_id: str) -> str:
         user_dir = self._user_dir(user_id)

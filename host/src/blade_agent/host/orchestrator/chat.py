@@ -118,6 +118,28 @@ from .prompt import (
 )
 from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
 
+
+def _resolve_session_solution(
+    *,
+    registry: SolutionRegistry,
+    solution_id: str,
+    session_workspace: Path,
+    skill_registry: SkillRegistry | None,
+    local_solution: Solution | None,
+) -> Solution:
+    if local_solution is not None and local_solution.id == solution_id:
+        return local_solution
+
+    try:
+        return registry.get(solution_id)
+    except SolutionNotFound:
+        return registry.get_or_load_from_session(
+            solution_id,
+            session_workspace=session_workspace,
+            skill_registry=skill_registry,
+        )
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -425,35 +447,20 @@ class ChatOrchestrator:
             if self._solution_registry is None:
                 raise ValueError("solution registry is not configured")
             else:
-                # 解析顺序:
-                # 1. session-local(create_session(... session_solution=...) 写入的草稿)
-                # 2. registry builtin / extra-root
-                # 3. registry 找不到时,从当前 session workspace 的 solution_name/
-                #    重新 load。覆盖冷启动(草稿从未进入 registry)、测试会话
-                #    (source 已复制到 test workspace)两类场景。
-                # 4. 仍找不到则按原行为抛 SolutionNotFound。
+                # 解析顺序:进程内 session-local → 会话持久快照 → 全局 registry。
+                # 会话快照优先可防止重启后同 ID 的全局 Solution 错误接管。
                 local_solution = (
                     self._session_solution_resolver(request.session_id)
                     if self._session_solution_resolver is not None
                     else None
                 )
-                if local_solution is not None and local_solution.id == resolved_id:
-                    solution = local_solution
-                else:
-                    # SolutionRegistry.get() 在 id 缺失时抛 SolutionNotFound,
-                    # 不是返回 None —— 直接传到这里会让下面的 if solution is None
-                    # 死掉,导致冷启动(草稿从未进 registry,session-local 也为空)
-                    # 之后无法走 workspace 兜底。捕获异常,让 fallback 接管。
-                    try:
-                        solution = self._solution_registry.get(resolved_id)
-                    except SolutionNotFound:
-                        solution = None
-                if solution is None:
-                    solution = self._solution_registry.get_or_load_from_session(
-                        resolved_id,
-                        session_workspace=user_workspace,
-                        skill_registry=self._skill_registry,
-                    )
+                solution = _resolve_session_solution(
+                    registry=self._solution_registry,
+                    solution_id=resolved_id,
+                    session_workspace=user_workspace,
+                    skill_registry=self._skill_registry,
+                    local_solution=local_solution,
+                )
                 solution = apply_session_setup_snapshot(
                     self._session_manager,
                     request.session_id,

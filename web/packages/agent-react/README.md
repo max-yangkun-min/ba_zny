@@ -28,7 +28,6 @@ export function App() {
 
 - 不传 `sessionId` 自动创建新会话；未登录时 `ChatView` 自己渲染登录按钮（弹窗授权，见 agent-client 的 `client.auth.login()`）。
 - 同一 `BladeProvider` 下可以放多个 `ChatView`，各自独立会话、互不干扰。
-- SDK 与 Server 版本不匹配时（见 agent-client「版本握手」），`ChatView` 会渲染可读的版本提示卡，而不是空白或报错堆栈。
 
 ## BladeProvider
 

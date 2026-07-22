@@ -48,9 +48,6 @@ export class SessionHub {
 
   /** 取得（或复用）一个会话的 AgentSession，并完成历史加载 + 房间订阅。 */
   async connect(sessionId: string): Promise<AgentSession> {
-    // 版本握手在建立实时连接前完成：对着旧 Server 应该报「版本不匹配」，
-    // 而不是握手成功后在事件格式上莫名其妙地崩掉。
-    await this.client.ensureVersionCompatible()
     const existing = this.sessions.get(sessionId)
     if (existing && !existing.isDisposed) {
       return this.bootstrapPending.get(sessionId) ?? existing
@@ -140,6 +137,10 @@ export class SessionHub {
         }),
       ensureConnected: () => this.ensureConnected(),
       fetchTurns: (sessionId) => this.client.sessions.getSessionTurns(sessionId),
+      listDir: (sessionId, dirPath) => this.client.sessions.listDir(sessionId, dirPath),
+      countFiles: (sessionId, dirPath) => this.client.sessions.countFiles(sessionId, dirPath),
+      downloadFile: (sessionId, filePath, downloadName) =>
+        this.client.sessions.downloadFile(sessionId, filePath, downloadName),
       onDispose: (session) => {
         if (this.sessions.get(session.sessionId) === session) {
           this.sessions.delete(session.sessionId)

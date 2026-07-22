@@ -88,7 +88,7 @@ export interface MarkdownContentProps {
   children: string
   className?: string
   /** 流式渲染传 "streaming"，历史静态内容默认 "static"。 */
-  mode?: StreamdownProps["mode"]
+  mode?: "streaming" | "static"
 }
 
 /**

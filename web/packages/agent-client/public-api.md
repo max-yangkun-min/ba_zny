@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 104 个公开声明。
+共 111 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -38,10 +38,13 @@ toolCallId: string
 append: (text: string) => void
 attach: (label: string, data: unknown) => void
 compact: () => Promise<Record<string, unknown>>
+countFiles: (dirPath?: string) => Promise<number>
 dispose: () => void
+downloadFile: (filePath: string, downloadName?: string) => Promise<void>
 getState: () => SessionState
 insertText: (text: string) => void
 isDisposed: boolean
+listDir: (dirPath?: string) => Promise<FileEntry[]>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
@@ -172,7 +175,6 @@ statusText: string
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
-ensureVersionCompatible: () => Promise<void>
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
 hasToken: () => boolean
@@ -182,6 +184,7 @@ json: <T>(method: HttpMethod, path: string, body?: unknown) => Promise<T>
 jsonFromInit: <T>(path: string, init?: RequestInit) => Promise<T>
 login: (options?: LoginOptions) => Promise<LoginResult>
 logoutToken: () => void
+models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
@@ -517,16 +520,30 @@ export type MessageContent = string | MessageContentPart[]
 export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileContentPart
 ```
 
-## `MIN_SERVER_VERSION` (const)
-
-```ts
-MIN_SERVER_VERSION: "1.1.1"
-```
-
 ## `ModeId` (type)
 
 ```ts
 export type ModeId = "planning" | "executing"
+```
+
+## `ModelCatalog` (interface)
+
+```ts
+default: string
+models: ModelOption[]
+```
+
+## `ModelOption` (interface)
+
+```ts
+id: string
+label: string
+```
+
+## `ModelsResource` (class)
+
+```ts
+list: () => Promise<ModelCatalog>
 ```
 
 ## `normalizeMessageContent` (function)
@@ -661,7 +678,7 @@ SDK_NAME: "agent-client"
 ## `SDK_VERSION` (const)
 
 ```ts
-SDK_VERSION: "2.0.0"
+SDK_VERSION: string
 ```
 
 ## `SendOptions` (interface)
@@ -675,11 +692,15 @@ thinkingOverride: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
 ```
 
-## `ServerVersionInfo` (interface)
+## `SessionConfig` (interface)
 
 ```ts
-min_sdk: string | undefined
-version: string
+compactionRatio: number | undefined
+disableTools: string[] | undefined
+enableThinking: boolean | undefined
+env: Record<string, string> | undefined
+memoryEnabled: boolean | undefined
+model: string | undefined
 ```
 
 ## `SessionContextStats` (interface)
@@ -688,6 +709,15 @@ version: string
 compaction_ratio: number
 context_window: number
 tokens_used: number
+```
+
+## `SessionDefinition` (interface)
+
+```ts
+config: SessionConfig | undefined
+intent: string | undefined
+skills: SkillDefinition[] | undefined
+solution: SolutionDefinition | undefined
 ```
 
 ## `SessionDetail` (interface)
@@ -805,19 +835,38 @@ model: string | undefined
 solution: SolutionRef | undefined
 ```
 
+## `SessionSetupError` (class)
+
+```ts
+cause: unknown
+message: string
+name: "SessionSetupError"
+sessionId: string | undefined
+stack: string | undefined
+stage: SessionSetupStage
+```
+
+## `SessionSetupStage` (type)
+
+```ts
+export type SessionSetupStage = "solution" | "session" | "skill" | "connection"
+```
+
 ## `SessionsResource` (class)
 
 ```ts
 checkoutSession: (sessionId: string, checkpointId: string, position: "before" | "turn_end", mode?: "both" | "conversation" | "code", linear?: boolean) => Promise<{ id: string; content: string; position: string; mode?: string; files_restored?: boolean; linear?: boolean; }>
 connect: (sessionId: string) => Promise<AgentSession>
 copyFile: (sessionId: string, filePath: string) => Promise<{ path: string; }>
-create: (request?: CreateSessionRequest) => Promise<AgentSession>
+countFiles: (sessionId: string, dirPath?: string) => Promise<number>
+create: (request?: CreateSessionRequest | SessionDefinition) => Promise<AgentSession>
 createSession: (intent?: string, template_id?: TemplateId, primary_skill_id?: string | null) => Promise<{ session_id: string; }>
 createSessionWithRequest: (request: CreateSessionRequest) => Promise<{ session_id: string; }>
 createShare: (sessionId: string) => Promise<ShareLinkResult>
 createWithProfile: (params: { intent: string; profile: SessionProfile; }) => Promise<{ session_id: string; }>
 deleteFile: (sessionId: string, filePath: string) => Promise<void>
 deleteSession: (sessionId: string) => Promise<{ deleted: boolean; }>
+downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
 exportSession: (sessionId: string) => Promise<void>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>
 getDownloadDirUrl: (sessionId: string, dirPath: string) => string
@@ -887,6 +936,13 @@ token: string
 url: string
 ```
 
+## `SkillDefinition` (interface)
+
+```ts
+files: TextFile[]
+name: string
+```
+
 ## `Solution` (interface)
 
 ```ts
@@ -942,6 +998,15 @@ create: { title: string; description?: string; submit_button: string; sections: 
 list: { title: string; create_button: string; card?: { subtitle?: string; stats?: Array<{ label: string; value: string; color?: string; }>; }; }
 ```
 
+## `SolutionDefinition` (type)
+
+```ts
+export type SolutionDefinition =
+  | { id: string; role?: string }
+  /** 自定义 Solution：文本文件路径均相对于 Solution 根目录。 */
+  | { files: TextFile[]; role?: string }
+```
+
 ## `SolutionRef` (type)
 
 ```ts
@@ -984,6 +1049,15 @@ export type TemplateId =
 ```ts
 text: string
 type: "text"
+```
+
+## `TextFile` (type)
+
+```ts
+export type TextFile = {
+  path: string
+  content: string
+}
 ```
 
 ## `TokenStorageMode` (type)
@@ -1087,17 +1161,5 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
-```
-
-## `VersionMismatchError` (class)
-
-```ts
-cause: unknown
-hint: string
-message: string
-name: string
-sdkVersion: string
-serverVersion: string | null
-stack: string | undefined
 ```
 

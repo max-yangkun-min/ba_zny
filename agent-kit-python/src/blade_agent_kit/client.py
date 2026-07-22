@@ -7,8 +7,6 @@ import contextlib
 import json
 import mimetypes
 import os
-import tempfile
-import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -133,16 +131,17 @@ class BladeAgentClient:
         source = Path(dir_path)
         if not source.is_dir():
             raise NotADirectoryError(str(source))
-        with tempfile.TemporaryFile() as fp:
-            with zipfile.ZipFile(fp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for path in sorted(item for item in source.rglob("*") if item.is_file()):
-                    archive.write(path, path.relative_to(source).as_posix())
-            fp.seek(0)
-            payload = await self._rest.post_multipart(
-                "/api/session-assets/solutions",
-                data={},
-                files=[("file", (f"{source.name}.zip", fp, "application/zip"))],
-            )
+        files = [
+            {
+                "path": path.relative_to(source).as_posix(),
+                "content": path.read_text(encoding="utf-8"),
+            }
+            for path in sorted(item for item in source.rglob("*") if item.is_file())
+        ]
+        payload = await self._rest.post_json(
+            "/api/session-assets/solutions",
+            json={"files": files},
+        )
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected prepare solution response: {type(payload).__name__}")
         return _prepared_solution_from_payload(payload)

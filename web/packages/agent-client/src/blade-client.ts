@@ -15,13 +15,10 @@ import {
 } from "./rest"
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
+import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
 import { SessionHub } from "./session/hub"
 import { createSocket, type TypedSocket } from "./socket"
-import {
-  type ServerVersionInfo,
-  assertVersionCompatible,
-} from "./version"
 
 export interface BladeClientOptions {
   /** 后端地址，如 "https://blade.example.com"。浏览器里传空字符串则使用当前域名。 */
@@ -53,11 +50,10 @@ export class BladeClient {
   readonly options: BladeClientOptions
   readonly auth: AuthResource
   readonly headless: HeadlessResource
+  readonly models: ModelsResource
   readonly sessions: SessionsResource
   /** 实时会话中枢：client.sessions.connect() 内部使用，一般不直接访问。 */
   readonly hub: SessionHub
-  /** 版本握手结果缓存：每个 client 实例只探测一次，不逐请求重复。 */
-  private versionCheck: Promise<void> | null = null
 
   constructor(options: BladeClientOptions) {
     this.options = {
@@ -66,6 +62,7 @@ export class BladeClient {
     }
     this.auth = new AuthResource(this)
     this.headless = new HeadlessResource(this)
+    this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
     this.hub = new SessionHub(this)
     if (this.options.token === undefined) {
@@ -130,47 +127,6 @@ export class BladeClient {
     return this.resolveRestToken()
   }
 
-  /**
-   * 版本握手：首次连接前查询 Server 版本，不匹配则抛 VersionMismatchError。
-   * 结果缓存在实例上，失败的探测不缓存以便重试。
-   */
-  async ensureVersionCompatible(): Promise<void> {
-    if (!this.versionCheck) {
-      this.versionCheck = this.fetchServerVersion()
-        .then(assertVersionCompatible)
-        .catch((error) => {
-          this.versionCheck = null
-          throw error
-        })
-    }
-    return this.versionCheck
-  }
-
-  /**
-   * 读取 /api/version。接口存在但 404/响应不合法 → null（按旧 Server 处理）；
-   * 网络层不可达（后端没启动、端口不通、代理配错）→ 抛连接错误。
-   * 两者必须区分：把「后端没起」误报成「版本不匹配，请改用 agent-kit」
-   * 会把开发者引向完全错误的排查方向。
-   */
-  private async fetchServerVersion(): Promise<ServerVersionInfo | null> {
-    let response: Response
-    try {
-      response = await this.fetch("GET", "/api/version", { expectOk: false })
-    } catch (error) {
-      throw new Error(
-        `无法连接到 Server（${this.options.baseUrl || "当前域名"}）。请确认后端已启动、地址与端口正确。`,
-        { cause: error },
-      )
-    }
-    if (!response.ok) return null
-    try {
-      const info = (await response.json()) as ServerVersionInfo
-      return typeof info?.version === "string" ? info : null
-    } catch {
-      return null
-    }
-  }
-
   setBaseUrl(baseUrl: string): void {
     const nextBaseUrl = normalizeBaseUrl(baseUrl)
     if (nextBaseUrl === this.options.baseUrl) {
@@ -180,8 +136,6 @@ export class BladeClient {
     // 和房间订阅都不能带到另一个后端；先在旧 socket 上释放并驱逐缓存。
     this.hub.disposeAll()
     this.options.baseUrl = nextBaseUrl
-    // 换了后端就是换了一台 Server，旧的版本握手结论不再成立。
-    this.versionCheck = null
     if (this.socketInstance) {
       this.socketInstance.removeAllListeners()
       this.socketInstance.disconnect()

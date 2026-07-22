@@ -6,7 +6,7 @@ Blade Agent 的框架无关客户端。浏览器和 Node.js 都能用；用 Vue�
 
 1. **实时会话**（`AgentSession`）：把 Socket.IO 协议、历史加载、流式合流、断线重连全部封装掉，你只面对"状态快照 + 动作 + 事件"。
 2. **登录**：`client.auth.login()` 弹窗授权，用户点一下"许可授权"就拿到访问令牌，不用手工复制粘贴。
-3. **REST**：只类型化会话相关的少数接口（`client.sessions.*`）。长尾接口 SDK 不封装，对照 Swagger 用原生 `fetch` + `client.token` 自行调用。
+3. **REST**：类型化会话和模型目录（`client.sessions.*`、`client.models.list()`）。其他长尾接口对照 Swagger 用原生 `fetch` + `client.token` 调用。
 
 ```bash
 npm install @blade-hq/agent-client
@@ -91,6 +91,30 @@ const configured = await client.sessions.create({ intent: "数据分析", model:
 
 两者都返回 [`AgentSession`](#agentsession)。
 
+### 声明完整会话
+
+自定义 Solution、Skill 和模型无需手写上传步骤：
+
+```ts
+const chat = await client.sessions.create({
+  solution: {
+    role: "resume-writer",
+    files: [
+      { path: "solution.yaml", content: solutionYaml },
+      { path: "roles/resume-writer/role.yaml", content: roleYaml },
+      { path: "roles/resume-writer/AGENTS.md.j2", content: rolePrompt },
+    ],
+  },
+  skills: [{
+    name: "my/resume",
+    files: [{ path: "SKILL.md", content: "# 简历制作" }],
+  }],
+  config: { model: "qwen3.5-122b-int4" },
+})
+```
+
+Solution 和 Skill 都声明为 `{ path, content }[]` 文本文件；SDK 负责准备资源、创建会话和安装 Skill，成功返回时 `chat` 已可使用。已有 Solution 改传 `solution: { id, role }`。模型值是 Server 模型目录中的 ID，LLM 地址与密钥应由 Server 管理。
+
 > **`sessionId` 从哪来？** 三种，按需选：
 > 1. **不用管它** —— 首次接入最省事：`client.sessions.create()` 直接建一个新会话，用不着 ID。React 的 `<ChatView />` 不传 `sessionId` 也一样。
 > 2. **自己建、自己存**：`const { session_id } = await client.sessions.createSessionWithRequest({ intent: "季度报表分析" })`。把返回的 `session_id`（后端是蛇形命名）存进你的数据库或 URL，用户下次进来传给 `connect(sessionId)`（前端参数是驼峰），就能接着上次的对话。
@@ -114,6 +138,21 @@ await client.sessions.uploadFiles(id, "", fileInput.files)   // 上传（支持�
 await client.sessions.writeFile(id, "notes.md", "# 内容")
 await client.sessions.deleteFile(id, "notes.md")
 client.buildAuthedUrl(`/api/sessions/${id}/files/report.pdf`) // 带鉴权的下载/预览地址
+```
+
+连接后的 `AgentSession` 提供最常用的短写法：
+
+```ts
+await chat.listDir("输出")
+await chat.countFiles()                         // 递归统计，不含目录
+await chat.downloadFile("输出/简历.md", "简历.md") // 浏览器下载
+```
+
+### 模型目录
+
+```ts
+const { default: defaultModel, models } = await client.models.list()
+// models: Array<{ id, label }>
 ```
 
 ## AgentSession
@@ -254,30 +293,13 @@ PATCH / query / FormData / AbortSignal 等完整 HTTP 语义（否则不够用�
 await client.headless.run("统计上月订单量", { schema })
 ```
 
-## 版本握手
+## 版本
 
-本 SDK 与 Server 是配套的：`@blade-hq/agent-client` 2.x 需要 Server 1.1.1 及以上。
+Git Release Tag 是唯一版本来源：发布 `v1.2.0` 时，镜像和两个 NPM 包均为
+`1.2.0`，SDK 在 Socket.IO 握手中也声明 `1.2.0`。应用代码不需要处理版本。
 
-SDK 在首次建立会话前会查询 `GET /api/version`。版本不匹配时抛出
-`VersionMismatchError`，报错文案里写清楚双方版本号和该升级哪一端，
-而不是让你对着一个莫名其妙的运行时异常发呆：
-
-```ts
-import { VersionMismatchError } from "@blade-hq/agent-client"
-
-try {
-  const chat = await client.sessions.create()
-} catch (error) {
-  if (error instanceof VersionMismatchError) {
-    console.error(error.message) // 含双方版本号与建议动作
-  }
-}
-```
-
-旧接入方的选择：继续用 `@blade-hq/agent-kit` 1.1.0 对接 1.1.0 及以下的 Server，
-或升级到本包对接 1.1.1 及以上的 Server。**不支持交叉组合**，两个方向都会被明确拦截。
-
-开发环境不受影响：预发布版本号（如 `1.1.1-dev.3`）一律放行。
+只有一个兼容性断点：Server `1.1.1` 及以上要求
+`@blade-hq/agent-client` `1.1.1` 及以上；未声明 SDK 身份或版本的旧客户端也会被拒绝。
 
 ## 自己渲染消息
 
@@ -331,7 +353,6 @@ function Message({ message }: { message: ChatMessage }) {
 | login() 报"弹窗被拦截" | 浏览器设置里允许该站点弹窗，或改用 PAT |
 | login() 报 403 来源未允许 | 让管理员把你的页面 origin 加进后端 `BLADE_SDK_AUTH_ALLOWED_ORIGINS` |
 | socket 一直 connecting | 检查 baseUrl 是否可达、跨域时后端是否允许你的 origin |
-| VersionMismatchError | SDK 与 Server 版本不配套，按报错提示升级其中一端，见「版本握手」 |
 | onCommand 收不到指令 | 确认技能工具返回值里写了 `_meta.bridge`，action 拼写与注册一致 |
 
 更多接入教程（Vue 完整示例、GIS 协作闭环、AI 助手接入指南）见 [public-skills 文档站](https://github.com/blade-hq/public-skills)。
@@ -341,7 +362,9 @@ function Message({ message }: { message: ChatMessage }) {
 完整签名见 [public-api.md](./public-api.md)（由 `scripts/public-api-report.mjs` 生成并在 CI 校验）。
 
 - **客户端与登录**：`BladeClientOptions`、`LoginOptions`、`LoginResult`、`TokenStorageMode`、`UploadProgress`、`BladeApiError`、`AuthResource`、`ProvidersResponse`、`UserInfo`
-- **版本握手**：`ServerVersionInfo`、`SDK_NAME`、`SDK_VERSION`、`MIN_SERVER_VERSION`
+- **SDK 身份**：`SDK_NAME`、`SDK_VERSION`
+- **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
+- **模型目录**：`ModelsResource`、`ModelCatalog`、`ModelOption`
 - **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`PaginatedSessionsResult`、`SessionHistory`、`SessionContextStats`、`ShareLinkResult`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`SessionProfile`、`SessionDetail`、`SessionInfo`、`SessionStatus`、`SessionPortMapping`、`ModeId`、`TemplateId`、`PrimarySkillSnapshot`、`PrimarySkillParallelMode`
 - **会话状态机**：`SessionHub`、`SessionState`、`SendOptions`、`ConnectionStatus`、`AskUserAnswerData`、`AgentLoopInfo`、`ActiveCompactionState`、`createInitialSessionState`、`AgentSessionEventName`
 - **页面协作**：`EmbeddedChat`、`EmbeddedChatOptions`、`CommandHandler`、`CommandEnvelope`、`InboundAction`、`InboundEnvelope`、`isCommandEnvelope`、`isInboundEnvelope`

@@ -18,6 +18,8 @@ from .payloads import ChatSendPayload
 
 logger = logging.getLogger(__name__)
 _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_AGENT_SOCKET_TRACE", "1") not in {"0", "false", "False"}
+_SDK_NAME = "blade-agent-python"
+_SDK_VERSION = "0.1.0"
 
 
 def _socket_trace(message: str, *args: object) -> None:
@@ -88,7 +90,11 @@ class SocketClient:
             if not self._sio.connected:
                 await self._sio.connect(
                     self._base_url,
-                    auth={"token": self._token},
+                    auth={
+                        "token": self._token,
+                        "sdk": _SDK_NAME,
+                        "sdk_version": _SDK_VERSION,
+                    },
                     wait=True,
                     wait_timeout=self._connect_wait_timeout,
                 )

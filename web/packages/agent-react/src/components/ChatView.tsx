@@ -1,5 +1,5 @@
 import type { AgentSession, BladeClient, CreateSessionRequest } from "@blade-hq/agent-client"
-import { BladeApiError, VersionMismatchError } from "@blade-hq/agent-client"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { CircleAlert, LockKeyhole } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import { useBladeClient } from "../context"
@@ -86,23 +86,6 @@ function LoginCard({ client, onLoggedIn }: { client: BladeClient; onLoggedIn: ()
           {loggingIn ? "登录中…" : "登录"}
         </button>
         {loginError && <div className="text-xs text-[hsl(var(--destructive))]">{loginError}</div>}
-      </div>
-    </div>
-  )
-}
-
-/** 版本不匹配提示：SDK 与 Server 需要配套升级，展示可读的错误说明。 */
-function VersionMismatchCard({ error }: { error: VersionMismatchError }) {
-  return (
-    <div className="blade-chat-version-mismatch flex flex-1 items-center justify-center p-6">
-      <div className="flex w-full max-w-md flex-col gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-6 py-6">
-        <div className="flex items-center gap-2 text-sm font-medium text-amber-300">
-          <CircleAlert size={16} />
-          <span>版本不匹配</span>
-        </div>
-        <div className="break-words text-sm leading-6 text-[hsl(var(--foreground))]">
-          {error.message}
-        </div>
       </div>
     </div>
   )
@@ -196,14 +179,6 @@ function ChatSessionView({
       for (const unsubscribe of unsubscribes) unsubscribe()
     }
   }, [session, commands])
-
-  if (error instanceof VersionMismatchError) {
-    return (
-      <div className={cn("blade-chat flex min-h-0 flex-1 flex-col", classNames?.root)}>
-        <VersionMismatchCard error={error} />
-      </div>
-    )
-  }
 
   const isStreaming = state?.isStreaming ?? false
   const isStopping = stopRequested && isStreaming

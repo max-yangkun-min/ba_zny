@@ -70,8 +70,7 @@
 
 ### 1.4 client/resources（16 个）
 
-仅 `sessions`、`auth`、`headless` 进入 agent-client 类型化公共面。
-`api-keys`、`app-dev-templates`、`env-buckets`、`gis`、`memories`、`models`、`published-apps`、`registry`、`runs`、`scenarios`、`skills`、`solutions`、`user-preferences` 共 13 个**一律删除**，接入方对照 Swagger 用原生 `fetch` + `client.token` 调用。
+`sessions`、`auth`、`headless` 进入 agent-client 类型化公共面；后续弱模型接入验证证明模型目录也是三种框架共同的稳定高频能力，因此补充极小的 `models.list()`。其余资源删除，接入方对照 Swagger 用原生 `fetch` + `client.token` 调用。
 
 ### 1.5 组件目录
 
@@ -109,18 +108,17 @@
   - _需求：3.1、3.2_
 - [x] 0.4 spike 通过，无需回退方案（`blade-agent.js` 首版只出 `BladeAgent`，`<blade-chat>` 延后），结论写入 design.md
 
-### Commit 1：`feat(sdk): 新增 agent-client 核心包与版本握手` ✅ 已完成
+### Commit 1：`feat(sdk): 新增 agent-client 核心包与版本标识` ✅ 已完成
 
 - [x] 1.1 建包 `@blade-hq/agent-client`（仅依赖 `socket.io-client` + `arktype`）
 - [x] 1.2 移植 PR #1293 的 `BladeClient` / `AgentSession` / `SessionHub` / projection 合流层
 - [x] 1.3 按新设计收敛公共面：删除 `client.api` 逃生舱与 13 个长尾 resource（models/runs/skills…），暴露 `client.token`
 - [x] 1.4 生命周期语义随移植的用例一并覆盖：重复 connect 引用计数、`dispose()` 后无回调、token/baseUrl 热更新、加载期流式事件去重
   - _需求：4.1、4.2、4.3、4.4_
-- [x] 1.5 Server 新增 `GET /api/version`（无需鉴权）返回 `{ version, min_sdk }`
-- [x] 1.6 Client → Server 校验：版本 API 404/不可达或正式版 < `1.1.1` 时抛 `VersionMismatchError`；预发布版不拦截；结果缓存、失败不缓存、`setBaseUrl` 后重探
-- [x] 1.7 Server → Client 校验：**只在 Socket.IO 握手**校验 `sdk`/`sdk_version`，声明为旧包名/低版本 → 连接拒绝；**REST 一律不校验版本**（长尾接口用原生 fetch，不带标头）。「未声明即拒绝」暂缓到 commit 4，见 [known-issues.md](known-issues.md)
-  - _需求：7.1、7.2、7.3（7.3「未声明」部分与 7.4「REST 错误响应」部分见 known-issues 说明）_
-- [x] 1.8 移植 #1293 单元用例（实际 77 条）+ 新增版本握手 16 条，合计 agent-client 93 条 + Server 20 条全绿
+- [x] 1.5 Git Release Tag 同时注入镜像、NPM 包和 SDK Socket 握手版本
+- [x] 1.6 Server 只在 Socket.IO 握手中执行 `1.1.1` 固定断点检查；SDK 与 REST 不预检版本
+  - _需求：7.1、7.2、7.3、7.4_
+- [x] 1.7 移植 #1293 单元用例，并覆盖 Tag 注入与 Server `1.1.1` 断点
 
 > 验收：agent-client `pnpm typecheck` / `biome lint` / `vitest`（93）+ `pnpm build` 通过；
 > Server `ruff` + `pytest`（sdk_version 20 + socketio/health 回归 53）通过；web 全量 typecheck/lint/test 绿。
@@ -175,6 +173,15 @@
   - _需求：5.3_
 
 ## 三、执行约束
+
+### 后续：声明式会话 ✅ 已完成
+
+- [x] 新增 `{ solution, skills, config }` 声明式会话定义
+- [x] SDK 内聚 Solution 准备、会话创建、Skill 安装及失败清理
+- [x] 将 React、Vue、HTML Skill 收敛为声明式主路径
+- [x] Vue 简历助手示例改用新入口并补充单元测试
+- [x] 将模型目录、文件计数和浏览器下载收敛为类型化短方法
+  - _需求：8.1、8.2、8.3、8.4_
 
 - 每个 commit 必须通过全量 `pnpm typecheck` / `pnpm lint` / `pnpm test`，不只是可构建。
 - 本仓库 squash merge，commit 边界仅服务评审期分段阅读。

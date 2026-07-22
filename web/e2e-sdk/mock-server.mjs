@@ -1,4 +1,4 @@
-// 协议级 mock server：实现 SDK 依赖的最小后端契约（/api/version、会话 REST、
+// 协议级 mock server：实现 SDK 依赖的最小后端契约（会话 REST、
 // Socket.IO 流式事件、SDK 弹窗授权），供 Playwright 在无真实后端/LLM 的环境里
 // 端到端验证 blade-agent.js。真实后端链路由 Factory V3 人工回归覆盖。
 import { createServer } from "node:http"
@@ -65,9 +65,8 @@ function json(res, body, status = 200, req = null) {
  * @param {object} opts
  * @param {number} opts.port
  * @param {string} [opts.staticDir]  静态文件根目录（页面 origin 用）
- * @param {string} [opts.version]    /api/version 返回值；传 null 模拟旧 Server（404）
  */
-export async function startMockServer({ port, staticDir, version = "1.1.1" }) {
+export async function startMockServer({ port, staticDir }) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, `http://localhost:${port}`)
     const path = url.pathname
@@ -77,10 +76,6 @@ export async function startMockServer({ port, staticDir, version = "1.1.1" }) {
       return res.end()
     }
 
-    if (path === "/api/version") {
-      if (version === null) return json(res, { detail: "not found" }, 404, req)
-      return json(res, { version, min_sdk: "2.0.0" }, 200, req)
-    }
     if (path === "/api/sessions" && req.method === "POST") {
       const id = `mock-session-${++sessionCounter}`
       sessions.set(id, { turns: [] })

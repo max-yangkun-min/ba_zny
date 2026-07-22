@@ -149,10 +149,40 @@ class EngineSessionStateMixin:
         info = self._session_manager.index.get(session_id)
         if info is None or not info.solution_id:
             return None
+
+        workspace = self._session_manager.sandbox_workspace_for_session(session_id)
+        snapshot = workspace / ".blade" / "session-solution"
+        if snapshot.is_dir():
+            try:
+                solution = self._solution_registry.load_from_session(
+                    info.solution_id,
+                    session_workspace=workspace,
+                    skill_registry=self._skill_registry,
+                    relative_path=Path(".blade") / "session-solution",
+                )
+            except SolutionNotFound:
+                logger.warning(
+                    "persisted Solution snapshot is invalid for session %s",
+                    session_id,
+                    exc_info=True,
+                )
+                return None
+            self._session_local_solutions[session_id] = solution
+            return solution
+
         try:
             return self._solution_registry.get(info.solution_id)
         except SolutionNotFound:
-            return None
+            try:
+                solution = self._solution_registry.load_from_session(
+                    info.solution_id,
+                    session_workspace=workspace,
+                    skill_registry=self._skill_registry,
+                )
+            except SolutionNotFound:
+                return None
+            self._session_local_solutions[session_id] = solution
+            return solution
 
     def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)

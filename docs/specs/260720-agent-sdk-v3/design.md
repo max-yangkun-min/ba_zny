@@ -76,7 +76,19 @@ await client.headless.run(prompt, schema?)
 client.token               // 登录后可读的 PAT
 ```
 
-现有 client 端 16 个 resource 中，仅 `sessions`、`auth`、`headless` 进入类型化公共面；其余（skills、memories、models、gis、scenarios、env-buckets…）SDK 一律不封装——后端 Swagger 页面（`/docs`）是这些接口的唯一文档和入口，接入方用原生 `fetch` 自行调用：
+自定义应用资产使用声明对象，而不是由接入方编排 REST：
+
+```ts
+await client.sessions.create({
+  solution: { files: solutionFiles, role: "resume-writer" },
+  skills: [{ name: "my/resume", files }],
+  config: { model: "qwen3.5-122b-int4" },
+})
+```
+
+Solution 与 Skill 统一声明为 `{ path, content }[]`；传输格式由 SDK 和 Server 内部处理，业务代码不接触 ZIP 或后端蛇形字段。`SessionsResource` 内部按 Solution 准备 → session → Skill 顺序执行；Skill 安装失败则尽力删除新会话。`baseUrl` 仍属于 `BladeClient`，`config.model` 只接受 Server 模型目录 ID，避免浏览器持有 LLM 密钥。
+
+现有 client 端资源中，`sessions`、`auth`、`headless` 进入类型化公共面；前端接入验证后补充唯一例外 `models.list()`，因为模型切换是所有框架共同的高频稳定能力。其余（skills、memories、gis、scenarios、env-buckets…）不封装——后端 Swagger 页面（`/docs`）是这些接口的唯一文档和入口，接入方用原生 `fetch` 自行调用：
 
 ```ts
 fetch(`${baseUrl}/api/memories/search?q=xxx`, {
@@ -157,23 +169,13 @@ react 端 21 个 `api/*` 模块与第一方业务件（cards、devtools、studio
 - REST 与 Socket.IO：**实施时核实的现实**——main 上 CORS（`allow_origins=["*"]`）与 Socket.IO（`cors_allowed_origins="*"`）已全开，不存在需要对齐的白名单；跨域安全边界由鉴权（bearer token）而非 origin 承担，SDK 授权弹窗的 PAT 投递已按 opener origin 定向。因此本项无需后端改动。
 - 部署：反向代理子路径下脚本与资源 URL 的推导规则（见 IIFE 产物一节）。
 
-验收：Playwright 起两个不同 origin 的服务，跑通授权弹窗 → PAT 投递 → 建会话 → Socket 订阅 → 发送全链路。**e2e 采用协议级 mock server**（Node 实现 `/api/version`、会话 REST、Socket.IO 流式事件、授权弹窗的最小契约，见 `web/e2e-sdk/`）：CI 无法起真实 LLM，真实后端链路由 Factory V3 人工回归覆盖（PR 合并 gate）。
+验收：Playwright 起两个不同 origin 的服务，跑通授权弹窗 → PAT 投递 → 建会话 → Socket 订阅 → 发送全链路。**e2e 采用协议级 mock server**（Node 实现会话 REST、Socket.IO 流式事件、授权弹窗的最小契约，见 `web/e2e-sdk/`）：CI 无法起真实 LLM，真实后端链路由 Factory V3 人工回归覆盖（PR 合并 gate）。
 
-### 6. 版本握手：破坏性升级的防呆边界
+### 6. 版本：Tag 单一来源与 1.1.1 断点
 
-agent-kit 有仓库外使用者，本次是**一次性破坏性升级**：不做兼容导出，用双向版本校验把「新旧组合失配」从静默异常变成明确指引。版本分界：Server `1.1.1` 起为新协议（含版本 API 与新 SDK 后端能力），旧 agent-kit 停留在 `1.1.0`，新 SDK 从 `2.0.0` 起版本号。
+Git Release Tag 是镜像和 SDK 的唯一发布版本来源。发布 `v1.2.0` 时，镜像、`@blade-hq/agent-client`、`@blade-hq/agent-react` 以及 SDK 在 Socket.IO 握手中声明的版本都为 `1.2.0`。
 
-**Server 版本 API**：`GET /api/version`（无需鉴权）返回 `{ version: "1.1.1", min_sdk: "2.0.0" }`。`min_sdk` 字段为未来预留：再出现协议不兼容时，Server 只需抬高 `min_sdk`，SDK 侧无需改判断逻辑——这是「避免下一次破坏性升级再痛一遍」的关键。
-
-**Client → Server 校验**：新 SDK 在首次连接前请求版本 API——404/不可达（旧 Server）或正式版版本号 < `1.1.1` 时，拒绝继续连接并抛出 `VersionMismatchError`，文案建议「此 Server 请使用 @blade-hq/agent-kit 1.1.0 接入」；自身版本低于 `min_sdk` 时提示升级 SDK。预发布/开发版（如 `1.1.1-dev.x`、本地无 tag 构建）不拦截，避免卡住开发环境。结果缓存于 client 实例，不逐请求重复探测。
-
-**Server → Client 校验（只放 Socket.IO 握手，REST 不校验）**：新 SDK 在 Socket.IO 握手 auth 中声明自身名称与版本（`sdk` / `sdk_version`）。Server 只在**握手**校验：声明为旧 agent-kit、或版本过低的，以带原因的连接拒绝返回结构化错误 `{ code: "sdk_version_mismatch", server_version, hint }`。
-
-**REST 接口一律不校验版本**：长尾接口设计上就让第三方用原生 `fetch` + `client.token` 直接调（不带 SDK 标头），curl 与 Swagger 同理，都是合法的「未声明」请求；REST 上校验只会误伤它们或形同虚设。握手是受控通道、连它的只有聊天客户端，是唯一适合把关的地方，也已覆盖「旧客户端连新 Server」的主要风险（握手即拦，不必等协议崩）。因此不再引入 `X-Blade-SDK` 请求头，也不在 REST 中间件做校验。
-
-**「未声明即拒绝」的时序约束**：旧 agent-kit 的唯一特征是握手不声明版本（沉默）；但本 PR 合并前 apps/web 仍在用 agent-kit、握手同样沉默，两者不可区分。因此 commit 1 的握手校验只拦**已声明**为旧包名/低版本的客户端，**未声明一律放行**。等 commit 4 apps/web 切到新 SDK、开始声明身份后，才把「未声明即拒绝」打开（届时旧包靠缺字段被拦、apps/web 靠声明达标放行）。「第一方 apps/web 走自己的装配层不受影响」这一豁免要到 commit 4 才成立。详见 [known-issues.md](known-issues.md)。
-
-两端报错都必须包含：双方版本号、建议动作（用哪个版本 / 升级哪端）。`<blade-chat>` 与 ChatView 把 `VersionMismatchError` 渲染为界面提示而非空白。
+兼容性只有一条固定规则：Server `1.1.1` 及以上拒绝低于 `1.1.1` 的 JavaScript SDK，以及未声明 SDK 身份或版本的旧客户端，并明确提示安装 `@blade-hq/agent-client` `1.1.1` 及以上。集群内部 Socket 代理显式声明 `blade-server`，不伪装成前端 SDK。SDK 不预检 Server 版本，不维护独立协议版本，也不提供自动抬高兼容阈值的通用机制。REST 和业务应用代码不参与版本判断。
 
 ### 7. 文档与公共面防膨胀
 
@@ -189,7 +191,7 @@ agent-kit 有仓库外使用者，本次是**一次性破坏性升级**：不做
 | agent-client 单测 | 移植 #1293 的 61 用例：reducer、流式/历史等价契约、指令缓冲、多实例隔离、socket 重绑；新增生命周期用例（重复 connect、dispose 后无回调、token/baseUrl 热更新、加载期流式事件去重） |
 | agent-react | ChatView 渲染冒烟 + React 18/19 matrix（CI gate） |
 | blade-agent.js | Playwright：IIFE 加载、`<blade-chat>` 渲染、多实例隔离、挂载/卸载资源释放、attribute 更新、登录取消/弹窗拦截/token 过期的界面反馈、XSS 消毒用例、**跨域全链路**（见设计决策 5）；React 与 embed 共用行为契约测试集 + 最小 Vue fixture |
-| 版本握手 | 新 SDK × 旧 Server（404 / <1.1.1）报 VersionMismatchError；旧 agent-kit × 新 Server 收到结构化错误；预发布版不拦截；min_sdk 抬高触发升级提示 |
+| SDK 版本断点 | Release Tag 同时进入 NPM 元数据和 Socket 握手；Server 拒绝 `<1.1.1` 或未声明身份/版本的 SDK |
 | 公共面 | API report 一致性 + manifest↔README anchor + 示例过 tsc + exports map 校验 |
 | 人工回归 | Factory V3 主链路（流式 + 历史两通道），PR 合并前必做 |
 
@@ -198,12 +200,12 @@ agent-kit 有仓库外使用者，本次是**一次性破坏性升级**：不做
 一个 PR 落地，避免多 PR 迁移期新旧 SDK 并存；commit 边界即评审边界。**每个 commit 通过全量 `pnpm typecheck` / `pnpm lint` / `pnpm test`**，不只是可构建：
 
 0. 前置（不占 commit）：完成设计决策 3 的 spike 与设计决策 4 的迁移清单，结论回填本文档与 tasks.md 后再动工。
-1. **`feat(sdk): 新增 agent-client 核心包与版本握手`** —— BladeClient / AgentSession / auth.login()（对接 #1327 后端）+ Server 版本 API（`GET /api/version`）与双向版本校验（设计决策 6），含移植与新增的单元测试。不动 agent-kit，不动 apps/web。
+1. **`feat(sdk): 新增 agent-client 核心包与版本标识`** —— BladeClient / AgentSession / auth.login()（对接 #1327 后端）+ Tag 注入的 SDK 身份与 Server `1.1.1` 固定断点检查，含移植与新增的单元测试。不动 agent-kit，不动 apps/web。
 2. **`feat(sdk): 新增 agent-react 绑定与 ChatView`** —— Provider / hooks / 按设计决策 3 的共享层重建 ChatView，React matrix 进 CI。（注意：这是重构耦合组件，非零风险，评审重点之一。）
 3. **`feat(sdk): 新增 blade-agent.js 静态产物`** —— `<blade-chat>` + IIFE 构建 + 后端静态托管路由 + CORS/Socket origin 白名单对齐 + Playwright 用例。（涉及后端改动，非零风险。）
 4. **`refactor(web): apps/web 切换至新 SDK`** —— 按迁移清单执行：聊天/会话/socket 改吃 agent-react，装配层 `apps/web/src/agent/app-socket.ts` 镜像状态到第一方 store，21 个 API 模块与第一方业务件迁入 `apps/web/src/agent/`，11 个 subpath 的消费方逐一改址。约 194 个文件受影响，是体量与风险最大的 commit。
 5. **`docs(sdk): SDK 文档与公共面校验`** —— 两包 README + API report + manifest 校验进 gate，public-skills 配套更新。
-6. **`chore(sdk): 删除 agent-kit`** —— 一次性破坏性升级（已与维护者确认）：不做兼容导出，旧接入方按版本握手指引选择停留在 agent-kit 1.1.0 + 旧 Server，或升级新 SDK + 新 Server。
+6. **`chore(sdk): 删除 agent-kit`** —— 一次性破坏性升级（已与维护者确认）：不做兼容导出；Server `1.1.1` 及以上要求 JavaScript SDK `1.1.1` 及以上。
 
 已知约束与风险：
 

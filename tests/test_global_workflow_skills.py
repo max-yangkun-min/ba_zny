@@ -16,6 +16,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
 
     assert set(by_id) == {
         "browser-control",
+        "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
         "mcp2cli",
@@ -26,6 +27,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
 
     for skill_id in (
         "browser-control",
+        "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
         "mcp2cli",

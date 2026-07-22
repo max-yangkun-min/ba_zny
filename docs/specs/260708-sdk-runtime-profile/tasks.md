@@ -3,7 +3,7 @@
 - [x] 1. SessionAssetStore 核心实现
   - 新增 `host/src/blade_agent/host/session_asset_store.py`
   - AssetMetadata 数据类
-  - upload_solution：zip 安全校验 + 临时目录解压 + solution.yaml 验证 + 原子 rename + metadata 写入
+  - upload_solution_files：文本路径、数量和总大小校验 + solution.yaml 验证 + 原子 rename + metadata 写入
   - load_solution：TTL 检查 + 独立加载 Solution 对象（不走 SolutionRegistry）
   - get_metadata、count_user_assets、cleanup_expired
   - _需求：需求 1, 需求 9_
@@ -11,7 +11,7 @@
 - [x] 2. Session Asset Store 单元测试
   - 新增 `tests/test_session_asset_store.py`
   - 正常上传/加载/metadata
-  - 路径穿越拒绝、zip bomb、文件数量超限
+  - 路径穿越拒绝、文本总大小和文件数量超限
   - 用户配额、TTL 过期、缺少 solution.yaml
   - 临时目录异常清理
   - _需求：需求 8, 需求 9_
@@ -59,7 +59,7 @@
 
 - [x] 9. TS SDK 新增类型和方法
   - 新增 `web/packages/agent-kit/src/client/types/sdk-profile.ts`
-  - 修改 `resources/solutions.ts`：prepareFromZip、ensureFromRegistry
+  - 修改 `resources/solutions.ts`：prepareFromFiles、ensureFromRegistry
   - 修改 `resources/sessions.ts`：createWithProfile
   - 新增 `resources/runs.ts`：RunsResource
   - 修改 `blade-client.ts`：挂载 runs

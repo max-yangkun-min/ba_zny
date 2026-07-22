@@ -1,0 +1,9 @@
+id: resume-writer
+name: 简历顾问
+version: 0.1.0
+description: 帮助用户梳理经历并制作真实、清晰、有针对性的简历
+layout_type: default
+initial_mode: executing
+local_skills:
+  - resume-writing
+imported_skills: []

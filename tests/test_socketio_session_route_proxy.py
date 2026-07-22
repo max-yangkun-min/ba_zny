@@ -6,6 +6,7 @@ import pytest
 import socketio
 
 from blade_agent.server import socketio_handlers
+from blade_agent.server import socket_session_route_proxy
 
 
 @pytest.mark.asyncio
@@ -86,3 +87,42 @@ async def test_chat_append_proxies_to_session_owner_before_local_downgrade(
 
 async def _return_true(*_args: object, **_kwargs: object) -> bool:
     return True
+
+
+@pytest.mark.asyncio
+async def test_internal_route_proxy_declares_server_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connected: dict[str, object] = {}
+
+    class FakeClient:
+        connected = False
+
+        def on(self, event: str, handler: Any) -> None:
+            del event, handler
+
+        async def connect(self, service_url: str, **kwargs: object) -> None:
+            connected.update(service_url=service_url, **kwargs)
+            self.connected = True
+
+    class FakeSio:
+        async def get_session(self, sid: str) -> dict[str, str]:
+            assert sid == "sid-1"
+            return {"auth_token": "token-1"}
+
+    fake_client = FakeClient()
+    monkeypatch.setattr(socket_session_route_proxy.socketio, "AsyncClient", lambda **_: fake_client)
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    await proxy._ensure_route(  # noqa: SLF001 - 验证内部代理握手身份
+        sio=FakeSio(),  # type: ignore[arg-type]
+        sid="sid-1",
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    assert connected["auth"] == {
+        "token": "token-1",
+        "sdk": "blade-server",
+        "sdk_version": "development",
+    }

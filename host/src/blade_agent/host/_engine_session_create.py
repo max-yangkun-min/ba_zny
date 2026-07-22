@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,8 @@ class EngineSessionCreateMixin:
                     session_manager=self._session_manager,
                     skill_registry=self._skill_registry,
                 )
+            if session_solution is not None:
+                self._persist_session_solution(user_workspace, session_solution)
             solution_initial_mode = (
                 solution.effective_initial_mode(resolved_biz_role_id) if solution is not None else None
             )
@@ -204,6 +207,19 @@ class EngineSessionCreateMixin:
         if callable(callback):
             callback(session_id, user_id)
         return session_id
+
+    @staticmethod
+    def _persist_session_solution(user_workspace: Path, solution: Any) -> None:
+        """Copy a session-local Solution into the workspace for restart recovery."""
+        source = Path(solution.source_dir)
+        target = user_workspace / ".blade" / "session-solution"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            else:
+                shutil.rmtree(target)
+        shutil.copytree(source, target, symlinks=True)
 
     def _resolve_solution_biz_role(self, solution: Any, biz_role_id: str | None) -> str:
         if biz_role_id:

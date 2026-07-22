@@ -8,6 +8,7 @@ import pytest
 
 import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.orchestrator.chat import _resolve_session_solution
 from blade_agent.host.sessions import SessionIndex, SessionManager, TemplateId
 from blade_agent.host.sessions.templates import normalize_template_prefix
 from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
@@ -460,6 +461,94 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
 
     assert engine.get_session(session_id) is None
     assert not (engine.get_session_sandbox(session_id)).exists()
+
+
+def test_session_local_solution_survives_restart_and_global_id_collision(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+
+    def write_solution(parent: Path, prompt: str) -> Path:
+        root = parent / "custom-resume"
+        role = root / "roles" / "resume-writer"
+        role.mkdir(parents=True)
+        (root / "solution.yaml").write_text(
+            "\n".join(
+                [
+                    "id: custom-resume",
+                    "name: Custom Resume",
+                    "manifest_version: 3",
+                    "version: 0.1.0",
+                    "layout_type: default",
+                    "skill_tools_enabled: false",
+                    "roles:",
+                    "  - resume-writer",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (role / "role.yaml").write_text(
+            "id: resume-writer\nname: Resume Writer\nversion: 0.1.0\n",
+            encoding="utf-8",
+        )
+        (role / "AGENTS.md.j2").write_text(prompt, encoding="utf-8")
+        return root
+
+    uploaded_dir = write_solution(tmp_path / "uploaded", "uploaded prompt")
+    uploaded = engine.solution_registry.load_from_dir(uploaded_dir, register=False)
+    session_id = engine.create_session(
+        "resume",
+        user_id="user-1",
+        biz_role_id="resume-writer",
+        session_solution=uploaded,
+    )
+    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+    snapshot = workspace / ".blade" / "session-solution"
+    assert (snapshot / "solution.yaml").is_file()
+    assert (snapshot / "roles" / "resume-writer" / "AGENTS.md.j2").read_text() == "uploaded prompt"
+
+    # 模拟 Server 重启丢失 session-local 内存，同时出现同 ID 的全局 Solution。
+    global_dir = write_solution(tmp_path / "global", "unrelated global prompt")
+    engine.solution_registry.load_from_dir(global_dir, register=True)
+    engine._session_local_solutions.pop(session_id, None)
+
+    restored = engine.get_session_solution(session_id)
+    assert restored is not None
+    assert restored.source_dir == snapshot.resolve()
+    assert engine._is_registry_allowed(session_id) is False
+
+    resolved_for_chat = _resolve_session_solution(
+        registry=engine.solution_registry,
+        solution_id="custom-resume",
+        session_workspace=workspace,
+        skill_registry=engine.skill_registry,
+        local_solution=restored,
+    )
+    assert resolved_for_chat.source_dir == snapshot.resolve()
+
+
+def test_solution_editor_output_does_not_replace_its_runtime_solution(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = "solution-editor-session"
+    engine.session_manager.index.create(
+        session_id,
+        "edit",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+    )
+
+    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+    output = workspace / "solution_name"
+    output.mkdir(parents=True)
+    (output / "solution.yaml").write_text(
+        "id: my-solution\nname: My Solution\nmanifest_version: 3\nversion: 0.1.0\nroles: []\n",
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    solution = engine.get_session_solution(session_id)
+    assert solution is not None
+    assert solution.id == "solution_generate"
 
 
 

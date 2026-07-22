@@ -175,9 +175,24 @@ class SolutionRegistry:
         """
         if solution_id in self._solutions:
             return self.get(solution_id)
+        return self.load_from_session(
+            solution_id,
+            session_workspace=session_workspace,
+            skill_registry=skill_registry,
+        )
+
+    def load_from_session(
+        self,
+        solution_id: str,
+        *,
+        session_workspace: Path | None,
+        skill_registry: Any | None = None,
+        relative_path: Path = Path("solution_name"),
+    ) -> Solution:
+        """只从会话 workspace 加载 Solution，不读取或写入全局 registry。"""
         if session_workspace is None:
             raise SolutionNotFound(f"solution {solution_id!r} not found")
-        candidate = session_workspace / "solution_name"
+        candidate = session_workspace / relative_path
         if not candidate.is_dir():
             raise SolutionNotFound(f"solution {solution_id!r} not found")
         try:

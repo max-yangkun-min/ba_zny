@@ -308,7 +308,7 @@ class Engine(
             # 把 session-local solution 访问入口暴露给 orchestrator,
             # 让 _run_chat 优先读 create_session 写入的草稿,
             # 而不是被 reload_solution_registry() 之后又被 .get 拿空。
-            session_solution_resolver=lambda sid: self._session_local_solutions.get(sid),
+            session_solution_resolver=self.get_session_solution,
             memory_store=self._memory_store,
             memory_service=self._memory_service,
             tool_approval=tool_approval,

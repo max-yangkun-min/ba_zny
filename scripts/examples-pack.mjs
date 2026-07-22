@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const PACKAGE_VERSION = "2.0.0"
+const PACKAGE_VERSION = "1.1.1"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const webDir = join(root, "web")
@@ -36,7 +36,7 @@ execSync("node scripts/prepare-sdk-publish.mjs", {
 for (const pkgName of packages) {
   const publishDir = join(webDir, "packages", pkgName, "publish")
   console.log(`\n=== 打包 @blade-hq/${pkgName} ===`)
-  execSync(`pnpm pack --pack-destination ${JSON.stringify(vendorDir)}`, {
+  execSync(`npm pack --pack-destination ${JSON.stringify(vendorDir)}`, {
     cwd: publishDir,
     stdio: "inherit",
   })

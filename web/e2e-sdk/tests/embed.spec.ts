@@ -31,7 +31,7 @@ test.beforeAll(async () => {
 
   // 同源场景：backend 同时托管静态页；跨域场景：页面在 pageServer、后端在 backend
   backend = await startMockServer({ port: BACKEND_PORT, staticDir: fixtures })
-  pageServer = await startMockServer({ port: PAGE_PORT, staticDir: fixtures, version: null })
+  pageServer = await startMockServer({ port: PAGE_PORT, staticDir: fixtures })
 })
 
 test.afterAll(async () => {
@@ -173,14 +173,6 @@ test("XSS：消息中的注入脚本不执行", async ({ page }) => {
   await page.waitForTimeout(300)
   const xss = await page.evaluate(() => (window as never as { __xss?: number }).__xss)
   expect(xss).toBeUndefined()
-})
-
-test("旧 Server：显示版本不匹配提示而非静默失败", async ({ page }) => {
-  await seedToken(page, pageOrigin)
-  // pageServer 的 /api/version 返回 404（version: null），模拟旧 Server
-  await page.goto(`${pageOrigin}/static.html`)
-  const chat = chatLocator(page)
-  await expect(chat.getByText(/版本不匹配/).first()).toBeVisible({ timeout: 15_000 })
 })
 
 test("登录取消：关闭弹窗后给出可理解的反馈", async ({ page, context }) => {

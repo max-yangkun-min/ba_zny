@@ -14,17 +14,16 @@
    - 修复：`agent-kit-python/src/blade_agent_kit/client.py:353` 在没有 `chat:end` 的 `system:error` 后抛出 `BladeChatError`。
    - 回归测试：`agent-kit-python/tests/test_run.py`。
 
-2. 安全/性能 - session asset 上传一次性读取不受信任文件
-   - 位置：`server/src/blade_agent/server/routes/session_assets.py:31`
-   - 问题：`await file.read()` 会先把整个上传读入内存，再交给 store 检查 100MB 上限；超大请求会在限制生效前造成内存压力。
-   - 修复：`server/src/blade_agent/server/routes/session_assets.py:45` 增加分块读取 helper，超过 `MAX_ZIP_SIZE_BYTES` 立即返回 413。
-   - 回归测试：`tests/test_session_asset_routes.py`。
+2. 安全/性能 - session asset 文本载荷限制
+   - 位置：`server/src/blade_agent/server/routes/session_assets.py`、`host/src/blade_agent/host/session_asset_store.py`
+   - 处理：路由只接受 `{ files: [{ path, content }] }` JSON；Store 在落盘前校验文件数、每个相对路径和 UTF-8 总字节数，超限返回 413。
+   - 回归测试：`tests/test_session_asset_routes.py`、`tests/test_session_asset_store.py`。
 
 ## 未发现新的明确问题
 
-- Bug/边界条件：session asset zip 解压已检查路径穿越、绝对路径、Windows drive、重复目标、非普通文件、文件数和解压总大小；`load_solution()` 会拒绝过期 asset。`compaction_ratio` 的 run/session/global 优先级使用 `is not None`，显式 `0` 不会被误吞。
+- Bug/边界条件：session asset 文本路径已检查路径穿越、绝对路径、Windows 反斜线、重复目标、文件/目录冲突、文件数和总大小；`load_solution()` 会拒绝过期 asset。`compaction_ratio` 的 run/session/global 优先级使用 `is not None`，显式 `0` 不会被误吞。
 - 安全：prepared solution 按 `user_id/asset_id` 定位，asset id 和 user id 都经过路径片段校验；Web SDK 新增上传继续走 `BladeClient.formData()`，没有新增原生 `fetch` 调后端 API。
-- 性能：asset cleanup 是周期任务，解压有总大小和文件数上限；未发现 N+1 查询或明显重复重计算。
+- 性能：asset cleanup 是周期任务，文本载荷有总大小和文件数上限；未发现 N+1 查询或明显重复重计算。
 - 类型安全：Python 新增 dataclass/export 链路、SessionIndex row 序列化、Socket schema 字段、TS SDK profile/resource 映射已对照检查；未发现确定类型错位。
 
 ## 验证结果

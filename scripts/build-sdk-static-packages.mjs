@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+// 构建供断网环境直接下载的 SDK tgz，并生成机器可读清单。
+import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { execFileSync } from "node:child_process"
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const webRoot = join(repoRoot, "web")
+const outputDir = process.env.SDK_STATIC_OUTPUT_DIR
+  ? join(repoRoot, process.env.SDK_STATIC_OUTPUT_DIR)
+  : join(webRoot, "apps", "web", "public", "sdk", "npm")
+const packageVersion = process.env.PACKAGE_VERSION
+if (!packageVersion || !/^\d+\.\d+\.\d+$/.test(packageVersion)) {
+  throw new Error(
+    `PACKAGE_VERSION 必须来自 v<major>.<minor>.<patch> Release Tag，当前为 ${packageVersion}`,
+  )
+}
+
+mkdirSync(outputDir, { recursive: true })
+for (const name of readdirSync(outputDir)) {
+  if (name.endsWith(".tgz") || name === "manifest.json") rmSync(join(outputDir, name))
+}
+
+execFileSync(process.execPath, [join(repoRoot, "scripts", "prepare-sdk-publish.mjs")], {
+  cwd: repoRoot,
+  env: { ...process.env, PACKAGE_VERSION: packageVersion },
+  stdio: "inherit",
+})
+
+const packages = {}
+for (const pkgName of ["agent-client", "agent-react"]) {
+  const publishDir = join(webRoot, "packages", pkgName, "publish")
+  const output = execFileSync("npm", ["pack", "--pack-destination", outputDir], {
+    cwd: publishDir,
+    encoding: "utf8",
+  })
+  const filename = output.trim().split(/\r?\n/).at(-1).split(/[\\/]/).at(-1)
+  const stableFilename = `${pkgName}.tgz`
+  copyFileSync(join(outputDir, filename), join(outputDir, stableFilename))
+  packages[`@blade-hq/${pkgName}`] = { version: packageVersion, file: filename, stable_file: stableFilename }
+}
+
+writeFileSync(
+  join(outputDir, "manifest.json"),
+  `${JSON.stringify(
+    {
+      schema_version: 2,
+      version: packageVersion,
+      packages,
+      install: "npm install <本目录>/agent-client.tgz <本目录>/agent-react.tgz",
+      offline: "tgz 已内置 SDK 的全部非 peer 运行时依赖；React 与 React DOM 由宿主项目提供",
+    },
+    null,
+    2,
+  )}\n`,
+)
+console.log(`已生成离线 SDK ${packageVersion}：${outputDir}`)

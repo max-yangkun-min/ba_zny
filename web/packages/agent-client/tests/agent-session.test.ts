@@ -87,9 +87,11 @@ function makeClient(
 ): BladeClient {
   return {
     socket: () => socket,
-    ensureVersionCompatible: async () => {},
     sessions: {
       getSessionTurns: vi.fn(async (sessionId: string) => turnsBySession[sessionId] ?? []),
+      listDir: vi.fn(async () => [{ name: "简历.md", path: "输出/简历.md", is_dir: false }]),
+      countFiles: vi.fn(async () => 1),
+      downloadFile: vi.fn(async () => undefined),
     },
   } as unknown as BladeClient
 }
@@ -99,6 +101,26 @@ function sleep(ms: number) {
 }
 
 describe("AgentSession + SessionHub", () => {
+  it("会话实例提供常用工作区短方法", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-files")
+
+    await expect(session.listDir("输出")).resolves.toEqual([
+      { name: "简历.md", path: "输出/简历.md", is_dir: false },
+    ])
+    await expect(session.countFiles()).resolves.toBe(1)
+    await session.downloadFile("输出/简历.md", "简历.md")
+
+    expect(client.sessions.listDir).toHaveBeenCalledWith("s-files", "输出")
+    expect(client.sessions.countFiles).toHaveBeenCalledWith("s-files", "")
+    expect(client.sessions.downloadFile).toHaveBeenCalledWith(
+      "s-files",
+      "输出/简历.md",
+      "简历.md",
+    )
+  })
+
   it("首个会话创建前手动重连也能收到 connect 并保持正确状态", async () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket))
@@ -180,7 +202,6 @@ describe("AgentSession + SessionHub", () => {
     const getSessionTurns = vi.fn(async () => history)
     const client = {
       socket: () => socket,
-      ensureVersionCompatible: async () => {},
       sessions: { getSessionTurns },
     } as unknown as BladeClient
 
@@ -203,7 +224,6 @@ describe("AgentSession + SessionHub", () => {
     const getSessionTurns = vi.fn(async () => history)
     const client = {
       socket: () => socket,
-      ensureVersionCompatible: async () => {},
       sessions: { getSessionTurns },
     } as unknown as BladeClient
     const session = await new SessionHub(client).connect("s1")
@@ -601,7 +621,6 @@ describe("socket 实例被替换（setBaseUrl）", () => {
     // 模拟 BladeClient.setBaseUrl：换掉 socket 实例
     const client = {
       socket: () => current,
-      ensureVersionCompatible: async () => {},
       sessions: {
         getSessionTurns: vi.fn(async () => []),
       },

@@ -1,0 +1,12 @@
+id: resume-assistant
+name: 简历制作助手
+manifest_version: 3
+version: 0.1.0
+description: 梳理真实经历，面向目标岗位生成清晰、可信且便于修改的简历
+layout_type: default
+initial_mode: executing
+initial_message: 请告诉我你的目标岗位，并把已有简历或主要经历发给我。我会先补齐关键信息，再开始撰写。
+skill_tools_enabled: true
+discoverable: false
+roles:
+  - resume-writer

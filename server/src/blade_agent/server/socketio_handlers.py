@@ -406,8 +406,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
         started = time.monotonic()
-        # 版本握手先于鉴权：旧 SDK 应该看到"请升级"而不是"认证失败"。
-        # 只对声明了 sdk/sdk_version 的握手判定，未声明的一律放行。
+        # 1.1.1 的破坏性变更检查先于鉴权，让旧 SDK 直接看到升级提示。
+        # 未声明身份视为 1.1.1 之前的旧 SDK；内部代理会显式声明 blade-server。
         sdk_mismatch = check_socket_auth(auth)
         if sdk_mismatch is not None:
             log.info("socketio connect rejected: %s", sdk_mismatch["hint"])

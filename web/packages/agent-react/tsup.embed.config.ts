@@ -1,4 +1,9 @@
+import { readFileSync } from "node:fs"
 import { defineConfig } from "tsup"
+
+const clientPackage = new URL("../agent-client/package.json", import.meta.url)
+const packageVersion = JSON.parse(readFileSync(clientPackage, "utf8")).version
+const sdkVersion = process.env.BLADE_SDK_VERSION || packageVersion
 
 /**
  * blade-agent.js：纯静态页面用的单文件 IIFE 产物。
@@ -18,6 +23,9 @@ export default defineConfig({
   minify: true,
   sourcemap: false,
   loader: { ".css": "text" },
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    __BLADE_SDK_VERSION__: JSON.stringify(sdkVersion),
+  },
   noExternal: [/.*/],
 })

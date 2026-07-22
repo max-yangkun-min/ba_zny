@@ -1,6 +1,6 @@
 import type { BizRole, Solution } from "../../types/solution"
 import type { BladeClient } from "@blade-hq/agent-client"
-import type { ExistingSolutionRef, PreparedSolution } from "@blade-hq/agent-client"
+import type { ExistingSolutionRef, PreparedSolution, TextFile } from "@blade-hq/agent-client"
 
 export type ExportedSolutionFile = {
   blob: Blob
@@ -18,11 +18,12 @@ export class SolutionsResource {
     return Array.isArray(payload.items) ? payload.items : []
   }
 
-  async prepareFromZip(file: File | Blob): Promise<PreparedSolution> {
-    const form = new FormData()
-    form.append("file", file)
-    const response = await this.client.formData("POST", "/api/session-assets/solutions", form)
-    const payload = await response.json()
+  async prepareFromFiles(files: TextFile[]): Promise<PreparedSolution> {
+    const payload = await this.client.json(
+      "POST",
+      "/api/session-assets/solutions",
+      { files },
+    )
     return toPreparedSolution(payload)
   }
 

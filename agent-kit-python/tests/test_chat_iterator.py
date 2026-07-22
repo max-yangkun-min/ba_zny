@@ -18,8 +18,18 @@ class FakeSocket:
     def __init__(self) -> None:
         self.handlers: dict[str, dict[str, Any]] = {"/": {}}
         self.emits: list[tuple[str, dict[str, Any]]] = []
+        self.connect_auth: dict[str, str] | None = None
 
-    async def connect(self, base_url: str, *, auth: dict[str, str]) -> None:
+    async def connect(
+        self,
+        base_url: str,
+        *,
+        auth: dict[str, str],
+        wait: bool = True,
+        wait_timeout: float = 10,
+    ) -> None:
+        del base_url, wait, wait_timeout
+        self.connect_auth = auth
         self.connected = True
 
     async def disconnect(self) -> None:
@@ -40,6 +50,21 @@ def make_socket_client(fake: FakeSocket) -> SocketClient:
     client._sio = fake
     client._reconnect_grace_seconds = 0
     return client
+
+
+@pytest.mark.asyncio
+async def test_socket_declares_python_sdk_identity() -> None:
+    fake = FakeSocket()
+    fake.connected = False
+    client = make_socket_client(fake)
+
+    await client.connect()
+
+    assert fake.connect_auth == {
+        "token": "sk-blade-test",
+        "sdk": "blade-agent-python",
+        "sdk_version": "0.1.0",
+    }
 
 
 @pytest.mark.asyncio

@@ -151,9 +151,9 @@ def _login_redirect_page() -> HTMLResponse:
 <head><meta charset="utf-8" /><title>正在前往登录</title></head>
 <body>
   <p>正在前往 Blade Agent 登录页面…</p>
-  <a id="continue-login" href="../../login">继续登录</a>
+  <a id="continue-login" href="../login">继续登录</a>
   <script nonce="{nonce}">
-    const loginUrl = new URL("../../login", window.location.href);
+    const loginUrl = new URL("../login", window.location.href);
     loginUrl.searchParams.set("next", window.location.href);
     document.getElementById("continue-login").href = loginUrl.toString();
     window.location.replace(loginUrl.toString());

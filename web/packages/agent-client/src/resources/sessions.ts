@@ -4,6 +4,12 @@ import type { SessionDetail, SessionInfo, TemplateId } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
 import type { AgentSession } from "../session/agent-session"
+import {
+  SessionSetupError,
+  type SessionDefinition,
+  type SkillDefinition,
+  type SolutionDefinition,
+} from "../session/definition"
 import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
@@ -172,11 +178,109 @@ export class SessionsResource {
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */
-  async create(request: CreateSessionRequest = {}): Promise<AgentSession> {
-    // 先握手再建会话：否则会在旧 Server 上留下一个永远连不上的空会话。
-    await this.client.ensureVersionCompatible()
+  async create(request: CreateSessionRequest | SessionDefinition = {}): Promise<AgentSession> {
+    if (isSessionDefinition(request)) {
+      return this.createDeclared(request)
+    }
     const { session_id } = await this.createSessionWithRequest(request)
     return this.connect(session_id)
+  }
+
+  private async createDeclared(definition: SessionDefinition): Promise<AgentSession> {
+    const { intent, solution, skills = [], config } = definition
+    validateDefinition(definition)
+    let solutionRequest: Pick<CreateSessionRequest, "solution_id" | "session_solution_asset_id" | "biz_role_id"> = {}
+    try {
+      solutionRequest = solution ? await this.prepareSolution(solution) : {}
+    } catch (error) {
+      throw setupError("solution", "Solution 准备失败", error)
+    }
+
+    let session_id: string
+    try {
+      const created = await this.createSessionWithRequest({
+        intent,
+        ...solutionRequest,
+        model: config?.model,
+        enable_thinking: config?.enableThinking,
+        memory_enabled: config?.memoryEnabled,
+        compaction_ratio: config?.compactionRatio,
+        env: config?.env,
+        disable_tools: config?.disableTools,
+      })
+      session_id = created.session_id
+    } catch (error) {
+      const assetId = solutionRequest.session_solution_asset_id
+      const assetCleaned = await this.cleanupSolutionAsset(assetId)
+      const cleanupMessage = assetId
+        ? assetCleaned
+          ? "；临时 Solution 已清理"
+          : `；临时 Solution ${assetId} 清理失败`
+        : ""
+      throw setupError("session", `会话创建失败${cleanupMessage}`, error)
+    }
+
+    let installingSkill = ""
+    try {
+      for (const skill of skills) {
+        installingSkill = skill.name
+        await this.client.json("POST", `/api/sessions/${encodeURIComponent(session_id)}/skills:upload`, {
+          name: skill.name,
+          files: skill.files,
+        })
+      }
+    } catch (error) {
+      const sessionCleaned = await this.deleteSession(session_id).then(
+        () => true,
+        () => false,
+      )
+      const assetCleaned = await this.cleanupSolutionAsset(solutionRequest.session_solution_asset_id)
+      const cleanupMessage = sessionCleaned ? "未完成的会话已清理" : `请手动删除会话 ${session_id}`
+      const assetCleanupMessage = assetCleaned ? "" : "；临时 Solution 清理失败"
+      throw setupError(
+        "skill",
+        `Skill "${installingSkill}" 安装失败；${cleanupMessage}${assetCleanupMessage}`,
+        error,
+        session_id,
+      )
+    }
+
+    // 会话创建时 Server 已把声明式 Solution 持久化到会话目录，临时资产不再需要。
+    await this.cleanupSolutionAsset(solutionRequest.session_solution_asset_id)
+
+    try {
+      return await this.connect(session_id)
+    } catch (error) {
+      throw setupError("connection", `会话连接失败；可使用 sessionId ${session_id} 重试`, error, session_id)
+    }
+  }
+
+  private async prepareSolution(
+    solution: SolutionDefinition,
+  ): Promise<Pick<CreateSessionRequest, "solution_id" | "session_solution_asset_id" | "biz_role_id">> {
+    if ("id" in solution) {
+      return { solution_id: solution.id, biz_role_id: solution.role ?? null }
+    }
+
+    const prepared = await this.client.json<{ asset_id: string }>(
+      "POST",
+      "/api/session-assets/solutions",
+      { files: solution.files },
+    )
+    return {
+      session_solution_asset_id: prepared.asset_id,
+      biz_role_id: solution.role ?? null,
+    }
+  }
+
+  private async cleanupSolutionAsset(assetId?: string | null): Promise<boolean> {
+    if (!assetId) return true
+    try {
+      await this.client.json("DELETE", `/api/session-assets/solutions/${encodeURIComponent(assetId)}`)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private fetchSessionsPage({
@@ -416,6 +520,35 @@ export class SessionsResource {
     return this.client.json("GET", `/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
   }
 
+  async countFiles(sessionId: string, dirPath = ""): Promise<number> {
+    const entries = await this.listDir(sessionId, dirPath)
+    let count = 0
+    for (const entry of entries) {
+      count += entry.is_dir ? await this.countFiles(sessionId, entry.path) : 1
+    }
+    return count
+  }
+
+  /** 在浏览器中下载一个会话文件。 */
+  async downloadFile(sessionId: string, filePath: string, downloadName?: string): Promise<void> {
+    if (typeof document === "undefined") {
+      throw new Error("downloadFile 只能在浏览器中使用")
+    }
+    const response = await this.client.fetch(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
+    )
+    const objectUrl = URL.createObjectURL(await response.blob())
+    const anchor = document.createElement("a")
+    anchor.href = objectUrl
+    anchor.download = downloadName || filePath.split("/").pop() || "download"
+    anchor.style.display = "none"
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    globalThis.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000)
+  }
+
   async uploadFiles(
     sessionId: string,
     dirPath: string,
@@ -510,6 +643,72 @@ export class SessionsResource {
     const res = await this.client.formData("POST", "/api/sessions/import", form)
     return res.json()
   }
+}
+
+function isSessionDefinition(request: CreateSessionRequest | SessionDefinition): request is SessionDefinition {
+  return "solution" in request || "skills" in request || "config" in request
+}
+
+function validateDefinition(definition: SessionDefinition): void {
+  if (definition.solution) {
+    if ("id" in definition.solution) {
+      if (!definition.solution.id.trim()) {
+        throw new SessionSetupError("Solution id 不能为空", "solution")
+      }
+    } else {
+      validateTextFiles(definition.solution.files, "solution", "Solution")
+      if (!definition.solution.files.some((file) => file.path === "solution.yaml")) {
+        throw new SessionSetupError("Solution 缺少根目录 solution.yaml", "solution")
+      }
+    }
+  }
+  for (const skill of definition.skills ?? []) validateSkill(skill)
+}
+
+function validateSkill(skill: SkillDefinition): void {
+  if (!/^[a-z0-9-]+\/[a-z0-9-]+$/.test(skill.name)) {
+    throw new SessionSetupError(`Skill name "${skill.name}" 必须是小写的 组织/名称`, "skill")
+  }
+  validateTextFiles(skill.files, "skill", `Skill "${skill.name}"`)
+  if (!skill.files.some((file) => file.path === "SKILL.md")) {
+    throw new SessionSetupError(`Skill "${skill.name}" 缺少根目录 SKILL.md`, "skill")
+  }
+}
+
+function validateTextFiles(
+  files: Array<{ path: string; content: string }>,
+  stage: ConstructorParameters<typeof SessionSetupError>[1],
+  label: string,
+): void {
+  if (files.length === 0) throw new SessionSetupError(`${label} files 不能为空`, stage)
+  const paths = new Set<string>()
+  for (const file of files) {
+    const path = file.path
+    if (
+      !path
+      || path !== path.trim()
+      || path.startsWith("/")
+      || path.includes("\\")
+      || path.split("/").some((part) => !part || part === "." || part === "..")
+      || /^[a-zA-Z]:/.test(path)
+    ) {
+      throw new SessionSetupError(`${label} 文件路径不安全："${path}"`, stage)
+    }
+    if (paths.has(path)) {
+      throw new SessionSetupError(`${label} 文件路径重复："${path}"`, stage)
+    }
+    paths.add(path)
+  }
+}
+
+function setupError(
+  stage: ConstructorParameters<typeof SessionSetupError>[1],
+  message: string,
+  cause: unknown,
+  sessionId?: string,
+): SessionSetupError {
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  return new SessionSetupError(`${message}：${detail}`, stage, sessionId, { cause })
 }
 
 function profileToCreateSessionRequest(profile: SessionProfile): CreateSessionRequest {

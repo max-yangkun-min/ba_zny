@@ -52,10 +52,10 @@ class SessionAssetStore:
     def __init__(self, base_dir: Path):
         self._base_dir = base_dir  # <data_dir>/session-assets/solutions
 
-    async def upload_solution(
-        self, user_id: str, zip_bytes: bytes
+    async def upload_solution_files(
+        self, user_id: str, files: list[tuple[str, str]]
     ) -> AssetMetadata:
-        """校验 zip → 解压到临时目录 → 验证 solution.yaml → 原子 rename → 返回 metadata"""
+        """校验文本路径与大小 → 写入临时目录 → 验证 solution.yaml → 原子 rename"""
 
     def load_solution(self, user_id: str, asset_id: str) -> Solution:
         """从 asset store 加载 Solution 对象（检查 TTL 未过期）"""
@@ -72,7 +72,7 @@ class SessionAssetStore:
 
 **关键设计决策（来自 Codex review 修正）：**
 
-1. **原子写入**：解压到 `<asset_id>.tmp/` 临时目录，校验全部通过后 `rename` 为正式目录。失败时清理 tmp 目录，避免半成品。
+1. **原子写入**：写入 `<asset_id>.tmp/` 临时目录，校验全部通过后 `rename` 为正式目录。失败时清理 tmp 目录，避免半成品。
 
 2. **Solution 加载不污染全局 registry**：加载使用独立的 `_load_solution()` 函数（参考 `SolutionRegistry._load_solution` 逻辑），不调用 `SolutionRegistry.load_from_dir()`，避免 `register=True` 默认行为污染全局。加载后的 Solution 通过 `engine._session_local_solutions` 绑定到 session。
 
@@ -86,19 +86,17 @@ class SessionAssetStore:
 
 | 检查项 | 实现 |
 |--------|------|
-| zip 大小 | `len(zip_bytes) <= MAX_ZIP_SIZE (100MB)` |
-| 解压总大小 | 逐文件累加，超过 `MAX_UNPACK_SIZE (500MB)` 时中止并清理 |
-| 文件数量 | 最大 `MAX_FILE_COUNT (10000)` 个条目 |
-| 路径穿越 | 对每个 `ZipInfo.filename` 做分隔符归一化、拒绝绝对路径、拒绝 `..`、`resolved.relative_to(dest)` 校验 |
-| 非普通文件 | 跳过 symlink、目录类特殊条目（`is_dir()` 之外的）、Windows 反斜杠路径 |
-| solution.yaml | 解压后独立加载验证，加载失败则拒绝 |
+| 文本总大小 | UTF-8 编码后逐文件累加，超过 `MAX_UNPACK_SIZE (500MB)` 时中止并清理 |
+| 文件数量 | 最大 `MAX_FILE_COUNT (10000)` 个文件 |
+| 路径穿越 | 拒绝绝对路径、Windows 反斜杠、`..`，并做 `resolved.relative_to(dest)` 校验 |
+| 路径冲突 | 拒绝重复路径和文件/目录冲突 |
+| solution.yaml | 写入后独立加载验证，加载失败则拒绝 |
 | 用户配额 | `count_user_assets() >= MAX_ASSETS_PER_USER (50)` 时拒绝 |
 
 **目录结构：**
 
 ```
 <data_dir>/session-assets/solutions/<user_id>/<asset_id>/
-  source.zip
   unpacked/
     solution.yaml
     roles/
@@ -117,10 +115,10 @@ router = APIRouter(prefix="/api/session-assets", tags=["session-assets"])
 
 @router.post("/solutions")
 async def upload_solution_asset(
-    file: UploadFile,
+    body: UploadSolutionRequest,  # files: list[{path, content}]
     auth: AuthUser = Depends(get_current_auth),  # 复用现有认证依赖
 ) -> UploadSolutionResponse:
-    """上传 solution zip，返回 asset_id + metadata"""
+    """上传 Solution 文本文件，返回 asset_id + metadata"""
 ```
 
 路由在 `create_app()` 中通过 `app.include_router()` 注册（不是 lifespan）。
@@ -321,7 +319,7 @@ class RunTrace:
 class BladeAgentClient:
     # --- Solution 准备 ---
     async def prepare_solution(self, dir_path: str | Path) -> PreparedSolution:
-        """打包目录为 zip → POST /api/session-assets/solutions"""
+        """读取目录 UTF-8 文本 → POST /api/session-assets/solutions"""
 
     async def ensure_solution(self, registry_id: str) -> dict:
         """POST /api/solutions/ensure-from-registry"""
@@ -427,9 +425,8 @@ interface RunTrace {
 **修改文件：** `web/packages/agent-kit/src/client/resources/solutions.ts`
 
 ```typescript
-async prepareFromZip(file: File | Blob): Promise<PreparedSolution>
-// 注意：不提供 prepareFromDirectory()，因为浏览器无法读目录
-// Node.js 用户直接用 REST API 或自行 zip 后调用 prepareFromZip
+async prepareFromFiles(files: TextFile[]): Promise<PreparedSolution>
+// TextFile = { path: string; content: string }
 
 async ensureFromRegistry(registryId: string): Promise<{ solutionId: string }>
 ```
@@ -473,9 +470,9 @@ runs = new RunsResource(this)
 ### 单元测试
 
 1. **Session Asset Store 安全**（`tests/test_session_asset_store.py`）
-   - 正常 zip 上传、加载、metadata 读取
+   - 正常文本文件上传、加载、metadata 读取
    - 路径穿越拒绝（`../`、绝对路径、反斜杠）
-   - zip bomb 检测（解压大小超限）
+   - 文本总大小超限
    - 文件数量超限
    - 用户配额满时拒绝
    - TTL 过期后 load 拒绝

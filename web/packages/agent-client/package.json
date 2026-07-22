@@ -1,6 +1,6 @@
 {
   "name": "@blade-hq/agent-client",
-  "version": "2.0.0",
+  "version": "1.1.1",
   "description": "Blade Agent 框架无关客户端：会话实时状态机、REST 通道、弹窗登录、页面协作。浏览器与 Node.js 通用。",
   "repository": {
     "type": "git",

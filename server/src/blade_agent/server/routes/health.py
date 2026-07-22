@@ -16,10 +16,7 @@ router = APIRouter(tags=["health"])
 
 @router.get("/api/version")
 def get_version() -> dict[str, str]:
-    """SDK 建立连接前查询的版本接口（无需鉴权）。
-
-    SDK 用 `version` 判断该 Server 是否支持新协议，用 `min_sdk` 判断自身是否需要升级。
-    """
+    """返回 Git Tag 注入的镜像版本与 1.1.1 SDK 断点（无需鉴权）。"""
     return version_payload()
 
 

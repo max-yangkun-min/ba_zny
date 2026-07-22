@@ -37,6 +37,8 @@ RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/stor
 COPY web ./
 
 RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/store,sharing=locked \
+    pnpm --filter @blade-hq/agent-client build && \
+    pnpm --filter @blade-hq/agent-react build && \
     pnpm build
 
 

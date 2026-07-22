@@ -1,24 +1,37 @@
-# Blade Agent · Vue 接入示例
+# Blade Agent · Vue 简历助手示例
 
-演示 Vue 3 项目通过 `<blade-chat>` 自定义元素接入 Blade Agent：不装任何 Blade 的 npm 包，SDK 来自后端托管的单文件 `blade-agent.js`。
+演示 Vue 3 项目通过 `<blade-chat>` 接入 Blade Agent，并把开发者内置的 Solution 与 Skill 文本文件作为应用资产装载。页面不会先创建普通会话，而是声明完整简历助手后使用 `resume-writer` 角色创建会话。
 
 ## 运行
 
-1. 启动 Blade 后端（8020）与前端 dev server（5927）——`blade-agent.js` 由前端托管在 `/sdk/blade-agent.js`。
-2. 本目录：
+1. 启动 Blade 后端（默认 8020）。页面会从 `VITE_BA_URL` 指向的同一后端加载 `/sdk/blade-agent.js`。
+2. 在本目录运行：
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-3. 打开页面：未登录会先看到登录引导（弹窗授权）；登录后自动创建会话即可对话。
+3. 打开页面并点击“登录并开始制作简历”；页面随后准备 Solution 并进入简历制作会话。
+
+## 内置资产
+
+`src/resume-assets.ts` 使用 `{ path, content }[]` 声明：
+
+- `solution.yaml`
+- `roles/resume-writer/role.yaml`
+- `roles/resume-writer/AGENTS.md.j2`
+- `skills/resume-writing/SKILL.md`
+
+这些文本是应用源码的一部分，不是让最终用户选择或上传的文件。接入代码不需要制作或上传 ZIP。
 
 ## 验证点
 
-- 基本对话（流式回复）
-- 「附加一个点位到输入框」按钮 → 输入框出现附件（页面 → 智能体）
-- 对智能体说「请通过 bridge 下发 map.highlight 指令」（需相应技能）→ 页面「收到的智能体指令」区域出现数据（智能体 → 页面）
-- 「卸载组件 / 重新挂载」→ 重挂后接续同一会话，不重复建会话
+- 会话的 `solution_id` 是 `resume-assistant`，业务角色是 `resume-writer`
+- 对话只围绕真实经历梳理和简历制作，不虚构信息
+- “添加求职目标”把页面 Context 放入聊天输入框
+- 页面递归统计工作区文件数
+- 智能体生成 `输出/简历.md` 后，“下载简历”按钮可把文件保存到浏览器本地
+- 切换模型时使用同一份 Solution 声明创建新的简历会话
 
-要点只有两处：vite 配置里把 `blade-chat` 声明为自定义元素；`index.html` 引入 `blade-agent.js`。其余与普通 Vue 项目无异。
+Vue 需要在 Vite 中把 `blade-chat` 声明为自定义元素；`src/blade.ts` 会从 BA 后端加载 SDK 单文件。

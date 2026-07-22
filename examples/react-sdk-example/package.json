@@ -10,8 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@blade-hq/agent-client": "file:./vendor/blade-hq-agent-client-2.0.0.tgz",
-    "@blade-hq/agent-react": "file:./vendor/blade-hq-agent-react-2.0.0.tgz",
+    "@blade-hq/agent-client": "file:./vendor/blade-hq-agent-client-1.1.1.tgz",
+    "@blade-hq/agent-react": "file:./vendor/blade-hq-agent-react-1.1.1.tgz",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

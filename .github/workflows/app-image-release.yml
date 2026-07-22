@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Image tag to build, for example v0.4.3
+        description: Image and SDK tag to build, for example v1.1.1
         required: true
-        default: v0.4.3
+        default: v1.1.1
       publish_packages:
         description: Also publish NPM/PyPI packages
         required: true
@@ -42,6 +42,7 @@ jobs:
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
+      package_version: ${{ steps.meta.outputs.package_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
       - name: Prepare image metadata
@@ -59,10 +60,17 @@ jobs:
             echo "::error::Release tag must use v<major>.<minor>.<patch>, got '${release_tag}'."
             exit 1
           fi
+          package_version="${release_tag#v}"
+          IFS=. read -r major minor patch <<< "${package_version}"
+          if (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
+            echo "::error::Releases containing the breaking SDK change must use v1.1.1 or newer."
+            exit 1
+          fi
 
           {
             echo "aliyun_image=${aliyun_image}"
             echo "release_tag=${release_tag}"
+            echo "package_version=${package_version}"
             echo "ghcr_image=${ghcr_image}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -73,6 +81,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.release_tag }}
 
       - uses: actions/setup-node@v4
         with:
@@ -83,12 +93,19 @@ jobs:
           package_json_file: web/package.json
 
       - name: Build web dist
-        working-directory: web
         env:
+          BLADE_SDK_VERSION: ${{ needs.prepare.outputs.package_version }}
           NODE_OPTIONS: --max-old-space-size=6144
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
           VITE_APP_VERSION: ${{ needs.prepare.outputs.release_tag }}
         run: |
+          cd web
           pnpm install --frozen-lockfile
+          pnpm --filter @blade-hq/agent-client build
+          pnpm --filter @blade-hq/agent-react build
+          cd ..
+          node scripts/build-sdk-static-packages.mjs
+          cd web
           pnpm --filter @agent/web build
           pnpm --filter @blade/browser-extension build
 
@@ -141,6 +158,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.release_tag }}
 
       - name: Set up Buildx on GitHub hosted amd64
         if: matrix.arch == 'amd64'
@@ -300,25 +319,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Derive package version from release tag
-        id: version
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-        run: |
-          package_version="${RELEASE_TAG#v}"
-          if [ -z "${package_version}" ] || [ "${package_version}" = "${RELEASE_TAG}" ]; then
-            echo "::error::Release tag must use v<version>, got '${RELEASE_TAG}'."
-            exit 1
-          fi
-
-          if ! [[ "${package_version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' does not contain a valid package version."
-            exit 1
-          fi
-
-          echo "package_version=${package_version}" >> "${GITHUB_OUTPUT}"
+        with:
+          ref: ${{ needs.prepare.outputs.release_tag }}
 
       - name: Configure Node.js
         uses: actions/setup-node@v4
@@ -334,6 +336,7 @@ jobs:
       - name: Build NPM package
         working-directory: web
         env:
+          BLADE_SDK_VERSION: ${{ needs.prepare.outputs.package_version }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           pnpm install --frozen-lockfile
@@ -343,7 +346,7 @@ jobs:
       - name: Prepare publish artifacts
         shell: bash
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
         run: |
           node scripts/prepare-sdk-publish.mjs
 
@@ -366,7 +369,7 @@ jobs:
       - name: Publish NPM packages
         working-directory: web
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
         run: |
           for pkg in agent-client agent-react; do
             name="@blade-hq/${pkg}"
@@ -462,6 +465,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          ref: ${{ needs.prepare.outputs.release_tag }}
 
       - uses: docker/setup-buildx-action@v3
 

@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@blade-hq/agent-client": "link:../../web/packages/agent-client",
     "vue": "^3.5.13"
   },
   "devDependencies": {

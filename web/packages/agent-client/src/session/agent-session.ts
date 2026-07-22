@@ -4,6 +4,7 @@ import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/pro
 import type { SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
+import type { FileEntry } from "../resources/sessions"
 import {
   addErrorMessage,
   addUserMessage,
@@ -29,6 +30,9 @@ export interface SessionRuntime {
   ): Promise<Record<string, unknown> | undefined>
   ensureConnected(): void
   fetchTurns(sessionId: string): Promise<TurnProjection[]>
+  listDir(sessionId: string, dirPath: string): Promise<FileEntry[]>
+  countFiles(sessionId: string, dirPath?: string): Promise<number>
+  downloadFile(sessionId: string, filePath: string, downloadName?: string): Promise<void>
   onDispose(session: AgentSession): void
 }
 
@@ -184,6 +188,9 @@ export class AgentSession {
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
         fetchTurns: async () => turns,
+        listDir: async () => readonlyError(),
+        countFiles: async () => readonlyError(),
+        downloadFile: async () => readonlyError(),
         onDispose: () => undefined,
       },
       "connected",
@@ -341,6 +348,21 @@ export class AgentSession {
   /** 往聊天输入框追加一段文字（不发送）。 */
   insertText(text: string): void {
     this.emitter.emit("insertTextRequested", { text })
+  }
+
+  /** 列出工作区的一层目录。 */
+  listDir(dirPath = ""): Promise<FileEntry[]> {
+    return this.runtime.listDir(this.sessionId, dirPath)
+  }
+
+  /** 递归统计工作区文件数（不含目录）。 */
+  countFiles(dirPath = ""): Promise<number> {
+    return this.runtime.countFiles(this.sessionId, dirPath)
+  }
+
+  /** 在浏览器中下载一个工作区文件。 */
+  downloadFile(filePath: string, downloadName?: string): Promise<void> {
+    return this.runtime.downloadFile(this.sessionId, filePath, downloadName)
   }
 
   /** 释放订阅与监听器。之后该实例不再接收任何事件。 */

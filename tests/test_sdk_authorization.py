@@ -189,7 +189,7 @@ def test_sdk_authorization_login_navigation_preserves_proxy_prefix(
     )
 
     assert response.status_code == 200
-    assert 'new URL("../../login", window.location.href)' in response.text
+    assert 'new URL("../login", window.location.href)' in response.text
     assert 'loginUrl.searchParams.set("next", window.location.href)' in response.text
 
 

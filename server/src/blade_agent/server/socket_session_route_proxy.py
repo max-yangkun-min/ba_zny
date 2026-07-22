@@ -9,6 +9,8 @@ from typing import Any
 
 import socketio
 
+from blade_agent.server.sdk_version import INTERNAL_CLIENT_NAME, server_version
+
 log = logging.getLogger(__name__)
 
 _FORWARDED_EVENTS = (
@@ -173,7 +175,11 @@ class SocketSessionRouteProxy:
         self._bind_forwarders(sio, route)
         await client.connect(
             service_url,
-            auth={"token": token},
+            auth={
+                "token": token,
+                "sdk": INTERNAL_CLIENT_NAME,
+                "sdk_version": server_version(),
+            },
             socketio_path="socket.io",
             wait_timeout=10,
         )

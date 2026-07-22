@@ -2,9 +2,18 @@
 // 为 @blade-hq/agent-client 与 @blade-hq/agent-react 生成 npm 发布目录
 // （<包>/publish/：dist + README + 重写过版本与 exports 的 package.json）。
 // workspace:* 依赖改写为同版本号，保证两包同步发布可安装。
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createRequire } from "node:module"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const version = process.env.PACKAGE_VERSION
@@ -14,6 +23,65 @@ if (!version) {
   process.exit(1)
 }
 
+if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+  throw new Error(`PACKAGE_VERSION 必须是合法 semver，当前为 ${version}`)
+}
+
+function findPackageRoot(entry, expectedName) {
+  let current = dirname(entry)
+  while (current !== dirname(current)) {
+    const manifest = join(current, "package.json")
+    if (existsSync(manifest)) {
+      const pkg = JSON.parse(readFileSync(manifest, "utf8"))
+      if (pkg.name === expectedName) return current
+    }
+    current = dirname(current)
+  }
+  throw new Error(`无法定位离线依赖 ${expectedName} 的 package.json`)
+}
+
+function collectDependencyTree(source, collected = new Map()) {
+  const sourceRoot = realpathSync(source)
+  const manifestPath = join(sourceRoot, "package.json")
+  const pkg = JSON.parse(readFileSync(manifestPath, "utf8"))
+  const existing = collected.get(pkg.name)
+  if (existing) {
+    if (existing.version !== pkg.version) {
+      throw new Error(
+        `离线依赖存在同名多版本，无法安全平铺：${pkg.name} ${existing.version} / ${pkg.version}`,
+      )
+    }
+    return collected
+  }
+  collected.set(pkg.name, { sourceRoot, version: pkg.version })
+
+  const requireFromPackage = createRequire(manifestPath)
+  const childNames = new Set([
+    ...Object.keys(pkg.dependencies ?? {}),
+    ...Object.keys(pkg.optionalDependencies ?? {}),
+  ])
+  for (const childName of childNames) {
+    const nodeModulesRoot = pkg.name.startsWith("@")
+      ? dirname(dirname(sourceRoot))
+      : dirname(sourceRoot)
+    const linkedChild = join(nodeModulesRoot, ...childName.split("/"))
+    let childRoot
+    if (existsSync(linkedChild)) {
+      childRoot = realpathSync(linkedChild)
+    } else {
+      let entry
+      try {
+        entry = requireFromPackage.resolve(childName)
+      } catch (error) {
+        if (childName in (pkg.optionalDependencies ?? {})) continue
+        throw new Error(`无法解析 ${pkg.name} 的离线依赖 ${childName}`, { cause: error })
+      }
+      childRoot = findPackageRoot(entry, childName)
+    }
+    collectDependencyTree(childRoot, collected)
+  }
+  return collected
+}
 for (const pkgName of ["agent-client", "agent-react"]) {
   const pkgDir = join(repoRoot, "web", "packages", pkgName)
   const publishDir = join(pkgDir, "publish")
@@ -27,12 +95,43 @@ for (const pkgName of ["agent-client", "agent-react"]) {
     cpSync(join(pkgDir, "public-api.md"), join(publishDir, "public-api.md"))
   }
 
-  const dependencies = Object.fromEntries(
-    Object.entries(pkg.dependencies ?? {}).map(([name, range]) => [
-      name,
-      range === "workspace:*" ? version : range,
-    ]),
+  const buildBundledDependencies = new Set(
+    pkgName === "agent-react"
+      ? Object.keys(pkg.dependencies ?? {}).filter((name) => name !== "@blade-hq/agent-client")
+      : [],
   )
+  const declaredDependencies = Object.fromEntries(
+    Object.entries(pkg.dependencies ?? {})
+      .filter(([name]) => !buildBundledDependencies.has(name))
+      .map(([name, range]) => [name, range === "workspace:*" ? version : range]),
+  )
+  // 离线 tgz 必须携带公网运行时依赖。agent-react 仍把 agent-client 保持为
+  // 两个 Blade 包之间的显式依赖，避免页面里出现两份 AgentSession 实现。
+  const bundleRoots = Object.keys(declaredDependencies).filter(
+    (name) => name !== "@blade-hq/agent-client",
+  )
+  const collectedDependencies = new Map()
+  for (const name of bundleRoots) {
+    const source = join(pkgDir, "node_modules", ...name.split("/"))
+    if (!existsSync(source)) {
+      throw new Error(`无法打包离线依赖 ${name}：请先在 web 目录执行 pnpm install`)
+    }
+    collectDependencyTree(source, collectedDependencies)
+  }
+  for (const [name, { sourceRoot }] of collectedDependencies) {
+    cpSync(sourceRoot, join(publishDir, "node_modules", ...name.split("/")), {
+      recursive: true,
+      dereference: true,
+      filter: (path) => path === sourceRoot || !path.includes(`${sourceRoot}/node_modules/`),
+    })
+  }
+  const bundledDependencies = [...collectedDependencies.keys()].sort()
+  const dependencies = {
+    ...declaredDependencies,
+    ...Object.fromEntries(
+      [...collectedDependencies].map(([name, value]) => [name, value.version]),
+    ),
+  }
 
   const packageJson = {
     name: pkg.name,
@@ -47,6 +146,7 @@ for (const pkgName of ["agent-client", "agent-react"]) {
     sideEffects: ["**/*.css"],
     publishConfig: { access: "public" },
     dependencies,
+    bundledDependencies,
     peerDependencies: pkg.peerDependencies,
     peerDependenciesMeta: pkg.peerDependenciesMeta,
   }

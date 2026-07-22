@@ -6,7 +6,9 @@ export default defineConfig({
   dts: false,
   format: ["esm"],
   sourcemap: true,
+  platform: "browser",
   target: "es2022",
-  external: ["react", "react-dom"],
+  external: ["react", "react-dom", "@blade-hq/agent-client"],
+  noExternal: [/^(?!(?:react|react-dom|@blade-hq\/agent-client)(?:\/|$)).*/],
   loader: { ".css": "copy" },
 })

@@ -18,7 +18,7 @@ export interface UseAgentSessionResult {
   session: AgentSession | null
   /** 会话状态快照；session 未就绪时为 null。 */
   state: SessionState | null
-  /** 连接或创建失败的错误（含 VersionMismatchError）。 */
+  /** 连接或创建失败的错误。 */
   error: Error | null
 }
 

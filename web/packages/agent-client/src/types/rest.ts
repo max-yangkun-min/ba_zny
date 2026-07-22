@@ -64,9 +64,7 @@ export interface paths {
         };
         /**
          * Get Version
-         * @description SDK 建立连接前查询的版本接口（无需鉴权）。
-         *
-         *     SDK 用 `version` 判断该 Server 是否支持新协议，用 `min_sdk` 判断自身是否需要升级。
+         * @description 返回 Git Tag 注入的镜像版本与 1.1.1 SDK 断点（无需鉴权）。
          */
         get: operations["get_version_api_version_get"];
         put?: never;
@@ -1691,10 +1689,30 @@ export interface paths {
         put?: never;
         /**
          * Upload Solution Asset
-         * @description Upload a solution zip as a temporary session asset.
+         * @description Upload declarative UTF-8 solution files as a temporary session asset.
          */
         post: operations["upload_solution_asset_api_session_assets_solutions_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session-assets/solutions/{asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Solution Asset
+         * @description Release a temporary Solution asset owned by the current user.
+         */
+        delete: operations["delete_solution_asset_api_session_assets_solutions__asset_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5182,11 +5200,6 @@ export interface components {
             /** File */
             file: string;
         };
-        /** Body_upload_solution_asset_api_session_assets_solutions_post */
-        Body_upload_solution_asset_api_session_assets_solutions_post: {
-            /** File */
-            file: string;
-        };
         /** BrowserCommand */
         BrowserCommand: {
             /** Session Id */
@@ -5527,6 +5540,11 @@ export interface components {
             viewport?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** DeleteSolutionResponse */
+        DeleteSolutionResponse: {
+            /** Deleted */
+            deleted: boolean;
         };
         /** DeployToOSRequest */
         DeployToOSRequest: {
@@ -6807,6 +6825,11 @@ export interface components {
             removed_volume: boolean;
             /** Cleared Memo */
             cleared_memo: number;
+        };
+        /** UploadSolutionRequest */
+        UploadSolutionRequest: {
+            /** Files */
+            files: components["schemas"]["SessionSkillFile"][];
         };
         /** UploadSolutionResponse */
         UploadSolutionResponse: {
@@ -10018,7 +10041,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_solution_asset_api_session_assets_solutions_post"];
+                "application/json": components["schemas"]["UploadSolutionRequest"];
             };
         };
         responses: {
@@ -10029,6 +10052,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadSolutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_solution_asset_api_session_assets_solutions__asset_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteSolutionResponse"];
                 };
             };
             /** @description Validation Error */

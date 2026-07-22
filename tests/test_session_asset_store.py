@@ -82,6 +82,53 @@ async def test_upload_load_and_read_metadata(store: SessionAssetStore) -> None:
     assert solution.source_dir == store._base_dir / USER_ID / metadata.asset_id / "unpacked"
 
 
+@pytest.mark.asyncio
+async def test_upload_text_files_loads_solution(store: SessionAssetStore) -> None:
+    files = [
+        ("solution.yaml", _solution_yaml()),
+        ("roles/default/role.yaml", "id: default\nname: Default\nversion: 0.1.0\n"),
+        ("roles/default/AGENTS.md.j2", "You are a useful assistant."),
+    ]
+
+    metadata = await store.upload_solution_files(USER_ID, files)
+
+    assert metadata.solution_id == "demo_solution"
+    assert metadata.file_count == 3
+    assert metadata.size_bytes == sum(len(content.encode("utf-8")) for _, content in files)
+    assert store.load_solution(USER_ID, metadata.asset_id).id == "demo_solution"
+
+
+@pytest.mark.asyncio
+async def test_delete_asset_releases_user_quota(store: SessionAssetStore) -> None:
+    metadata = await store.upload_solution(USER_ID, _solution_zip(solution_yaml=_solution_yaml()))
+
+    assert await store.delete_asset(USER_ID, metadata.asset_id) is True
+    assert await store.delete_asset(USER_ID, metadata.asset_id) is False
+    assert store.count_user_assets(USER_ID) == 0
+
+
+@pytest.mark.parametrize("unsafe_name", ["../evil.txt", "/tmp/evil.txt", r"nested\evil.txt"])
+@pytest.mark.asyncio
+async def test_upload_text_files_rejects_unsafe_paths(
+    store: SessionAssetStore,
+    unsafe_name: str,
+) -> None:
+    with pytest.raises(SessionAssetArchiveError, match="unsafe path"):
+        await store.upload_solution_files(
+            USER_ID,
+            [("solution.yaml", _solution_yaml()), (unsafe_name, "bad")],
+        )
+
+
+@pytest.mark.asyncio
+async def test_upload_text_files_rejects_duplicate_paths(store: SessionAssetStore) -> None:
+    with pytest.raises(SessionAssetArchiveError, match="duplicate file path"):
+        await store.upload_solution_files(
+            USER_ID,
+            [("solution.yaml", _solution_yaml()), ("solution.yaml", "duplicate")],
+        )
+
+
 @pytest.mark.parametrize(
     "unsafe_name",
     [

@@ -6,17 +6,17 @@
 
 ## 需求
 
-### 需求 1 - Session Asset Store（会话级 Solution 资产上传）
+### 需求 1 - Session Asset Store（会话级 Solution 文本资产）
 
-**用户故事：** 作为 SDK 使用者，我想要上传自定义 solution bundle 到服务器作为临时资产，以便在创建 session 时绑定该 solution，而不需要先注册到全局 solution registry。
+**用户故事：** 作为 SDK 使用者，我想要用文本文件列表声明自定义 Solution 临时资产，以便在创建 session 时绑定该 Solution，而不需要制作 ZIP 或先注册到全局 Solution Registry。
 
 #### 验收标准
 
-1. 当用户调用 `POST /api/session-assets/solutions` 上传 solution zip 时，系统应该校验 zip 内容（包含合法的 `solution.yaml`）、解压到 `<data_dir>/session-assets/solutions/<user_id>/<asset_id>/`，并返回 `asset_id`、`solution_id`、可用 roles 列表、`expires_at`
-2. 当 zip 文件超过大小限制时，系统应该返回 413 错误
-3. 当 zip 包含路径穿越（如 `../../etc/passwd`）时，系统应该拒绝并返回 400 错误
-4. 当 zip 解压后总大小超过限制（zip bomb 防护）时，系统应该中止解压并返回 400 错误
-5. 当 zip 内缺少 `solution.yaml` 或格式不合法时，系统应该返回 422 错误
+1. 当用户调用 `POST /api/session-assets/solutions` 并提交 `{ files: [{ path, content }] }` 时，系统应该校验文本文件（包含合法的根目录 `solution.yaml`）、写入 `<data_dir>/session-assets/solutions/<user_id>/<asset_id>/`，并返回 `asset_id`、`solution_id`、可用 roles 列表、`expires_at`
+2. 当文本文件总大小或文件数超过限制时，系统应该返回 413 错误
+3. 当文件路径包含路径穿越（如 `../../etc/passwd`）、绝对路径或 Windows 反斜线时，系统应该拒绝并返回 400 错误
+4. 当文件路径重复或文件与目录冲突时，系统应该拒绝并返回 400 错误
+5. 当文件列表缺少 `solution.yaml` 或格式不合法时，系统应该返回 422 错误
 6. 当 asset 超过 TTL（默认 24 小时）时，后台清理任务应该自动删除过期 asset 目录
 7. 上传的 asset 不应出现在 `GET /api/solutions` 的全局/个人 solution 列表中
 
@@ -73,7 +73,7 @@
 
 #### 验收标准
 
-1. Python SDK 应提供 `client.solutions.prepare(dir_path)` 方法，自动打包目录为 zip 并上传，返回 `PreparedSolution`（含 `asset_id`、`solution_id`、`roles`、`expires_at`）
+1. Python SDK 应提供 `client.solutions.prepare(dir_path)` 方法，自动读取目录中的 UTF-8 文本并以 `{ path, content }[]` 上传，返回 `PreparedSolution`（含 `asset_id`、`solution_id`、`roles`、`expires_at`）
 2. TS SDK 应提供 `client.solutions.prepareFromDirectory(dirPath)` 方法，行为一致
 3. 两端 SDK 应提供 `client.solutions.ensure_from_registry(registry_id)` / `ensureFromRegistry(registryId)` 方法，封装现有 `POST /api/solutions/ensure-from-registry`
 
@@ -96,7 +96,7 @@
 
 1. 应有 Python 集成测试覆盖完整流程：prepare solution → create session with profile → run → collect trace
 2. 应有 TS 集成测试（或 Python 测试同时验证 TS SDK 行为）覆盖关键路径
-3. 应有单元测试覆盖 session asset store 的安全校验：路径穿越、zip bomb、大小限制、TTL 过期
+3. 应有单元测试覆盖 session asset store 的安全校验：路径穿越、重复路径、大小限制、TTL 过期
 4. 应有单元测试覆盖 compaction_ratio 的 session/run 级覆盖逻辑
 
 ### 需求 9 - 安全与运维
@@ -105,9 +105,9 @@
 
 #### 验收标准
 
-1. 上传 zip 的最大大小应有硬限制（默认 100MB）
-2. 解压后总大小应有硬限制（默认 500MB）
-3. 解压时应逐文件检查路径，拒绝任何包含 `..` 或绝对路径的条目
+1. 上传文本内容的总大小和文件数应有硬限制
+2. 所有文本文件 UTF-8 编码后的总大小应有硬限制（默认 500MB）
+3. 写入前应逐文件检查路径，拒绝任何包含 `..`、绝对路径或 Windows 反斜线的条目
 4. asset store 应有后台定时清理任务，删除超过 TTL 的 asset
 5. 每个用户的 asset 数量应有上限（默认 50 个），超出时拒绝新上传
 6. asset store 路径（`<data_dir>/session-assets/`）应在服务启动时自动创建

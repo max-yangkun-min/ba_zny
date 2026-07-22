@@ -2,6 +2,22 @@ import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 
 describe("BladeClient 鉴权通道", () => {
+  it("通过类型化 models resource 读取模型目录", async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ default: "qwen", models: [{ id: "qwen", label: "千问" }] }),
+    )
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await expect(client.models.list()).resolves.toEqual({
+      default: "qwen",
+      models: [{ id: "qwen", label: "千问" }],
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://blade.example.com/api/config/models",
+      expect.objectContaining({ method: "GET" }),
+    )
+  })
+
   it("仅 socket 持有短期 token 时，REST 401 仍通过 cookie 刷新后重试", async () => {
     let apiAttempts = 0
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
