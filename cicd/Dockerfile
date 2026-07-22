@@ -143,8 +143,11 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
     pyarmor gen -r \
       --exclude '**/langchain_runner.py' \
+      --exclude '**/legacy_mcp_adapter.py' \
       --exclude '**/tests/**' \
       --exclude '**/test_*.py' \
+      --exclude '**/solutions/builtin/*/skills/**' \
+      --exclude '**/tokenize/data/**' \
       core/src/blade_agent/core host/src/blade_agent/host && \
     cp -rf dist/core/* core/src/blade_agent/core/ && \
     cp -rf dist/host/* host/src/blade_agent/host/ && \

@@ -12,8 +12,11 @@ trap 'rm -rf "$tmp_dir"' EXIT
 echo "pyarmor check"
 if ! uvx --python 3.12 --from pyarmor-cli pyarmor gen -r \
   --exclude '**/langchain_runner.py' \
+  --exclude '**/legacy_mcp_adapter.py' \
   --exclude '**/tests/**' \
   --exclude '**/test_*.py' \
+  --exclude '**/solutions/builtin/*/skills/**' \
+  --exclude '**/tokenize/data/**' \
   -O "$tmp_dir/dist" \
   core/src/blade_agent/core \
   host/src/blade_agent/host; then
@@ -32,7 +35,10 @@ while IFS= read -r -d '' f; do
 done < <(
   find core/src/ host/src/ -name "*.py" \
     ! -path "*/tests/*" \
+    ! -path "*/solutions/builtin/*/skills/*" \
+    ! -path "*/tokenize/data/*" \
     ! -name "test_*.py" \
+    ! -name "legacy_mcp_adapter.py" \
     -print0
 )
 
