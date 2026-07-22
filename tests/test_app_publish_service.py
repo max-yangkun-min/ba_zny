@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
@@ -12,6 +15,8 @@ from blade_agent.services.app_publish import (
     AppManifest,
     PublishError,
     PublishService,
+    _build_blade_os_archive,
+    _safe_app_key,
     generate_os_app_id,
     load_manifest,
     load_manifest_with_source,
@@ -487,6 +492,11 @@ class _FakeBladeOsClient:
         self.install_usernames: list[str | None] = []
         self.deleted: list[str] = []
         self.registry: set[str] = set()
+        # ---- services/managed(blade-os compose 部署)——deploy skill 用 ----
+        self.uploaded: list[tuple[bytes, str, str, str | None]] = []  # (archive, name, title, username)
+        self.upload_ok = True
+        self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
+        self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
 
     def is_configured(self) -> bool:
         return self.configured
@@ -505,6 +515,40 @@ class _FakeBladeOsClient:
 
     async def list_blade_app_ids(self):
         return set(self.registry)
+
+    async def upload_deployment(self, *, archive: bytes, name: str, title: str, username: str | None = None):
+        self.uploaded.append((archive, name, title, username))
+        if not self.upload_ok:
+            return BladeOsResult(ok=False, reason="上传失败", state="client_error")
+        row = {"id": f"svc-{name}", "status": "pending", "service_url": None, "name": name}
+        self.deployments[name] = row
+        return BladeOsResult(ok=True, data=row)
+
+    async def find_deployment(self, name: str):
+        row = self.deployments.get(name)
+        if row is None:
+            return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+        return BladeOsResult(ok=True, data=row)
+
+    async def get_deployment_logs(self, deployment_id: str, *, tail: int = 200):
+        del tail
+        return BladeOsResult(ok=True, data={"id": deployment_id, "containers": []})
+
+    async def stop_deployment(self, deployment_id: str):
+        self.deployment_actions.append((deployment_id, "stop"))
+        return BladeOsResult(ok=True, data={"id": deployment_id, "status": "stopped"})
+
+    async def start_deployment(self, deployment_id: str):
+        self.deployment_actions.append((deployment_id, "start"))
+        return BladeOsResult(ok=True, data={"id": deployment_id, "status": "running"})
+
+    async def retry_deployment(self, deployment_id: str):
+        self.deployment_actions.append((deployment_id, "retry"))
+        return BladeOsResult(ok=True, data={"id": deployment_id, "status": "pending"})
+
+    async def delete_deployment(self, deployment_id: str):
+        self.deployment_actions.append((deployment_id, "delete"))
+        return BladeOsResult(ok=True, data={"id": deployment_id, "status": "removed"})
 
 
 @pytest.mark.asyncio
@@ -741,3 +785,264 @@ async def test_reconcile_skips_app_without_owner_username(tmp_path: Path) -> Non
 
     assert blade_os.installed == []
     assert blade_os.install_usernames == []
+
+
+# ---------------------------------------------------------------------------
+# deploy skill → blade-os(services/managed/upload)
+# ---------------------------------------------------------------------------
+
+
+def _write_deploy_dir(workspace: Path) -> None:
+    deploy_dir = workspace / "deploy"
+    deploy_dir.mkdir(parents=True, exist_ok=True)
+    (deploy_dir / "docker-compose.yaml").write_text(
+        "services:\n  app:\n    build:\n      context: ..\n", encoding="utf-8",
+    )
+    (deploy_dir / "meta.yaml").write_text("install_required: true\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+
+
+def test_build_blade_os_archive_excludes_dependency_dirs_but_keeps_source(tmp_path: Path) -> None:
+    """node_modules/.venv 不用带给 blade-os——它收到归档后走全新 docker build,
+    Dockerfile 自己重新装依赖;沙盒本地这些目录带上去纯粹是浪费(实测一个
+    node_modules 能把归档撑到 180MB+,是部署经常卡住半天不动的真实原因)。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    (workspace / "frontend" / "node_modules" / "react").mkdir(parents=True)
+    (workspace / "frontend" / "node_modules" / "react" / "index.js").write_text("junk")
+    (workspace / "backend" / ".venv" / "lib").mkdir(parents=True)
+    (workspace / "backend" / ".venv" / "lib" / "site.py").write_text("junk")
+    (workspace / "frontend" / "src").mkdir(parents=True)
+    (workspace / "frontend" / "src" / "App.jsx").write_text("real source")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = set(zf.namelist())
+    assert "app/frontend/src/App.jsx" in names
+    assert "app/deploy/docker-compose.yaml" in names
+    assert not any("node_modules" in n for n in names)
+    assert not any(".venv" in n for n in names)
+
+
+def test_snapshot_workspace_still_keeps_node_modules(tmp_path: Path) -> None:
+    """老版 blade deploy CLI 走 bind mount 复用沙盒已装依赖,不能受这次改动影响——
+    snapshot_workspace()/FORCED_EXCLUDE_PATTERNS 跟 blade-os 归档用的排除列表是
+    两份独立的东西。"""
+    source = tmp_path / "source"
+    (source / "node_modules" / "react").mkdir(parents=True)
+    (source / "node_modules" / "react" / "index.js").write_text("junk")
+    release_root = tmp_path / "releases"
+
+    target = snapshot_workspace(source, release_root, "s1", AppManifest(name="demo", start="node x.js", port=3000))
+
+    assert (target / "node_modules" / "react" / "index.js").exists()
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_uploads_archive_and_returns_result(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+    )
+
+    expected_name = f"app/{generate_os_app_id('s1', '我的应用')}"
+    assert result.name == expected_name
+    assert result.id == f"svc-{expected_name}"
+    assert len(blade_os.uploaded) == 1
+    archive, name, title, username = blade_os.uploaded[0]
+    assert name == expected_name
+    assert title == "我的应用"
+    assert username == "tester"
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = set(zf.namelist())
+        meta_in_zip = yaml.safe_load(zf.read("app/deploy/meta.yaml").decode("utf-8"))
+    assert "app/deploy/docker-compose.yaml" in names
+    assert "app/deploy/meta.yaml" in names
+    assert "app/Dockerfile" in names
+    # meta.yaml 里被注入了身份标识——不管这份归档以后是自动上传的还是被用户下载后
+    # 手动再传一次，blade-os 都能靠这个字段认出是同一个服务，不会变成两份部署。
+    assert meta_in_zip["managed_service_name"] == expected_name
+    assert meta_in_zip["install_required"] is True  # 原有字段被保留
+
+    # 项目里 deploy/meta.yaml 源文件本身不受影响，不会被这份注入逻辑污染。
+    assert "managed_service_name" not in (workspace / "deploy/meta.yaml").read_text(encoding="utf-8")
+
+    # 同一份归档也落了一份在项目自己的 deploy/ 目录下，供用户在"项目文件"里下载；
+    # 项目本身被删除时这份文件自然一起消失，不需要额外清理。
+    expected_rel = f"deploy/{_safe_app_key('我的应用')}.zip"
+    assert result.archive_path == expected_rel
+    persisted = workspace / expected_rel
+    assert persisted.is_file()
+    assert persisted.read_bytes() == archive
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    def _boom(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", _boom)
+
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    assert result.archive_path is None  # 落盘失败不影响部署本身
+    assert len(blade_os.uploaded) == 1
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_requires_deploy_dir(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()  # 没有 deploy/ 子目录
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="deploy/docker-compose.yaml"):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_requires_configured_client(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=False),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="未配置"):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_rejects_other_users_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="owner")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="无权"):
+        await service.deploy_to_blade_os(session_id="s1", user_id="intruder", app_name="x")
+
+
+@pytest.mark.asyncio
+async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="尚未部署"):
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
+
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "service_url": "http://x/", "name": name}
+    row = await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
+    assert row["status"] == "running"
+
+    logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1", app_name="x")
+    assert logs["id"] == "svc-1"
+
+
+@pytest.mark.asyncio
+async def test_blade_os_deploy_action_dispatches_to_client(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    for action in ("stop", "start", "retry", "delete"):
+        result = await service.blade_os_deploy_action(
+            session_id="s1", user_id="u1", app_name="x", action=action,
+        )
+        assert result["id"] == "svc-1"
+    assert blade_os.deployment_actions == [
+        ("svc-1", "stop"), ("svc-1", "start"), ("svc-1", "retry"), ("svc-1", "delete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_blade_os_client_upload_and_lifecycle_http(caplog: pytest.LogCaptureFixture) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/v1/services/managed/upload":
+            return httpx.Response(202, json={"id": "svc-1", "status": "pending"})
+        if request.url.path == "/api/v1/services/managed" and request.method == "GET":
+            return httpx.Response(200, json=[{"id": "svc-1", "name": "app/x", "status": "running"}])
+        if request.url.path == "/api/v1/services/managed/svc-1/logs":
+            return httpx.Response(200, json={"id": "svc-1", "containers": []})
+        if request.url.path == "/api/v1/services/managed/svc-1/stop":
+            return httpx.Response(202, json={"id": "svc-1", "status": "stopped"})
+        if request.url.path == "/api/v1/services/managed/svc-1" and request.method == "DELETE":
+            return httpx.Response(202, json={"id": "svc-1", "status": "removed"})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    client = BladeOsClient(
+        base_url="http://blade-os.test",
+        service_token="tok",
+        transport=httpx.MockTransport(handler),
+    )
+
+    upload = await client.upload_deployment(archive=b"zip-bytes", name="app/x", title="X")
+    assert upload.ok and upload.data["id"] == "svc-1"
+    upload_req = requests[0]
+    assert upload_req.method == "POST"
+    assert upload_req.headers["authorization"] == "Bearer tok"
+    assert b"zip-bytes" in upload_req.content  # multipart body 里带上了归档字节
+
+    found = await client.find_deployment("app/x")
+    assert found.ok and found.data["status"] == "running"
+
+    missing = await client.find_deployment("app/not-there")
+    assert missing.ok is False and missing.state == "not_found"
+
+    logs = await client.get_deployment_logs("svc-1")
+    assert logs.ok and logs.data["id"] == "svc-1"
+
+    stopped = await client.stop_deployment("svc-1")
+    assert stopped.ok and stopped.data["status"] == "stopped"
+
+    deleted = await client.delete_deployment("svc-1")
+    assert deleted.ok and deleted.data["status"] == "removed"

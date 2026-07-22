@@ -13,6 +13,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 BLADE_APP_ID_PREFIX = "blade-app-"
+_UPLOAD_TIMEOUT = 60.0  # 传 zip 比普通 JSON 调用慢，单独放宽超时
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,15 +112,95 @@ class BladeOsClient:
             return set()
         return _extract_blade_app_ids(result.data)
 
-    async def _request(self, method: str, path: str, *, json: dict[str, Any] | None = None) -> BladeOsResult:
+    # ------------------------------------------------------------------
+    # 统一服务生命周期(services/managed)——软件工厂 compose 部署迁移用。
+    # 这里始终是 server 端持有 service token 主动调用 blade-os，沙盒容器
+    # 从不接触 BLADE_OS_SERVICE_TOKEN 本身(见 app_publish.py 的调用方)。
+    # ------------------------------------------------------------------
+
+    async def upload_deployment(
+        self, *, archive: bytes, name: str, title: str, username: str | None = None,
+    ) -> BladeOsResult:
+        """把打包好的部署归档(deploy/ + 源码)直传给 blade-os 的 upload 接口。
+
+        ``username``:blade-os 那边靠它把这次部署归到具体某个用户名下(私有桌面
+        图标),不填就落成系统级——跟老版 ``blade deploy`` CLI 传 username 是同一
+        套约定(见 blade_os_client.install())。
+        """
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        data = {"kind": "deployment", "name": name, "title": title}
+        if username:
+            data["username"] = username
+        return await self._request(
+            "POST",
+            "/api/v1/services/managed/upload",
+            files={"file": ("deploy.zip", archive, "application/zip")},
+            form_data=data,
+            timeout=_UPLOAD_TIMEOUT,
+        )
+
+    async def find_deployment(self, name: str) -> BladeOsResult:
+        """按 (kind=deployment, name) 查已上线的服务——不在本地存 blade-os 的 id，
+        每次现查，blade-os 才是这条记录的唯一事实源。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        result = await self._request("GET", "/api/v1/services/managed", params={"kind": "deployment"})
+        if not result.ok:
+            return result
+        items = result.data if isinstance(result.data, list) else []
+        for item in items:
+            if isinstance(item, dict) and item.get("name") == name:
+                return BladeOsResult(ok=True, state="ok", data=item)
+        return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+
+    async def get_deployment_logs(self, deployment_id: str, *, tail: int = 200) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request(
+            "GET", f"/api/v1/services/managed/{deployment_id}/logs", params={"tail": tail},
+        )
+
+    async def stop_deployment(self, deployment_id: str) -> BladeOsResult:
+        return await self._deployment_action(deployment_id, "stop")
+
+    async def start_deployment(self, deployment_id: str) -> BladeOsResult:
+        return await self._deployment_action(deployment_id, "start")
+
+    async def retry_deployment(self, deployment_id: str) -> BladeOsResult:
+        return await self._deployment_action(deployment_id, "retry")
+
+    async def delete_deployment(self, deployment_id: str) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request("DELETE", f"/api/v1/services/managed/{deployment_id}")
+
+    async def _deployment_action(self, deployment_id: str, action: str) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request("POST", f"/api/v1/services/managed/{deployment_id}/{action}")
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+        form_data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> BladeOsResult:
         headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
         try:
             async with httpx.AsyncClient(
                 base_url=self._base_url,
-                timeout=self._timeout,
+                timeout=timeout if timeout is not None else self._timeout,
                 transport=self._transport,
             ) as client:
-                response = await client.request(method, path, headers=headers, json=json)
+                response = await client.request(
+                    method, path, headers=headers, json=json, files=files, data=form_data, params=params,
+                )
         except httpx.HTTPError as exc:
             logger.warning("Blade OS request failed: method=%s path=%s error=%s", method, path, exc)
             return BladeOsResult(ok=False, reason="不可达", state="unreachable")

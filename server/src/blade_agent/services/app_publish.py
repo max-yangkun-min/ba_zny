@@ -5,11 +5,13 @@ from __future__ import annotations
 import fnmatch
 import asyncio
 import hashlib
+import io
 import logging
 import re
 import shutil
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,23 @@ FORCED_EXCLUDE_PATTERNS = (
     ".home/**",
     ".code_templates",
     ".code_templates/**",
+)
+# 只给 _build_blade_os_archive() 用,不能塞进上面共享的 FORCED_EXCLUDE_PATTERNS——
+# 老版 blade deploy CLI 的 snapshot_workspace() 也复用那个常量,它是把沙盒里已经
+# 装好依赖的目录直接 bind mount 进容器复用,必须保留 node_modules/.venv。但
+# blade-os 这条新链路收到归档后走的是全新 docker build(Dockerfile 自己重新
+# npm install/pip install),沙盒本地的依赖目录带上去纯粹是浪费——实测一个前端
+# node_modules 就能把归档撑到 180MB+,上传/解压/物化全变慢,是部署经常卡住
+# 半天不动的真实原因。
+BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS = (
+    "node_modules",
+    "node_modules/**",
+    "*/node_modules",
+    "*/node_modules/**",
+    ".venv",
+    ".venv/**",
+    "*/.venv",
+    "*/.venv/**",
 )
 MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
     ".git",
@@ -90,6 +109,20 @@ class PublishResult:
     os_registered: bool
     is_redeploy: bool = False
     os_reason: str = "未配置"
+
+
+@dataclass(frozen=True, slots=True)
+class BladeOsDeployResult:
+    """deploy skill 打包上传给 blade-os 之后的即时响应(blade-os 侧仍在异步上线)。"""
+
+    id: str
+    name: str
+    status: str
+    service_url: str | None = None
+    # 落在项目 deploy/ 目录下的归档副本，项目内相对路径（如 "deploy/my-app-a1b2c3.zip"）。
+    # 出现在"项目文件"面板里，可以自己下载去手动部署；项目本身被删除时随之一起删除，
+    # 不需要单独清理。写入失败时为 None，不影响本次部署本身。
+    archive_path: str | None = None
 
 
 def generate_os_app_id(session_id: str, app_name: str = "") -> str:
@@ -311,6 +344,53 @@ def snapshot_workspace(source: Path, release_root: Path, session_id: str, manife
     return target
 
 
+def _meta_yaml_with_identity(meta_path: Path, managed_service_name: str) -> str:
+    """在 ``deploy/meta.yaml`` 的内容里补一个 ``managed_service_name`` 字段。
+
+    这样打包出来的这份归档——不管是脚本自动上传的，还是用户后来把这份 zip 下载下来
+    又手动传去 blade-os 一次——都带着同一个身份标识，blade-os 能把两次上传识别成
+    同一条服务记录（幂等：运行中就不重复部署，error 就重新上线），不会变成两份独立
+    部署，也不需要用户记住任何内部 ID。只在打包这一刻内存里注入，不会改动项目里
+    `deploy/meta.yaml` 这份源文件本身。
+    """
+    try:
+        data = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["managed_service_name"] = managed_service_name
+    return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+
+
+def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> bytes:
+    """把 ``deploy/`` + 项目源码打成 zip 交给 blade-os。
+
+    顶层包一层 wrapper 目录——blade-os 的 ``_unzip()`` 靠"唯一顶层目录"识别并剥掉
+    打包时的包裹层，不包这一层的话 ``deploy/meta.yaml`` 会被误判成顶层内容而剥漏。
+    复用发布用的 ``FORCED_EXCLUDE_PATTERNS``：不需要 .git、__pycache__、日志、
+    HOME 缓存这些跟部署无关的东西；另外排掉 ``node_modules``/``.venv`` 这类沙盒
+    本地依赖目录(``BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS``，理由见该常量注释)。
+    ``deploy/meta.yaml`` 单独处理，注入身份标识。
+    """
+    meta_relative = "deploy/meta.yaml"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(source_dir.rglob("*")):
+            if path.is_dir():
+                continue
+            relative = path.relative_to(source_dir).as_posix()
+            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS) or _matches_any(
+                relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS
+            ):
+                continue
+            if relative == meta_relative:
+                zf.writestr(f"app/{relative}", _meta_yaml_with_identity(path, managed_service_name))
+                continue
+            zf.write(path, f"app/{relative}")
+    return buf.getvalue()
+
+
 def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:
     if not session_release_root.is_dir():
         return
@@ -445,6 +525,102 @@ class PublishService:
                 delete_result = await self._blade_os_client.delete(os_app_id, username=username)
                 os_registered = not delete_result.ok
             return {"ok": True, "os_app_id": os_app_id or "", "os_registered": os_registered}
+
+    # ------------------------------------------------------------------
+    # 软件工厂 → blade-os 的 compose 部署(deploy skill 打包上传这条新路径)。
+    # 沙盒容器里从不持有 BLADE_OS_SERVICE_TOKEN，这里是唯一持有它、代为转发的地方。
+    # ------------------------------------------------------------------
+
+    async def deploy_to_blade_os(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        app_name: str,
+        app_dir: str | None = None,
+        working_dir: str | None = None,
+        title: str | None = None,
+        username: str | None = None,
+    ) -> BladeOsDeployResult:
+        self._require_owned_session(session_id, user_id)
+        if not self._blade_os_client.is_configured():
+            raise PublishError("blade-os 未配置，无法部署")
+        source_dir = self._resolve_deploy_source_dir(
+            session_id, user_id, app_dir=app_dir, working_dir=working_dir,
+        )
+        name = self._blade_os_deploy_name(session_id, app_name)
+        archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
+        archive_rel_path = await self._persist_deploy_archive(source_dir, app_name, archive)
+        result = await self._blade_os_client.upload_deployment(
+            archive=archive, name=name, title=title or app_name, username=username,
+        )
+        if not result.ok:
+            raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
+        data = result.data if isinstance(result.data, dict) else {}
+        return BladeOsDeployResult(
+            id=str(data.get("id", "")),
+            name=name,
+            status=str(data.get("status", "")),
+            service_url=data.get("service_url"),
+            archive_path=archive_rel_path,
+        )
+
+    async def _persist_deploy_archive(self, source_dir: Path, app_name: str, archive: bytes) -> str | None:
+        """把打好的归档也落一份在项目自己的 deploy/ 目录下，方便用户在"项目文件"里
+        直接看到、下载、自己动手部署；只是给人看的副本，上传给 blade-os 走的是内存里的
+        同一份 bytes，这里写失败不影响部署本身。"""
+        rel_path = f"deploy/{_safe_app_key(app_name)}.zip"
+        try:
+            await asyncio.to_thread((source_dir / rel_path).write_bytes, archive)
+        except Exception:
+            logger.warning(
+                "failed to persist blade-os deploy archive copy: dir=%s app=%s",
+                source_dir, app_name, exc_info=True,
+            )
+            return None
+        return rel_path
+
+    async def get_blade_os_deploy(self, *, session_id: str, user_id: str, app_name: str) -> dict[str, Any]:
+        self._require_owned_session(session_id, user_id)
+        return await self._find_blade_os_deploy_or_error(session_id, app_name)
+
+    async def get_blade_os_deploy_logs(
+        self, *, session_id: str, user_id: str, app_name: str, tail: int = 200,
+    ) -> dict[str, Any]:
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        result = await self._blade_os_client.get_deployment_logs(row["id"], tail=max(1, min(tail, 10000)))
+        if not result.ok:
+            raise PublishError(f"获取日志失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {}
+
+    async def blade_os_deploy_action(
+        self, *, session_id: str, user_id: str, app_name: str, action: str,
+    ) -> dict[str, Any]:
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        method = {
+            "stop": self._blade_os_client.stop_deployment,
+            "start": self._blade_os_client.start_deployment,
+            "retry": self._blade_os_client.retry_deployment,
+            "delete": self._blade_os_client.delete_deployment,
+        }[action]
+        result = await method(row["id"])
+        if not result.ok:
+            raise PublishError(f"{action} 失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {"ok": True}
+
+    def _blade_os_deploy_name(self, session_id: str, app_name: str) -> str:
+        # ComposeDriver.validate_spec 要求 solution_id 形如 "org/name"(必须带 "/"),
+        # 复用现成的 os_app_id 命名规则(已经处理了字符净化/长度截断),前面加 "app/" 满足这个格式。
+        return f"app/{generate_os_app_id(session_id, app_name)}"
+
+    async def _find_blade_os_deploy_or_error(self, session_id: str, app_name: str) -> dict[str, Any]:
+        name = self._blade_os_deploy_name(session_id, app_name)
+        result = await self._blade_os_client.find_deployment(name)
+        if not result.ok:
+            raise PublishError("应用尚未部署到 Blade OS")
+        return result.data if isinstance(result.data, dict) else {}
 
     async def list_apps(
         self,
@@ -582,6 +758,14 @@ class PublishService:
 
     def _resolve_app_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
         """Resolve a container-absolute app_dir (e.g. /root/my-app) to host path."""
+        resolved = self._resolve_root_dir(session_id, user_id, app_dir)
+        if not (resolved / MANIFEST_FILE).is_file():
+            raise PublishError(f"app_dir 中未找到 {MANIFEST_FILE}：{app_dir}")
+        return resolved
+
+    def _resolve_root_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
+        """跟 ``_resolve_app_dir`` 共享的路径解析部分,不要求 ``blade-app.yaml`` 存在——
+        blade-os 部署这条路径认的是 ``deploy/`` 目录,不是旧的单容器清单。"""
         if not app_dir.startswith("/root/"):
             raise PublishError("app_dir 必须是 /root/ 下的绝对路径")
         rel_path = Path(app_dir[len("/root/"):])
@@ -602,9 +786,35 @@ class PublishService:
             raise PublishError("app_dir 路径越界")
         if not resolved.is_dir():
             raise PublishError(f"app_dir 目录不存在：{app_dir}")
-        if not (resolved / MANIFEST_FILE).is_file():
-            raise PublishError(f"app_dir 中未找到 {MANIFEST_FILE}：{app_dir}")
         return resolved
+
+    def _resolve_deploy_source_dir(
+        self, session_id: str, user_id: str, *, app_dir: str | None, working_dir: str | None,
+    ) -> Path:
+        """给 blade-os 部署用:解析出要打包的目录,要求其中有 ``deploy/`` 子目录。"""
+        if app_dir:
+            source_dir = self._resolve_root_dir(session_id, user_id, app_dir)
+        else:
+            workspace = self._engine.session_manager.sandbox_workspace_for_session(session_id)
+            source_dir = workspace
+            if working_dir:
+                raw = Path(working_dir)
+                if raw.is_absolute():
+                    raise PublishError("工作目录必须是 workspace 内的相对路径")
+                candidate = (workspace / raw).resolve()
+                try:
+                    candidate.relative_to(workspace.resolve())
+                except ValueError as exc:
+                    raise PublishError("工作目录必须位于 workspace 内") from exc
+                if not candidate.is_dir():
+                    raise PublishError(f"工作目录不存在：{working_dir}")
+                source_dir = candidate
+        deploy_dir = source_dir / "deploy"
+        if not (deploy_dir / "docker-compose.yaml").is_file() or not (deploy_dir / "meta.yaml").is_file():
+            raise PublishError(
+                "未找到 deploy/docker-compose.yaml 或 deploy/meta.yaml，请先用 deploy skill 生成部署清单",
+            )
+        return source_dir
 
     def _require_owned_session(self, session_id: str, user_id: str) -> None:
         session = self._engine.get_session(session_id)
