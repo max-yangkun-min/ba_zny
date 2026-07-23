@@ -40,6 +40,9 @@ type Server struct {
 	running       map[string]*runningExecution
 	prepared      map[string]struct{}
 	cancelledPrep map[string]time.Time
+	eventSink     func(any)
+	captureMu     sync.Mutex
+	captureTasks  map[string]*captureTask
 }
 
 const sandboxMetaRoot = "/opt/blade/sandbox-meta"
@@ -774,6 +777,9 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	command := strings.TrimSpace(params.Command)
 	if command == "" {
 		return nil, errors.New("command is required")
+	}
+	if s.isCaptureCommand(command) {
+		return s.executeCaptureCommand(command, params)
 	}
 	cwd := strings.TrimSpace(params.Cwd)
 	if cwd == "" {
