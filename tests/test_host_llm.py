@@ -466,6 +466,17 @@ def test_resolve_compat_detects_thinking_format_from_official_endpoint(
         ),
         (
             "sglang_chat_template",
+            False,
+            {
+                "chat_template_kwargs": {
+                    "enable_thinking": False,
+                    "preserve_thinking": True,
+                }
+            },
+            {},
+        ),
+        (
+            "sglang_chat_template",
             True,
             {
                 "chat_template_kwargs": {

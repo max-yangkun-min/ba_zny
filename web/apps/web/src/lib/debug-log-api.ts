@@ -34,6 +34,7 @@ export interface PayloadSummary {
   tools_count: number
   finish_reason?: string | null
   annotation_count: number
+  error?: string | null
 }
 
 export interface PayloadMessage {
@@ -67,7 +68,6 @@ export interface PayloadDetail extends PayloadSummary {
   } | null
   annotations: PayloadAnnotation[]
   finished_at?: string | null
-  error?: string | null
 }
 
 export interface CreatePayloadAnnotationRequest {

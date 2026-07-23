@@ -507,7 +507,7 @@ async def maybe_generate_session_title(
             "请生成标题。"
         )
 
-    config = LLMRequestConfig(model=profile.model)
+    config = LLMRequestConfig(model=profile.model, enable_thinking=False)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
         build_trace_headers(
@@ -550,6 +550,12 @@ async def maybe_generate_session_title(
 
     title = extract_message_text(response.get("content", "")).strip()
     if not title:
+        logger.warning(
+            "session title response was empty; using fallback title "
+            "(session_id=%s, model=%s)",
+            trace_session_id or "unknown",
+            profile.model,
+        )
         return fallback_title
     title = title.splitlines()[0].strip()
     title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)

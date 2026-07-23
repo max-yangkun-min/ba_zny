@@ -706,6 +706,54 @@ async def test_auto_title_uses_session_model_profile(
 
 
 @pytest.mark.asyncio
+async def test_auto_title_disables_thinking() -> None:
+    captured: dict[str, Any] = {}
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            del messages, kwargs
+            captured["config"] = config
+            return {"role": "assistant", "content": "Paseo 项目开发"}
+
+    title = await helpers_module.maybe_generate_session_title(
+        RecordingLLM(),
+        SimpleNamespace(model="qwen3.5-122b-int4"),
+        "Git 项目已克隆完成",
+        "我来查看项目情况",
+    )
+
+    assert title == "Paseo 项目开发"
+    assert captured["config"].model == "qwen3.5-122b-int4"
+    assert captured["config"].enable_thinking is False
+
+
+@pytest.mark.asyncio
+async def test_auto_title_empty_response_logs_and_uses_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class EmptyLLM:
+        async def complete(self, *args, **kwargs):
+            return {"role": "assistant", "content": ""}
+
+    with caplog.at_level(logging.WARNING, logger="blade_agent.host._engine_helpers"):
+        title = await helpers_module.maybe_generate_session_title(
+            EmptyLLM(),
+            SimpleNamespace(model="empty-model"),
+            "请生成一份季度经营分析报告",
+            "我来处理",
+            trace_context={
+                "X-Trace-Session-Id": "session-title-empty",
+                "X-Trace-Chat-Run-Id": "title-run",
+            },
+        )
+
+    assert title == "请生成一份季度经营分析报告"
+    assert "session title response was empty" in caplog.text
+    assert "session-title-empty" in caplog.text
+    assert "empty-model" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_auto_title_failure_logs_and_uses_fallback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
