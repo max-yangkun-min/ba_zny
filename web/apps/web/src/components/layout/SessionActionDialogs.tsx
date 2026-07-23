@@ -6,6 +6,7 @@ import {
 import { Check, Copy, Loader2, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { createSkillExtractionSession } from "./session-action-requests"
 
 const CONTEXT_INLINE_THRESHOLD = 200
 
@@ -84,10 +85,7 @@ function ExtractSkillDialog({
   const handleConfirm = async () => {
     setLoading(true)
     try {
-      const { session_id: newSessionId } = await sessionsApi.createSession(
-        "技能提取",
-        "skill_editor",
-      )
+      const { session_id: newSessionId } = await createSkillExtractionSession(sessionsApi)
 
       const turns = await sessionsApi.getSessionTurns(sessionId)
       const contextLabel = "对话提取技能"
