@@ -129,8 +129,9 @@ class DaemonStore:
                     "UPDATE daemon_instances SET machine_id = id WHERE machine_id IS NULL"
                 )
             if "key" in cols:
+                # 旧库 key 列常带 UNIQUE 约束，多行不能共用同一个值；用各自的 id 填充。
                 conn.exec_driver_sql(
-                    "UPDATE daemon_instances SET key = '' WHERE key IS NULL"
+                    "UPDATE daemon_instances SET key = id WHERE key IS NULL OR key = ''"
                 )
 
     def _session(self) -> Session:
@@ -227,8 +228,9 @@ class DaemonStore:
                     "last_seen_at": now,
                 }
                 if self._legacy_instance_key_column:
-                    # 早期本地库把 daemon key 存在 daemon_instances.key，且列为 NOT NULL。
-                    # 新架构已改为 user_preferences，这里只为旧 SQLite 表补一个非空占位值。
+                    # 早期本地库把 daemon key 存在 daemon_instances.key，列为 NOT NULL 且常带 UNIQUE。
+                    # 新架构已改为 user_preferences，这里用唯一的 instance_id 作占位值，
+                    # 避免多台机器共用空字符串撞上 UNIQUE 约束。
                     s.execute(
                         sa.text(
                             """
@@ -241,7 +243,7 @@ class DaemonStore:
                             )
                             """
                         ),
-                        {**insert_values, "key": ""},
+                        {**insert_values, "key": instance_id},
                     )
                 else:
                     s.execute(

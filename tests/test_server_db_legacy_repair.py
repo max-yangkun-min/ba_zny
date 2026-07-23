@@ -191,7 +191,7 @@ def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None
         CREATE TABLE daemon_instances (
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
-            key TEXT NOT NULL,
+            key TEXT NOT NULL UNIQUE,
             machine_id TEXT NOT NULL,
             label TEXT NOT NULL,
             hostname TEXT,
@@ -223,12 +223,29 @@ def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None
 
     assert created.machine_id == "machine-1"
     assert created.label == "Mac"
+
+    # 同一用户注册第二台机器：旧库 key 列带 UNIQUE，占位值必须每行唯一，否则撞约束。
+    second = store.upsert_instance(
+        "u1",
+        "machine-2",
+        hostname="Win",
+        os="windows",
+        arch="amd64",
+        blade_home="C:\\Users\\test\\.blade",
+    )
+    assert second.machine_id == "machine-2"
+    assert second.label == "Win"
+
     with sqlite3.connect(str(db_path)) as raw:
-        row = raw.execute(
-            "SELECT key, machine_id, label FROM daemon_instances WHERE id = ?",
-            (created.id,),
-        ).fetchone()
-    assert row == ("", "machine-1", "Mac")
+        rows = dict(
+            raw.execute(
+                "SELECT id, key FROM daemon_instances WHERE user_id = ?",
+                ("u1",),
+            ).fetchall()
+        )
+    # 占位 key 用各自 id，两行不相同
+    assert rows[created.id] == created.id
+    assert rows[second.id] == second.id
     _reset_db_cache()
 
 

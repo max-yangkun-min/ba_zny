@@ -7,7 +7,12 @@ import {
   useUiStore,
 } from "@/agent"
 import { useEffect, useMemo, useRef } from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import {
+  type ImperativePanelHandle,
+  Panel,
+  PanelGroup,
+  PanelResizeHandle,
+} from "react-resizable-panels"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
@@ -87,6 +92,7 @@ export function AppShell() {
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const showRightPanel = !rightCollapsed && !isCompactScreen
   const wasCompactScreenRef = useRef(false)
+  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
   const {
     sidebarMode,
     handleSidebarModeChange,
@@ -99,6 +105,21 @@ export function AppShell() {
     }
     wasCompactScreenRef.current = isCompactScreen
   }, [isCompactScreen, setRightPanelCollapsed])
+
+  useEffect(() => {
+    if (!showRightPanel) return
+    const frame = window.requestAnimationFrame(() => {
+      const panel = rightPanelRef.current
+      if (!panel) return
+      if (panel.isCollapsed()) {
+        panel.expand()
+      }
+      if (panel.getSize() < 10) {
+        panel.resize(45)
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [showRightPanel])
 
   // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
   const chatHeader = (
@@ -138,7 +159,14 @@ export function AppShell() {
         {showRightPanel && (
           <>
             <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-            <Panel id="chat-route-right" order={2} defaultSize={45} minSize={34} collapsible>
+            <Panel
+              ref={rightPanelRef}
+              id="chat-route-right"
+              order={2}
+              defaultSize={45}
+              minSize={34}
+              collapsible
+            >
               <RightPanel compactLayout />
             </Panel>
           </>

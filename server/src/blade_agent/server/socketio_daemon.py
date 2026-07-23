@@ -13,6 +13,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
+from .deps import get_socketio_server
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,8 @@ async def daemon_websocket_handler(
                 req_id = msg.get("id")
                 if req_id:
                     conn.resolve_pending(req_id, msg)
+            elif msg_type in {"daemon:capture_frame", "daemon:capture_stopped"}:
+                await _forward_capture_event(msg)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -124,3 +127,10 @@ async def _heartbeat_loop(websocket: WebSocket, daemon_id: str) -> None:
                 break
     except asyncio.CancelledError:
         pass
+
+
+async def _forward_capture_event(msg: dict) -> None:
+    session_id = str(msg.get("session_id") or "").strip()
+    if not session_id:
+        return
+    await get_socketio_server().emit(str(msg.get("type")), msg, room=session_id)

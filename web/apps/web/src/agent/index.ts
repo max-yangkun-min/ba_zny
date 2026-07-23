@@ -93,6 +93,7 @@ export type { GlobalSkillStats, InstalledRegistrySkill } from "./api/skills"
 export * from "./api/registry"
 export {
   agentSocket,
+  getCaptureFrame,
   getSocket,
   setOnWorkspaceFilesChanged,
 } from "./api/socket"

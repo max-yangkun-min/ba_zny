@@ -49,6 +49,7 @@ export interface PreviewTarget {
     | "excel"
     | "csv"
     | "ppt"
+    | "capture"
   content: string
   title?: string
   /** Stable identity key for tab deduplication (e.g. file_path). Falls back to title. */

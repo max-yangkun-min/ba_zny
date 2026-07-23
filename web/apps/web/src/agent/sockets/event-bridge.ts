@@ -85,6 +85,25 @@ type BackgroundCompletedEvent = {
   session_id?: string
 }
 
+type CaptureFrameEvent = {
+  type?: "daemon:capture_frame"
+  stream_id?: string
+  session_id?: string
+  seq?: number
+  timestamp?: number
+  mime?: string
+  width?: number
+  height?: number
+  data_base64?: string
+}
+
+type CaptureStoppedEvent = {
+  type?: "daemon:capture_stopped"
+  stream_id?: string
+  session_id?: string
+  reason?: string
+}
+
 type SessionPatchEnvelope = PatchEnvelope & { session_id?: string }
 
 type AgentBoardBoardTaskChangedEvent = {
@@ -168,6 +187,46 @@ function invalidateContextStats(sessionId: string) {
 }
 
 let onWorkspaceFilesChanged: ((event: WorkspaceFilesChangedEvent) => void) | null = null
+
+const captureFrameCache = new Map<string, CaptureFrameEvent>()
+
+export function getCaptureFrame(streamId: string): CaptureFrameEvent | null {
+  return captureFrameCache.get(streamId) ?? null
+}
+
+function parseCaptureResult(result: unknown): { stream_id: string; title?: string } | null {
+  let value = result
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+  if (!value || typeof value !== "object") return null
+  const output = (value as { output?: unknown }).output
+  if (typeof output === "string") {
+    try {
+      value = JSON.parse(output)
+    } catch {
+      return null
+    }
+  }
+  if (!value || typeof value !== "object") return null
+  const streamId = (value as { stream_id?: unknown }).stream_id
+  if (typeof streamId !== "string" || !streamId.trim()) return null
+  const windowInfo = (value as { window?: unknown }).window
+  let title: string | undefined
+  if (windowInfo && typeof windowInfo === "object") {
+    const app = (windowInfo as { app?: unknown }).app
+    const windowTitle = (windowInfo as { title?: unknown }).title
+    const label = [app, windowTitle]
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .join(" · ")
+    if (label) title = `运行窗口捕获：${label}`
+  }
+  return { stream_id: streamId, title }
+}
 
 export function setOnWorkspaceFilesChanged(
   fn: ((event: WorkspaceFilesChangedEvent) => void) | null,
@@ -709,6 +768,14 @@ export class AgentSocket {
       }
     })
 
+    s.on("daemon:capture_frame", (data: CaptureFrameEvent) => {
+      this._handleCaptureFrame(data)
+    })
+
+    s.on("daemon:capture_stopped", (data: CaptureStoppedEvent) => {
+      this._handleCaptureStopped(data)
+    })
+
     s.on("task:updated", (data: { tasks: unknown[]; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
@@ -1130,9 +1197,48 @@ export class AgentSocket {
         if (isOomResult(toolCall.result)) {
           this._notifySandboxOom(sessionId, toolCall.id)
         }
+        this._maybeOpenCaptureArtifact(sessionId, toolCall.result)
       }
       this._maybeRevealBrowserPanel(toolCall)
     }
+  }
+
+  private _handleCaptureFrame(data: CaptureFrameEvent) {
+    const sessionId = this._resolveSessionId(data)
+    const streamId = typeof data.stream_id === "string" ? data.stream_id : ""
+    if (!sessionId || !streamId || sessionId !== this.subscribedSession) return
+    captureFrameCache.set(streamId, data)
+    const title = `运行窗口捕获 ${streamId.slice(-6)}`
+    useUiStore.getState().upsertArtifact(
+      {
+        type: "capture",
+        content: streamId,
+        title,
+        key: `capture:${streamId}`,
+        revision: typeof data.seq === "number" ? data.seq : Date.now(),
+      },
+      { reveal: false, activate: false },
+    )
+  }
+
+  private _handleCaptureStopped(data: CaptureStoppedEvent) {
+    const streamId = typeof data.stream_id === "string" ? data.stream_id : ""
+    if (!streamId) return
+    captureFrameCache.delete(streamId)
+  }
+
+  private _maybeOpenCaptureArtifact(sessionId: string, result: unknown) {
+    const payload = parseCaptureResult(result)
+    if (!payload?.stream_id) return
+    const streamId = payload.stream_id
+    useUiStore.getState().pushArtifact({
+      type: "capture",
+      content: streamId,
+      title: payload.title ?? `运行窗口捕获 ${streamId.slice(-6)}`,
+      key: `capture:${streamId}`,
+      revision: Date.now(),
+      bridgeSessionId: sessionId,
+    })
   }
 
   /** agent 一旦在沙盒里跑 `chrome ...`（操作内置浏览器）就自动把右侧面板切到
