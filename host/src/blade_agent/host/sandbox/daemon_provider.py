@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -78,10 +79,19 @@ class DaemonSandboxProvider:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
+        execution_id = uuid.uuid4().hex
+        prepared = False
         try:
+            await self._rpc(
+                "prepare_execution",
+                {"execution_id": execution_id},
+                timeout=10,
+            )
+            prepared = True
             result = await self._rpc(
                 "execute_command",
                 {
+                    "execution_id": execution_id,
                     "command": command,
                     "cwd": cwd,
                     "timeout_sec": int(timeout),
@@ -94,6 +104,27 @@ class DaemonSandboxProvider:
                 exit_code=result.get("exit_code", 1),
                 timed_out=result.get("timed_out", False),
             )
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(
+                    self._rpc(
+                        "cancel_execution",
+                        {
+                            "execution_id": execution_id,
+                            "prepare_pending": not prepared,
+                        },
+                        timeout=1.0,
+                    ),
+                    timeout=1.0,
+                )
+            except Exception:
+                logger.warning(
+                    "cancel daemon execution failed: daemon=%s execution=%s",
+                    self._daemon_id,
+                    execution_id,
+                    exc_info=True,
+                )
+            raise
         except DaemonRpcError as exc:
             return ExecuteResult(output=str(exc), exit_code=1)
 

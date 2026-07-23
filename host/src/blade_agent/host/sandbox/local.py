@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,12 @@ from blade_agent.host.execution.background import BackgroundManager, BgTaskStatu
 
 from ._background_ids import background_dir
 from ._shell_output_text import decode_shell_output
+from ._windows_process_tree import (
+    close_windows_job as _close_windows_job,
+    create_windows_job as _create_windows_job,
+    resume_windows_process as _resume_windows_process,
+    terminate_windows_job as _terminate_windows_job,
+)
 from .protocol import SandboxExecChunk
 
 # 单条管道允许缓冲的原始字节上限（在 execute_command 按 UTF-8 长度截断之前先卡住内存）。
@@ -30,6 +37,8 @@ _RAW_PIPE_BYTE_HEADROOM = 65536
 
 # 单条 stdout/stderr 管道原始字节上限默认（高级配置可覆盖）；渐进增长，非预分配。
 DEFAULT_MAX_PIPE_CAPTURE_BYTES = 10 * 1024 * 1024
+_PROCESS_CANCEL_GRACE_SECONDS = 0.1
+_WINDOWS_PROCESS_CREATION_FLAGS = 0x08000000 | 0x00000200 | 0x00000004
 
 
 def _per_stream_pipe_byte_cap(max_output_bytes: int, max_pipe_capture_bytes: int) -> int:
@@ -60,6 +69,91 @@ def _shell_command(command: str) -> list[str]:
     raise RuntimeError("No shell available for local sandbox")
 
 
+def _kill_blocking_process_tree(
+    proc: subprocess.Popen[Any],
+    windows_job: Any | None = None,
+) -> None:
+    if sys.platform == "win32":
+        if _terminate_windows_job(windows_job):
+            return
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def _retain_windows_job_cancellation_safe(
+    process: asyncio.subprocess.Process,
+) -> Any | None:
+    acquisition = asyncio.create_task(
+        asyncio.to_thread(_create_windows_job, process.pid)
+    )
+    try:
+        return await asyncio.shield(acquisition)
+    except asyncio.CancelledError:
+        windows_job = await acquisition
+        try:
+            await _terminate_async_process_tree(process, windows_job)
+        finally:
+            _close_windows_job(windows_job)
+        raise
+
+
+async def _resume_windows_process_cancellation_safe(
+    process: asyncio.subprocess.Process,
+    windows_job: Any | None,
+) -> None:
+    resume = asyncio.create_task(
+        asyncio.to_thread(_resume_windows_process, process.pid)
+    )
+    try:
+        await asyncio.shield(resume)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await resume
+        try:
+            await _terminate_async_process_tree(process, windows_job)
+        finally:
+            _close_windows_job(windows_job)
+        raise
+    except BaseException:
+        try:
+            await _terminate_async_process_tree(process, windows_job)
+        finally:
+            _close_windows_job(windows_job)
+        raise
+
+
+async def _terminate_async_process_tree(
+    process: asyncio.subprocess.Process,
+    windows_job: Any | None = None,
+) -> None:
+    if sys.platform == "win32":
+        if await asyncio.to_thread(_terminate_windows_job, windows_job):
+            return
+        await asyncio.to_thread(
+            subprocess.run,
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return
+
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    await asyncio.sleep(_PROCESS_CANCEL_GRACE_SECONDS)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    if process.returncode is None:
+        await process.wait()
+
+
 def _blocking_subprocess_capped(
     argv: list[str],
     *,
@@ -81,8 +175,19 @@ def _blocking_subprocess_capped(
         env=env,
         creationflags=creationflags,
     )
+    windows_job = _create_windows_job(proc.pid)
     if proc_sink is not None:
         proc_sink["proc"] = proc
+        proc_sink["windows_job"] = windows_job
+        cancelled = proc_sink.get("cancelled")
+        if isinstance(cancelled, threading.Event) and cancelled.is_set():
+            _kill_blocking_process_tree(proc, windows_job)
+        elif sys.platform == "win32":
+            try:
+                _resume_windows_process(proc.pid)
+            except BaseException:
+                _kill_blocking_process_tree(proc, windows_job)
+                raise
     assert proc.stdout is not None and proc.stderr is not None
 
     out_box: dict[str, bytes] = {"v": b""}
@@ -100,7 +205,7 @@ def _blocking_subprocess_capped(
                 if len(buf) >= cap:
                     overflow.set()
                     try:
-                        proc.kill()
+                        _kill_blocking_process_tree(proc, windows_job)
                     except ProcessLookupError:
                         pass
                     break
@@ -116,22 +221,29 @@ def _blocking_subprocess_capped(
     t_out.start()
     t_err.start()
 
-    timed_out = False
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
         try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=5)
+            timed_out = False
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    _kill_blocking_process_tree(proc, windows_job)
+                except ProcessLookupError:
+                    pass
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
 
-    t_out.join(timeout=30)
-    t_err.join(timeout=30)
+            t_out.join(timeout=30)
+            t_err.join(timeout=30)
 
-    return proc.returncode, out_box["v"], err_box["v"], timed_out
+            return proc.returncode, out_box["v"], err_box["v"], timed_out
+        finally:
+            if proc_sink is not None:
+                proc_sink.pop("windows_job", None)
+    finally:
+        _close_windows_job(windows_job)
 
 
 class LocalSandboxProvider:
@@ -247,7 +359,9 @@ class LocalSandboxProvider:
         if sys.platform == "win32":
             # 服务进程继承的 stdin 无输入时，子进程可能异常阻塞（常见于 uvicorn）；
             # 同时为控制台类工具避免额外弹出窗口。
-            exec_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            exec_kwargs["creationflags"] = _WINDOWS_PROCESS_CREATION_FLAGS
+        else:
+            exec_kwargs["start_new_session"] = True
 
         process = await asyncio.create_subprocess_exec(
             *_shell_command(command),
@@ -258,6 +372,13 @@ class LocalSandboxProvider:
             env={**os.environ, **dict(env or {})},
             **exec_kwargs,
         )
+        windows_job = (
+            await _retain_windows_job_cancellation_safe(process)
+            if sys.platform == "win32"
+            else None
+        )
+        if sys.platform == "win32":
+            await _resume_windows_process_cancellation_safe(process, windows_job)
 
         queue: asyncio.Queue[SandboxExecChunk | None] = asyncio.Queue()
         stdout_buf = bytearray()
@@ -275,10 +396,7 @@ class LocalSandboxProvider:
                 if killed:
                     return
                 killed = True
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+                await _terminate_async_process_tree(process, windows_job)
 
         async def _accumulate_stream(
             stream: asyncio.StreamReader | None,
@@ -313,9 +431,7 @@ class LocalSandboxProvider:
                 await asyncio.wait_for(process.wait(), timeout=timeout)
                 return process.returncode, False
             except asyncio.TimeoutError:
-                process.kill()
-                with contextlib.suppress(ProcessLookupError):
-                    await process.wait()
+                await _terminate_async_process_tree(process, windows_job)
                 return -1, True
 
         async def _wait_and_signal() -> tuple[int | None, bool]:
@@ -342,6 +458,7 @@ class LocalSandboxProvider:
 
         waiter = asyncio.create_task(_wait_and_signal())
 
+        terminate_on_exit = True
         try:
             while True:
                 chunk = await queue.get()
@@ -349,6 +466,9 @@ class LocalSandboxProvider:
                     break
                 yield chunk
             exit_code, timed_out = waiter.result()
+            # Timeout/output-limit paths already terminated the tree. Reaching
+            # a normal result must preserve intentionally detached children.
+            terminate_on_exit = False
             if timed_out:
                 yield SandboxExecChunk(
                     kind="stdout",
@@ -360,11 +480,16 @@ class LocalSandboxProvider:
                 timed_out=timed_out,
             )
         finally:
-            for task in (stdout_task, stderr_task, waiter):
-                if not task.done():
-                    task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            try:
+                if terminate_on_exit:
+                    await _terminate_async_process_tree(process, windows_job)
+                for task in (stdout_task, stderr_task, waiter):
+                    if not task.done():
+                        task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            finally:
+                _close_windows_job(windows_job)
 
     async def _execute_stream_blocking_fallback(
         self,
@@ -379,13 +504,14 @@ class LocalSandboxProvider:
         del sandbox_type
         argv = _shell_command(command)
         merged_env = {**os.environ, **dict(env or {})}
-        creation = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        creation = _WINDOWS_PROCESS_CREATION_FLAGS if sys.platform == "win32" else 0
         cap_out = cap_err = _per_stream_pipe_byte_cap(
             self._max_output_bytes,
             self._max_pipe_capture_bytes,
         )
 
-        proc_holder: dict[str, Any] = {}
+        cancelled = threading.Event()
+        proc_holder: dict[str, Any] = {"cancelled": cancelled}
 
         def _run_capped() -> tuple[int | None, bytes, bytes, bool]:
             return _blocking_subprocess_capped(
@@ -402,10 +528,14 @@ class LocalSandboxProvider:
         try:
             exit_code, out_b, err_b, timed_out = await asyncio.to_thread(_run_capped)
         except asyncio.CancelledError:
+            cancelled.set()
             proc = proc_holder.get("proc")
             if isinstance(proc, subprocess.Popen):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+                await asyncio.to_thread(
+                    _kill_blocking_process_tree,
+                    proc,
+                    proc_holder.get("windows_job"),
+                )
             raise
 
         if out_b:

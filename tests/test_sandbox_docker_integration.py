@@ -11,6 +11,8 @@ lifecycle conditions:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 import uuid
 from pathlib import Path
@@ -288,6 +290,59 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
         _force_remove_session_containers(client, session_id)
 
     assert _session_containers(client, session_id) == []
+
+
+@pytest.mark.asyncio
+async def test_real_foreground_cancel_stops_container_process_group(
+    tmp_path: Path,
+) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    session_id = f"risk-cancel-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+    marker = workspace / "still-running.txt"
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+
+    async def consume() -> None:
+        async for _chunk in provider.execute_stream(
+            "while true; do printf x >> still-running.txt; sleep 0.02; done & wait",
+            cwd=".",
+            timeout=300,
+        ):
+            pass
+
+    task = asyncio.create_task(consume())
+    try:
+        for _ in range(200):
+            if marker.exists() and marker.stat().st_size > 0:
+                break
+            await asyncio.sleep(0.01)
+        assert marker.exists() and marker.stat().st_size > 0
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        size_after_cancel = marker.stat().st_size
+        await asyncio.sleep(0.2)
+        assert marker.stat().st_size == size_after_cancel
+        assert not list(provider._bg_logs_root.glob(".foreground-*"))
+    finally:
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await provider.stop()
+        _force_remove_session_containers(client, session_id)
 
 
 @pytest.mark.asyncio

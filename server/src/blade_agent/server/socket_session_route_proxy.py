@@ -101,8 +101,9 @@ class SocketSessionRouteProxy:
             session_id=session_id,
             service_url=service_url,
         )
-        await self._ensure_subscribed(route)
-        await route.client.emit("chat:send", payload)
+        async with route.lock:
+            await self._ensure_subscribed_locked(route)
+            await route.client.emit("chat:send", payload)
 
     async def chat_append(
         self,
@@ -119,8 +120,9 @@ class SocketSessionRouteProxy:
             session_id=session_id,
             service_url=service_url,
         )
-        await self._ensure_subscribed(route)
-        await route.client.emit("chat:append", payload)
+        async with route.lock:
+            await self._ensure_subscribed_locked(route)
+            await route.client.emit("chat:append", payload)
 
     async def chat_stop(
         self,
@@ -142,14 +144,17 @@ class SocketSessionRouteProxy:
 
     async def _ensure_subscribed(self, route: _RouteClient) -> None:
         async with route.lock:
-            if route.subscribed:
-                return
-            await route.client.call(
-                "session:subscribe",
-                {"session_id": route.session_id, "event_format": "projection"},
-                timeout=30,
-            )
-            route.subscribed = True
+            await self._ensure_subscribed_locked(route)
+
+    async def _ensure_subscribed_locked(self, route: _RouteClient) -> None:
+        if route.subscribed:
+            return
+        await route.client.call(
+            "session:subscribe",
+            {"session_id": route.session_id, "event_format": "projection"},
+            timeout=30,
+        )
+        route.subscribed = True
 
     async def _ensure_route(
         self,
@@ -173,16 +178,21 @@ class SocketSessionRouteProxy:
         client = socketio.AsyncClient(reconnection=False)
         route = _RouteClient(sid=sid, session_id=session_id, service_url=service_url, client=client)
         self._bind_forwarders(sio, route)
-        await client.connect(
-            service_url,
-            auth={
-                "token": token,
-                "sdk": INTERNAL_CLIENT_NAME,
-                "sdk_version": server_version(),
-            },
-            socketio_path="socket.io",
-            wait_timeout=10,
-        )
+        try:
+            await client.connect(
+                service_url,
+                auth={
+                    "token": token,
+                    "sdk": INTERNAL_CLIENT_NAME,
+                    "sdk_version": server_version(),
+                },
+                socketio_path="socket.io",
+                wait_timeout=10,
+            )
+        except BaseException:
+            if client.connected:
+                await _disconnect_route(route)
+            raise
         self._routes[key] = route
         log.info(
             "socket session route upstream connected sid=%s session=%s target=%s",

@@ -10,8 +10,10 @@ This file verifies the non-Docker fallback implementation:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -81,6 +83,147 @@ async def test_execute_timeout_marks_timed_out(tmp_path: Path):
     assert result.exit_code == -1
     assert result.timed_out is True
     assert "Command timed out after 0.5s" in result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix 进程组回归测试")
+async def test_execute_timeout_terminates_process_group_only_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_terminate = sandbox_local._terminate_async_process_tree
+    terminated_processes: list[int] = []
+
+    async def record_termination(
+        process: asyncio.subprocess.Process,
+        windows_job: object | None = None,
+    ) -> None:
+        terminated_processes.append(process.pid)
+        await original_terminate(process, windows_job)
+
+    monkeypatch.setattr(
+        sandbox_local,
+        "_terminate_async_process_tree",
+        record_termination,
+    )
+    sandbox = _sandbox(tmp_path)
+
+    result = await sandbox.execute("sleep 10", timeout=0.05)
+
+    assert result.timed_out is True
+    assert len(terminated_processes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix 进程组回归测试")
+async def test_execute_stream_cancellation_kills_process_group(tmp_path: Path):
+    provider = LocalSandboxProvider(tmp_path)
+    marker = tmp_path / "still-running.txt"
+    command = (
+        f"(trap '' TERM; while true; do printf x >> '{marker}'; "
+        "sleep 0.02; done) >/dev/null 2>&1 & wait"
+    )
+
+    async def consume() -> None:
+        async for _chunk in provider.execute_stream(
+            command,
+            cwd=".",
+            timeout=300,
+        ):
+            pass
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        if marker.exists() and marker.stat().st_size > 0:
+            break
+        await asyncio.sleep(0.01)
+    assert marker.exists()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    size_after_cancel = marker.stat().st_size
+    await asyncio.sleep(0.15)
+    assert marker.stat().st_size == size_after_cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix 进程组回归测试")
+async def test_execute_stream_cancellation_kills_group_after_leader_exits(
+    tmp_path: Path,
+):
+    provider = LocalSandboxProvider(tmp_path)
+    marker = tmp_path / "descendant-still-running.txt"
+    command = (
+        f"(trap '' TERM; while true; do printf x >> '{marker}'; "
+        "sleep 0.02; done) &"
+    )
+
+    async def consume() -> None:
+        async for _chunk in provider.execute_stream(
+            command,
+            cwd=".",
+            timeout=300,
+        ):
+            pass
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        if marker.exists() and marker.stat().st_size > 0:
+            break
+        await asyncio.sleep(0.01)
+    assert marker.exists()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    size_after_cancel = marker.stat().st_size
+    await asyncio.sleep(0.15)
+    assert marker.stat().st_size == size_after_cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix 进程组回归测试")
+async def test_execute_normal_completion_preserves_detached_child(
+    tmp_path: Path,
+) -> None:
+    provider = LocalSandboxProvider(tmp_path)
+    marker = tmp_path / "detached-still-running.txt"
+    pgid_file = tmp_path / "detached.pgid"
+    command = (
+        f"printf %s $$ > '{pgid_file}'; "
+        f"(while true; do printf x >> '{marker}'; sleep 0.02; done) "
+        ">/dev/null 2>&1 &"
+    )
+
+    try:
+        chunks = [
+            chunk
+            async for chunk in provider.execute_stream(
+                command,
+                cwd=".",
+                timeout=5,
+            )
+        ]
+        assert chunks[-1].kind == "end"
+        assert chunks[-1].exit_code == 0
+        for _ in range(100):
+            if marker.exists() and marker.stat().st_size > 0:
+                break
+            await asyncio.sleep(0.01)
+        assert marker.exists()
+        size_after_completion = marker.stat().st_size
+        await asyncio.sleep(0.1)
+        assert marker.stat().st_size > size_after_completion
+    finally:
+        if pgid_file.exists():
+            pgid = int(pgid_file.read_text())
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pgid, signal.SIGKILL)
 
 
 @pytest.mark.asyncio

@@ -36,6 +36,11 @@ class AsyncDockerExec:
         self._session: aiohttp.ClientSession | None = None
         self._exec_id: str | None = None
         self._started = False
+        self._start_may_have_succeeded = False
+
+    @property
+    def start_may_have_succeeded(self) -> bool:
+        return self._start_may_have_succeeded
 
     async def __aenter__(self) -> AsyncDockerExec:
         connector = aiohttp.UnixConnector(path=self._socket_path)
@@ -97,6 +102,7 @@ class AsyncDockerExec:
         exec_id = self._require_exec_id()
         started = time.perf_counter()
         try:
+            self._start_may_have_succeeded = True
             response = await session.post(
                 f"{_DOCKER_HTTP_BASE}/exec/{exec_id}/start",
                 json={"Detach": False, "Tty": False},
@@ -105,6 +111,7 @@ class AsyncDockerExec:
             raise AsyncDockerExecUnavailable(f"start exec failed: {exc}") from exc
         try:
             if response.status not in {200, 101}:
+                self._start_may_have_succeeded = False
                 body = await response.read()
                 raise AsyncDockerExecUnavailable(
                     f"start exec returned HTTP {response.status}: "

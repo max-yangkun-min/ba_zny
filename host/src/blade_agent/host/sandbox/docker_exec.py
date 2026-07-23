@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import shutil
 import tarfile
 import time
+import uuid
 from collections.abc import AsyncIterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
@@ -20,7 +24,11 @@ from ._docker_async_exec import (
     AsyncDockerExecUnavailable,
 )
 from ._docker_stats import docker_operation_source, record_docker_client_call
-from .docker_bg import HEARTBEAT_FILE
+from .docker_bg import (
+    BACKGROUND_MOUNT_PATH,
+    HEARTBEAT_FILE,
+    WRAPPER_CONTAINER_PATH,
+)
 from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
 from .protocol import SandboxExecChunk
 
@@ -33,6 +41,66 @@ _DOCKER_STREAM_EXECUTOR = ThreadPoolExecutor(
     max_workers=_DEFAULT_DOCKER_STREAM_MAX_WORKERS,
     thread_name_prefix="blade-docker-stream",
 )
+_FOREGROUND_CANCEL_GRACE_SECONDS = 0.1
+_DOCKER_STREAM_CLOSE_WAIT_SECONDS = 0.25
+
+
+@dataclass(slots=True)
+class _ForegroundExecution:
+    execution_id: str
+    execution_dir: Path
+    container: Any
+    control_prefix: bytes
+    control_buffer: bytearray
+    trusted_pgid: int | None = None
+    control_consumed: bool = False
+    start_may_have_succeeded: bool = False
+    terminated: bool = False
+    wrapper_finished: bool = False
+    docker_exec_id: str | None = None
+
+
+def _consume_foreground_stdout(
+    execution: _ForegroundExecution,
+    data: bytes,
+) -> bytes:
+    """Capture the wrapper's first control line before exposing command output."""
+    if execution.control_consumed:
+        return data
+
+    execution.control_buffer.extend(data)
+    buffered = bytes(execution.control_buffer)
+    prefix = execution.control_prefix
+    if len(buffered) < len(prefix) and prefix.startswith(buffered):
+        return b""
+    if not buffered.startswith(prefix):
+        execution.control_consumed = True
+        execution.control_buffer.clear()
+        return buffered
+
+    line_end = buffered.find(b"\n", len(prefix))
+    if line_end < 0:
+        return b""
+
+    execution.control_consumed = True
+    execution.control_buffer.clear()
+    try:
+        pgid = int(buffered[len(prefix):line_end])
+    except ValueError:
+        return buffered
+    if pgid <= 1:
+        return buffered
+    execution.trusted_pgid = pgid
+    return buffered[line_end + 1:]
+
+
+def _flush_foreground_stdout(execution: _ForegroundExecution) -> bytes:
+    if execution.control_consumed or not execution.control_buffer:
+        return b""
+    execution.control_consumed = True
+    buffered = bytes(execution.control_buffer)
+    execution.control_buffer.clear()
+    return buffered
 
 
 class DockerExecMixin:
@@ -142,6 +210,166 @@ class DockerExecMixin:
         ):
             yield chunk
 
+    def _prepare_foreground_execution(
+        self,
+        container: docker.models.containers.Container,
+        command: str,
+        *,
+        timeout_sec: int,
+    ) -> _ForegroundExecution:
+        execution_id = f".foreground-{uuid.uuid4().hex}"
+        execution_dir = self._bg_logs_root / execution_id
+        execution_dir.mkdir(parents=True, exist_ok=False)
+        wrapped_command = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
+        command_path = execution_dir / "cmd.sh"
+        command_path.write_text(wrapped_command, encoding="utf-8")
+        command_path.chmod(0o700)
+        execution = _ForegroundExecution(
+            execution_id=execution_id,
+            execution_dir=execution_dir,
+            container=container,
+            control_prefix=f"BLADE_FOREGROUND_PGID:{execution_id}:".encode(),
+            control_buffer=bytearray(),
+        )
+        return execution
+
+    async def _terminate_foreground_execution(
+        self,
+        execution: _ForegroundExecution,
+        *,
+        wait_for_target: bool = True,
+    ) -> bool:
+        cancel_path = execution.execution_dir / "cancel"
+        try:
+            cancel_path.touch(exist_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "写入 Docker 前台取消标记失败: execution=%s",
+                execution.execution_id,
+                exc_info=True,
+            )
+
+        pgid: int | None = None
+        attempts = 10 if wait_for_target else 1
+        for _ in range(attempts):
+            if execution.trusted_pgid is not None:
+                pgid = execution.trusted_pgid
+                break
+            if wait_for_target:
+                await asyncio.sleep(0.01)
+        if pgid is None and execution.docker_exec_id is None:
+            logging.getLogger(__name__).debug(
+                "Docker 前台取消尚无可信目标: execution=%s control_consumed=%s",
+                execution.execution_id,
+                execution.control_consumed,
+            )
+            return False
+        if execution.terminated:
+            return True
+
+        if pgid is not None:
+            # PGID 来自 wrapper 在启动用户命令前写入的 Docker 输出流，并只
+            # 保留在主机内存中。可写挂载目录里的 pgid 文件不参与目标选择。
+            cancel_script = (
+                'kill -TERM "-$1" 2>/dev/null || exit 0; '
+                f"sleep {_FOREGROUND_CANCEL_GRACE_SECONDS}; "
+                'kill -KILL "-$1" 2>/dev/null || true'
+            )
+            cancel_arg = str(pgid)
+        else:
+            # Docker exec 的根进程在容器 PID namespace 中以 PPid 0 暴露。
+            # 结合不可伪造的 exec 生命周期与随机 execution_id，可在控制目录
+            # 被用户代码删除、且输出控制行尚未到达时，可信地定位 wrapper。
+            cancel_script = (
+                'for status in /proc/[0-9]*/status; do '
+                'pid=${status#/proc/}; pid=${pid%/status}; '
+                'ppid=$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null); '
+                '[ "$ppid" = 0 ] || continue; '
+                'cmdline="/proc/$pid/cmdline"; '
+                'grep -aqF "_bg_wrapper.sh" "$cmdline" 2>/dev/null || continue; '
+                'grep -aqF "$1" "$cmdline" 2>/dev/null || continue; '
+                'kill -TERM "$pid" 2>/dev/null && exit 0; '
+                'done; exit 1'
+            )
+            cancel_arg = execution.execution_id
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    execution.container.exec_run,
+                    cmd=["sh", "-c", cancel_script, "blade-cancel", cancel_arg],
+                    workdir=self.CONTAINER_SESSION_DIR,
+                ),
+                timeout=1.0,
+            )
+            exit_code = (
+                result[0]
+                if isinstance(result, tuple)
+                else getattr(result, "exit_code", 0)
+            )
+            if exit_code != 0:
+                return False
+            execution.terminated = True
+            return True
+        except (Exception, asyncio.CancelledError):
+            logging.getLogger(__name__).warning(
+                "终止 Docker 前台执行失败: container=%s execution=%s pgid=%s",
+                execution.container.short_id,
+                execution.execution_id,
+                pgid,
+                exc_info=True,
+            )
+            return False
+
+    def _defer_foreground_cleanup(
+        self,
+        execution: _ForegroundExecution,
+    ) -> None:
+        async def finish_cancel() -> None:
+            while True:
+                if await self._terminate_foreground_execution(
+                    execution,
+                    wait_for_target=False,
+                ) or await self._docker_foreground_execution_finished(execution):
+                    shutil.rmtree(execution.execution_dir, ignore_errors=True)
+                    return
+                await asyncio.sleep(0.1)
+
+        task = asyncio.create_task(finish_cancel())
+        cleanup_tasks = getattr(self, "_foreground_cleanup_tasks", None)
+        if cleanup_tasks is None:
+            cleanup_tasks = set()
+            self._foreground_cleanup_tasks = cleanup_tasks
+        cleanup_tasks.add(task)
+        task.add_done_callback(cleanup_tasks.discard)
+
+    async def _docker_foreground_execution_finished(
+        self,
+        execution: _ForegroundExecution,
+    ) -> bool:
+        exec_id = execution.docker_exec_id
+        client = getattr(execution.container, "client", None)
+        api = getattr(client, "api", None)
+        if exec_id is None or api is None:
+            return False
+        try:
+            inspect = await asyncio.to_thread(api.exec_inspect, exec_id)
+        except Exception as exc:
+            import docker.errors
+
+            if isinstance(exc, docker.errors.NotFound):
+                execution.wrapper_finished = True
+                return True
+            return False
+        exit_code = inspect.get("ExitCode")
+        finished = (
+            not bool(inspect.get("Running"))
+            and isinstance(exit_code, int)
+            and exit_code >= 0
+        )
+        if finished:
+            execution.wrapper_finished = True
+        return finished
+
     async def _exec_stream_internal(
         self,
         container: docker.models.containers.Container,
@@ -151,14 +379,59 @@ class DockerExecMixin:
         timeout: float,
         env: Mapping[str, str] | None = None,
     ) -> AsyncIterator[SandboxExecChunk]:
+        timeout_sec = max(1, math.ceil(timeout))
+        execution = self._prepare_foreground_execution(
+            container,
+            command,
+            timeout_sec=timeout_sec,
+        )
+        terminated = False
+        try:
+            async for chunk in self._exec_stream_process(
+                container,
+                execution,
+                workdir=workdir,
+                timeout_sec=timeout_sec,
+                env=env,
+            ):
+                yield chunk
+        finally:
+            if not execution.wrapper_finished:
+                terminated = await self._terminate_foreground_execution(execution)
+            if (
+                execution.wrapper_finished
+                or terminated
+                or not execution.start_may_have_succeeded
+            ):
+                shutil.rmtree(execution.execution_dir, ignore_errors=True)
+            else:
+                self._defer_foreground_cleanup(execution)
+
+    async def _exec_stream_process(
+        self,
+        container: docker.models.containers.Container,
+        execution: _ForegroundExecution,
+        *,
+        workdir: str,
+        timeout_sec: int,
+        env: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[SandboxExecChunk]:
         import logging
 
         logger = logging.getLogger(__name__)
         assert container.client is not None, "Container has no Docker client"
         api = container.client.api
-        timeout_sec = max(1, math.ceil(timeout))
-        wrapped_cmd = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
-        exec_env = dict(env) if env else None
+        exec_command = [
+            WRAPPER_CONTAINER_PATH,
+            execution.execution_id,
+            workdir,
+            "-c",
+            execution.control_prefix.decode(),
+        ]
+        exec_env = {
+            **(dict(env) if env else {}),
+            "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
+        }
 
         async def _heartbeat_loop() -> None:
             while True:
@@ -169,26 +442,47 @@ class DockerExecMixin:
         async_heartbeat_task = asyncio.create_task(_heartbeat_loop())
         try:
             async with AsyncDockerExec() as async_exec:
-                await async_exec.create(
+                execution.docker_exec_id = await async_exec.create(
                     container.id,
-                    command=["bash", "-c", wrapped_cmd],
+                    command=exec_command,
                     workdir=workdir,
                     env=exec_env,
                 )
-                async with asyncio.timeout(timeout_sec + 5):
-                    async for output in async_exec.stream():
-                        yield SandboxExecChunk(
-                            kind=output.stream,
-                            data=output.data.decode("utf-8", errors="replace"),
-                        )
+                try:
+                    async with asyncio.timeout(timeout_sec + 5):
+                        async for output in async_exec.stream():
+                            data = output.data
+                            if output.stream == "stdout":
+                                data = _consume_foreground_stdout(execution, data)
+                            if data:
+                                yield SandboxExecChunk(
+                                    kind=output.stream,
+                                    data=data.decode("utf-8", errors="replace"),
+                                )
+                finally:
+                    execution.start_may_have_succeeded = (
+                        execution.start_may_have_succeeded
+                        or getattr(async_exec, "start_may_have_succeeded", False)
+                    )
+                pending_stdout = _flush_foreground_stdout(execution)
+                if pending_stdout:
+                    yield SandboxExecChunk(
+                        kind="stdout",
+                        data=pending_stdout.decode("utf-8", errors="replace"),
+                    )
                 exit_code = await async_exec.inspect_exit_code()
+                execution.wrapper_finished = exit_code >= 0
             timed_out = exit_code == 124
             await self._persist_heartbeat(container)
             yield SandboxExecChunk(
                 kind="end", exit_code=exit_code, timed_out=timed_out
             )
             return
-        except AsyncDockerExecUnavailable:
+        except AsyncDockerExecUnavailable as exc:
+            if execution.start_may_have_succeeded:
+                raise self._comm_error(
+                    f"异步 Docker 执行启动状态未知，拒绝重试以避免命令重复执行: {exc}"
+                ) from exc
             logger.debug("async Docker exec unavailable, use SDK fallback", exc_info=True)
         except asyncio.TimeoutError:
             yield SandboxExecChunk(kind="end", exit_code=-1, timed_out=True)
@@ -206,21 +500,28 @@ class DockerExecMixin:
             resp = await asyncio.to_thread(
                 api.exec_create,
                 container.id,
-                cmd=["bash", "-c", wrapped_cmd],
+                cmd=exec_command,
                 workdir=workdir,
                 environment=exec_env,
             )
             exec_id = unwrap_exec_id(resp)
+            execution.docker_exec_id = exec_id
         except Exception as exc:
             raise self._comm_error(
                 f"与容器 {container.short_id} 通信失败: {exc}"
             ) from exc
 
+        previous_start_uncertainty = execution.start_may_have_succeeded
+        execution.start_may_have_succeeded = True
         try:
             output_gen = await asyncio.to_thread(
                 api.exec_start, exec_id, stream=True, demux=True,
             )
         except Exception as exc:
+            import docker.errors
+
+            if isinstance(exc, docker.errors.APIError):
+                execution.start_may_have_succeeded = previous_start_uncertainty
             raise self._comm_error(f"启动流式执行失败: {exc}") from exc
 
         heartbeat_task = asyncio.create_task(_heartbeat_loop())
@@ -234,6 +535,11 @@ class DockerExecMixin:
                 for stdout_bytes, stderr_bytes in output_gen:
                     if cancelled:
                         break
+                    if stdout_bytes:
+                        stdout_bytes = _consume_foreground_stdout(
+                            execution,
+                            stdout_bytes,
+                        )
                     if stdout_bytes:
                         loop.call_soon_threadsafe(
                             chunk_queue.put_nowait,
@@ -258,6 +564,15 @@ class DockerExecMixin:
                         SandboxExecChunk(kind="stderr", data=f"Stream error: {exc}"),
                     )
             finally:
+                pending_stdout = _flush_foreground_stdout(execution)
+                if pending_stdout and not cancelled:
+                    loop.call_soon_threadsafe(
+                        chunk_queue.put_nowait,
+                        SandboxExecChunk(
+                            kind="stdout",
+                            data=pending_stdout.decode("utf-8", errors="replace"),
+                        ),
+                    )
                 loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
 
         # Do not consume Docker's blocking stream in asyncio's default pool.
@@ -291,7 +606,10 @@ class DockerExecMixin:
                     pass
             close_docker_stream(output_gen)
             try:
-                await asyncio.wait_for(asyncio.shield(consume_future), timeout=5.0)
+                await asyncio.wait_for(
+                    asyncio.shield(consume_future),
+                    timeout=_DOCKER_STREAM_CLOSE_WAIT_SECONDS,
+                )
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 logger.warning(
                     "流式输出消费线程未能及时结束: container=%s", container.short_id,
@@ -300,6 +618,11 @@ class DockerExecMixin:
         try:
             inspect = await asyncio.to_thread(api.exec_inspect, exec_id)
             exit_code = inspect.get("ExitCode", -1)
+            execution.wrapper_finished = (
+                not bool(inspect.get("Running"))
+                and isinstance(exit_code, int)
+                and exit_code >= 0
+            )
         except Exception:
             exit_code = -1
 

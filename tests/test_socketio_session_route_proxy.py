@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -126,3 +127,69 @@ async def test_internal_route_proxy_declares_server_identity(
         "sdk": "blade-server",
         "sdk_version": "development",
     }
+
+
+@pytest.mark.asyncio
+async def test_proxy_serializes_forwarded_send_before_stop() -> None:
+    send_started = asyncio.Event()
+    release_send = asyncio.Event()
+    call_order: list[str] = []
+
+    class FakeClient:
+        connected = True
+
+        async def emit(self, event: str, _payload: dict[str, Any]) -> None:
+            assert event == "chat:send"
+            send_started.set()
+            await release_send.wait()
+            call_order.append("send")
+
+        async def call(
+            self,
+            event: str,
+            _payload: dict[str, Any],
+            *,
+            timeout: int,
+        ) -> dict[str, str]:
+            assert event == "chat:stop"
+            assert timeout == 30
+            call_order.append("stop")
+            return {"status": "interrupted"}
+
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    route = socket_session_route_proxy._RouteClient(  # noqa: SLF001
+        sid="sid-1",
+        session_id="session01",
+        service_url="http://ba-2:8020",
+        client=FakeClient(),  # type: ignore[arg-type]
+        subscribed=True,
+    )
+    proxy._routes[("sid-1", "session01")] = route  # noqa: SLF001
+
+    send_task = asyncio.create_task(
+        proxy.chat_send(
+            sio=object(),  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01", "message": "hello"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+    )
+    await asyncio.wait_for(send_started.wait(), timeout=1)
+    stop_task = asyncio.create_task(
+        proxy.chat_stop(
+            sio=object(),  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert call_order == []
+
+    release_send.set()
+    await send_task
+    assert await stop_task == {"status": "interrupted"}
+    assert call_order == ["send", "stop"]

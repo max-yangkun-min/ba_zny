@@ -38,6 +38,16 @@ type WorkspaceFilesChangedEvent = {
   filePath?: string
 }
 
+let fallbackClientRequestSequence = 0
+
+function createClientRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  fallbackClientRequestSequence += 1
+  return `web-${Date.now()}-${fallbackClientRequestSequence}`
+}
+
 type SystemNotification = {
   notification_type?: string
   title?: string
@@ -391,6 +401,7 @@ export class AgentSocket {
   private readonly requestedJoins = new Set<string>()
   private readonly pendingJoins = new Map<string, Promise<void>>()
   private readonly recentChatEndAt = new Map<string, number>()
+  private readonly pendingChatRequestIds = new Map<string, string>()
   private readonly boardProjectRefCounts = new Map<number, number>()
   private frontendTelemetryCounter = 0
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
@@ -611,9 +622,37 @@ export class AgentSocket {
       useChatStore.getState().setStreaming(sessionId, true)
     })
 
-    s.on("chat:end", (data?: { status?: string; session_id?: string }) => {
+    s.on("chat:end", (data?: {
+      status?: string
+      session_id?: string
+      queued?: boolean
+      cancelled_client_request_ids?: string[]
+    }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        const cancelledRequestIds = Array.isArray(data?.cancelled_client_request_ids)
+          ? data.cancelled_client_request_ids.filter(
+              (requestId): requestId is string => typeof requestId === "string",
+            )
+          : []
+        if (data?.queued) {
+          useChatStore
+            .getState()
+            .removeOptimisticUserMessages(
+              sessionId,
+              cancelledRequestIds.length > 0 ? cancelledRequestIds : undefined,
+            )
+        }
+        const pendingRequestId = this.pendingChatRequestIds.get(sessionId)
+        const staleQueuedRollback =
+          data?.queued === true &&
+          cancelledRequestIds.length > 0 &&
+          pendingRequestId !== undefined &&
+          !cancelledRequestIds.includes(pendingRequestId)
+        if (staleQueuedRollback) {
+          return
+        }
+        this.pendingChatRequestIds.delete(sessionId)
         this._flushPendingTurnPatches(sessionId)
         const status = data?.status ?? "completed"
         useSessionStore
@@ -627,7 +666,9 @@ export class AgentSocket {
         useChatStore.getState().setStreaming(sessionId, false)
         this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
-        void this._syncSessionTurnsFromHistory(sessionId)
+        if (!data?.queued) {
+          void this._syncSessionTurnsFromHistory(sessionId)
+        }
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
           title:
@@ -666,6 +707,7 @@ export class AgentSocket {
     s.on("system:error", (data: { message: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        this.pendingChatRequestIds.delete(sessionId)
         this._flushPendingTurnPatches(sessionId)
         const message = isOomText(data.message) ? OOM_MESSAGE : data.message
         useSessionStore.getState().updateSessionStatus(sessionId, "failed")
@@ -696,6 +738,7 @@ export class AgentSocket {
           session_id: sessionId,
           message,
           mode,
+          client_request_id: this.pendingChatRequestIds.get(sessionId),
           replay_decision: keepReplay ? "keep_replay" : "continue_replay",
         })
       },
@@ -1387,8 +1430,10 @@ export class AgentSocket {
       useChatStore.getState().addErrorMessage(sessionId, "当前回复尚未结束，请稍后再发送。")
       return
     }
+    const clientRequestId = createClientRequestId()
+    this.pendingChatRequestIds.set(sessionId, clientRequestId)
     if (!(askuserAnswer && typeof askuserAnswer.tool_call_id === "string")) {
-      useChatStore.getState().addUserMessage(sessionId, message)
+      useChatStore.getState().addUserMessage(sessionId, message, clientRequestId)
     }
     useChatStore.getState().setStreaming(sessionId, true)
     if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
@@ -1412,6 +1457,7 @@ export class AgentSocket {
     const payload = {
       session_id: sessionId,
       message,
+      client_request_id: clientRequestId,
       mode,
       askuser_answer: askuserAnswer,
       model: extras?.model,
@@ -1426,6 +1472,9 @@ export class AgentSocket {
       void this._ensureJoined(sessionId)
         .then(sendPayload)
         .catch((error: Error) => {
+          if (this.pendingChatRequestIds.get(sessionId) === clientRequestId) {
+            this.pendingChatRequestIds.delete(sessionId)
+          }
           useChatStore.getState().setStreaming(sessionId, false)
           useSessionStore.getState().updateSessionStatus(sessionId, "failed")
           useChatStore

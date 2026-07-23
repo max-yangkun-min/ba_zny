@@ -15,6 +15,7 @@ export type AsrAudioPayload =
 
 export namespace ChatSendPayloadSchema {
   export type SessionId = string
+  export type ClientRequestId = (string | null)
   export type Mode = (("planning" | "executing") | null)
   export type AskuserAnswer = ({
   [k: string]: unknown
@@ -37,6 +38,7 @@ export namespace ChatSendPayloadSchema {
   export interface ChatSendPayload {
   session_id: SessionId
   message: Message
+  client_request_id?: ClientRequestId
   mode?: Mode
   askuser_answer?: AskuserAnswer
   model?: Model
@@ -181,12 +183,14 @@ export type ChatStartPayload = ChatStartPayloadSchema.ChatStartPayload
 export namespace ChatEndPayloadSchema {
   export type SessionId = (string | null)
   export type Status = (string | null)
+  export type CancelledClientRequestIds = (string[] | null)
   export type FinishReason = (string | null)
   export type ChatRunId = (string | null)
 
   export interface ChatEndPayload {
   session_id?: SessionId
   status?: Status
+  cancelled_client_request_ids?: CancelledClientRequestIds
   result?: unknown
   finish_reason?: FinishReason
   chat_run_id?: ChatRunId

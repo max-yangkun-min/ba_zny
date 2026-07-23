@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,11 @@ from blade_agent.server.socketio_handlers import (
     _ensure_scenario_init_script,
     _extract_text_from_message,
     _extract_whatif_user_text,
+    _finalizing_chat_tasks,
+    _invalidate_pending_chat_stop_verification,
+    _queued_chat_send_tasks,
+    _pending_chat_send_ownership,
+    _verified_queued_chat_send_tasks,
     _license_ok,
     _refresh_session_access_host,
     _require_session_owner,
@@ -45,6 +51,57 @@ from blade_agent.server.socketio_handlers import (
 )
 
 log = logging.getLogger(__name__)
+_chat_send_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _chat_send_lock(session_id: str) -> asyncio.Lock:
+    lock = _chat_send_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _chat_send_locks[session_id] = lock
+    return lock
+
+
+def _track_pending_chat_send(session_id: str) -> asyncio.Task[Any] | None:
+    task = asyncio.current_task()
+    if task is None:
+        return None
+    _queued_chat_send_tasks.setdefault(session_id, set()).add(task)
+
+    def _discard(finished: asyncio.Task[Any]) -> None:
+        _untrack_pending_chat_send(session_id, finished)
+
+    task.add_done_callback(_discard)
+    return task
+
+
+def _untrack_pending_chat_send(
+    session_id: str,
+    task: asyncio.Task[Any] | None,
+) -> None:
+    if task is None:
+        return
+    pending_owner = _pending_chat_send_ownership.pop(task, None)
+    if pending_owner is not None:
+        owner_check = pending_owner[1]
+        if not owner_check.done():
+            owner_check.cancel()
+        elif not owner_check.cancelled():
+            owner_check.exception()
+    _verified_queued_chat_send_tasks.discard(task)
+    pending = _queued_chat_send_tasks.get(session_id)
+    if pending is None:
+        return
+    pending.discard(task)
+    if not pending:
+        _queued_chat_send_tasks.pop(session_id, None)
+
+
+def _mark_pending_chat_send_verified(task: asyncio.Task[Any] | None) -> None:
+    if task is not None:
+        _verified_queued_chat_send_tasks.add(task)
 
 
 def register_chat_send_handler(sio: socketio.AsyncServer):
@@ -59,6 +116,33 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
         started = time.monotonic()
         setup_timing: dict[str, float] = {}
+        raw_session_id = data.get("session_id") if isinstance(data, dict) else None
+        raw_client_request_id = (
+            data.get("client_request_id") if isinstance(data, dict) else None
+        )
+        if (
+            not isinstance(raw_client_request_id, str)
+            or len(raw_client_request_id) > 128
+        ):
+            raw_client_request_id = None
+        request_task = (
+            _track_pending_chat_send(raw_session_id)
+            if isinstance(raw_session_id, str) and raw_session_id
+            else None
+        )
+        owner_check = (
+            asyncio.create_task(
+                _require_session_owner(sio, sid, raw_session_id)
+            )
+            if request_task is not None and isinstance(raw_session_id, str)
+            else None
+        )
+        if request_task is not None and owner_check is not None:
+            _pending_chat_send_ownership[request_task] = (
+                sid,
+                owner_check,
+                raw_client_request_id,
+            )
         payload = await validate_socket_payload(sio, sid, ChatSend, data)
         if payload is None:
             return
@@ -141,19 +225,30 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             action="local",
             sid=sid,
         )
-        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
+        is_owner = (
+            await asyncio.shield(owner_check)
+            if owner_check is not None
+            else (
+                isinstance(session_id, str)
+                and await _require_session_owner(sio, sid, session_id)
+            )
+        )
+        if not isinstance(session_id, str) or not is_owner:
             await sio.emit(
                 "system:error",
                 {"message": "Access denied for session", "session_id": err_sid},
                 to=sid,
             )
             return
+        _mark_pending_chat_send_verified(request_task)
+        _invalidate_pending_chat_stop_verification(session_id)
         if not await _license_ok(sio, sid):
             await sio.emit(
                 "system:error",
                 {"message": "证书校验失败：证书无效或已过期", "session_id": err_sid},
                 to=sid,
             )
+            _untrack_pending_chat_send(session_id, request_task)
             return
         await _refresh_session_access_host(sio, sid, session_id)
 
@@ -171,6 +266,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     },
                     to=sid,
                 )
+                _untrack_pending_chat_send(session_id, request_task)
                 return
             cleaned_runtime_env = coerced
 
@@ -197,15 +293,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
 
         asyncio.create_task(_warmup())
 
-        # Check if session already has a running task
-        if session_id in bg and not bg[session_id].done():
-            await sio.emit(
-                "system:error",
-                {"message": "Session already has an active chat", "session_id": session_id},
-                to=sid,
-            )
-            return
-
         session = engine.get_session(session_id)
         if not session:
             await sio.emit(
@@ -213,9 +300,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 {"message": "Session not found", "session_id": session_id},
                 to=sid,
             )
+            _untrack_pending_chat_send(session_id, request_task)
             return
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
-        if model_override is not None and model_override != getattr(session, "model", None):
+        should_update_model = (
+            model_override is not None
+            and model_override != getattr(session, "model", None)
+        )
+        if should_update_model:
+            assert model_override is not None
             try:
                 model_override = await asyncio.to_thread(
                     validate_model_selection, model_override
@@ -226,21 +319,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     {"message": str(exc), "session_id": session_id},
                     to=sid,
                 )
+                _untrack_pending_chat_send(session_id, request_task)
                 return
-            update_session_model = getattr(engine, "update_session_model", None)
-            if callable(update_session_model):
-                update_session_model(session_id, model_override)
-                await sio.emit(
-                    "session:updated",
-                    {"session_id": session_id, "model": model_override},
-                    room=session_id,
-                )
-                if session.shared:
-                    await sio.emit(
-                        "session:updated",
-                        {"session_id": session_id, "model": model_override},
-                        room=shared_viewer_room(session_id),
-                    )
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
@@ -274,18 +354,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     "carry_parts": carry_parts,
                 }
 
-        # Set up event bridge for this session
-        bridge = SocketBridge(
-            sio,
-            session_id,
-            session_shared=bool(session and session.shared),
-            solution_id=getattr(session, "solution_id", None),
-            template_id=getattr(session, "template_id", None),
-            display_name_resolver=engine.display_name_for_tool,
-        )
-        _recent_raw_terminal_events.pop(session_id, None)
-        _active_socket_bridges[session_id] = bridge
-
         replay_state = dict(getattr(session, "replay_state", None) or {})
         if replay_state.get("status") == "replay" and replay_decision not in {
             "keep_replay",
@@ -298,7 +366,57 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             )
             if mismatch_payload is not None:
                 await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
+                _untrack_pending_chat_send(session_id, request_task)
                 return
+
+        # Serialize the wait/check/claim sequence. Multiple clients may submit
+        # while the same previous turn is finalizing; only one may claim the
+        # session after that cleanup removes its busy entry.
+        async with _chat_send_lock(session_id):
+            active_task = bg.get(session_id)
+            if (
+                active_task is not None
+                and not active_task.done()
+                and active_task in _finalizing_chat_tasks
+            ):
+                try:
+                    await asyncio.shield(active_task)
+                except asyncio.CancelledError:
+                    if request_task is not None and request_task.cancelling():
+                        raise
+                    # The previous task was cancelled, but its outermost
+                    # finally still removes itself from `bg`.
+                except Exception:
+                    # A failed previous task owns the same cleanup contract.
+                    pass
+
+            active_task = bg.get(session_id)
+            if active_task is not None and not active_task.done():
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Session already has an active chat",
+                        "session_id": session_id,
+                    },
+                    to=sid,
+                )
+                _untrack_pending_chat_send(session_id, request_task)
+                return
+
+            # No await is allowed between releasing this lock and registering
+            # the new task in `bg`, so the claim remains atomic.
+
+        # Set up event bridge for this session.
+        bridge = SocketBridge(
+            sio,
+            session_id,
+            session_shared=bool(session and session.shared),
+            solution_id=getattr(session, "solution_id", None),
+            template_id=getattr(session, "template_id", None),
+            display_name_resolver=engine.display_name_for_tool,
+        )
+        _recent_raw_terminal_events.pop(session_id, None)
+        _active_socket_bridges[session_id] = bridge
 
         # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
         # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
@@ -350,6 +468,22 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
             try:
+                if should_update_model and model_override is not None:
+                    update_session_model = getattr(engine, "update_session_model", None)
+                    if callable(update_session_model):
+                        update_session_model(session_id, model_override)
+                        await sio.emit(
+                            "session:updated",
+                            {"session_id": session_id, "model": model_override},
+                            room=session_id,
+                        )
+                        if session.shared:
+                            await sio.emit(
+                                "session:updated",
+                                {"session_id": session_id, "model": model_override},
+                                room=shared_viewer_room(session_id),
+                            )
+
                 get_session_sandbox = getattr(engine, "get_session_sandbox", None)
                 if callable(get_session_sandbox):
                     scenario_workspace = get_session_sandbox(session_id)
@@ -574,47 +708,74 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         room=shared_viewer_room(session_id),
                     )
             finally:
-                bg.pop(session_id, None)
-                terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
-                if terminal_payload is not None:
-                    remember_raw_terminal_event(session_id, terminal_payload)
-                if _active_socket_bridges.get(session_id) is bridge:
-                    _active_socket_bridges.pop(session_id, None)
+                current_task = asyncio.current_task()
+                if current_task is not None:
+                    _finalizing_chat_tasks.add(current_task)
                 try:
-                    new_intent = await engine.finalize_pending_session_title(
-                        session_id, pending_title
+                    terminal_payload = (
+                        bridge.last_chat_end_payload or explicit_terminal_payload
                     )
-                    if isinstance(new_intent, str) and new_intent.strip():
-                        intent_payload = {
-                            "session_id": session_id,
-                            "intent": new_intent,
-                        }
-                        await sio.emit("session:updated", intent_payload, room=session_id)
-                        # 看板等 status 订阅者也需要收到意图更新（卡片标题实时刷新）
-                        await sio.emit(
-                            "session:updated",
-                            intent_payload,
-                            room=status_room(session_id),
+                    if terminal_payload is not None:
+                        remember_raw_terminal_event(session_id, terminal_payload)
+                    if _active_socket_bridges.get(session_id) is bridge:
+                        _active_socket_bridges.pop(session_id, None)
+                    try:
+                        new_intent = await engine.finalize_pending_session_title(
+                            session_id, pending_title
                         )
-                        current = engine.get_session(session_id)
-                        if current is not None and current.shared:
+                        if isinstance(new_intent, str) and new_intent.strip():
+                            intent_payload = {
+                                "session_id": session_id,
+                                "intent": new_intent,
+                            }
+                            await sio.emit(
+                                "session:updated", intent_payload, room=session_id
+                            )
+                            # 看板等 status 订阅者也需要收到意图更新（卡片标题实时刷新）
                             await sio.emit(
                                 "session:updated",
                                 intent_payload,
-                                room=shared_viewer_room(session_id),
+                                room=status_room(session_id),
                             )
-                except Exception:
-                    log.exception(
-                        "session title generation failed for session %s",
-                        session_id,
-                    )
-                try:
-                    await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-                except Exception:
-                    log.exception("memory extraction failed for session %s", session_id)
-                await engine.release_session_runtime_after_chat(session_id) if hasattr(engine, "release_session_runtime_after_chat") else None
+                            current = engine.get_session(session_id)
+                            if current is not None and current.shared:
+                                await sio.emit(
+                                    "session:updated",
+                                    intent_payload,
+                                    room=shared_viewer_room(session_id),
+                                )
+                    except Exception:
+                        log.exception(
+                            "session title generation failed for session %s",
+                            session_id,
+                        )
+                finally:
+                    try:
+                        try:
+                            await engine.finalize_pending_memory_extraction(
+                                session_id, pending_memory
+                            )
+                        except Exception:
+                            log.exception(
+                                "memory extraction failed for session %s", session_id
+                            )
+                    finally:
+                        try:
+                            if hasattr(engine, "release_session_runtime_after_chat"):
+                                await engine.release_session_runtime_after_chat(session_id)
+                        except Exception:
+                            log.exception(
+                                "session runtime release failed for session %s",
+                                session_id,
+                            )
+                        finally:
+                            if current_task is not None:
+                                _finalizing_chat_tasks.discard(current_task)
+                            if bg.get(session_id) is current_task:
+                                bg.pop(session_id, None)
 
         task = asyncio.create_task(_run())
         bg[session_id] = task
+        _untrack_pending_chat_send(session_id, request_task)
 
     return chat_send

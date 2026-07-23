@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +13,7 @@ import socketio
 from blade_agent.core.events import emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
 from blade_agent.server import socketio_chat_handlers
@@ -325,6 +328,68 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
 
 
 @pytest.mark.asyncio
+async def test_busy_chat_rejects_model_override_without_mutating_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine()
+    engine._session.model = "old-model"
+    running = asyncio.get_running_loop().create_future()
+    background_sessions: dict[str, object] = {"session01": running}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "validate_model_selection",
+        lambda model: model,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    try:
+        await sio.handlers["/"]["chat:send"](
+            "sid-1",
+            {
+                "session_id": "session01",
+                "message": "hello",
+                "model": "new-model",
+            },
+        )
+    finally:
+        running.cancel()
+
+    assert engine._session.model == "old-model"
+    assert (
+        "system:error",
+        {
+            "message": "Session already has an active chat",
+            "session_id": "session01",
+        },
+    ) in emitted
+    assert not any(event == "session:updated" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
 async def test_chat_send_passes_thinking_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -376,6 +441,519 @@ async def test_chat_send_passes_thinking_override(
             "thinking_override": False,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_authorized_chat_send_invalidates_rollback_before_license_check_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+    license_check_started = asyncio.Event()
+    release_license_check = asyncio.Event()
+    socketio_handlers._pending_chat_stop_tokens["session01"] = object()
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def blocked_license_check(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+    ) -> bool:
+        license_check_started.set()
+        await release_license_check.wait()
+        return False
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_license_ok",
+        blocked_license_check,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del event, data, to, room
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    send_task = asyncio.create_task(
+        sio.handlers["/"]["chat:send"](
+            "sid-1",
+            {"session_id": "session01", "message": "replacement"},
+        )
+    )
+    await asyncio.wait_for(license_check_started.wait(), timeout=1)
+
+    assert "session01" not in socketio_handlers._pending_chat_stop_tokens
+
+    release_license_check.set()
+    await send_task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send_is_owner", [False, True])
+async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
+    monkeypatch: pytest.MonkeyPatch,
+    send_is_owner: bool,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine(mode="executing")
+    status_updates: list[tuple[str, SessionStatus]] = []
+    engine.session_manager = SimpleNamespace(
+        index=SimpleNamespace(
+            update_status=lambda session_id, status: status_updates.append(
+                (session_id, status)
+            )
+        )
+    )
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    owner_check_started = asyncio.Event()
+    release_owner_check = asyncio.Event()
+    emitted: list[tuple[str, dict[str, object]]] = []
+    socketio_handlers._queued_chat_send_tasks.clear()
+    socketio_handlers._verified_queued_chat_send_tasks.clear()
+    socketio_handlers._pending_chat_send_ownership.clear()
+    socketio_handlers._pending_chat_stop_tokens.clear()
+    socketio_handlers._recent_raw_terminal_events.pop("session01", None)
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (True, None),
+    )
+
+    async def block_send_owner_check(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        owner_check_started.set()
+        await release_owner_check.wait()
+        return send_is_owner
+
+    async def allow_stop_owner_check(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_require_session_owner",
+        block_send_owner_check,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_require_session_owner",
+        allow_stop_owner_check,
+    )
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    send_task = asyncio.create_task(
+        sio.handlers["/"]["chat:send"](
+            "sid-send",
+            {
+                "session_id": "session01",
+                "message": "must not run",
+                "client_request_id": "request-cancelled",
+            },
+        )
+    )
+    await asyncio.wait_for(owner_check_started.wait(), timeout=1)
+
+    stop_result = await sio.handlers["/"]["chat:stop"](
+        "sid-stop",
+        {"session_id": "session01"},
+    )
+
+    assert stop_result["status"] == "idle"
+    with pytest.raises(asyncio.CancelledError):
+        await send_task
+    release_owner_check.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if (
+            not socketio_handlers._pending_chat_stop_verifications
+            and (
+                not send_is_owner
+                or any(event == "chat:end" for event, _data in emitted)
+            )
+        ):
+            break
+    assert engine.chat_calls == []
+    assert socketio_handlers._queued_chat_send_tasks == {}
+    assert socketio_handlers._pending_chat_send_ownership == {}
+    assert socketio_handlers._pending_chat_stop_verifications == set()
+    assert socketio_handlers._pending_chat_stop_tokens == {}
+    assert any(event == "chat:end" for event, _data in emitted) is send_is_owner
+    expected_status_updates = (
+        [("session01", SessionStatus.INTERRUPTED)] if send_is_owner else []
+    )
+    assert status_updates == expected_status_updates
+    assert (
+        socketio_handlers._recent_raw_terminal_events.get("session01")
+        == {
+            "session_id": "session01",
+            "status": "interrupted",
+            "queued": True,
+            "cancelled_client_request_ids": ["request-cancelled"],
+        }
+    ) is send_is_owner
+    socketio_handlers._recent_raw_terminal_events.pop("session01", None)
+
+
+@pytest.mark.asyncio
+async def test_chat_stop_ignores_delayed_rollback_after_replacement_invalidates_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine(mode="executing")
+    status_updates: list[tuple[str, SessionStatus]] = []
+    engine.session_manager = SimpleNamespace(
+        index=SimpleNamespace(
+            update_status=lambda session_id, status: status_updates.append(
+                (session_id, status)
+            )
+        )
+    )
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    owner_check_started = asyncio.Event()
+    release_owner_check = asyncio.Event()
+    emitted: list[tuple[str, dict[str, object]]] = []
+    socketio_handlers._queued_chat_send_tasks.clear()
+    socketio_handlers._verified_queued_chat_send_tasks.clear()
+    socketio_handlers._pending_chat_send_ownership.clear()
+    socketio_handlers._pending_chat_stop_tokens.clear()
+    socketio_handlers._recent_raw_terminal_events.pop("session01", None)
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (True, None),
+    )
+
+    async def block_send_owner_check(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        owner_check_started.set()
+        await release_owner_check.wait()
+        return True
+
+    async def allow_stop_owner_check(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_require_session_owner",
+        block_send_owner_check,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_require_session_owner",
+        allow_stop_owner_check,
+    )
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    send_task = asyncio.create_task(
+        sio.handlers["/"]["chat:send"](
+            "sid-send",
+            {"session_id": "session01", "message": "cancel me"},
+        )
+    )
+    await asyncio.wait_for(owner_check_started.wait(), timeout=1)
+    await sio.handlers["/"]["chat:stop"](
+        "sid-stop",
+        {"session_id": "session01"},
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await send_task
+
+    socketio_handlers._invalidate_pending_chat_stop_verification("session01")
+    release_owner_check.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if not socketio_handlers._pending_chat_stop_verifications:
+            break
+
+    assert emitted == []
+    assert status_updates == []
+    assert "session01" not in socketio_handlers._recent_raw_terminal_events
+    assert socketio_handlers._pending_chat_stop_tokens == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_task_stays_registered_through_finalizers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    finalizer_started = asyncio.Event()
+    release_finalizer = asyncio.Event()
+    finalizer_calls = 0
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    class SlowFinalizeEngine(_FakeEngine):
+        async def finalize_pending_session_title(self, session_id: str, pending):
+            nonlocal finalizer_calls
+            del session_id, pending
+            finalizer_calls += 1
+            if finalizer_calls > 1:
+                return None
+            finalizer_started.set()
+            await release_finalizer.wait()
+            return None
+
+    engine = SlowFinalizeEngine(mode="executing")
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (True, None),
+    )
+
+    async def allow_finalizer_owner(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_require_session_owner",
+        allow_finalizer_owner,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-finalizer",
+        {"session_id": "session01", "message": "run"},
+    )
+    await asyncio.wait_for(finalizer_started.wait(), timeout=1)
+
+    task = background_sessions["session01"]
+    assert not task.done()
+    stop_result = await sio.handlers["/"]["chat:stop"](
+        "sid-finalizer",
+        {"session_id": "session01"},
+    )
+    assert stop_result == {
+        "status": "stopping",
+        "message": "Stop request accepted but cleanup is still running",
+    }
+    assert task.cancelling() == 0
+    assert not task.done()
+
+    validation_started = threading.Event()
+    release_validation = threading.Event()
+
+    def slow_model_validation(model: str) -> str:
+        validation_started.set()
+        release_validation.wait(timeout=1)
+        return model
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "validate_model_selection",
+        slow_model_validation,
+    )
+    cancelled_send = asyncio.create_task(
+        sio.handlers["/"]["chat:send"](
+            "sid-finalizer",
+            {
+                "session_id": "session01",
+                "message": "cancel me",
+                "model": "new-model",
+            },
+        )
+    )
+    assert await asyncio.to_thread(validation_started.wait, 1)
+    assert not cancelled_send.done()
+    cancel_result = await sio.handlers["/"]["chat:stop"](
+        "sid-finalizer",
+        {"session_id": "session01"},
+    )
+    assert cancel_result["status"] == "stopping"
+    release_validation.set()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_send
+    assert [call["message"] for call in engine.chat_calls] == ["run"]
+    assert (
+        "chat:end",
+        {
+            "session_id": "session01",
+            "status": "interrupted",
+            "queued": True,
+        },
+    ) in emitted
+
+    queued_sends = [
+        asyncio.create_task(
+            sio.handlers["/"]["chat:send"](
+                "sid-finalizer",
+                {"session_id": "session01", "message": message},
+            )
+        )
+        for message in ("next-1", "next-2")
+    ]
+    await asyncio.sleep(0)
+    assert all(not queued_send.done() for queued_send in queued_sends)
+    assert [call["message"] for call in engine.chat_calls] == ["run"]
+
+    release_finalizer.set()
+    await task
+    await asyncio.gather(*queued_sends)
+    next_task = background_sessions.get("session01")
+    if next_task is not None:
+        assert next_task is not task
+        await next_task
+    assert background_sessions == {}
+    assert len(engine.chat_calls) == 2
+    assert engine.chat_calls[1]["message"] in {"next-1", "next-2"}
+    assert [
+        data["message"] for event, data in emitted if event == "system:error"
+    ] == ["Session already has an active chat"]
+    assert socketio_handlers._queued_chat_send_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_finalizer_cancellation_still_releases_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    memory_finalized = False
+    runtime_released = False
+
+    class CancelledFinalizeEngine(_FakeEngine):
+        async def finalize_pending_session_title(self, session_id: str, pending):
+            del session_id, pending
+            raise asyncio.CancelledError
+
+        async def finalize_pending_memory_extraction(
+            self,
+            session_id: str,
+            pending,
+        ) -> None:
+            nonlocal memory_finalized
+            del session_id, pending
+            memory_finalized = True
+
+        async def release_session_runtime_after_chat(self, session_id: str) -> None:
+            nonlocal runtime_released
+            del session_id
+            runtime_released = True
+
+    engine = CancelledFinalizeEngine(mode="executing")
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        _event: str,
+        _data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-finalizer-cancel",
+        {"session_id": "session01", "message": "run"},
+    )
+    task = background_sessions["session01"]
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert memory_finalized is True
+    assert runtime_released is True
+    assert background_sessions == {}
+    assert task not in socketio_handlers._finalizing_chat_tasks
 
 
 @pytest.mark.asyncio
@@ -1351,6 +1929,201 @@ async def test_chat_stop_proxies_to_session_owner(
             "service_url": "http://localhost:8022",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_sid", ["sid-1", "sid-2"])
+async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
+    monkeypatch: pytest.MonkeyPatch,
+    stop_sid: str,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    send_started = asyncio.Event()
+    send_cancelled = asyncio.Event()
+    release_send = asyncio.Event()
+    forwarded: list[dict[str, Any]] = []
+    stop_calls: list[str] = []
+    socketio_handlers._queued_chat_send_tasks.clear()
+    socketio_handlers._pending_chat_send_ownership.clear()
+
+    class FakeSocketSessionRouteProxy:
+        async def chat_send(
+            self,
+            *,
+            sio: socketio.AsyncServer,
+            sid: str,
+            payload: dict[str, Any],
+            session_id: str,
+            service_url: str,
+        ) -> None:
+            del sio, sid, session_id, service_url
+            send_started.set()
+            try:
+                await release_send.wait()
+            except asyncio.CancelledError:
+                send_cancelled.set()
+                raise
+            forwarded.append(payload)
+
+        async def chat_stop(
+            self,
+            *,
+            sio: socketio.AsyncServer,
+            sid: str,
+            payload: dict[str, Any],
+            session_id: str,
+            service_url: str,
+        ) -> dict[str, str]:
+            del sio, payload, service_url
+            await asyncio.sleep(0)
+            stop_calls.append(f"{sid}:{session_id}")
+            return {"status": "idle"}
+
+    proxy = FakeSocketSessionRouteProxy()
+
+    def remote_route(_session_id: str) -> tuple[bool, str]:
+        return False, "http://localhost:8022"
+
+    async def allow_owner_check(*_args: object, **_kwargs: object) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_is_session_owned_by_current_service",
+        remote_route,
+    )
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_require_session_owner",
+        allow_owner_check,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        remote_route,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_socket_session_route_proxy",
+        proxy,
+    )
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del event, data, to, room
+
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+
+    send_task = asyncio.create_task(
+        sio.handlers["/"]["chat:send"](
+            "sid-1",
+            {"session_id": "session01", "message": "must not forward"},
+        )
+    )
+    await asyncio.wait_for(send_started.wait(), timeout=1)
+
+    stop_result = await sio.handlers["/"]["chat:stop"](
+        stop_sid,
+        {"session_id": "session01"},
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await send_task
+    await asyncio.sleep(0)
+    assert stop_result == {"status": "idle"}
+    assert send_cancelled.is_set()
+    assert forwarded == []
+    assert stop_calls == [f"{stop_sid}:session01"]
+    assert socketio_handlers._queued_chat_send_tasks == {}
+    assert socketio_handlers._pending_chat_send_ownership == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    stop_calls: list[str] = []
+
+    async def slow_cleanup_task() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await release_cleanup.wait()
+            raise
+
+    task = asyncio.create_task(slow_cleanup_task())
+    await asyncio.sleep(0)
+    background_sessions = {"session01": task}
+
+    class FakeEngine:
+        def stop(self, session_id: str) -> bool:
+            stop_calls.append(session_id)
+            return True
+
+    async def allow_owner(
+        _sio: socketio.AsyncServer,
+        _sid: str,
+        _session_id: str,
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", FakeEngine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (True, None),
+    )
+    monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow_owner)
+    socketio_handlers._active_socket_bridges.pop("session01", None)
+
+    try:
+        result = await asyncio.wait_for(
+            sio.handlers["/"]["chat:stop"](
+                "sid-stop",
+                {"session_id": "session01"},
+            ),
+            timeout=0.25,
+        )
+        assert result == {
+            "status": "stopping",
+            "message": "Stop request accepted but cleanup is still running",
+        }
+        repeated = await asyncio.wait_for(
+            sio.handlers["/"]["chat:stop"](
+                "sid-stop",
+                {"session_id": "session01"},
+            ),
+            timeout=0.25,
+        )
+        assert repeated == result
+        assert stop_calls == ["session01"]
+        assert task.cancelling() == 1
+        await asyncio.wait_for(cleanup_started.wait(), timeout=0.25)
+        assert not task.done()
+    finally:
+        release_cleanup.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 @pytest.mark.asyncio

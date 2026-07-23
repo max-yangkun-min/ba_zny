@@ -6,8 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -100,6 +103,222 @@ func TestDispatchFileOps(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Name != "hello.txt" {
 		t.Fatalf("unexpected list result: %+v", rows)
+	}
+}
+
+func TestCancelExecutionStopsProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix process-group assertion")
+	}
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+	marker := filepath.Join(workspace, "still-running.txt")
+	executionID := "exec-cancel-test"
+	if err := server.prepareExecution(executionID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, err := server.executeCommand(executeCommandParams{
+			ExecutionID: executionID,
+			Command:     "(trap '' TERM; while true; do printf x >> " + marker + "; sleep 0.02; done) >/dev/null 2>&1 & wait",
+			Cwd:         workspace,
+			TimeoutSec:  300,
+		})
+		done <- err
+	}()
+	defer func() {
+		_, _ = server.cancelExecution(executionID, false)
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Errorf("process group cleanup did not finish")
+		}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		info, err := os.Stat(marker)
+		if err == nil && info.Size() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if info, err := os.Stat(marker); err != nil || info.Size() == 0 {
+		t.Fatalf("command did not start: info=%v err=%v", info, err)
+	}
+
+	params, _ := json.Marshal(cancelExecutionParams{ExecutionID: executionID})
+	resp := server.dispatch(request{Method: "cancel_execution", Params: params})
+	if !resp.OK {
+		t.Fatalf("cancel_execution failed: %+v", resp)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("execute_command did not stop after cancellation")
+	}
+	info, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizeAfterCancel := info.Size()
+	time.Sleep(150 * time.Millisecond)
+	info, err = os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != sizeAfterCancel {
+		t.Fatalf("child process kept running: size %d -> %d", sizeAfterCancel, info.Size())
+	}
+}
+
+func TestCancelExecutionBeforeStartPreventsCommand(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+	executionID := "exec-cancel-before-start"
+	if err := server.prepareExecution(executionID); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := server.cancelExecution(executionID, false)
+	if err != nil || !cancelled {
+		t.Fatalf("cancelExecution() = (%v, %v), want (true, nil)", cancelled, err)
+	}
+
+	marker := filepath.Join(workspace, "must-not-exist.txt")
+	_, err = server.executeCommand(executeCommandParams{
+		ExecutionID: executionID,
+		Command:     "printf started > " + marker,
+		Cwd:         workspace,
+		TimeoutSec:  30,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("executeCommand() error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled command created marker: %v", err)
+	}
+}
+
+func TestCancelExecutionAfterCompletionDoesNotCreateTombstone(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+	executionID := "exec-already-complete"
+	if err := server.prepareExecution(executionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.executeCommand(executeCommandParams{
+		ExecutionID: executionID,
+		Command:     "printf done",
+		Cwd:         workspace,
+		TimeoutSec:  30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelled, err := server.cancelExecution(executionID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled {
+		t.Fatal("completed execution reported as cancelled")
+	}
+	if len(server.prepared) != 0 {
+		t.Fatal("completed execution retained preparation state")
+	}
+}
+
+func TestExecuteCommandValidationFailureClearsPreparation(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+
+	tests := []struct {
+		name   string
+		params executeCommandParams
+	}{
+		{
+			name: "missing command",
+			params: executeCommandParams{
+				ExecutionID: "exec-empty-command",
+				Cwd:         workspace,
+			},
+		},
+		{
+			name: "cwd outside allowed roots",
+			params: executeCommandParams{
+				ExecutionID: "exec-invalid-cwd",
+				Command:     "printf must-not-run",
+				Cwd:         filepath.Join(workspace, "..", "outside"),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := server.prepareExecution(tt.params.ExecutionID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.executeCommand(tt.params); err == nil {
+				t.Fatal("executeCommand() unexpectedly succeeded")
+			}
+			if _, prepared := server.prepared[tt.params.ExecutionID]; prepared {
+				t.Fatalf("preparation %q was retained", tt.params.ExecutionID)
+			}
+			cancelled, err := server.cancelExecution(tt.params.ExecutionID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelled {
+				t.Fatal("validation failure left a cancellable preparation")
+			}
+		})
+	}
+}
+
+func TestCancelExecutionBeforePrepareRejectsLatePreparation(t *testing.T) {
+	server := &Server{}
+	executionID := "exec-cancel-before-prepare"
+
+	cancelled, err := server.cancelExecution(executionID, true)
+	if err != nil || !cancelled {
+		t.Fatalf("cancelExecution() = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if err := server.prepareExecution(executionID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("prepareExecution() error = %v, want context.Canceled", err)
+	}
+	if len(server.prepared) != 0 || len(server.cancelledPrep) != 0 {
+		t.Fatal("late preparation left cancellation state behind")
+	}
+}
+
+func TestPendingPreparationCancellationsAreBounded(t *testing.T) {
+	server := &Server{}
+
+	for i := 0; i < maxCancelledPreparations+100; i++ {
+		id := fmt.Sprintf("exec-pending-%d", i)
+		cancelled, err := server.cancelExecution(id, true)
+		if err != nil || !cancelled {
+			t.Fatalf("cancelExecution(%q) = (%v, %v)", id, cancelled, err)
+		}
+	}
+
+	if got := len(server.cancelledPrep); got != maxCancelledPreparations {
+		t.Fatalf("cancelled preparation count = %d, want %d", got, maxCancelledPreparations)
 	}
 }
 

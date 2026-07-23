@@ -21,6 +21,7 @@ class WhatIfPayload(_AllowExtraModel):
 class ChatSend(BaseModel):
     session_id: str = Field(min_length=1)
     message: Any
+    client_request_id: str | None = Field(None, max_length=128)
     mode: Literal["planning", "executing"] | None = None
     askuser_answer: dict[str, Any] | None = None
     model: str | None = None
@@ -93,6 +94,7 @@ class AgentBoardFileOp(_AllowExtraModel):
 class ChatEnd(_AllowExtraModel):
     session_id: str | None = None
     status: str | None = None
+    cancelled_client_request_ids: list[str] | None = None
     result: Any | None = None
     finish_reason: str | None = None
     chat_run_id: str | None = None

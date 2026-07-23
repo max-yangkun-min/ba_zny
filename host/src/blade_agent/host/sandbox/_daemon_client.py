@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import struct
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,16 +74,56 @@ class SandboxDaemonClient:
         timeout: float,
         env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        execution_id = uuid.uuid4().hex
+        prepared = False
+        try:
+            await self._call(
+                "prepare_execution",
+                {"execution_id": execution_id},
+            )
+            prepared = True
+            result = await self._call(
+                "execute_command",
+                {
+                    "execution_id": execution_id,
+                    "command": command,
+                    "cwd": cwd,
+                    "timeout_sec": timeout,
+                    "env": env or {},
+                },
+            )
+            return result if isinstance(result, dict) else {}
+        except (asyncio.CancelledError, SandboxDaemonError):
+            control = SandboxDaemonClient(self.socket_path)
+            try:
+                await asyncio.wait_for(
+                    control.cancel_execution(
+                        execution_id,
+                        prepare_pending=not prepared,
+                    ),
+                    timeout=1.0,
+                )
+            except Exception:
+                record_docker_client_call("daemon.rpc.cancel_execution.failed")
+            finally:
+                with contextlib.suppress(Exception):
+                    await control.close()
+            raise
+
+    async def cancel_execution(
+        self,
+        execution_id: str,
+        *,
+        prepare_pending: bool = False,
+    ) -> bool:
         result = await self._call(
-            "execute_command",
+            "cancel_execution",
             {
-                "command": command,
-                "cwd": cwd,
-                "timeout_sec": timeout,
-                "env": env or {},
+                "execution_id": execution_id,
+                "prepare_pending": prepare_pending,
             },
         )
-        return result if isinstance(result, dict) else {}
+        return bool(result.get("cancelled")) if isinstance(result, dict) else False
 
     async def _call(self, method: str, params: dict[str, Any] | None = None) -> Any:
         async with self._lock:
@@ -96,7 +138,7 @@ class SandboxDaemonClient:
                 )
                 raise SandboxDaemonError(f"connect daemon failed: {exc}") from exc
             try:
-                payload = {"method": method}
+                payload: dict[str, Any] = {"method": method}
                 if params is not None:
                     payload["params"] = params
                 writer.write(

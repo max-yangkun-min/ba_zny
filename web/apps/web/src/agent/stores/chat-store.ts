@@ -32,7 +32,12 @@ interface ChatState extends ClientAwareState {
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
   activeCompactions: Record<string, ActiveCompactionState | null>
 
-  addUserMessage: (sessionId: string, content: MessageContent) => void
+  addUserMessage: (
+    sessionId: string,
+    content: MessageContent,
+    clientRequestId?: string,
+  ) => void
+  removeOptimisticUserMessages: (sessionId: string, clientRequestIds?: string[]) => void
   setTurns: (sessionId: string, turns: TurnProjection[]) => void
   upsertTurn: (sessionId: string, turn: TurnProjection) => void
   applyTurnPatch: (sessionId: string, patch: PatchEnvelope) => void
@@ -443,10 +448,10 @@ export const useChatStore = create<ChatState>()((set) => ({
   agentLoops: {},
   activeCompactions: {},
 
-  addUserMessage: (sessionId, content) => {
+  addUserMessage: (sessionId, content, clientRequestId) => {
     set((state) => {
       const existing = state.turns[sessionId] ?? []
-      const turnId = `local-user-${Date.now()}`
+      const turnId = `local-user-${clientRequestId ?? Date.now()}`
       const optimisticTurn: TurnProjection = {
         id: turnId,
         sequence: Math.max(0, ...existing.map((turn) => turn.sequence)) + 1,
@@ -461,6 +466,23 @@ export const useChatStore = create<ChatState>()((set) => ({
         duration_ms: 0,
       }
       return updateSessionState(state, sessionId, [...existing, optimisticTurn])
+    })
+  },
+
+  removeOptimisticUserMessages: (sessionId, clientRequestIds) => {
+    set((state) => {
+      const existing = state.turns[sessionId] ?? []
+      const cancelledTurnIds = clientRequestIds?.length
+        ? new Set(clientRequestIds.map((requestId) => `local-user-${requestId}`))
+        : null
+      const retained = existing.filter(
+        (turn) =>
+          turn.role !== "user" ||
+          !turn.turn_id.startsWith("local-user-") ||
+          (cancelledTurnIds !== null && !cancelledTurnIds.has(turn.turn_id)),
+      )
+      if (retained.length === existing.length) return state
+      return updateSessionState(state, sessionId, retained)
     })
   },
 
