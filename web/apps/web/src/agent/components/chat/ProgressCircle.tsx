@@ -51,7 +51,7 @@ export function ProgressCircle({
   const styles = LEVEL_STYLES[level]
 
   return (
-    <div className={cn("group relative inline-flex", className)}>
+    <div className={cn("group/context relative inline-flex", className)}>
       <button
         type="button"
         aria-label={`上下文已使用 ${Math.round(clamped)}%`}
@@ -81,8 +81,10 @@ export function ProgressCircle({
         </svg>
       </button>
       {detail ? (
-        <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block group-focus-within:block">
-          {detail}
+        <div className="absolute bottom-full left-0 z-40 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] pb-2 group-hover/context:block group-focus-within/context:block">
+          <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-xl">
+            {detail}
+          </div>
         </div>
       ) : null}
     </div>

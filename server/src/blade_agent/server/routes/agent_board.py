@@ -897,7 +897,16 @@ async def list_project_sessions(
 ):
     _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
-    return [asdict(s) for s in store.list_sessions(project_id)]
+    engine = get_engine()
+    result = []
+    for session in store.list_sessions(project_id):
+        data = asdict(session)
+        linked_session = engine.session_manager.index.get(session.session_id)
+        intent = (linked_session.intent or "").strip() if linked_session else ""
+        if intent:
+            data["label"] = intent
+        result.append(data)
+    return result
 
 
 @router.post("/projects/{project_id}/sessions")

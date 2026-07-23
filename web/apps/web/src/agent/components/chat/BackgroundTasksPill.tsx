@@ -114,7 +114,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           </div>
         </div>
       ) : null}
-      <div className="relative mb-2 flex justify-start">
+      <div className="relative flex justify-start">
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}

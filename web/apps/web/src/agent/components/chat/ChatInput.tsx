@@ -13,7 +13,6 @@ import {
   FileText,
   Film,
   FolderUp,
-  CircleHelp,
   Download,
   FlaskConical,
   Import,
@@ -170,6 +169,7 @@ interface Props {
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
   inputLabel?: string
+  placeholderText?: string
   /**
    * Opt-in: invoked when the user presses Escape twice quickly on the composer.
    * Undefined for all consumers except the skill editor's rewind gesture, so
@@ -179,6 +179,8 @@ interface Props {
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   /** Opt-in faint hint shown over the empty composer (e.g. the Esc-Esc tip). */
   composerHint?: ReactNode
+  /** Optional compact status rendered beside the background-task pill. */
+  statusBarAddon?: ReactNode
 }
 
 interface EditorJSON {
@@ -1001,76 +1003,6 @@ function showVoiceInputErrorToast(error: VoiceInputError) {
   })
 }
 
-function HelpPopover({
-  activeSessionId,
-  SkillStatusBarComponent,
-  onResyncSkills,
-  isResyncingSkills,
-  skillStatusBarClassName,
-  skillStatusBarInnerClassName,
-  composerHint,
-}: {
-  activeSessionId: string | null
-  SkillStatusBarComponent: ComponentType<SkillStatusBarComponentProps>
-  onResyncSkills?: () => void
-  isResyncingSkills: boolean
-  skillStatusBarClassName?: string
-  skillStatusBarInnerClassName?: string
-  composerHint?: ReactNode
-}) {
-  const [hovered, setHovered] = useState(false)
-
-  return (
-    <div
-      className="group/help relative"
-      onMouseEnter={() => setHovered(true)}
-      onFocusCapture={() => setHovered(true)}
-    >
-      <button
-        type="button"
-        aria-label="查看输入提示"
-        title="输入提示"
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-      >
-        <CircleHelp size={19} />
-      </button>
-      <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
-        <div className="min-w-64 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3.5 text-left text-[12px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
-          {activeSessionId && hovered ? (
-            <div className="mb-2.5 border-b border-[hsl(var(--border))] pb-2.5">
-              <SkillStatusBarComponent
-                sessionId={activeSessionId}
-                onResync={onResyncSkills}
-                isResyncing={isResyncingSkills}
-                vertical
-                className={skillStatusBarClassName}
-                innerClassName={skillStatusBarInnerClassName}
-              />
-            </div>
-          ) : null}
-          <div className="space-y-1.5">
-            {[
-              { keys: "Shift + Enter", label: "换行" },
-              { keys: "/", label: "调用技能" },
-              { keys: "@", label: "引用文件" },
-            ].map((item) => (
-              <div key={item.keys} className="flex items-center gap-2.5">
-                <kbd className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-[5px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.5] px-1.5 font-mono text-[11px] leading-none text-[hsl(var(--muted-foreground))]">
-                  {item.keys}
-                </kbd>
-                <span className="text-[hsl(var(--foreground))]">{item.label}</span>
-              </div>
-            ))}
-            {composerHint && (
-              <div className="pt-0.5 text-[hsl(var(--muted-foreground))]">{composerHint}</div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export function ChatInput({
   onSend,
   onAppend,
@@ -1097,8 +1029,10 @@ export function ChatInput({
   onResyncSkills,
   isResyncingSkills = false,
   inputLabel = "输入消息",
+  placeholderText,
   onDoubleEscape,
   composerHint,
+  statusBarAddon,
 }: Props) {
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const [input, setInputInternal] = useState(externalDraft?.value ?? "")
@@ -1182,6 +1116,7 @@ export function ChatInput({
   } = useThinkingPreference()
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
+  const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -1950,7 +1885,9 @@ export function ChatInput({
 
   const [showAddContext, setShowAddContext] = useState(false)
   const isPlanning = mode === "planning"
-  const placeholder = isPlanning ? "规划进行中… 可输入补充需求或等待完成" : "输入消息…"
+  const placeholder = isPlanning
+    ? "规划进行中… 可输入补充需求或等待完成"
+    : (placeholderText ?? "输入 / 调用技能，输入 @ 引用文件…")
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const hasPendingContexts = (pendingContexts?.length ?? 0) > 0
@@ -1985,7 +1922,12 @@ export function ChatInput({
     <>
       <div className={`bg-[hsl(var(--background))] px-5 py-3 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
+          {activeSessionId || statusBarAddon ? (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
+              {statusBarAddon}
+            </div>
+          ) : null}
           {!isModelLoading && !hasAvailableModel ? (
             <div className="mb-2 rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
               没有可用模型，请检查模型服务配置
@@ -2181,7 +2123,11 @@ export function ChatInput({
                   // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                   {...({ webkitdirectory: "" } as any)}
                 />
-                <details ref={actionMenuRef} className="group relative">
+                <details
+                  ref={actionMenuRef}
+                  className="relative"
+                  onToggle={(event) => setActionMenuOpen(event.currentTarget.open)}
+                >
                   <summary
                     aria-label="添加内容"
                     title="添加内容"
@@ -2189,7 +2135,7 @@ export function ChatInput({
                   >
                     <Plus size={14} />
                   </summary>
-                  <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
+                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(320px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
                     <button
                       type="button"
                       onClick={() => {
@@ -2325,19 +2271,27 @@ export function ChatInput({
                         placement="top"
                       />
                     </div>
+                    {activeSessionId && actionMenuOpen ? (
+                      <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                        <SkillStatusBarComponent
+                          sessionId={activeSessionId}
+                          onResync={onResyncSkills}
+                          isResyncing={isResyncingSkills}
+                          vertical
+                          className={skillStatusBarClassName}
+                          innerClassName={skillStatusBarInnerClassName}
+                        />
+                        {composerHint ? (
+                          <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
+                            {composerHint}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 </details>
               </div>
               <div className="flex items-center gap-1.5">
-                <HelpPopover
-                  activeSessionId={activeSessionId}
-                  SkillStatusBarComponent={SkillStatusBarComponent}
-                  onResyncSkills={onResyncSkills}
-                  isResyncingSkills={isResyncingSkills}
-                  skillStatusBarClassName={skillStatusBarClassName}
-                  skillStatusBarInnerClassName={skillStatusBarInnerClassName}
-                  composerHint={composerHint}
-                />
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}

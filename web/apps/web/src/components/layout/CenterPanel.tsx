@@ -18,6 +18,7 @@ interface CenterPanelProps {
   chatInputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
+  composerBanner?: ReactNode
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
   emptyState?: ReactNode
@@ -30,6 +31,7 @@ export function CenterPanel({
   chatInputLabel,
   onDoubleEscape,
   composerHint,
+  composerBanner,
   scrollToStartKey,
   scrollToEntryKey,
   emptyState,
@@ -96,6 +98,7 @@ export function CenterPanel({
         inputLabel={chatInputLabel}
         onDoubleEscape={onDoubleEscape}
         composerHint={composerHint}
+        composerBanner={composerBanner}
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}

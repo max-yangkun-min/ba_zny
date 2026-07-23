@@ -20,6 +20,7 @@ export interface ChatViewProps extends ChatViewCustomization {
   inputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
+  composerBanner?: ReactNode
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
 }
@@ -35,6 +36,7 @@ export function ChatView({
   inputLabel,
   onDoubleEscape,
   composerHint,
+  composerBanner,
   scrollToStartKey,
   scrollToEntryKey,
   classNames,
@@ -134,6 +136,7 @@ export function ChatView({
           inputLabel={inputLabel}
           onDoubleEscape={onDoubleEscape}
           composerHint={composerHint}
+          statusBarAddon={composerBanner}
         />
       )}
     </div>

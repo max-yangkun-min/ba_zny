@@ -112,7 +112,7 @@ def record_task_revision(
         )
         return None
     payload = asdict(revision)
-    store.add_task_event(
+    event = store.add_task_event(
         project_id=task.project_id,
         task_id=task.id,
         session_id=task.session_id or "system",
@@ -122,6 +122,8 @@ def record_task_revision(
         payload_json=json.dumps(payload, ensure_ascii=False),
         actor="system",
     )
+    if event is not None:
+        payload["delivered_at"] = event.created_at
     return payload
 
 
@@ -151,11 +153,14 @@ def _json_payload(raw: str) -> dict[str, Any]:
 
 def _revision_events(project_id: int, task_id: int) -> list[dict[str, Any]]:
     events = get_agent_board_store().list_task_events(project_id, task_id)
-    return [
-        _json_payload(event.payload_json)
-        for event in events
-        if event.kind == "change_revision"
-    ]
+    revisions = []
+    for event in events:
+        if event.kind != "change_revision":
+            continue
+        payload = _json_payload(event.payload_json)
+        payload["delivered_at"] = event.created_at
+        revisions.append(payload)
+    return revisions
 
 
 def _latest_event_payload(
@@ -215,6 +220,7 @@ def _change_payload(
             merge_request and merge_request.get("head_sha") == head_sha
         ),
         "commits": commits,
+        "delivered_at": revision["delivered_at"],
         "created_at": task.created_at,
         "updated_at": task.updated_at,
     }

@@ -44,7 +44,7 @@ function getConnectionMeta(
       dotClass: "bg-emerald-400",
       label: "连接正常",
       toneClass:
-        "border-emerald-500/20 bg-emerald-500/8 text-emerald-100",
+        "border-emerald-500/20 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300",
     }
   }
 
@@ -54,14 +54,14 @@ function getConnectionMeta(
       label:
         reconnectAttempt > 0 ? `重连中 ${reconnectAttempt}` : "连接中",
       toneClass:
-        "border-amber-500/20 bg-amber-500/8 text-amber-100",
+        "border-amber-500/20 bg-amber-500/8 text-amber-700 dark:text-amber-300",
     }
   }
 
   return {
     dotClass: "bg-rose-400",
     label: hasEverConnected ? "连接断开" : "尚未连接",
-    toneClass: "border-rose-500/20 bg-rose-500/8 text-rose-100",
+    toneClass: "border-rose-500/20 bg-rose-500/8 text-rose-700 dark:text-rose-300",
   }
 }
 
@@ -73,11 +73,13 @@ function HoverPanel({
   children: ReactNode
 }) {
   return (
-    <div className="absolute bottom-full left-1/2 z-20 mb-2 hidden w-80 max-w-[min(22rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
-      <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
-        {title}
+    <div className="absolute bottom-full left-0 z-40 hidden w-80 max-w-[min(22rem,calc(100vw-2rem))] pb-2 group-hover/skill:block group-focus-within/skill:block">
+      <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-xl">
+        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
+          {title}
+        </div>
+        {children}
       </div>
-      {children}
     </div>
   )
 }
@@ -139,22 +141,22 @@ export function SkillStatusBar({
     return {
       detail: (
         <div className="space-y-1">
-          <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-1">
-            <span className="text-slate-400">已用</span>
+          <div className="flex items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-1">
+            <span className="text-[hsl(var(--muted-foreground))]">已用</span>
             <span className="font-mono">{formatTokenNumber(contextStats.tokens_used)}</span>
           </div>
           {contextStats.context_window > 0 ? (
             <div className="flex items-center justify-between gap-3">
-              <span className="text-slate-400">上下文窗口</span>
+              <span className="text-[hsl(var(--muted-foreground))]">上下文窗口</span>
               <span className="font-mono">{formatCompactNumber(contextStats.context_window)}</span>
             </div>
           ) : (
-            <div className="pt-1 text-slate-500">
+            <div className="pt-1 text-[hsl(var(--muted-foreground))]">
               未配置上下文窗口大小，可通过 CONTEXT_WINDOW 环境变量设置
             </div>
           )}
           <div className="flex items-center justify-between gap-3">
-            <span className="text-slate-400">整理阈值</span>
+            <span className="text-[hsl(var(--muted-foreground))]">整理阈值</span>
             <span className="font-mono">
               {contextStats.compaction_ratio > 0
                 ? `${Math.round(contextStats.compaction_ratio * 100)}%`
@@ -192,7 +194,7 @@ export function SkillStatusBar({
               />
               <span className="font-mono">{tokenSummary.label}</span>
               {tokenSummary.warn ? (
-                <span className="rounded-full border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-200">
+                <span className="rounded-full border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300">
                   建议整理对话
                 </span>
               ) : null}
@@ -219,8 +221,8 @@ export function SkillStatusBar({
               )}
               <span className={`inline-block h-1.5 w-1.5 rounded-full ${item.dotClass}`} />
               {item.key === "loaded" ? (
-                <div className="group relative flex items-center gap-1.5">
-                  <span className="cursor-help font-mono">{item.text}</span>
+                <div className="group/skill relative flex items-center gap-1.5">
+                  <span className="font-mono">{item.text}</span>
                   {onResync ? (
                     <button
                       type="button"

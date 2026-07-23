@@ -87,6 +87,7 @@ export interface AgentBoardChange {
   mergeability: "clean" | "conflict" | "unknown"
   merge_requested: boolean
   commits: AgentBoardChangeCommit[]
+  delivered_at: string
   created_at: string
   updated_at: string
 }

@@ -3,7 +3,6 @@ import {
   appDevTemplatesApi,
   getSocket,
   sessionsApi,
-  useAuthStore,
   useSessionStore,
   type MessageContent,
 } from "@/agent"
@@ -15,6 +14,7 @@ import {
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import {
   ArrowUpRight,
   ArrowRightLeft,
@@ -37,7 +37,6 @@ import {
   Upload,
   X,
 } from "lucide-react"
-import { VersionBadge } from "@/components/layout/VersionBadge"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import {
@@ -269,7 +268,6 @@ async function createProjectConversation(projectId: number, prompt: string): Pro
       intent: "",
       solution_id: solutionId,
       biz_role_id: bizRoleId,
-      is_persistent: true,
     }),
   })
   if (!sessionResp.ok) throw new Error("创建项目对话失败")
@@ -658,8 +656,6 @@ export function AppDevPage() {
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
   const [, templateDetailParams] = useRoute("/projects/templates/:templateId")
   const queryClient = useQueryClient()
-  const user = useAuthStore((state) => state.user)
-  const logout = useAuthStore((state) => state.logout)
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
@@ -1164,16 +1160,26 @@ export function AppDevPage() {
   }, [navigate])
 
   const openProjectDefaultConversation = useCallback(
-    (projectId: number) => {
+    async (projectId: number) => {
       const project = projects.find((item) => item.id === projectId)
       if (project?.code_source === "gitea") {
         startProjectMigration(project)
         return
       }
       const latestItem = historyItemsByProjectId.get(projectId)?.[0]
+      if (latestItem) {
+        navigate(
+          `/p/${projectId}/chat/${latestItem.session_id}${latestItem.anchor_turn_id ? `?turn=${encodeURIComponent(latestItem.anchor_turn_id)}` : "?focus=start"}`,
+        )
+        return
+      }
+      const sessions = await fetchProjectSessions(projectId)
+      const latestSession = sessions
+        .filter((session) => session.session_type !== "agent_board_task")
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
       navigate(
-        latestItem
-          ? `/p/${projectId}/chat/${latestItem.session_id}${latestItem.anchor_turn_id ? `?turn=${encodeURIComponent(latestItem.anchor_turn_id)}` : "?focus=start"}`
+        latestSession
+          ? `/p/${projectId}/chat/${latestSession.session_id}?focus=start`
           : `/p/${projectId}/chat`,
       )
     },
@@ -1184,54 +1190,86 @@ export function AppDevPage() {
 
   return (
     <div className="h-screen overflow-hidden bg-background text-foreground">
-      <div className="flex h-screen w-full flex-col">
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-border bg-card px-7">
-          <button
-            type="button"
-            onClick={openFactoryHome}
-            className="flex items-center gap-3.5 rounded-xl text-left"
-          >
-            <span className="grid h-[34px] w-[34px] place-items-center rounded-[9px] bg-gradient-to-br from-[#2f6df6] to-[#245ee4] shadow-sm">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <polygon points="13,2 4,14 11,14 9,22 20,9 12,9" fill="white" />
-              </svg>
-            </span>
-            <span className="flex items-baseline gap-2.5">
-              <span className="text-[16px] font-bold tracking-[0.01em] text-foreground">软件工厂</span>
-              <VersionBadge className="font-mono text-[11px] text-muted-foreground" />
-            </span>
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="flex h-[38px] items-center gap-2.5 rounded-[10px] border border-border bg-card py-0 pl-1.5 pr-2.5 text-sm hover:border-input"
-              >
-                <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#eaf1ff] text-[13px] font-bold text-[#2f6df6] dark:bg-[#16233d]">
-                  {(user?.display_name || user?.username || "A").slice(0, 1).toUpperCase()}
-                </span>
-                <span className="font-medium text-foreground">{user?.display_name || user?.username || "Administrator"}</span>
-                <ChevronRight size={14} className="rotate-90 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={logout}>退出登录</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </header>
-
-        <main className="min-h-0 flex-1 overflow-hidden bg-[#f3f4f7] dark:bg-[#0b0c0f]">
+      <div className="flex h-screen w-full">
+        <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#f3f4f7] dark:bg-[#0b0c0f]">
           <SoftwareFactoryLayout
+            active={factoryActiveSection}
             templates={templates}
             projects={projects}
             projectHistoryItems={historyItemsByProjectId}
             favoriteProjects={favoriteProjects}
-            active={factoryActiveSection}
             onOpenProject={openProjectDefaultConversation}
             onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
             onOpenHome={openFactoryHome}
             onOpenProjects={openProjectsPage}
             onOpenTemplates={openTemplatesPage}
+            onCreateConversation={async (projectId) => {
+              try {
+                const sessionId = await createProjectConversation(projectId, "")
+                const now = new Date().toISOString()
+                useSessionStore.getState().registerCreatedSession(
+                  {
+                    id: sessionId,
+                    intent: "",
+                    status: "created",
+                    created_at: now,
+                    updated_at: now,
+                    solution_id: APP_DEV_SOLUTION_ID,
+                    biz_role_id: "default",
+                    is_persistent: true,
+                  },
+                  "executing",
+                )
+                queryClient.setQueryData<AppDevProjectSession[]>(
+                  ["agent-board", "sessions", String(projectId)],
+                  (current) => [
+                    {
+                      id: 0,
+                      project_id: projectId,
+                      session_id: sessionId,
+                      session_type: "conversation",
+                      label: "新对话",
+                      solution_id: APP_DEV_SOLUTION_ID,
+                      biz_role_id: "default",
+                      created_at: now,
+                    },
+                    ...(current ?? []).filter((session) => session.session_id !== sessionId),
+                  ],
+                )
+                navigate(`/p/${projectId}/chat/${sessionId}?focus=start`)
+                void queryClient.invalidateQueries({
+                  queryKey: ["agent-board", "sessions", String(projectId)],
+                })
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "创建项目对话失败")
+              }
+            }}
+            onOpenSession={(projectId, sessionId) => navigate(`/p/${projectId}/chat/${sessionId}?focus=start`)}
+            onRenameSession={async (projectId, sessionId, title) => {
+              const updated = await sessionsApi.updateSession(sessionId, { intent: title })
+              useSessionStore.getState().patchSession(sessionId, {
+                intent: updated.intent,
+                updated_at: updated.updated_at,
+              })
+              queryClient.setQueryData<AppDevProjectSession[]>(
+                ["agent-board", "sessions", String(projectId)],
+                (sessions) =>
+                  sessions?.map((session) =>
+                    session.session_id === sessionId ? { ...session, label: title } : session,
+                  ),
+              )
+            }}
+            onRemoveSession={async (projectId, sessionId) => {
+              const response = await apiFetchResponse(
+                `${API}/projects/${projectId}/sessions/${sessionId}`,
+                { method: "DELETE" },
+              )
+              if (response.ok) {
+                await queryClient.invalidateQueries({
+                  queryKey: ["agent-board", "sessions", String(projectId)],
+                })
+              }
+            }}
           >
           {detailTemplate ? (
             <SoftwareFactoryTemplateDetail
@@ -1257,8 +1295,9 @@ export function AppDevPage() {
               templatesLoading={hubTemplatesQuery.isLoading}
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
-              runningProjects={runningProjects}
-              reviewCount={reviewCount}
+              tasksByProjectId={tasksByProjectId}
+              onOpenProject={openProjectDefaultConversation}
+              onOpenProjects={openProjectsPage}
               onSelectTemplate={setSelectedTemplateId}
               onOpenTemplateDetail={(template) => {
                 navigate(`/projects/templates/${encodeURIComponent(template.id)}`)
@@ -1527,8 +1566,9 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading,
   templatesError,
   projects,
-  runningProjects,
-  reviewCount,
+  tasksByProjectId,
+  onOpenProject,
+  onOpenProjects,
   onSelectTemplate,
   onOpenTemplateDetail,
   draftRequirement,
@@ -1540,8 +1580,9 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading: boolean
   templatesError: boolean
   projects: AppDevProject[]
-  runningProjects: number
-  reviewCount: number
+  tasksByProjectId: Map<number, AppDevTask[]>
+  onOpenProject: (projectId: number) => void
+  onOpenProjects: () => void
   onSelectTemplate: (id: string) => void
   onOpenTemplateDetail: (template: FactoryTemplate) => void
   draftRequirement: string
@@ -1550,10 +1591,6 @@ function SoftwareFactoryTemplateCenter({
 }) {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
-  const [isPreparingTarget, setIsPreparingTarget] = useState(false)
-  const [targetPrepared, setTargetPrepared] = useState(false)
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const preparedTargetRef = useRef<{
     projectId: number
@@ -1561,8 +1598,15 @@ function SoftwareFactoryTemplateCenter({
     sessionId: string
     bootstrapStarted: boolean
   } | null>(null)
-  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
-  const promptProjects = projects.slice(0, 4)
+  const reviewProjects = projects
+    .map((project) => ({
+      project,
+      reviewCount: tasksByProjectId.get(project.id)?.filter((task) => task.status === "review").length ?? 0,
+    }))
+    .filter((item) => item.reviewCount > 0)
+  const recentProjects = [...projects].sort(
+    (a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at),
+  )
 
   const ensureFactorySession = useCallback(
     async (
@@ -1570,66 +1614,51 @@ function SoftwareFactoryTemplateCenter({
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
     ) => {
       if (preparedTargetRef.current) return preparedTargetRef.current.sessionId
-      setIsPreparingTarget(true)
-      try {
-        const project = selectedProject
-        let targetProject: AppDevProject
-        let sessionId: string
-        let bootstrapStarted = false
-        if (project) {
-          targetProject = project
-          sessionId = await createProjectConversation(project.id, draftText)
-        } else {
-          const title = projectPromptTitle(draftText)
-          const pendingFiles = composerAttachments.flatMap((attachment) =>
-            attachment.status === "pending" && attachment.file ? [attachment.file] : [],
-          )
-          targetProject = await createAppDevProject(
-            {
-              name: title,
-              description: draftText.trim(),
-              create_mode: "blank",
-              auto_name: true,
-              model: options?.model || undefined,
-              enable_thinking: options?.thinkingOverride,
-            },
-            pendingFiles.length > 0 ? pendingFiles : undefined,
-          )
-          if (!targetProject.initialization_session_id) {
-            await deleteProject(targetProject.id)
-            throw new Error("项目初始化会话创建失败")
-          }
-          sessionId = targetProject.initialization_session_id
-          bootstrapStarted = true
-        }
-        const now = new Date().toISOString()
-        useSessionStore.getState().registerCreatedSession(
-          {
-            id: sessionId,
-            intent: bootstrapStarted ? targetProject.name : projectPromptTitle(draftText),
-            status: "created",
-            created_at: now,
-            updated_at: now,
-            solution_id: APP_DEV_SOLUTION_ID,
-            biz_role_id: "default",
-            is_persistent: true,
-          },
-          "executing",
-        )
-        useSessionStore.getState().setMode(sessionId, "executing")
-        preparedTargetRef.current = {
-          projectId: targetProject.id,
-          project: targetProject,
-          sessionId,
-          bootstrapStarted,
-        }
-        setTargetPrepared(true)
-        return sessionId
-      } finally {
-        setIsPreparingTarget(false)
+      const title = projectPromptTitle(draftText)
+      const pendingFiles = composerAttachments.flatMap((attachment) =>
+        attachment.status === "pending" && attachment.file ? [attachment.file] : [],
+      )
+      const targetProject = await createAppDevProject(
+        {
+          name: title,
+          description: draftText.trim(),
+          create_mode: "blank",
+          auto_name: true,
+          model: options?.model || undefined,
+          enable_thinking: options?.thinkingOverride,
+        },
+        pendingFiles.length > 0 ? pendingFiles : undefined,
+      )
+      if (!targetProject.initialization_session_id) {
+        await deleteProject(targetProject.id)
+        throw new Error("项目初始化会话创建失败")
       }
+      const sessionId = targetProject.initialization_session_id
+      const bootstrapStarted = true
+      const now = new Date().toISOString()
+      useSessionStore.getState().registerCreatedSession(
+        {
+          id: sessionId,
+          intent: targetProject.name,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          solution_id: APP_DEV_SOLUTION_ID,
+          biz_role_id: "default",
+          is_persistent: true,
+        },
+        "executing",
+      )
+      useSessionStore.getState().setMode(sessionId, "executing")
+      preparedTargetRef.current = {
+        projectId: targetProject.id,
+        project: targetProject,
+        sessionId,
+        bootstrapStarted,
+      }
+      return sessionId
     },
-    [composerAttachments, selectedProject],
+    [composerAttachments],
   )
 
   const handleComposerSend = useCallback(
@@ -1666,7 +1695,6 @@ function SoftwareFactoryTemplateCenter({
         navigate(`/p/${target.projectId}/chat/${sessionId}`)
       } catch (error) {
         preparedTargetRef.current = null
-        setTargetPrepared(false)
         throw error instanceof Error ? error : new Error("创建项目对话失败")
       }
     },
@@ -1684,60 +1712,6 @@ function SoftwareFactoryTemplateCenter({
         : sessionId
     },
     [ensureFactorySession],
-  )
-
-  const projectSelector = (
-    <div className="relative">
-      <button
-        type="button"
-        onClick={() => setProjectMenuOpen((open) => !open)}
-        disabled={isPreparingTarget || targetPrepared}
-        className="inline-flex h-7 max-w-40 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-2 text-xs font-medium text-[hsl(var(--foreground))] hover:border-[hsl(var(--ring))] disabled:opacity-60"
-        title={targetPrepared
-          ? "目标会话已准备完成，发送前不再切换项目"
-          : selectedProject
-            ? `发送到 ${selectedProject.name}`
-            : "发送并创建新项目"}
-      >
-        {isPreparingTarget ? <Loader2 size={12} className="animate-spin" /> : <FolderOpen size={12} />}
-        <span className="truncate">{selectedProject?.name ?? "新项目"}</span>
-        <ChevronRight size={11} className="rotate-90 text-muted-foreground" />
-      </button>
-      {projectMenuOpen ? (
-        <div className="absolute bottom-9 right-0 z-30 min-w-[230px] rounded-xl border border-border bg-card p-1.5 shadow-lg">
-          <p className="px-2 py-1.5 text-[11px] font-semibold text-muted-foreground">发送到</p>
-          {promptProjects.map((project) => (
-            <button
-              key={project.id}
-              type="button"
-              onClick={() => {
-                preparedTargetRef.current = null
-                setSelectedProjectId(project.id)
-                setProjectMenuOpen(false)
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-muted"
-            >
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-[#2f6df6] text-[10px] font-bold text-white">
-                {projectInitial(project.name)}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
-            </button>
-          ))}
-          <div className="my-1 h-px bg-border" />
-          <button
-            type="button"
-            onClick={() => {
-              preparedTargetRef.current = null
-              setSelectedProjectId(null)
-              setProjectMenuOpen(false)
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] font-semibold text-[#2f6df6] hover:bg-[#eaf1ff] dark:hover:bg-[#16233d]"
-          >
-            <Plus size={13} /> 新项目
-          </button>
-        </div>
-      ) : null}
-    </div>
   )
 
   const stopFactorySend = async () => {
@@ -1762,7 +1736,7 @@ function SoftwareFactoryTemplateCenter({
           </p>
         </div>
 
-        <div className="mx-auto mt-8 max-w-[760px] text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)]">
+        <div className="mx-auto mt-8 max-w-[760px] rounded-[22px] text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)]">
           <ChatInput
             onSend={handleComposerSend}
             onStop={stopFactorySend}
@@ -1771,29 +1745,131 @@ function SoftwareFactoryTemplateCenter({
             ensureSession={ensureFactoryUploadSession}
             externalDraft={{ value: draftRequirement, setValue: onDraftRequirementChange }}
             externalAttachments={{ value: composerAttachments, setValue: setComposerAttachments }}
-            slotBeforeSend={projectSelector}
             maxWidthClassName="max-w-none"
-            className="rounded-2xl p-0!"
+            className="bg-transparent! p-0!"
             innerClassName="w-full"
             inputLabel="描述你想要的软件"
+            placeholderText="输入 / 调用技能，输入 @ 引用文件…"
           />
         </div>
 
-        <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2">
-          {TEMPLATE_PROMPT_CHIPS.map((chip) => (
-            <button
-              key={chip}
-              type="button"
-              onClick={() => onPromptChip(chip)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-sm font-medium text-muted-foreground hover:border-[#2f6df6]/30 hover:text-[#2f6df6]"
-            >
-              <span className="h-2 w-2 rotate-45 rounded-[2px] bg-[#2f6df6]" />
-              {chip}
-            </button>
-          ))}
+        <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2.5">
+          {TEMPLATE_PROMPT_CHIPS.map((chip, index) => {
+            const SceneIcon = [CalendarClock, CheckCircle2, ArrowUpRight][index % 3] ?? ArrowUpRight
+            return (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => onPromptChip(chip)}
+                className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-card px-3 pr-4 text-sm font-medium text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:text-[#2f6df6] hover:shadow-md"
+              >
+                <span className="grid h-6 w-6 place-items-center rounded-md bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]">
+                  <SceneIcon size={14} />
+                </span>
+                {chip}
+              </button>
+            )
+          })}
         </div>
 
-        <div id="factory-templates-section" className="mt-10 scroll-mt-4">
+        <div className="mt-14">
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <h2 className="text-[19px] font-bold tracking-tight text-foreground">等待我处理</h2>
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              className="text-sm font-semibold text-[#2f6df6] hover:text-[#245ee4]"
+            >
+              查看全部
+            </button>
+          </div>
+          {reviewProjects.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {reviewProjects.slice(0, 3).map(({ project, reviewCount: projectReviewCount }) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  onClick={() => navigate(`/p/${project.id}/changes`)}
+                  className="group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                >
+                  <span className="flex w-full items-start gap-3">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/10">
+                      <CalendarClock size={17} />
+                    </span>
+                    <span className="min-w-0 flex-1 pt-0.5">
+                      <span className="block truncate text-sm font-semibold text-foreground">{project.name}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        有 {projectReviewCount} 项内容等待确认
+                      </span>
+                    </span>
+                  </span>
+                  <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-semibold text-[#2f6df6]">
+                    去处理 <ChevronRight size={14} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-5 text-center text-sm text-muted-foreground">
+              暂时没有需要你处理的内容
+            </div>
+          )}
+        </div>
+
+        <div className="mt-12">
+          <div className="mb-4 flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-[19px] font-bold tracking-tight text-foreground">最近项目</h2>
+              <p className="mt-1 text-sm text-muted-foreground">继续上次的工作</p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              className="text-sm font-semibold text-[#2f6df6] hover:text-[#245ee4]"
+            >
+              查看全部
+            </button>
+          </div>
+          {recentProjects.length > 0 ? (
+            <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
+              {recentProjects.map((project, index) => {
+                const openTaskCount = tasksByProjectId.get(project.id)?.filter(
+                  (task) => !["done", "archive"].includes(task.status),
+                ).length ?? 0
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() => onOpenProject(project.id)}
+                    className="group min-h-[132px] w-[292px] shrink-0 snap-start rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                  >
+                    <span className="flex items-start justify-between gap-3">
+                      <span
+                        className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm font-bold ${CARD_ACCENTS[index % CARD_ACCENTS.length]}`}
+                      >
+                        {projectInitial(project.name)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {formatRelativeTime(project.updated_at || project.created_at)}
+                      </span>
+                    </span>
+                    <span className="mt-3 block truncate text-sm font-semibold text-foreground">{project.name}</span>
+                    <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>{openTaskCount > 0 ? `${openTaskCount} 项正在进行` : "最近更新"}</span>
+                      <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" />
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
+              还没有项目，从上方描述你的需求开始创建
+            </div>
+          )}
+        </div>
+
+        <div id="factory-templates-section" className="mt-12 scroll-mt-4">
           <div className="mb-5 flex items-end justify-between gap-4">
             <div>
               <h2 className="text-[19px] font-bold tracking-tight text-foreground">从模板开始</h2>
@@ -1873,16 +1949,6 @@ function SoftwareFactoryTemplateCenter({
           )}
         </div>
 
-        <div className="mt-8 grid grid-cols-1 gap-3 text-sm text-muted-foreground sm:grid-cols-2">
-          <div className="rounded-2xl border border-border bg-card p-4">
-            <p className="font-semibold text-foreground">{runningProjects} 个智能体进行中</p>
-            <p className="mt-1">开发、检查和发布动作会在项目工作台里持续推进。</p>
-          </div>
-          <div className="rounded-2xl border border-border bg-card p-4">
-            <p className="font-semibold text-foreground">{reviewCount} 个变更待评审</p>
-            <p className="mt-1">代码变更完成后可进入评审，再合并发布。</p>
-          </div>
-        </div>
     </section>
   )
 }
@@ -2174,6 +2240,10 @@ function SoftwareFactoryLayout({
   onOpenHome,
   onOpenProjects,
   onOpenTemplates,
+  onCreateConversation,
+  onOpenSession,
+  onRenameSession,
+  onRemoveSession,
   children,
 }: {
   active: "home" | "projects" | "templates"
@@ -2186,11 +2256,17 @@ function SoftwareFactoryLayout({
   onOpenHome: () => void
   onOpenProjects: () => void
   onOpenTemplates: () => void
+  onCreateConversation: (projectId: number) => void | Promise<void>
+  onOpenSession: (projectId: number, sessionId: string) => void
+  onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
+  onRemoveSession: (projectId: number, sessionId: string) => Promise<void>
   children: ReactNode
 }) {
   const recentProjects = projects.slice(0, 2)
   const favoriteCount = favoriteProjects.length
-  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [sidebarVisible, setSidebarVisible] = useState(
+    () => typeof window === "undefined" || !window.matchMedia("(max-width: 900px)").matches,
+  )
   const [sidebarSearch, setSidebarSearch] = useState("")
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(() => new Set())
   const sidebarKeyword = sidebarSearch.trim().toLowerCase()
@@ -2200,10 +2276,23 @@ function SoftwareFactoryLayout({
   const matchedTemplates = sidebarKeyword
     ? templates.filter((template) => `${template.title} ${template.tagline}`.toLowerCase().includes(sidebarKeyword))
     : []
+  const showLegacySidebar = false
 
   return (
     <div className="relative flex h-full min-h-0">
-      {sidebarVisible ? (
+      <FactoryWorkspaceSidebar
+        currentProject={null}
+        currentSessions={[]}
+        activeSessionId={null}
+        collapsed={!sidebarVisible}
+        creatingConversation={false}
+        onToggle={() => setSidebarVisible((visible) => !visible)}
+        onCreateConversation={onCreateConversation}
+        onSelectSession={onOpenSession}
+        onRenameSession={onRenameSession}
+        onRemoveSession={(projectId, sessionId) => void onRemoveSession(projectId, sessionId)}
+      />
+      {showLegacySidebar && sidebarVisible ? (
       <aside className="hidden h-full w-[264px] shrink-0 overflow-hidden border-r border-border bg-card px-3 py-4 lg:flex lg:flex-col">
         <div className="relative">
           <label className="flex h-9 items-center gap-2 rounded-lg border border-input bg-muted/60 px-3 text-xs text-muted-foreground focus-within:border-[#2f6df6]">
@@ -2386,7 +2475,7 @@ function SoftwareFactoryLayout({
         type="button"
         onClick={() => setSidebarVisible((visible) => !visible)}
         title="隐藏 / 显示侧边栏"
-        className="fixed bottom-4 left-4 z-40 grid h-10 w-10 place-items-center rounded-[11px] border border-border bg-card text-muted-foreground shadow-sm hover:border-input hover:text-foreground"
+        className="hidden"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="2" />

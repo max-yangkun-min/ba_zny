@@ -3,10 +3,12 @@ import { CenterPanel } from "@/components/layout/CenterPanel"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
-import { VersionBadge } from "@/components/layout/VersionBadge"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
+import {
+  FactoryWorkspaceSidebar,
+} from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import {
   apiFetchResponse,
@@ -40,17 +42,14 @@ import {
   Loader2,
   MessageSquare,
   MonitorDot,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
+  PanelRight,
   Pencil,
   Plus,
   Rocket,
   Save,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute, useSearch } from "wouter"
 import {
   FileTree,
@@ -72,6 +71,9 @@ import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project
 
 const API = "/api/agent-board"
 const PROJECT_BRIDGE_KEY_PREFIX = "agent-board-project-session-init"
+const MonacoCodeView = lazy(async () => ({
+  default: (await import("@/components/preview/MonacoCodeView")).MonacoCodeView,
+}))
 
 interface AgentBoardProject {
   id: number
@@ -111,6 +113,13 @@ interface AgentBoardBoardTask {
   created_at: string
   updated_at: string
 }
+
+interface AgentBoardBoardTaskChangedEvent {
+  project_id?: number
+  action?: "created" | "updated" | "deleted"
+  task?: AgentBoardBoardTask
+}
+
 interface AgentBoardGitChange {
   path: string
   index_status: string
@@ -145,6 +154,15 @@ async function fetchProjectSessions(projectId: string): Promise<AgentBoardSessio
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
+}
+
+async function updateProjectName(project: AgentBoardProject, name: string): Promise<void> {
+  const resp = await apiFetchResponse(`${API}/projects/${project.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description: project.description }),
+  })
+  if (!resp.ok) throw new Error("项目名称修改失败")
 }
 
 async function fetchBoardTasks(projectId: string): Promise<AgentBoardBoardTask[]> {
@@ -283,8 +301,6 @@ const TABS: { key: TabKey; label: string; icon: typeof Bot }[] = [
   { key: "publish", label: "发布", icon: Rocket },
 ]
 
-const CANONICAL_PROJECT_TAB_ORDER: TabKey[] = ["chat", "board", "git", "code", "publish"]
-
 function getProjectTabPath(projectId: string, tab: TabKey) {
   if (tab === "chat") return `/p/${projectId}/chat`
   if (tab === "board") return `/p/${projectId}/tasks`
@@ -419,6 +435,18 @@ export function AgentBoardProjectPage() {
   const [showAgentSettings, setShowAgentSettings] = useState(false)
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const handleProjectNameChange = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim()
+      if (!project || !trimmed || trimmed === project.name) return
+      await updateProjectName(project, trimmed)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "project", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] }),
+      ])
+    },
+    [project, projectId, queryClient],
+  )
   useEffect(() => {
     if (project?.code_source === "gitea") navigate("/projects/list")
   }, [navigate, project?.code_source])
@@ -432,127 +460,35 @@ export function AgentBoardProjectPage() {
   }
 
   if (isCanonicalProjectRoute) {
-    const canonicalTabs = CANONICAL_PROJECT_TAB_ORDER.map((key) => TABS.find((tab) => tab.key === key))
-      .filter((tab): tab is (typeof TABS)[number] => Boolean(tab))
+    const workspaceInitialTab = activeTab === "board"
+      ? "board"
+      : activeTab === "git"
+        ? "changes"
+        : activeTab === "code"
+          ? "current-version"
+          : activeTab === "publish"
+            ? "vibe-preview"
+            : undefined
     return (
-      <div className="flex h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
-        <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[hsl(var(--card))]">
-          <div className="flex min-h-[60px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[hsl(var(--border))] px-3 py-2 sm:px-5 lg:flex-nowrap">
-            <div className="order-1 flex min-w-0 shrink-0 items-center gap-2.5">
-              <button
-                type="button"
-                className="shrink-0 rounded-md p-1 transition-opacity hover:opacity-80"
-                onClick={() => navigate("/projects")}
-                title="返回软件工厂"
-              >
-                <img src="/images/logo.png" alt="Blade AI" className="h-7" />
-              </button>
-              <div className="min-w-0 leading-none">
-                <div className="text-sm font-semibold leading-4">软件工厂</div>
-                <VersionBadge className="mt-0.5 block" />
-              </div>
-            </div>
-            <h1 className="order-2 min-w-0 flex-1 truncate text-center text-[16px] font-semibold leading-tight sm:text-[17px] lg:max-w-[30vw]">
-              {project ? getProjectDisplayName(project) : "加载中..."}
-            </h1>
-            <nav className="order-4 -mx-1 flex w-full min-w-0 items-center gap-1 overflow-x-auto px-1 pb-1 lg:order-3 lg:mx-0 lg:w-auto lg:max-w-[48vw] lg:px-0 lg:pb-0">
-              {canonicalTabs.map((tab) => {
-                const Icon = tab.icon
-                const isActive = activeTab === tab.key
-                const label = tab.key === "board"
-                  ? "任务进度"
-                  : tab.key === "git"
-                    ? "代码变更"
-                    : tab.key === "code"
-                      ? "项目文件"
-                      : tab.key === "publish"
-                        ? "预览与发布"
-                        : tab.label
-                const compactLabel = tab.key === "board"
-                  ? "任务"
-                  : tab.key === "git"
-                    ? "变更"
-                    : tab.key === "code"
-                      ? "文件"
-                      : tab.key === "publish"
-                        ? "发布"
-                        : tab.label
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    className={`flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors ${
-                      isActive
-                        ? tab.key === "publish"
-                          ? "bg-[#18181b] font-medium text-white"
-                          : "border border-[#dcdcfb] bg-[#f5f5ff] font-medium text-[#5b5bd6]"
-                        : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                    }`}
-                    onClick={() => navigate(getProjectTabPath(projectId, tab.key))}
-                  >
-                    <Icon size={13} />
-                    <span className="hidden xl:inline">{label}</span>
-                    <span className="xl:hidden">{compactLabel}</span>
-                  </button>
-                )
-              })}
-            </nav>
-            <div className="order-3 ml-auto flex shrink-0 items-center gap-2 lg:order-4">
-              <a
-                href={`/p/${projectId}/agent_monitor`}
-                target="_blank"
-                rel="noreferrer"
-                className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                title="文件写入监控"
-              >
-                <MonitorDot size={14} />
-              </a>
-              <HeaderActions
-                avatarUrl={user?.avatar_url}
-                displayName={user?.display_name || user?.username}
-                onLogout={logout}
-              />
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-hidden">
-            {activeTab === "chat" ? (
-              <ChatPanel
-                projectId={projectId}
-                project={project ?? null}
-                urlSessionId={urlSessionId}
-                focus={chatFocus}
-                targetTurnId={chatTurnId}
-                onSessionChange={(sid, options) =>
-                  navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
-                }
-              />
-            ) : null}
-            {activeTab === "board" ? (
-              <AgentBoardPanel
-                projectId={projectId}
-                project={project ?? null}
-                initialTaskId={routeTaskId}
-                initialView={initialBoardView}
-                routeBase={`/p/${projectId}/tasks`}
-                surface="embedded"
-              />
-            ) : null}
-            {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
-            {activeTab === "git" ? (
-              <ProjectChangesPanel
-                project={project ?? null}
-                initialChangeId={routeChangeId}
-                viewMode={paramsProjectChange ? "review" : "list"}
-              />
-            ) : null}
-            {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
-          </div>
-
-          {showAgentSettings ? (
-            <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
-          ) : null}
-        </div>
+      <div className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
+        <ChatPanel
+          projectId={projectId}
+          project={project ?? null}
+          urlSessionId={urlSessionId}
+          focus={chatFocus}
+          targetTurnId={chatTurnId}
+          workspaceInitialTab={workspaceInitialTab}
+          initialTaskId={routeTaskId}
+          initialBoardView={initialBoardView}
+          initialChangeId={routeChangeId}
+          onProjectNameChange={handleProjectNameChange}
+          onSessionChange={(sid, options) =>
+            navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
+          }
+        />
+        {showAgentSettings ? (
+          <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
+        ) : null}
       </div>
     )
   }
@@ -700,6 +636,11 @@ function ChatPanel({
   urlSessionId,
   focus,
   targetTurnId,
+  workspaceInitialTab,
+  initialTaskId,
+  initialBoardView,
+  initialChangeId,
+  onProjectNameChange,
   onSessionChange,
 }: {
   projectId: string
@@ -707,15 +648,22 @@ function ChatPanel({
   urlSessionId: string | null
   focus: "start" | null
   targetTurnId: string | null
+  workspaceInitialTab?: string
+  initialTaskId?: number | null
+  initialBoardView?: "board" | "list"
+  initialChangeId?: number | null
+  onProjectNameChange?: (name: string) => Promise<void>
   onSessionChange: (sessionId: string, options?: { focus?: "start" }) => void
 }) {
+  const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
-  const [showRightPanel, setShowRightPanel] = useState(true)
+  const [showRightPanel, setShowRightPanel] = useState(false)
   const activeSessionItemRef = useRef<HTMLDivElement | null>(null)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
+  const isNarrowScreen = useMediaQuery("(max-width: 1440px)")
   const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen
   const effectiveShowRightPanel = showRightPanel && !isCompactScreen
   const compactShowingRightPanel = isCompactScreen && showRightPanel
@@ -731,8 +679,19 @@ function ChatPanel({
       return
     }
     setShowLeftPanel(true)
-    setShowRightPanel(true)
   }, [isCompactScreen])
+  const setRightPanelOpen = useCallback(
+    (open: boolean) => {
+      setShowRightPanel(open)
+      const shouldCollapseLeft = isNarrowScreen ||
+        (typeof window !== "undefined" && window.matchMedia("(max-width: 1440px)").matches)
+      if (open && shouldCollapseLeft) setShowLeftPanel(false)
+    },
+    [isNarrowScreen],
+  )
+  useEffect(() => {
+    if (isNarrowScreen && showRightPanel) setShowLeftPanel(false)
+  }, [isNarrowScreen, showRightPanel])
   const setActiveSessionId = useCallback(
     (sid: string | null, options?: { focus?: "start" }) => {
       setActiveSessionIdRaw(sid)
@@ -745,6 +704,7 @@ function ChatPanel({
   const [creatingType, setCreatingType] = useState<string | null>(null)
 
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
+  const patchSession = useSessionStore((s) => s.patchSession)
 
   const sessionsQuery = useQuery({
     queryKey: ["agent-board", "sessions", projectId],
@@ -755,9 +715,51 @@ function ChatPanel({
     queryKey: ["agent-board", "board-tasks", projectId],
     queryFn: () => fetchBoardTasks(projectId),
     enabled: !!projectId,
+    refetchInterval: 10_000,
   })
 
+  useEffect(() => {
+    if (!projectId) return
+    const socket = getSocket()
+    const projectIdNumber = Number(projectId)
+    const queryKey = ["agent-board", "board-tasks", projectId] as const
+    const applyTaskChange = (event: AgentBoardBoardTaskChangedEvent) => {
+      if (event.project_id !== projectIdNumber || !event.task) return
+      const changedTask = event.task
+      queryClient.setQueryData<AgentBoardBoardTask[]>(queryKey, (current) => {
+        const tasks = current ?? []
+        if (event.action === "deleted") {
+          return tasks.filter((task) => task.id !== changedTask.id)
+        }
+        const existingIndex = tasks.findIndex((task) => task.id === changedTask.id)
+        if (existingIndex === -1) return [...tasks, changedTask]
+        return tasks.map((task, index) => (index === existingIndex ? changedTask : task))
+      })
+    }
+
+    socket.subscribeAgentBoardProject(projectIdNumber)
+    const offTaskChanged = socket.onAgentBoardTaskChanged(applyTaskChange)
+    return () => {
+      offTaskChanged()
+      socket.unsubscribeAgentBoardProject(projectIdNumber)
+    }
+  }, [projectId, queryClient])
+
   const boardTasks = boardTasksQuery.data ?? []
+  const runningAgentTaskCount = boardTasks.filter(
+    (task) => task.assignee_type === "agent" && task.status === "running",
+  ).length
+  const [workspaceTabRequest, setWorkspaceTabRequest] = useState({
+    tab: workspaceInitialTab,
+    activationId: 0,
+  })
+  useEffect(() => {
+    if (!workspaceInitialTab) return
+    setWorkspaceTabRequest((current) => ({
+      tab: workspaceInitialTab,
+      activationId: current.activationId + 1,
+    }))
+  }, [workspaceInitialTab])
   const taskBySessionId = useMemo(
     () =>
       Object.fromEntries(
@@ -777,6 +779,38 @@ function ChatPanel({
     return [linkedWorkerSession, ...managerSessions]
   }, [sessionsQuery.data, urlSessionId])
   const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
+  const previewSessionQuery = useQuery({
+    queryKey: ["app-dev-preview-session", activeSession?.session_id],
+    queryFn: ({ signal }) => sessionsApi.getSession(activeSession!.session_id, { signal }),
+    enabled: Boolean(activeSession?.session_id) && !workspaceInitialTab,
+    staleTime: 0,
+  })
+  const previewDecisionSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    const sessionId = activeSession?.session_id ?? null
+    if (workspaceInitialTab) {
+      setRightPanelOpen(true)
+      return
+    }
+    if (!sessionId) {
+      previewDecisionSessionRef.current = null
+      setRightPanelOpen(false)
+      return
+    }
+    if (previewDecisionSessionRef.current !== sessionId) {
+      previewDecisionSessionRef.current = null
+      setRightPanelOpen(false)
+    }
+    if (previewSessionQuery.isFetching || !previewSessionQuery.data) return
+    if (previewDecisionSessionRef.current === sessionId) return
+    previewDecisionSessionRef.current = sessionId
+    const hasPreview = Boolean(previewSessionQuery.data.preview_url?.trim())
+    setRightPanelOpen(!isCompactScreen)
+    setWorkspaceTabRequest((current) => ({
+      tab: hasPreview ? "vibe-preview" : "files",
+      activationId: current.activationId + 1,
+    }))
+  }, [activeSession?.session_id, previewSessionQuery.data, isCompactScreen, previewSessionQuery.isFetching, setRightPanelOpen, workspaceInitialTab])
   useEffect(() => {
     if (!activeSession) return
     setActiveSession(activeSession.session_id)
@@ -806,7 +840,7 @@ function ChatPanel({
   )
 
   const createConversation = useCallback(
-    async () => {
+    async (targetProjectId = projectId) => {
       const solutionId = "app-dev"
       const bizRoleId = "default"
       setCreatingType(bizRoleId)
@@ -833,18 +867,18 @@ function ChatPanel({
           biz_role_id: bizRoleId,
           is_persistent: true,
         })
-        await registerSession(projectId, {
+        await registerSession(targetProjectId, {
           session_id: sessionId,
           session_type: "conversation",
           label: "新对话",
           solution_id: solutionId,
           biz_role_id: bizRoleId,
         })
-        queryClient.setQueryData<AgentBoardSession[]>(["agent-board", "sessions", projectId], (prev) => {
+        queryClient.setQueryData<AgentBoardSession[]>(["agent-board", "sessions", targetProjectId], (prev) => {
           const current = prev ?? []
           const newItem: AgentBoardSession = {
             id: 0,
-            project_id: Number(projectId),
+            project_id: Number(targetProjectId),
             session_id: sessionId,
             session_type: "conversation",
             label: "新对话",
@@ -856,14 +890,19 @@ function ChatPanel({
         })
         stashBridgePayload(sessionId, {})
         setActiveSession(sessionId)
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", projectId] })
-        setActiveSessionId(sessionId)
+        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
+        if (targetProjectId === projectId) {
+          setActiveSessionId(sessionId)
+        } else {
+          navigate(`/p/${targetProjectId}/chat/${sessionId}?focus=start`)
+        }
       } finally {
         setCreatingType(null)
       }
     },
     [
       projectId,
+      navigate,
       queryClient,
       registerCreatedSession,
       setActiveSession,
@@ -872,15 +911,15 @@ function ChatPanel({
   )
 
   const removeSession = useCallback(
-    async (session: AgentBoardSession) => {
+    async (targetProjectId: string, sessionId: string) => {
       try {
         const response = await apiFetchResponse(
-          `${API}/projects/${projectId}/sessions/${session.session_id}`,
+          `${API}/projects/${targetProjectId}/sessions/${sessionId}`,
           { method: "DELETE" },
         )
         if (!response.ok) return
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", projectId] })
-        if (activeSessionId === session.session_id) {
+        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
+        if (targetProjectId === projectId && activeSessionId === sessionId) {
           setActiveSessionId(null)
         }
       } catch {
@@ -892,7 +931,7 @@ function ChatPanel({
 
   const factoryExtraTabs = useMemo<ExtraTab[]>(() => {
     const tabs: ExtraTab[] = []
-    if (project) {
+    if (project && (boardTasks.length > 0 || workspaceInitialTab === "board")) {
       tabs.push({
         id: "board",
         label: "任务进度",
@@ -901,237 +940,202 @@ function ChatPanel({
             projectId={projectId}
             project={project}
             variant="compact"
+            initialTaskId={initialTaskId}
+            initialView={initialBoardView}
             routeBase={`/p/${projectId}/tasks`}
           />
         ),
       })
     }
+    if (project) {
+      tabs.push({
+        id: "changes",
+        label: "待确认修改",
+        render: () => (
+          <ProjectChangesPanel
+            project={project}
+            initialChangeId={initialChangeId}
+            viewMode={initialChangeId ? "review" : "list"}
+          />
+        ),
+      })
+      tabs.push({
+        id: "current-version",
+        label: "当前版本",
+        render: () => <CodePanel project={project} />,
+      })
+    }
     return tabs
-  }, [projectId, project])
+  }, [boardTasks.length, initialBoardView, initialChangeId, initialTaskId, projectId, project, workspaceInitialTab])
+
+  const taskProgressBanner = runningAgentTaskCount > 0 ? (
+    <button
+      type="button"
+      onClick={() => {
+        setRightPanelOpen(true)
+        setWorkspaceTabRequest((current) => ({
+          tab: "board",
+          activationId: current.activationId + 1,
+        }))
+      }}
+      className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 text-left text-xs font-medium text-violet-700 shadow-sm transition-colors hover:border-violet-300 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
+    >
+      <Loader2 size={14} className="shrink-0 animate-spin" />
+      <span>{runningAgentTaskCount} 个开发任务进行中</span>
+      <ChevronRight size={13} className="shrink-0" />
+    </button>
+  ) : null
 
   const layoutControls = isCompactScreen ? null : (
-    <div className="flex items-center gap-0.5">
+    <div className="flex items-center">
       <button
         type="button"
-        className={`grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${
-          showLeftPanel
-            ? "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
-        }`}
-        onClick={() => setShowLeftPanel((v) => !v)}
-        title={showLeftPanel ? "隐藏对话列表" : "显示对话列表"}
-      >
-        {showLeftPanel ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
-      </button>
-      <button
-        type="button"
-        className={`grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${
-          showRightPanel
-            ? "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
-        }`}
-        onClick={() => setShowRightPanel((v) => !v)}
+        className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+        onClick={() => setRightPanelOpen(!showRightPanel)}
         title={showRightPanel ? "隐藏侧边面板" : "显示侧边面板"}
       >
-        {showRightPanel ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+        <PanelRight size={16} />
       </button>
     </div>
   )
 
   return (
-    <div className="flex h-full min-w-0 flex-col overflow-hidden">
-      {isCompactScreen ? (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="min-w-0 flex-1">
-            <label className="sr-only" htmlFor="project-compact-session-picker">
-              选择项目对话
-            </label>
+    <div className="flex h-full min-w-0 overflow-hidden">
+      {!isCompactScreen ? (
+        <FactoryWorkspaceSidebar
+          currentProject={project}
+          currentSessions={sessions}
+          activeSessionId={activeSession?.session_id ?? null}
+          collapsed={!showLeftPanel}
+          creatingConversation={Boolean(creatingType)}
+          onToggle={() => setShowLeftPanel((value) => !value)}
+          onCreateConversation={(targetProjectId) => {
+            return createConversation(String(targetProjectId))
+          }}
+          onSelectSession={(targetProjectId, sessionId) => {
+            if (targetProjectId === Number(projectId)) {
+              setActiveSessionId(sessionId, { focus: "start" })
+            } else {
+              navigate(`/p/${targetProjectId}/chat/${sessionId}?focus=start`)
+            }
+          }}
+          onRenameSession={async (targetProjectId, sessionId, title) => {
+            const updated = await sessionsApi.updateSession(sessionId, { intent: title })
+            patchSession(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
+            queryClient.setQueryData<AgentBoardSession[]>(
+              ["agent-board", "sessions", String(targetProjectId)],
+              (sessions) =>
+                sessions?.map((session) =>
+                  session.session_id === sessionId ? { ...session, label: title } : session,
+                ),
+            )
+          }}
+          onRemoveSession={(targetProjectId, sessionId) => {
+            void removeSession(String(targetProjectId), sessionId)
+          }}
+        />
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {isCompactScreen ? (
+          <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
             <select
-              id="project-compact-session-picker"
               value={activeSession?.session_id ?? ""}
               disabled={sessionsQuery.isLoading || sessions.length === 0}
               onChange={(event) => {
-                if (event.target.value) {
-                  setActiveSessionId(event.target.value, { focus: "start" })
-                }
+                if (event.target.value) setActiveSessionId(event.target.value, { focus: "start" })
               }}
-              className="h-9 w-full min-w-0 truncate rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px] font-medium text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
+              className="h-9 min-w-0 flex-1 truncate rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px]"
+              aria-label="选择项目对话"
             >
-              <option value="">
-                {sessionsQuery.isLoading ? "加载项目对话中..." : "还没有项目对话"}
-              </option>
+              <option value="">{sessionsQuery.isLoading ? "加载项目对话中..." : "还没有项目对话"}</option>
               {sessions.map((session) => (
-                <option key={session.session_id} value={session.session_id}>
-                  {getSessionTitle(session)}
-                </option>
+                <option key={session.session_id} value={session.session_id}>{getSessionTitle(session)}</option>
               ))}
             </select>
+            <button
+              type="button"
+              className="h-9 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
+              onClick={() => void createConversation()}
+            >
+              新建
+            </button>
+            <button
+              type="button"
+              className="h-9 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
+              onClick={() => setRightPanelOpen(!showRightPanel)}
+            >
+              {compactShowingRightPanel ? "对话" : "成果"}
+            </button>
           </div>
-          <button
-            type="button"
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-3 text-[13px] font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20 disabled:opacity-60"
-            title="新建对话"
-            disabled={Boolean(creatingType)}
-            onClick={() => void createConversation()}
-          >
-            {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-            新建
-          </button>
-          <button
-            type="button"
-            className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-[13px] font-bold text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-60"
-            title={compactShowingRightPanel ? "返回对话" : "查看成果"}
-            disabled={!activeSession}
-            onClick={() => setShowRightPanel((value) => !value)}
-          >
-            {compactShowingRightPanel ? "对话" : "成果"}
-          </button>
-        </div>
-      ) : null}
-      <PanelGroup
-        autoSaveId="agent-board-project-shell-v2"
-        direction="horizontal"
-        className="min-h-0 flex-1 overflow-hidden"
-      >
-      {effectiveShowLeftPanel ? (
-        <>
-          <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12} maxSize={24}>
-          {/* Session list */}
-          <aside className="flex h-full flex-col overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
-            <div className="relative flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
-              <div>
-                <h3 className="text-[13px] font-extrabold">项目对话</h3>
-                <p className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
-                  后台任务在「任务进度」卡片中查看
-                </p>
-              </div>
-              <button
-                type="button"
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
-                title="新建对话"
-                onClick={() => void createConversation()}
-              >
-                {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-              </button>
-            </div>
+        ) : null}
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {sessionsQuery.isLoading ? (
-                <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
-              ) : sessions.length === 0 ? (
-                <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                  还没有对话，点击 + 创建
-                </p>
-              ) : (
-                sessions.map((session) => {
-                  const isActive = session.session_id === (activeSession?.session_id ?? null)
-                  const isWorkerSession = isWorkerTaskSession(session)
-                  const typeLabel = isWorkerSession ? "卡片后台" : displayBizRole(session.biz_role_id)
-                  const title = getSessionTitle(session)
-                  return (
-                    <div
-                      key={session.session_id}
-                      ref={isActive ? activeSessionItemRef : null}
-                      className={`group flex items-start border-b border-[hsl(var(--border))] ${
-                        isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="min-w-0 flex-1 px-3.5 py-3 text-left"
-                        onClick={() => setActiveSessionId(session.session_id, { focus: "start" })}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <strong className="block truncate text-[13px] font-bold">
-                            {title}
-                          </strong>
-                          <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                            {typeLabel}
-                          </span>
-                        </div>
-                        <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
-                          {isWorkerSession
-                            ? "任务卡片上的后台对话"
-                            : new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                        </span>
-                      </button>
-                      {!isWorkerSession ? (
-                        <button
-                          type="button"
-                          className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
-                          title="从项目中移除"
-                          onClick={() => void removeSession(session)}
-                        >
-                          <X size={12} className="text-[hsl(var(--muted-foreground))]" />
-                        </button>
-                      ) : null}
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          </aside>
-          </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-        </>
-      ) : null}
-
-      <Panel id="project-main-area" order={2} defaultSize={effectiveShowLeftPanel ? 82 : 100} minSize={isCompactScreen ? 70 : 40}>
         <PanelGroup
-          autoSaveId="agent-board-project-main-v2"
+          autoSaveId="agent-board-project-main-v3"
           direction="horizontal"
-          className="h-full overflow-hidden"
+          className="min-h-0 flex-1 overflow-hidden"
         >
-          <Panel id="project-session-preview" order={1} defaultSize={effectiveShowRightPanel ? 55 : 100} minSize={isCompactScreen ? 70 : 30}>
-          {/* Session preview */}
-          {compactShowingRightPanel ? (
-            <RightPanel
-              extraTabs={factoryExtraTabs}
-              showAppDevBoard={false}
-              sessionId={activeSession?.session_id ?? null}
-            />
-          ) : activeSession ? (
-            <SessionPreview
-              session={activeSession}
-              title={getSessionTitle(activeSession)}
-              project={project}
-              task={taskBySessionId[activeSession.session_id] ?? null}
-              onTaskTitleChange={async (taskId, nextTitle) => {
-                await updateBoardTask(projectId, taskId, { title: nextTitle })
-                void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-              }}
-              scrollToStartKey={focus === "start" ? `${activeSession.session_id}:start` : null}
-              scrollToEntryKey={targetTurnId}
-              onTaskDescriptionChange={async (taskId, nextDescription) => {
-                await updateBoardTask(projectId, taskId, { description: nextDescription })
-                void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-              }}
-              surface="embedded"
-              layoutControls={layoutControls}
-            />
-          ) : (
-            <div className="relative grid h-full min-w-0 place-items-center overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
-              <div className="absolute right-2 top-2">{layoutControls}</div>
-              选择或创建一个对话
-            </div>
-          )}
+          <Panel
+            id="project-session-preview"
+            order={1}
+            defaultSize={effectiveShowRightPanel ? 42 : 100}
+            minSize={isCompactScreen ? 70 : 30}
+          >
+            {compactShowingRightPanel ? (
+              <RightPanel
+                extraTabs={factoryExtraTabs}
+                showAppDevBoard={false}
+                sessionId={activeSession?.session_id ?? null}
+                workspaceMode
+                workspaceInitialTab={workspaceTabRequest.tab}
+                workspaceTabActivationId={workspaceTabRequest.activationId}
+              />
+            ) : activeSession ? (
+              <SessionPreview
+                session={activeSession}
+                title={getSessionTitle(activeSession)}
+                project={project}
+                task={taskBySessionId[activeSession.session_id] ?? null}
+                onProjectNameChange={onProjectNameChange}
+                taskProgressBanner={taskProgressBanner}
+                onTaskTitleChange={async (taskId, nextTitle) => {
+                  await updateBoardTask(projectId, taskId, { title: nextTitle })
+                  void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+                }}
+                scrollToStartKey={focus === "start" ? `${activeSession.session_id}:start` : null}
+                scrollToEntryKey={targetTurnId}
+                onTaskDescriptionChange={async (taskId, nextDescription) => {
+                  await updateBoardTask(projectId, taskId, { description: nextDescription })
+                  void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+                }}
+                surface="embedded"
+                layoutControls={layoutControls}
+              />
+            ) : (
+              <div className="relative grid h-full place-items-center border-r border-[hsl(var(--border))] text-sm text-[hsl(var(--muted-foreground))]">
+                <div className="absolute right-3 top-3">{layoutControls}</div>
+                选择或创建一个对话
+              </div>
+            )}
           </Panel>
 
           {effectiveShowRightPanel ? (
             <>
-              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-              <Panel id="project-right-panel" order={2} defaultSize={45} minSize={34} maxSize={52}>
+              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
+              <Panel id="project-right-panel" order={2} defaultSize={58} minSize={42} maxSize={72}>
                 <RightPanel
                   extraTabs={factoryExtraTabs}
                   showAppDevBoard={false}
                   sessionId={activeSession?.session_id ?? null}
+                  workspaceMode
+                  workspaceInitialTab={workspaceTabRequest.tab}
+                  workspaceTabActivationId={workspaceTabRequest.activationId}
                 />
               </Panel>
             </>
           ) : null}
         </PanelGroup>
-      </Panel>
-      </PanelGroup>
+      </div>
     </div>
   )
 }
@@ -1143,6 +1147,8 @@ function SessionPreview({
   title,
   project,
   task,
+  onProjectNameChange,
+  taskProgressBanner,
   onTaskTitleChange,
   onTaskDescriptionChange,
   surface = "card",
@@ -1154,6 +1160,8 @@ function SessionPreview({
   title: string
   project: AgentBoardProject | null
   task: AgentBoardBoardTask | null
+  onProjectNameChange?: (name: string) => Promise<void>
+  taskProgressBanner?: React.ReactNode
   onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
   onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
   surface?: "card" | "embedded"
@@ -1168,6 +1176,8 @@ function SessionPreview({
 
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState("")
+  const [editingProjectName, setEditingProjectName] = useState(false)
+  const [projectNameValue, setProjectNameValue] = useState("")
   const existingMessages = useChatStore((state) => state.messages[sessionId])
   const isFirstSend = (existingMessages?.length ?? 0) === 0
   const syncedDescriptionRef = useRef<string | null>(null)
@@ -1215,6 +1225,17 @@ function SessionPreview({
     setEditing(false)
   }, [editValue, title, sessionId, patchSession, task, onTaskTitleChange])
 
+  const startProjectNameEdit = useCallback(() => {
+    setProjectNameValue(project?.name ?? "")
+    setEditingProjectName(true)
+  }, [project?.name])
+
+  const saveProjectName = useCallback(async () => {
+    const trimmed = projectNameValue.trim()
+    if (trimmed && onProjectNameChange) await onProjectNameChange(trimmed)
+    setEditingProjectName(false)
+  }, [onProjectNameChange, projectNameValue])
+
   const onBeforeSend = useCallback(
     (content: MessageContent) => {
       if (!isFirstSend) {
@@ -1245,48 +1266,62 @@ function SessionPreview({
       }
     >
       {/* Header */}
-      <div className="flex h-[38px] items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
-        {editing ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <input
-              className="min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-0.5 text-xs outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void saveEdit()
-                if (e.key === "Escape") setEditing(false)
-              }}
-              // biome-ignore lint/a11y/noAutofocus: inline edit needs focus
-              autoFocus
-            />
-            <button
-              type="button"
-              className="grid h-6 w-6 place-items-center rounded text-emerald-600 hover:bg-[hsl(var(--muted))]"
-              onClick={() => void saveEdit()}
-            >
-              <Check size={13} />
-            </button>
-            <button
-              type="button"
-              className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-              onClick={() => setEditing(false)}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        ) : (
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-xs font-bold">{title}</span>
-            <button
-              type="button"
-              className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              onClick={startEdit}
-              title="编辑标题"
-            >
-              <Pencil size={11} />
-            </button>
-          </div>
-        )}
+      <div className="flex h-14 items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4">
+        <div className="min-w-0 flex-1">
+          {editingProjectName ? (
+            <div className="flex items-center gap-1">
+              <input
+                className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-sm font-semibold outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                value={projectNameValue}
+                onChange={(event) => setProjectNameValue(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void saveProjectName()
+                  if (event.key === "Escape") setEditingProjectName(false)
+                }}
+                // biome-ignore lint/a11y/noAutofocus: inline project rename needs focus
+                autoFocus
+              />
+              <button type="button" className="grid h-7 w-7 place-items-center rounded text-emerald-600 hover:bg-[hsl(var(--muted))]" onClick={() => void saveProjectName()}>
+                <Check size={14} />
+              </button>
+              <button type="button" className="grid h-7 w-7 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]" onClick={() => setEditingProjectName(false)}>
+                <X size={14} />
+              </button>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[15px] font-semibold">{project ? getProjectDisplayName(project) : "加载中..."}</span>
+              {onProjectNameChange ? (
+                <button type="button" className="grid h-6 w-6 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]" onClick={startProjectNameEdit} title="修改项目名称">
+                  <Pencil size={12} />
+                </button>
+              ) : null}
+            </div>
+          )}
+
+          {!editingProjectName ? editing ? (
+            <div className="mt-0.5 flex items-center gap-1">
+              <input
+                className="min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-1.5 text-[11px] outline-none"
+                value={editValue}
+                onChange={(event) => setEditValue(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void saveEdit()
+                  if (event.key === "Escape") setEditing(false)
+                }}
+                // biome-ignore lint/a11y/noAutofocus: inline conversation rename needs focus
+                autoFocus
+              />
+              <button type="button" className="text-emerald-600" onClick={() => void saveEdit()}><Check size={12} /></button>
+              <button type="button" className="text-[hsl(var(--muted-foreground))]" onClick={() => setEditing(false)}><X size={12} /></button>
+            </div>
+          ) : (
+            <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+              <span className="truncate">{title}</span>
+              <button type="button" className="grid h-4 w-4 shrink-0 place-items-center rounded hover:bg-[hsl(var(--muted))]" onClick={startEdit} title="修改对话名称"><Pencil size={9} /></button>
+            </div>
+          ) : null}
+        </div>
         <div className="flex items-center gap-1">
           {layoutControls}
         </div>
@@ -1304,6 +1339,7 @@ function SessionPreview({
             scrollToStartKey={scrollToStartKey}
             scrollToEntryKey={scrollToEntryKey}
             emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
+            composerBanner={taskProgressBanner}
           />
         )}
       </div>
@@ -1617,22 +1653,11 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
 
   return (
     <PanelGroup direction="horizontal" className="h-full min-h-0">
-      <Panel defaultSize={20} minSize={12}>
+      <Panel defaultSize={28} minSize={22} maxSize={42}>
         <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
           <div className="border-b border-[hsl(var(--border))] bg-white px-3 py-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
-                  <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
-                    项目文件
-                  </h3>
-                </div>
-                <p className="mt-1.5 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
-                  展示本地 Git main 分支的当前文件
-                </p>
-              </div>
-              {!sessionIdForWorkspace ? (
+            {!sessionIdForWorkspace ? (
+              <div className="mb-2 flex items-center justify-start">
                 <span
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${
                     syncQuery.isFetching
@@ -1662,7 +1687,18 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                       ? "同步失败"
                       : "已同步"}
                 </span>
-              ) : null}
+              </div>
+            ) : null}
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
+                <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
+                  项目文件
+                </h3>
+              </div>
+              <p className="mt-1.5 line-clamp-2 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
+                展示本地 Git main 分支的当前文件
+              </p>
             </div>
             <div className="mt-2.5 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2.5 py-1.5 font-mono text-[12px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
               {projectLocationLabel}
@@ -1800,7 +1836,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
             <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
               {activeTab.error}
             </div>
-          ) : (
+          ) : activeTab.binaryPreview || resolveTextPreviewType(activeTab.name) !== "file" ? (
             <ReadOnlyPreview
               target={activeTab.binaryPreview ?? {
                 type: resolveTextPreviewType(activeTab.name),
@@ -1809,6 +1845,20 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                 key: activeTab.path,
               }}
             />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+                  加载代码视图中...
+                </div>
+              }
+            >
+              <MonacoCodeView
+                content={activeTab.content}
+                filePath={activeTab.path}
+                placeholder="文件内容为空"
+              />
+            </Suspense>
           )}
         </div>
         </section>

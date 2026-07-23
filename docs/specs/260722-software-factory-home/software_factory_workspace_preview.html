@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>软件工厂主开发界面预览</title>
+  <style>
+    :root {
+      --ink: #1b1c1f;
+      --muted: #73767d;
+      --muted-2: #a0a3aa;
+      --line: #e5e5e5;
+      --line-strong: #d7d7d7;
+      --side: #f7f7f5;
+      --surface: #ffffff;
+      --hover: #eeeeeb;
+      --selected: #e9e9e6;
+      --blue: #2f6df6;
+      --green: #16a36f;
+      --black: #1d1d1f;
+      --left-width: 300px;
+      --chat-width: 646px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      color: var(--ink);
+      background: white;
+      font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea { font: inherit; }
+    button { color: inherit; }
+    svg { display: block; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: var(--left-width) var(--chat-width) minmax(520px, 1fr);
+      height: 100vh;
+      min-width: 1180px;
+      transition: grid-template-columns 180ms ease;
+    }
+    .workspace.sidebar-collapsed { --left-width: 68px; }
+    .workspace.result-collapsed {
+      grid-template-columns: var(--left-width) minmax(680px, 1fr) 0;
+    }
+
+    /* Left sidebar */
+    .sidebar {
+      position: relative;
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+      flex-direction: column;
+      border-right: 1px solid var(--line);
+      background: var(--side);
+    }
+    .sidebar-head {
+      display: flex;
+      align-items: center;
+      height: 56px;
+      padding: 0 15px;
+    }
+    .factory-brand {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 10px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .factory-logo {
+      display: grid;
+      width: 27px;
+      height: 27px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 8px;
+      color: white;
+      background: linear-gradient(145deg, #4385ff, #1d5de0);
+    }
+    .factory-logo svg { width: 16px; height: 16px; fill: currentColor; }
+    .brand-text { overflow: hidden; white-space: nowrap; }
+    .head-actions { display: flex; gap: 3px; margin-left: auto; }
+    .icon-btn {
+      display: grid;
+      width: 32px;
+      height: 32px;
+      place-items: center;
+      border: 0;
+      border-radius: 8px;
+      color: #55585e;
+      background: transparent;
+      cursor: pointer;
+    }
+    .icon-btn:hover { background: var(--hover); }
+    .icon-btn svg { width: 17px; height: 17px; }
+    .panel-toggle {
+      border: 1px solid transparent;
+      color: #62656b;
+    }
+    .panel-toggle:hover { border-color: var(--line-strong); background: white; }
+
+    .sidebar-main { min-height: 0; padding: 6px 8px 8px; overflow: auto; scrollbar-width: none; }
+    .sidebar-main::-webkit-scrollbar { display: none; }
+    .new-chat {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      height: 40px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      font-size: 14px;
+      font-weight: 550;
+      text-align: left;
+      cursor: pointer;
+    }
+    .new-chat:hover { background: var(--hover); }
+    .new-chat svg { width: 18px; height: 18px; flex: 0 0 auto; }
+
+    .sidebar-nav { display: grid; gap: 1px; margin-top: 4px; }
+    .sidebar-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 38px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: #424449;
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .sidebar-nav-item:hover { background: var(--hover); }
+    .sidebar-nav-item svg { width: 17px; height: 17px; flex: 0 0 auto; }
+    .divider { height: 1px; margin: 12px 7px; background: #e2e2df; }
+    .projects-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 32px;
+      padding: 0 9px;
+      color: #7c7f85;
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .add-project {
+      display: grid;
+      width: 24px;
+      height: 24px;
+      place-items: center;
+      border: 0;
+      border-radius: 6px;
+      color: #777a80;
+      background: transparent;
+      cursor: pointer;
+    }
+    .add-project:hover { color: var(--ink); background: var(--hover); }
+    .add-project svg { width: 15px; height: 15px; }
+    .project-history { display: grid; gap: 4px; }
+    .project-group { border-radius: 9px; }
+    .project-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+    .project-row:hover { background: var(--hover); }
+    .project-badge { display: grid; width: 21px; height: 21px; flex: 0 0 auto; place-items: center; border-radius: 6px; color: white; background: var(--blue); font-size: 10px; font-weight: 750; }
+    .project-badge.green { background: #17a673; }
+    .project-row-name { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .project-toggle { width: 13px; height: 13px; color: #85888e; transition: transform 150ms; }
+    .project-group.closed .project-toggle { transform: rotate(-90deg); }
+    .project-group.closed .conversation-list { display: none; }
+    .conversation-list { display: grid; gap: 2px; margin: 1px 0 3px 16px; padding-left: 12px; border-left: 1px solid #dededb; }
+    .history-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      min-height: 34px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+    .history-item:hover { background: var(--hover); }
+    .history-item.active { background: var(--selected); }
+    .history-item svg { width: 14px; height: 14px; flex: 0 0 auto; color: #85888e; }
+    .history-title { min-width: 0; flex: 1; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .history-more { opacity: 0; width: 15px; height: 15px; color: #70737a; }
+    .history-item:hover .history-more { opacity: 1; }
+
+    .sidebar-foot {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 49px;
+      margin-top: auto;
+      padding: 0 12px;
+      border-top: 1px solid var(--line);
+      cursor: pointer;
+    }
+    .sidebar-foot:hover { background: #f0f0ed; }
+    .avatar { display: grid; width: 29px; height: 29px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: white; background: #43b276; font-size: 12px; font-weight: 700; }
+    .account-name { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .foot-more { width: 16px; height: 16px; color: #777a80; }
+
+    .workspace.sidebar-collapsed .brand-text,
+    .workspace.sidebar-collapsed .search-action,
+    .workspace.sidebar-collapsed .new-chat span,
+    .workspace.sidebar-collapsed .sidebar-nav-item span,
+    .workspace.sidebar-collapsed .projects-head span,
+    .workspace.sidebar-collapsed .add-project,
+    .workspace.sidebar-collapsed .project-row-name,
+    .workspace.sidebar-collapsed .project-toggle,
+    .workspace.sidebar-collapsed .conversation-list,
+    .workspace.sidebar-collapsed .account-name,
+    .workspace.sidebar-collapsed .foot-more,
+    .workspace.sidebar-collapsed .divider { display: none; }
+    .workspace.sidebar-collapsed .sidebar-head {
+      height: 102px;
+      flex-direction: column;
+      justify-content: flex-start;
+      padding: 14px 0 0;
+    }
+    .workspace.sidebar-collapsed .head-actions { position: static; z-index: 6; margin: 12px 0 0; }
+    .workspace.sidebar-collapsed .collapse-action { display: grid; width: 30px; height: 30px; border: 1px solid var(--line-strong); background: white; }
+    .workspace.sidebar-collapsed .new-chat,
+    .workspace.sidebar-collapsed .sidebar-nav-item { justify-content: center; padding: 0; }
+    .workspace.sidebar-collapsed .sidebar-foot { justify-content: center; padding: 0; }
+    .workspace.sidebar-collapsed .project-row { justify-content: center; padding: 6px 0; }
+
+    /* Middle chat */
+    .chat-panel {
+      display: grid;
+      min-width: 0;
+      min-height: 0;
+      grid-template-rows: 56px minmax(0, 1fr) auto;
+      border-right: 1px solid var(--line);
+      background: white;
+    }
+    .chat-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 22px;
+      border-bottom: 1px solid var(--line);
+    }
+    .project-name { overflow: hidden; flex: 1; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; text-overflow: ellipsis; white-space: nowrap; }
+    .project-name svg { display: inline; width: 12px; height: 12px; margin-left: 4px; vertical-align: -1px; color: #7b7e84; }
+    .chat-head-actions { display: flex; gap: 2px; }
+    .result-toggle svg { transition: transform 160ms; }
+    .workspace.result-collapsed .result-toggle svg { transform: rotate(180deg); }
+
+    .chat-scroll { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #d9d9d6 transparent; }
+    .chat-content { width: min(100% - 48px, 598px); margin: 0 auto; padding: 32px 0 18px; }
+    .assistant-mark { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-family: Georgia, serif; font-size: 18px; font-weight: 700; }
+    .assistant-mark .mini-logo { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 7px; color: white; background: var(--blue); }
+    .assistant-mark svg { width: 14px; height: 14px; fill: currentColor; }
+    .message { font-size: 14px; line-height: 1.75; }
+    .message p { margin: 0 0 12px; }
+    .message ul { margin: 7px 0 18px; padding-left: 20px; }
+    .message li { margin: 6px 0; }
+    .result-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 18px 0 12px;
+      padding: 12px 13px;
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      background: white;
+    }
+    .result-icon { display: grid; width: 36px; height: 36px; place-items: center; border-radius: 9px; color: white; background: #6655ea; }
+    .result-icon svg { width: 18px; height: 18px; }
+    .result-info { min-width: 0; flex: 1; }
+    .result-title { font-size: 13px; font-weight: 700; }
+    .result-time { margin-top: 2px; color: var(--muted); font-size: 10px; }
+    .result-action { height: 31px; padding: 0 12px; border: 0; border-radius: 8px; color: white; background: var(--black); font-size: 12px; font-weight: 650; cursor: pointer; }
+    .complete-row { display: flex; align-items: center; gap: 9px; margin: 15px 0; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--green); font-size: 12px; font-weight: 650; }
+    .complete-row svg { width: 15px; height: 15px; }
+    .suggestion { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #efefed; color: #5f6268; font-size: 12px; cursor: pointer; }
+    .suggestion:hover { color: var(--ink); }
+    .suggestion svg { width: 15px; height: 15px; }
+    .suggestion .arrow { margin-left: auto; }
+
+    .composer-area { padding: 10px 22px 16px; background: linear-gradient(transparent, white 16%); }
+    .composer {
+      padding: 12px 12px 10px;
+      border: 1px solid #dadbdc;
+      border-radius: 16px;
+      background: white;
+      box-shadow: 0 4px 14px rgba(25, 30, 40, .05);
+    }
+    .composer textarea { display: block; width: 100%; height: 42px; resize: none; border: 0; outline: 0; background: transparent; font-size: 13px; }
+    .composer textarea::placeholder { color: #a0a3a8; }
+    .composer-tools { display: flex; align-items: center; justify-content: space-between; }
+    .composer-left, .composer-right { display: flex; align-items: center; gap: 5px; }
+    .tool-round { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: white; cursor: pointer; }
+    .tool-round:hover { background: #f5f5f3; }
+    .tool-round svg { width: 16px; height: 16px; }
+    .send-btn { border: 0; color: white; background: #d4d5d7; }
+    .send-btn.ready { background: var(--black); }
+
+    /* Right workspace */
+    .result-panel { display: grid; min-width: 0; min-height: 0; grid-template-rows: 56px minmax(0, 1fr); overflow: hidden; background: #fafafa; }
+    .result-head {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--line);
+      background: white;
+    }
+    .result-tabs { display: flex; align-items: center; gap: 5px; }
+    .result-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 34px;
+      width: 34px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      color: #55585e;
+      background: transparent;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: width 150ms ease, padding 150ms ease;
+    }
+    .result-tab:hover { background: #f4f4f2; }
+    .result-tab.active { width: auto; padding: 0 12px; border-color: #dedfdf; color: var(--ink); background: white; box-shadow: 0 1px 3px rgba(20, 25, 35, .05); }
+    .result-tab svg { width: 16px; height: 16px; }
+    .result-tab span { display: none; }
+    .result-tab.active span { display: inline; }
+    .result-actions { display: flex; align-items: center; gap: 4px; }
+    .publish {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 9px;
+      color: white;
+      background: var(--black);
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .publish:hover { background: #050505; }
+    .publish svg { width: 15px; height: 15px; }
+
+    .result-body { position: relative; min-height: 0; overflow: hidden; }
+    .tab-page { display: none; width: 100%; height: 100%; }
+    .tab-page.active { display: block; }
+
+    .preview-shell { display: grid; height: 100%; grid-template-rows: 42px minmax(0, 1fr); }
+    .preview-toolbar { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); background: #f5f5f4; }
+    .device-group { display: flex; gap: 2px; }
+    .small-icon { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 7px; color: #72757b; background: transparent; cursor: pointer; }
+    .small-icon.active, .small-icon:hover { color: var(--ink); background: white; }
+    .small-icon svg { width: 15px; height: 15px; }
+    .address {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      align-items: center;
+      gap: 7px;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid #dfdfdd;
+      border-radius: 7px;
+      color: #777a80;
+      background: white;
+      font-size: 11px;
+    }
+    .address svg { width: 13px; height: 13px; flex: 0 0 auto; }
+    .address span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-stage { overflow: auto; padding: 18px; background: #ececea; }
+    .app-preview { min-width: 620px; min-height: 690px; overflow: hidden; border: 1px solid #d5d7dc; border-radius: 10px; background: #f6f7fb; box-shadow: 0 8px 30px rgba(30, 35, 50, .11); }
+    .preview-app-head { display: flex; align-items: center; justify-content: space-between; height: 62px; padding: 0 24px; color: white; background: linear-gradient(135deg, #586be2, #7758d5); }
+    .preview-app-title { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 750; }
+    .chart-logo { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 8px; background: rgba(255,255,255,.18); }
+    .chart-logo svg { width: 18px; height: 18px; }
+    .refresh { height: 31px; padding: 0 12px; border: 0; border-radius: 8px; color: #5d5fd2; background: white; font-size: 11px; font-weight: 650; }
+    .dashboard { padding: 20px; }
+    .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metric { padding: 16px; border: 1px solid #e2e4ea; border-radius: 10px; background: white; }
+    .metric-label { color: #767b86; font-size: 11px; }
+    .metric-value { margin-top: 8px; font-size: 24px; font-weight: 750; }
+    .metric-change { margin-top: 5px; color: #20a77b; font-size: 10px; }
+    .metric-change.down { color: #e05d62; }
+    .chart-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 12px; margin-top: 12px; }
+    .chart-card { min-height: 230px; padding: 16px; border: 1px solid #e2e4ea; border-radius: 10px; background: white; }
+    .chart-title { font-size: 12px; font-weight: 700; }
+    .line-chart { position: relative; height: 155px; margin-top: 20px; border-bottom: 1px solid #e5e7eb; background: repeating-linear-gradient(to bottom, transparent 0, transparent 37px, #eef0f4 38px); }
+    .line-chart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .donut { width: 126px; height: 126px; margin: 28px auto 0; border-radius: 50%; background: conic-gradient(#606de0 0 38%, #7e58d8 38% 65%, #38b5a6 65% 83%, #f3a74c 83%); }
+    .donut::after { content: ""; display: block; width: 68px; height: 68px; margin: 29px; border-radius: 50%; background: white; }
+
+    .simple-page { height: 100%; overflow: auto; padding: 22px; background: white; }
+    .simple-title { margin: 0 0 16px; font-size: 16px; }
+    .progress-card, .change-card, .file-row { margin-bottom: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: white; }
+    .progress-card { display: flex; align-items: center; gap: 12px; }
+    .progress-check { display: grid; width: 27px; height: 27px; place-items: center; border-radius: 50%; color: var(--green); background: #e8f7f1; }
+    .progress-check svg { width: 15px; height: 15px; }
+    .progress-main { flex: 1; font-size: 13px; font-weight: 650; }
+    .progress-meta { margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 400; }
+    .progress-state { color: var(--green); font-size: 11px; }
+    .change-card h3 { margin: 0 0 5px; font-size: 13px; }
+    .change-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .file-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+    .file-row svg { width: 16px; height: 16px; color: var(--blue); }
+
+    .file-workspace { display: grid; height: 100%; grid-template-columns: minmax(0, 1fr) 210px; background: white; }
+    .file-tree { grid-column: 2; grid-row: 1; min-width: 0; overflow: auto; border-left: 1px solid var(--line); background: #fafafa; }
+    .file-tree-head { display: flex; align-items: center; justify-content: space-between; height: 42px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 650; }
+    .file-tree-actions { display: flex; gap: 2px; }
+    .file-tree-action { display: grid; width: 25px; height: 25px; place-items: center; border: 0; border-radius: 6px; color: #7d8086; background: transparent; }
+    .file-tree-action svg { width: 14px; height: 14px; }
+    .tree-list { padding: 8px; }
+    .tree-item { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: 6px; color: #4f5258; font-size: 11px; }
+    .tree-item.active { color: var(--ink); background: #e9e9e7; }
+    .tree-item svg { width: 14px; height: 14px; color: #df7042; }
+    .file-preview { display: grid; grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; grid-template-rows: 42px 38px minmax(0, 1fr); }
+    .file-preview-head { display: flex; align-items: center; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 650; }
+    .file-view-tabs { display: flex; align-items: center; gap: 15px; padding: 0 13px; border-bottom: 1px solid var(--line); font-size: 11px; }
+    .file-view-tab { height: 38px; padding-top: 12px; color: var(--muted); }
+    .file-view-tab.active { color: var(--blue); border-bottom: 2px solid var(--blue); }
+    .code-view { overflow: auto; padding: 13px 0; background: #fff; font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; line-height: 1.65; }
+    .code-line { display: grid; grid-template-columns: 42px minmax(0, 1fr); padding: 0 14px 0 0; }
+    .line-number { color: #a4a7ad; text-align: right; padding-right: 12px; user-select: none; }
+    .code-key { color: #c93450; }
+    .code-tag { color: #1976a3; }
+    .code-text { color: #30333a; white-space: pre; }
+
+    .prototype-note { position: fixed; right: 13px; bottom: 12px; z-index: 20; padding: 7px 10px; border: 1px solid #dedfdf; border-radius: 8px; color: #777a80; background: rgba(255,255,255,.9); font-size: 10px; pointer-events: none; }
+
+    @media (max-width: 1500px) {
+      :root { --left-width: 250px; --chat-width: 560px; }
+      .result-tab.active { padding: 0 9px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="workspace" id="workspace">
+    <aside class="sidebar">
+      <header class="sidebar-head">
+        <div class="factory-brand">
+          <span class="factory-logo"><svg viewBox="0 0 24 24"><path d="M13.4 2 5.8 13.1h5.1L9.8 22l8.4-12.3h-5.3L13.4 2Z"/></svg></span>
+          <span class="brand-text">软件工厂</span>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn search-action" type="button" aria-label="搜索对话">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+          </button>
+          <button class="icon-btn panel-toggle collapse-action" id="collapseSidebar" type="button" aria-label="折叠侧边栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="sidebar-main">
+        <button class="new-chat" id="newChat" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7"/><path d="m8 12 3 3 5-6M19 16v6M16 19h6"/></svg>
+          <span>新建对话</span>
+        </button>
+
+        <nav class="sidebar-nav">
+          <button class="sidebar-nav-item" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h6l2 2h10v11H3z"/></svg><span>项目</span>
+          </button>
+          <button class="sidebar-nav-item" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12v18H6z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>模板</span>
+          </button>
+          <button class="sidebar-nav-item" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg><span>收藏</span>
+          </button>
+        </nav>
+
+        <div class="divider"></div>
+        <div class="projects-head">
+          <span>项目</span>
+          <button class="add-project" type="button" aria-label="新建项目" title="新建项目">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="project-history">
+          <div class="project-group">
+            <button class="project-row" type="button">
+              <svg class="project-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 10 5 5 5-5"/></svg>
+              <span class="project-badge">数</span>
+              <span class="project-row-name">数据看板搭建与迭代优化</span>
+            </button>
+            <div class="conversation-list">
+              <button class="history-item active" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+                <span class="history-title">项目初始化</span>
+              </button>
+              <button class="history-item" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+                <span class="history-title">调整配色和指标</span>
+              </button>
+              <button class="history-item" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+                <span class="history-title">增加销售趋势分析</span>
+              </button>
+            </div>
+          </div>
+          <div class="project-group">
+            <button class="project-row" type="button">
+              <svg class="project-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 10 5 5 5-5"/></svg>
+              <span class="project-badge green">测</span>
+              <span class="project-row-name">测试11</span>
+            </button>
+            <div class="conversation-list">
+              <button class="history-item" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+                <span class="history-title">项目初始化</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="sidebar-foot">
+        <span class="avatar">L</span>
+        <span class="account-name">Local Dev</span>
+        <svg class="foot-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+      </footer>
+    </aside>
+
+    <main class="chat-panel">
+      <header class="chat-head">
+        <div class="project-name">数据看板搭建与迭代优化 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 10 5 5 5-5"/></svg></div>
+        <div class="chat-head-actions">
+          <button class="icon-btn panel-toggle result-toggle" id="toggleResult" type="button" aria-label="折叠右侧区域" title="折叠右侧区域"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+        </div>
+      </header>
+
+      <div class="chat-scroll" id="chatScroll">
+        <div class="chat-content" id="chatContent">
+          <div class="assistant-mark"><span class="mini-logo"><svg viewBox="0 0 24 24"><path d="M13.4 2 5.8 13.1h5.1L9.8 22l8.4-12.3h-5.3L13.4 2Z"/></svg></span>软件工厂</div>
+          <div class="message">
+            <p>数据看板初版已经完成，并完成了运行检查。</p>
+            <p>本次交付包括：</p>
+            <ul>
+              <li>总用户数、日活跃用户、转化率和总收入四项关键指标</li>
+              <li>用户增长、渠道分布和收入来源等数据图表</li>
+              <li>桌面端和移动端的自适应布局</li>
+              <li>数据刷新和更新时间提示</li>
+            </ul>
+            <p>你可以直接在右侧查看效果，也可以继续告诉我需要调整的内容。</p>
+
+            <div class="result-card">
+              <span class="result-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></span>
+              <span class="result-info"><span class="result-title">数据看板</span><span class="result-time">刚刚更新</span></span>
+            </div>
+
+            <div class="complete-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>本次调整已完成</div>
+
+            <div class="suggestion"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5"/></svg>增加日期筛选和数据导出功能<svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></div>
+            <div class="suggestion"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5"/></svg>连接真实业务数据<svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-area">
+        <div class="composer">
+          <textarea id="messageInput" placeholder="向软件工厂发送消息"></textarea>
+          <div class="composer-tools">
+            <div class="composer-left">
+              <button class="tool-round" type="button" aria-label="添加内容"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+            <div class="composer-right">
+              <button class="icon-btn" type="button" aria-label="语音输入"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
+              <button class="tool-round send-btn" id="sendMessage" type="button" aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <section class="result-panel">
+      <header class="result-head">
+        <nav class="result-tabs" aria-label="项目结果">
+          <button class="result-tab" type="button" data-tab="files" aria-label="文件" title="文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span>文件</span></button>
+          <button class="result-tab active" type="button" data-tab="preview" aria-label="预览" title="预览"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg><span>预览</span></button>
+          <button class="result-tab" type="button" data-tab="progress" aria-label="任务进度" title="任务进度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>任务进度</span></button>
+          <button class="result-tab" type="button" data-tab="addresses" aria-label="访问地址" title="访问地址"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"/></svg><span>访问地址</span></button>
+          <button class="result-tab" type="button" data-tab="changes" aria-label="待确认修改" title="待确认修改"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3v12M17 9v12"/><circle cx="7" cy="18" r="3"/><circle cx="17" cy="6" r="3"/></svg><span>待确认修改</span></button>
+          <button class="result-tab" type="button" data-tab="version" aria-label="当前版本" title="当前版本"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h6l2 2h10v11H3z"/><path d="M8 12h8M8 16h5"/></svg><span>当前版本</span></button>
+        </nav>
+        <div class="result-actions">
+          <button class="publish" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v6h14v-6"/></svg>发布</button>
+        </div>
+      </header>
+
+      <div class="result-body">
+        <div class="tab-page active" id="tab-preview">
+          <div class="preview-shell">
+            <div class="preview-toolbar">
+              <div class="device-group">
+                <button class="small-icon active" type="button" aria-label="桌面预览"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg></button>
+                <button class="small-icon" type="button" aria-label="手机预览"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></button>
+              </div>
+              <div class="address"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg><span>http://localhost:21000</span></div>
+              <button class="small-icon" type="button" aria-label="刷新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+              <button class="small-icon" type="button" aria-label="新窗口打开"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/></svg></button>
+            </div>
+            <div class="preview-stage">
+              <div class="app-preview">
+                <div class="preview-app-head"><div class="preview-app-title"><span class="chart-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></span>数据看板</div><button class="refresh" type="button">刷新数据</button></div>
+                <div class="dashboard">
+                  <div class="metric-grid">
+                    <div class="metric"><div class="metric-label">总用户数</div><div class="metric-value">12,458</div><div class="metric-change">↑ 12.5% 较上周</div></div>
+                    <div class="metric"><div class="metric-label">日活跃用户</div><div class="metric-value">3,847</div><div class="metric-change">↑ 8.3% 较昨日</div></div>
+                    <div class="metric"><div class="metric-label">转化率</div><div class="metric-value">24.6%</div><div class="metric-change down">↓ 2.1% 较上周</div></div>
+                    <div class="metric"><div class="metric-label">总收入</div><div class="metric-value">¥86.4k</div><div class="metric-change">↑ 15.8% 较上月</div></div>
+                  </div>
+                  <div class="chart-grid">
+                    <div class="chart-card"><div class="chart-title">用户增长趋势</div><div class="line-chart"><svg viewBox="0 0 500 155" preserveAspectRatio="none"><path d="M0 130 C50 122 63 108 105 113 S178 88 218 93 S276 55 330 68 S408 32 500 20" fill="none" stroke="#636cdd" stroke-width="3"/><path d="M0 130 C50 122 63 108 105 113 S178 88 218 93 S276 55 330 68 S408 32 500 20 L500 155 L0 155Z" fill="url(#fade)" opacity=".18"/><defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#636cdd"/><stop offset="1" stop-color="#636cdd" stop-opacity="0"/></linearGradient></defs></svg></div></div>
+                    <div class="chart-card"><div class="chart-title">渠道分布</div><div class="donut"></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-page" id="tab-progress">
+          <div class="simple-page"><h2 class="simple-title">项目进展</h2>
+            <div class="progress-card"><span class="progress-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg></span><div class="progress-main">整理页面结构<div class="progress-meta">已完成首页和数据展示区域</div></div><span class="progress-state">已完成</span></div>
+            <div class="progress-card"><span class="progress-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg></span><div class="progress-main">完善数据图表<div class="progress-meta">已加入趋势和渠道分布图表</div></div><span class="progress-state">已完成</span></div>
+            <div class="progress-card"><span class="progress-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg></span><div class="progress-main">检查运行效果<div class="progress-meta">桌面端和移动端检查通过</div></div><span class="progress-state">已完成</span></div>
+          </div>
+        </div>
+
+        <div class="tab-page" id="tab-changes">
+          <div class="simple-page"><h2 class="simple-title">待确认修改</h2>
+            <div class="change-card"><h3>完善数据看板首页</h3><p>增加四项关键指标、趋势图和渠道分布图，调整页面间距和响应式布局。</p></div>
+            <div class="change-card"><h3>增加数据刷新功能</h3><p>加入刷新操作和最近更新时间提示。</p></div>
+          </div>
+        </div>
+
+        <div class="tab-page" id="tab-addresses">
+          <div class="simple-page"><h2 class="simple-title">访问地址</h2>
+            <div class="change-card"><h3>数据看板</h3><p>http://localhost:21000</p></div>
+          </div>
+        </div>
+
+        <div class="tab-page" id="tab-version">
+          <div class="simple-page"><h2 class="simple-title">当前版本</h2>
+            <div class="file-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg>index.html</div>
+            <div class="file-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h6l2 2h10v11H3z"/></svg>assets</div>
+          </div>
+        </div>
+
+        <div class="tab-page" id="tab-files">
+          <div class="file-workspace">
+            <aside class="file-tree">
+              <div class="file-tree-head">
+                <span>文件</span>
+                <span class="file-tree-actions">
+                  <button class="file-tree-action" type="button" aria-label="上传文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v6h14v-6"/></svg></button>
+                  <button class="file-tree-action" type="button" aria-label="新建文件夹"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h6l2 2h10v11H3z"/><path d="M12 13h6M15 10v6"/></svg></button>
+                </span>
+              </div>
+              <div class="tree-list">
+                <div class="tree-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg>index.html</div>
+              </div>
+            </aside>
+            <section class="file-preview">
+              <div class="file-preview-head"><span>index.html</span><span></span></div>
+              <div class="file-view-tabs"><span class="file-view-tab">渲染</span><span class="file-view-tab active">源码</span><span class="file-view-tab">选择界面内容</span></div>
+              <div class="code-view">
+                <div class="code-line"><span class="line-number">1</span><span class="code-text"><span class="code-tag">&lt;!doctype html&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">2</span><span class="code-text"><span class="code-tag">&lt;html</span> lang=<span class="code-key">"zh-CN"</span><span class="code-tag">&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">3</span><span class="code-text">  <span class="code-tag">&lt;head&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">4</span><span class="code-text">    <span class="code-tag">&lt;meta</span> charset=<span class="code-key">"UTF-8"</span><span class="code-tag">&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">5</span><span class="code-text">    <span class="code-tag">&lt;title&gt;</span>数据看板<span class="code-tag">&lt;/title&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">6</span><span class="code-text">  <span class="code-tag">&lt;/head&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">7</span><span class="code-text">  <span class="code-tag">&lt;body&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">8</span><span class="code-text">    <span class="code-tag">&lt;main</span> class=<span class="code-key">"dashboard"</span><span class="code-tag">&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">9</span><span class="code-text">      <span class="code-tag">&lt;h1&gt;</span>数据看板<span class="code-tag">&lt;/h1&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">10</span><span class="code-text">    <span class="code-tag">&lt;/main&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">11</span><span class="code-text">  <span class="code-tag">&lt;/body&gt;</span></span></div>
+                <div class="code-line"><span class="line-number">12</span><span class="code-text"><span class="code-tag">&lt;/html&gt;</span></span></div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="prototype-note">交互原型：可折叠左栏、切换右侧导航</div>
+
+  <script>
+    const workspace = document.getElementById("workspace")
+    const collapseSidebar = document.getElementById("collapseSidebar")
+    const toggleResult = document.getElementById("toggleResult")
+    const resultTabs = document.querySelectorAll(".result-tab")
+    const tabPages = document.querySelectorAll(".tab-page")
+    const messageInput = document.getElementById("messageInput")
+    const sendMessage = document.getElementById("sendMessage")
+
+    collapseSidebar.addEventListener("click", () => {
+      workspace.classList.toggle("sidebar-collapsed")
+    })
+
+    toggleResult.addEventListener("click", () => {
+      const collapsed = workspace.classList.toggle("result-collapsed")
+      toggleResult.setAttribute("aria-label", collapsed ? "展开右侧区域" : "折叠右侧区域")
+      toggleResult.title = collapsed ? "展开右侧区域" : "折叠右侧区域"
+    })
+
+    document.querySelectorAll(".project-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        row.closest(".project-group").classList.toggle("closed")
+      })
+    })
+
+    resultTabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        resultTabs.forEach((item) => item.classList.remove("active"))
+        tabPages.forEach((page) => page.classList.remove("active"))
+        tab.classList.add("active")
+        document.getElementById(`tab-${tab.dataset.tab}`).classList.add("active")
+      })
+    })
+
+    document.querySelectorAll(".history-item").forEach((item) => {
+      item.addEventListener("click", () => {
+        document.querySelectorAll(".history-item").forEach((entry) => entry.classList.remove("active"))
+        item.classList.add("active")
+      })
+    })
+
+    messageInput.addEventListener("input", () => {
+      sendMessage.classList.toggle("ready", messageInput.value.trim().length > 0)
+    })
+  </script>
+</body>
+</html>

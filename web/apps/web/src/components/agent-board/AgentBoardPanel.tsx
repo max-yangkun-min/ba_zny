@@ -3,6 +3,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Archive,
+  ArrowLeft,
   ArrowUpRight,
   Bot,
   ChevronDown,
@@ -1459,6 +1460,17 @@ export function AgentBoardPanel({
             }
           >
             <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-7">
+              {isRouteTaskDetail ? (
+                <button
+                  type="button"
+                  className="mr-1 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  onClick={closeTaskDetail}
+                  title="返回任务进度"
+                >
+                  <ArrowLeft size={15} />
+                  返回任务进度
+                </button>
+              ) : null}
               <span className="truncate text-xs text-[hsl(var(--muted-foreground))]">
                 {getProjectDisplayName(project)}
               </span>

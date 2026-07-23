@@ -250,6 +250,7 @@ def test_change_routes_close_and_restore_are_idempotent(
     assert change.json()["lifecycle"] == "review"
     assert change.json()["revision"] == 2
     assert change.json()["head_sha"] == second_head
+    delivered_at = change.json()["delivered_at"]
     current_diff = client.get(
         f"{change_url}/diff",
         headers=headers,
@@ -264,6 +265,13 @@ def test_change_routes_close_and_restore_are_idempotent(
         if event.kind == "change_revision"
     ]
     assert len(revision_events) == 2
+    assert delivered_at == revision_events[-1].created_at
+    assert store.update_task(
+        task.id, project_id, title="更新任务标题但不改变交付时间"
+    ) is not None
+    refreshed_change = client.get(change_url, headers=headers)
+    assert refreshed_change.status_code == 200, refreshed_change.text
+    assert refreshed_change.json()["delivered_at"] == delivered_at
 
     comment = client.post(
         f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/comments",

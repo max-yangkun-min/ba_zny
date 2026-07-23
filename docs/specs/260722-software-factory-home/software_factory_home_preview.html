@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>软件工厂首页调整预览</title>
+  <style>
+    :root {
+      --blue: #2f6df6;
+      --blue-hover: #245ee4;
+      --blue-soft: #eaf1ff;
+      --ink: #181b22;
+      --muted: #737986;
+      --muted-2: #9aa0ab;
+      --line: #e1e4e9;
+      --line-soft: #eceef2;
+      --surface: #ffffff;
+      --canvas: #f6f7fa;
+      --sidebar: #f8f9fb;
+      --success: #12a87a;
+      --purple: #7c3aed;
+      --shadow: 0 8px 28px rgba(30, 41, 59, 0.07), 0 1px 2px rgba(30, 41, 59, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { height: 100%; }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      color: var(--ink);
+      background: var(--canvas);
+      font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, textarea { font: inherit; }
+    button { color: inherit; }
+
+    .app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      min-width: 1040px;
+    }
+
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 27px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      z-index: 5;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      display: grid;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      border-radius: 9px;
+      color: white;
+      background: linear-gradient(145deg, #4385ff, #1f5de0);
+      box-shadow: 0 4px 10px rgba(47, 109, 246, 0.22);
+    }
+    .brand-mark svg { width: 19px; height: 19px; fill: currentColor; }
+    .brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-env { margin-left: 4px; color: var(--muted-2); font-size: 10px; font-weight: 600; }
+
+    .account {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 38px;
+      padding: 0 10px 0 6px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: white;
+      font-size: 14px;
+    }
+    .avatar {
+      display: grid;
+      width: 28px;
+      height: 28px;
+      place-items: center;
+      border-radius: 8px;
+      color: #4670c8;
+      background: #edf3ff;
+      font-size: 12px;
+    }
+    .chevron { width: 13px; height: 13px; color: var(--muted); }
+
+    .sidebar {
+      position: relative;
+      display: flex;
+      min-height: 0;
+      flex-direction: column;
+      padding: 17px 12px 14px;
+      border-right: 1px solid var(--line);
+      background: var(--sidebar);
+    }
+
+    .sidebar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 36px;
+      padding: 0 3px 0 5px;
+      margin-bottom: 18px;
+    }
+    .sidebar-top .brand { gap: 9px; }
+    .sidebar-top .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      box-shadow: none;
+    }
+    .sidebar-top .brand-mark svg { width: 17px; height: 17px; }
+    .sidebar-top .brand-title { font-size: 15px; }
+    .sidebar-top .brand-env { font-size: 9px; }
+
+    .search {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 37px;
+      width: 100%;
+      padding: 0 12px;
+      border: 1px solid #dfe2e8;
+      border-radius: 9px;
+      color: var(--muted);
+      background: #f6f7f9;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .search:hover { color: var(--ink); border-color: #d2d6de; background: #f1f3f6; }
+    .search svg, .nav-item svg, .section-title svg { width: 16px; height: 16px; flex: 0 0 auto; }
+
+    .nav { display: grid; gap: 4px; margin-top: 12px; }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 36px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .nav-item:hover { background: #f5f7fa; }
+    .nav-item.active { color: var(--blue); background: #e9f1ff; font-weight: 600; }
+
+    .divider { height: 1px; margin: 14px 0; background: var(--line); }
+    .section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 30px;
+      padding: 0 10px;
+      border: 0;
+      color: #606672;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .section-title:hover { color: var(--ink); }
+    .section-title-left { display: flex; align-items: center; gap: 7px; }
+    .section-count { color: var(--muted-2); font-size: 11px; }
+    .favorite-chevron { width: 14px; height: 14px; transition: transform 160ms; }
+    .section-title[aria-expanded="false"] .favorite-chevron { transform: rotate(-90deg); }
+    .favorite-empty {
+      margin: 5px 0 4px;
+      padding: 17px 10px;
+      border: 1px dashed #dfe2e7;
+      border-radius: 8px;
+      color: #8a909a;
+      background: rgba(255, 255, 255, 0.55);
+      font-size: 11px;
+      line-height: 18px;
+      text-align: center;
+    }
+    .favorite-empty[hidden] { display: none; }
+    .recent-label { margin: 12px 10px 7px; color: var(--muted); font-size: 11px; font-weight: 600; }
+
+    .sidebar-projects { display: grid; gap: 2px; }
+    .side-project {
+      padding: 7px 9px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .side-project:hover { background: #f5f7fa; }
+    .side-project-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .side-icon {
+      display: grid;
+      width: 20px;
+      height: 20px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 6px;
+      color: white;
+      background: var(--blue);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .side-icon.green { background: #10b981; }
+    .side-project-name {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      font-size: 12px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .side-time { flex: 0 0 auto; color: var(--muted-2); font-size: 10px; }
+    .side-session {
+      margin: 5px 0 0 28px;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 11px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sidebar-spacer { flex: 1; }
+    .collapse {
+      display: grid;
+      width: 30px;
+      height: 30px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: #6f7682;
+      background: transparent;
+      cursor: pointer;
+    }
+    .collapse:hover { color: var(--ink); background: #eef0f4; }
+    .collapse svg { width: 16px; height: 16px; }
+
+    .sidebar-account {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      height: 42px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      cursor: pointer;
+    }
+    .sidebar-account:hover { background: #eef0f4; }
+    .sidebar-account .account-name { flex: 1; text-align: left; font-size: 13px; font-weight: 500; }
+    .sidebar-account .more { width: 16px; height: 16px; color: var(--muted); }
+
+    .search-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: grid;
+      place-items: start center;
+      padding-top: 96px;
+      background: rgba(24, 27, 34, 0.28);
+      backdrop-filter: blur(2px);
+    }
+    .search-modal[hidden] { display: none; }
+    .search-dialog {
+      width: 580px;
+      max-width: calc(100vw - 40px);
+      overflow: hidden;
+      border: 1px solid #dfe2e8;
+      border-radius: 14px;
+      background: white;
+      box-shadow: 0 22px 70px rgba(20, 27, 45, 0.2);
+    }
+    .search-dialog-input {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 54px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .search-dialog-input svg { width: 19px; height: 19px; color: var(--muted); }
+    .search-dialog-input input {
+      min-width: 0;
+      flex: 1;
+      border: 0;
+      outline: 0;
+      color: var(--ink);
+      background: transparent;
+      font-size: 14px;
+    }
+    .search-key { padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: #f7f8fa; font-size: 10px; }
+    .search-dialog-body { padding: 12px; }
+    .search-dialog-label { padding: 3px 6px 8px; color: var(--muted); font-size: 11px; font-weight: 600; }
+    .search-result {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 9px 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+    .search-result:hover { background: #f4f6f9; }
+    .search-result-icon { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; color: var(--blue); background: var(--blue-soft); font-size: 11px; font-weight: 700; }
+    .search-result-main { min-width: 0; flex: 1; }
+    .search-result-title { font-size: 13px; font-weight: 600; }
+    .search-result-meta { margin-top: 2px; color: var(--muted); font-size: 10px; }
+
+    .main {
+      min-width: 0;
+      overflow: auto;
+      background:
+        radial-gradient(circle at 50% 5%, rgba(47, 109, 246, 0.035), transparent 32%),
+        var(--canvas);
+    }
+
+    .content {
+      width: min(1180px, calc(100% - 80px));
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    .hero { text-align: center; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 999px;
+      color: var(--blue);
+      background: var(--blue-soft);
+      font-size: 12px;
+      font-weight: 650;
+    }
+    .eyebrow-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+    h1 { margin: 17px 0 0; font-size: 38px; line-height: 1.2; letter-spacing: -0.025em; }
+    .hero-copy { margin: 12px 0 0; color: var(--muted); font-size: 15px; }
+
+    .composer {
+      width: 760px;
+      max-width: 100%;
+      margin: 25px auto 0;
+      padding: 14px 14px 12px;
+      border: 1px solid #d9dde4;
+      border-radius: 18px;
+      background: white;
+      box-shadow: var(--shadow);
+      text-align: left;
+      transition: border-color 160ms, box-shadow 160ms;
+    }
+    .composer:focus-within {
+      border-color: rgba(47, 109, 246, 0.55);
+      box-shadow: 0 0 0 3px rgba(47, 109, 246, 0.09), var(--shadow);
+    }
+    .composer textarea {
+      display: block;
+      width: 100%;
+      height: 62px;
+      resize: none;
+      border: 0;
+      outline: 0;
+      color: var(--ink);
+      background: transparent;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .composer textarea::placeholder { color: #a3a8b2; }
+    .composer-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; }
+    .circle-button {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: white;
+      cursor: pointer;
+    }
+    .circle-button:hover { background: #f6f8fb; }
+    .circle-button svg { width: 18px; height: 18px; }
+    .composer-right { display: flex; align-items: center; gap: 9px; }
+    .voice-button {
+      display: grid;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      color: #8c929d;
+      background: transparent;
+      cursor: pointer;
+    }
+    .voice-button:hover { color: var(--ink); background: #f3f5f8; }
+    .voice-button svg { width: 17px; height: 17px; }
+    .project-select {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: white;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .project-select svg { width: 14px; height: 14px; }
+    .send {
+      display: grid;
+      width: 39px;
+      height: 39px;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      color: white;
+      background: #bdd0ff;
+      cursor: default;
+      transition: 160ms;
+    }
+    .send.ready { background: var(--blue); cursor: pointer; box-shadow: 0 5px 12px rgba(47, 109, 246, 0.25); }
+    .send.ready:hover { background: var(--blue-hover); }
+    .send svg { width: 18px; height: 18px; }
+
+    .scenes {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin: 16px auto 0;
+    }
+    .scene {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 34px;
+      padding: 0 12px 0 9px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: #626975;
+      background: rgba(255, 255, 255, 0.88);
+      font-size: 13px;
+      cursor: pointer;
+      transition: 150ms;
+    }
+    .scene:hover { border-color: #c9d8fb; color: var(--blue); background: white; transform: translateY(-1px); }
+    .scene-icon {
+      display: grid;
+      width: 21px;
+      height: 21px;
+      place-items: center;
+      border-radius: 6px;
+      color: var(--blue);
+      background: var(--blue-soft);
+    }
+    .scene-icon svg { width: 13px; height: 13px; }
+
+    .section { margin-top: 44px; }
+    .section.waiting-section { margin-top: 34px; }
+    .waiting-section .section-head,
+    .waiting-list {
+      width: 760px;
+      max-width: 100%;
+      margin-right: auto;
+      margin-left: auto;
+    }
+    .waiting-list { display: grid; gap: 9px; }
+    .section-head { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 15px; }
+    .section-title-main { margin: 0; font-size: 18px; letter-spacing: -0.015em; }
+    .section-desc { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+    .section-tools { display: flex; align-items: center; gap: 8px; }
+    .text-link {
+      border: 0;
+      color: var(--blue);
+      background: none;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .arrow-button {
+      display: grid;
+      width: 32px;
+      height: 32px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: white;
+      cursor: pointer;
+    }
+    .arrow-button:disabled { color: #c4c8d0; background: #f8f9fa; cursor: default; }
+    .arrow-button:not(:disabled):hover { border-color: #c9d8fb; color: var(--blue); }
+    .arrow-button svg { width: 15px; height: 15px; }
+
+    .waiting-card {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-height: 68px;
+      padding: 12px 14px;
+      border: 1px solid #dce5fa;
+      border-radius: 13px;
+      background: linear-gradient(90deg, #ffffff, #f7f9ff);
+    }
+    .waiting-icon {
+      display: grid;
+      width: 38px;
+      height: 38px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 10px;
+      color: var(--blue);
+      background: var(--blue-soft);
+    }
+    .waiting-icon svg { width: 19px; height: 19px; }
+    .waiting-info { min-width: 0; flex: 1; }
+    .waiting-title { overflow: hidden; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .waiting-copy { margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .waiting-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 32px;
+      padding: 0 11px;
+      border: 1px solid #cad9fb;
+      border-radius: 8px;
+      color: var(--blue);
+      background: white;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .waiting-action:hover { border-color: var(--blue); background: #f8faff; }
+    .waiting-action svg { width: 13px; height: 13px; }
+
+    .project-viewport { overflow: hidden; }
+    .project-track {
+      display: flex;
+      gap: 13px;
+      overflow-x: auto;
+      scroll-behavior: smooth;
+      scrollbar-width: none;
+      scroll-snap-type: x mandatory;
+    }
+    .project-track::-webkit-scrollbar { display: none; }
+    .project-card {
+      min-width: calc((100% - 39px) / 4);
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: white;
+      scroll-snap-align: start;
+      cursor: pointer;
+      transition: 160ms;
+    }
+    .project-card:hover { border-color: #cbd8f7; box-shadow: 0 8px 24px rgba(30, 41, 59, 0.07); transform: translateY(-2px); }
+    .project-top { display: flex; align-items: center; gap: 10px; }
+    .project-icon {
+      display: grid;
+      width: 35px;
+      height: 35px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 10px;
+      color: white;
+      background: var(--blue);
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .project-icon.green { background: #10a77a; }
+    .project-icon.violet { background: #7548ea; }
+    .project-icon.orange { background: #f06a13; }
+    .project-icon.cyan { background: #0898bd; }
+    .project-name { overflow: hidden; font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .project-code { margin-top: 2px; color: var(--muted-2); font-size: 11px; }
+    .project-desc {
+      height: 40px;
+      margin: 13px 0 12px;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 20px;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    .project-bottom { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+    .status { display: inline-flex; align-items: center; gap: 5px; color: var(--purple); font-size: 11px; font-weight: 600; }
+    .status.review { color: var(--success); }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .project-time { color: var(--muted-2); font-size: 11px; }
+
+    .templates-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .template-card {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: white;
+      cursor: pointer;
+      transition: 160ms;
+    }
+    .template-card:hover { border-color: #cbd8f7; box-shadow: 0 8px 24px rgba(30, 41, 59, 0.07); transform: translateY(-2px); }
+    .template-cover {
+      position: relative;
+      height: 100px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #f0f4ff, #e6efff);
+    }
+    .template-cover.green { background: linear-gradient(135deg, #eefaf6, #ddf6ed); }
+    .template-cover.purple { background: linear-gradient(135deg, #f4f0ff, #ebe3ff); }
+    .mock-window {
+      position: absolute;
+      right: 26px;
+      bottom: -10px;
+      width: 155px;
+      height: 82px;
+      padding: 10px;
+      border: 1px solid rgba(255,255,255,.86);
+      border-radius: 10px 10px 0 0;
+      background: rgba(255,255,255,.88);
+      box-shadow: 0 8px 26px rgba(63, 91, 151, .13);
+    }
+    .mock-bar { width: 52%; height: 6px; border-radius: 3px; background: #c7d7fb; }
+    .mock-row { display: flex; gap: 6px; margin-top: 10px; }
+    .mock-block { width: 33%; height: 40px; border-radius: 6px; background: #edf2fd; }
+    .template-glyph { position: absolute; left: 24px; top: 27px; color: var(--blue); font-size: 29px; font-weight: 800; }
+    .template-body { padding: 14px 15px 15px; }
+    .template-title { font-size: 14px; font-weight: 700; }
+    .template-copy { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 19px; }
+
+    .hint {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      padding: 9px 12px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--muted);
+      background: rgba(255,255,255,.94);
+      box-shadow: 0 5px 18px rgba(30,41,59,.08);
+      font-size: 11px;
+      pointer-events: none;
+    }
+
+    @media (max-width: 1420px) {
+      .content { width: calc(100% - 56px); }
+      .project-card { min-width: calc((100% - 26px) / 3); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M13.4 2 5.8 13.1h5.1L9.8 22l8.4-12.3h-5.3L13.4 2Z"/></svg>
+          </span>
+          <span class="brand-title">软件工厂</span>
+          <span class="brand-env">DEV</span>
+        </div>
+        <button class="collapse" type="button" aria-label="收起侧边栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
+
+      <button class="search" id="openSearch" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <span>搜索</span>
+      </button>
+
+      <nav class="nav">
+        <button class="nav-item active" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg>
+          首页
+        </button>
+        <button class="nav-item" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+          项目
+        </button>
+        <button class="nav-item" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12v18H6z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+          模板
+        </button>
+      </nav>
+
+      <div class="divider"></div>
+
+      <button class="section-title" id="favoriteToggle" type="button" aria-expanded="true">
+        <span class="section-title-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
+          收藏
+        </span>
+        <svg class="favorite-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 10 5 5 5-5"/></svg>
+      </button>
+      <div class="favorite-empty" id="favoriteContent">收藏您经常使用的聊天和项目。</div>
+
+      <div class="recent-label">最近项目</div>
+      <div class="sidebar-projects">
+        <div class="side-project">
+          <div class="side-project-main">
+            <span class="side-icon">数</span>
+            <span class="side-project-name">数据看板搭建与迭代优化</span>
+            <span class="side-time">6 分钟前</span>
+          </div>
+          <div class="side-session">▱ 数据看板搭建与迭代...</div>
+        </div>
+        <div class="side-project">
+          <div class="side-project-main">
+            <span class="side-icon green">测</span>
+            <span class="side-project-name">测试11</span>
+            <span class="side-time">20 天前</span>
+          </div>
+          <div class="side-session">▱ 项目初始化</div>
+        </div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+      <button class="sidebar-account" type="button">
+        <span class="avatar">L</span>
+        <span class="account-name">Local Dev</span>
+        <svg class="more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+      </button>
+    </aside>
+
+    <main class="main">
+      <div class="content">
+        <section class="hero">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>由智能体驱动 · 描述即生成</div>
+          <h1>你想搭建什么？</h1>
+          <p class="hero-copy">用一句话描述你的想法，或挑一个模板改一改 —— 剩下的交给智能体。</p>
+
+          <div class="composer">
+            <textarea id="prompt" aria-label="输入消息" placeholder="输入消息... Enter 发送，Shift+Enter 换行，/ 调用技能，@ 引用文件"></textarea>
+            <div class="composer-actions">
+              <button class="circle-button" type="button" aria-label="添加内容">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <div class="composer-right">
+                <button class="voice-button" type="button" aria-label="语音输入">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"/></svg>
+                </button>
+                <button class="send" id="sendButton" type="button" aria-label="发送">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="scenes" aria-label="快捷场景">
+            <button class="scene" type="button" data-prompt="值班排班系统">
+              <span class="scene-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg></span>
+              值班排班系统
+            </button>
+            <button class="scene" type="button" data-prompt="巡检工单">
+              <span class="scene-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l2 2 4-4"/><path d="M5 3h14v18H5z"/></svg></span>
+              巡检工单
+            </button>
+            <button class="scene" type="button" data-prompt="客户管理 CRM">
+              <span class="scene-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 11h5M18.5 8.5v5"/></svg></span>
+              客户管理 CRM
+            </button>
+            <button class="scene" type="button" data-prompt="数据看板">
+              <span class="scene-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+              数据看板
+            </button>
+          </div>
+        </section>
+
+        <section class="section waiting-section" aria-labelledby="waiting-heading">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title-main" id="waiting-heading">等待我处理</h2>
+            </div>
+            <button class="text-link" type="button">查看全部</button>
+          </div>
+          <div class="waiting-list">
+            <div class="waiting-card">
+              <span class="waiting-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              </span>
+              <div class="waiting-info">
+                <div class="waiting-title">数据看板搭建与迭代优化</div>
+                <div class="waiting-copy">3 个变更待评审</div>
+              </div>
+              <button class="waiting-action" type="button">
+                去处理
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="recent-heading">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title-main" id="recent-heading">最近项目</h2>
+              <p class="section-desc">继续上次的工作</p>
+            </div>
+            <div class="section-tools">
+              <button class="text-link" type="button">查看全部</button>
+              <button class="arrow-button" id="projectPrev" type="button" aria-label="上一组项目" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+              </button>
+              <button class="arrow-button" id="projectNext" type="button" aria-label="下一组项目">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="project-viewport">
+            <div class="project-track" id="projectTrack">
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon">数</span><div><div class="project-name">数据看板搭建与迭代优化</div><div class="project-code">p-38</div></div></div>
+                <p class="project-desc">帮我做一个数据看板，先搭好可运行版本，再根据使用反馈继续完善。</p>
+                <div class="project-bottom"><span class="status"><span class="status-dot"></span>待启动</span><span class="project-time">7 分钟前</span></div>
+              </article>
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon green">测</span><div><div class="project-name">测试11</div><div class="project-code">测试11</div></div></div>
+                <p class="project-desc">暂无项目描述。</p>
+                <div class="project-bottom"><span class="status"><span class="status-dot"></span>待启动</span><span class="project-time">20 天前</span></div>
+              </article>
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon orange">测</span><div><div class="project-name">测试10</div><div class="project-code">测试10</div></div></div>
+                <p class="project-desc">暂无项目描述。</p>
+                <div class="project-bottom"><span class="status"><span class="status-dot"></span>待启动</span><span class="project-time">20 天前</span></div>
+              </article>
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon violet">测</span><div><div class="project-name">测试3</div><div class="project-code">测试3</div></div></div>
+                <p class="project-desc">暂无项目描述。</p>
+                <div class="project-bottom"><span class="status review"><span class="status-dot"></span>1 个待评审</span><span class="project-time">20 天前</span></div>
+              </article>
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon cyan">测</span><div><div class="project-name">测试2</div><div class="project-code">测试2</div></div></div>
+                <p class="project-desc">暂无项目描述。</p>
+                <div class="project-bottom"><span class="status review"><span class="status-dot"></span>1 个待评审</span><span class="project-time">20 天前</span></div>
+              </article>
+              <article class="project-card">
+                <div class="project-top"><span class="project-icon green">日</span><div><div class="project-name">日记网站</div><div class="project-code">日记网站</div></div></div>
+                <p class="project-desc">开发一个简单的日记网站，不需要登录，有前后端。</p>
+                <div class="project-bottom"><span class="status"><span class="status-dot"></span>待启动</span><span class="project-time">22 天前</span></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="template-heading">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title-main" id="template-heading">从模板开始</h2>
+              <p class="section-desc">挑一个改一改，让智能体帮你补齐剩下的。</p>
+            </div>
+            <button class="text-link" type="button">查看全部模板</button>
+          </div>
+          <div class="templates-grid">
+            <article class="template-card">
+              <div class="template-cover"><span class="template-glyph">数</span><div class="mock-window"><div class="mock-bar"></div><div class="mock-row"><div class="mock-block"></div><div class="mock-block"></div><div class="mock-block"></div></div></div></div>
+              <div class="template-body"><div class="template-title">数据看板</div><p class="template-copy">用清晰的图表展示关键数据和变化趋势。</p></div>
+            </article>
+            <article class="template-card">
+              <div class="template-cover green"><span class="template-glyph" style="color:#10a77a">客</span><div class="mock-window"><div class="mock-bar" style="background:#b9e7d7"></div><div class="mock-row"><div class="mock-block" style="background:#e5f6f0"></div><div class="mock-block" style="background:#e5f6f0"></div><div class="mock-block" style="background:#e5f6f0"></div></div></div></div>
+              <div class="template-body"><div class="template-title">客户管理 CRM</div><p class="template-copy">集中管理客户信息、跟进记录和销售进展。</p></div>
+            </article>
+            <article class="template-card">
+              <div class="template-cover purple"><span class="template-glyph" style="color:#7548ea">班</span><div class="mock-window"><div class="mock-bar" style="background:#d7c9fa"></div><div class="mock-row"><div class="mock-block" style="background:#f0ebfd"></div><div class="mock-block" style="background:#f0ebfd"></div><div class="mock-block" style="background:#f0ebfd"></div></div></div></div>
+              <div class="template-body"><div class="template-title">值班排班系统</div><p class="template-copy">安排值班计划并快速查看人员和班次。</p></div>
+            </article>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="search-modal" id="searchModal" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="搜索">
+      <div class="search-dialog-input">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <input id="searchInput" type="text" placeholder="搜索项目、会话、模板...">
+        <span class="search-key">Esc</span>
+      </div>
+      <div class="search-dialog-body">
+        <div class="search-dialog-label">最近访问</div>
+        <button class="search-result" type="button">
+          <span class="search-result-icon">数</span>
+          <span class="search-result-main"><span class="search-result-title">数据看板搭建与迭代优化</span><span class="search-result-meta">项目 · 6 分钟前</span></span>
+        </button>
+        <button class="search-result" type="button">
+          <span class="search-result-icon">测</span>
+          <span class="search-result-main"><span class="search-result-title">测试11</span><span class="search-result-meta">项目 · 20 天前</span></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint">交互原型：快捷场景可填入输入框，最近项目可横向浏览</div>
+
+  <script>
+    const promptInput = document.getElementById("prompt")
+    const sendButton = document.getElementById("sendButton")
+    const projectTrack = document.getElementById("projectTrack")
+    const prevButton = document.getElementById("projectPrev")
+    const nextButton = document.getElementById("projectNext")
+    const favoriteToggle = document.getElementById("favoriteToggle")
+    const favoriteContent = document.getElementById("favoriteContent")
+    const openSearch = document.getElementById("openSearch")
+    const searchModal = document.getElementById("searchModal")
+    const searchInput = document.getElementById("searchInput")
+
+    function updateSendButton() {
+      sendButton.classList.toggle("ready", promptInput.value.trim().length > 0)
+    }
+
+    document.querySelectorAll(".scene").forEach((button) => {
+      button.addEventListener("click", () => {
+        promptInput.value = button.dataset.prompt
+        promptInput.focus()
+        updateSendButton()
+      })
+    })
+
+    promptInput.addEventListener("input", updateSendButton)
+
+    favoriteToggle.addEventListener("click", () => {
+      const expanded = favoriteToggle.getAttribute("aria-expanded") === "true"
+      favoriteToggle.setAttribute("aria-expanded", String(!expanded))
+      favoriteContent.hidden = expanded
+    })
+
+    function closeSearchDialog() {
+      searchModal.hidden = true
+      openSearch.focus()
+    }
+
+    openSearch.addEventListener("click", () => {
+      searchModal.hidden = false
+      searchInput.focus()
+    })
+
+    searchModal.addEventListener("click", (event) => {
+      if (event.target === searchModal) closeSearchDialog()
+    })
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !searchModal.hidden) closeSearchDialog()
+    })
+
+    function updateProjectArrows() {
+      const maxScroll = projectTrack.scrollWidth - projectTrack.clientWidth
+      prevButton.disabled = projectTrack.scrollLeft < 8
+      nextButton.disabled = projectTrack.scrollLeft > maxScroll - 8
+    }
+
+    prevButton.addEventListener("click", () => {
+      projectTrack.scrollBy({ left: -projectTrack.clientWidth * 0.78, behavior: "smooth" })
+    })
+
+    nextButton.addEventListener("click", () => {
+      projectTrack.scrollBy({ left: projectTrack.clientWidth * 0.78, behavior: "smooth" })
+    })
+
+    projectTrack.addEventListener("scroll", updateProjectArrows, { passive: true })
+    window.addEventListener("resize", updateProjectArrows)
+    updateProjectArrows()
+  </script>
+</body>
+</html>

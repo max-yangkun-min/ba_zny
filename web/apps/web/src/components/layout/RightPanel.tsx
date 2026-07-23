@@ -15,7 +15,12 @@ import {
 import { extractLatestPlanMessages } from "@/agent/components/plan"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
+  Clock3,
   FileText,
+  FolderGit2,
+  GitPullRequest,
+  Link2,
+  Monitor,
   PanelRightOpen,
   Upload,
   Trash2,
@@ -153,16 +158,77 @@ function TabBar({
   )
 }
 
+const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
+  files: FileText,
+  "vibe-preview": Monitor,
+  board: Clock3,
+  "vibe-access": Link2,
+  changes: GitPullRequest,
+  "current-version": FolderGit2,
+}
+
+function WorkspaceTabBar({
+  tabs,
+  tab,
+  setTab,
+  unreadTabs,
+  actions,
+}: {
+  tabs: [string, string][]
+  tab: string
+  setTab: (tab: string) => void
+  unreadTabs?: string[]
+  actions?: ReactNode
+}) {
+  return (
+    <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {tabs.map(([id, label]) => {
+          const Icon = WORKSPACE_TAB_ICONS[id] ?? FileText
+          const active = tab === id
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-all ${
+                active
+                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 font-medium text-[hsl(var(--foreground))] shadow-sm"
+                  : "w-9 border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              }`}
+              title={label}
+              aria-label={label}
+            >
+              <Icon size={16} />
+              {active ? <span>{label}</span> : null}
+              {unreadTabs?.includes(id) ? (
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-violet-500" />
+              ) : null}
+            </button>
+          )
+        })}
+      </div>
+      {actions ? <div className="flex shrink-0 items-center">{actions}</div> : null}
+    </div>
+  )
+}
+
 export function RightPanel({
   extraTabs,
   showAppDevBoard = true,
   sessionId,
   compactLayout = false,
+  workspaceMode = false,
+  workspaceInitialTab,
+  workspaceTabActivationId = 0,
 }: {
   extraTabs?: ExtraTab[]
   showAppDevBoard?: boolean
   sessionId?: string | null
   compactLayout?: boolean
+  workspaceMode?: boolean
+  workspaceInitialTab?: string
+  workspaceTabActivationId?: number
 } = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
@@ -185,6 +251,18 @@ export function RightPanel({
   const projectFileLastOpRef = useRef<Map<string, string>>(new Map())
   const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
   const tab = localTab ?? routedStoreTab
+  const setTabState = useCallback(
+    (next: string) => {
+      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
+      if (knownTabs.includes(next)) {
+        setLocalTab(null)
+        setStoreTab(next as ActiveRightTab)
+      } else {
+        setLocalTab(next)
+      }
+    },
+    [setStoreTab],
+  )
   const setTab = useCallback(
     (next: string) => {
       const hasUnread = useUiStore.getState().rightPanelUnreadTabs.includes(next)
@@ -200,15 +278,9 @@ export function RightPanel({
           activateLatestUnreadArtifact()
         }
       }
-      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
-      if (knownTabs.includes(next)) {
-        setLocalTab(null)
-        setStoreTab(next as ActiveRightTab)
-      } else {
-        setLocalTab(next)
-      }
+      setTabState(next)
     },
-    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setRightPanelAutoJump, setStoreTab],
+    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setRightPanelAutoJump, setTabState],
   )
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
@@ -397,8 +469,12 @@ export function RightPanel({
         result.push(["vibe-board", "看板（任务进度）"])
       }
     }
-    return result
-  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror])
+    if (!workspaceMode) return result
+    const byId = new Map(result)
+    return ["vibe-preview", "files", "board", "changes", "current-version"]
+      .filter((id) => byId.has(id))
+      .map((id) => [id, byId.get(id)!])
+  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, workspaceMode])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -406,6 +482,12 @@ export function RightPanel({
     if (validTabs.includes(tab)) return tab
     return validTabs[0] ?? "preview"
   }, [tab, tabs])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activation id intentionally retriggers the requested tab
+  useEffect(() => {
+    if (!workspaceInitialTab) return
+    setTabState(workspaceInitialTab)
+  }, [setTabState, workspaceInitialTab, workspaceTabActivationId])
 
   // 普通聊天会话用图标页签顶栏；软件工厂 / 技能测试保留原有动态页签。
   const isPlainChat = Boolean(activeSessionId) && !isAppDev && !hasSkillTest && !hasExtraTabs
@@ -518,10 +600,12 @@ export function RightPanel({
             }
             getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
           }}
-          className={`my-1.5 flex items-center gap-1 rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`my-1.5 flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
             isAppDevPublished
               ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
-              : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
+              : workspaceMode
+                ? "bg-[#18181b] text-white hover:bg-black"
+                : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
           }`}
         >
           {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
@@ -569,7 +653,11 @@ export function RightPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
-      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
+      {workspaceMode ? (
+        <WorkspaceTabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
+      ) : (
+        <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
+      )}
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
