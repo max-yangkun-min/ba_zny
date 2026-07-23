@@ -345,10 +345,11 @@ class EngineConfig(BaseSettings):
         ),
     )
     sandbox_browser_mirror_enabled: bool = Field(
-        default=False,
+        default=True,
         description=(
             "浏览器镜像功能总开关：开启后沙盒创建时注入并启动 browserd、放宽 seccomp，"
-            "前端可实时围观并接管沙盒内浏览器。默认关闭，对现有行为零影响。"
+            "前端可实时围观并接管沙盒内浏览器。默认开启；daemon 运行时会话无 Docker 沙盒/browserd，"
+            "本开关对其不生效。"
         ),
         validation_alias=AliasChoices(
             "BLADE_SANDBOX_BROWSER_MIRROR_ENABLED",
