@@ -56,9 +56,11 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    workspace_root: str | None = None
     runtime_home: str | None = None
     path_namespace: PathNamespace = "sandbox"
     cwd_resolver: Callable[[], str] | None = None
+    workspace_root_resolver: Callable[[], str] | None = None
     tool_call_id: str | None = None
     max_turns: int | None = None
     trace_context: dict[str, str] | None = None
@@ -76,7 +78,17 @@ class ToolCallContext:
     def with_current_cwd(self, *, tool_call_id: str | None = None) -> ToolCallContext:
         """Snapshot the authoritative cwd immediately before one tool call."""
         current = self.cwd_resolver() if self.cwd_resolver is not None else self.cwd
-        return replace(self, cwd=current, tool_call_id=tool_call_id)
+        workspace_root = (
+            self.workspace_root_resolver()
+            if self.workspace_root_resolver is not None
+            else self.workspace_root
+        )
+        return replace(
+            self,
+            cwd=current,
+            workspace_root=workspace_root,
+            tool_call_id=tool_call_id,
+        )
 
 
 @dataclass(frozen=True, slots=True)

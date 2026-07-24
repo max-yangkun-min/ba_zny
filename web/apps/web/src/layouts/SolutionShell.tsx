@@ -4,7 +4,10 @@ import type { ReactNode } from "react"
 import { useEffect, useMemo } from "react"
 import { Redirect, useParams } from "wouter"
 import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
-import { fetchAppDevBoardProject } from "@/components/layout/AppDevBoardPanel"
+import {
+  appDevBoardProjectQueryKey,
+  fetchAppDevBoardProject,
+} from "@/components/layout/app-dev-board-project"
 
 type FileSourceSolutionInfo = {
   solution_id?: string
@@ -129,7 +132,7 @@ function AppDevProjectRedirect({
   fallback: ReactNode
 }) {
   const projectQuery = useQuery({
-    queryKey: ["app-dev", "board-project", sessionId],
+    queryKey: appDevBoardProjectQueryKey(sessionId),
     queryFn: () => fetchAppDevBoardProject(sessionId),
     enabled: Boolean(sessionId),
     staleTime: 60_000,

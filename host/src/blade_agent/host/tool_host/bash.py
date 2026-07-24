@@ -60,7 +60,7 @@ def _resolve_cwd(
     raw = str(value or context.cwd or ".")
     return resolve_tool_path(
         raw,
-        user_workspace=context.cwd,
+        user_workspace=context.workspace_root or context.cwd,
         runtime_home=context.runtime_home,
         path_namespace=context.path_namespace,
     )
@@ -354,7 +354,7 @@ class BashToolProvider:
             cwd = _resolve_cwd(arguments.get("cwd"), context)
             root_cwd = resolve_tool_path(
                 context.cwd,
-                user_workspace=context.cwd,
+                user_workspace=context.workspace_root or context.cwd,
                 runtime_home=context.runtime_home,
                 path_namespace=context.path_namespace,
             )

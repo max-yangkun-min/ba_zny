@@ -187,6 +187,7 @@ class ChatOrchestrator:
         workspace_leases: WorkspaceLeaseRegistry | None = None,
         workspace_context_resolver: Callable[[str], WorkspaceRuntimeContext]
         | None = None,
+        workspace_runtime_rebinder: Callable[[str], bool] | None = None,
         session_skill_root_resolver: Callable[[str], Path] | None = None,
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
     ) -> None:
@@ -194,6 +195,7 @@ class ChatOrchestrator:
         self._session_llm_factory = session_llm_factory
         self._workspace_leases = workspace_leases or WorkspaceLeaseRegistry()
         self._workspace_context_resolver = workspace_context_resolver
+        self._workspace_runtime_rebinder = workspace_runtime_rebinder
         self._session_skill_root_resolver = session_skill_root_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
         self._profile = profile
@@ -935,11 +937,8 @@ class ChatOrchestrator:
                     current.host_path,
                     runtime_binding=current.lease_binding,
                 )
-            rebind_runtime = getattr(
-                self._command_runner, "rebind_cached_runtime", None
-            )
-            if callable(rebind_runtime):
-                rebind_runtime(request.session_id)
+            if self._workspace_runtime_rebinder is not None:
+                self._workspace_runtime_rebinder(request.session_id)
 
         async def _call_agent_loop(history: list[dict[str, Any]]) -> Any:
             llm_request_hooks: list[LlmRequestHook] = []
@@ -963,6 +962,12 @@ class ChatOrchestrator:
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd
 
+            def _current_workspace_root() -> str:
+                current = self._workspace_context(request.session_id)
+                if current.path_namespace == "native":
+                    return current.tool_cwd
+                return str(current.host_path)
+
             workspace_context = self._workspace_context(request.session_id)
             return await agent_loop(
                 llm=session_llm,
@@ -976,9 +981,11 @@ class ChatOrchestrator:
                     session_id=request.session_id,
                     loop_name="root",
                     cwd=_current_tool_cwd(),
+                    workspace_root=_current_workspace_root(),
                     runtime_home=workspace_context.runtime_home,
                     path_namespace=workspace_context.path_namespace,
                     cwd_resolver=_current_tool_cwd,
+                    workspace_root_resolver=_current_workspace_root,
                     max_turns=effective_max_turns,
                     trace_context=tracing_headers,
                     event_handler=handler,

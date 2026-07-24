@@ -423,7 +423,7 @@ class SkillKernel:
             context.session_id,
             context.cwd,
         )
-        current = Path(context.cwd).resolve()
+        current = Path(context.workspace_root or context.cwd).resolve()
         for candidate in (current, *current.parents):
             if (candidate / ".agent").exists() or (candidate / ".agents").exists():
                 return candidate

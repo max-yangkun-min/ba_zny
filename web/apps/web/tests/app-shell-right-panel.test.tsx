@@ -1,0 +1,91 @@
+import { renderToStaticMarkup } from "react-dom/server"
+import type { ReactNode } from "react"
+import { describe, expect, it, vi } from "vitest"
+
+const uiState = vi.hoisted(() => ({
+  rightPanelCollapsed: true,
+  setRightPanelCollapsed: vi.fn(),
+  artifacts: [],
+  upsertArtifact: vi.fn(),
+  removeArtifactByKey: vi.fn(),
+}))
+
+vi.mock("@/agent", () => ({
+  useChatStore: (selector: (state: { messages: Record<string, never[]> }) => unknown) =>
+    selector({ messages: {} }),
+  useSessionStore: (selector: (state: { activeSessionId: string }) => unknown) =>
+    selector({ activeSessionId: "session-1" }),
+  useUiStore: (selector: (state: typeof uiState) => unknown) => selector(uiState),
+}))
+
+vi.mock("@/stores/config-store", () => ({
+  useConfigStore: (selector: (state: { browserUrl: string }) => unknown) =>
+    selector({ browserUrl: "" }),
+}))
+
+vi.mock("@/hooks/use-media-query", () => ({
+  useMediaQuery: () => false,
+}))
+
+vi.mock("../src/components/layout/use-session-layout-controller", () => ({
+  useSessionLayoutController: () => ({
+    sidebarMode: "expanded",
+    handleSidebarModeChange: vi.fn(),
+    handleRightPanelCollapsedChange: vi.fn(),
+  }),
+}))
+
+vi.mock("../src/components/layout/CenterPanel", () => ({
+  CenterPanel: () => <div data-testid="center-panel" />,
+}))
+
+vi.mock("../src/components/layout/RightPanel", () => ({
+  RightPanel: () => <div data-testid="right-panel" />,
+}))
+
+vi.mock("../src/components/layout/SessionTitleBar", () => ({
+  SessionTitleBar: () => <div />,
+}))
+
+vi.mock("../src/components/layout/UnifiedHeader", () => ({
+  UnifiedHeader: () => <div />,
+}))
+
+vi.mock("../src/components/layout/UnifiedShell", () => ({
+  UnifiedShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}))
+
+vi.mock("react-resizable-panels", () => ({
+  Panel: ({ children, id }: { children: ReactNode; id: string }) => (
+    <section data-panel-id={id}>{children}</section>
+  ),
+  PanelGroup: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+  PanelResizeHandle: ({ disabled, tabIndex }: { disabled?: boolean; tabIndex?: number }) => (
+    <div data-disabled={disabled} tabIndex={tabIndex} />
+  ),
+}))
+
+import { AppShell } from "../src/components/layout/AppShell"
+
+describe("AppShell right panel", () => {
+  it("keeps the desktop file panel mounted while it is collapsed", () => {
+    const html = renderToStaticMarkup(<AppShell />)
+
+    expect(html).toContain('data-panel-id="chat-route-right"')
+    expect(html).not.toContain('data-testid="right-panel"')
+    expect(html).toContain('data-disabled="true"')
+    expect(html).toContain('tabindex="-1"')
+  })
+
+  it("renders the file area after expanding the mounted panel", () => {
+    uiState.rightPanelCollapsed = false
+
+    const html = renderToStaticMarkup(<AppShell />)
+
+    expect(html).toContain('data-panel-id="chat-route-right"')
+    expect(html).toContain('data-testid="right-panel"')
+    expect(html).toContain('data-disabled="false"')
+    expect(html).toContain('tabindex="0"')
+    uiState.rightPanelCollapsed = true
+  })
+})

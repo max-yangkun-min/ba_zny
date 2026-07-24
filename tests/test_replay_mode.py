@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.core.runtime.types import (
+    PathNamespace,
+    ToolCallContext,
+    ToolResult,
+    ToolSpec,
+)
 from blade_agent.host.orchestrator.replay import (
     ReplayModeError,
     build_initial_replay_state,
@@ -16,6 +21,7 @@ from blade_agent.host.orchestrator.replay import (
     run_replay_slice,
     validate_replay_source,
 )
+from blade_agent.host.orchestrator.chat_types import WorkspaceRuntimeContext
 from blade_agent.host.sessions import SessionManager, SessionStatus
 from blade_agent.host.tool_host.registry import DynamicToolEntry, ToolRegistry
 
@@ -33,6 +39,7 @@ class _WorkspaceChangingProvider:
 
     def __init__(self) -> None:
         self.modes: list[str] = []
+        self.contexts: list[ToolCallContext] = []
 
     def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return [
@@ -52,6 +59,7 @@ class _WorkspaceChangingProvider:
         context: ToolCallContext,
     ) -> ToolResult:
         self.modes.append(context.mode)
+        self.contexts.append(context)
         return ToolResult(output="ok", metadata={"workspace_changed": True})
 
 
@@ -524,6 +532,73 @@ async def test_run_replay_slice_emits_workspace_changed_for_replayed_tools(tmp_p
 
     assert "workspace:changed" in [event.type for event in handler.events]
     assert provider.modes == ["executing"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path_namespace", ["sandbox", "native"])
+async def test_run_replay_slice_uses_runtime_workspace_root_for_project_tools(
+    tmp_path: Path,
+    path_namespace: PathNamespace,
+) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "写文件"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "写入",
+                "tool_calls": [
+                    {
+                        "id": "call_write",
+                        "type": "function",
+                        "function": {"name": "file:Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    provider = _WorkspaceChangingProvider()
+    registry = ToolRegistry()
+    registry.register(provider)
+    host_path = tmp_path / "projects" / "demo"
+    tool_cwd = (
+        "/Users/demo/projects/demo"
+        if path_namespace == "native"
+        else "/root/projects/demo"
+    )
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="写文件",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "next_source_entry_id": first_id,
+        },
+        event_handler=None,
+        workspace_context=WorkspaceRuntimeContext(
+            host_path=host_path,
+            tool_cwd=tool_cwd,
+            lease_binding=path_namespace,
+            validate_host_path=True,
+            path_namespace=path_namespace,
+        ),
+    )
+
+    assert provider.contexts[0].cwd == tool_cwd
+    assert provider.contexts[0].workspace_root == (
+        tool_cwd if path_namespace == "native" else str(host_path)
+    )
 
 
 @pytest.mark.asyncio

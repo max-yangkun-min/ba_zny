@@ -417,6 +417,15 @@ async def _execute_recorded_tools(
                             )
                         )
                     ),
+                    workspace_root=(
+                        (
+                            workspace_context.tool_cwd
+                            if workspace_context.path_namespace == "native"
+                            else str(workspace_context.host_path)
+                        )
+                        if workspace_context is not None
+                        else None
+                    ),
                     runtime_home=(
                         workspace_context.runtime_home
                         if workspace_context is not None

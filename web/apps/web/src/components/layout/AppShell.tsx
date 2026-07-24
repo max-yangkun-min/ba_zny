@@ -6,7 +6,7 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import {
   type ImperativePanelHandle,
   Panel,
@@ -90,7 +90,6 @@ export function AppShell() {
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
-  const showRightPanel = !rightCollapsed && !isCompactScreen
   const wasCompactScreenRef = useRef(false)
   const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
   const {
@@ -106,20 +105,16 @@ export function AppShell() {
     wasCompactScreenRef.current = isCompactScreen
   }, [isCompactScreen, setRightPanelCollapsed])
 
-  useEffect(() => {
-    if (!showRightPanel) return
-    const frame = window.requestAnimationFrame(() => {
-      const panel = rightPanelRef.current
-      if (!panel) return
-      if (panel.isCollapsed()) {
-        panel.expand()
-      }
-      if (panel.getSize() < 10) {
-        panel.resize(45)
-      }
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [showRightPanel])
+  useLayoutEffect(() => {
+    if (isCompactScreen) return
+    const panel = rightPanelRef.current
+    if (!panel) return
+    if (rightCollapsed) {
+      panel.collapse()
+    } else {
+      panel.expand()
+    }
+  }, [isCompactScreen, rightCollapsed])
 
   // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
   const chatHeader = (
@@ -147,31 +142,41 @@ export function AppShell() {
           </div>
         </div>
       ) : (
-      <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
-        <Panel id="chat-route-center" order={1} defaultSize={showRightPanel ? 55 : 100} minSize={35}>
-          <div className="flex h-full min-h-0 flex-col">
-            {chatHeader}
-            <div className="min-h-0 flex-1">
-              <CenterPanel />
+        <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
+          <Panel
+            id="chat-route-center"
+            order={1}
+            defaultSize={55}
+            minSize={35}
+          >
+            <div className="flex h-full min-h-0 flex-col">
+              {chatHeader}
+              <div className="min-h-0 flex-1">
+                <CenterPanel />
+              </div>
             </div>
-          </div>
-        </Panel>
-        {showRightPanel && (
-          <>
-            <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-            <Panel
-              ref={rightPanelRef}
-              id="chat-route-right"
-              order={2}
-              defaultSize={45}
-              minSize={34}
-              collapsible
-            >
-              <RightPanel compactLayout />
-            </Panel>
-          </>
-        )}
-      </PanelGroup>
+          </Panel>
+          <PanelResizeHandle
+            disabled={rightCollapsed}
+            tabIndex={rightCollapsed ? -1 : 0}
+            className={
+              rightCollapsed
+                ? "pointer-events-none w-0"
+                : "w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]"
+            }
+          />
+          <Panel
+            ref={rightPanelRef}
+            id="chat-route-right"
+            order={2}
+            defaultSize={45}
+            minSize={34}
+            collapsedSize={0}
+            collapsible
+          >
+            {rightCollapsed ? null : <RightPanel compactLayout />}
+          </Panel>
+        </PanelGroup>
       )}
     </UnifiedShell>
   )

@@ -28,7 +28,10 @@ import {
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { fetchAppDevBoardProject } from "./AppDevBoardPanel"
+import {
+  appDevBoardProjectQueryKey,
+  fetchAppDevBoardProject,
+} from "./app-dev-board-project"
 
 export interface ExtraTab {
   id: string
@@ -302,7 +305,7 @@ export function RightPanel({
     refetchInterval: isAppDev ? 30_000 : false,
   })
   const { data: appDevBoardProject } = useQuery({
-    queryKey: ["app-dev", "board-project", activeSessionId],
+    queryKey: appDevBoardProjectQueryKey(activeSessionId ?? ""),
     queryFn: () => fetchAppDevBoardProject(activeSessionId!),
     enabled: Boolean(activeSessionId && isAppDev && appDevBoardTabId),
     staleTime: 60_000,

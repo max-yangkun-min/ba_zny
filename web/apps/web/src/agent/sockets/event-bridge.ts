@@ -36,6 +36,7 @@ type QueryClientLike = {
 type WorkspaceFilesChangedEvent = {
   sessionId: string
   filePath?: string
+  workspacePath?: string
 }
 
 let fallbackClientRequestSequence = 0
@@ -255,13 +256,17 @@ function invalidateSessionFiles(sessionId: string, filePath?: string) {
   })
 }
 
-function notifyWorkspaceFilesChanged(sessionId: string, filePath?: string) {
+function notifyWorkspaceFilesChanged(
+  sessionId: string,
+  filePath?: string,
+  workspacePath?: string,
+) {
   invalidateFileTree(sessionId)
   invalidateSessionFiles(sessionId, filePath)
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent<WorkspaceFilesChangedEvent>("blade:workspace-files-changed", {
-        detail: { sessionId, filePath },
+        detail: { sessionId, filePath, workspacePath },
       }),
     )
   }
@@ -619,8 +624,8 @@ export class AgentSocket {
         useChatStore.getState().setStreaming(sessionId, true)
       }
       if (data.data.workspace_changed) {
-        notifyWorkspaceFilesChanged(sessionId)
         const workspacePath = data.data.workspace_changed.workspace_path
+        notifyWorkspaceFilesChanged(sessionId, undefined, workspacePath)
         if (workspacePath) {
           useSessionStore.getState().patchSession(sessionId, {
             workspace_path: workspacePath,
@@ -661,7 +666,7 @@ export class AgentSocket {
           }
           this._applyProjectionSideEffects(sessionId, update.turn)
         } else if (update.kind === "workspace_changed") {
-          notifyWorkspaceFilesChanged(sessionId)
+          notifyWorkspaceFilesChanged(sessionId, undefined, update.workspacePath)
           if (update.workspacePath) {
             useSessionStore.getState().patchSession(sessionId, {
               workspace_path: update.workspacePath,

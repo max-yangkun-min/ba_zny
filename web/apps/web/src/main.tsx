@@ -18,6 +18,7 @@ import { Toaster } from "sonner"
 import { App } from "./App"
 import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
+import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 
 // Embed mode: accept backend_url from URL params
 const params = new URLSearchParams(location.search)
@@ -55,9 +56,19 @@ function applyBackendUrl(nextUrl: string) {
 }
 
 window.addEventListener("blade:workspace-files-changed", (event) => {
-  const { filePath, sessionId } = (event as CustomEvent<{ filePath?: string; sessionId: string }>)
-    .detail
+  const { filePath, sessionId, workspacePath } = (
+    event as CustomEvent<{
+      filePath?: string
+      sessionId: string
+      workspacePath?: string
+    }>
+  ).detail
   void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
+  if (workspacePath) {
+    void queryClient.invalidateQueries({
+      queryKey: appDevBoardProjectQueryKey(sessionId),
+    })
+  }
   if (!filePath || filePath === "skill_data/SKILL.md") {
     void queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
     void queryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] })

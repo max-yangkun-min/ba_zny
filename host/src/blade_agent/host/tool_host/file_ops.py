@@ -88,12 +88,13 @@ def _resolve_path(
     path: str,
     cwd: str,
     *,
+    workspace_root: str | None = None,
     runtime_home: str | None = None,
     path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
     return resolve_tool_path(
         path,
-        user_workspace=cwd,
+        user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
     )
@@ -173,12 +174,13 @@ def _resolve_read_path(
     path: str,
     cwd: str,
     *,
+    workspace_root: str | None = None,
     runtime_home: str | None = None,
     path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
     resolved = resolve_read_tool_path(
         path,
-        user_workspace=cwd,
+        user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
     )
@@ -202,7 +204,7 @@ def _resolve_read_path(
 
     corrected = resolve_read_tool_path(
         str(matches[0]),
-        user_workspace=cwd,
+        user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
     )
@@ -377,7 +379,7 @@ class FileToolProvider:
 
         workspace_display = resolve_tool_path(
             context.cwd,
-            user_workspace=context.cwd,
+            user_workspace=context.workspace_root or context.cwd,
             runtime_home=context.runtime_home,
             path_namespace=context.path_namespace,
         ).as_display()
@@ -645,6 +647,7 @@ class FileToolProvider:
                 resolved_path = _resolve_read_path(
                     file_path,
                     context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )
@@ -928,7 +931,7 @@ class FileToolProvider:
             if context.mode == "planning":
                 resolved_path_obj, error = validate_planning_write_path(
                     file_path,
-                    context.cwd,
+                    context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )
@@ -941,6 +944,7 @@ class FileToolProvider:
                     resolved = _resolve_path(
                         file_path,
                         context.cwd,
+                        workspace_root=context.workspace_root,
                         runtime_home=context.runtime_home,
                         path_namespace=context.path_namespace,
                     )
@@ -975,7 +979,7 @@ class FileToolProvider:
             artifact_path, artifact_title, artifact_suffix_path = (
                 _write_artifact_path(
                     result.path,
-                    context.cwd,
+                    context.workspace_root or context.cwd,
                     path_namespace=context.path_namespace,
                 )
             )
@@ -998,7 +1002,7 @@ class FileToolProvider:
             )
             visibility_guidance = _write_visibility_guidance(
                 resolved,
-                context.cwd,
+                context.workspace_root or context.cwd,
                 path_namespace=context.path_namespace,
             )
             if visibility_guidance:
@@ -1027,6 +1031,7 @@ class FileToolProvider:
                 resolved_path = _resolve_path(
                     file_path,
                     context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )
@@ -1124,6 +1129,7 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )
@@ -1151,6 +1157,7 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )

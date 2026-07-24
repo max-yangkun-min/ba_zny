@@ -1874,6 +1874,23 @@ def test_daemon_workspace_is_not_checked_on_server_filesystem(tmp_path: Path) ->
     assert context.runtime_home == "/Users/alice"
 
 
+def test_sandbox_workspace_context_uses_container_visible_path(tmp_path: Path) -> None:
+    _client(tmp_path)
+    engine = get_engine()
+    session_id = engine.create_session("沙盒草稿", user_id="u1")
+
+    context = engine._workspace_context_for_session(session_id)
+
+    assert context.host_path == engine.session_manager.sandbox_workspace_for_session(
+        session_id
+    )
+    assert context.tool_cwd == engine.session_manager.workspace_display_path(session_id)
+    assert context.tool_cwd.startswith("/root/")
+    assert str(context.host_path) not in context.tool_cwd
+    assert context.lease_binding == "sandbox"
+    assert context.path_namespace == "sandbox"
+
+
 def test_windows_daemon_workspace_uses_stable_server_identity(tmp_path: Path) -> None:
     _client(tmp_path)
     engine = get_engine()

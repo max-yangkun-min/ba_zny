@@ -255,7 +255,7 @@ class BuiltinToolProvider:
             )
 
         if local_name == "ExitPlanMode":
-            plan_path = Path(context.cwd) / "PLAN.yaml"
+            plan_path = Path(context.workspace_root or context.cwd) / "PLAN.yaml"
             if plan_path.exists():
                 plan = plan_path.read_text(encoding="utf-8")
             else:

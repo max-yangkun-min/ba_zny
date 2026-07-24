@@ -61,6 +61,7 @@ from .orchestrator import (
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
 )
+from .paths import to_display_cwd
 from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
@@ -366,6 +367,7 @@ class Engine(
             session_access_host_resolver=self._resolve_session_access_host,
             workspace_leases=self._workspace_leases,
             workspace_context_resolver=self._workspace_context_for_session,
+            workspace_runtime_rebinder=self.rebind_session_workspace,
             session_skill_root_resolver=self._session_manager.sandbox_skill_root,
             session_skill_display_root_resolver=self._session_skill_display_root,
         )
@@ -554,7 +556,7 @@ class Engine(
             )
         return WorkspaceRuntimeContext(
             host_path=host_path,
-            tool_cwd=str(host_path),
+            tool_cwd=to_display_cwd(host_path),
             lease_binding="sandbox",
             validate_host_path=True,
         )

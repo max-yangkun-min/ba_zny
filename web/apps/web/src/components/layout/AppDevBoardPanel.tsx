@@ -1,24 +1,14 @@
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
-import { apiFetch } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Kanban, Loader2 } from "lucide-react"
-
-export interface AppDevBoardProject {
-  id: number
-  name: string
-  description: string
-  workspace_path: string
-}
-
-export async function fetchAppDevBoardProject(sessionId: string): Promise<AppDevBoardProject> {
-  return apiFetch<AppDevBoardProject>(
-    `/api/agent-board/sessions/${encodeURIComponent(sessionId)}/board-project`,
-  )
-}
+import {
+  appDevBoardProjectQueryKey,
+  fetchAppDevBoardProject,
+} from "./app-dev-board-project"
 
 export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
   const projectQuery = useQuery({
-    queryKey: ["app-dev", "board-project", sessionId],
+    queryKey: appDevBoardProjectQueryKey(sessionId),
     queryFn: () => fetchAppDevBoardProject(sessionId),
     enabled: Boolean(sessionId),
     staleTime: 60_000,

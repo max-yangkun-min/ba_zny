@@ -544,9 +544,11 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     captured: dict[str, Any] = {}
     session_llm_calls: list[tuple[str, str | None]] = []
     builtin_resolver_calls: list[str] = []
+    workspace_rebind_calls: list[str] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
+        await kwargs["on_workspace_path_changed"]()
         kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
         return AgentLoopResult(output="final-output", turns_used=2)
 
@@ -575,6 +577,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         builtin_skills_resolver=lambda session_id: (
             builtin_resolver_calls.append(session_id) or []
         ),
+        workspace_runtime_rebinder=lambda session_id: (
+            workspace_rebind_calls.append(session_id) or True
+        ),
     )
 
     result = await orchestrator.chat(
@@ -588,6 +593,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     )
 
     assert result.output == "final-output"
+    assert workspace_rebind_calls == ["session-1"]
     assert result.status == "completed"
     assert result.model == "override-model"
     assert tool_registry.subset_calls == []

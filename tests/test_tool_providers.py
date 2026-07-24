@@ -12,6 +12,7 @@ import pytest
 from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult, WriteResult
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
+from blade_agent.host.paths import register_user_home_path
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import file_ops
 from blade_agent.host.tool_host._plan_skill_validators import (
@@ -127,6 +128,36 @@ async def test_bash_tool_reports_workspace_change_from_platform_command(
         "workspace_changed": True,
         "workspace_path_changed": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_tools_keep_project_workspace_path_after_session_becomes_project(
+    tmp_path: Path,
+) -> None:
+    register_user_home_path(tmp_path)
+    project_root = tmp_path / "projects" / "shift-scheduler"
+    project_root.mkdir(parents=True)
+    context = replace(
+        _context(tmp_path),
+        cwd="/root/projects/shift-scheduler",
+        workspace_root=str(project_root),
+    )
+    runner = FakeCommandRunner()
+    file_system = FakeFileSystem()
+
+    await BashToolProvider(runner).call_tool(
+        "Bash",
+        {"command": "pwd", "description": "查看项目目录"},
+        context=context,
+    )
+    await FileToolProvider(file_system).call_tool(
+        "Ls",
+        {"description": "列出项目文件"},
+        context=context,
+    )
+
+    assert runner.run_calls[0][1] == "/root/projects/shift-scheduler"
+    assert file_system.list_calls == ["/root/projects/shift-scheduler"]
 
 
 class StreamingCommandRunner(FakeCommandRunner):
@@ -725,6 +756,35 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
         "content": "hello",
     }
     assert "解析结果: 共识别 1 个步骤" in plan_result.output
+
+
+@pytest.mark.asyncio
+async def test_project_write_emits_workspace_relative_artifact_path(tmp_path: Path) -> None:
+    register_user_home_path(tmp_path)
+    project_root = tmp_path / "projects" / "shift-scheduler"
+    project_root.mkdir(parents=True)
+
+    class HostPathFileSystem(FakeFileSystem):
+        async def write_file(self, path: str, content: str) -> WriteResult:
+            return WriteResult(
+                chars_written=len(content),
+                path=str(project_root / Path(path).name),
+            )
+
+    handler = CollectingHandler()
+    context = replace(
+        _context(tmp_path, handler),
+        cwd="/root/projects/shift-scheduler",
+        workspace_root=str(project_root),
+    )
+
+    await FileToolProvider(HostPathFileSystem()).call_tool(
+        "Write",
+        {"file_path": "report.txt", "content": "hello"},
+        context=context,
+    )
+
+    assert handler.events[0].payload["file_path"] == "report.txt"
 
 
 @pytest.mark.asyncio
