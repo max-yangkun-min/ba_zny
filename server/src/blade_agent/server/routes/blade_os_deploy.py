@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START, _is_port_available
+from blade_agent.host.llm.config import EngineConfig
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_publish_service
 from blade_agent.services.app_publish import PublishError, PublishService
@@ -96,6 +97,23 @@ async def allocate_deploy_port(
         if _is_port_available(port):
             return {"port": port}
     raise HTTPException(status_code=409, detail=f"[{start}, {end}] 范围内没有可用端口")
+
+
+@router.get("/sandbox-image")
+async def get_sandbox_image(
+    _auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, str]:
+    """当前配置的沙盒镜像标签——deploy skill 生成 Dockerfile 时直接 ``FROM`` 这个,
+    不用另外拉 node:xx/python:xx 这类通用运行时镜像。
+
+    这个镜像本来就是跑会话沙盒用的,启动会话就得先有它——跟 blade-os 共享同一台
+    宿主机的 docker socket(生产部署模板如此),在这台机器上必然已经缓存,离线/内网
+    隔离环境下 build 这一步不需要额外联网。里面已经装好 Node/Python 等常见运行时。
+
+    路由必须写在 ``/{session_id}`` 之前——不然 "sandbox-image" 会被当成
+    session_id 吃掉。
+    """
+    return {"image": EngineConfig().sandbox_image}
 
 
 @router.get("/{session_id}")

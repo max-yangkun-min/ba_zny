@@ -25,6 +25,40 @@ const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
   renderModal: (props) => <ExternalLinkDialog {...props} />,
 }
 
+// Blade OS 部署的应用发布出来的端口固定在这个区间(host/deploy/manager.py 的
+// DEPLOY_PORT_START/END,deploy skill 的 pick-port 复用同一个区间分配)。这类地址
+// 发布在宿主机上，不是当前沙盒自己起的服务；沙盒里自己起的本地开发服务器
+// (Vite/Express 这类)约定用远低于这个区间的端口，不会跟这个区间冲突。
+const BLADE_OS_DEPLOY_PORT_START = 25001
+const BLADE_OS_DEPLOY_PORT_END = 27000
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"])
+
+/** 「在浏览器中打开」走的是沙盒里的 browserd(见 BrowserMirror.tsx)，运行在
+ * 沙盒自己的网络命名空间里——127.0.0.1/localhost 在它自己看来就是它自己，不是
+ * 宿主机。部署到 Blade OS 的应用发布在宿主机上（这类地址端口落在
+ * BLADE_OS_DEPLOY_PORT_START~END 区间），原样传给 browserd 会直接连不上（实测
+ * 踩过：用户点部署完的链接、选"在浏览器中打开"，面板里打不开，容易被误判成部署
+ * 失败）。这里换成 host.docker.internal——沙盒和 Blade OS 共享同一台宿主机的
+ * docker 网络，这个域名专门用来从容器内部访问宿主机。不能无差别把所有
+ * 127.0.0.1/localhost 都改写：沙盒自己起的本地开发服务器（端口不落在这个区间）
+ * 就是要用 127.0.0.1 才对，改了反而会打不开。 */
+function rewriteForSandboxBrowser(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl)
+    const port = Number(url.port)
+    if (
+      LOOPBACK_HOSTS.has(url.hostname) &&
+      port >= BLADE_OS_DEPLOY_PORT_START &&
+      port <= BLADE_OS_DEPLOY_PORT_END
+    ) {
+      url.hostname = "host.docker.internal"
+    }
+    return url.toString()
+  } catch {
+    return rawUrl
+  }
+}
+
 /** 在会话的沙盒浏览器（「浏览器」面板）中打开链接：新建归属本会话的标签页，
  * 并把右侧面板切到「浏览器」标签——不然新标签开在用户看不见的地方，等于白点。
  * 失败静默（浏览器镜像未启用等），不打断用户。
@@ -38,7 +72,7 @@ async function openInSandboxBrowser(sessionId: string, url: string): Promise<voi
     await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/browser/tabs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url: rewriteForSandboxBrowser(url) }),
     })
     const uiStore = useUiStore.getState()
     uiStore.clearRightPanelTabUnread("browser")

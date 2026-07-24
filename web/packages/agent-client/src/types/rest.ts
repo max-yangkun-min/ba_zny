@@ -3067,6 +3067,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/deploy-to-os/sandbox-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Sandbox Image
+         * @description 当前配置的沙盒镜像标签——deploy skill 生成 Dockerfile 时直接 ``FROM`` 这个,
+         *     不用另外拉 node:xx/python:xx 这类通用运行时镜像。
+         *
+         *     这个镜像本来就是跑会话沙盒用的,启动会话就得先有它——跟 blade-os 共享同一台
+         *     宿主机的 docker socket(生产部署模板如此),在这台机器上必然已经缓存,离线/内网
+         *     隔离环境下 build 这一步不需要额外联网。里面已经装好 Node/Python 等常见运行时。
+         *
+         *     路由必须写在 ``/{session_id}`` 之前——不然 "sandbox-image" 会被当成
+         *     session_id 吃掉。
+         */
+        get: operations["get_sandbox_image_api_deploy_to_os_sandbox_image_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/deploy-to-os/{session_id}": {
         parameters: {
             query?: never;
@@ -13117,6 +13145,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sandbox_image_api_deploy_to_os_sandbox_image_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
         };

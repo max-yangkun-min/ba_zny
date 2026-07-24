@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 import blade_agent.server.routes.blade_os_deploy as blade_os_deploy_module
-from blade_agent.server.routes.blade_os_deploy import allocate_deploy_port
+from blade_agent.server.routes.blade_os_deploy import allocate_deploy_port, get_sandbox_image
 
 
 def test_allocate_deploy_port_returns_first_bindable_port(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,3 +43,15 @@ def test_allocate_deploy_port_defaults_match_legacy_deploy_range() -> None:
 
     assert blade_os_deploy_module.DEPLOY_PORT_START == DEPLOY_PORT_START
     assert blade_os_deploy_module.DEPLOY_PORT_END == DEPLOY_PORT_END
+
+
+def test_get_sandbox_image_returns_configured_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """deploy skill 生成 Dockerfile 时 FROM 这个返回值——必须是当前实际配置的沙盒
+    镜像标签,不能写死,不然环境切换了(比如镜像升级版本)会跟实际不一致。"""
+
+    class _FakeEngineConfig:
+        sandbox_image = "registry.example.com/fake-sandbox:v9.9.9"
+
+    monkeypatch.setattr(blade_os_deploy_module, "EngineConfig", _FakeEngineConfig)
+    result = asyncio.run(get_sandbox_image(_auth=None))
+    assert result == {"image": "registry.example.com/fake-sandbox:v9.9.9"}

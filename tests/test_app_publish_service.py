@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,9 @@ from blade_agent.services.app_publish import (
     PublishError,
     PublishService,
     _build_blade_os_archive,
+    _MAX_ARCHIVE_DEPTH,
     _safe_app_key,
+    _sandbox_verify_url,
     generate_os_app_id,
     load_manifest,
     load_manifest_with_source,
@@ -495,6 +498,7 @@ class _FakeBladeOsClient:
         # ---- services/managed(blade-os compose 部署)——deploy skill 用 ----
         self.uploaded: list[tuple[bytes, str, str, str | None]] = []  # (archive, name, title, username)
         self.upload_ok = True
+        self.upload_service_url: str | None = None  # 测试可覆盖,模拟上传即拿到 service_url 的情况
         self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
         self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
 
@@ -520,7 +524,7 @@ class _FakeBladeOsClient:
         self.uploaded.append((archive, name, title, username))
         if not self.upload_ok:
             return BladeOsResult(ok=False, reason="上传失败", state="client_error")
-        row = {"id": f"svc-{name}", "status": "pending", "service_url": None, "name": name}
+        row = {"id": f"svc-{name}", "status": "pending", "service_url": self.upload_service_url, "name": name}
         self.deployments[name] = row
         return BladeOsResult(ok=True, data=row)
 
@@ -802,10 +806,11 @@ def _write_deploy_dir(workspace: Path) -> None:
     (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
 
 
-def test_build_blade_os_archive_excludes_dependency_dirs_but_keeps_source(tmp_path: Path) -> None:
-    """node_modules/.venv 不用带给 blade-os——它收到归档后走全新 docker build,
-    Dockerfile 自己重新装依赖;沙盒本地这些目录带上去纯粹是浪费(实测一个
-    node_modules 能把归档撑到 180MB+,是部署经常卡住半天不动的真实原因)。"""
+def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: Path) -> None:
+    """node_modules 现在要带给 blade-os——Dockerfile 现在 FROM 的是跟沙盒同一个
+    镜像,直接 COPY 复用已装好的依赖,跳过 npm install(不用联网,也快)。.venv
+    还是排除:沙盒里 Python 项目普遍是装进容器全局 site-packages,没有项目本地
+    可复用的已装依赖目录,Dockerfile 仍然要现装,留着没用。"""
     workspace = tmp_path / "workspace"
     _write_deploy_dir(workspace)
     (workspace / "frontend" / "node_modules" / "react").mkdir(parents=True)
@@ -821,8 +826,265 @@ def test_build_blade_os_archive_excludes_dependency_dirs_but_keeps_source(tmp_pa
         names = set(zf.namelist())
     assert "app/frontend/src/App.jsx" in names
     assert "app/deploy/docker-compose.yaml" in names
-    assert not any("node_modules" in n for n in names)
+    assert "app/frontend/node_modules/react/index.js" in names
     assert not any(".venv" in n for n in names)
+
+
+def test_build_blade_os_archive_follows_node_modules_dir_symlink(tmp_path: Path) -> None:
+    """node_modules 下指向目录的符号链接（pnpm 常见:每个包指到 .pnpm 内部版本化
+    目录；pnpm workspace 里包互相之间的链接同理，且不管切不切 hoisted 都摆脱不掉，
+    见 test_app_publish.py 里的 workspace 相关说明）——目标真实存在的话，现在会
+    跟进把目标目录的真实内容当成"就在这个位置"打进归档，不再直接拒绝。这是这次
+    修复的核心行为：之前直接报错会导致 pnpm workspace 项目永远打包失败（实测：
+    实际用 pnpm workspace 项目复现过，hoisted 转换根本处理不了 workspace 内部
+    包之间的链接）。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    real_pkg = workspace / "node_modules" / ".pnpm" / "lodash@4.18.1" / "node_modules" / "lodash"
+    real_pkg.mkdir(parents=True)
+    (real_pkg / "index.js").write_text("module.exports = 1;")
+    (workspace / "node_modules" / "lodash").symlink_to(
+        Path(".pnpm") / "lodash@4.18.1" / "node_modules" / "lodash", target_is_directory=True,
+    )
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = set(zf.namelist())
+        assert "app/node_modules/lodash/index.js" in names
+        assert zf.read("app/node_modules/lodash/index.js") == b"module.exports = 1;"
+        # .pnpm 目录本身不整体打包(只按需跟进被引用到的那部分),不然同一份依赖会
+        # 因为"既是 .pnpm 自己一份、又是每个符号链接跟进目标各一份"被重复打进归档
+        # 好几遍,归档体积成倍膨胀(实测过一个只有 3 个依赖的最小 workspace 项目,
+        # 一个包被重复打包 5 份)。
+        assert not any(n.startswith("app/node_modules/.pnpm/") for n in names)
+
+
+def test_build_blade_os_archive_rejects_broken_node_modules_symlink(tmp_path: Path) -> None:
+    """符号链接目标真的不存在(比如切 hoisted 之后 pnpm 没能正确清理旧链接,留下
+    悬空引用——workspace 项目实测踩过这个坑)才应该报错,不能悄悄打出一份实际会
+    在运行时炸掉的归档。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "lodash").symlink_to(
+        Path(".pnpm") / "does-not-exist" / "node_modules" / "lodash", target_is_directory=True,
+    )
+
+    with pytest.raises(PublishError, match="符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_rejects_node_modules_symlink_escaping_project(
+    tmp_path: Path,
+) -> None:
+    """项目代码是不可信输入(见 AGENTS.md 的跨用户隔离原则)：node_modules 下的
+    符号链接理论上可以指向项目目录之外任意路径(比如 ``node_modules/leak -> /etc``
+    或宿主机上另一个用户的数据)。这份归档不只是传给 Blade OS，还会落一份副本在
+    项目 deploy/ 目录下给用户下载——跟进到项目目录之外的话就是一个服务端任意
+    文件读取，必须在打包这一步就拒绝，不能因为目标真实存在就放行。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    outside = tmp_path / "outside-the-project"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("host secret")
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "leak").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(PublishError, match="项目目录之外"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_rejects_file_symlink_escaping_project(tmp_path: Path) -> None:
+    """跟上一条同一类风险，换成文件符号链接(比如 node_modules/leak -> /etc/passwd)：
+    目录符号链接的越界校验只挡了 entry.is_dir() 那一支，文件符号链接会落到普通
+    文件分支被 zf.write() 自动解引用——同样是服务端任意文件读取，两种都必须挡。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    outside = tmp_path / "outside-the-project"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("host secret")
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "leak.txt").symlink_to(secret)
+
+    with pytest.raises(PublishError, match="项目目录之外"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_excludes_apply_to_symlink_real_path(tmp_path: Path) -> None:
+    """第三种绕过方式(Codex review 指出)：符号链接目标在项目目录树内(不越界，
+    通不过上面两条测试的校验)，但目标本身是本该被排除的位置(.git/.home 这类)。
+    跟进之后归档里的路径是符号链接自己的位置(比如 node_modules/leak/...)，排除
+    名单按这个路径匹配的话，.home/** 这条规则根本匹配不上"套了层马甲"的路径，
+    .home 底下的东西就会绕过排除名单混进归档。排除规则必须同时按真实路径查一遍，
+    不能只查归档里显示的路径。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    home_dir = workspace / ".home"
+    home_dir.mkdir()
+    (home_dir / "credentials.env").write_text("SUPER_SECRET_TOKEN=abc123")
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "leak").symlink_to(Path("..") / ".home", target_is_directory=True)
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = zf.namelist()
+    assert not any("credentials" in n or "leak" in n for n in names), names
+
+
+def test_build_blade_os_archive_excludes_apply_to_file_symlink_real_path(
+    tmp_path: Path,
+) -> None:
+    """跟上一条同一类绕过，换成文件符号链接(比如 node_modules/leak -> ../.home/token)：
+    上一条修复只在跟进目录符号链接递归时把 yield 的路径换成了真实目标(target)，
+    文件符号链接那支还是 yield entry(符号链接自己的位置)，排除名单还是按"套了
+    马甲"的归档路径查，同样漏了(Codex review 指出的第四次同类绕过)。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    home_dir = workspace / ".home"
+    home_dir.mkdir()
+    (home_dir / "token").write_text("SUPER_SECRET_TOKEN=abc123")
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "leak").symlink_to(Path("..") / ".home" / "token")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = zf.namelist()
+    assert not any("leak" in n for n in names), names
+
+
+def test_build_blade_os_archive_rejects_recursive_node_modules_symlink(tmp_path: Path) -> None:
+    """第五种绕过(Codex review 指出，P2)：符号链接指回自己的上级目录，比如
+    node_modules/loop -> ..——目标没越界(还在 source_dir 里面)，越界校验拦不住，
+    跟进之后会一路绕回来把同一个符号链接再走一遍，无限递归到 RecursionError
+    崩掉(实测复现过)，是一个能打崩服务端的入口，不只是打包失败那么简单。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    (workspace / "node_modules").mkdir(parents=True)
+    (workspace / "node_modules" / "loop").symlink_to(Path(".."), target_is_directory=True)
+
+    with pytest.raises(PublishError, match="循环符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_rejects_nested_recursive_symlink(tmp_path: Path) -> None:
+    """嵌套场景：符号链接不是指回项目根，是指回递归路径上更靠里的某一层祖先目录
+    (比如 packages/a/node_modules/self -> ../../a，指回 packages/a 自己)，同样
+    要能识别成循环并拒绝，不能只覆盖"指回根目录"这一种情况。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    pkg_a_node_modules = workspace / "packages" / "a" / "node_modules"
+    pkg_a_node_modules.mkdir(parents=True)
+    (pkg_a_node_modules / "self").symlink_to(
+        Path("..") / ".." / "a", target_is_directory=True,
+    )
+
+    with pytest.raises(PublishError, match="循环符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_rejects_excessive_nesting_depth(tmp_path: Path) -> None:
+    """第六种、自查发现（不是 Codex 指出的）：跟符号链接无关的一般性深度炸栈。
+    循环检测拦的是"绕回来重复走同一层"，但哪怕完全不用符号链接、全是各不相同的
+    普通嵌套目录，只要嵌套够深，_iter_archive_entries 手写递归一样会用光调用栈
+    ——实测直接构造一棵没有任何符号链接的深层嵌套目录能在几百层内触发
+    RecursionError（Path.rglob() 不是这么递归实现的，不会有这个问题，是这次
+    改用手写递归引入的一般性问题，不是符号链接特有的）。用相对路径逐层 chdir
+    建目录，避免在到达递归深度上限之前先撞到操作系统的路径长度上限。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    node_modules = workspace / "node_modules"
+    node_modules.mkdir(parents=True)
+
+    original_cwd = Path.cwd()
+    try:
+        os.chdir(node_modules)
+        for i in range(_MAX_ARCHIVE_DEPTH + 20):
+            os.mkdir(f"p{i}")
+            os.chdir(f"p{i}")
+            os.mkdir("node_modules")
+            os.chdir("node_modules")
+        Path("leaf.txt").write_text("x")
+    finally:
+        os.chdir(original_cwd)
+
+    with pytest.raises(PublishError, match="嵌套过深"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+
+def test_build_blade_os_archive_excludes_persisted_deploy_zip(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：_persist_deploy_archive() 会把每次
+    打包的归档落一份在 source_dir/deploy/ 下面给用户看/下载，同一个项目重新部署
+    （最常见的用法：改代码后重新 up 一次）时，_build_blade_os_archive() 打包扫描的
+    还是同一个 source_dir，上一次落盘的那份 zip 这时候已经在树里了，不排除的话会
+    被打进这次的归档——而且是自己嵌自己，每 redeploy 一次都在累积，归档体积不停
+    膨胀（实测验证过：连续几次部署同一个项目，归档从"不含 zip"变成"含 1 层嵌套"
+    再到"含 2 层嵌套"，体积持续增长）。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    (workspace / "deploy" / "demo.zip").write_bytes(b"stale zip from a previous deploy")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        assert not any(name.endswith("demo.zip") for name in zf.namelist())
+
+
+def test_build_blade_os_archive_regenerates_bin_symlinks_as_shims(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：npm/yarn 装依赖后 node_modules/.bin/
+    下的条目通常是指向真实包内 CLI 文件的符号链接（比如 .bin/vite -> ../vite/bin/
+    vite.js），原来的文件符号链接处理会直接抄目标字节内容打到 .bin/ 这个位置——
+    实测拿真实 npm 装的 vite 复现过：这样处理后执行会直接 ERR_MODULE_NOT_FOUND，
+    因为 vite.js 内部用 import('../dist/node/cli.js') 这种相对自己文件位置的引用，
+    挪到 .bin/ 下之后这个相对路径全指错了。改成生成一个转发到真实相对路径的 shell
+    shim，不再抄字节内容。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    real_pkg = workspace / "node_modules" / "vite" / "bin"
+    real_pkg.mkdir(parents=True)
+    (real_pkg / "vite.js").write_text("import('../dist/node/cli.js')\n")
+    bin_dir = workspace / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "vite").symlink_to(Path("..") / "vite" / "bin" / "vite.js")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        info = zf.getinfo("app/node_modules/.bin/vite")
+        assert info.external_attr >> 16 == 0o755
+        shim = zf.read("app/node_modules/.bin/vite").decode()
+        assert shim.startswith("#!/bin/sh\n")
+        assert "../vite/bin/vite.js" in shim
+        assert "import('../dist/node/cli.js')" not in shim
+        # 真实文件本身仍然通过普通目录递归各自打进归档，位置没变，相对引用依然成立。
+        assert zf.read("app/node_modules/vite/bin/vite.js").decode() == (
+            "import('../dist/node/cli.js')\n"
+        )
+
+
+def test_build_blade_os_archive_bin_shim_does_not_force_node(tmp_path: Path) -> None:
+    """Codex review 后续指出（P2，已核实为真实 bug，是我上一版修复引入的回归）：
+    第一版 _bin_shim 写死了 `exec node <目标>`，但 node_modules/.bin/ 下不是所有
+    条目都是靠 node 执行的 JS 文件——有些包的 bin 是 shell 脚本、甚至是编译好的
+    原生可执行文件，强塞给 node 执行会直接报语法错/二进制加载错，反而比原来"抄
+    字节内容"的旧行为更差（旧行为对这类非 JS 目标至少能正常跑）。改成不指定解释器，
+    直接 exec 目标文件本身，交给目标自己的 shebang/二进制头决定怎么跑。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    real_pkg = workspace / "node_modules" / "sometool" / "bin"
+    real_pkg.mkdir(parents=True)
+    script = real_pkg / "sometool.sh"
+    script.write_text("#!/bin/sh\necho hello-from-shell-tool\n")
+    script.chmod(0o755)
+    bin_dir = workspace / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "sometool").symlink_to(Path("..") / "sometool" / "bin" / "sometool.sh")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        shim = zf.read("app/node_modules/.bin/sometool").decode()
+        assert "node" not in shim.split("\n")[-2]  # exec 那一行不应该出现 node
 
 
 def test_snapshot_workspace_still_keeps_node_modules(tmp_path: Path) -> None:
@@ -858,6 +1120,9 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(tmp_path: P
     expected_name = f"app/{generate_os_app_id('s1', '我的应用')}"
     assert result.name == expected_name
     assert result.id == f"svc-{expected_name}"
+    # 刚上传时 blade-os 还在异步构建,service_url 本来就是 None,verify_url 也该是 None
+    # (不能凭空编一个)。
+    assert result.verify_url is None
     assert len(blade_os.uploaded) == 1
     archive, name, title, username = blade_os.uploaded[0]
     assert name == expected_name
@@ -884,6 +1149,31 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(tmp_path: P
     persisted = workspace / expected_rel
     assert persisted.is_file()
     assert persisted.read_bytes() == archive
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(tmp_path: Path) -> None:
+    """有的部署(比如复用已有服务重新上线)上传响应里可能直接带上 service_url——
+    这时 verify_url 也得跟着算出来,不能只在后续的 status 查询里才补上,不然沙盒
+    自己在 up 刚返回那一刻验证,拿到的还是用不了的 127.0.0.1(这次要修的问题,
+    只是换了个触发时机,Codex review 里指出过)。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.upload_service_url = "http://127.0.0.1:26054/"
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+    )
+
+    assert result.service_url == "http://127.0.0.1:26054/"
+    assert result.verify_url == "http://host.docker.internal:26054/"
 
 
 @pytest.mark.asyncio
@@ -970,12 +1260,32 @@ async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> No
         await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
 
     name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "service_url": "http://x/", "name": name}
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "service_url": "http://127.0.0.1:26054/", "name": name,
+    }
     row = await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
     assert row["status"] == "running"
+    # service_url 是给宿主机浏览器用的，沙盒自己 curl 验证得用换算过的 verify_url，
+    # 不然 127.0.0.1 在沙盒自己的网络命名空间里连不到宿主机（实测踩过：被误判成部署
+    # 失败反复重新部署/重启，见 SKILL.md 的说明）。
+    assert row["verify_url"] == "http://host.docker.internal:26054/"
 
     logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1", app_name="x")
     assert logs["id"] == "svc-1"
+
+
+@pytest.mark.parametrize(
+    ("service_url", "expected"),
+    [
+        (None, None),
+        ("http://127.0.0.1:26054/", "http://host.docker.internal:26054/"),
+        ("http://localhost:8080/", "http://host.docker.internal:8080/"),
+        ("https://example.com/", "https://example.com/"),
+        ("http://127.0.0.1:26054/api/stats", "http://host.docker.internal:26054/api/stats"),
+    ],
+)
+def test_sandbox_verify_url(service_url: str | None, expected: str | None) -> None:
+    assert _sandbox_verify_url(service_url) == expected
 
 
 @pytest.mark.asyncio

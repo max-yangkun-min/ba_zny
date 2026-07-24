@@ -5,6 +5,7 @@ usage() {
   cat <<'EOF'
 用法：
   deploy.sh pick-port
+  deploy.sh sandbox-image
   deploy.sh up      --app-name <名称> [--app-dir <绝对路径>] [--title <展示名>]
   deploy.sh status  --app-name <名称>
   deploy.sh logs    --app-name <名称> [--tail <行数，默认 200>]
@@ -22,7 +23,10 @@ usage() {
 
   --app-name 是这次部署的身份标识：同一个 --app-name 重新执行 up 视为「重新部署」，
   不同 --app-name 视为独立的新应用（可以在同一个会话里部署多个应用）。
-  --app-dir 缺省时使用当前工作目录所在的项目根（依赖 blade 提供的 $PWD 上下文）。
+  --app-dir 缺省时使用当前工作目录所在的项目根（脚本自己取 $PWD 传给服务端，
+  不是服务端自己猜——服务端收不到 app_dir 时退回的是整个会话 workspace 根目录，
+  项目不在 workspace 根、而是某个子目录时两者对不上，会报"找不到
+  deploy/docker-compose.yaml"，实测复现过）。
 EOF
 }
 
@@ -38,7 +42,7 @@ fi
 action="$1"
 shift
 app_name=""
-app_dir=""
+app_dir="$PWD"
 title=""
 tail_lines="200"
 
@@ -72,7 +76,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "$app_name" ] && [ "$action" != "pick-port" ]; then
+if [ -z "$app_name" ] && [ "$action" != "pick-port" ] && [ "$action" != "sandbox-image" ]; then
   echo "缺少 --app-name" >&2
   usage >&2
   exit 2
@@ -125,7 +129,78 @@ case "$action" in
     # 区间、同一份探测逻辑),不用自己瞎猜端口号再撞冲突。返回 {"port": <数字>}。
     call_api GET "$base/allocate-port"
     ;;
+  sandbox-image)
+    # 返回当前配置的沙盒镜像标签,Dockerfile 里直接 FROM 它——这个镜像本来就是
+    # 跑会话沙盒用的,这台机器上必然已经缓存过,不用另外拉 node:xx/python:xx。
+    # 返回 {"image": "<镜像地址:标签>"}。
+    call_api GET "$base/sandbox-image"
+    ;;
   up)
+    # pnpm 默认用符号链接组织 node_modules(每个包指到 .pnpm 内部版本化目录),
+    # 打包上传是"路径 -> 文件内容"的扁平映射,不认识符号链接,直接打包会把这些
+    # 符号链接漏掉,新容器里 require() 直接报错(实测验证过)。这里打包前先把
+    # node-linker 切到 hoisted 模式、离线重装一遍,把 node_modules 转成没有符号
+    # 链接的扁平布局——用的是本地已经装好的 pnpm store,不联网,几秒内完成。
+    #
+    # 不能只看 --app-dir/项目根:很多全栈模板是 server/ + client/(甚至
+    # server/client/ 两层嵌套)各自独立的 pnpm 项目,根本没有根级 pnpm-lock.yaml,
+    # 只看根目录的话这段转换形同虚设,符号链接原样打进归档,上传直接被 400 拒绝
+    # ——这个坑好几个项目都踩过,而且每次嵌套深度还不一样。这里改成扫描
+    # --app-dir 下所有带 pnpm-lock.yaml 的目录(排除 node_modules 内部自己的
+    # 锁文件、排除 .git),每个都转一遍;没有 node_modules(还没装依赖)的跳过,
+    # 不影响 Python 等其他技术栈,也不会因为找不到 pnpm 项目而报错。
+    # 不删 node_modules/.pnpm:pnpm workspace(用 workspace:* 协议互相依赖)里,
+    # 各个包自己 node_modules 下指向普通外部依赖的符号链接,不管切没切 hoisted,
+    # 只要是在已有安装基础上切模式重装(而不是全新目录第一次装),经常还会继续
+    # 指向 .pnpm 内部版本化目录,不是切完就变成真实拷贝(实测验证过:server/
+    # 这类 workspace 包下 express 这样的依赖,切完 hoisted 重装、删了 .pnpm之后,
+    # 对应的符号链接直接变悬空——是这次真删出来的坑，之前"删了不影响 require()"
+    # 是只在没有 workspace 内部依赖的项目上测的，结论不能照搬到 workspace 项目）。
+    # 服务端打包时(_build_blade_os_archive)现在会跟进 node_modules 下的目录符号
+    # 链接、把目标内容当真实拷贝打进归档，不再要求这里必须先手动摊平/删干净——
+    # 该函数自己会跳过 .pnpm 目录本身的整体遍历避免归档膨胀，只按需跟进被引用到
+    # 的那部分，这里不用管。
+    target_dir="${app_dir:-.}"
+    while IFS= read -r -d '' lockfile; do
+      pkg_dir="$(dirname "$lockfile")"
+      if [ -d "$pkg_dir/node_modules" ]; then
+        ( cd "$pkg_dir" && pnpm config set node-linker hoisted --location project && pnpm install --offline ) >&2
+      fi
+    done < <(find "$target_dir" -name pnpm-lock.yaml -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
+
+    # 原生模块(带 binding.gyp,比如 better-sqlite3/sharp/bcrypt)缺编译产物就地补
+    # 编译——pnpm 默认跳过依赖的原生构建脚本(`pnpm install` 输出里那行 "Ignored
+    # build scripts" 就是这个),node_modules 里只有源码没有编译好的 .node 二进制,
+    # 打进归档的话容器里 require() 直接崩溃,探活失败后容器又会被回滚删掉,不好排查
+    # (实测踩过好几次,agent 每次都要来回摸索半天)。不用 `pnpm approve-builds`/
+    # `pnpm rebuild` 修——前者是交互式命令,非交互脚本环境里跑了等于没跑(只打印
+    # 菜单就退出,什么都没批准);后者实测甚至会把已经编译好的产物删掉却没能重新
+    # 编译成。唯一可靠的办法是绕开 pnpm 的审批机制,直接进包目录用 node-gyp 编译。
+    # 不用 `npx --yes node-gyp`:npx 解析 node-gyp 走的是 npm 包解析/registry 路径,
+    # 跟 npm 内部自带、专门给自己编译原生依赖用的那份 node-gyp 是两个独立的东西,
+    # 互不复用缓存——实测验证过,即便机器上 npm 自带了 node-gyp,一个全新沙盒(从没
+    # 跑过 npx node-gyp,~/.npm/_npx 缓存是空的)执行 `npx --yes node-gyp` 一样会
+    # 尝试连 registry 解析包,连不通直接卡住超时。而且这里失败只是降级成一条警告
+    # 继续往下走,不是致命错误——连不上网、编译没做,归档照样会打包上传,部署后
+    # 容器再因为缺 .node 二进制崩掉,跟没做这段修复之前的问题一模一样,只是从
+    # "总是崩"变成"离线环境必崩"。改成直接用 npm 自带那份 node-gyp(`npm root -g`
+    # 下面 `npm/node_modules/node-gyp`,这个是随 npm 一起装好的,不需要另外联网
+    # 解析),找不到才退回 npx(留个兜底,不指望它在离线环境里真能用)。
+    bundled_node_gyp="$(npm root -g 2>/dev/null)/npm/node_modules/node-gyp/bin/node-gyp.js"
+    while IFS= read -r -d '' gyp; do
+      pkg_dir="$(dirname "$gyp")"
+      if ! find "$pkg_dir" -maxdepth 3 -name "*.node" 2>/dev/null | grep -q .; then
+        echo "编译原生模块: $pkg_dir" >&2
+        if [ -f "$bundled_node_gyp" ]; then
+          ( cd "$pkg_dir" && node "$bundled_node_gyp" rebuild ) >&2 \
+            || echo "警告: $pkg_dir 原生模块编译失败,部署后可能因为缺少编译产物而崩溃" >&2
+        else
+          ( cd "$pkg_dir" && npx --yes node-gyp rebuild ) >&2 \
+            || echo "警告: $pkg_dir 原生模块编译失败,部署后可能因为缺少编译产物而崩溃" >&2
+        fi
+      fi
+    done < <(find "$target_dir" -name binding.gyp -path '*/node_modules/*' -print0 2>/dev/null)
+
     call_api POST "$base" -H "Content-Type: application/json" -d "$(json_body)"
     ;;
   status)

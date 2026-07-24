@@ -7,11 +7,13 @@ import asyncio
 import hashlib
 import io
 import logging
+import os
 import re
 import shutil
 import time
 import uuid
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,20 +44,33 @@ FORCED_EXCLUDE_PATTERNS = (
 )
 # 只给 _build_blade_os_archive() 用,不能塞进上面共享的 FORCED_EXCLUDE_PATTERNS——
 # 老版 blade deploy CLI 的 snapshot_workspace() 也复用那个常量,它是把沙盒里已经
-# 装好依赖的目录直接 bind mount 进容器复用,必须保留 node_modules/.venv。但
-# blade-os 这条新链路收到归档后走的是全新 docker build(Dockerfile 自己重新
-# npm install/pip install),沙盒本地的依赖目录带上去纯粹是浪费——实测一个前端
-# node_modules 就能把归档撑到 180MB+,上传/解压/物化全变慢,是部署经常卡住
-# 半天不动的真实原因。
+# 装好依赖的目录直接 bind mount 进容器复用,必须保留 node_modules/.venv,这里
+# 跟它是两回事。
+#
+# node_modules 现在不排除了:Dockerfile 现在 FROM 的是跟沙盒同一个镜像(见
+# SKILL.md 的 sandbox-image 约定),沙盒里已经装好的 node_modules 直接带上去、
+# Dockerfile 跳过 npm install 直接 COPY 复用——既不用联网装依赖,也更快。里面的
+# pnpm 符号链接由 _iter_archive_files() 展开成普通文件,这里不用再管。
+#
+# .venv 还排除:沙盒里 Python 项目普遍没有装成每项目一个 venv(pip 直接装进
+# 容器全局 site-packages,不是项目目录下的文件),压根捕获不到"已装好的依赖"
+# 这个东西可以复用,Dockerfile 仍然要 RUN pip install 现装,.venv 目录留着也没用,
+# 照样排除。
+#
+# deploy/*.zip 也要排除:_persist_deploy_archive() 会把每次打包的归档落一份在
+# source_dir/deploy/ 下面给用户看/下载。同一个项目重新部署（这是最常见的用法,
+# 改代码后重新 up 一次)时,_build_blade_os_archive() 打包扫描的还是同一个
+# source_dir,上一次落盘的那份 zip 这时候已经在树里了,不排除的话会被当成普通
+# 文件一起打进这一次的归档——而且是自己嵌自己:这次的归档里包含上一次的,上一次
+# 的里面又包含上上次的,每 redeploy 一次都在累积,归档体积不停膨胀（实测验证过:
+# 连续 3 次部署同一个项目,归档从"干净、不含 zip"变成"含 1 层嵌套"再到"含 2 层
+# 嵌套",体积持续增长,不是稳定值)。
 BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS = (
-    "node_modules",
-    "node_modules/**",
-    "*/node_modules",
-    "*/node_modules/**",
     ".venv",
     ".venv/**",
     "*/.venv",
     "*/.venv/**",
+    "deploy/*.zip",
 )
 MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
     ".git",
@@ -119,10 +134,30 @@ class BladeOsDeployResult:
     name: str
     status: str
     service_url: str | None = None
+    # 沙盒自己想 curl 验证效果时该用这个,不是 service_url——见 _sandbox_verify_url。
+    # deploy.sh up 成功后直接打印这份响应,不等 skill 再去调一次 status,所以这里
+    # 跟 get_blade_os_deploy() 一样得算出来,不然第一次部署成功那一刻自检还是会用
+    # 错地址,复现这次要修的"误判失败反复重来"问题,只是触发时机从 status 挪到了 up。
+    verify_url: str | None = None
     # 落在项目 deploy/ 目录下的归档副本，项目内相对路径（如 "deploy/my-app-a1b2c3.zip"）。
     # 出现在"项目文件"面板里，可以自己下载去手动部署；项目本身被删除时随之一起删除，
     # 不需要单独清理。写入失败时为 None，不影响本次部署本身。
     archive_path: str | None = None
+
+
+_LOOPBACK_HOST_RE = re.compile(r"^(https?://)(127\.0\.0\.1|localhost)(:|/|$)")
+
+
+def _sandbox_verify_url(service_url: str | None) -> str | None:
+    """``service_url`` 是给宿主机浏览器用的(比如 ``http://127.0.0.1:<port>/``)，deploy
+    skill 自己在沙盒容器里 curl 验证部署是否成功时不能直接拿它用——127.0.0.1/localhost
+    在沙盒自己的网络命名空间里指的是沙盒自己，连不到宿主机，会一直 connection
+    refused，被误判成部署失败反复重新部署/重启(实测踩过)。沙盒要连宿主机发布出来的
+    端口得用 ``host.docker.internal``，这里替 skill 把换算做掉，直接返回一个沙盒里能用
+    的地址，不指望它自己记得换算规则。"""
+    if not service_url:
+        return None
+    return _LOOPBACK_HOST_RE.sub(r"\1host.docker.internal\3", service_url)
 
 
 def generate_os_app_id(session_id: str, app_name: str = "") -> str:
@@ -363,25 +398,72 @@ def _meta_yaml_with_identity(meta_path: Path, managed_service_name: str) -> str:
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
 
 
+# _iter_archive_entries() 目录嵌套深度的业务层合理性上限（不是防炸栈用的，
+# 见该函数文档字符串）。
+_MAX_ARCHIVE_DEPTH = 200
+
+
 def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> bytes:
     """把 ``deploy/`` + 项目源码打成 zip 交给 blade-os。
 
     顶层包一层 wrapper 目录——blade-os 的 ``_unzip()`` 靠"唯一顶层目录"识别并剥掉
     打包时的包裹层，不包这一层的话 ``deploy/meta.yaml`` 会被误判成顶层内容而剥漏。
     复用发布用的 ``FORCED_EXCLUDE_PATTERNS``：不需要 .git、__pycache__、日志、
-    HOME 缓存这些跟部署无关的东西；另外排掉 ``node_modules``/``.venv`` 这类沙盒
-    本地依赖目录(``BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS``，理由见该常量注释)。
+    HOME 缓存这些跟部署无关的东西；另外排掉 ``.venv`` 这类沙盒本地依赖目录
+    (``BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS``，理由见该常量注释)。
     ``deploy/meta.yaml`` 单独处理，注入身份标识。
+
+    zip 归档 + blade-os 落盘（``_materialize()`` 逐条 ``write_bytes``）都是"路径 -> 文件
+    内容"的扁平映射，不认识符号链接。pnpm 默认用符号链接组织 ``node_modules``（把每个
+    包指到 ``.pnpm/<pkg>@<ver>/...`` 内部版本化目录，包自己的依赖又以"同级符号链接"
+    形式嵌在它自己那份 ``.pnpm`` 目录里，靠 Node 逐级向上找 ``node_modules`` 的解析
+    规则生效），这类结构没法只靠展开符号链接简单摊平——展开后包各自的依赖会散落在
+    跟原来完全不同的目录层级，Node 反而找不到（实测验证过，直接展开会导致
+    ``require()`` 报 ``Cannot find module``）。真正的修复在 ``deploy.sh``：打包前
+    先把 pnpm 的 ``node-linker`` 切到 ``hoisted`` 模式、离线重装一遍，把 node_modules
+    转成没有符号链接的扁平布局（跟本来就没有符号链接的 npm/yarn 布局等价）。
+
+    但 ``hoisted`` 模式只摊平**外部 registry 依赖**的 ``.pnpm`` 内部版本化目录；pnpm
+    workspace（``workspace:*`` 协议）里包互相之间的链接，不管什么 node-linker 模式，
+    永远是指向 monorepo 里另一个真实包目录的符号链接（这是 workspace 本身的机制，不是
+    ``.pnpm`` 内部版本化目录那类可以摊平的东西）——本地实测过：即便跑完 hoisted 重装，
+    ``packages/server/node_modules/@app/shared`` 还是指向 ``packages/shared`` 的
+    目录符号链接。``_iter_archive_entries()`` 跟进这类 ``node_modules`` 下指向目录的
+    符号链接，把目标目录的真实内容当成"就在这个位置"打进归档，等价于打包前手动把
+    符号链接换成一份真实拷贝；跟进不到（目标不存在）才真正报错——只有这种情况说明前置
+    的 hoist 步骤没生效、或者项目根本不是用 pnpm 装的依赖，不该打出一份看似成功、实际
+    会在新容器里 ``require()`` 炸掉的归档。
     """
     meta_relative = "deploy/meta.yaml"
     buf = io.BytesIO()
+    root = source_dir.resolve()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(source_dir.rglob("*")):
-            if path.is_dir():
+        for path, relative in _iter_archive_entries(root, "", root=root):
+            if isinstance(path, bytes):
+                # 合成内容(目前只有 .bin/* shim,见 _iter_archive_entries)：没有对应的
+                # 真实磁盘文件,没有"套壳绕过排除名单"这个风险(不是在读任何真实文件的
+                # 字节),只按 relative 查排除名单就够。
+                if _matches_any(relative, FORCED_EXCLUDE_PATTERNS) or _matches_any(
+                    relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS
+                ):
+                    continue
+                info = zipfile.ZipInfo(f"app/{relative}")
+                info.external_attr = 0o755 << 16
+                zf.writestr(info, path)
                 continue
-            relative = path.relative_to(source_dir).as_posix()
-            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS) or _matches_any(
-                relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS
+            # 跟进符号链接之后，归档里的路径(relative，符号链接自己的位置)跟这个
+            # 文件真实在项目里的位置(real_relative，比如 .git/config 被一个
+            # node_modules 下、本身没越界(还在项目目录树内)的符号链接引用到)
+            # 可能对不上——排除规则(.git、.home 这类)两边都要查，只查
+            # relative 的话，一个 node_modules/leak -> ../.home 就能让 .home
+            # 底下的东西套上 node_modules/leak/... 这层"马甲"绕过排除名单混进
+            # 归档（实测：Codex review 指出的真实绕过路径）。
+            real_relative = path.relative_to(root).as_posix()
+            if (
+                _matches_any(relative, FORCED_EXCLUDE_PATTERNS)
+                or _matches_any(relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS)
+                or _matches_any(real_relative, FORCED_EXCLUDE_PATTERNS)
+                or _matches_any(real_relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS)
             ):
                 continue
             if relative == meta_relative:
@@ -389,6 +471,186 @@ def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> b
                 continue
             zf.write(path, f"app/{relative}")
     return buf.getvalue()
+
+
+def _bin_shim(link_target: str) -> bytes:
+    """给 ``node_modules/.bin/<工具>`` 这类符号链接生成的替身：一个转发调用的 shell
+    脚本，不是原样抄目标文件的字节。
+
+    npm/yarn 装依赖后，``.bin/vite`` 这类条目通常是指向 ``../vite/bin/vite.js`` 的
+    符号链接；直接照搬字节内容打到 ``.bin/vite`` 这个位置(跟其他文件符号链接一样
+    处理)会让被执行的脚本"自认为"自己就在 ``.bin/`` 目录下，而它内部经常用相对自己
+    文件位置的 import/require 找同一个包下的其他文件(比如 vite 的 CLI 入口就是
+    ``import('../dist/node/cli.js')``)——挪了位置这类相对引用就全部指向错误路径。
+    实测复现过：真实 npm 装的 vite，把 ``.bin/vite`` 的符号链接换成同样字节内容的
+    普通文件后直接执行，报 ``ERR_MODULE_NOT_FOUND``，因为它试图从
+    ``node_modules/dist/node/cli.js``(基于 ``.bin/`` 算的相对路径)而不是
+    ``node_modules/vite/dist/node/cli.js``(基于真实位置算的相对路径)加载。
+
+    改成生成一个 shell shim，``exec`` 到目标文件的真实相对路径(直接用符号链接自己
+    原本记录的相对路径字符串,不是解析后的绝对路径——shim 落在归档里跟符号链接
+    完全同一个位置，同样的相对路径依然成立)，不强制指定用什么解释器去跑目标——
+    第一版曾经写死 `exec node <目标>`，被 Codex review 指出：`.bin/` 下不是所有
+    条目都是要靠 node 执行的 JS 文件，有些包的 bin 是 shell 脚本、甚至是编译好的
+    原生可执行文件，强塞给 node 会直接报语法错/二进制加载错——这是真实存在的
+    情况，不是臆想的边界。改成直接 `exec "$目标文件"`，交给内核按目标自己的
+    shebang(JS 文件是 `#!/usr/bin/env node`，shell 脚本是 `#!/bin/sh` 之类)或者
+    ELF 头自己决定怎么跑，不作任何假设——这样反而更简单，也不需要区分目标是什么
+    类型。目标文件本身是否可执行(权限位)由它在 node_modules 下正常的目录递归
+    各自打进归档时自带的原始权限位决定(zf.write() 读的是源文件自己的 mode，不
+    是这里管的事)。exec 到真实文件而不是抄字节内容打到 ``.bin/`` 这个位置，是
+    因为脚本内部经常有相对自己文件位置的 import/require 找同一个包下的其他文件
+    (比如 vite 的 CLI 入口就是 ``import('../dist/node/cli.js')``)——抄字节挪了
+    位置这类相对引用就全指错了，而 exec 到真实路径能保留 node 看到的
+    ``__dirname``/``import.meta.url`` 就是目标文件真实所在的目录，跟直接执行原始
+    符号链接的效果一致（实测复现过：真实 npm 装的 vite，把 ``.bin/vite`` 换成
+    抄字节的普通文件后执行，报 ``ERR_MODULE_NOT_FOUND``，因为它试图从
+    ``node_modules/dist/node/cli.js``(基于 ``.bin/`` 算的相对路径)而不是
+    ``node_modules/vite/dist/node/cli.js``(基于真实位置算的相对路径)加载）。
+    """
+    return (
+        "#!/bin/sh\n"
+        'basedir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+        f'exec "$basedir/{link_target}" "$@"\n'
+    ).encode()
+
+
+def _iter_archive_entries(
+    directory: Path, prefix: str, *, root: Path
+) -> Iterator[tuple[Path | bytes, str]]:
+    """列出要打进归档的 (真实文件路径, 归档内相对路径)。
+
+    自己实现遍历、不用 ``Path.rglob()``——rglob 不会跟进目录符号链接，直接用它的话
+    ``node_modules`` 下 pnpm workspace 本地包的符号链接指向的内容会被静默漏掉（见
+    ``_build_blade_os_archive`` 的说明）。``prefix`` 而不是事后 ``relative_to()``
+    算相对路径，是因为跟进符号链接之后真实文件路径（在 workspace 别的包目录下）
+    跟它在归档里"应该在哪"（符号链接自己的位置）已经对不上了，只能靠调用方显式传。
+
+    用显式栈迭代、不用递归：早先手写过一版直接用 Python 函数递归实现这个遍历，
+    构造一棵没有任何符号链接、纯粹靠嵌套深度堆出来的目录树，几百层就能把调用栈
+    用光触发 ``RecursionError``（实测复现过）——不是符号链接或循环链接那类逻辑
+    漏洞，是"用 Python 调用栈模拟遍历"这个实现方式本身对不可信输入（任意深的项目
+    目录树）不安全，属于这一类实现方式结构性带来的问题，补一个深度上限只是把
+    崩溃阈值往后挪，没有从根上解决。改成下面这种"栈里放目录内容的迭代器，用
+    ``while`` 循环手动推进/回退"的写法后，遍历深度只受进程内存里这个 Python
+    list 能装多少东西限制（同一台机器上可以轻松装下几十万层，远超任何真实项目
+    会出现的深度），彻底不再有调用栈这回事，不会再因为目录嵌套深度本身崩溃。
+
+    ``root`` 是安全边界（``source_dir`` 本身，全程不变）：项目代码是不可信
+    输入，``node_modules`` 下的符号链接可以随便指——跟进之前必须确认目标真的落在
+    项目自己的目录树里，不然一个 ``node_modules/leak -> /etc`` 就能把宿主机任意
+    文件的内容当成"项目自己的文件"打进归档，而这份归档不仅会传给 Blade OS，还会
+    落一份副本在项目 ``deploy/`` 目录下供用户下载（``_persist_deploy_archive``）
+    ——变成一个服务端任意文件读取（跨用户隔离是本项目明确的平台安全不变量，见
+    AGENTS.md，这里必须用强制校验，不能只指望项目代码不这么写）。目标越界就报错，
+    不静默跳过——静默跳过会把一次恶意/异常输入伪装成"部署失败但看起来正常"，
+    不如让打包这一步直接暴露问题。
+
+    遍历量级：跟原来的 ``rglob("*")`` 同一个数量级(整棵树各走一遍，node_modules
+    几千到几万个条目级别下测过是毫秒到几百毫秒级，比后面 docker build 那几十秒
+    完全不是一个量级，不是瓶颈)。真正要小心的是符号链接跟进可能带来的重复遍历：
+    ``.pnpm`` 内部版本化目录本身会被当成普通真实目录整体遍历（下面
+    ``entry.name == ".pnpm"`` 那个分支专门跳过它），不跳过的话，同一份依赖会因为
+    "作为 .pnpm 自己的一份、又作为每个引用它的符号链接跟进目标各一份"被反复打进
+    归档好几遍——实测过一个只有 3 个依赖的最小 pnpm workspace 项目，一个 express
+    包被重复打进归档 5 份，规模大一点的项目这个倍数会更夸张。跳过 ``.pnpm`` 顶层
+    整体遍历后，需要哪个包的内容，只会通过实际引用到它的符号链接按需跟进一次，
+    不会有这种放大。
+
+    每个栈帧的第三个元素是从 ``root`` 到这一帧对应目录这条链路上已经走过的真实
+    目录集合（入栈时把这一帧的目录自己并进去）：``node_modules`` 下的符号链接可以
+    指回自己的上级目录（比如 ``node_modules/loop -> ..``），目标没越界（还在
+    ``root`` 里面），escape 校验通不过拦下来——但跟进之后会一路绕回来又把同一个
+    ``node_modules/loop`` 再走一遍，栈只增不减，同一层不断重复入栈，是一个能耗尽
+    内存打崩服务端的入口，不只是打包失败那么简单。跟进符号链接前，目标要是已经
+    在这条链路上，直接拒绝。
+
+    ``_MAX_ARCHIVE_DEPTH`` 这个上限不再是为了防炸栈用的（改成显式栈迭代之后这类
+    崩溃已经被结构性消除了，不管嵌套多少层都不会再报 ``RecursionError``）：留着
+    是作为一个业务层的合理性上限——正常项目的目录嵌套深度远到不了这个量级，超过
+    了更可能是异常或恶意构造的输入，直接拒绝比硬着头皮打出一份几百层深的归档
+    更合理。
+    """
+    root_visiting: frozenset[Path] = frozenset({directory})
+    if len(root_visiting) > _MAX_ARCHIVE_DEPTH:
+        raise PublishError(f"{prefix or '.'} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
+    # 栈帧 = (这一层目录内容的迭代器, 这一层的归档路径前缀, 走到这一层的真实目录链路)。
+    # 用迭代器而不是先物化成 list 再用下标游走，是让"处理完这一层的一个条目就可能
+    # 往栈里压新一层、下次循环先处理最新压进去的那层"这套"深度优先"顺序，跟原来
+    # 递归版本的遍历顺序完全一致——等价于手动维护调用栈，只是不占用 Python 自己
+    # 的调用栈。
+    stack: list[tuple[Iterator[Path], str, frozenset[Path]]] = [
+        (iter(sorted(directory.iterdir())), prefix, root_visiting)
+    ]
+    while stack:
+        entries, current_prefix, visiting_here = stack[-1]
+        entry = next(entries, None)
+        if entry is None:
+            stack.pop()
+            continue
+        rel = f"{current_prefix}/{entry.name}" if current_prefix else entry.name
+        if entry.is_symlink() and not entry.exists():
+            # 悬空符号链接（比如切 hoisted 之后 pnpm 没能正确清理旧链接，目标已经不
+            # 在了——workspace 项目实测踩过）：is_dir() 对悬空链接恒为 False，不会走
+            # 进下面 is_dir() 那支，必须单独先判掉，不然会原样落到"当文件处理"、
+            # zf.write() 对着一个不存在的路径 stat 报 FileNotFoundError 崩掉。
+            if "node_modules" in entry.parts:
+                raise PublishError(f"{rel} 是指向不存在路径的符号链接，归档不完整")
+            continue  # node_modules 之外的悬空链接：忽略，原来 rglob 也拿不到内容
+        if entry.is_symlink():
+            target = entry.resolve()
+            escapes_root = target != root and root not in target.parents
+            if target.is_dir():
+                if "node_modules" not in entry.parts:
+                    # node_modules 之外的目录符号链接：维持原来 rglob 的行为不跟进
+                    # （不跟进本身就是安全的，不需要额外校验；避免误跟进带来循环
+                    # 引用风险，这次修复范围只在 node_modules）。
+                    continue
+                if escapes_root:
+                    raise PublishError(
+                        f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包"
+                    )
+                if target in visiting_here:
+                    raise PublishError(
+                        f"{rel} 是指向自己上级目录的循环符号链接（{target}），拒绝打包"
+                    )
+                new_visiting = visiting_here | {target}
+                if len(new_visiting) > _MAX_ARCHIVE_DEPTH:
+                    raise PublishError(f"{rel} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
+                stack.append((iter(sorted(target.iterdir())), rel, new_visiting))
+                continue
+            # 文件符号链接：不管在不在 node_modules 下都要校验——下面会落到普通
+            # 文件分支用 zf.write() 打包，zf.write() 对符号链接是自动解引用取
+            # 目标文件的真实内容，越界的话就是把项目目录之外的文件（比如
+            # /etc/passwd）内容冒充成"项目自己的文件"打进归档，是跟目录符号
+            # 链接同一类的服务端任意文件读取风险，不能只挡目录不挡文件。
+            if escapes_root:
+                raise PublishError(f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包")
+            if entry.parent.name == ".bin" and "node_modules" in entry.parts:
+                # npm/yarn 的 .bin/<工具> 惯例：抄字节内容会让脚本内部按自己相对位置
+                # 找同包其他文件的 import/require 全部指错（见 _bin_shim 文档字符串，
+                # 实测复现过）。目标文件本身仍然会通过正常的目录递归各自打进归档，
+                # 这里只是不能让 .bin/<工具> 这个位置也变成一份错位的字节拷贝。
+                yield _bin_shim(os.readlink(entry)), rel
+                continue
+            # yield target（真实文件）不是 entry（符号链接自己）：调用方靠
+            # path.relative_to(root) 算真实路径去过排除名单（.git/.home 这类）——
+            # 传 entry 的话算出来的还是符号链接自己的位置，目标即使是 .home/token
+            # 这类本该排除的文件也会被放过（实测踩过：这条修复之前，跟"目录符号
+            # 链接跟着套壳绕过排除名单"是同一类问题，只是文件符号链接这边直接漏
+            # 检了）。zf.write() 对 target 和 entry 读到的字节内容完全一样，换成
+            # target 不影响归档内容，只是让排除名单查得到真实位置。
+            yield target, rel
+            continue
+        if entry.is_dir():
+            if entry.name == ".pnpm" and entry.parent.name == "node_modules":
+                continue
+            new_visiting = visiting_here | {entry}
+            if len(new_visiting) > _MAX_ARCHIVE_DEPTH:
+                raise PublishError(f"{rel} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
+            stack.append((iter(sorted(entry.iterdir())), rel, new_visiting))
+            continue
+        yield entry, rel
 
 
 def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:
@@ -562,6 +824,7 @@ class PublishService:
             name=name,
             status=str(data.get("status", "")),
             service_url=data.get("service_url"),
+            verify_url=_sandbox_verify_url(data.get("service_url")),
             archive_path=archive_rel_path,
         )
 
@@ -582,7 +845,8 @@ class PublishService:
 
     async def get_blade_os_deploy(self, *, session_id: str, user_id: str, app_name: str) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        return await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        return {**row, "verify_url": _sandbox_verify_url(row.get("service_url"))}
 
     async def get_blade_os_deploy_logs(
         self, *, session_id: str, user_id: str, app_name: str, tail: int = 200,
