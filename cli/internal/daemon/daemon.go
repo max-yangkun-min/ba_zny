@@ -270,22 +270,14 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: rows}
+	case "list_roots":
+		return response{OK: true, Result: s.listRoots()}
 	case "init_session":
 		var params initSessionParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
 		result, err := s.initSession(params)
-		if err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: result}
-	case "pick_directory":
-		var params listDirParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		result, err := s.pickDirectory(params.Path)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -453,55 +445,6 @@ func (s *Server) initSession(params initSessionParams) (map[string]string, error
 	return map[string]string{"workspace_path": absPath}, nil
 }
 
-func (s *Server) pickDirectory(initialPath string) (map[string]string, error) {
-	initial := strings.TrimSpace(initialPath)
-	if initial == "" {
-		initial = s.workspace
-	}
-	if resolved, err := s.resolvePath(initial, false); err == nil {
-		initial = resolved
-	}
-	var command *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		script := `POSIX path of (choose folder with prompt "选择软件工厂工作文件夹" default location POSIX file ` +
-			fmt.Sprintf("%q", initial) + `)`
-		command = exec.Command("osascript", "-e", script)
-	case "windows":
-		script := `Add-Type -AssemblyName System.Windows.Forms; ` +
-			`$d=New-Object System.Windows.Forms.FolderBrowserDialog; ` +
-			`$d.Description='选择软件工厂工作文件夹'; ` +
-			`$d.SelectedPath=` + powershellQuote(initial) + `; ` +
-			`if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.SelectedPath)}`
-		command = exec.Command("powershell", "-NoProfile", "-STA", "-Command", script)
-	default:
-		if path, err := exec.LookPath("zenity"); err == nil {
-			command = exec.Command(path, "--file-selection", "--directory", "--filename", initial+string(os.PathSeparator))
-		} else if path, err := exec.LookPath("kdialog"); err == nil {
-			command = exec.Command(path, "--getexistingdirectory", initial)
-		} else {
-			return nil, errors.New("当前系统没有可用的目录选择器")
-		}
-	}
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("目录选择已取消或失败: %w", err)
-	}
-	selected := strings.TrimSpace(string(output))
-	if selected == "" {
-		return nil, errors.New("未选择文件夹")
-	}
-	resolved, err := s.resolvePath(selected, false)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{"path": resolved}, nil
-}
-
-func powershellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-}
-
 func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
 	source, err := s.resolvePath(sourcePath, false)
 	if err != nil {
@@ -650,6 +593,13 @@ func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if !s.canonicalPathAllowed(path, true) {
+		return nil, fmt.Errorf("path %q resolves outside allowed roots", params.Path)
+	}
 	items, err := os.ReadDir(path)
 	if err != nil {
 		return nil, err
@@ -660,9 +610,18 @@ func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
 		if err != nil {
 			continue
 		}
+		isDir := item.IsDir()
+		if item.Type()&os.ModeSymlink != 0 {
+			target, resolveErr := filepath.EvalSymlinks(filepath.Join(path, item.Name()))
+			if resolveErr == nil && s.canonicalPathAllowed(target, true) {
+				if targetInfo, statErr := os.Stat(target); statErr == nil {
+					isDir = targetInfo.IsDir()
+				}
+			}
+		}
 		rows = append(rows, listDirEntry{
 			Name:      item.Name(),
-			IsDir:     item.IsDir(),
+			IsDir:     isDir,
 			Size:      info.Size(),
 			CreatedAt: float64(info.ModTime().UnixMilli()) / 1000,
 		})
@@ -671,6 +630,24 @@ func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
 		return rows[i].Name < rows[j].Name
 	})
 	return rows, nil
+}
+
+func (s *Server) listRoots() []string {
+	s.mu.RLock()
+	roots := append([]string{s.workspace}, s.extraRoots...)
+	s.mu.RUnlock()
+
+	result := make([]string, 0, len(roots))
+	seen := make(map[string]struct{}, len(roots))
+	for _, root := range roots {
+		path := filepath.Clean(root)
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		result = append(result, path)
+	}
+	return result
 }
 
 func (s *Server) removePath(params pathOperationParams) error {
@@ -1006,6 +983,23 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 		}
 	}
 	return "", fmt.Errorf("path %q is outside allowed roots", rawPath)
+}
+
+func (s *Server) canonicalPathAllowed(path string, includeReadOnly bool) bool {
+	roots := []string{s.workspace, s.home}
+	s.mu.RLock()
+	roots = append(roots, s.extraRoots...)
+	s.mu.RUnlock()
+	if includeReadOnly {
+		roots = append(roots, s.readOnlyRoots...)
+	}
+	for _, root := range roots {
+		canonicalRoot, err := filepath.EvalSymlinks(root)
+		if err == nil && under(path, canonicalRoot) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) resolveProjectPath(rawPath string, rawRoot string, includeReadOnly bool) (string, error) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -485,6 +486,62 @@ func TestResolvePathAllowsReadOnlyRootsForReadsOnly(t *testing.T) {
 	}
 	if _, err := server.resolvePath(metaFile, false); err == nil {
 		t.Fatal("expected read-only root to be rejected for writes/execute cwd")
+	}
+}
+
+func TestListRootsReturnsExpandedWorkspaceAndAllowedPaths(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	home := filepath.Join(t.TempDir(), "home")
+	shared := filepath.Join(t.TempDir(), "shared")
+	server := &Server{
+		workspace:  workspace,
+		home:       home,
+		extraRoots: []string{home, shared, shared},
+	}
+
+	roots := server.listRoots()
+
+	want := []string{workspace, home, shared}
+	if !reflect.DeepEqual(roots, want) {
+		t.Fatalf("listRoots() = %v, want %v", roots, want)
+	}
+}
+
+func TestListDirIncludesOnlyAuthorizedDirectorySymlinks(t *testing.T) {
+	realWorkspace := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "workspace-link")
+	if err := os.Symlink(realWorkspace, workspace); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(realWorkspace, "releases", "app")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(project, filepath.Join(realWorkspace, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(realWorkspace, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+
+	rows, err := server.listDir(listDirParams{Path: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directories := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		directories[row.Name] = row.IsDir
+	}
+	if !directories["current"] {
+		t.Fatal("authorized directory symlink was not listed as a directory")
+	}
+	if directories["outside"] {
+		t.Fatal("directory symlink outside allowed roots was listed as a directory")
+	}
+	if _, err := server.listDir(listDirParams{Path: filepath.Join(workspace, "outside")}); err == nil {
+		t.Fatal("listing a directory symlink outside allowed roots unexpectedly succeeded")
 	}
 }
 

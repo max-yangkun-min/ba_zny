@@ -51,6 +51,72 @@ from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntim
 
 
 @pytest.mark.asyncio
+async def test_daemon_workspace_uses_web_directory_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path="/opt/blade-workspace",
+        daemon_id="desktop-a",
+        daemon_os="linux",
+    )
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def fake_daemon_request(
+        _runtime: ProjectRuntime,
+        method: str,
+        params: dict[str, object],
+        **_kwargs: object,
+    ) -> object:
+        calls.append((method, params))
+        if method == "list_roots":
+            return ["/mnt/projects", "/srv/shared"]
+        return [
+            {"name": "projects", "is_dir": True},
+            {"name": "notes.txt", "is_dir": False},
+        ]
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "default_project_runtime",
+        lambda _user_id: runtime,
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "daemon_request",
+        fake_daemon_request,
+    )
+    workspace_runtime = await agent_board_routes.get_workspace_runtime("u1")
+    directories = await agent_board_routes.list_dir("/mnt/projects", "u1")
+
+    assert workspace_runtime == {
+        "runtime_type": "daemon",
+        "home_path": "/opt/blade-workspace",
+        "os": "linux",
+        "browse_roots": [
+            "/mnt/projects",
+            "/srv/shared",
+        ],
+    }
+    assert directories == [
+        {
+            "name": "projects",
+            "path": "/mnt/projects/projects",
+            "is_dir": True,
+        },
+        {
+            "name": "notes.txt",
+            "path": "/mnt/projects/notes.txt",
+            "is_dir": False,
+        },
+    ]
+    assert calls == [
+        ("list_roots", {}),
+        ("list_dir", {"path": "/mnt/projects"}),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_daemon_route_command_prepares_execution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

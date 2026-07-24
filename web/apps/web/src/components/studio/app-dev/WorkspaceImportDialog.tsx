@@ -10,10 +10,8 @@ interface DirectoryEntry {
 }
 
 interface WorkspaceRuntime {
-  runtime_type: "sandbox" | "daemon"
   home_path: string
-  os?: string | null
-  native_picker: boolean
+  browse_roots: string[]
 }
 
 export interface ImportedWorkspaceProject {
@@ -55,6 +53,39 @@ function joinRuntimePath(parent: string, child: string): string {
   return `${parent.replace(/[\\/]+$/, "")}${separator}${child}`
 }
 
+export function runtimePathSegments(
+  homePath: string,
+  browsePath: string,
+): Array<{ label: string; path: string }> {
+  const windowsPath = homePath.includes("\\") && !homePath.includes("/")
+  const separator = windowsPath ? "\\" : "/"
+  const trimEnd = (path: string) => {
+    if (windowsPath && /^[A-Za-z]:[\\/]?$/.test(path)) return `${path.slice(0, 2)}\\`
+    return path.replace(/[\\/]+$/, "") || separator
+  }
+  const home = trimEnd(homePath)
+  const current = trimEnd(browsePath)
+  const result = [{ label: "Home", path: home }]
+  const comparableHome = windowsPath ? home.toLowerCase() : home
+  const comparableCurrent = windowsPath ? current.toLowerCase() : current
+  if (comparableCurrent === comparableHome) return result
+
+  const prefix = home.endsWith(separator) ? home : `${home}${separator}`
+  const comparablePrefix = windowsPath ? prefix.toLowerCase() : prefix
+  if (!comparableCurrent.startsWith(comparablePrefix)) return result
+
+  let path = home
+  for (const part of current.slice(prefix.length).split(/[\\/]/).filter(Boolean)) {
+    path = joinRuntimePath(path, part)
+    result.push({ label: part, path })
+  }
+  return result
+}
+
+export function resolveBrowseRoot(browseRoots: string[], currentRoot: string): string {
+  return browseRoots.includes(currentRoot) ? currentRoot : (browseRoots[0] ?? "")
+}
+
 export function WorkspaceImportDialog({
   onClose,
   onImported,
@@ -63,6 +94,7 @@ export function WorkspaceImportDialog({
   onImported: (project: ImportedWorkspaceProject) => void | Promise<void>
 }) {
   const [mode, setMode] = useState<"local" | "git">("local")
+  const [browseRoot, setBrowseRoot] = useState("")
   const [browsePath, setBrowsePath] = useState("")
   const [repoUrl, setRepoUrl] = useState("")
   const [submitting, setSubmitting] = useState(false)
@@ -76,44 +108,26 @@ export function WorkspaceImportDialog({
     },
   })
   useEffect(() => {
-    if (!browsePath && runtime.data?.home_path) {
-      setBrowsePath(runtime.data.home_path)
+    const nextRoot = resolveBrowseRoot(runtime.data?.browse_roots ?? [], browseRoot)
+    if (nextRoot && nextRoot !== browseRoot) {
+      setBrowseRoot(nextRoot)
+      setBrowsePath(nextRoot)
     }
-  }, [browsePath, runtime.data?.home_path])
+  }, [browseRoot, runtime.data?.browse_roots])
   const directories = useQuery({
     queryKey: ["factory-import-directories", browsePath],
     queryFn: () => listDirectories(browsePath),
-    enabled: Boolean(browsePath) && !runtime.data?.native_picker,
+    enabled: Boolean(browsePath),
   })
-  const segments = useMemo(() => {
-    const result: Array<{ label: string; path: string }> = [{ label: "Home", path: "/root" }]
-    const parts = browsePath.replace(/^\/root\/?/, "").split("/").filter(Boolean)
-    let current = "/root"
-    for (const part of parts) {
-      current += `/${part}`
-      result.push({ label: part, path: current })
-    }
-    return result
-  }, [browsePath])
+  const segments = useMemo(
+    () => runtimePathSegments(browseRoot || runtime.data?.home_path || "", browsePath),
+    [browsePath, browseRoot, runtime.data?.home_path],
+  )
+  const browseRoots = runtime.data?.browse_roots ?? []
+  const breadcrumbSegments = browseRoots.length > 1 ? segments.slice(1) : segments
   const cloneFolder = repositoryFolder(repoUrl)
   const cloneTarget =
     cloneFolder && browsePath ? joinRuntimePath(browsePath, cloneFolder) : ""
-
-  const pickDirectory = async () => {
-    setError("")
-    try {
-      const response = await apiFetchResponse("/api/agent-board/pick-directory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initial_path: browsePath }),
-      })
-      const result = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(result?.detail ?? "没有选择文件夹")
-      setBrowsePath(String(result.path ?? ""))
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "没有选择文件夹")
-    }
-  }
 
   const submit = async () => {
     setSubmitting(true)
@@ -192,64 +206,79 @@ export function WorkspaceImportDialog({
           </label>
         ) : null}
 
-        {runtime.data?.native_picker ? (
-          <div className="mt-5 rounded-xl border border-border bg-background p-4">
-            <p className="text-sm font-medium text-foreground">
-              {mode === "local" ? "项目文件夹" : "项目存放位置"}
-            </p>
-            <p className="mt-2 break-all rounded-lg bg-muted px-3 py-2 font-mono text-sm text-muted-foreground">
-              {browsePath || "尚未选择"}
-            </p>
-            <button
-              type="button"
-              className="mt-3 inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-semibold text-foreground hover:bg-accent"
-              onClick={() => void pickDirectory()}
-            >
-              <Folder size={16} />
-              打开系统文件夹选择器
-            </button>
+        <div className="mt-5 overflow-hidden rounded-xl border border-border bg-background">
+          <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
+            {browseRoots.length > 1 ? (
+              <select
+                aria-label="可浏览位置"
+                value={browseRoot}
+                className="max-w-[240px] rounded-md border border-border bg-background px-2 py-1 font-medium text-primary outline-none"
+                onChange={(event) => {
+                  setBrowseRoot(event.target.value)
+                  setBrowsePath(event.target.value)
+                }}
+              >
+                {browseRoots.map((root) => (
+                  <option key={root} value={root}>
+                    {root === runtime.data?.home_path ? "Home" : root}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            {breadcrumbSegments.map((segment, index) => (
+              <span key={segment.path} className="flex items-center gap-1">
+                {index || browseRoots.length > 1 ? (
+                  <ChevronRight size={12} className="text-muted-foreground" />
+                ) : null}
+                <button
+                  type="button"
+                  className="font-medium text-primary hover:underline"
+                  onClick={() => setBrowsePath(segment.path)}
+                >
+                  {segment.label}
+                </button>
+              </span>
+            ))}
           </div>
-        ) : (
-          <div className="mt-5 overflow-hidden rounded-xl border border-border bg-background">
-            <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
-              {segments.map((segment, index) => (
-                <span key={segment.path} className="flex items-center gap-1">
-                  {index ? <ChevronRight size={12} className="text-muted-foreground" /> : null}
-                  <button
-                    type="button"
-                    className="font-medium text-primary hover:underline"
-                    onClick={() => setBrowsePath(segment.path)}
-                  >
-                    {segment.label}
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div className="h-[210px] overflow-y-auto p-2">
-              {directories.isLoading || runtime.isLoading ? (
-                <div className="grid h-full place-items-center text-muted-foreground">
-                  <Loader2 className="animate-spin" size={20} />
-                </div>
-              ) : directories.data?.length ? (
-                directories.data.map((entry) => (
-                  <button
-                    type="button"
-                    key={entry.path}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-muted"
-                    onClick={() => setBrowsePath(entry.path)}
-                  >
-                    <Folder size={16} className="text-primary" />
-                    <span className="truncate">{entry.name}</span>
-                  </button>
-                ))
-              ) : (
-                <div className="grid h-full place-items-center text-sm text-muted-foreground">
-                  此文件夹下没有子文件夹
-                </div>
-              )}
-            </div>
+          <div className="h-[210px] overflow-y-auto p-2">
+            {directories.isLoading || runtime.isLoading ? (
+              <div className="grid h-full place-items-center text-muted-foreground">
+                <Loader2 className="animate-spin" size={20} />
+              </div>
+            ) : runtime.isError || directories.isError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-sm">
+                <p className="text-destructive">
+                  {runtime.isError ? "无法读取当前工作环境" : "无法读取此文件夹"}
+                </p>
+                <button
+                  type="button"
+                  className="rounded-lg border border-border px-3 py-1.5 font-semibold text-foreground hover:bg-accent"
+                  onClick={() =>
+                    void (runtime.isError ? runtime.refetch() : directories.refetch())
+                  }
+                >
+                  重试
+                </button>
+              </div>
+            ) : directories.data?.length ? (
+              directories.data.map((entry) => (
+                <button
+                  type="button"
+                  key={entry.path}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-muted"
+                  onClick={() => setBrowsePath(entry.path)}
+                >
+                  <Folder size={16} className="text-primary" />
+                  <span className="truncate">{entry.name}</span>
+                </button>
+              ))
+            ) : (
+              <div className="grid h-full place-items-center text-sm text-muted-foreground">
+                此文件夹下没有子文件夹
+              </div>
+            )}
           </div>
-        )}
+        </div>
 
         <div className="mt-3 rounded-xl bg-blue-500/10 px-3 py-2 text-sm text-blue-700 dark:text-blue-300">
           {mode === "local"
@@ -276,6 +305,8 @@ export function WorkspaceImportDialog({
             disabled={
               submitting ||
               !browsePath ||
+              runtime.isError ||
+              directories.isError ||
               (mode === "git" && !cloneFolder)
             }
           >

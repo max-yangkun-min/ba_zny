@@ -482,39 +482,46 @@ def _join_runtime_path(runtime: ProjectRuntime, parent: str, child: str) -> str:
     return str(path_type(parent) / child)
 
 
+def _normalize_runtime_roots(
+    runtime: ProjectRuntime,
+    roots: list[object],
+) -> list[str]:
+    path_type = (
+        PureWindowsPath
+        if (runtime.daemon_os or "").lower().startswith("windows")
+        else PurePosixPath
+    )
+    result: list[str] = []
+    seen: set[str] = set()
+    candidates = roots if runtime.runtime_type == "daemon" else [runtime.home_path]
+    for value in candidates:
+        path = str(value).strip()
+        if not path or not path_type(path).is_absolute():
+            continue
+        normalized = str(path_type(path))
+        key = normalized.lower() if path_type is PureWindowsPath else normalized
+        if key not in seen:
+            seen.add(key)
+            result.append(normalized)
+    return result
+
+
 @router.get("/workspace-runtime")
 async def get_workspace_runtime(
     user_id: str = Depends(get_current_user_id),
 ):
     runtime = default_project_runtime(user_id)
+    browse_roots: list[object] = []
+    if runtime.runtime_type == "daemon":
+        result = await daemon_request(runtime, "list_roots", {})
+        if isinstance(result, list):
+            browse_roots = result
     return {
         "runtime_type": runtime.runtime_type,
         "home_path": runtime.home_path,
         "os": runtime.daemon_os,
-        "native_picker": runtime.runtime_type == "daemon",
+        "browse_roots": _normalize_runtime_roots(runtime, browse_roots),
     }
-
-
-class PickDirectoryRequest(BaseModel):
-    initial_path: str = ""
-
-
-@router.post("/pick-directory")
-async def pick_directory(
-    req: PickDirectoryRequest,
-    user_id: str = Depends(get_current_user_id),
-):
-    runtime = default_project_runtime(user_id)
-    if runtime.runtime_type != "daemon":
-        raise HTTPException(409, "当前运行环境使用网页目录选择器")
-    result = await daemon_request(
-        runtime,
-        "pick_directory",
-        {"path": req.initial_path.strip() or runtime.home_path},
-    )
-    if not isinstance(result, dict) or not result.get("path"):
-        raise HTTPException(400, "未选择文件夹")
-    return {"path": str(result["path"])}
 
 
 @router.get("/ls/{workspace_path:path}")

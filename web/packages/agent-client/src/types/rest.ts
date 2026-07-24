@@ -4006,23 +4006,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent-board/pick-directory": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Pick Directory */
-        post: operations["pick_directory_api_agent_board_pick_directory_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agent-board/ls/{workspace_path}": {
         parameters: {
             query?: never;
@@ -5855,14 +5838,6 @@ export interface components {
             thinkingAvailable: boolean;
             /** Models */
             models?: components["schemas"]["ModelOption"][];
-        };
-        /** PickDirectoryRequest */
-        PickDirectoryRequest: {
-            /**
-             * Initial Path
-             * @default
-             */
-            initial_path: string;
         };
         /** PinSessionRequest */
         PinSessionRequest: {
@@ -15526,39 +15501,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-        };
-    };
-    pick_directory_api_agent_board_pick_directory_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PickDirectoryRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
