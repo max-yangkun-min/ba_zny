@@ -73,7 +73,9 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
-    assert result.user_message_injections == (PromptBuilder.build_auto_search_prompt([remote_skill]),)
+    assert result.user_message_injections == (
+        PromptBuilder.build_auto_search_prompt([remote_skill]),
+    )
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
@@ -242,7 +244,6 @@ def test_solution_prompt_extends_platform_prompt() -> None:
     assert prompt.index("平台公共规则") < prompt.index("Solution 业务规则")
 
 
-
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     guidance = PromptBuilder.build_tool_guidance(
         [
@@ -332,7 +333,21 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" not in info
 
 
-def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(tmp_path: Path) -> None:
+def test_build_cwd_info_reports_daemon_home() -> None:
+    info = PromptBuilder.build_cwd_info(
+        "/opt/blade-workspace/project",
+        is_daemon=True,
+        runtime_home="/opt/blade-workspace",
+    )
+
+    assert "本地 daemon 运行时" in info
+    assert "`$HOME` 的绝对路径为 `/opt/blade-workspace`" in info
+    assert "Docker 沙盒" not in info
+
+
+def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(
+    tmp_path: Path,
+) -> None:
     from blade_agent.host.orchestrator.prompt import build_workspace_tree
 
     workspace = tmp_path / "workspace"

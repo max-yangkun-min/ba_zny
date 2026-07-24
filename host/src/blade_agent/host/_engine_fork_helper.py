@@ -12,7 +12,11 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
-from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
+from blade_agent.core.tracing import (
+    TRACE_SOURCE_HEADER,
+    build_trace_headers,
+    extract_trace_context,
+)
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
@@ -243,6 +247,11 @@ async def spawn_fork_agent(
     skills = list(builtin_skills or []) + [
         meta for meta in skills if meta.skill_id not in seen_skill_ids
     ]
+    child_cwd = (
+        request.context.cwd
+        if request.context.path_namespace == "native"
+        else str(user_workspace)
+    )
     prompt = prompt_builder.build_prompt(
         template=template,
         solution=solution,
@@ -254,7 +263,13 @@ async def spawn_fork_agent(
         tools=request.tool_registry.list_tools(),
         skills=skills,
         memory=memories_text,
-        cwd=with_home_alias(session_manager.workspace_display_path(session_id)),
+        cwd=with_home_alias(
+            child_cwd
+            if request.context.path_namespace == "native"
+            else session_manager.workspace_display_path(session_id)
+        ),
+        runtime_home=request.context.runtime_home,
+        path_namespace=request.context.path_namespace,
         user_workspace=user_workspace,
         sandbox_ports=sandbox_ports,
     )
@@ -328,7 +343,9 @@ async def spawn_fork_agent(
             context=ToolCallContext(
                 session_id=session_id,
                 loop_name=loop_name,
-                cwd=str(user_workspace),
+                cwd=child_cwd,
+                runtime_home=request.context.runtime_home,
+                path_namespace=request.context.path_namespace,
                 max_turns=request.max_turns,
                 trace_context=child_trace_context,
                 event_handler=handler,
@@ -392,7 +409,7 @@ async def spawn_fork_agent(
                         tool_registry_token=tool_registry_token,
                         llm_config=llm_config,
                         mode=request.context.mode,
-                        cwd=str(user_workspace),
+                        cwd=child_cwd,
                         max_turns_remaining=max(
                             request.max_turns - result.turns_used, 0
                         ),

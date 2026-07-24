@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+from blade_agent.host.sandbox.sandbox import Sandbox
 
 
 @pytest.mark.asyncio
@@ -104,3 +105,125 @@ async def test_remote_daemon_cancel_marks_preparation_as_pending() -> None:
     await asyncio.wait_for(cancel_seen.wait(), timeout=1)
 
     assert cancel_params["prepare_pending"] is True
+
+
+@pytest.mark.asyncio
+async def test_daemon_sandbox_mutations_return_native_home_path() -> None:
+    content_by_path = {"/opt/blade-workspace/共享/note.txt": "before"}
+
+    class Registry:
+        async def send_request(
+            self,
+            daemon_id: str,
+            method: str,
+            params: dict[str, Any] | None,
+            *,
+            timeout: float,
+        ) -> dict[str, Any]:
+            del daemon_id, timeout
+            payload = dict(params or {})
+            path = str(payload.get("path") or "")
+            if method == "read_file":
+                return {
+                    "ok": True,
+                    "result": {"content": content_by_path[path]},
+                }
+            if method == "write_file":
+                import base64
+
+                content_by_path[path] = base64.b64decode(
+                    str(payload["content_base64"])
+                ).decode()
+                return {"ok": True, "result": {}}
+            raise AssertionError(method)
+
+    sandbox = Sandbox(
+        DaemonSandboxProvider(
+            Registry(),  # type: ignore[arg-type]
+            "daemon-1",
+            "/opt/blade-workspace/project",
+            "session-1",
+            "/opt/blade-workspace",
+        )
+    )
+    path = "/opt/blade-workspace/共享/note.txt"
+
+    written = await sandbox.write(path, "before")
+    edited = await sandbox.edit(path, "before", "after")
+
+    assert written.path == path
+    assert edited.path == path
+    assert content_by_path[path] == "after"
+
+
+@pytest.mark.asyncio
+async def test_daemon_project_file_ops_send_project_root() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class Registry:
+        async def send_request(
+            self,
+            daemon_id: str,
+            method: str,
+            params: dict[str, Any] | None,
+            *,
+            timeout: float,
+        ) -> dict[str, Any]:
+            del daemon_id, timeout
+            calls.append((method, dict(params or {})))
+            if method == "read_file":
+                return {"ok": True, "result": {"content": "hello"}}
+            if method == "list_dir":
+                return {"ok": True, "result": {"entries": []}}
+            return {"ok": True, "result": {}}
+
+    provider = DaemonSandboxProvider(
+        Registry(),  # type: ignore[arg-type]
+        "daemon-1",
+        "/opt/blade-workspace/project",
+        "session-1",
+        "/opt/blade-workspace",
+    )
+
+    await provider.write_file(
+        "/opt/blade-workspace/project/PLAN.yaml",
+        "title: test",
+    )
+    await provider.read_file("/opt/blade-workspace/project/PLAN.yaml")
+    await provider.list_directory("/opt/blade-workspace/project")
+
+    assert [params["root"] for _method, params in calls] == [
+        "/opt/blade-workspace/project",
+        "/opt/blade-workspace/project",
+        "/opt/blade-workspace/project",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_daemon_home_write_does_not_apply_project_root() -> None:
+    captured: dict[str, Any] = {}
+
+    class Registry:
+        async def send_request(
+            self,
+            daemon_id: str,
+            method: str,
+            params: dict[str, Any] | None,
+            *,
+            timeout: float,
+        ) -> dict[str, Any]:
+            del daemon_id, method, timeout
+            captured.update(params or {})
+            return {"ok": True, "result": {}}
+
+    provider = DaemonSandboxProvider(
+        Registry(),  # type: ignore[arg-type]
+        "daemon-1",
+        "/opt/blade-workspace/project",
+        "session-1",
+        "/opt/blade-workspace",
+    )
+
+    await provider.write_file("/opt/blade-workspace/.blade/note.txt", "hello")
+
+    assert "root" not in captured

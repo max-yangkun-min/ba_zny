@@ -124,7 +124,9 @@ class EngineTokenCountMixin:
         """兼容入口：当前与 system context 统计逻辑保持一致。"""
         return self.get_session_system_context_tokens(session_id)
 
-    def _build_session_prompt_context(self, session_id: str) -> tuple[str, str, bool | None]:
+    def _build_session_prompt_context(
+        self, session_id: str
+    ) -> tuple[str, str, bool | None]:
         """构造会话级 system_prompt 与相关模型配置。
 
         返回值依次为：
@@ -151,9 +153,11 @@ class EngineTokenCountMixin:
             )
         else:
             template = TEMPLATES[TemplateId(resolved.id)]
-        virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
-            self._session_manager,
-            session_id,
+        virtual_solution, virtual_biz_role_id = (
+            build_virtual_solution_from_session_setup_snapshot(
+                self._session_manager,
+                session_id,
+            )
         )
         if virtual_solution is not None:
             template = None
@@ -170,10 +174,12 @@ class EngineTokenCountMixin:
             session_id,
             self._resolve_session_access_host,
         )
+        workspace_context = self._workspace_context_for_session(session_id)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
-            biz_role_id=virtual_biz_role_id or getattr(session_info, "biz_role_id", None),
+            biz_role_id=virtual_biz_role_id
+            or getattr(session_info, "biz_role_id", None),
             session_id=session_id,
             user_id=getattr(session_info, "user_id", None),
             mode=mode,
@@ -183,6 +189,8 @@ class EngineTokenCountMixin:
             cwd=with_home_alias(
                 self._session_manager.workspace_display_path(session_id)
             ),
+            runtime_home=workspace_context.runtime_home,
+            path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=(
@@ -200,7 +208,9 @@ class EngineTokenCountMixin:
 
     def get_session_system_context_tokens(self, session_id: str) -> dict[str, Any]:
         """估算 system_prompt 自身 token 开销，使用 client 的差分计数机制。"""
-        system_prompt, model_name, enable_thinking = self._build_session_prompt_context(session_id)
+        system_prompt, model_name, enable_thinking = self._build_session_prompt_context(
+            session_id
+        )
         fake_user = {"role": "user", "content": "__token_estimation_probe__"}
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},

@@ -9,11 +9,14 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult
+from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult, WriteResult
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import file_ops
+from blade_agent.host.tool_host._plan_skill_validators import (
+    validate_planning_write_path,
+)
 from blade_agent.host.tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
@@ -722,6 +725,92 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
         "content": "hello",
     }
     assert "解析结果: 共识别 1 个步骤" in plan_result.output
+
+
+@pytest.mark.asyncio
+async def test_windows_daemon_write_preserves_artifact_path() -> None:
+    class WindowsDaemonFileSystem(FakeFileSystem):
+        async def write_file(self, path: str, content: str) -> WriteResult:
+            return WriteResult(chars_written=len(content), path=path)
+
+    handler = CollectingHandler()
+    provider = FileToolProvider(WindowsDaemonFileSystem())
+    context = ToolCallContext(
+        session_id="session-1",
+        loop_name="root",
+        cwd=r"C:\Users\alice\project",
+        runtime_home=r"C:\Users\alice",
+        path_namespace="native",
+        event_handler=handler,
+    )
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": r"reports\report.md", "content": "hello"},
+        context=context,
+    )
+
+    assert result.is_error is False
+    assert handler.events[0].payload == {
+        "file_path": "reports/report.md",
+        "content_type": "text/markdown",
+        "title": "report.md",
+        "content": "hello",
+    }
+
+
+@pytest.mark.asyncio
+async def test_daemon_home_write_skips_host_tags_and_unopenable_artifact_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class DaemonFileSystem(FakeFileSystem):
+        async def write_file(self, path: str, content: str) -> WriteResult:
+            return WriteResult(chars_written=len(content), path=path)
+
+    handler = CollectingHandler()
+    provider = FileToolProvider(DaemonFileSystem())
+    monkeypatch.setattr(
+        file_ops,
+        "set_file_tags",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("daemon write must not tag a server-side path")
+        ),
+    )
+    context = ToolCallContext(
+        session_id="session-1",
+        loop_name="root",
+        cwd=r"C:\Users\alice\project",
+        runtime_home=r"C:\Users\alice",
+        path_namespace="native",
+        event_handler=handler,
+    )
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": r"C:\Users\alice\report.pdf", "content": "pdf"},
+        context=context,
+    )
+
+    assert result.is_error is False
+    assert handler.events == []
+    assert "当前工作空间之外" in result.output
+
+
+@pytest.mark.parametrize(
+    "file_path",
+    ["PLAN.yaml", r"C:\Users\alice\project\PLAN.yaml"],
+)
+def test_windows_daemon_planning_accepts_root_plan(file_path: str) -> None:
+    resolved, error = validate_planning_write_path(
+        file_path,
+        r"C:\Users\alice\project",
+        runtime_home=r"C:\Users\alice",
+        path_namespace="native",
+    )
+
+    assert error is None
+    assert resolved is not None
+    assert resolved.as_display() == r"C:\Users\alice\project\PLAN.yaml"
 
 
 def test_file_tool_provider_list_tools_locks_read_write_edit_names() -> None:

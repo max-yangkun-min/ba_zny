@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from ..events import EventHandler
 
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from ..protocols.tool_host import ToolRegistry
 
 Entry: TypeAlias = dict[str, Any]
+PathNamespace: TypeAlias = Literal["sandbox", "native"]
 
 BUILTIN_PROVIDERS = frozenset(
     {
@@ -55,6 +56,8 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    runtime_home: str | None = None
+    path_namespace: PathNamespace = "sandbox"
     cwd_resolver: Callable[[], str] | None = None
     tool_call_id: str | None = None
     max_turns: int | None = None

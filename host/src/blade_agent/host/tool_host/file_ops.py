@@ -9,7 +9,7 @@ import logging
 import re
 import shlex
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -84,15 +84,39 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
     return "\n".join(formatted)
 
 
-def _resolve_path(path: str, cwd: str) -> ResolvedWorkspacePath:
-    return resolve_tool_path(path, user_workspace=cwd)
+def _resolve_path(
+    path: str,
+    cwd: str,
+    *,
+    runtime_home: str | None = None,
+    path_namespace: str = "sandbox",
+) -> ResolvedWorkspacePath:
+    return resolve_tool_path(
+        path,
+        user_workspace=cwd,
+        runtime_home=runtime_home,
+        path_namespace=path_namespace,
+    )
 
 
-def _write_visibility_guidance(resolved: ResolvedWorkspacePath, cwd: str) -> str:
+def _write_visibility_guidance(
+    resolved: ResolvedWorkspacePath,
+    cwd: str,
+    *,
+    path_namespace: str = "sandbox",
+) -> str:
     """Explain where a successful write can be found in the user-facing file panel."""
     guidance: list[str] = []
-    display_path = PurePosixPath(resolved.as_display())
-    workspace_root = PurePosixPath(to_display_cwd(cwd))
+    path_type = (
+        PureWindowsPath
+        if path_namespace == "native"
+        and (PureWindowsPath(cwd).drive or "\\" in cwd)
+        else PurePosixPath
+    )
+    display_path = path_type(resolved.as_display())
+    workspace_root = path_type(
+        cwd if path_namespace == "native" else to_display_cwd(cwd)
+    )
     if display_path != workspace_root and workspace_root not in display_path.parents:
         guidance.append(
             "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，"
@@ -107,12 +131,59 @@ def _write_visibility_guidance(resolved: ResolvedWorkspacePath, cwd: str) -> str
     return "\n".join(guidance)
 
 
+def _write_artifact_path(
+    result_path: str,
+    cwd: str,
+    *,
+    path_namespace: str,
+) -> tuple[str | None, str, Path]:
+    """Build artifact metadata without parsing Windows daemon paths as POSIX paths."""
+    if path_namespace == "native":
+        path_type = (
+            PureWindowsPath
+            if PureWindowsPath(cwd).drive or "\\" in cwd
+            else PurePosixPath
+        )
+        workspace = path_type(cwd)
+        native_path = path_type(result_path)
+        if not native_path.is_absolute():
+            native_path = workspace / native_path
+        try:
+            event_path = native_path.relative_to(workspace).as_posix()
+        except ValueError:
+            event_path = None
+        return event_path, native_path.name, Path(native_path.name)
+
+    local_path = Path(result_path)
+    actual_path = (
+        local_path if local_path.is_absolute() else Path(cwd) / local_path
+    ).resolve()
+    return (
+        normalize_artifact_path(actual_path, cwd),
+        actual_path.name,
+        actual_path,
+    )
+
+
 def _without_whitespace(value: str) -> str:
     return _WHITESPACE_PATTERN.sub("", value)
 
 
-def _resolve_read_path(path: str, cwd: str) -> ResolvedWorkspacePath:
-    resolved = resolve_read_tool_path(path, user_workspace=cwd)
+def _resolve_read_path(
+    path: str,
+    cwd: str,
+    *,
+    runtime_home: str | None = None,
+    path_namespace: str = "sandbox",
+) -> ResolvedWorkspacePath:
+    resolved = resolve_read_tool_path(
+        path,
+        user_workspace=cwd,
+        runtime_home=runtime_home,
+        path_namespace=path_namespace,
+    )
+    if path_namespace == "native":
+        return resolved
     host_path = resolved.as_host_path()
     if host_path.exists():
         return resolved
@@ -129,7 +200,12 @@ def _resolve_read_path(path: str, cwd: str) -> ResolvedWorkspacePath:
     if len(matches) != 1:
         return resolved
 
-    corrected = resolve_read_tool_path(str(matches[0]), user_workspace=cwd)
+    corrected = resolve_read_tool_path(
+        str(matches[0]),
+        user_workspace=cwd,
+        runtime_home=runtime_home,
+        path_namespace=path_namespace,
+    )
     logger.info(
         "read path whitespace-corrected: requested=%s resolved=%s",
         resolved.as_display(),
@@ -302,6 +378,8 @@ class FileToolProvider:
         workspace_display = resolve_tool_path(
             context.cwd,
             user_workspace=context.cwd,
+            runtime_home=context.runtime_home,
+            path_namespace=context.path_namespace,
         ).as_display()
         quoted_path = shlex.quote(display)
 
@@ -567,6 +645,8 @@ class FileToolProvider:
                 resolved_path = _resolve_read_path(
                     file_path,
                     context.cwd,
+                    runtime_home=context.runtime_home,
+                    path_namespace=context.path_namespace,
                 )
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))
@@ -849,6 +929,8 @@ class FileToolProvider:
                 resolved_path_obj, error = validate_planning_write_path(
                     file_path,
                     context.cwd,
+                    runtime_home=context.runtime_home,
+                    path_namespace=context.path_namespace,
                 )
                 if error is not None:
                     return _json_error(error)
@@ -859,6 +941,8 @@ class FileToolProvider:
                     resolved = _resolve_path(
                         file_path,
                         context.cwd,
+                        runtime_home=context.runtime_home,
+                        path_namespace=context.path_namespace,
                     )
                 except Exception as exc:
                     return _json_error(
@@ -881,27 +965,42 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.write_file(runtime_path, content)
-                set_file_tags(result.path, file_tags if file_tags else ["AI 生成"])
+                if context.path_namespace != "native":
+                    set_file_tags(
+                        result.path,
+                        file_tags if file_tags else ["AI 生成"],
+                    )
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))
-            _rpath = Path(result.path)
-            actual_path = (_rpath if _rpath.is_absolute() else Path(context.cwd) / _rpath).resolve()
-            if actual_path.name != "PLAN.yaml":
-                content_type = infer_content_type(actual_path)
+            artifact_path, artifact_title, artifact_suffix_path = (
+                _write_artifact_path(
+                    result.path,
+                    context.cwd,
+                    path_namespace=context.path_namespace,
+                )
+            )
+            if artifact_path is not None and artifact_title != "PLAN.yaml":
+                content_type = infer_content_type(artifact_suffix_path)
                 emit(
                     context.event_handler,
                     "artifact:created",
                     context.session_id,
-                    file_path=normalize_artifact_path(actual_path, context.cwd),
+                    file_path=artifact_path,
                     content_type=content_type,
-                    title=actual_path.name,
-                    content="" if is_binary_artifact(actual_path, content_type) else content,
+                    title=artifact_title,
+                    content=""
+                    if is_binary_artifact(artifact_suffix_path, content_type)
+                    else content,
                 )
             output = (
                 f"已写入 {result.chars_written} 字符到 "
                 f"{resolved.as_display()}"
             )
-            visibility_guidance = _write_visibility_guidance(resolved, context.cwd)
+            visibility_guidance = _write_visibility_guidance(
+                resolved,
+                context.cwd,
+                path_namespace=context.path_namespace,
+            )
             if visibility_guidance:
                 output = f"{output}\n\n{visibility_guidance}"
             if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
@@ -928,6 +1027,8 @@ class FileToolProvider:
                 resolved_path = _resolve_path(
                     file_path,
                     context.cwd,
+                    runtime_home=context.runtime_home,
+                    path_namespace=context.path_namespace,
                 )
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))
@@ -1023,6 +1124,8 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
+                    runtime_home=context.runtime_home,
+                    path_namespace=context.path_namespace,
                 )
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))
@@ -1048,6 +1151,8 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
+                    runtime_home=context.runtime_home,
+                    path_namespace=context.path_namespace,
                 )
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))

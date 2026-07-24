@@ -15,6 +15,7 @@ from blade_agent.core.runtime.types import ToolCallContext
 
 from ..sessions import SessionManager, SessionStatus
 from ..tool_host.registry import MutableLoopToolRegistry, ToolRegistry
+from .chat_types import WorkspaceRuntimeContext
 
 
 class ReplayModeError(ValueError):
@@ -139,6 +140,7 @@ async def run_replay_slice(
     user_message: Any,
     replay_state: dict[str, object],
     event_handler: EventHandler | None,
+    workspace_context: WorkspaceRuntimeContext | None = None,
 ) -> dict[str, object] | None:
     replay_slice = get_next_replay_slice(session_manager, replay_state)
     if replay_slice is None:
@@ -203,6 +205,7 @@ async def run_replay_slice(
                         tool_results_by_id=tool_results_by_id,
                         mode=current_mode,
                         event_handler=event_handler,
+                        workspace_context=workspace_context,
                     )
                     continue
                 if role == "tool":
@@ -386,6 +389,7 @@ async def _execute_recorded_tools(
     tool_results_by_id: dict[str, Any],
     mode: str,
     event_handler: EventHandler | None,
+    workspace_context: WorkspaceRuntimeContext | None = None,
 ) -> None:
     for tool_call in message.get("tool_calls") or []:
         if not isinstance(tool_call, dict):
@@ -404,7 +408,25 @@ async def _execute_recorded_tools(
                 context=ToolCallContext(
                     session_id=session_id,
                     loop_name="root",
-                    cwd=str(session_manager.sandbox_workspace_for_session(session_id)),
+                    cwd=(
+                        workspace_context.tool_cwd
+                        if workspace_context is not None
+                        else str(
+                            session_manager.sandbox_workspace_for_session(
+                                session_id
+                            )
+                        )
+                    ),
+                    runtime_home=(
+                        workspace_context.runtime_home
+                        if workspace_context is not None
+                        else None
+                    ),
+                    path_namespace=(
+                        workspace_context.path_namespace
+                        if workspace_context is not None
+                        else "sandbox"
+                    ),
                     tool_call_id=tool_call_id,
                     event_handler=event_handler,
                     tool_registry=tool_registry,

@@ -91,6 +91,22 @@ class DaemonSandboxProvider:
             *relative.parts,
         )
 
+    def _project_root_params(self, path: str) -> dict[str, str]:
+        path_type = (
+            PureWindowsPath
+            if PureWindowsPath(self._root_str).drive or "\\" in self._root_str
+            else PurePosixPath
+        )
+        root = path_type(self._root_str)
+        candidate = path_type(path)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return {}
+        return {"root": self._root_str}
+
     async def remove_runtime_state(self) -> None:
         """Remove only the platform-owned state for this Session."""
         await self._rpc(
@@ -202,7 +218,10 @@ class DaemonSandboxProvider:
 
     async def read_file(self, path: str) -> str:
         try:
-            result = await self._rpc("read_file", {"path": path})
+            result = await self._rpc(
+                "read_file",
+                {"path": path, **self._project_root_params(path)},
+            )
             if "error" in result:
                 raise FileNotFoundError(result["error"])
             import base64
@@ -217,13 +236,17 @@ class DaemonSandboxProvider:
         import base64
         result = await self._rpc("write_file", {
             "path": path,
+            **self._project_root_params(path),
             "content_base64": base64.b64encode(content.encode("utf-8")).decode("ascii"),
         })
         if isinstance(result, dict) and "error" in result:
             raise IOError(result["error"])
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
-        result = await self._rpc("list_dir", {"path": path})
+        result = await self._rpc(
+            "list_dir",
+            {"path": path, **self._project_root_params(path)},
+        )
         if isinstance(result, dict) and "error" in result:
             raise FileNotFoundError(result["error"])
         entries = []

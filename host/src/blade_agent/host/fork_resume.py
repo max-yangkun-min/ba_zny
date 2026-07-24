@@ -236,6 +236,7 @@ class ForkResumeMixin:
         child_tool_registry = self._child_tool_registry_from_pause_state(pause_state)
         child_llm_config = pause_state.llm_config
         turn_id_factory = build_loop_turn_id_factory(pause_state.child_loop_name)
+        workspace_context = self._workspace_context_for_session(session_id)
         if model_override is not None or thinking_override is not None:
             child_llm_config = replace(
                 child_llm_config,
@@ -263,6 +264,8 @@ class ForkResumeMixin:
                     session_id=session_id,
                     loop_name=pause_state.child_loop_name,
                     cwd=pause_state.cwd,
+                    runtime_home=workspace_context.runtime_home,
+                    path_namespace=workspace_context.path_namespace,
                     max_turns=pause_state.max_turns_remaining,
                     trace_context=child_llm_config.extra_headers,
                     event_handler=handler,

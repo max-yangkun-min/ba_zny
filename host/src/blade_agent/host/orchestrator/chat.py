@@ -185,22 +185,17 @@ class ChatOrchestrator:
         session_solution_resolver: Callable[[str], Any | None] | None = None,
         session_llm_factory: Callable[[str, str | None], LLMClient] | None = None,
         workspace_leases: WorkspaceLeaseRegistry | None = None,
-        workspace_context_resolver: Callable[
-            [str], WorkspaceRuntimeContext
-        ]
+        workspace_context_resolver: Callable[[str], WorkspaceRuntimeContext]
         | None = None,
         session_skill_root_resolver: Callable[[str], Path] | None = None,
-        session_skill_display_root_resolver: Callable[[str], str | Path]
-        | None = None,
+        session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
         self._workspace_leases = workspace_leases or WorkspaceLeaseRegistry()
         self._workspace_context_resolver = workspace_context_resolver
         self._session_skill_root_resolver = session_skill_root_resolver
-        self._session_skill_display_root_resolver = (
-            session_skill_display_root_resolver
-        )
+        self._session_skill_display_root_resolver = session_skill_display_root_resolver
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -897,9 +892,7 @@ class ChatOrchestrator:
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
 
         async def _refresh_system_prompt() -> str:
-            refreshed_workspace = self._workspace_context(
-                request.session_id
-            ).host_path
+            refreshed_workspace = self._workspace_context(request.session_id).host_path
             refreshed_agents_md = (
                 await self._sandbox_agents_md_resolver(session_info.id)
                 if self._sandbox_agents_md_resolver is not None
@@ -970,6 +963,7 @@ class ChatOrchestrator:
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd
 
+            workspace_context = self._workspace_context(request.session_id)
             return await agent_loop(
                 llm=session_llm,
                 llm_config=llm_config,
@@ -982,6 +976,8 @@ class ChatOrchestrator:
                     session_id=request.session_id,
                     loop_name="root",
                     cwd=_current_tool_cwd(),
+                    runtime_home=workspace_context.runtime_home,
+                    path_namespace=workspace_context.path_namespace,
                     cwd_resolver=_current_tool_cwd,
                     max_turns=effective_max_turns,
                     trace_context=tracing_headers,
@@ -1363,7 +1359,8 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
-        cwd_display = with_home_alias(self._workspace_context(session_id).tool_cwd)
+        workspace_context = self._workspace_context(session_id)
+        cwd_display = with_home_alias(workspace_context.tool_cwd)
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
         available_env_keys: list[str] = []
@@ -1391,6 +1388,8 @@ class ChatOrchestrator:
             memory=memories_text,
             auto_search_skills=remote_auto_search,
             cwd=cwd_display,
+            runtime_home=workspace_context.runtime_home,
+            path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,

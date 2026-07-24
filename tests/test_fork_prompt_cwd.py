@@ -31,6 +31,9 @@ class _ToolRegistryStub:
     def list_tools(self, *, include_providers=None) -> list[Any]:
         return []
 
+    def list_runtime_names(self) -> list[str]:
+        return []
+
     def to_llm_schema(self, *, include_providers=None) -> list[Any]:
         return []
 
@@ -95,6 +98,66 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     child_context = captured["context"]
     assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))
     assert child_context.max_turns == 7
+
+
+@pytest.mark.asyncio
+async def test_daemon_fork_pause_keeps_native_cwd(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    session_manager = SessionManager(
+        tmp_path / "workspace", default_model="session-model"
+    )
+    session_id = "session-1"
+    session_manager.create_session(session_id, "intent", user_id="user-1")
+    prompt_builder = _RecordingPromptBuilder()
+    tool_registry = _ToolRegistryStub()
+    captured_pause: list[Any] = []
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(
+            output="",
+            turns_used=1,
+            finish_reason="paused",
+            pause_tool={"tool_call_id": "ask-child-1"},
+        )
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+    native_cwd = "/opt/blade-workspace/project"
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=native_cwd,
+            runtime_home="/opt/blade-workspace",
+            path_namespace="native",
+            mode="executing",
+            max_turns=7,
+        ),
+        tool_registry=tool_registry,
+        max_turns=7,
+    )
+
+    await fork_helper_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=type(
+            "SkillRegistryStub",
+            (),
+            {"get_body": staticmethod(lambda skill_id: "")},
+        )(),
+        solution_registry=SolutionRegistry.scan_builtin(),
+        prompt_builder=prompt_builder,
+        llm=object(),
+        event_handler=None,
+        on_child_pause=captured_pause.append,
+    )
+
+    assert prompt_builder.calls[0]["cwd"] == native_cwd
+    assert captured_pause[0].cwd == native_cwd
 
 
 @pytest.mark.asyncio

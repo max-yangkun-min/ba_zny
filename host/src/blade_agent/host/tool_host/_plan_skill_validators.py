@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -65,10 +65,23 @@ def format_plan_parse_feedback(content: str) -> str:
 def validate_planning_write_path(
     file_path: str,
     cwd: str,
+    *,
+    runtime_home: str | None = None,
+    path_namespace: str = "sandbox",
 ) -> tuple[ResolvedWorkspacePath | None, str | None]:
-    basename = Path(file_path).name
-    workspace_root = Path(os.path.realpath(cwd))
-    display_plan_path = to_display_cwd(cwd, rel="PLAN.yaml")
+    if path_namespace == "native":
+        path_type = (
+            PureWindowsPath
+            if PureWindowsPath(cwd).drive or "\\" in cwd
+            else PurePosixPath
+        )
+        basename = path_type(file_path).name
+        workspace_root = path_type(cwd)
+        display_plan_path = str(workspace_root / "PLAN.yaml")
+    else:
+        basename = Path(file_path).name
+        workspace_root = Path(os.path.realpath(cwd))
+        display_plan_path = to_display_cwd(cwd, rel="PLAN.yaml")
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
         return None, (
@@ -80,13 +93,20 @@ def validate_planning_write_path(
         resolved_path = resolve_tool_path(
             file_path,
             user_workspace=cwd,
+            runtime_home=runtime_home,
+            path_namespace=path_namespace,
         )
     except PathOutsideWorkspaceError:
         return None, (
             f"规划模式下不允许写入工作区外的文件: {file_path}。"
             f"可写路径: {display_plan_path}"
         )
-    if resolved_path.as_host_path().parent != workspace_root:
+    resolved_parent = (
+        path_type(resolved_path.as_display()).parent
+        if path_namespace == "native"
+        else resolved_path.as_host_path().parent
+    )
+    if resolved_parent != workspace_root:
         return None, (
             f"PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}。"
             f"请使用路径: {display_plan_path}"

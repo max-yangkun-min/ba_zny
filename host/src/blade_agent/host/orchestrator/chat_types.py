@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.tool_host import ToolApproval
+from blade_agent.core.runtime.types import PathNamespace
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,8 @@ class WorkspaceRuntimeContext:
     tool_cwd: str
     lease_binding: str
     validate_host_path: bool
+    runtime_home: str | None = None
+    path_namespace: PathNamespace = "sandbox"
 
 
 @dataclass(frozen=True, slots=True)

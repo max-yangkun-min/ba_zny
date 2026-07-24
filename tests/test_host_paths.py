@@ -104,6 +104,55 @@ def test_resolve_tool_path_preserves_windows_daemon_native_path() -> None:
     assert resolved.as_display() == r"C:\Users\ly\projects\blade-agent\src\main.ts"
 
 
+def test_resolve_tool_path_expands_windows_daemon_home_path() -> None:
+    resolved = resolve_tool_path(
+        r"$HOME\Documents\report.md",
+        user_workspace=r"C:\Users\ly\projects\blade-agent",
+        runtime_home=r"C:\Users\ly",
+        path_namespace="native",
+    )
+
+    assert resolved.as_display() == r"C:\Users\ly\Documents\report.md"
+
+
+def test_resolve_tool_path_preserves_linux_daemon_native_path() -> None:
+    resolved = resolve_tool_path(
+        "src/main.py",
+        user_workspace="/opt/blade-workspace/llm2-proxy",
+        runtime_home="/opt/blade-workspace",
+        path_namespace="native",
+    )
+
+    assert resolved.as_host_path() == Path(
+        "/opt/blade-workspace/llm2-proxy/src/main.py"
+    )
+    assert (
+        resolved.as_display()
+        == "/opt/blade-workspace/llm2-proxy/src/main.py"
+    )
+
+
+def test_resolve_tool_path_allows_linux_daemon_home_path() -> None:
+    resolved = resolve_tool_path(
+        "$HOME/共享/report.md",
+        user_workspace="/opt/blade-workspace/llm2-proxy",
+        runtime_home="/opt/blade-workspace",
+        path_namespace="native",
+    )
+
+    assert resolved.as_display() == "/opt/blade-workspace/共享/report.md"
+
+
+def test_resolve_tool_path_rejects_linux_daemon_path_outside_allowed_roots() -> None:
+    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
+        resolve_tool_path(
+            "/root/智能助手工作空间/llm2-proxy",
+            user_workspace="/opt/blade-workspace/llm2-proxy",
+            runtime_home="/opt/blade-workspace",
+            path_namespace="native",
+        )
+
+
 def test_resolve_tool_path_rejects_dot_dot_escape(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 

@@ -202,7 +202,9 @@ def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list
             # 全量 stat + 排序。多读一条用于判断是否需要「省略」标记。
             visible = (p for p in dir_path.iterdir() if not p.name.startswith("."))
             capped = list(islice(visible, max_entries + 1))
-            children = sorted(capped, key=lambda p: (not _is_real_dir(p), p.name.lower()))
+            children = sorted(
+                capped, key=lambda p: (not _is_real_dir(p), p.name.lower())
+            )
         except OSError:
             return
         for index, child in enumerate(children):
@@ -262,6 +264,8 @@ class PromptBuilder:
         today: date | None = None,
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
+        runtime_home: str | None = None,
+        path_namespace: str = "sandbox",
         user_workspace: Path | None = None,
         session_skill_root: Path | None = None,
         session_skill_display_root: str | PurePosixPath | None = None,
@@ -273,9 +277,13 @@ class PromptBuilder:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
     ) -> PromptBuildResult:
-        role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
-        solution_version = role.version if role is not None and role.version else (
-            solution.version if solution is not None else ""
+        role = (
+            solution.role(biz_role_id) if solution is not None and biz_role_id else None
+        )
+        solution_version = (
+            role.version
+            if role is not None and role.version
+            else (solution.version if solution is not None else "")
         )
         template_to_render = (
             role.compiled_template
@@ -340,7 +348,11 @@ class PromptBuilder:
             _ASK_USER_QUESTION_HINT if not headless else None,
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
-            self._build_cwd_info(cwd),
+            self._build_cwd_info(
+                cwd,
+                runtime_home=runtime_home,
+                path_namespace=path_namespace,
+            ),
             self._build_workspace_tree_reminder(workspace_tree),
             self._build_agents_md(
                 user_workspace=user_workspace,
@@ -357,9 +369,7 @@ class PromptBuilder:
         )
         user_message_injections = tuple(
             part
-            for part in (
-                self._build_auto_search_reminder(auto_search_skills),
-            )
+            for part in (self._build_auto_search_reminder(auto_search_skills),)
             if part
         )
         return PromptBuildResult(
@@ -495,7 +505,9 @@ class PromptBuilder:
         return PromptBuilder._build_tool_guidance(tools)
 
     @staticmethod
-    def _wrap_solution_agents_md(content: str, *, solution_id: str, role_id: str) -> str:
+    def _wrap_solution_agents_md(
+        content: str, *, solution_id: str, role_id: str
+    ) -> str:
         content = content.strip()
         if not content:
             return ""
@@ -540,19 +552,18 @@ class PromptBuilder:
     ) -> str:
         if not skills:
             return ""
-        workspace_root = user_workspace.resolve() if user_workspace is not None else None
+        workspace_root = (
+            user_workspace.resolve() if user_workspace is not None else None
+        )
         skill_root = (
-            session_skill_root.resolve()
-            if session_skill_root is not None
-            else None
+            session_skill_root.resolve() if session_skill_root is not None else None
         )
         display_root_text = str(session_skill_display_root or "")
         skill_display_root = None
         if display_root_text:
             skill_display_root = (
                 PureWindowsPath(display_root_text)
-                if PureWindowsPath(display_root_text).drive
-                or "\\" in display_root_text
+                if PureWindowsPath(display_root_text).drive or "\\" in display_root_text
                 else PurePosixPath(display_root_text)
             )
         lines = [
@@ -601,9 +612,7 @@ class PromptBuilder:
                             to_display_cwd(workspace_root)
                         ) / PurePosixPath(rel_path.as_posix())
                         sandbox_md_path = sandbox_path
-                        path_attr = (
-                            f' path="{escape(str(sandbox_path), quote=True)}"'
-                        )
+                        path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
                 skill_dir = raw_path.parent
                 manifest_path = skill_dir / "mcp.json"
                 if (
@@ -626,20 +635,17 @@ class PromptBuilder:
                             exc,
                         )
                     else:
-                        tool_attr = (
-                            f' tool_command="{escape(command, quote=True)}"'
-                        )
+                        tool_attr = f' tool_command="{escape(command, quote=True)}"'
                 elif (skill_dir / "tools.py").is_file() or (
                     skill_dir / "tools" / "__init__.py"
                 ).is_file():
                     command = (
-                        "mcp2cli --mcp-stdio \"python3 /usr/local/lib/blade/"
-                        f"legacy_skill_mcp.py --skill {skill.skill_id}\""
+                        'mcp2cli --mcp-stdio "python3 /usr/local/lib/blade/'
+                        f'legacy_skill_mcp.py --skill {skill.skill_id}"'
                     )
                     tool_attr = f' tool_command="{escape(command, quote=True)}"'
             lines.append(
-                f'  <skill id="{skill_id}"{path_attr}{tool_attr}>'
-                f"{description}</skill>"
+                f'  <skill id="{skill_id}"{path_attr}{tool_attr}>{description}</skill>'
             )
         lines.append("</available_skills>")
         return "\n".join(lines)
@@ -660,12 +666,31 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def _build_cwd_info(cwd: str | None, *, is_daemon: bool | None = None, daemon_os: str | None = None) -> str:
+    def _build_cwd_info(
+        cwd: str | None,
+        *,
+        is_daemon: bool | None = None,
+        daemon_os: str | None = None,
+        runtime_home: str | None = None,
+        path_namespace: str | None = None,
+    ) -> str:
         if not cwd:
             return ""
+        if path_namespace is not None:
+            is_daemon = path_namespace == "native"
         if is_daemon is None:
-            is_daemon = not cwd.startswith("$HOME/") and not cwd.startswith("/root/") and not cwd.startswith("/root")
-        if daemon_os is None and is_daemon and len(cwd) >= 3 and cwd[1] == ":" and cwd[2] in ("/", "\\"):
+            is_daemon = (
+                not cwd.startswith("$HOME/")
+                and not cwd.startswith("/root/")
+                and not cwd.startswith("/root")
+            )
+        if (
+            daemon_os is None
+            and is_daemon
+            and len(cwd) >= 3
+            and cwd[1] == ":"
+            and cwd[2] in ("/", "\\")
+        ):
             daemon_os = "windows"
         if is_daemon and daemon_os == "windows":
             env_desc = (
@@ -675,6 +700,8 @@ class PromptBuilder:
             )
         elif is_daemon:
             env_desc = "Bash 命令在本地 daemon 运行时执行。"
+            if runtime_home:
+                env_desc += f"\n`$HOME` 的绝对路径为 `{runtime_home}`。"
         else:
             env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
         return (
@@ -702,8 +729,17 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def build_cwd_info(cwd: str | None, *, is_daemon: bool = False) -> str:
-        return PromptBuilder._build_cwd_info(cwd, is_daemon=is_daemon)
+    def build_cwd_info(
+        cwd: str | None,
+        *,
+        is_daemon: bool = False,
+        runtime_home: str | None = None,
+    ) -> str:
+        return PromptBuilder._build_cwd_info(
+            cwd,
+            is_daemon=is_daemon,
+            runtime_home=runtime_home,
+        )
 
     @staticmethod
     def _build_agents_md(
@@ -712,13 +748,17 @@ class PromptBuilder:
         sandbox_agents_md: str | None = None,
     ) -> str:
         segments: list[str] = []
-        sandbox_content = sandbox_agents_md.strip() if sandbox_agents_md is not None else ""
+        sandbox_content = (
+            sandbox_agents_md.strip() if sandbox_agents_md is not None else ""
+        )
         if sandbox_content:
             segments.append(
                 PromptBuilder._wrap_context_agents_md(sandbox_content, source="sandbox")
             )
         else:
-            candidates: list[tuple[str, Path]] = [("home", Path.home() / ".agents" / "AGENTS.md")]
+            candidates: list[tuple[str, Path]] = [
+                ("home", Path.home() / ".agents" / "AGENTS.md")
+            ]
             for source, path in candidates:
                 try:
                     if not path.is_file():
@@ -737,7 +777,9 @@ class PromptBuilder:
                 )
         candidates = []
         if user_workspace is not None:
-            candidates.append(("workspace", Path(user_workspace) / ".agents" / "AGENTS.md"))
+            candidates.append(
+                ("workspace", Path(user_workspace) / ".agents" / "AGENTS.md")
+            )
         for source, path in candidates:
             try:
                 if not path.is_file():
@@ -768,7 +810,9 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def _build_runtime_context(*, network_env: NetworkEnv, services: list[ServiceInfo] | None = None) -> str:
+    def _build_runtime_context(
+        *, network_env: NetworkEnv, services: list[ServiceInfo] | None = None
+    ) -> str:
         if network_env == NetworkEnv.INTERNATIONAL:
             lines = [
                 "<runtime-context>",
@@ -800,8 +844,12 @@ class PromptBuilder:
         return "\n".join(lines)
 
     @staticmethod
-    def build_runtime_context(*, network_env: NetworkEnv, services: list[ServiceInfo] | None = None) -> str:
-        return PromptBuilder._build_runtime_context(network_env=network_env, services=services)
+    def build_runtime_context(
+        *, network_env: NetworkEnv, services: list[ServiceInfo] | None = None
+    ) -> str:
+        return PromptBuilder._build_runtime_context(
+            network_env=network_env, services=services
+        )
 
     @staticmethod
     def _build_workspace_tree_reminder(tree_text: str | None) -> str:
@@ -818,9 +866,7 @@ class PromptBuilder:
     def _build_headless_constraint(output_schema: dict[str, Any] | None = None) -> str:
         schema_hint = ""
         if output_schema:
-            schema_hint = (
-                "\n- 调用方要求结构化 JSON 输出；submit_result 的参数 schema 已按要求配置。"
-            )
+            schema_hint = "\n- 调用方要求结构化 JSON 输出；submit_result 的参数 schema 已按要求配置。"
         return (
             "<headless-mode>\n"
             "当前为 headless 执行模式，无人会在过程中与你交互。\n"

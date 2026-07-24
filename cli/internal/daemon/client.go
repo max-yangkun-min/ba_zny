@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -69,9 +71,9 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	hostname, _ := os.Hostname()
 	cfg.Hostname = hostname
 
-	home, err := os.UserHomeDir()
+	home, err := resolveUserHome()
 	if err != nil {
-		home = workspace
+		return fmt.Errorf("resolve user home: %w", err)
 	}
 
 	bladeHome := filepath.Join(home, ".blade")
@@ -93,10 +95,7 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	}
 	defer releaseClientSingleton(cfg)
 
-	server := &Server{
-		workspace: filepath.Clean(workspace),
-		home:      filepath.Clean(bladeHome),
-	}
+	server := newClientServer(workspace, home)
 
 	client := &Client{
 		server:       server,
@@ -133,6 +132,27 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 			delay = maxDelay
 		}
 	}
+}
+
+func newClientServer(workspace, home string) *Server {
+	return &Server{
+		workspace: filepath.Clean(workspace),
+		home:      filepath.Clean(home),
+	}
+}
+
+func resolveUserHome() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Abs(home)
+	}
+	current, err := osuser.Current()
+	if err != nil {
+		return "", fmt.Errorf("lookup current OS user: %w", err)
+	}
+	if strings.TrimSpace(current.HomeDir) == "" {
+		return "", errors.New("current OS user has no home directory")
+	}
+	return filepath.Abs(current.HomeDir)
 }
 
 func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
@@ -218,7 +238,7 @@ func (c *Client) updateAllowedPaths(paths []string) {
 	expanded := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if strings.HasPrefix(p, "~/") || p == "~" {
-			home, err := os.UserHomeDir()
+			home, err := resolveUserHome()
 			if err == nil {
 				p = filepath.Join(home, p[2:])
 			}
@@ -336,10 +356,7 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) 
 	}
 	if bladeHome != "" {
 		q.Set("blade_home", bladeHome)
-	}
-	userHome, _ := os.UserHomeDir()
-	if userHome != "" {
-		q.Set("user_home", userHome)
+		q.Set("user_home", filepath.Dir(bladeHome))
 	}
 	if machineID != "" {
 		q.Set("machine_id", machineID)
@@ -427,7 +444,6 @@ func stopExistingClient(cfg ClientConfig) error {
 	_ = os.Remove(path)
 	return nil
 }
-
 
 func writePIDFile(cfg ClientConfig, pid int) error {
 	path := daemonPIDPath(cfg)

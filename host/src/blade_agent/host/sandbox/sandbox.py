@@ -392,8 +392,12 @@ class Sandbox:
     async def write(self, path: str, content: str) -> WriteResult:
         norm = self._provider_path(path)
         await self._provider.write_file(norm, content)
-        resolved = self.resolve_path(path)
-        return WriteResult(chars_written=len(content), path=str(resolved))
+        result_path = (
+            norm
+            if getattr(self._provider, "passthrough_paths", False)
+            else str(self.resolve_path(path))
+        )
+        return WriteResult(chars_written=len(content), path=result_path)
 
     async def edit(self, path: str, old_string: str, new_string: str) -> EditResult:
         norm = self._provider_path(path)
@@ -405,7 +409,12 @@ class Sandbox:
             raise ValueError("old_string must appear at least once, found 0")
         updated = normalized.replace(old_norm, new_norm, 1)
         await self._provider.write_file(norm, updated)
-        return EditResult(path=str(self.resolve_path(path)))
+        result_path = (
+            norm
+            if getattr(self._provider, "passthrough_paths", False)
+            else str(self.resolve_path(path))
+        )
+        return EditResult(path=result_path)
 
     async def ls(self, path: str = ".") -> list[LsEntry]:
         norm = self._provider_path(path)

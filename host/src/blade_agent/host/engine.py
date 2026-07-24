@@ -534,11 +534,23 @@ class Engine(
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and binding.runtime_type == "daemon":
+            registry = getattr(self, "_daemon_registry", None)
+            connection = (
+                registry.get(binding.daemon_id)
+                if registry is not None and binding.daemon_id
+                else None
+            )
+            runtime_home = (
+                (getattr(connection, "user_home", None) or "").strip()
+                or None
+            )
             return WorkspaceRuntimeContext(
                 host_path=host_path,
                 tool_cwd=self._session_manager.workspace_display_path(session_id),
                 lease_binding=f"daemon:{binding.daemon_id or ''}",
                 validate_host_path=False,
+                runtime_home=runtime_home,
+                path_namespace="native",
             )
         return WorkspaceRuntimeContext(
             host_path=host_path,

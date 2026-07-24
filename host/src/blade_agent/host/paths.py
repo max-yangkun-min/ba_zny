@@ -76,10 +76,24 @@ def resolve_tool_path(
     raw: str,
     *,
     user_workspace: str | Path,
+    runtime_home: str | Path | None = None,
+    path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
     """Resolve a raw tool path and ensure its realpath stays inside user_workspace."""
+    if path_namespace == "native":
+        return _resolve_native_path(
+            raw,
+            user_workspace=user_workspace,
+            runtime_home=runtime_home,
+            allow_outside_workspace=False,
+        )
+    if path_namespace != "sandbox":
+        raise ValueError(f"unsupported path namespace: {path_namespace}")
     windows_resolved = _resolve_windows_native_path(
-        raw, user_workspace=user_workspace, allow_outside_workspace=False
+        raw,
+        user_workspace=user_workspace,
+        runtime_home=runtime_home,
+        allow_outside_workspace=False,
     )
     if windows_resolved is not None:
         return windows_resolved
@@ -137,15 +151,34 @@ def resolve_read_tool_path(
     raw: str,
     *,
     user_workspace: str | Path,
+    runtime_home: str | Path | None = None,
+    path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
     """Resolve a Read tool path without restricting it to workspace roots."""
+    if path_namespace == "native":
+        return _resolve_native_path(
+            raw,
+            user_workspace=user_workspace,
+            runtime_home=runtime_home,
+            allow_outside_workspace=True,
+        )
+    if path_namespace != "sandbox":
+        raise ValueError(f"unsupported path namespace: {path_namespace}")
     windows_resolved = _resolve_windows_native_path(
-        raw, user_workspace=user_workspace, allow_outside_workspace=True
+        raw,
+        user_workspace=user_workspace,
+        runtime_home=runtime_home,
+        allow_outside_workspace=True,
     )
     if windows_resolved is not None:
         return windows_resolved
     try:
-        return resolve_tool_path(raw, user_workspace=user_workspace)
+        return resolve_tool_path(
+            raw,
+            user_workspace=user_workspace,
+            runtime_home=runtime_home,
+            path_namespace=path_namespace,
+        )
     except PathOutsideWorkspaceError:
         pass
 
@@ -181,6 +214,7 @@ def _resolve_windows_native_path(
     raw: str,
     *,
     user_workspace: str | Path,
+    runtime_home: str | Path | None = None,
     allow_outside_workspace: bool,
 ) -> ResolvedWorkspacePath | None:
     workspace_text = str(user_workspace)
@@ -188,23 +222,83 @@ def _resolve_windows_native_path(
     if not workspace.is_absolute():
         return None
     text = (raw or ".").strip() or "."
+    home = PureWindowsPath(str(runtime_home)) if runtime_home is not None else workspace
+    if text == "$HOME":
+        text = str(home)
+    elif text.startswith(("$HOME\\", "$HOME/")):
+        text = str(home / text[6:])
     candidate = PureWindowsPath(text)
     if not candidate.is_absolute():
         candidate = workspace / candidate
     candidate = PureWindowsPath(ntpath.normpath(str(candidate)))
-    if not allow_outside_workspace:
-        try:
-            candidate.relative_to(workspace)
-        except ValueError as exc:
-            raise PathOutsideWorkspaceError(
-                f"path '{raw}' must stay within {workspace}"
-            ) from exc
+    if not allow_outside_workspace and not (
+        _is_under_windows(candidate, workspace)
+        or _is_under_windows(candidate, home)
+    ):
+        raise PathOutsideWorkspaceError(
+            f"path '{raw}' must stay within {workspace} or {home}"
+        )
     return ResolvedWorkspacePath(
         _host_path=candidate,  # type: ignore[arg-type]
         _user_workspace=workspace,  # type: ignore[arg-type]
-        _user_home=workspace,  # type: ignore[arg-type]
+        _user_home=home,  # type: ignore[arg-type]
         _sandbox_path=str(candidate),
     )
+
+
+def _resolve_native_path(
+    raw: str,
+    *,
+    user_workspace: str | Path,
+    runtime_home: str | Path | None,
+    allow_outside_workspace: bool,
+) -> ResolvedWorkspacePath:
+    windows_resolved = _resolve_windows_native_path(
+        raw,
+        user_workspace=user_workspace,
+        runtime_home=runtime_home,
+        allow_outside_workspace=allow_outside_workspace,
+    )
+    if windows_resolved is not None:
+        return windows_resolved
+
+    workspace = PurePosixPath(str(user_workspace))
+    if not workspace.is_absolute():
+        raise ValueError(f"native workspace must be absolute: {user_workspace}")
+    home = (
+        PurePosixPath(str(runtime_home))
+        if runtime_home is not None
+        else workspace
+    )
+    text = (raw or ".").strip() or "."
+    if text == "$HOME":
+        text = home.as_posix()
+    elif text.startswith("$HOME/"):
+        text = (home / text.removeprefix("$HOME/")).as_posix()
+    candidate = PurePosixPath(text)
+    if not candidate.is_absolute():
+        candidate = workspace / candidate
+    candidate = PurePosixPath(posixpath.normpath(candidate.as_posix()))
+    if not allow_outside_workspace and not (
+        _is_under(candidate, workspace) or _is_under(candidate, home)
+    ):
+        raise PathOutsideWorkspaceError(
+            f"path '{raw}' must stay within {workspace} or {home}"
+        )
+    return ResolvedWorkspacePath(
+        _host_path=Path(candidate.as_posix()),
+        _user_workspace=Path(workspace.as_posix()),
+        _user_home=Path(home.as_posix()),
+        _sandbox_path=candidate.as_posix(),
+    )
+
+
+def _is_under_windows(path: PureWindowsPath, root: PureWindowsPath) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
 
 
 def to_display_cwd(

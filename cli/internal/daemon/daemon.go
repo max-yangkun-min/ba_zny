@@ -374,6 +374,9 @@ func (s *Server) dispatch(req request) response {
 		}
 		var createErr error
 		if params.Exclusive {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return errorResponse(err)
+			}
 			createErr = os.Mkdir(path, 0o755)
 		} else {
 			createErr = os.MkdirAll(path, 0o755)
@@ -582,9 +585,16 @@ func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
 }
 
 func (s *Server) writeFile(params writeFileParams) error {
-	path, err := s.resolveProjectPath(params.Path, params.Root, false)
+	path, err := s.resolveProjectMutationPath(params.Path, params.Root)
 	if err != nil {
 		return err
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through symlink path %q", params.Path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect write path: %w", err)
 	}
 	data, err := base64.StdEncoding.DecodeString(params.ContentBase64)
 	if err != nil {
@@ -1067,7 +1077,15 @@ func (s *Server) resolveProjectPath(rawPath string, rawRoot string, includeReadO
 
 func (s *Server) resolveProjectMutationPath(rawPath string, rawRoot string) (string, error) {
 	if strings.TrimSpace(rawRoot) == "" {
-		return s.resolvePath(rawPath, false)
+		lexicalPath, err := s.resolvePath(rawPath, false)
+		if err != nil {
+			return "", err
+		}
+		root, err := s.mutationRootForPath(lexicalPath)
+		if err != nil {
+			return "", err
+		}
+		return s.resolveProjectMutationPath(rawPath, root)
 	}
 
 	lexicalRoot, err := s.resolvePath(rawRoot, false)
@@ -1104,6 +1122,25 @@ func (s *Server) resolveProjectMutationPath(rawPath string, rawRoot string) (str
 		return "", fmt.Errorf("path %q is outside project root", rawPath)
 	}
 	return path, nil
+}
+
+func (s *Server) mutationRootForPath(path string) (string, error) {
+	roots := []string{s.workspace, s.home}
+	s.mu.RLock()
+	roots = append(roots, s.extraRoots...)
+	s.mu.RUnlock()
+
+	var selected string
+	for _, root := range roots {
+		cleanRoot := filepath.Clean(root)
+		if under(path, cleanRoot) && len(cleanRoot) > len(selected) {
+			selected = cleanRoot
+		}
+	}
+	if selected == "" {
+		return "", fmt.Errorf("path %q is outside allowed mutation roots", path)
+	}
+	return selected, nil
 }
 
 func under(path string, root string) bool {

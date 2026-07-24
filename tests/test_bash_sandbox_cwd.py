@@ -85,6 +85,16 @@ def _context(cwd: Path) -> ToolCallContext:
     return ToolCallContext(session_id="s1", loop_name="root", cwd=str(cwd))
 
 
+def _daemon_context() -> ToolCallContext:
+    return ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd="/opt/blade-workspace/llm2-proxy",
+        runtime_home="/opt/blade-workspace",
+        path_namespace="native",
+    )
+
+
 def _user_workspace(tmp_path: Path) -> Path:
     workspace = tmp_path / "session-1" / "workspace"
     workspace.mkdir(parents=True)
@@ -135,6 +145,32 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
     assert bg_payload["cwd"] == f"{DISPLAY_ROOT}/sub"
     assert bg_payload["task_id"] == "bg-1"
     assert bg_payload["cwd_reset"] == DISPLAY_ROOT
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_preserves_daemon_native_cwd() -> None:
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {
+            "command": "blade --help",
+            "cwd": "/opt/blade-workspace/llm2-proxy",
+            "description": "检查 Blade CLI",
+        },
+        context=_daemon_context(),
+    )
+
+    assert not result.is_error
+    assert runner.fg_calls == [
+        (
+            "blade --help",
+            "/opt/blade-workspace/llm2-proxy",
+            120.0,
+            {"BLADE_TOOL_DESCRIPTION": "检查 Blade CLI"},
+        )
+    ]
 
 
 @pytest.mark.asyncio

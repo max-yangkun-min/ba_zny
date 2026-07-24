@@ -61,6 +61,8 @@ def _resolve_cwd(
     return resolve_tool_path(
         raw,
         user_workspace=context.cwd,
+        runtime_home=context.runtime_home,
+        path_namespace=context.path_namespace,
     )
 
 
@@ -353,6 +355,8 @@ class BashToolProvider:
             root_cwd = resolve_tool_path(
                 context.cwd,
                 user_workspace=context.cwd,
+                runtime_home=context.runtime_home,
+                path_namespace=context.path_namespace,
             )
             env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:

@@ -1709,6 +1709,9 @@ def test_daemon_workspace_is_not_checked_on_server_filesystem(tmp_path: Path) ->
             daemon_id="desktop-a",
         )
     )
+    engine._daemon_registry = SimpleNamespace(
+        get=lambda _daemon_id: SimpleNamespace(user_home="/Users/alice")
+    )
     engine._session_manager = SimpleNamespace(
         sandbox_workspace_for_session=lambda _session_id: tmp_path / "remote-only",
         workspace_display_path=lambda _session_id: "/Users/alice/project",
@@ -1717,8 +1720,10 @@ def test_daemon_workspace_is_not_checked_on_server_filesystem(tmp_path: Path) ->
     context = engine._workspace_context_for_session("daemon-session")
 
     assert context.validate_host_path is False
-    assert context.tool_cwd
+    assert context.tool_cwd == "/Users/alice/project"
     assert context.lease_binding == "daemon:desktop-a"
+    assert context.path_namespace == "native"
+    assert context.runtime_home == "/Users/alice"
 
 
 def test_windows_daemon_workspace_uses_stable_server_identity(tmp_path: Path) -> None:

@@ -362,6 +362,24 @@ func TestCreateDirectoryExclusiveDoesNotReuseExistingDirectory(t *testing.T) {
 	}
 }
 
+func TestCreateDirectoryExclusiveCreatesMissingParents(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      workspace,
+	}
+	target := filepath.Join(workspace, ".blade", "runtime", "session-1", "skills")
+	params, _ := json.Marshal(createDirectoryParams{Path: target, Exclusive: true})
+
+	result := server.dispatch(request{Method: "create_directory", Params: params})
+	if !result.OK {
+		t.Fatalf("create_directory failed: %+v", result)
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		t.Fatalf("target directory was not created: info=%v err=%v", info, err)
+	}
+}
+
 func TestCreateDirectoryRejectsProjectSymlinkEscape(t *testing.T) {
 	home := t.TempDir()
 	project := filepath.Join(home, "project")
@@ -604,6 +622,42 @@ func TestProjectFileOpsRejectSymlinkEscape(t *testing.T) {
 	}
 	if string(data) != "keep" {
 		t.Fatalf("outside file changed: %q", data)
+	}
+}
+
+func TestHomeWriteRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	project := filepath.Join(home, "project")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "important.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, "linked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: project, home: home}
+
+	err := server.writeFile(writeFileParams{
+		Path:          filepath.Join(home, "linked.txt"),
+		ContentBase64: base64.StdEncoding.EncodeToString([]byte("changed")),
+	})
+	if err == nil {
+		t.Fatal("expected Home write through final symlink to fail")
+	}
+	data, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("outside target changed: %q", data)
 	}
 }
 
