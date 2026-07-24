@@ -1,4 +1,4 @@
-import { getCaptureFrame } from "@blade-hq/agent-kit/react"
+import { getCaptureFrame } from "@/agent"
 import { Monitor } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 
@@ -9,6 +9,7 @@ type Props = {
 
 export function CapturePreview({ streamId, revision }: Props) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision 是新帧到达的触发源，getCaptureFrame 读取可变缓存，body 内无需引用
   const frame = useMemo(() => getCaptureFrame(streamId), [streamId, revision])
 
   useEffect(() => {
