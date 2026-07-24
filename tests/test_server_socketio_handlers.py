@@ -1778,6 +1778,11 @@ async def test_subscribe_allows_shared_viewer_access(
     emitted: list[tuple[str, dict[str, object]]] = []
 
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: None),
+    )
 
     async def fake_get_session(sid: str) -> dict[str, str]:
         assert sid == "sid-viewer"

@@ -49,7 +49,23 @@ fi
 
 uv run ruff check core/src/ tui/src/ server/src/ tests/
 uv run pyright core/src/ server/src/ tui/src/
-uv run --no-sync pytest -q -n auto --dist loadscope --timeout=30 --durations=20
+# 以下用例只能在 Linux 沙箱环境运行，非 Linux（本地 macOS）缺少对应命令时必然失败，故仅在非 Linux 上跳过：
+# - test_docker_async_exec.py 的 foreground wrapper 用例依赖 Linux 的 setsid（macOS 无此命令）
+# - test_flexible_workspace.py 的 CD 复制用例依赖 GNU find 的 -printf（macOS BSD find 不支持）
+# Linux（CI）不加过滤，全部照常运行。
+pytest_deselect=()
+if [ "$(uname -s)" != "Linux" ]; then
+  pytest_deselect=(
+    --deselect "tests/test_docker_async_exec.py::test_foreground_wrapper_honors_cancel_before_command"
+    --deselect "tests/test_docker_async_exec.py::test_foreground_wrapper_honors_cancel_after_command_starts_without_stream_reader"
+    --deselect "tests/test_docker_async_exec.py::test_foreground_wrapper_does_not_expose_control_prefix_to_command"
+    --deselect "tests/test_docker_async_exec.py::test_foreground_wrapper_uses_non_login_shell"
+    --deselect "tests/test_flexible_workspace.py::test_cd_copies_all_files_and_persists_workspace_change"
+    --deselect "tests/test_flexible_workspace.py::test_concurrent_cd_copy_serializes_shared_target"
+  )
+fi
+uv run --no-sync pytest -q -n auto --dist loadscope --timeout=30 --durations=20 \
+  ${pytest_deselect[@]+"${pytest_deselect[@]}"}
 
 cd web
 pnpm -F @blade-hq/agent-kit gen:types
