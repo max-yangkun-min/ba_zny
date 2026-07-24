@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from fastapi import HTTPException
@@ -32,6 +32,7 @@ class ProjectRuntime:
     daemon_id: str | None = None
     daemon_os: str | None = None
     host_home: Path | None = None
+    browse_roots: tuple[str, ...] = ()
 
 
 class _User:
@@ -61,11 +62,25 @@ def _daemon_runtime(user_id: str, daemon_id: str) -> ProjectRuntime:
     home_path = (connection.user_home or "").strip()
     if not home_path:
         raise HTTPException(409, "daemon 未报告用户 Home 路径，请升级并重新连接 daemon")
+    path_type = (
+        PureWindowsPath
+        if (instance.os or "").lower().startswith("windows")
+        else PurePosixPath
+    )
+    browse_roots = [(connection.workspace or home_path).strip()]
+    for value in connection.allowed_paths:
+        path = value.strip()
+        if path == "~":
+            path = home_path
+        elif path.startswith("~/"):
+            path = str(path_type(home_path) / path[2:])
+        browse_roots.append(path)
     return ProjectRuntime(
         runtime_type="daemon",
         home_path=home_path,
         daemon_id=daemon_id,
         daemon_os=instance.os,
+        browse_roots=tuple(browse_roots),
     )
 
 

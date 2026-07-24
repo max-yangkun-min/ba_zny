@@ -511,11 +511,20 @@ async def get_workspace_runtime(
     user_id: str = Depends(get_current_user_id),
 ):
     runtime = default_project_runtime(user_id)
-    browse_roots: list[object] = []
+    browse_roots: list[object] = list(runtime.browse_roots)
     if runtime.runtime_type == "daemon":
-        result = await daemon_request(runtime, "list_roots", {})
-        if isinstance(result, list):
-            browse_roots = result
+        try:
+            result = await daemon_request(runtime, "list_roots", {})
+        except HTTPException as exc:
+            if exc.status_code != 400 or str(exc.detail) != "unknown method":
+                raise
+            logger.info(
+                "daemon does not support list_roots; using registered roots: id=%s",
+                runtime.daemon_id,
+            )
+        else:
+            if isinstance(result, list):
+                browse_roots = result
     return {
         "runtime_type": runtime.runtime_type,
         "home_path": runtime.home_path,

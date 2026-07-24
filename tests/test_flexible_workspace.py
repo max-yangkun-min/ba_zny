@@ -59,6 +59,7 @@ async def test_daemon_workspace_uses_web_directory_browser(
         home_path="/opt/blade-workspace",
         daemon_id="desktop-a",
         daemon_os="linux",
+        browse_roots=("/mnt/projects", "/srv/shared"),
     )
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -114,6 +115,82 @@ async def test_daemon_workspace_uses_web_directory_browser(
         ("list_roots", {}),
         ("list_dir", {"path": "/mnt/projects"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_daemon_workspace_falls_back_for_legacy_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path="/opt/blade-workspace",
+        daemon_id="desktop-a",
+        daemon_os="linux",
+        browse_roots=(
+            "/opt/blade-workspace",
+            "/opt/blade-workspace",
+            "/srv/shared",
+        ),
+    )
+
+    async def unsupported_list_roots(
+        _runtime: ProjectRuntime,
+        _method: str,
+        _params: dict[str, object],
+        **_kwargs: object,
+    ) -> object:
+        raise HTTPException(400, "unknown method")
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "default_project_runtime",
+        lambda _user_id: runtime,
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "daemon_request",
+        unsupported_list_roots,
+    )
+
+    workspace_runtime = await agent_board_routes.get_workspace_runtime("u1")
+
+    assert workspace_runtime["browse_roots"] == [
+        "/opt/blade-workspace",
+        "/srv/shared",
+    ]
+
+
+def test_daemon_runtime_uses_registered_browse_roots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instance = SimpleNamespace(
+        user_id="u1",
+        label="工作电脑",
+        os="linux",
+    )
+    connection = SimpleNamespace(
+        user_home="/opt/blade-workspace",
+        workspace="/opt/blade-workspace",
+        allowed_paths=["~/", "/srv/shared"],
+    )
+    monkeypatch.setattr(
+        runtime_binding_routes,
+        "get_daemon_store",
+        lambda: SimpleNamespace(get_instance=lambda _daemon_id: instance),
+    )
+    monkeypatch.setattr(
+        runtime_binding_routes,
+        "get_daemon_registry",
+        lambda: SimpleNamespace(get=lambda _daemon_id: connection),
+    )
+
+    runtime = runtime_binding_routes._daemon_runtime("u1", "desktop-a")
+
+    assert runtime.browse_roots == (
+        "/opt/blade-workspace",
+        "/opt/blade-workspace",
+        "/srv/shared",
+    )
 
 
 @pytest.mark.asyncio
