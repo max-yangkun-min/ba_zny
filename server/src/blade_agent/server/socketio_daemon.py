@@ -13,7 +13,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
-from .deps import get_socketio_server
+from .deps import get_session_runtime_index, get_socketio_server
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ async def daemon_websocket_handler(
                 if req_id:
                     conn.resolve_pending(req_id, msg)
             elif msg_type in {"daemon:capture_frame", "daemon:capture_stopped"}:
-                await _forward_capture_event(msg)
+                await _forward_capture_event(msg, daemon_id=daemon_id)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -129,8 +129,18 @@ async def _heartbeat_loop(websocket: WebSocket, daemon_id: str) -> None:
         pass
 
 
-async def _forward_capture_event(msg: dict) -> None:
+async def _forward_capture_event(msg: dict, *, daemon_id: str) -> None:
     session_id = str(msg.get("session_id") or "").strip()
     if not session_id:
+        return
+    # 只转发确实绑定到本 daemon 的会话，防止持有合法 key 的 daemon
+    # 向其他用户的会话房间注入捕获事件（跨租户隔离）。
+    binding = get_session_runtime_index().get(session_id)
+    if binding is None or binding.daemon_id != daemon_id:
+        logger.warning(
+            "dropping capture event for unbound session: daemon=%s session=%s",
+            daemon_id,
+            session_id,
+        )
         return
     await get_socketio_server().emit(str(msg.get("type")), msg, room=session_id)

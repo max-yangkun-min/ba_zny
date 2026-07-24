@@ -32,11 +32,38 @@ type captureTask struct {
 	cancel    context.CancelFunc
 }
 
+// blade 根持久化 flag（见 cmd/root.go），可出现在子命令前后，daemon 侧解析前需剥离。
+var captureRootBoolFlags = map[string]bool{"--json": true}
+var captureRootValueFlags = map[string]bool{"--jq": true, "--api-url": true, "--api-token": true}
+
+// stripRootFlags 剥离 blade 根持久化 flag，让 daemon 侧只看到子命令与其参数。
+// 智能体常用 blade --json capture ... 或 blade capture start --json ... 等写法，
+// 不剥离会导致命令识别失败或被当成未知 capture 参数拒绝。
+func stripRootFlags(fields []string) []string {
+	out := make([]string, 0, len(fields))
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if name, _, ok := strings.Cut(f, "="); ok && (captureRootBoolFlags[name] || captureRootValueFlags[name]) {
+			continue // --flag=value 形式
+		}
+		if captureRootBoolFlags[f] {
+			continue
+		}
+		if captureRootValueFlags[f] {
+			i++ // 跳过随后的值 token
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 func (s *Server) isCaptureCommand(command string) bool {
 	fields, err := splitCommandLine(command)
 	if err != nil {
 		return false
 	}
+	fields = stripRootFlags(fields)
 	if len(fields) < 2 {
 		return false
 	}
@@ -48,6 +75,7 @@ func (s *Server) executeCaptureCommand(command string, params executeCommandPara
 	if splitErr != nil {
 		return captureCommandResult(nil, splitErr.Error(), 2), nil
 	}
+	fields = stripRootFlags(fields)
 	if len(fields) < 3 {
 		return captureCommandResult(nil, "用法：blade capture list|start|stop|status", 2), nil
 	}
