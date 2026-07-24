@@ -101,6 +101,7 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 		server:       server,
 		allowedPaths: []string{home},
 	}
+	server.eventSink = client.sendJSON
 
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -508,6 +508,11 @@ async def test_cli_project_creation_streams_workspace_change_projection(
         "get_engine",
         lambda: SimpleNamespace(get_session_sandbox=lambda _session_id: None),
     )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: None),
+    )
     change: dict[str, object] = {
         "from": "/root/智能助手工作空间/s1",
         "to": "/root/projects/portal",

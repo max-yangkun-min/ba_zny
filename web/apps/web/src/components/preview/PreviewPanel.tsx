@@ -15,6 +15,7 @@ function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName ext
 }
 
 const CardPreview = lazyNamed(() => import("./CardPreview"), "CardPreview")
+const CapturePreview = lazyNamed(() => import("./CapturePreview"), "CapturePreview")
 const CsvPreview = lazyNamed(() => import("./CsvPreview"), "CsvPreview")
 const DiffPreview = lazyNamed(() => import("./DiffPreview"), "DiffPreview")
 const DocxPreview = lazyNamed(() => import("./DocxPreview"), "DocxPreview")
@@ -154,6 +155,8 @@ function PreviewContent({
         return <CsvPreview content={target.content} title={target.title} />
       case "card":
         return <CardPreview content={target.content} />
+      case "capture":
+        return <CapturePreview streamId={target.content} revision={target.revision} />
       case "diff":
         return (
           <DiffPreview
