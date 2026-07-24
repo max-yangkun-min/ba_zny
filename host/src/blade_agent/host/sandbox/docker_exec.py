@@ -110,6 +110,9 @@ class DockerExecMixin:
     _heartbeat_last_flushed_at: dict[str, float]
     _heartbeat_pending_flushes: dict[str, asyncio.Task[None]]
 
+    def _background_container_root(self) -> str:
+        return BACKGROUND_MOUNT_PATH
+
     def _comm_error(self, message: str) -> Exception:
         from .docker import SandboxCommError
 
@@ -494,7 +497,7 @@ class DockerExecMixin:
         ]
         exec_env = {
             **(dict(env) if env else {}),
-            "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
+            "BLADE_BG_ROOT": self._background_container_root(),
         }
 
         async def _heartbeat_loop() -> None:
