@@ -39,7 +39,7 @@ def test_project_favorite_is_persisted_and_listed(tmp_path: Path) -> None:
         user_id="u1",
         name="客户拜访管理系统",
         description="",
-        dir_path="/root/customer-visit",
+        workspace_path="/root/customer-visit",
         create_mode="local",
     )
 
@@ -80,7 +80,7 @@ def test_project_favorite_is_user_scoped(tmp_path: Path) -> None:
         user_id="u1",
         name="只属于 u1 的项目",
         description="",
-        dir_path="/root/private-project",
+        workspace_path="/root/private-project",
         create_mode="local",
     )
 

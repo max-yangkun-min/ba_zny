@@ -50,6 +50,7 @@ class ForkResumeMixin:
         tool_approval_override: ToolApproval | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        submit_result_validator: Any | None = None,
         compaction_ratio: float | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
@@ -173,6 +174,7 @@ class ForkResumeMixin:
                     tool_approval_override=tool_approval_override,
                     headless=headless,
                     output_schema=output_schema,
+                    submit_result_validator=submit_result_validator,
                     compaction_ratio=compaction_ratio,
                 ),
                 event_handler=event_handler,

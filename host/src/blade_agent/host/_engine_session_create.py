@@ -39,6 +39,7 @@ class EngineSessionCreateMixin:
         self,
         intent: str = "",
         *,
+        session_id: str | None = None,
         user_id: str | None = None,
         model: str | None = None,
         enable_thinking: bool | None = None,
@@ -51,9 +52,12 @@ class EngineSessionCreateMixin:
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
+        workspace_path: str | None = None,
+        materialize_workspace: bool = True,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
         session_solution: Any | None = None,
+        defer_solution_init: bool = False,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
@@ -99,9 +103,10 @@ class EngineSessionCreateMixin:
         # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
         if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
             raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
-        session_id: str | None = None
-        for attempt in range(_SESSION_ID_CREATE_RETRIES):
-            candidate_session_id = short_session_id()
+        created_session_id: str | None = None
+        attempts = 1 if session_id is not None else _SESSION_ID_CREATE_RETRIES
+        for attempt in range(attempts):
+            candidate_session_id = session_id or short_session_id()
             try:
                 self._session_manager.create_session(
                     candidate_session_id,
@@ -118,18 +123,21 @@ class EngineSessionCreateMixin:
                     session_env=session_env,
                     compaction_ratio=compaction_ratio,
                     disable_tools=disable_tools,
+                    workspace_path=workspace_path,
+                    materialize_workspace=materialize_workspace,
                 )
             except IntegrityError as exc:
                 # sessions 表除 id 主键外无其它约束，这里的 IntegrityError
                 # 只可能是 session_id 撞车——按 dialect 拼消息不可移植，
                 # 直接当唯一冲突重试即可。
-                if attempt == _SESSION_ID_CREATE_RETRIES - 1:
+                if session_id is not None or attempt == attempts - 1:
                     raise RuntimeError("failed to allocate a unique session id") from exc
                 continue
-            session_id = candidate_session_id
+            created_session_id = candidate_session_id
             break
-        if session_id is None:
+        if created_session_id is None:
             raise RuntimeError("failed to create session")
+        session_id = created_session_id
         # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
         # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
         # 读这里,绕过 reload_solution_registry() 把草稿丢掉的问题。
@@ -143,34 +151,48 @@ class EngineSessionCreateMixin:
             user_home = resolve_user_home(session)
             if user_home is not None and user_id:
                 self._session_manager.register_user_home(user_id, user_home)
-        if pre_workspace_hook is not None:
-            pre_workspace_hook(session_id, self._session_manager.user_workspace(session_id))
-        # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
-        # 否则容器内 session 工作目录看不到 skills / solution snapshot。
-        user_workspace = self._session_manager.sandbox_workspace_for_session(session_id)
-        skill_manifest_dir = user_workspace / ".agents" / "skills"
-        history = self._session_manager.history_store(session_id)
         try:
+            if pre_workspace_hook is not None:
+                pre_workspace_hook(
+                    session_id,
+                    self._session_manager.user_workspace(session_id),
+                )
+            # 用户文件写入持久 Workspace；Skill 运行副本写入 ~/.blade/runtime，
+            # 两者不能再依赖同一个 session_dir 子目录。daemon 项目目录不在
+            # Server 文件系统上，只记录路径，不在本机创建同名目录。
+            user_workspace = self._session_manager.sandbox_workspace_for_session(
+                session_id
+            )
+            if materialize_workspace:
+                user_workspace.mkdir(parents=True, exist_ok=True)
+            skill_root = self._session_manager.sandbox_skill_root(session_id)
+            skill_manifest_dir = skill_root
+            history = self._session_manager.history_store(session_id)
             synced_from_sources: list[str] = []
             if solution is None:
                 # 内置 skill 不再复制到会话级；改由建容器时铺设到全局 ~/.agents/skills。
-                synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
+                synced_from_sources = sync_session_skills(skill_root, self._skill_registry)
             write_session_skill_sources_manifest(skill_manifest_dir, synced_from_sources)
             if pre_init_hook is not None:
                 pre_init_hook(session_id, user_workspace)
             if solution is not None:
                 self._write_session_setup_snapshot(session_id, solution, resolved_biz_role_id)
                 sync_solution_skills(
-                    workspace_root=user_workspace,
+                    target_root=skill_root,
                     solution=solution,
                     skill_registry=self._skill_registry,
                     biz_role_id=resolved_biz_role_id,
                 )
-                self._run_solution_init(session_id, solution, resolved_biz_role_id)
+                if not defer_solution_init:
+                    self._run_solution_init(
+                        session_id,
+                        solution,
+                        resolved_biz_role_id,
+                    )
             if template is not None and template.init_session is not None:
                 template.init_session(user_workspace)
             if template is not None:
-                self._sync_template_skills(user_workspace, template.skill_ids)
+                self._sync_template_skills(skill_root, template.skill_ids)
             if primary_skill_id is not None:
                 ensure_primary_skill_ready(
                     session_id=session_id,
@@ -180,7 +202,7 @@ class EngineSessionCreateMixin:
                     skill_registry=self._skill_registry,
                 )
             if session_solution is not None:
-                self._persist_session_solution(user_workspace, session_solution)
+                self._persist_session_solution(session_id, session_solution)
             solution_initial_mode = (
                 solution.effective_initial_mode(resolved_biz_role_id) if solution is not None else None
             )
@@ -208,11 +230,10 @@ class EngineSessionCreateMixin:
             callback(session_id, user_id)
         return session_id
 
-    @staticmethod
-    def _persist_session_solution(user_workspace: Path, solution: Any) -> None:
-        """Copy a session-local Solution into the workspace for restart recovery."""
+    def _persist_session_solution(self, session_id: str, solution: Any) -> None:
+        """Copy a session-local Solution into server state for restart recovery."""
         source = Path(solution.source_dir)
-        target = user_workspace / ".blade" / "session-solution"
+        target = self._session_manager.blade_meta_dir(session_id) / "session-solution"
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() or target.is_symlink():
             if target.is_symlink() or target.is_file():
@@ -267,35 +288,72 @@ class EngineSessionCreateMixin:
             },
         )
 
-    def _run_solution_init(self, session_id: str, solution: Any, biz_role_id: str | None) -> None:
+    async def _run_solution_init_async(
+        self,
+        session_id: str,
+        solution: Any,
+        biz_role_id: str | None,
+        *,
+        stage_solution: bool = True,
+    ) -> None:
         role = solution.role(biz_role_id)
-        workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
+        workspace_context = self._workspace_context_for_session(session_id)
+        workspace_dir = workspace_context.host_path
         init_script = role.setup_dir / "init" / "run.sh"
         if not init_script.is_file():
             return
 
         runtime = self._execution_runtime
+        staged_solution_dir = (
+            self._session_manager.runtime_state_dir(session_id) / "solution"
+        )
+        runtime_path = getattr(runtime, "runtime_path_for_session", None)
+        staged_solution_runtime_dir = (
+            runtime_path(session_id, staged_solution_dir)
+            if callable(runtime_path)
+            else str(staged_solution_dir)
+        )
+        # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
+        # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
+        # 让 contextvar 提供真实 session_id。
+        activate = getattr(runtime, "activate_session", None)
+        scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
+        with scope:
+            await run_solution_init(
+                init_script=init_script,
+                workspace_dir=workspace_dir,
+                solution_dir=solution.source_dir,
+                staged_solution_dir=staged_solution_dir,
+                staged_solution_runtime_dir=staged_solution_runtime_dir,
+                command_runner=runtime,
+                cwd=workspace_context.tool_cwd,
+                stage_solution=stage_solution,
+            )
+
+    async def run_deferred_solution_init(self, session_id: str) -> None:
+        solution = self.get_session_solution(session_id)
         session = self._session_manager.index.get(session_id)
-        init_cwd: str | None = None
-        if session is not None and getattr(session, "workspace_id", None):
-            init_cwd = str(self._session_manager.user_workspace(session_id))
+        if solution is None or session is None:
+            return
+        workspace_context = self._workspace_context_for_session(session_id)
+        async with self._workspace_leases.hold(
+            workspace_context.host_path,
+            runtime_binding=workspace_context.lease_binding,
+        ):
+            await self._run_solution_init_async(
+                session_id,
+                solution,
+                session.biz_role_id,
+                stage_solution=False,
+            )
 
-        async def _run() -> None:
-            # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
-            # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
-            # 让 contextvar 提供真实 session_id。
-            activate = getattr(runtime, "activate_session", None)
-            scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
-            with scope:
-                await run_solution_init(
-                    init_script=init_script,
-                    workspace_dir=workspace_dir,
-                    solution_dir=solution.source_dir,
-                    command_runner=runtime,
-                    cwd=init_cwd,
-                )
+    def _run_solution_init(self, session_id: str, solution: Any, biz_role_id: str | None) -> None:
+        coro = self._run_solution_init_async(
+            session_id,
+            solution,
+            biz_role_id,
+        )
 
-        coro = _run()
         try:
             asyncio.get_running_loop()
         except RuntimeError:

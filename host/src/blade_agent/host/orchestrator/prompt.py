@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date
 from itertools import islice
 from html import escape
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -134,8 +134,7 @@ _COMPACTION_ARCHIVE_HINT = """\
 ## 历史压缩归档
 
 如果对话历史中出现 `<compaction-summary>` 段落，那是早期对话被自动压缩后的结构化摘要。\
-摘要的「关键上下文」部分可能列出归档的历史工具调用结果（形如 `.agent/artifacts/xxx/call-1.json`，\
-路径相对于当前工作目录）。
+摘要的「关键上下文」部分可能列出归档的历史工具调用结果，并提供可直接读取的完整路径。
 
 这些归档文件是真实的历史内容，不是推测。当你需要回看早期工具结果的细节时，直接用 Read \
 工具读取对应路径即可——先看摘要，只在确实需要更多细节时才回读归档。"""
@@ -264,6 +263,8 @@ class PromptBuilder:
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
         user_workspace: Path | None = None,
+        session_skill_root: Path | None = None,
+        session_skill_display_root: str | PurePosixPath | None = None,
         workspace_tree: str | None = None,
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
@@ -288,15 +289,18 @@ class PromptBuilder:
             and solution.id != GENERAL_CHAT_SOLUTION_ID
             and template_to_render is not None
         )
+        workspace_dir = cwd
+        if not workspace_dir:
+            workspace_dir = (
+                to_display_cwd(user_workspace, home_alias=True)
+                if user_workspace is not None
+                else "$HOME/智能助手工作空间/session"
+            )
         top_level_prompt = (
             render(
                 template_to_render,
                 SolutionRenderContext(
-                    workspace_dir=(
-                        to_display_cwd(user_workspace, home_alias=True)
-                        if user_workspace is not None
-                        else "$HOME/智能助手工作空间/session"
-                    ),
+                    workspace_dir=workspace_dir,
                     current_date=(today or date.today()).isoformat(),
                     user_email=user_id or "",
                     user_name="",
@@ -330,6 +334,8 @@ class PromptBuilder:
             self._build_skills_prompt(
                 skills,
                 user_workspace=user_workspace,
+                session_skill_root=session_skill_root,
+                session_skill_display_root=session_skill_display_root,
             ),
             _ASK_USER_QUESTION_HINT if not headless else None,
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
@@ -529,10 +535,26 @@ class PromptBuilder:
         skills: Sequence[SkillMeta],
         *,
         user_workspace: Path | None = None,
+        session_skill_root: Path | None = None,
+        session_skill_display_root: str | PurePosixPath | None = None,
     ) -> str:
         if not skills:
             return ""
         workspace_root = user_workspace.resolve() if user_workspace is not None else None
+        skill_root = (
+            session_skill_root.resolve()
+            if session_skill_root is not None
+            else None
+        )
+        display_root_text = str(session_skill_display_root or "")
+        skill_display_root = None
+        if display_root_text:
+            skill_display_root = (
+                PureWindowsPath(display_root_text)
+                if PureWindowsPath(display_root_text).drive
+                or "\\" in display_root_text
+                else PurePosixPath(display_root_text)
+            )
         lines = [
             "<available_skills>",
             "These Skills are already local. Read the path directly; do not search or load them with Blade CLI.",
@@ -550,20 +572,45 @@ class PromptBuilder:
                 path_attr = f' path="{escape(raw_md_path, quote=True)}"'
             elif raw_md_path:
                 raw_path = Path(raw_md_path)
-                if workspace_root is not None and raw_path.is_absolute():
+                if (
+                    skill_root is not None
+                    and skill_display_root is not None
+                    and raw_path.is_absolute()
+                ):
                     try:
-                        rel_path = raw_path.resolve().relative_to(workspace_root)
+                        rel_path = raw_path.resolve().relative_to(skill_root)
                     except (OSError, RuntimeError, ValueError):
-                        path_attr = ""
+                        pass
                     else:
-                        sandbox_path = PurePosixPath(to_display_cwd(workspace_root)) / PurePosixPath(
+                        sandbox_path = skill_display_root / PurePosixPath(
                             rel_path.as_posix()
                         )
                         sandbox_md_path = sandbox_path
                         path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
+                if (
+                    not path_attr
+                    and workspace_root is not None
+                    and raw_path.is_absolute()
+                ):
+                    try:
+                        rel_path = raw_path.resolve().relative_to(workspace_root)
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                    else:
+                        sandbox_path = PurePosixPath(
+                            to_display_cwd(workspace_root)
+                        ) / PurePosixPath(rel_path.as_posix())
+                        sandbox_md_path = sandbox_path
+                        path_attr = (
+                            f' path="{escape(str(sandbox_path), quote=True)}"'
+                        )
                 skill_dir = raw_path.parent
                 manifest_path = skill_dir / "mcp.json"
-                if manifest_path.is_file() and sandbox_md_path is not None:
+                if (
+                    manifest_path.is_file()
+                    and sandbox_md_path is not None
+                    and workspace_root is not None
+                ):
                     try:
                         command = native_mcp2cli_command(
                             manifest_path,
@@ -602,10 +649,14 @@ class PromptBuilder:
         skills: Sequence[SkillMeta],
         *,
         user_workspace: Path | None = None,
+        session_skill_root: Path | None = None,
+        session_skill_display_root: str | PurePosixPath | None = None,
     ) -> str:
         return PromptBuilder._build_skills_prompt(
             skills,
             user_workspace=user_workspace,
+            session_skill_root=session_skill_root,
+            session_skill_display_root=session_skill_display_root,
         )
 
     @staticmethod
@@ -626,14 +677,10 @@ class PromptBuilder:
             env_desc = "Bash 命令在本地 daemon 运行时执行。"
         else:
             env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
-        workspace_hint = ""
-        if not is_daemon:
-            workspace_hint = "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
             f"{env_desc}\n"
-            f"{workspace_hint}"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"
             f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"

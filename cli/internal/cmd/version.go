@@ -7,8 +7,9 @@ import (
 )
 
 // 这些变量通过 ldflags 在构建时注入：
-//   go build -ldflags "-X github.com/so2liu/blade-agent/cli/internal/cmd.Version=0.1.0 \
-//                      -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=$(git rev-parse --short HEAD)"
+//
+//	go build -ldflags "-X github.com/so2liu/blade-agent/cli/internal/cmd.Version=0.1.0 \
+//	                   -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=$(git rev-parse --short HEAD)"
 var (
 	Version = "dev"
 	Commit  = "unknown"

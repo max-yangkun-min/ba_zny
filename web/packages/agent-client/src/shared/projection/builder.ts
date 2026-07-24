@@ -25,7 +25,13 @@ export interface RawEvent {
 
 export type ProjectionUpdate =
   | { kind: "upsert"; turn: TurnProjection }
-  | { kind: "workspace_changed"; loopId: string; toolCallId?: string; toolName?: string }
+  | {
+      kind: "workspace_changed"
+      loopId: string
+      toolCallId?: string
+      toolName?: string
+      workspacePath?: string
+    }
 
 export class ClientProjectionBuilder {
   private activeTurns = new Map<string, TurnState>()
@@ -248,8 +254,37 @@ export class ClientProjectionBuilder {
         loopId,
         toolCallId: optStr(payload.tool_call_id) ?? undefined,
         toolName: toolNameFromPayload(payload) ?? undefined,
+        workspacePath: isRecord(payload.workspace_change)
+          ? optStr(payload.workspace_change.to) ?? undefined
+          : undefined,
       },
     ]
+    const change = payload.workspace_change
+    if (isRecord(change)) {
+      const source = optStr(change.source) ?? ""
+      const projectName = optStr(change.project_name) ?? ""
+      const fromPath = optStr(change.from) ?? ""
+      const toPath = optStr(change.to) ?? ""
+      const filesCopied =
+        typeof change.files_copied === "number" ? change.files_copied : 0
+      updates.unshift({
+        kind: "upsert",
+        turn: buildSystemNotificationTurn(
+          this.nextSeq(),
+          this.nextTurnId("workspace_change"),
+          loopId,
+          "workspace_change",
+          "done",
+          source === "cli:blade" && projectName
+            ? `项目「${projectName}」已创建`
+            : "工作目录已切换",
+          source === "cli:blade" && projectName
+            ? `${filesCopied > 0 ? `已复制 ${filesCopied} 项当前文件。` : "已原地使用当前文件夹。"} 后续工作将在 ${toPath} 进行。`
+            : `工作目录已从 ${fromPath} 切换到 ${toPath}。后续工作将在新目录进行。`,
+          { ...change },
+        ),
+      })
+    }
     const state = this.activeTurns.get(loopId)
     if (state) {
       const turn = snapshot(state, this.nextSeq(), "streaming")
@@ -789,6 +824,10 @@ export class ClientProjectionBuilder {
 }
 
 // --- Utility functions ---
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
 
 function optStr(value: unknown): string | null {
   if (value == null || value === "") return null

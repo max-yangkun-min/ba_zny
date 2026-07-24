@@ -217,6 +217,7 @@ def _session_to_dict(
         "solution_id": getattr(session, "solution_id", None),
         "biz_role_id": getattr(session, "biz_role_id", None),
         "workspace_id": getattr(session, "workspace_id", None),
+        "workspace_path": _session_workspace_path(session) if is_owner else None,
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "compaction_ratio": getattr(session, "compaction_ratio", None),
@@ -248,6 +249,20 @@ def _session_to_dict(
     if ports:
         d["ports"] = ports
     return d
+
+
+def _session_workspace_path(session: SessionInfo) -> str | None:
+    try:
+        resolver = getattr(
+            get_engine().session_manager,
+            "workspace_display_path",
+            None,
+        )
+        if callable(resolver):
+            return str(resolver(session.id))
+    except Exception:
+        pass
+    return getattr(session, "workspace_path", None)
 
 
 def _session_enable_thinking(session_id: str) -> bool | None:

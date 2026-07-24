@@ -60,25 +60,48 @@ type response struct {
 
 type writeFileParams struct {
 	Path          string `json:"path"`
+	Root          string `json:"root,omitempty"`
 	ContentBase64 string `json:"content_base64"`
 }
 
 type readFileParams struct {
-	Path string `json:"path"`
+	Path     string `json:"path"`
+	Root     string `json:"root,omitempty"`
+	MaxBytes int64  `json:"max_bytes,omitempty"`
 }
 
 type listDirParams struct {
 	Path string `json:"path"`
+	Root string `json:"root,omitempty"`
+}
+
+type createDirectoryParams struct {
+	Path      string `json:"path"`
+	Exclusive bool   `json:"exclusive"`
+	Root      string `json:"root,omitempty"`
 }
 
 type listDirEntry struct {
-	Name  string `json:"name"`
-	IsDir bool   `json:"is_dir"`
-	Size  int64  `json:"size"`
+	Name      string  `json:"name"`
+	IsDir     bool    `json:"is_dir"`
+	Size      int64   `json:"size"`
+	CreatedAt float64 `json:"created_at"`
 }
 
 type initSessionParams struct {
 	SessionID string `json:"session_id"`
+}
+
+type copyDirectoryParams struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
+type pathOperationParams struct {
+	Path   string `json:"path"`
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Root   string `json:"root,omitempty"`
 }
 
 type executeCommandParams struct {
@@ -227,7 +250,7 @@ func (s *Server) dispatch(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		data, err := s.readFile(params.Path)
+		data, err := s.readFile(params)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -242,7 +265,7 @@ func (s *Server) dispatch(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		rows, err := s.listDir(params.Path)
+		rows, err := s.listDir(params)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -257,6 +280,121 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: result}
+	case "pick_directory":
+		var params listDirParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.pickDirectory(params.Path)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "path_info":
+		var params listDirParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		path, err := s.resolveProjectPath(params.Path, params.Root, false)
+		if err != nil {
+			return errorResponse(err)
+		}
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return response{
+				OK: true,
+				Result: map[string]any{
+					"exists":         false,
+					"is_dir":         false,
+					"canonical_path": "",
+				},
+			}
+		}
+		if err != nil {
+			return errorResponse(err)
+		}
+		canonicalPath, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{
+			OK: true,
+			Result: map[string]any{
+				"exists":         true,
+				"is_dir":         info.IsDir(),
+				"canonical_path": canonicalPath,
+				"size":           info.Size(),
+			},
+		}
+	case "remove_path":
+		var params pathOperationParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.removePath(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"removed": true}}
+	case "rename_path":
+		var params pathOperationParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.renamePath(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"renamed": true}}
+	case "copy_path":
+		var params pathOperationParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.copyPath(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"copied": true}}
+	case "copy_directory":
+		var params copyDirectoryParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		count, err := s.copyDirectory(params.Source, params.Target)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]int{"files_copied": count}}
+	case "create_directory":
+		var params createDirectoryParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		path, err := s.resolveProjectPath(params.Path, params.Root, false)
+		if err != nil {
+			return errorResponse(err)
+		}
+		var createErr error
+		if params.Exclusive {
+			createErr = os.Mkdir(path, 0o755)
+		} else {
+			createErr = os.MkdirAll(path, 0o755)
+		}
+		if createErr != nil {
+			return errorResponse(createErr)
+		}
+		return response{OK: true, Result: map[string]bool{"created": true}}
+	case "remove_directory":
+		var params listDirParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		path, err := s.resolvePath(params.Path, false)
+		if err != nil {
+			return errorResponse(err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"removed": true}}
 	case "execute_command":
 		var params executeCommandParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -299,7 +437,10 @@ func (s *Server) initSession(params initSessionParams) (map[string]string, error
 		return nil, errors.New("session_id is required")
 	}
 	sessionDir := filepath.Join(s.home, agentWorkspaceDirName, sid)
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(sessionDir), 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir session root: %w", err)
+	}
+	if err := os.Mkdir(sessionDir, 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir session dir: %w", err)
 	}
 	absPath, err := filepath.Abs(sessionDir)
@@ -309,8 +450,139 @@ func (s *Server) initSession(params initSessionParams) (map[string]string, error
 	return map[string]string{"workspace_path": absPath}, nil
 }
 
+func (s *Server) pickDirectory(initialPath string) (map[string]string, error) {
+	initial := strings.TrimSpace(initialPath)
+	if initial == "" {
+		initial = s.workspace
+	}
+	if resolved, err := s.resolvePath(initial, false); err == nil {
+		initial = resolved
+	}
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		script := `POSIX path of (choose folder with prompt "选择软件工厂工作文件夹" default location POSIX file ` +
+			fmt.Sprintf("%q", initial) + `)`
+		command = exec.Command("osascript", "-e", script)
+	case "windows":
+		script := `Add-Type -AssemblyName System.Windows.Forms; ` +
+			`$d=New-Object System.Windows.Forms.FolderBrowserDialog; ` +
+			`$d.Description='选择软件工厂工作文件夹'; ` +
+			`$d.SelectedPath=` + powershellQuote(initial) + `; ` +
+			`if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.SelectedPath)}`
+		command = exec.Command("powershell", "-NoProfile", "-STA", "-Command", script)
+	default:
+		if path, err := exec.LookPath("zenity"); err == nil {
+			command = exec.Command(path, "--file-selection", "--directory", "--filename", initial+string(os.PathSeparator))
+		} else if path, err := exec.LookPath("kdialog"); err == nil {
+			command = exec.Command(path, "--getexistingdirectory", initial)
+		} else {
+			return nil, errors.New("当前系统没有可用的目录选择器")
+		}
+	}
+	output, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("目录选择已取消或失败: %w", err)
+	}
+	selected := strings.TrimSpace(string(output))
+	if selected == "" {
+		return nil, errors.New("未选择文件夹")
+	}
+	resolved, err := s.resolvePath(selected, false)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"path": resolved}, nil
+}
+
+func powershellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
+	source, err := s.resolvePath(sourcePath, false)
+	if err != nil {
+		return 0, err
+	}
+	target, err := s.resolvePath(targetPath, false)
+	if err != nil {
+		return 0, err
+	}
+	canonicalSource, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return 0, fmt.Errorf("resolve source links: %w", err)
+	}
+	canonicalTargetParent, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if err != nil {
+		return 0, fmt.Errorf("resolve target parent links: %w", err)
+	}
+	canonicalTarget := filepath.Join(canonicalTargetParent, filepath.Base(target))
+	if under(canonicalTarget, canonicalSource) {
+		return 0, fmt.Errorf("target must not be inside source: %s", targetPath)
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return 0, fmt.Errorf("target already exists: %s", targetPath)
+		}
+		return 0, err
+	}
+	count := 0
+	err = filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(target, relative)
+		if entry.IsDir() {
+			return os.MkdirAll(destination, 0o755)
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(link, destination); err != nil {
+				return err
+			}
+			count++
+			return nil
+		}
+		sourceFile, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer sourceFile.Close()
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		destinationFile, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(destinationFile, sourceFile)
+		closeErr := destinationFile.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		count++
+		return nil
+	})
+	if err != nil {
+		_ = os.RemoveAll(target)
+		return 0, err
+	}
+	return count, nil
+}
+
 func (s *Server) writeFile(params writeFileParams) error {
-	path, err := s.resolvePath(params.Path, false)
+	path, err := s.resolveProjectPath(params.Path, params.Root, false)
 	if err != nil {
 		return err
 	}
@@ -324,16 +596,38 @@ func (s *Server) writeFile(params writeFileParams) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func (s *Server) readFile(rawPath string) ([]byte, error) {
-	text := strings.TrimSpace(rawPath)
-	if text == "" {
-		text = "."
+func (s *Server) readFile(params readFileParams) ([]byte, error) {
+	var path string
+	if strings.TrimSpace(params.Root) != "" {
+		resolved, err := s.resolveProjectPath(params.Path, params.Root, true)
+		if err != nil {
+			return nil, err
+		}
+		path = resolved
+	} else {
+		text := strings.TrimSpace(params.Path)
+		if text == "" {
+			text = "."
+		}
+		path = text
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(s.workspace, path)
+		}
+		path = filepath.Clean(path)
 	}
-	path := text
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(s.workspace, path)
+	if params.MaxBytes > 0 {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() > params.MaxBytes {
+			return nil, fmt.Errorf(
+				"file exceeds daemon RPC limit: %d > %d",
+				info.Size(),
+				params.MaxBytes,
+			)
+		}
 	}
-	path = filepath.Clean(path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -341,8 +635,8 @@ func (s *Server) readFile(rawPath string) ([]byte, error) {
 	return data, nil
 }
 
-func (s *Server) listDir(rawPath string) ([]listDirEntry, error) {
-	path, err := s.resolvePath(rawPath, true)
+func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
+	path, err := s.resolveProjectPath(params.Path, params.Root, true)
 	if err != nil {
 		return nil, err
 	}
@@ -357,15 +651,104 @@ func (s *Server) listDir(rawPath string) ([]listDirEntry, error) {
 			continue
 		}
 		rows = append(rows, listDirEntry{
-			Name:  item.Name(),
-			IsDir: item.IsDir(),
-			Size:  info.Size(),
+			Name:      item.Name(),
+			IsDir:     item.IsDir(),
+			Size:      info.Size(),
+			CreatedAt: float64(info.ModTime().UnixMilli()) / 1000,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		return rows[i].Name < rows[j].Name
 	})
 	return rows, nil
+}
+
+func (s *Server) removePath(params pathOperationParams) error {
+	path, err := s.resolveProjectMutationPath(params.Path, params.Root)
+	if err != nil {
+		return err
+	}
+	root, err := s.resolvePath(params.Root, false)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(path) == filepath.Clean(root) {
+		return errors.New("cannot remove workspace root")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return os.RemoveAll(path)
+	}
+	return os.Remove(path)
+}
+
+func (s *Server) renamePath(params pathOperationParams) error {
+	source, err := s.resolveProjectMutationPath(params.Source, params.Root)
+	if err != nil {
+		return err
+	}
+	target, err := s.resolveProjectMutationPath(params.Target, params.Root)
+	if err != nil {
+		return err
+	}
+	root, err := s.resolvePath(params.Root, false)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(source) == filepath.Clean(root) {
+		return errors.New("cannot rename workspace root")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		return fmt.Errorf("target already exists: %s", params.Target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(source, target)
+}
+
+func (s *Server) copyPath(params pathOperationParams) error {
+	source, err := s.resolveProjectPath(params.Source, params.Root, true)
+	if err != nil {
+		return err
+	}
+	target, err := s.resolveProjectPath(params.Target, params.Root, false)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		_, err = s.copyDirectory(source, target)
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	sourceFile, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer sourceFile.Close()
+	targetFile, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode())
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(targetFile, sourceFile)
+	closeErr := targetFile.Close()
+	if copyErr != nil {
+		_ = os.Remove(target)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(target)
+		return closeErr
+	}
+	return nil
 }
 
 func (s *Server) executeCommand(params executeCommandParams) (map[string]any, error) {
@@ -613,6 +996,114 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 		}
 	}
 	return "", fmt.Errorf("path %q is outside allowed roots", rawPath)
+}
+
+func (s *Server) resolveProjectPath(rawPath string, rawRoot string, includeReadOnly bool) (string, error) {
+	if strings.TrimSpace(rawRoot) == "" {
+		return s.resolvePath(rawPath, includeReadOnly)
+	}
+
+	lexicalRoot, err := s.resolvePath(rawRoot, false)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(lexicalRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root links: %w", err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return "", fmt.Errorf("stat project root: %w", err)
+	}
+	if !rootInfo.IsDir() {
+		return "", fmt.Errorf("project root %q is not a directory", rawRoot)
+	}
+
+	text := strings.TrimSpace(rawPath)
+	if text == "" {
+		text = "."
+	}
+	candidate := text
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(lexicalRoot, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	if !under(candidate, lexicalRoot) {
+		return "", fmt.Errorf("path %q is outside project root", rawPath)
+	}
+
+	relative, err := filepath.Rel(lexicalRoot, candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve project-relative path: %w", err)
+	}
+	current := root
+	parts := strings.Split(relative, string(filepath.Separator))
+	for index, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		next := filepath.Join(current, part)
+		if _, err := os.Lstat(next); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				unresolved := filepath.Join(append([]string{current}, parts[index:]...)...)
+				if !under(unresolved, root) {
+					return "", fmt.Errorf("path %q is outside project root", rawPath)
+				}
+				return unresolved, nil
+			}
+			return "", fmt.Errorf("inspect project path: %w", err)
+		}
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			return "", fmt.Errorf("resolve project path links: %w", err)
+		}
+		if !under(resolved, root) {
+			return "", fmt.Errorf("path %q escapes project root through a link", rawPath)
+		}
+		current = resolved
+	}
+	return current, nil
+}
+
+func (s *Server) resolveProjectMutationPath(rawPath string, rawRoot string) (string, error) {
+	if strings.TrimSpace(rawRoot) == "" {
+		return s.resolvePath(rawPath, false)
+	}
+
+	lexicalRoot, err := s.resolvePath(rawRoot, false)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(lexicalRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root links: %w", err)
+	}
+
+	text := strings.TrimSpace(rawPath)
+	if text == "" {
+		text = "."
+	}
+	candidate := text
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(lexicalRoot, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	if !under(candidate, lexicalRoot) {
+		return "", fmt.Errorf("path %q is outside project root", rawPath)
+	}
+	if candidate == filepath.Clean(lexicalRoot) {
+		return root, nil
+	}
+
+	parent, err := s.resolveProjectPath(filepath.Dir(candidate), lexicalRoot, false)
+	if err != nil {
+		return "", fmt.Errorf("resolve project parent: %w", err)
+	}
+	path := filepath.Join(parent, filepath.Base(candidate))
+	if !under(path, root) {
+		return "", fmt.Errorf("path %q is outside project root", rawPath)
+	}
+	return path, nil
 }
 
 func under(path string, root string) bool {

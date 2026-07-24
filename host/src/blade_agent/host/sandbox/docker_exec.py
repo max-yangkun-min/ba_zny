@@ -127,39 +127,22 @@ class DockerExecMixin:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
-        daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
-        if callable(daemon_getter):
-            daemon = await daemon_getter()
-            if daemon is not None:
-                try:
-                    result = await daemon.execute_command(
-                        command,
-                        cwd=cwd,
-                        timeout=timeout,
-                        env=dict(env) if env else None,
-                    )
-                    return ExecuteResult(
-                        output=str(result.get("output") or ""),
-                        exit_code=(
-                            int(result["exit_code"])
-                            if result.get("exit_code") is not None
-                            else None
-                        ),
-                        truncated=False,
-                        timed_out=bool(result.get("timed_out")),
-                    )
-                except Exception:
-                    logging.getLogger(__name__).debug(
-                        "sandbox daemon execute_command failed, fallback to docker exec",
-                        exc_info=True,
-                    )
+        daemon_result = await self._execute_with_daemon(
+            command,
+            cwd=cwd,
+            timeout=timeout,
+            env=env,
+        )
+        if daemon_result is not None:
+            return daemon_result
+
         parts: list[str] = []
         total_bytes = 0
         truncated = False
         exit_code: int | None = None
         timed_out = False
 
-        async for chunk in self.execute_stream(
+        async for chunk in self._execute_stream_with_docker(
             command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
         ):
             if chunk.kind in ("stdout", "stderr"):
@@ -189,7 +172,88 @@ class DockerExecMixin:
             timed_out=timed_out,
         )
 
+    async def _execute_with_daemon(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None,
+    ) -> ExecuteResult | None:
+        daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
+        if callable(daemon_getter):
+            daemon = await daemon_getter()
+            if daemon is not None:
+                try:
+                    result = await daemon.execute_command(
+                        command,
+                        cwd=cwd,
+                        timeout=timeout,
+                        env=dict(env) if env else None,
+                    )
+                    return ExecuteResult(
+                        output=str(result.get("output") or ""),
+                        exit_code=(
+                            int(result["exit_code"])
+                            if result.get("exit_code") is not None
+                            else None
+                        ),
+                        truncated=False,
+                        timed_out=bool(result.get("timed_out")),
+                    )
+                except Exception as exc:
+                    # Once dispatch has started, replaying the same command through
+                    # Docker exec can duplicate side effects.  The daemon error is
+                    # also the useful diagnosis (for example, an invalid cwd);
+                    # fallback is only safe when no daemon client was acquired.
+                    record_docker_client_call("daemon.execute_command.failed")
+                    logging.getLogger(__name__).warning(
+                        "sandbox daemon execute_command failed; command was not replayed",
+                        exc_info=True,
+                    )
+                    return ExecuteResult(
+                        output=f"sandbox daemon execute failed: {exc}",
+                        exit_code=1,
+                        truncated=False,
+                        timed_out=False,
+                    )
+        return None
+
     async def execute_stream(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> AsyncIterator[SandboxExecChunk]:
+        daemon_result = await self._execute_with_daemon(
+            command,
+            cwd=cwd,
+            timeout=timeout,
+            env=env,
+        )
+        if daemon_result is not None:
+            if daemon_result.output:
+                yield SandboxExecChunk(kind="stdout", data=daemon_result.output)
+            yield SandboxExecChunk(
+                kind="end",
+                exit_code=daemon_result.exit_code,
+                timed_out=daemon_result.timed_out,
+            )
+            return
+
+        async for chunk in self._execute_stream_with_docker(
+            command,
+            cwd=cwd,
+            timeout=timeout,
+            env=env,
+            sandbox_type=sandbox_type,
+        ):
+            yield chunk
+
+    async def _execute_stream_with_docker(
         self,
         command: str,
         *,

@@ -118,7 +118,14 @@ def create_socket_bridge(
     session_id: str,
 ) -> "SocketBridge":
     """Create the raw-event Socket.IO bridge for a session run."""
+    from .deps import get_session_runtime_index
+
     session = engine.get_session(session_id)
+
+    def _workspace_is_watchable(sid: str) -> bool:
+        binding = get_session_runtime_index().get(sid)
+        return binding is None or binding.runtime_type != "daemon"
+
     return SocketBridge(
         sio,
         session_id,
@@ -128,6 +135,8 @@ def create_socket_bridge(
         solution_id=getattr(session, "solution_id", None),
         template_id=getattr(session, "template_id", None),
         display_name_resolver=engine.display_name_for_tool,
+        workspace_path_resolver=engine.get_session_sandbox,
+        workspace_watchable_resolver=_workspace_is_watchable,
     )
 
 
@@ -144,6 +153,8 @@ class SocketBridge(EventHandler):
         solution_id: str | None = None,
         template_id: str | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
+        workspace_path_resolver: Callable[[str], Any] | None = None,
+        workspace_watchable_resolver: Callable[[str], bool] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
@@ -152,6 +163,10 @@ class SocketBridge(EventHandler):
         self._solution_id = solution_id
         self._template_id = template_id
         self._display_name_resolver = display_name_resolver or (lambda name: name)
+        self._workspace_path_resolver = workspace_path_resolver
+        self._workspace_watchable_resolver = (
+            workspace_watchable_resolver or (lambda _session_id: True)
+        )
         self.chat_started = False
         self.chat_ended = False
         self.last_chat_end_payload: dict[str, Any] | None = None
@@ -200,6 +215,8 @@ class SocketBridge(EventHandler):
                 **event.payload,
                 "session_id": event.session_id or self.session_id,
             }
+        elif event.type == "workspace:changed":
+            self._schedule_workspace_watcher_rebind(session_id)
 
         self._maybe_emit_agent_board_file_op(event)
 
@@ -237,6 +254,21 @@ class SocketBridge(EventHandler):
         if event.type == "chat:end":
             self._flush_raw_events_then_chat_end(payload)
             self._event_buffer.clear()
+
+    def _schedule_workspace_watcher_rebind(self, session_id: str) -> None:
+        if self._workspace_path_resolver is None:
+            return
+        if not self._workspace_watchable_resolver(session_id):
+            return
+        workspace_path = self._workspace_path_resolver(session_id)
+        if not isinstance(workspace_path, Path):
+            return
+        from .workspace_watchers import rebind_active_workspace_watcher
+
+        asyncio.create_task(
+            rebind_active_workspace_watcher(session_id, workspace_path),
+            name=f"workspace-watcher-rebind:{session_id}",
+        )
 
     # --- Raw event forwarding (main room) ---
 
@@ -778,7 +810,7 @@ def _resolve_agent_board_payload_path(project: Any, file_path: str) -> Path | No
         from blade_agent.server.routes.agent_board import _get_user_home_or_raise, _resolve_dir_path
 
         user_home = _get_user_home_or_raise(str(project.user_id))
-        project_root = _resolve_dir_path(str(project.dir_path), user_home).resolve()
+        project_root = _resolve_dir_path(str(project.workspace_path), user_home).resolve()
         requested = Path(file_path)
         if requested.is_absolute():
             resolved = _resolve_dir_path(file_path, user_home).resolve()

@@ -35,7 +35,7 @@ interface SessionState extends ClientAwareState {
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
   clearActiveSession: () => void
-  deleteSession: (id: string) => Promise<void>
+  deleteSession: (id: string, options?: { deleteWorkspace?: boolean }) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
   /**
@@ -395,8 +395,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     onSessionChange?.(null)
   },
 
-  deleteSession: async (id) => {
-    await sessionsApi.deleteSession(id)
+  deleteSession: async (id, options) => {
+    await sessionsApi.deleteSession(id, options)
     invalidateHomeSidebarSessions()
     const wasActive = get().activeSessionId === id
     await get().fetchAllSessions()

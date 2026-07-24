@@ -62,7 +62,7 @@ func TestUiURLRegistersSessionPreview(t *testing.T) {
 
 func TestUiHTMLOutputsInlineMetaJSON(t *testing.T) {
 	dir := t.TempDir()
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 	path := "demo.html"
 	if err := os.WriteFile(path, []byte("<main>hello</main>"), 0o644); err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestUiHTMLOutputsInlineMetaJSON(t *testing.T) {
 
 func TestUiRejectsURLAndHTMLTogether(t *testing.T) {
 	dir := t.TempDir()
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 	path := "demo.html"
 	if err := os.WriteFile(path, []byte("<main>hello</main>"), 0o644); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestUiRejectsURLAndHTMLTogether(t *testing.T) {
 
 func TestUiRejectsLargeHTML(t *testing.T) {
 	dir := t.TempDir()
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 	path := "large.html"
 	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxUIHTMLBytes+1)), 0o644); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestUiRejectsIncompleteURL(t *testing.T) {
 func TestUiRejectsHTMLOutsideWorkspace(t *testing.T) {
 	workspace := t.TempDir()
 	outsideDir := t.TempDir()
-	t.Chdir(workspace)
+	chdirForTest(t, workspace)
 	path := filepath.Join(outsideDir, "demo.html")
 	if err := os.WriteFile(path, []byte("<main>hello</main>"), 0o644); err != nil {
 		t.Fatal(err)

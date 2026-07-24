@@ -5,9 +5,11 @@ from blade_agent.host.projections._history_dispatch import (
     _project_bootstrap_display_content,
 )
 from blade_agent.server.routes._agent_board_messages import (
+    ProjectBootstrapOrigin,
     build_project_bootstrap_display_message,
     build_project_bootstrap_message,
 )
+from blade_agent.server.routes._git_url import git_repo_folder_name
 
 
 def _project(*, description: str) -> AgentBoardProject:
@@ -16,7 +18,7 @@ def _project(*, description: str) -> AgentBoardProject:
         user_id="u1",
         name="航母打击规划",
         description=description,
-        dir_path="/root/projects/p-8",
+        workspace_path="/root/projects/p-8",
         create_mode="blank",
         status="pending",
         created_at="2026-07-17T00:00:00Z",
@@ -41,10 +43,89 @@ def test_bootstrap_message_uses_current_skill_and_first_outcome_guidance() -> No
     )
 
     assert "blade skill use" not in message
-    assert "平台已在当前会话工作区准备好项目仓库并检出 main" in message
+    assert "平台没有创建或修改 Git 仓库" in message
     assert "bootstrap_project.sh" not in message
     assert "先启动并用 `blade ui` 展示" in message
     assert "不要先写 PRD、功能清单或拆分看板" in message
+
+
+def test_git_import_bootstrap_reports_completed_clone() -> None:
+    project = _project(description="")
+    git_url = "https://example.com/blade-agent.git"
+
+    display = build_project_bootstrap_display_message(
+        project,
+        origin=ProjectBootstrapOrigin.GIT,
+        git_url=git_url,
+    )
+    message = build_project_bootstrap_message(
+        project,
+        origin=ProjectBootstrapOrigin.GIT,
+        git_url=git_url,
+    )
+
+    assert display == (
+        "Git 项目已克隆完成\n\n"
+        f"Git 地址：{git_url}\n工作目录：{project.workspace_path}"
+    )
+    assert "平台已经完成 Git clone" in message
+    assert "不要再次 clone" in message
+    assert git_url in message
+    assert "平台没有创建或修改 Git 仓库" not in message
+
+
+def test_git_import_bootstrap_redacts_url_credentials() -> None:
+    project = _project(description="")
+    git_url = (
+        "https://alice:secret@example.com/org/repo.git"
+        "?access_token=query-secret#private"
+    )
+
+    display = build_project_bootstrap_display_message(
+        project,
+        origin=ProjectBootstrapOrigin.GIT,
+        git_url=git_url,
+    )
+    message = build_project_bootstrap_message(
+        project,
+        origin=ProjectBootstrapOrigin.GIT,
+        git_url=git_url,
+    )
+
+    assert "alice" not in display
+    assert "secret" not in display
+    assert "alice" not in message
+    assert "secret" not in message
+    assert "https://example.com/org/repo.git" in display
+    assert "https://example.com/org/repo.git" in message
+
+
+def test_git_import_folder_name_uses_only_url_path() -> None:
+    assert (
+        git_repo_folder_name(
+            "https://example.com/org/repo.git?access_token=secret#private"
+        )
+        == "repo"
+    )
+
+
+def test_local_import_bootstrap_reports_opened_folder() -> None:
+    project = _project(description="")
+
+    display = build_project_bootstrap_display_message(
+        project,
+        origin=ProjectBootstrapOrigin.LOCAL,
+    )
+    message = build_project_bootstrap_message(
+        project,
+        origin=ProjectBootstrapOrigin.LOCAL,
+    )
+
+    assert display == (
+        "已打开本地项目文件夹\n\n"
+        f"工作目录：{project.workspace_path}"
+    )
+    assert "用户已经选择现有本地文件夹作为项目" in message
 
 
 def test_legacy_bootstrap_history_projects_back_to_user_input() -> None:

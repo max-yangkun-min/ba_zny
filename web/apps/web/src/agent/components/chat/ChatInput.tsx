@@ -1952,7 +1952,7 @@ export function ChatInput({
                   const sandboxPath = path.startsWith("/")
                     ? path
                     : activeSessionId
-                      ? `/root/智能助手工作空间/${activeSessionId}/${normalizedPath}`
+                      ? `${currentSession?.workspace_path ?? `/root/智能助手工作空间/${activeSessionId}`}/${normalizedPath}`
                       : normalizedPath
                   const editor = editorRef.current
                   if (editor) {

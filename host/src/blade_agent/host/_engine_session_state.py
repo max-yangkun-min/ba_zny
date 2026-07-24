@@ -73,10 +73,9 @@ class EngineSessionStateMixin:
 
         return maybe_bind_first_skill(self, session_id, skill_id)
 
-    def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
+    def _sync_template_skills(self, skills_dir: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:
             return
-        skills_dir = user_workspace / ".agents" / "skills"
         skills_dir.mkdir(parents=True, exist_ok=True)
         for skill_id in skill_ids:
             meta = self._skill_registry.resolve_skill(skill_id, skills_dir)
@@ -150,13 +149,13 @@ class EngineSessionStateMixin:
         if info is None or not info.solution_id:
             return None
 
-        workspace = self._session_manager.sandbox_workspace_for_session(session_id)
-        snapshot = workspace / ".blade" / "session-solution"
+        session_root = self._session_manager.session_root(session_id)
+        snapshot = self._session_manager.blade_meta_dir(session_id) / "session-solution"
         if snapshot.is_dir():
             try:
                 solution = self._solution_registry.load_from_session(
                     info.solution_id,
-                    session_workspace=workspace,
+                    session_workspace=session_root,
                     skill_registry=self._skill_registry,
                     relative_path=Path(".blade") / "session-solution",
                 )
@@ -174,6 +173,7 @@ class EngineSessionStateMixin:
             return self._solution_registry.get(info.solution_id)
         except SolutionNotFound:
             try:
+                workspace = self._session_manager.sandbox_workspace_for_session(session_id)
                 solution = self._solution_registry.load_from_session(
                     info.solution_id,
                     session_workspace=workspace,
@@ -260,11 +260,34 @@ class EngineSessionStateMixin:
 
     async def delete_session_async(self, session_id: str) -> bool:
         self._cleanup_session_state(session_id)
+        cleanup_runtime_state = getattr(
+            self._execution_runtime,
+            "cleanup_runtime_state_async",
+            None,
+        )
+        if callable(cleanup_runtime_state):
+            runtime_index = getattr(self, "_session_runtime_index", None)
+            binding = runtime_index.get(session_id) if runtime_index is not None else None
+            try:
+                await cleanup_runtime_state(
+                    session_id,
+                    ensure_runtime=bool(
+                        binding is not None and binding.runtime_type == "daemon"
+                    ),
+                )
+            except Exception:
+                logger.warning(
+                    "删除 Session 远端 runtime 状态失败，保留残留文件: %s",
+                    session_id,
+                    exc_info=True,
+                )
         await self._execution_runtime.drop_session_async(session_id)
         retain_payload_block = False
         try:
             await self._payload_log_store.block_session(session_id)
             deleted = self._session_manager.delete_session(session_id)
+            if deleted:
+                self._delete_session_runtime_binding(session_id)
             retain_payload_block = True
             return deleted
         finally:
@@ -288,6 +311,13 @@ class EngineSessionStateMixin:
         self._cleanup_session_state(session_id)
         self._execution_runtime.drop_session(session_id)
         self._session_manager.delete_session(session_id)
+        self._delete_session_runtime_binding(session_id)
+
+    def _delete_session_runtime_binding(self, session_id: str) -> None:
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        delete = getattr(runtime_index, "delete", None)
+        if callable(delete):
+            delete(session_id)
 
     def stop(self, session_id: str) -> bool:
         return self._chat_orchestrator.stop(session_id)

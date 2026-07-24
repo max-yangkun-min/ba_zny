@@ -52,6 +52,7 @@ class SessionRow(Base):
     session_env = sa.Column(sa.Text, nullable=True)  # JSON-as-text
     compaction_ratio = sa.Column(sa.Float, nullable=True)
     workspace_id = sa.Column(sa.Text, nullable=True)
+    workspace_path = sa.Column(sa.Text, nullable=True)
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")
 
 
@@ -203,7 +204,9 @@ class PayloadAnnotation(Base):
     session_id = sa.Column(sa.Text, nullable=False)
     message_index = sa.Column(sa.Integer, nullable=True)
     anchor_text = sa.Column(sa.Text, nullable=False)
-    anchor_offset = sa.Column(sa.Integer, nullable=True)  # 老库曾 NOT NULL，重建迁移已放开
+    anchor_offset = sa.Column(
+        sa.Integer, nullable=True
+    )  # 老库曾 NOT NULL，重建迁移已放开
     anchor_length = sa.Column(sa.Integer, nullable=True)
     comment = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(sa.Text, nullable=False)
@@ -217,7 +220,9 @@ class PayloadAnnotation(Base):
 
 class QuickScenario(Base):
     __tablename__ = "quick_scenarios"
-    __table_args__ = (sa.Index("idx_quick_scenarios_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        sa.Index("idx_quick_scenarios_user_created", "user_id", "created_at"),
+    )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     user_id = sa.Column(sa.Text, nullable=False)
@@ -238,7 +243,9 @@ class QuickScenario(Base):
 
 class AgentBizRole(Base):
     __tablename__ = "agent_biz_role"
-    __table_args__ = (sa.Index("idx_agent_biz_role_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        sa.Index("idx_agent_biz_role_user_created", "user_id", "created_at"),
+    )
 
     id = sa.Column(sa.Text, primary_key=True)  # 应用生成 abr_<uuid12>
     user_id = sa.Column(sa.Text, nullable=False)
@@ -277,7 +284,6 @@ class AgentBizRoleSolution(Base):
     synced_at = sa.Column(sa.Text, nullable=False)
 
 
-
 # ---------------------------------------------------------------------------
 # agent_board/store.py :: AgentBoardStore（工作包 03）
 # ---------------------------------------------------------------------------
@@ -285,20 +291,42 @@ class AgentBizRoleSolution(Base):
 
 class AgentBoardProject(Base):
     __tablename__ = "agent_board_project"
-    __table_args__ = (sa.Index("idx_agent_board_project_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        sa.Index("idx_agent_board_project_user_created", "user_id", "created_at"),
+        sa.Index(
+            "uq_agent_board_project_workspace",
+            "user_id",
+            "workspace_key",
+            unique=True,
+        ),
+    )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     user_id = sa.Column(sa.Text, nullable=False)
     name = sa.Column(sa.Text, nullable=False)
     description = sa.Column(sa.Text, nullable=False, server_default="")
-    dir_path = sa.Column(sa.Text, nullable=False, server_default="")
+    workspace_path = sa.Column(sa.Text, nullable=False, server_default="")
+    workspace_key = sa.Column(sa.Text, nullable=False)
     create_mode = sa.Column(sa.Text, nullable=False, server_default="blank")
-    code_source = sa.Column(sa.Text, nullable=False, server_default="local_git")
-    source_repo_url = sa.Column(sa.Text, nullable=False, server_default="")
     status = sa.Column(sa.Text, nullable=False, server_default="pending")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+
+
+class AgentBoardProjectRuntime(Base):
+    """Immutable runtime binding owned by a software-factory project."""
+
+    __tablename__ = "agent_board_project_runtime"
+
+    project_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    runtime_type = sa.Column(sa.Text, nullable=False)
+    daemon_id = sa.Column(sa.Text, nullable=True)
+    bound_at = sa.Column(sa.Text, nullable=False)
 
 
 class AgentBoardSession(Base):
@@ -310,7 +338,9 @@ class AgentBoardSession(Base):
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     project_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"), nullable=False
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
     )
     session_id = sa.Column(sa.Text, nullable=False)
     session_type = sa.Column(sa.Text, nullable=False, server_default="")
@@ -330,7 +360,9 @@ class AgentBoardAgentConfig(Base):
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     project_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"), nullable=False
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
     )
     agent_key = sa.Column(sa.Text, nullable=False)
     alias = sa.Column(sa.Text, nullable=False, server_default="")
@@ -344,24 +376,33 @@ class AgentBoardAgentConfig(Base):
 class AgentBoardTask(Base):
     __tablename__ = "agent_board_task"
     __table_args__ = (
-        sa.Index("idx_agent_board_task_project_status", "project_id", "status", "created_at"),
+        sa.Index(
+            "idx_agent_board_task_project_status", "project_id", "status", "created_at"
+        ),
     )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     project_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"), nullable=False
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
     )
     title = sa.Column(sa.Text, nullable=False, server_default="")
-    description = sa.Column(sa.Text, nullable=False, server_default="")  # 历史 ALTER 补列
+    description = sa.Column(
+        sa.Text, nullable=False, server_default=""
+    )  # 历史 ALTER 补列
     status = sa.Column(sa.Text, nullable=False, server_default="unassigned")
     assignee_type = sa.Column(sa.Text, nullable=False, server_default="user")
     assignee_name = sa.Column(sa.Text, nullable=False, server_default="")
     agent_config_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_agent_config.id", ondelete="SET NULL"), nullable=True
+        sa.Integer,
+        sa.ForeignKey("agent_board_agent_config.id", ondelete="SET NULL"),
+        nullable=True,
     )
     session_id = sa.Column(sa.Text, nullable=True)
     solution_id = sa.Column(sa.Text, nullable=True)
     biz_role_id = sa.Column(sa.Text, nullable=True)
+    execution_json = sa.Column(sa.Text, nullable=False, server_default="{}")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     origin_session_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
@@ -371,29 +412,40 @@ class AgentBoardTaskEvent(Base):
     __tablename__ = "agent_board_task_event"
     __table_args__ = (
         sa.Index(
-            "idx_agent_board_task_event_task_created", "project_id", "task_id", "created_at"
+            "idx_agent_board_task_event_task_created",
+            "project_id",
+            "task_id",
+            "created_at",
         ),
         sa.UniqueConstraint(
-            "task_id", "session_id", "source_id", name="idx_agent_board_task_event_source"
+            "task_id",
+            "session_id",
+            "source_id",
+            name="idx_agent_board_task_event_source",
         ),
     )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     project_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"), nullable=False
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
     )
     task_id = sa.Column(
-        sa.Integer, sa.ForeignKey("agent_board_task.id", ondelete="CASCADE"), nullable=False
+        sa.Integer,
+        sa.ForeignKey("agent_board_task.id", ondelete="CASCADE"),
+        nullable=False,
     )
     session_id = sa.Column(sa.Text, nullable=False, server_default="")
     source_id = sa.Column(sa.Text, nullable=False, server_default="")
     kind = sa.Column(sa.Text, nullable=False, server_default="")
     description = sa.Column(sa.Text, nullable=False, server_default="")
     err_msg = sa.Column(sa.Text, nullable=False, server_default="")
-    actor = sa.Column(sa.Text, nullable=False, server_default="agent")  # 历史 ALTER 补列
+    actor = sa.Column(
+        sa.Text, nullable=False, server_default="agent"
+    )  # 历史 ALTER 补列
     payload_json = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
-
 
 
 # ---------------------------------------------------------------------------
@@ -407,9 +459,7 @@ class AgentBoardTaskEvent(Base):
 
 class SandboxPortPoolRow(Base):
     __tablename__ = "sandbox_port_pool"
-    __table_args__ = (
-        sa.Index("idx_sandbox_port_user", "host_id", "user_id"),
-    )
+    __table_args__ = (sa.Index("idx_sandbox_port_user", "host_id", "user_id"),)
 
     host_id = sa.Column(sa.Text, primary_key=True)
     host_port = sa.Column(sa.Integer, primary_key=True)

@@ -32,9 +32,9 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
     assert info.legacy is False
     assert manager.session_root("session-1") == tmp_path / "workspace" / "session-1"
     assert manager.user_workspace("session-1") == manager.session_root("session-1") / "workspace"
-    assert manager.agent_meta_dir("session-1") == manager.user_workspace("session-1") / ".agent"
+    assert manager.agent_meta_dir("session-1") == manager.session_root("session-1") / ".runtime"
     assert manager.blade_meta_dir("session-1") == manager.session_root("session-1") / ".blade"
-    assert manager.skill_root("session-1") == manager.user_workspace("session-1") / ".agents" / "skills"
+    assert manager.skill_root("session-1") == manager.agent_meta_dir("session-1") / "skills"
     assert manager.artifacts_dir("session-1") == manager.agent_meta_dir("session-1") / "artifacts"
     assert manager.bg_logs_dir("session-1") == manager.agent_meta_dir("session-1") / "bg_logs"
     assert manager.bg_tasks_dir("session-1") == manager.agent_meta_dir("session-1") / "bg_tasks"
@@ -109,15 +109,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
 
     missing_dir = getattr(manager, missing_dir_getter)("session-1")
     assert missing_dir.is_dir()
-    if missing_dir_getter == "user_workspace":
-        manager.skill_root("session-1").rmdir()
-        manager.skill_root("session-1").parent.rmdir()  # 移除 .agents/ 顶层目录
-        manager.artifacts_dir("session-1").rmdir()
-        manager.bg_logs_dir("session-1").rmdir()
-        manager.bg_tasks_dir("session-1").rmdir()
-        manager.workspace_version_file("session-1").unlink()
-        manager.agent_meta_dir("session-1").rmdir()
-    else:
+    if missing_dir_getter == "blade_meta_dir":
         history_file = manager.history_dir("session-1") / "session.jsonl"
         history_file.unlink()
         for path in (

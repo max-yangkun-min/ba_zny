@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
@@ -17,6 +17,24 @@ if TYPE_CHECKING:
     from blade_agent.server.daemon_registry import DaemonRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def daemon_native_path(root: str, *parts: str) -> str:
+    path_type = (
+        PureWindowsPath
+        if PureWindowsPath(root).drive or "\\" in root
+        else PurePosixPath
+    )
+    return str(path_type(root).joinpath(*parts))
+
+
+def daemon_session_home(workspace_path: str) -> str:
+    path_type = (
+        PureWindowsPath
+        if PureWindowsPath(workspace_path).drive or "\\" in workspace_path
+        else PurePosixPath
+    )
+    return str(path_type(workspace_path).parent.parent)
 
 
 class DaemonRpcError(Exception):
@@ -36,11 +54,13 @@ class DaemonSandboxProvider:
         daemon_id: str,
         workspace_path: str,
         session_id: str,
+        user_home: str,
         sandbox_id: str | None = None,
     ) -> None:
         self._registry = daemon_registry
         self._daemon_id = daemon_id
         self._session_id = session_id
+        self._user_home = user_home
         self._id = sandbox_id or f"daemon-{uuid.uuid4().hex[:8]}"
         # workspace_path 是 daemon 端通过 init_session RPC 返回的真实绝对路径
         self._root_str = workspace_path
@@ -55,6 +75,29 @@ class DaemonSandboxProvider:
     @property
     def root(self) -> Path:
         return Path(self._root_str)
+
+    def rebind_workspace(self, root: Path, workspace_path: str) -> None:
+        """Keep the daemon connection while moving its logical workspace."""
+        del root
+        self._root_str = workspace_path
+        self.CONTAINER_SESSION_DIR = workspace_path
+
+    def runtime_state_path(self, relative: Path) -> str:
+        return daemon_native_path(
+            self._user_home,
+            ".blade",
+            "runtime",
+            self._session_id,
+            *relative.parts,
+        )
+
+    async def remove_runtime_state(self) -> None:
+        """Remove only the platform-owned state for this Session."""
+        await self._rpc(
+            "remove_directory",
+            {"path": self.runtime_state_path(Path())},
+            timeout=30,
+        )
 
     async def _rpc(self, method: str, params: dict | None = None, timeout: float = 120) -> dict:
         from blade_agent.server.daemon_registry import DaemonDisconnected

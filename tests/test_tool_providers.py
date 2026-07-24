@@ -97,6 +97,35 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     assert handler.events[-1].payload["description"] == "运行任务"
 
 
+@pytest.mark.asyncio
+async def test_bash_tool_reports_workspace_change_from_platform_command(
+    tmp_path: Path,
+) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+    current_workspace = str(tmp_path)
+    context = replace(
+        _context(tmp_path),
+        cwd_resolver=lambda: current_workspace,
+    )
+
+    current_workspace = "/root/projects/readable-app"
+    result = await provider.call_tool(
+        "Bash",
+        {
+            "command": "blade project create /root/projects/readable-app",
+            "description": "创建项目",
+        },
+        context=context,
+    )
+
+    assert result.metadata == {
+        "exit_code": 0,
+        "workspace_changed": True,
+        "workspace_path_changed": True,
+    }
+
+
 class StreamingCommandRunner(FakeCommandRunner):
     async def run_command(
         self,

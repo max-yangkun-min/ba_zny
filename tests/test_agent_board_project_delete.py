@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-import stat
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
+from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.task_workspace import TaskWorkspace
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
@@ -36,7 +37,7 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_delete_project_removes_cloud_project_dir(tmp_path: Path) -> None:
+def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     project_dir = user_home / "delete-me"
@@ -48,7 +49,7 @@ def test_delete_project_removes_cloud_project_dir(tmp_path: Path) -> None:
         user_id="u1",
         name="Delete Me",
         description="",
-        dir_path="/root/delete-me",
+        workspace_path="/root/delete-me",
         create_mode="blank",
     )
 
@@ -59,11 +60,58 @@ def test_delete_project_removes_cloud_project_dir(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"ok": True}
-    assert not project_dir.exists()
+    assert nested_file.exists()
     assert get_agent_board_store().get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_refuses_user_root(tmp_path: Path) -> None:
+def test_delete_project_cleans_registered_task_worktrees(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="Task Project",
+        description="",
+        workspace_path="/root/task-project",
+        create_mode="blank",
+    )
+    workspace = TaskWorkspace(
+        mode="git_worktree",
+        workspace_path="/root/.blade/worktrees/1/abc",
+        serial_reason="",
+        project_workspace_path=project.workspace_path,
+        repo_root=project.workspace_path,
+        worktree_root="/root/.blade/worktrees/1/abc",
+        branch="blade/task/1-abc",
+    )
+    store.create_task(
+        project.id,
+        title="开发",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="开发智能体",
+        execution_json=workspace.to_json(),
+    )
+    cleaned: list[TaskWorkspace] = []
+    monkeypatch.setattr(
+        agent_board_routes,
+        "cleanup_task_workspace",
+        lambda task_workspace, *, user_home: cleaned.append(task_workspace),
+    )
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert cleaned == [workspace]
+    assert store.get_for_user(project.id, "u1") is None
+
+
+def test_delete_project_record_at_user_root_does_not_delete_files(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     sentinel = user_home / "keep.txt"
@@ -73,7 +121,7 @@ def test_delete_project_refuses_user_root(tmp_path: Path) -> None:
         user_id="u1",
         name="Root Project",
         description="",
-        dir_path="/root",
+        workspace_path="/root",
         create_mode="local",
     )
 
@@ -82,12 +130,12 @@ def test_delete_project_refuses_user_root(tmp_path: Path) -> None:
         headers=_auth(),
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 200
     assert sentinel.exists()
-    assert get_agent_board_store().get_for_user(project.id, "u1") is not None
+    assert get_agent_board_store().get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_refuses_session_workspace_root(tmp_path: Path) -> None:
+def test_delete_project_record_at_workspace_root_does_not_delete_files(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     sentinel = user_home / "智能助手工作空间" / "linked-session" / "keep.txt"
@@ -97,7 +145,7 @@ def test_delete_project_refuses_session_workspace_root(tmp_path: Path) -> None:
         user_id="u1",
         name="Workspace Root",
         description="",
-        dir_path="/root/智能助手工作空间",
+        workspace_path="/root/智能助手工作空间",
         create_mode="local",
     )
 
@@ -106,12 +154,14 @@ def test_delete_project_refuses_session_workspace_root(tmp_path: Path) -> None:
         headers=_auth(),
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 200
     assert sentinel.exists()
-    assert get_agent_board_store().get_for_user(project.id, "u1") is not None
+    assert get_agent_board_store().get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_validates_project_dir_before_linked_sessions(tmp_path: Path) -> None:
+def test_delete_project_removes_linked_session_state_but_keeps_workspace(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
     user_home = engine.session_manager.local_user_home("u1")
@@ -122,7 +172,7 @@ def test_delete_project_validates_project_dir_before_linked_sessions(tmp_path: P
         user_id="u1",
         name="Root Project",
         description="",
-        dir_path="/root",
+        workspace_path="/root",
         create_mode="local",
     )
     session_id = "linked-root-project"
@@ -147,43 +197,39 @@ def test_delete_project_validates_project_dir_before_linked_sessions(tmp_path: P
         headers=_auth(),
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 200
     assert sentinel.exists()
     assert session_workspace.exists()
-    assert engine.session_manager.index.get(session_id) is not None
-    assert get_agent_board_store().get_for_user(project.id, "u1") is not None
+    assert engine.session_manager.index.get(session_id) is None
+    assert get_agent_board_store().get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_removes_readonly_files(tmp_path: Path) -> None:
+def test_delete_project_keeps_readonly_workspace_files(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     project_dir = user_home / "readonly-app"
     readonly_file = project_dir / ".git" / "objects" / "aa" / "object-file"
     readonly_file.parent.mkdir(parents=True)
     readonly_file.write_text("git object\n", encoding="utf-8")
-    readonly_file.chmod(stat.S_IREAD)
+    readonly_file.chmod(0o400)
     project = get_agent_board_store().create(
         user_id="u1",
         name="Readonly App",
         description="",
-        dir_path="/root/readonly-app",
+        workspace_path="/root/readonly-app",
         create_mode="local",
     )
 
-    try:
-        response = client.delete(
-            f"/api/agent-board/projects/{project.id}",
-            headers=_auth(),
-        )
-    finally:
-        if readonly_file.exists():
-            readonly_file.chmod(stat.S_IWRITE)
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
 
     assert response.status_code == 200
-    assert not project_dir.exists()
+    assert readonly_file.exists()
 
 
-def test_delete_project_removes_linked_session_workspaces(tmp_path: Path) -> None:
+def test_delete_project_keeps_linked_session_workspace(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
     user_home = get_engine().session_manager.local_user_home("u1")
@@ -193,7 +239,7 @@ def test_delete_project_removes_linked_session_workspaces(tmp_path: Path) -> Non
         user_id="u1",
         name="With Session",
         description="",
-        dir_path="/root/with-session",
+        workspace_path="/root/with-session",
         create_mode="local",
     )
     session_id = "linked-session-1"
@@ -221,11 +267,12 @@ def test_delete_project_removes_linked_session_workspaces(tmp_path: Path) -> Non
     )
 
     assert response.status_code == 200
-    assert not project_dir.exists()
-    assert not session_workspace.exists()
+    assert project_dir.exists()
+    assert session_workspace.exists()
+    assert engine.session_manager.index.get(session_id) is None
 
 
-def test_delete_project_removes_stale_linked_session_workspace(tmp_path: Path) -> None:
+def test_delete_project_removes_stale_session_state_only(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
     user_home = engine.session_manager.local_user_home("u1")
@@ -235,7 +282,7 @@ def test_delete_project_removes_stale_linked_session_workspace(tmp_path: Path) -
         user_id="u1",
         name="With Stale Session",
         description="",
-        dir_path="/root/with-stale-session",
+        workspace_path="/root/with-stale-session",
         create_mode="local",
     )
     session_id = "stale-linked-session"
@@ -259,9 +306,9 @@ def test_delete_project_removes_stale_linked_session_workspace(tmp_path: Path) -
     )
 
     assert response.status_code == 200
-    assert not project_dir.exists()
+    assert project_dir.exists()
     assert not session_root.exists()
-    assert not session_workspace.exists()
+    assert session_workspace.exists()
 
 
 def test_delete_project_validates_linked_sessions_before_project_dir(tmp_path: Path) -> None:
@@ -273,7 +320,7 @@ def test_delete_project_validates_linked_sessions_before_project_dir(tmp_path: P
         user_id="u1",
         name="Invalid Linked Session",
         description="",
-        dir_path="/root/invalid-linked-session",
+        workspace_path="/root/invalid-linked-session",
         create_mode="local",
     )
     get_agent_board_store().add_session(
@@ -309,7 +356,7 @@ def test_delete_project_rejects_stale_manager_owned_session_root(tmp_path: Path)
         user_id="u1",
         name="Stale Users Session",
         description="",
-        dir_path="/root/stale-users-session",
+        workspace_path="/root/stale-users-session",
         create_mode="local",
     )
     get_agent_board_store().add_session(
@@ -346,7 +393,7 @@ def test_delete_project_rejects_stale_hidden_session_root(tmp_path: Path) -> Non
         user_id="u1",
         name="Stale Memory Session",
         description="",
-        dir_path="/root/stale-memory-session",
+        workspace_path="/root/stale-memory-session",
         create_mode="local",
     )
     get_agent_board_store().add_session(
@@ -382,7 +429,7 @@ def test_delete_project_keeps_files_when_linked_session_cleanup_fails(
         user_id="u1",
         name="Cleanup Fails",
         description="",
-        dir_path="/root/cleanup-fails",
+        workspace_path="/root/cleanup-fails",
         create_mode="local",
     )
     session_id = "cleanup-fails-session"
@@ -429,7 +476,7 @@ def test_register_project_session_rejects_path_like_session_id(tmp_path: Path) -
         user_id="u1",
         name="Bad Session",
         description="",
-        dir_path="/root/bad-session",
+        workspace_path="/root/bad-session",
         create_mode="local",
     )
 
@@ -459,7 +506,7 @@ def test_register_project_session_rejects_foreign_session(tmp_path: Path) -> Non
         user_id="u1",
         name="Foreign Session",
         description="",
-        dir_path="/root/foreign-session",
+        workspace_path="/root/foreign-session",
         create_mode="local",
     )
 
@@ -476,6 +523,64 @@ def test_register_project_session_rejects_foreign_session(tmp_path: Path) -> Non
     assert response.status_code == 403
 
 
+def test_register_project_session_rebinds_cached_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    session_id = engine.create_session("独立会话", user_id="u1")
+    original_workspace = engine.session_manager.sandbox_workspace_for_session(
+        session_id
+    )
+    cached_runtime = engine._execution_runtime.runtime_for_session(session_id)
+    background_manager = cached_runtime.background_manager
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "attached-project"
+    project_dir.mkdir(parents=True)
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Attached Project",
+        description="",
+        workspace_path="/root/attached-project",
+        create_mode="local",
+    )
+
+    async def noop_notify(
+        _session_id: str,
+        _change: dict[str, object],
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_notify_workspace_change",
+        noop_notify,
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": session_id,
+            "session_type": "coding",
+            "label": "加入项目",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert cached_runtime.workspace_root == project_dir.resolve()
+    assert cached_runtime.workspace_root != original_workspace.resolve()
+    assert cached_runtime.background_manager is background_manager
+    assert engine.session_manager.workspace_display_path(session_id) == (
+        "/root/attached-project"
+    )
+    assert (
+        engine.session_manager.history_store(session_id).entries()[-1]["kind"]
+        == "workspace_change"
+    )
+
+
 def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
@@ -489,7 +594,7 @@ def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> No
         user_id="u1",
         name="Rename Session",
         description="",
-        dir_path="/root/rename-session",
+        workspace_path="/root/rename-session",
         create_mode="local",
     )
     get_agent_board_store().add_session(
@@ -511,8 +616,8 @@ def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> No
     assert response.json()[0]["label"] == "新的对话名称"
 
 
-def test_register_project_session_rejects_existing_project_before_prepare(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_register_project_session_rejects_existing_project(
+    tmp_path: Path,
 ) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
@@ -527,14 +632,14 @@ def test_register_project_session_rejects_existing_project_before_prepare(
         user_id="u1",
         name="First Project",
         description="",
-        dir_path="/root/first-project",
+        workspace_path="/root/first-project",
         create_mode="local",
     )
     second = store.create(
         user_id="u1",
         name="Second Project",
         description="",
-        dir_path="/root/second-project",
+        workspace_path="/root/second-project",
         create_mode="local",
     )
     store.add_session(
@@ -545,16 +650,6 @@ def test_register_project_session_rejects_existing_project_before_prepare(
         solution_id="app-dev",
         biz_role_id="default",
     )
-    prepared: list[int] = []
-
-    async def fake_prepare(*_args: object, **_kwargs: object) -> dict[str, str]:
-        prepared.append(second.id)
-        return {"branch": "main", "head_sha": "sha"}
-
-    monkeypatch.setattr(
-        agent_board_routes, "_prepare_project_session_repository", fake_prepare
-    )
-
     response = client.post(
         f"/api/agent-board/projects/{second.id}/sessions",
         headers=_auth(),
@@ -566,7 +661,6 @@ def test_register_project_session_rejects_existing_project_before_prepare(
     )
 
     assert response.status_code == 409
-    assert prepared == []
     assert store.get_by_session("linked-session") == first
 
 
@@ -586,14 +680,14 @@ def test_create_task_rejects_origin_session_from_another_project(
         user_id="u1",
         name="First Project",
         description="",
-        dir_path="/root/first-project",
+        workspace_path="/root/first-project",
         create_mode="local",
     )
     second = store.create(
         user_id="u1",
         name="Second Project",
         description="",
-        dir_path="/root/second-project",
+        workspace_path="/root/second-project",
         create_mode="local",
     )
     store.add_session(

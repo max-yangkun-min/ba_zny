@@ -100,6 +100,7 @@ export interface PatchEnvelope {
     workspace_changed?: {
       tool_call_id?: string
       tool_name?: string
+      workspace_path?: string
     }
   }
 }

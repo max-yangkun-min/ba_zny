@@ -147,6 +147,19 @@ function buildMessageContent(turn: TurnProjection): MessageContent {
     .join("")
 }
 
+function workspaceNotificationContent(turn: TurnProjection): string {
+  const block = turn.blocks.find(
+    (candidate) =>
+      candidate.type === "system_notification" &&
+      isRecord(candidate.content) &&
+      candidate.content.notification_type === "workspace_change",
+  )
+  if (!block || !isRecord(block.content)) return ""
+  const title = typeof block.content.title === "string" ? block.content.title.trim() : ""
+  const detail = typeof block.content.detail === "string" ? block.content.detail.trim() : ""
+  return [title ? `**${title}**` : "", detail].filter(Boolean).join("\n\n")
+}
+
 function askUserAnswerContent(turn: TurnProjection): string | null {
   const answerBlock = turn.blocks.find((block) => block.type === "ask_user_answer")
   if (!answerBlock || !isRecord(answerBlock.content)) return null
@@ -252,7 +265,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     }
   }
 
-  const content = buildMessageContent(turn)
+  const content = buildMessageContent(turn) || workspaceNotificationContent(turn)
   const reasoning = buildReasoning(turn)
   const toolCalls: ToolCallInfo[] | undefined =
     turn.tool_calls.length > 0

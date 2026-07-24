@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import replace
+from collections.abc import Awaitable
 from typing import Any, Callable
 
 from ..events import EventHandler, emit
@@ -529,6 +529,8 @@ async def agent_loop(
     plan_progress_tracker: Any | None = None,
     tracing_provider: TracingProvider | None = None,
     suppress_llm_error: Callable[[Exception], bool] | None = None,
+    system_prompt_resolver: Callable[[], str | Awaitable[str]] | None = None,
+    on_workspace_path_changed: Callable[[], None | Awaitable[None]] | None = None,
 ) -> AgentLoopResult:
     """Run the minimal LLM -> tool -> history loop with injected dependencies."""
 
@@ -562,6 +564,7 @@ async def agent_loop(
         tool_call_log: list[tuple[int, str, str, str]] = []
         call_index = 0
         final_output = ""
+        workspace_context_dirty = False
 
         def schedule_text_output_review() -> None:
             _schedule_plan_review_if_needed(
@@ -572,6 +575,12 @@ async def agent_loop(
             )
 
         while turn_index < turn_limit:
+            if workspace_context_dirty and system_prompt_resolver is not None:
+                refreshed_prompt = system_prompt_resolver()
+                if isinstance(refreshed_prompt, Awaitable):
+                    refreshed_prompt = await refreshed_prompt
+                conversation[0] = {"role": "system", "content": refreshed_prompt}
+                workspace_context_dirty = False
             turns_used = turn_index + 1
             current_turn_id = (
                 context.turn_id_factory(turns_used)
@@ -772,6 +781,9 @@ async def agent_loop(
                 else:
                     exec_arguments = parsed_arguments
                     should_call_tool = True
+                    execution_context = context.with_current_cwd(
+                        tool_call_id=tool_call_id
+                    )
 
                     if cancellation_requested:
                         tool_result = _error_result(_TOOL_INTERRUPT_USER_MESSAGE)
@@ -796,7 +808,7 @@ async def agent_loop(
                             approval_result = await tool_approval.check(
                                 resolved_tool_name,
                                 exec_arguments,
-                                context,
+                                execution_context,
                             )
                             if approval_result.modified_arguments is not None:
                                 exec_arguments = approval_result.modified_arguments
@@ -858,7 +870,7 @@ async def agent_loop(
                             tool_result = await call_tool(
                                 resolved_tool_name,
                                 exec_arguments,
-                                context=replace(context, tool_call_id=tool_call_id),
+                                context=execution_context,
                             )
                         except asyncio.CancelledError:
                             cancellation_requested = True
@@ -886,6 +898,14 @@ async def agent_loop(
                                     pause=tool_result.pause,
                                     extra_content=tool_result.extra_content,
                                 )
+                        if (
+                            tool_result.metadata
+                            and tool_result.metadata.get("workspace_path_changed") is True
+                            and on_workspace_path_changed is not None
+                        ):
+                            changed_result = on_workspace_path_changed()
+                            if isinstance(changed_result, Awaitable):
+                                await changed_result
                         if tracing_provider is not None and trace_chat_run_id:
                             try:
                                 tracing_provider.on_tool_end(
@@ -978,7 +998,7 @@ async def agent_loop(
                         _apply_tool_result(item)
 
                 def _apply_tool_result(item: dict[str, Any]) -> AgentLoopResult | None:
-                    nonlocal call_index, final_output
+                    nonlocal call_index, final_output, workspace_context_dirty
                     call_index += 1
                     tool_call_log.append(
                         (
@@ -1025,6 +1045,8 @@ async def agent_loop(
                         skill_origin=skill_origin,
                     )
                     if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
+                        workspace_context_dirty = True
+                        workspace_change = tool_result.metadata.get("workspace_change")
                         emit(
                             handler,
                             "workspace:changed",
@@ -1032,6 +1054,11 @@ async def agent_loop(
                             loop_name=context.loop_name,
                             tool_call_id=tool_call_id,
                             function={"name": resolved_tool_name or llm_tool_name},
+                            workspace_change=(
+                                workspace_change
+                                if isinstance(workspace_change, dict)
+                                else None
+                            ),
                         )
                     exec_arguments = item["exec_arguments"]
                     if (

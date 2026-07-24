@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
@@ -15,13 +15,16 @@ from sqlalchemy.pool import StaticPool
 from .. import db
 from ..db_models import AgentBoardAgentConfig as AgentBoardAgentConfigRow
 from ..db_models import AgentBoardProject as AgentBoardProjectRow
+from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
 from ..db_models import Base
+from ..db_models import SessionRuntimeRow
 from .models import (
     AgentBoardAgentConfig,
     AgentBoardProject,
+    AgentBoardProjectRuntime,
     AgentBoardSession,
     AgentBoardTask,
     AgentBoardTaskEvent,
@@ -33,20 +36,13 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _sanitize_repo_url_for_record(repo_url: str) -> str:
-    parsed = urlsplit(repo_url)
-    if not parsed.scheme or (
-        parsed.username is None and parsed.password is None
-    ):
-        return repo_url
-    host = parsed.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    if parsed.port is not None:
-        host = f"{host}:{parsed.port}"
-    if parsed.scheme == "ssh" and parsed.username:
-        host = f"{parsed.username}@{host}"
-    return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
+def _project_workspace_key(
+    runtime_type: str,
+    daemon_id: str | None,
+    workspace_path: str,
+) -> str:
+    scope = f"daemon:{daemon_id or ''}" if runtime_type == "daemon" else "sandbox"
+    return json.dumps([scope, workspace_path], ensure_ascii=False, separators=(",", ":"))
 
 
 _PROJECT_COLUMNS = (
@@ -54,10 +50,8 @@ _PROJECT_COLUMNS = (
     AgentBoardProjectRow.user_id,
     AgentBoardProjectRow.name,
     AgentBoardProjectRow.description,
-    AgentBoardProjectRow.dir_path,
+    AgentBoardProjectRow.workspace_path,
     AgentBoardProjectRow.create_mode,
-    AgentBoardProjectRow.code_source,
-    AgentBoardProjectRow.source_repo_url,
     AgentBoardProjectRow.status,
     AgentBoardProjectRow.created_at,
     AgentBoardProjectRow.updated_at,
@@ -100,6 +94,7 @@ _TASK_COLUMNS = (
     AgentBoardTaskRow.solution_id,
     AgentBoardTaskRow.biz_role_id,
     AgentBoardTaskRow.origin_session_id,
+    AgentBoardTaskRow.execution_json,
     AgentBoardTaskRow.created_at,
     AgentBoardTaskRow.updated_at,
 )
@@ -125,14 +120,12 @@ def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
         user_id=row[1],
         name=row[2],
         description=row[3],
-        dir_path=row[4],
+        workspace_path=row[4],
         create_mode=row[5],
-        code_source=row[6],
-        source_repo_url=row[7],
-        status=row[8],
-        created_at=row[9],
-        updated_at=row[10],
-        is_favorite=bool(row[11]),
+        status=row[6],
+        created_at=row[7],
+        updated_at=row[8],
+        is_favorite=bool(row[9]),
     )
 
 
@@ -177,8 +170,9 @@ def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
         solution_id=row[9],
         biz_role_id=row[10],
         origin_session_id=row[11],
-        created_at=row[12],
-        updated_at=row[13],
+        execution_json=row[12] or "{}",
+        created_at=row[13],
+        updated_at=row[14],
     )
 
 
@@ -235,12 +229,17 @@ class AgentBoardStore:
             self._sessionmaker = db.get_sessionmaker(db_path)
             if db.is_sqlite(db_path):
                 self._ensure_sqlite_legacy_columns()
+        self._backfill_project_runtime_bindings()
+        self._backfill_project_workspace_keys()
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         engine = db.get_engine(self._db_path)
         with engine.begin() as conn:
             task_event_columns = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_task_event)")
+                row[1]
+                for row in conn.exec_driver_sql(
+                    "PRAGMA table_info(agent_board_task_event)"
+                )
             }
             if "actor" not in task_event_columns:
                 conn.exec_driver_sql(
@@ -251,7 +250,8 @@ class AgentBoardStore:
             )
 
             task_columns = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_task)")
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_task)")
             }
             if "description" not in task_columns:
                 conn.exec_driver_sql(
@@ -261,52 +261,122 @@ class AgentBoardStore:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_task ADD COLUMN origin_session_id TEXT DEFAULT NULL"
                 )
+            if "execution_json" not in task_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE agent_board_task ADD COLUMN "
+                    "execution_json TEXT NOT NULL DEFAULT '{}'"
+                )
 
             project_columns = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_project)")
+                row[1]
+                for row in conn.exec_driver_sql(
+                    "PRAGMA table_info(agent_board_project)"
+                )
             }
-            added_code_source = "code_source" not in project_columns
-            if added_code_source:
+            if (
+                "workspace_path" not in project_columns
+                and "dir_path" in project_columns
+            ):
                 conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project ADD COLUMN "
-                    "code_source TEXT NOT NULL DEFAULT 'local_git'"
+                    "ALTER TABLE agent_board_project RENAME COLUMN dir_path TO workspace_path"
                 )
-            if "source_repo_url" not in project_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project ADD COLUMN "
-                    "source_repo_url TEXT NOT NULL DEFAULT ''"
-                )
-            if added_code_source and "gitea_repo" in project_columns:
-                selected = "id, gitea_repo"
-                if "gitea_host" in project_columns:
-                    selected += ", gitea_host"
-                rows = list(
-                    conn.exec_driver_sql(
-                        f"SELECT {selected} FROM agent_board_project "
-                        "WHERE trim(gitea_repo) <> ''"
-                    ).mappings()
-                )
-                for row in rows:
-                    repo = str(row["gitea_repo"] or "").strip()
-                    absolute = repo.startswith(
-                        ("http://", "https://", "ssh://", "git@")
-                    )
-                    host = str(row.get("gitea_host") or "").strip().rstrip("/")
-                    source_url = repo if absolute or not host else f"{host}/{repo}"
-                    conn.execute(
-                        sa.text(
-                            "UPDATE agent_board_project SET code_source='gitea', "
-                            "source_repo_url=:source_url WHERE id=:project_id"
-                        ),
-                        {
-                            "source_url": _sanitize_repo_url_for_record(source_url),
-                            "project_id": row["id"],
-                        },
-                    )
+                project_columns.remove("dir_path")
+                project_columns.add("workspace_path")
             if "is_favorite" not in project_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
                 )
+            if "workspace_key" not in project_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE agent_board_project "
+                    "ADD COLUMN workspace_key TEXT NOT NULL DEFAULT ''"
+                )
+
+    def _backfill_project_runtime_bindings(self) -> None:
+        """Give existing projects one durable binding, then stop inferring at runtime."""
+        now = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            missing_ids = s.execute(
+                sa.select(AgentBoardProjectRow.id).where(
+                    ~sa.exists().where(
+                        AgentBoardProjectRuntimeRow.project_id
+                        == AgentBoardProjectRow.id
+                    )
+                )
+            ).scalars().all()
+            for project_id in missing_ids:
+                linked_runtime = s.execute(
+                    sa.select(
+                        SessionRuntimeRow.runtime_type,
+                        SessionRuntimeRow.daemon_id,
+                    )
+                    .select_from(AgentBoardSessionRow)
+                    .join(
+                        SessionRuntimeRow,
+                        SessionRuntimeRow.session_id == AgentBoardSessionRow.session_id,
+                        isouter=True,
+                    )
+                    .where(AgentBoardSessionRow.project_id == project_id)
+                    .order_by(AgentBoardSessionRow.created_at.asc())
+                    .limit(1)
+                ).first()
+                runtime_type = (
+                    str(linked_runtime[0])
+                    if linked_runtime is not None and linked_runtime[0]
+                    else "sandbox"
+                )
+                daemon_id = (
+                    str(linked_runtime[1])
+                    if linked_runtime is not None and linked_runtime[1]
+                    else None
+                )
+                s.execute(
+                    db.dialect_insert(s)(AgentBoardProjectRuntimeRow)
+                    .values(
+                        project_id=project_id,
+                        runtime_type=runtime_type,
+                        daemon_id=daemon_id,
+                        bound_at=now,
+                    )
+                    .on_conflict_do_nothing(index_elements=["project_id"])
+                )
+            s.commit()
+
+    def _backfill_project_workspace_keys(self) -> None:
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(
+                    AgentBoardProjectRow.id,
+                    AgentBoardProjectRow.workspace_path,
+                    AgentBoardProjectRuntimeRow.runtime_type,
+                    AgentBoardProjectRuntimeRow.daemon_id,
+                ).join(
+                    AgentBoardProjectRuntimeRow,
+                    AgentBoardProjectRuntimeRow.project_id
+                    == AgentBoardProjectRow.id,
+                )
+            ).all()
+            for project_id, workspace_path, runtime_type, daemon_id in rows:
+                s.execute(
+                    sa.update(AgentBoardProjectRow)
+                    .where(AgentBoardProjectRow.id == project_id)
+                    .values(
+                        workspace_key=_project_workspace_key(
+                            str(runtime_type),
+                            str(daemon_id) if daemon_id else None,
+                            str(workspace_path),
+                        )
+                    )
+                )
+            s.flush()
+            s.execute(
+                sa.text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_agent_board_project_workspace "
+                    "ON agent_board_project (user_id, workspace_key)"
+                )
+            )
+            s.commit()
 
     def close(self) -> None:
         """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""
@@ -321,6 +391,15 @@ class AgentBoardStore:
                 .order_by(AgentBoardProjectRow.created_at.desc())
             ).all()
         return [_row_to_project(r) for r in rows]
+
+    def list_all_projects(self) -> list[AgentBoardProject]:
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_PROJECT_COLUMNS).order_by(
+                    AgentBoardProjectRow.created_at.desc()
+                )
+            ).all()
+        return [_row_to_project(row) for row in rows]
 
     def list_favorites_for_user(self, user_id: str) -> list[AgentBoardProject]:
         with self._sessionmaker() as s:
@@ -340,7 +419,9 @@ class AgentBoardStore:
     def get(self, project_id: int) -> AgentBoardProject | None:
         with self._sessionmaker() as s:
             row = s.execute(
-                sa.select(*_PROJECT_COLUMNS).where(AgentBoardProjectRow.id == project_id)
+                sa.select(*_PROJECT_COLUMNS).where(
+                    AgentBoardProjectRow.id == project_id
+                )
             ).first()
         return _row_to_project(row) if row else None
 
@@ -348,7 +429,8 @@ class AgentBoardStore:
         with self._sessionmaker() as s:
             row = s.execute(
                 sa.select(*_PROJECT_COLUMNS).where(
-                    AgentBoardProjectRow.id == project_id, AgentBoardProjectRow.user_id == user_id
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
                 )
             ).first()
         return _row_to_project(row) if row else None
@@ -393,8 +475,11 @@ class AgentBoardStore:
         user_id: str,
         name: str,
         description: str,
-        dir_path: str,
+        workspace_path: str,
         create_mode: str,
+        *,
+        runtime_type: str = "sandbox",
+        daemon_id: str | None = None,
     ) -> AgentBoardProject:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -404,7 +489,12 @@ class AgentBoardStore:
                     user_id=user_id,
                     name=name,
                     description=description,
-                    dir_path=dir_path,
+                    workspace_path=workspace_path,
+                    workspace_key=_project_workspace_key(
+                        runtime_type,
+                        daemon_id,
+                        workspace_path,
+                    ),
                     create_mode=create_mode,
                     status="pending",
                     created_at=now,
@@ -413,10 +503,19 @@ class AgentBoardStore:
                 .returning(AgentBoardProjectRow.id)
             )
             project_id = result.scalar_one()
+            s.execute(
+                sa.insert(AgentBoardProjectRuntimeRow).values(
+                    project_id=project_id,
+                    runtime_type=runtime_type,
+                    daemon_id=daemon_id,
+                    bound_at=now,
+                )
+            )
             self.seed_default_agents(project_id, s)
             row = s.execute(
                 sa.select(*_PROJECT_COLUMNS).where(
-                    AgentBoardProjectRow.id == project_id, AgentBoardProjectRow.user_id == user_id
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
                 )
             ).first()
             s.commit()
@@ -430,15 +529,12 @@ class AgentBoardStore:
         *,
         name: str | None = None,
         description: str | None = None,
-        dir_path: str | None = None,
     ) -> AgentBoardProject | None:
         values: dict[str, str] = {}
         if name is not None:
             values["name"] = name
         if description is not None:
             values["description"] = description
-        if dir_path is not None:
-            values["dir_path"] = dir_path
         if not values:
             return self.get_for_user(project_id, user_id)
         values["updated_at"] = _now_iso()
@@ -446,49 +542,11 @@ class AgentBoardStore:
             s.execute(
                 sa.update(AgentBoardProjectRow)
                 .where(
-                    AgentBoardProjectRow.id == project_id, AgentBoardProjectRow.user_id == user_id
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
                 )
                 .values(**values)
             )
-            row = s.execute(
-                sa.select(*_PROJECT_COLUMNS).where(
-                    AgentBoardProjectRow.id == project_id, AgentBoardProjectRow.user_id == user_id
-                )
-            ).first()
-            s.commit()
-        return _row_to_project(row) if row else None
-
-    def set_code_source_for_user(
-        self,
-        project_id: int,
-        user_id: str,
-        code_source: str,
-        *,
-        source_repo_url: str | None = None,
-        expected_source: str | None = None,
-    ) -> AgentBoardProject | None:
-        """Conditionally switch the project's canonical code source."""
-        if code_source not in {"gitea", "local_git"}:
-            raise ValueError("unsupported code source")
-        values: dict[str, str] = {
-            "code_source": code_source,
-            "updated_at": _now_iso(),
-        }
-        if source_repo_url is not None:
-            values["source_repo_url"] = source_repo_url
-        conditions = [
-            AgentBoardProjectRow.id == project_id,
-            AgentBoardProjectRow.user_id == user_id,
-        ]
-        if expected_source is not None:
-            conditions.append(AgentBoardProjectRow.code_source == expected_source)
-        with self._lock, self._sessionmaker() as s:
-            result = s.execute(
-                sa.update(AgentBoardProjectRow).where(*conditions).values(**values)
-            )
-            if db.rowcount(result) == 0:
-                s.rollback()
-                return None
             row = s.execute(
                 sa.select(*_PROJECT_COLUMNS).where(
                     AgentBoardProjectRow.id == project_id,
@@ -498,40 +556,31 @@ class AgentBoardStore:
             s.commit()
         return _row_to_project(row) if row else None
 
-    def get_legacy_gitea_details(
-        self, project_id: int, user_id: str
-    ) -> dict[str, str]:
-        """Read upgrade-only Gitea columns without restoring them to the ORM."""
+    def get_runtime(self, project_id: int) -> AgentBoardProjectRuntime | None:
         with self._sessionmaker() as s:
-            columns = {
-                column["name"]
-                for column in sa.inspect(s.connection()).get_columns(
-                    "agent_board_project"
-                )
-            }
-            legacy = [
-                name
-                for name in ("gitea_repo", "gitea_host", "gitea_pat")
-                if name in columns
-            ]
-            if not legacy:
-                return {}
             row = s.execute(
-                sa.text(
-                    f"SELECT {', '.join(legacy)} FROM agent_board_project "
-                    "WHERE id=:project_id AND user_id=:user_id"
-                ),
-                {"project_id": project_id, "user_id": user_id},
-            ).mappings().first()
+                sa.select(
+                    AgentBoardProjectRuntimeRow.project_id,
+                    AgentBoardProjectRuntimeRow.runtime_type,
+                    AgentBoardProjectRuntimeRow.daemon_id,
+                    AgentBoardProjectRuntimeRow.bound_at,
+                ).where(AgentBoardProjectRuntimeRow.project_id == project_id)
+            ).first()
         if row is None:
-            return {}
-        return {name: str(row[name] or "") for name in legacy}
+            return None
+        return AgentBoardProjectRuntime(
+            project_id=int(row[0]),
+            runtime_type=str(row[1]),
+            daemon_id=str(row[2]) if row[2] is not None else None,
+            bound_at=str(row[3]),
+        )
 
     def delete_for_user(self, project_id: int, user_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
                 sa.delete(AgentBoardProjectRow).where(
-                    AgentBoardProjectRow.id == project_id, AgentBoardProjectRow.user_id == user_id
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
                 )
             )
             s.commit()
@@ -663,7 +712,10 @@ class AgentBoardStore:
             rows = s.execute(
                 sa.select(*_AGENT_CONFIG_COLUMNS)
                 .where(AgentBoardAgentConfigRow.project_id == project_id)
-                .order_by(AgentBoardAgentConfigRow.sort_order.asc(), AgentBoardAgentConfigRow.id.asc())
+                .order_by(
+                    AgentBoardAgentConfigRow.sort_order.asc(),
+                    AgentBoardAgentConfigRow.id.asc(),
+                )
             ).all()
             if rows:
                 s.commit()
@@ -790,7 +842,10 @@ class AgentBoardStore:
         archive_time = now.isoformat()
         s.execute(
             sa.update(AgentBoardTaskRow)
-            .where(AgentBoardTaskRow.project_id == project_id, AgentBoardTaskRow.id.in_(stale_ids))
+            .where(
+                AgentBoardTaskRow.project_id == project_id,
+                AgentBoardTaskRow.id.in_(stale_ids),
+            )
             .values(status=AgentBoardTaskStatus.ARCHIVE, updated_at=archive_time)
         )
 
@@ -801,7 +856,9 @@ class AgentBoardStore:
             rows = s.execute(
                 sa.select(*_TASK_COLUMNS)
                 .where(AgentBoardTaskRow.project_id == project_id)
-                .order_by(AgentBoardTaskRow.created_at.asc(), AgentBoardTaskRow.id.asc())
+                .order_by(
+                    AgentBoardTaskRow.created_at.asc(), AgentBoardTaskRow.id.asc()
+                )
             ).all()
             s.commit()
         return [_row_to_task(r) for r in rows]
@@ -820,6 +877,7 @@ class AgentBoardStore:
         solution_id: str | None = None,
         biz_role_id: str | None = None,
         origin_session_id: str | None = None,
+        execution_json: str = "{}",
     ) -> AgentBoardTask:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -837,6 +895,7 @@ class AgentBoardStore:
                     solution_id=solution_id,
                     biz_role_id=biz_role_id,
                     origin_session_id=origin_session_id,
+                    execution_json=execution_json,
                     created_at=now,
                     updated_at=now,
                 )
@@ -860,6 +919,8 @@ class AgentBoardStore:
         session_id: str | None | object = _UNSET,
         solution_id: str | None | object = _UNSET,
         biz_role_id: str | None | object = _UNSET,
+        origin_session_id: str | None | object = _UNSET,
+        execution_json: str | object = _UNSET,
     ) -> AgentBoardTask | None:
         values: dict[str, object] = {}
         for field, value in (
@@ -872,6 +933,8 @@ class AgentBoardStore:
             ("session_id", session_id),
             ("solution_id", solution_id),
             ("biz_role_id", biz_role_id),
+            ("origin_session_id", origin_session_id),
+            ("execution_json", execution_json),
         ):
             if value is _UNSET:
                 continue
@@ -882,12 +945,16 @@ class AgentBoardStore:
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(AgentBoardTaskRow)
-                .where(AgentBoardTaskRow.id == task_id, AgentBoardTaskRow.project_id == project_id)
+                .where(
+                    AgentBoardTaskRow.id == task_id,
+                    AgentBoardTaskRow.project_id == project_id,
+                )
                 .values(**values)
             )
             row = s.execute(
                 sa.select(*_TASK_COLUMNS).where(
-                    AgentBoardTaskRow.id == task_id, AgentBoardTaskRow.project_id == project_id
+                    AgentBoardTaskRow.id == task_id,
+                    AgentBoardTaskRow.project_id == project_id,
                 )
             ).first()
             s.commit()
@@ -897,8 +964,19 @@ class AgentBoardStore:
         with self._sessionmaker() as s:
             row = s.execute(
                 sa.select(*_TASK_COLUMNS).where(
-                    AgentBoardTaskRow.id == task_id, AgentBoardTaskRow.project_id == project_id
+                    AgentBoardTaskRow.id == task_id,
+                    AgentBoardTaskRow.project_id == project_id,
                 )
+            ).first()
+        return _row_to_task(row) if row else None
+
+    def get_task_by_session(self, session_id: str) -> AgentBoardTask | None:
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_TASK_COLUMNS)
+                .where(AgentBoardTaskRow.session_id == session_id)
+                .order_by(AgentBoardTaskRow.id.desc())
+                .limit(1)
             ).first()
         return _row_to_task(row) if row else None
 
@@ -964,7 +1042,10 @@ class AgentBoardStore:
             rows = s.execute(
                 sa.select(*_TASK_EVENT_COLUMNS)
                 .where(AgentBoardTaskEventRow.project_id == project_id)
-                .order_by(AgentBoardTaskEventRow.created_at.asc(), AgentBoardTaskEventRow.id.asc())
+                .order_by(
+                    AgentBoardTaskEventRow.created_at.asc(),
+                    AgentBoardTaskEventRow.id.asc(),
+                )
             ).all()
         return [_row_to_task_event(row) for row in rows]
 
@@ -978,6 +1059,9 @@ class AgentBoardStore:
                     AgentBoardTaskEventRow.project_id == project_id,
                     AgentBoardTaskEventRow.task_id == task_id,
                 )
-                .order_by(AgentBoardTaskEventRow.created_at.asc(), AgentBoardTaskEventRow.id.asc())
+                .order_by(
+                    AgentBoardTaskEventRow.created_at.asc(),
+                    AgentBoardTaskEventRow.id.asc(),
+                )
             ).all()
         return [_row_to_task_event(row) for row in rows]

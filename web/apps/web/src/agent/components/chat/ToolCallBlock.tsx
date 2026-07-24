@@ -78,6 +78,33 @@ interface Props {
   customization?: ChatViewCustomization
 }
 
+export function resolveAskQuestionState({
+  toolStatus,
+  sessionStatus,
+  hasAnswerData,
+  fallbackAnswered,
+}: {
+  toolStatus: ToolCallInfo["status"]
+  sessionStatus?: string
+  hasAnswerData: boolean
+  fallbackAnswered?: boolean
+}) {
+  const awaitingAnswer =
+    !hasAnswerData &&
+    (toolStatus === "awaiting_answer" ||
+      (toolStatus === "done" && sessionStatus === "waiting_for_input"))
+  return {
+    awaitingAnswer,
+    answered:
+      hasAnswerData ||
+      (!awaitingAnswer &&
+        (Boolean(fallbackAnswered) ||
+          toolStatus === "done" ||
+          toolStatus === "cancelled" ||
+          toolStatus === "error")),
+  }
+}
+
 export function ToolCallBlock({
   toolCall,
   onAnswer,
@@ -131,14 +158,18 @@ export function ToolCallBlock({
     const askData =
       parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
-    const canAnswer =
-      toolCall.status === "awaiting_answer" &&
-      Boolean(resolvedOnAnswer)
+    const questionState = resolveAskQuestionState({
+      toolStatus: toolCall.status,
+      sessionStatus: resolvedSessionStatus,
+      hasAnswerData: Boolean(resolvedAnswerData),
+      fallbackAnswered: resolvedAnswered,
+    })
+    const canAnswer = questionState.awaitingAnswer && Boolean(resolvedOnAnswer)
     if (askData) {
       const questionBlock = (
         <AskUserQuestionBlock
           data={askData}
-          answered={resolvedAnswered || toolCall.status === "done"}
+          answered={questionState.answered}
           toolCallId={toolCall.id}
           sessionStatus={resolvedSessionStatus ?? ""}
           answerData={resolvedAnswerData}

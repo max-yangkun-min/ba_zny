@@ -561,6 +561,12 @@ export class AgentSocket {
       }
       if (data.data.workspace_changed) {
         notifyWorkspaceFilesChanged(sessionId)
+        const workspacePath = data.data.workspace_changed.workspace_path
+        if (workspacePath) {
+          useSessionStore.getState().patchSession(sessionId, {
+            workspace_path: workspacePath,
+          })
+        }
       }
       this._queueTurnPatch(sessionId, data)
     })
@@ -597,6 +603,12 @@ export class AgentSocket {
           this._applyProjectionSideEffects(sessionId, update.turn)
         } else if (update.kind === "workspace_changed") {
           notifyWorkspaceFilesChanged(sessionId)
+          if (update.workspacePath) {
+            useSessionStore.getState().patchSession(sessionId, {
+              workspace_path: update.workspacePath,
+            })
+            invalidateHomeSidebarSessions()
+          }
         }
       }
       this._reportFrontendTelemetry("turn_events_apply", performance.now() - applyStartedAt)
@@ -788,6 +800,7 @@ export class AgentSocket {
         replay_state?: Record<string, unknown> | null
         project_id?: number
         project_name?: string
+        workspace_path?: string
       }) => {
         const sessionId = this._resolveSessionId(data)
         if (!sessionId) return
@@ -797,16 +810,23 @@ export class AgentSocket {
           model?: string | null
           bound_skill_id?: string | null
           replay_state?: Record<string, unknown> | null
+          workspace_path?: string
         } = {}
         if (typeof data.intent === "string") patch.intent = data.intent
         if (data.status) patch.status = data.status
         if ("model" in data) patch.model = data.model
         if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
         if ("replay_state" in data) patch.replay_state = data.replay_state
+        if (typeof data.workspace_path === "string") {
+          patch.workspace_path = data.workspace_path
+        }
         if (Object.keys(patch).length > 0) {
           useSessionStore.getState().patchSession(sessionId, patch)
         }
-        if (typeof data.intent === "string") {
+        if (
+          typeof data.intent === "string" ||
+          typeof data.workspace_path === "string"
+        ) {
           invalidateHomeSidebarSessions()
         }
         // 同步失效 session detail 缓存：绑定后 primary_skill_snapshot 从 null
@@ -1289,6 +1309,7 @@ export class AgentSocket {
       status?: string
       project_id?: number
       project_name?: string
+      workspace_path?: string
     }) => void,
   ) {
     this.socket.on("session:updated", handler)
@@ -1363,8 +1384,13 @@ export class AgentSocket {
           if (response?.is_running) {
             useSessionStore.getState().updateSessionStatus(sessionId, "running")
             useChatStore.getState().setStreaming(sessionId, true)
-          } else if (useChatStore.getState().isStreaming[sessionId]) {
-            useChatStore.getState().setStreaming(sessionId, false)
+          } else {
+            if (useChatStore.getState().isStreaming[sessionId]) {
+              useChatStore.getState().setStreaming(sessionId, false)
+            }
+            // 完整订阅成功也代表重连恢复完成。空闲时必须重新加载持久化投影：
+            // AskUserQuestion 暂停态在断线前 isStreaming 已经是 false，但内存里的
+            // 工具/会话状态仍可能过期，不能以 isStreaming 作为是否补数的条件。
             void this._syncSessionTurnsFromHistory(sessionId)
           }
           resolve()
@@ -1387,8 +1413,10 @@ export class AgentSocket {
         if (response.is_running) {
           useSessionStore.getState().updateSessionStatus(sessionId, "running")
           useChatStore.getState().setStreaming(sessionId, true)
-        } else if (useChatStore.getState().isStreaming[sessionId]) {
-          useChatStore.getState().setStreaming(sessionId, false)
+        } else {
+          if (useChatStore.getState().isStreaming[sessionId]) {
+            useChatStore.getState().setStreaming(sessionId, false)
+          }
           void this._syncSessionTurnsFromHistory(sessionId)
         }
       },

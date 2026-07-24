@@ -28,10 +28,15 @@ def _write_session_skill(skill_root: Path, skill_id: str, tools_py: str) -> Path
 def _make_service(
     builtin_root: Path,
     manager: SessionManager,
+    session_id: str,
     user_workspace: Path,
 ) -> SkillUseService:
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
+    runtime = LocalExecutionRuntime(
+        user_workspace,
+        provider=fake_runtime_provider(user_workspace),
+        runtime_state_root=manager.runtime_state_dir(session_id),
+    )
     return SkillUseService(
         registry,
         runtime,
@@ -61,7 +66,7 @@ async def test_use_skill_reads_session_manager_skill_root(tmp_path: Path) -> Non
         '    return "ok"\n',
     )
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     payload = await service.use_skill(session_id, "custom/demo")
 
@@ -105,7 +110,7 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
         '    }\n',
     )
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     payload = await service.run_skill_tool(session_id, "custom/state", "inspect_state", {})
 
@@ -140,7 +145,7 @@ async def test_skill_use_falls_back_to_compact_skill_name(tmp_path: Path) -> Non
         '    return f"{topic} 汇报"\n',
     )
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     use_payload = await service.use_skill(session_id, "PPT 创作")
     assert use_payload["skill_id"] == "PPT创作"
@@ -168,7 +173,7 @@ async def test_skill_use_falls_back_to_compact_alias_when_request_has_no_spaces(
     skill_root = manager.skill_root(session_id)
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     payload = await service.use_skill(session_id, "PPT创作")
 
@@ -191,7 +196,7 @@ async def test_skill_name_compact_fallback_prefers_session_before_registry_exact
     skill_root = manager.skill_root(session_id)
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     payload = await service.use_skill(session_id, "PPT创作")
 
@@ -212,7 +217,7 @@ async def test_skill_name_compact_fallback_supports_default_org_shorthand(
     manager.create_session(session_id, "default org shorthand")
     user_workspace = manager.user_workspace(session_id)
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     payload = await service.use_skill(session_id, "PPT 创作")
 
@@ -233,7 +238,7 @@ async def test_skill_name_compact_fallback_rejects_ambiguous_matches(tmp_path: P
     _write_session_skill(skill_root, "PPT创作", "")
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    service = _make_service(builtin_root, manager, user_workspace)
+    service = _make_service(builtin_root, manager, session_id, user_workspace)
 
     with pytest.raises(SkillAmbiguousError) as exc:
         await service.use_skill(session_id, "PPT  创作")

@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 
 from blade_agent.core.protocols.execution import LsEntry
 
-from ..container_paths import WORKSPACE_PARENT_PATH
 from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
 from ._docker_stats import (
     docker_operation_source,
@@ -249,19 +248,19 @@ class DockerFileDaemonMixin:
 
     def _container_daemon_socket_path(self, container_id: str | None = None) -> str:
         del container_id
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_SOCKET_FILENAME}"
+        return f"{self._container_daemon_run_root}/{DAEMON_SOCKET_FILENAME}"
 
     def _container_daemon_log_path(self, container_id: str | None = None) -> str:
         del container_id
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_LOG_FILENAME}"
+        return f"{self._container_daemon_run_root}/{DAEMON_LOG_FILENAME}"
 
     def _container_daemon_pid_path(self, container_id: str | None = None) -> str:
         del container_id
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_PID_FILENAME}"
+        return f"{self._container_daemon_run_root}/{DAEMON_PID_FILENAME}"
 
     def _container_daemon_lock_path(self, container_id: str | None = None) -> str:
         del container_id
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_LOCK_DIRNAME}"
+        return f"{self._container_daemon_run_root}/{DAEMON_LOCK_DIRNAME}"
 
     async def _maybe_get_daemon_client(
         self,
@@ -279,8 +278,13 @@ class DockerFileDaemonMixin:
             container_id = container.id or container.short_id or ""
             client = self._daemon_clients.get(container_id)
             if client is not None and not client.is_closed and client.is_busy:
-                record_docker_client_call("daemon.client.busy_fallback")
-                return None
+                # One client owns one ordered request/response stream.  Reuse it
+                # and let SandboxDaemonClient serialize on its lock instead of
+                # switching a concurrent command to Docker exec.  Mixing the
+                # two execution paths makes latency unpredictable and can
+                # expose a stale Docker workdir while the daemon path is valid.
+                record_docker_client_call("daemon.client.busy_wait")
+                return client
             client = await self._ensure_daemon(container=container)
             record_docker_client_call("daemon.client.ready")
             return client
@@ -423,14 +427,18 @@ class DockerFileDaemonMixin:
         pid_path = self._container_daemon_pid_path(container_id)
         lock_path = self._container_daemon_lock_path(container_id)
         command = (
-            f"mkdir -p {shell_quote(DAEMON_MOUNT_PATH)} && "
+            f"mkdir -p {shell_quote(self._container_daemon_run_root)} && "
             "locked= && "
             "for i in 1 2 3 4 5; do "
             f"if mkdir {shell_quote(lock_path)} 2>/dev/null; then locked=1; break; fi; "
             f"if [ -S {shell_quote(sock_path)} ]; then exit 0; fi; "
             "sleep 0.1; "
             "done && "
-            "[ -n \"$locked\" ] || exit 0; "
+            "if [ -z \"$locked\" ]; then "
+            f"rmdir {shell_quote(lock_path)} 2>/dev/null || exit 0; "
+            f"mkdir {shell_quote(lock_path)} 2>/dev/null || exit 0; "
+            "locked=1; "
+            "fi && "
             f"trap 'rmdir {shell_quote(lock_path)} 2>/dev/null || true' EXIT; "
             "if [ -s "
             f"{shell_quote(pid_path)}"
@@ -442,13 +450,10 @@ class DockerFileDaemonMixin:
             "kill -9 \"$old_pid\" 2>/dev/null || true; "
             "fi; "
             "fi && "
-            "pkill -TERM -f '/[u]sr/local/bin/blade daemon' 2>/dev/null || true && "
-            "sleep 0.2 && "
-            "pkill -KILL -f '/[u]sr/local/bin/blade daemon' 2>/dev/null || true && "
             f"rm -f {shell_quote(sock_path)} {shell_quote(pid_path)} && "
             "(nohup /usr/local/bin/blade daemon "
             f"--sock {shell_quote(sock_path)} "
-            f"--workspace {shell_quote(WORKSPACE_PARENT_PATH)} "
+            f"--workspace {shell_quote(CONTAINER_AGENT_HOME)} "
             f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
             f">{shell_quote(log_path)} 2>&1 </dev/null & "
             f"echo $! > {shell_quote(pid_path)})"
@@ -456,7 +461,7 @@ class DockerFileDaemonMixin:
         result = await _to_thread(
             container.exec_run,
             cmd=["sh", "-lc", command],
-            workdir=WORKSPACE_PARENT_PATH,
+            workdir=CONTAINER_AGENT_HOME,
         )
         exit_code = getattr(result, "exit_code", None)
         if exit_code not in (0, None):

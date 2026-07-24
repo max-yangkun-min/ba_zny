@@ -41,6 +41,7 @@ async def test_remote_daemon_prepares_execution_before_start() -> None:
         "daemon-1",
         "/workspace",
         "session-1",
+        "/root",
     )
 
     result = await provider.execute_command(
@@ -86,6 +87,7 @@ async def test_remote_daemon_cancel_marks_preparation_as_pending() -> None:
         "daemon-1",
         "/workspace",
         "session-1",
+        "/root",
     )
     task = asyncio.create_task(
         provider.execute_command(

@@ -14,12 +14,16 @@ from .model import Solution
 
 def sync_solution_skills(
     *,
-    workspace_root: Path,
+    workspace_root: Path | None = None,
+    target_root: Path | None = None,
     solution: Solution,
     skill_registry: Any,
     biz_role_id: str | None = None,
 ) -> None:
-    target_root = workspace_root / ".agents" / "skills"
+    if target_root is None:
+        if workspace_root is None:
+            raise ValueError("workspace_root or target_root is required")
+        target_root = workspace_root / ".agents" / "skills"
     target_root.mkdir(parents=True, exist_ok=True)
 
     seen: set[str] = set()

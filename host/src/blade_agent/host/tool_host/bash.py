@@ -238,6 +238,9 @@ class BashToolProvider:
         self._on_bg_complete = on_bg_complete
         self._env_resolver = env_resolver
 
+    def activate_session(self, session_id: str):
+        return activation_scope(self._command_runner, session_id)
+
     async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
         getter = getattr(self._command_runner, "get_background_status", None)
         if not callable(getter):
@@ -421,10 +424,19 @@ class BashToolProvider:
             if cwd.differs_from(root_cwd):
                 payload["cwd_reset"] = display_root
                 payload["cwd_reset_note"] = f"工作目录已恢复为 {display_root}"
+            metadata: dict[str, Any] = {"exit_code": result.exit_code}
+            current_workspace = (
+                context.cwd_resolver()
+                if context.cwd_resolver is not None
+                else context.cwd
+            )
+            if current_workspace != context.cwd:
+                metadata["workspace_changed"] = True
+                metadata["workspace_path_changed"] = True
             return ToolResult(
                 output=json.dumps(payload, ensure_ascii=False),
                 is_error=bool(result.timed_out or (result.exit_code not in (0, None))),
-                metadata={"exit_code": result.exit_code},
+                metadata=metadata,
             )
 
         if local_name == "BgBash":

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import HTTPException
 from fastapi import UploadFile
@@ -23,6 +23,10 @@ RESERVED_PROJECT_ROOTS = {".agents", ".git", "项目资料"}
 
 
 def validate_project_content_path(path: str) -> None:
+    for path_type in (PurePosixPath, PureWindowsPath):
+        parsed = path_type(path)
+        if parsed.is_absolute() or ".." in parsed.parts:
+            raise HTTPException(400, "导入内容不能跳出项目文件夹")
     root_name = path.replace("\\", "/").split("/", 1)[0]
     if root_name in RESERVED_PROJECT_ROOTS:
         raise HTTPException(400, f"导入内容不能包含平台保留目录：{root_name}")

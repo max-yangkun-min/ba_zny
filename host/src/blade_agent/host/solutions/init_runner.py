@@ -30,35 +30,38 @@ async def run(
     init_script: Path,
     workspace_dir: Path,
     solution_dir: Path,
+    staged_solution_dir: Path,
+    staged_solution_runtime_dir: str,
     command_runner: CommandRunner,
     cwd: str | None = None,
     timeout_seconds: int = 120,
+    stage_solution: bool = True,
 ) -> None:
     if not init_script.is_file():
         return
 
-    staged_solution_dir = workspace_dir / ".agent" / "solution"
-    if staged_solution_dir.exists():
-        shutil.rmtree(staged_solution_dir)
-    staged_solution_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(
-        solution_dir,
-        staged_solution_dir,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+    if stage_solution:
+        if staged_solution_dir.exists():
+            shutil.rmtree(staged_solution_dir)
+        staged_solution_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            solution_dir,
+            staged_solution_dir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
     try:
         init_relative_path = init_script.relative_to(solution_dir)
     except ValueError:
         init_relative_path = Path("init") / init_script.name
-    staged_init_script = staged_solution_dir / init_relative_path
-    command_path = staged_init_script.relative_to(workspace_dir).as_posix()
+    runtime_solution_dir = staged_solution_runtime_dir.replace("\\", "/").rstrip("/")
+    command_path = f"{runtime_solution_dir}/{init_relative_path.as_posix()}"
 
     result = await command_runner.run_command(
         f"bash {shlex.quote(command_path)}",
         cwd=(cwd if cwd is not None else str(workspace_dir)),
         env={
             "WORKSPACE_DIR": ".",
-            "SOLUTION_DIR": ".agent/solution",
+            "SOLUTION_DIR": runtime_solution_dir,
         },
         timeout=timeout_seconds,
     )

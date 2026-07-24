@@ -30,6 +30,7 @@ import {
   getSessionTimestamp,
   getDisplaySessionStatus,
   getStatusMeta,
+  isDefaultSessionWorkspace,
   isReplaySession,
 } from "./session-utils"
 import {
@@ -255,11 +256,16 @@ export function SessionDropdown({
     if (!window.confirm(`确定删除「${label}」吗？删除后不可恢复。`)) {
       return
     }
+    const session = sessions.find((item) => item.id === sessionId)
+    const deleteWorkspace =
+      session != null &&
+      isDefaultSessionWorkspace(session) &&
+      window.confirm("是否同时删除“智能助手工作空间”中这个对话的文件？")
     setDeletingId(sessionId)
     const wasActive = sessionId === activeSessionId
 
     try {
-      await deleteSession(sessionId)
+      await deleteSession(sessionId, { deleteWorkspace })
       if (!wasActive) {
         return
       }

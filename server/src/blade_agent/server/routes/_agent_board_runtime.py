@@ -96,6 +96,21 @@ def sync_task_runtime_events(task: Any) -> None:
     except Exception:
         return
     store = get_agent_board_store()
+    successful_submit_ids: set[str] = set()
+    for entry in entries:
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            continue
+        tool_call_id = str(message.get("tool_call_id") or "")
+        content = message.get("content")
+        if not tool_call_id or not isinstance(content, str):
+            continue
+        try:
+            result = json.loads(content)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(result, dict) and result.get("status") == "submitted":
+            successful_submit_ids.add(tool_call_id)
     for entry in entries:
         entry_id = str(entry.get("id") or "")
         timestamp = str(entry.get("timestamp") or "")
@@ -109,6 +124,8 @@ def sync_task_runtime_events(task: Any) -> None:
             if not isinstance(function, dict):
                 continue
             name = str(function.get("name") or "")
+            if name == "submit_result" and str(tool_call.get("id") or "") not in successful_submit_ids:
+                continue
             args = _parse_tool_arguments(function.get("arguments"))
             description = str(args.get("description") or "").strip()
             if not description:

@@ -7,7 +7,7 @@ export interface AppDevBoardProject {
   id: number
   name: string
   description: string
-  dir_path: string
+  workspace_path: string
 }
 
 export async function fetchAppDevBoardProject(sessionId: string): Promise<AppDevBoardProject> {

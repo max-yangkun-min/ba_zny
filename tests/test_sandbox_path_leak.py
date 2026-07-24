@@ -96,6 +96,30 @@ def test_build_skills_prompt_uses_sandbox_paths_for_session_skills(tmp_path: Pat
     assert '<skill id="global-skill">全局技能</skill>' in prompt
 
 
+def test_build_skills_prompt_uses_separate_runtime_skill_root(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    skill_root = tmp_path / "home" / ".blade" / "runtime" / "session-1" / "skills"
+    skill = SkillMeta(
+        skill_id="agent-board",
+        description="看板任务",
+        md_path=str(skill_root / "agent-board" / "SKILL.md"),
+    )
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [skill],
+        user_workspace=workspace,
+        session_skill_root=skill_root,
+        session_skill_display_root="/root/.blade/runtime/session-1/skills",
+    )
+
+    assert (
+        'path="/root/.blade/runtime/session-1/skills/agent-board/SKILL.md"'
+        in prompt
+    )
+    assert str(skill_root) not in prompt
+    assert str(workspace) not in prompt
+
+
 def test_sandbox_grep_command_treats_fixed_patterns_literally() -> None:
     command = _build_grep_command(
         "-literal.with.dot",

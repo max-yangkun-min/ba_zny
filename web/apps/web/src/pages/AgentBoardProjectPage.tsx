@@ -5,7 +5,6 @@ import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
-import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
 import {
   FactoryWorkspaceSidebar,
 } from "@/components/agent-board/FactoryWorkspaceSidebar"
@@ -57,12 +56,11 @@ import {
   FileTreeFolder,
 } from "@/components/ai-elements/file-tree"
 import {
-  fetchDirEntries,
+  fetchProjectDirEntries,
   fetchProjectFile,
   fetchSessionDirEntries,
   fetchSessionFile,
   saveSessionFile,
-  syncProjectRepo,
   type AgentBoardDirEntry,
 } from "./agent-board-api"
 import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
@@ -79,8 +77,7 @@ interface AgentBoardProject {
   id: number
   name: string
   description: string
-  dir_path: string
-  code_source: "gitea" | "local_git"
+  workspace_path: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -219,7 +216,7 @@ function sortDirEntries(entries: AgentBoardDirEntry[]) {
 }
 
 async function saveProjectFile(projectId: string, filePath: string, content: string): Promise<void> {
-  const resp = await fetch(`/api/agent-board/projects/${projectId}/files/${encodeURIComponent(filePath)}`, {
+  const resp = await apiFetchResponse(`/api/agent-board/projects/${projectId}/files/${encodeURIComponent(filePath)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
@@ -228,23 +225,23 @@ async function saveProjectFile(projectId: string, filePath: string, content: str
 }
 
 async function fetchGitStatus(projectId: string): Promise<AgentBoardGitStatus> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/status`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/status`)
   if (!resp.ok) throw new Error(await resp.text())
   return resp.json()
 }
 
 async function initProjectGit(projectId: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/init`, { method: "POST" })
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/init`, { method: "POST" })
   if (!resp.ok) throw new Error(await resp.text())
 }
 
 async function stageProjectChanges(projectId: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/stage`, { method: "POST" })
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/stage`, { method: "POST" })
   if (!resp.ok) throw new Error(await resp.text())
 }
 
 async function stageProjectChange(projectId: string, path: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/stage-file`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/stage-file`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path }),
@@ -253,7 +250,7 @@ async function stageProjectChange(projectId: string, path: string): Promise<void
 }
 
 async function commitAndPushProject(projectId: string, message: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/commit-push`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/commit-push`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
@@ -262,7 +259,7 @@ async function commitAndPushProject(projectId: string, message: string): Promise
 }
 
 async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string }> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
   if (!resp.ok) throw new Error(await resp.text())
   return resp.json()
 }
@@ -305,7 +302,7 @@ function getProjectTabPath(projectId: string, tab: TabKey) {
   if (tab === "chat") return `/p/${projectId}/chat`
   if (tab === "board") return `/p/${projectId}/tasks`
   if (tab === "code") return `/p/${projectId}/files`
-  if (tab === "git") return `/p/${projectId}/changes`
+  if (tab === "git") return `/p/${projectId}/git`
   return `/p/${projectId}/publish`
 }
 
@@ -331,8 +328,7 @@ export function AgentBoardProjectPage() {
   const [, paramsProjectTasks] = useRoute("/p/:projectId/tasks")
   const [, paramsProjectChatSession] = useRoute("/p/:projectId/chat/:sessionId")
   const [, paramsProjectChat] = useRoute("/p/:projectId/chat")
-  const [, paramsProjectChange] = useRoute("/p/:projectId/changes/:changeId")
-  const [, paramsProjectChanges] = useRoute("/p/:projectId/changes")
+  const [, paramsProjectGit] = useRoute("/p/:projectId/git")
   const [, paramsProjectFiles] = useRoute("/p/:projectId/files")
   const [, paramsProjectPublish] = useRoute("/p/:projectId/publish")
   const [, paramsWithSession] = useRoute("/agent-board/:projectId/chat/:sessionId")
@@ -346,8 +342,7 @@ export function AgentBoardProjectPage() {
     paramsProjectTasks?.projectId ??
     paramsProjectChatSession?.projectId ??
     paramsProjectChat?.projectId ??
-    paramsProjectChange?.projectId ??
-    paramsProjectChanges?.projectId ??
+    paramsProjectGit?.projectId ??
     paramsProjectFiles?.projectId ??
     paramsProjectPublish?.projectId ??
     paramsWithSession?.projectId ??
@@ -358,7 +353,7 @@ export function AgentBoardProjectPage() {
     ? "board"
     : paramsProjectChatSession || paramsProjectChat
       ? "chat"
-      : paramsProjectChange || paramsProjectChanges
+      : paramsProjectGit
         ? "git"
         : paramsProjectFiles
           ? "code"
@@ -372,7 +367,6 @@ export function AgentBoardProjectPage() {
   const activeTab: TabKey = TAB_KEYS.has(rawTab) ? (rawTab as TabKey) : "chat"
   const urlSessionId = paramsProjectChatSession?.sessionId ?? paramsWithSession?.sessionId ?? null
   const routeTaskId = paramsProjectTask?.taskId ? Number(paramsProjectTask.taskId) : null
-  const routeChangeId = paramsProjectChange?.changeId ? Number(paramsProjectChange.changeId) : null
   const searchParams = new URLSearchParams(search)
   const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
   const chatFocus = searchParams.get("focus") === "start" ? "start" : null
@@ -382,8 +376,7 @@ export function AgentBoardProjectPage() {
       paramsProjectTasks ||
       paramsProjectChatSession ||
       paramsProjectChat ||
-      paramsProjectChange ||
-      paramsProjectChanges ||
+      paramsProjectGit ||
       paramsProjectFiles ||
       paramsProjectPublish,
   )
@@ -447,14 +440,10 @@ export function AgentBoardProjectPage() {
     },
     [project, projectId, queryClient],
   )
-  useEffect(() => {
-    if (project?.code_source === "gitea") navigate("/projects/list")
-  }, [navigate, project?.code_source])
-
-  if (!project || project.code_source === "gitea") {
+  if (!project) {
     return (
       <div className="grid h-screen place-items-center bg-[hsl(var(--background))] text-sm text-[hsl(var(--muted-foreground))]">
-        {projectQuery.isError ? "项目加载失败" : "正在返回项目列表..."}
+        {projectQuery.isError ? "项目加载失败" : "正在加载项目..."}
       </div>
     )
   }
@@ -463,9 +452,9 @@ export function AgentBoardProjectPage() {
     const workspaceInitialTab = activeTab === "board"
       ? "board"
       : activeTab === "git"
-        ? "changes"
+        ? "git"
         : activeTab === "code"
-          ? "current-version"
+          ? "files"
           : activeTab === "publish"
             ? "vibe-preview"
             : undefined
@@ -480,7 +469,6 @@ export function AgentBoardProjectPage() {
           workspaceInitialTab={workspaceInitialTab}
           initialTaskId={routeTaskId}
           initialBoardView={initialBoardView}
-          initialChangeId={routeChangeId}
           onProjectNameChange={handleProjectNameChange}
           onSessionChange={(sid, options) =>
             navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
@@ -518,9 +506,9 @@ export function AgentBoardProjectPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {project?.dir_path ? (
-            <span className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400" title={project.dir_path}>
-              {project.dir_path}
+          {project?.workspace_path ? (
+            <span className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400" title={project.workspace_path}>
+              {project.workspace_path}
             </span>
           ) : null}
           {headerGit?.has_project_repo ? (
@@ -639,7 +627,6 @@ function ChatPanel({
   workspaceInitialTab,
   initialTaskId,
   initialBoardView,
-  initialChangeId,
   onProjectNameChange,
   onSessionChange,
 }: {
@@ -651,7 +638,6 @@ function ChatPanel({
   workspaceInitialTab?: string
   initialTaskId?: number | null
   initialBoardView?: "board" | "list"
-  initialChangeId?: number | null
   onProjectNameChange?: (name: string) => Promise<void>
   onSessionChange: (sessionId: string, options?: { focus?: "start" }) => void
 }) {
@@ -949,24 +935,13 @@ function ChatPanel({
     }
     if (project) {
       tabs.push({
-        id: "changes",
-        label: "待确认修改",
-        render: () => (
-          <ProjectChangesPanel
-            project={project}
-            initialChangeId={initialChangeId}
-            viewMode={initialChangeId ? "review" : "list"}
-          />
-        ),
-      })
-      tabs.push({
-        id: "current-version",
-        label: "当前版本",
-        render: () => <CodePanel project={project} />,
+        id: "git",
+        label: "Git",
+        render: () => <GitPanel project={project} />,
       })
     }
     return tabs
-  }, [boardTasks.length, initialBoardView, initialChangeId, initialTaskId, projectId, project, workspaceInitialTab])
+  }, [boardTasks.length, initialBoardView, initialTaskId, projectId, project, workspaceInitialTab])
 
   const taskProgressBanner = runningAgentTaskCount > 0 ? (
     <button
@@ -1444,10 +1419,9 @@ function getFileLanguage(name: string) {
   return "plaintext"
 }
 
-export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { project: Pick<AgentBoardProject, "id" | "dir_path"> | null; sessionId?: string }) {
+export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { project: Pick<AgentBoardProject, "id" | "workspace_path"> | null; sessionId?: string }) {
   const projectId = String(project?.id ?? "")
-  const queryClient = useQueryClient()
-  const rootPath = sessionIdForWorkspace ? `/root/智能助手工作空间/${sessionIdForWorkspace}` : (project?.dir_path?.trim() || "/root")
+  const rootPath = sessionIdForWorkspace ? `/root/智能助手工作空间/${sessionIdForWorkspace}` : (project?.workspace_path?.trim() || "/root")
   const projectLocationLabel = getProjectPathDisplayName(rootPath)
   const [selectedTreePath, setSelectedTreePath] = useState<string | null>(null)
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([])
@@ -1455,13 +1429,6 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   const [saveError, setSaveError] = useState<string | null>(null)
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set())
   const [pathKinds, setPathKinds] = useState<Map<string, "dir" | "file">>(new Map())
-
-  const syncQuery = useQuery({
-    queryKey: ["agent-board", "repo-sync", projectId],
-    queryFn: () => syncProjectRepo(projectId),
-    enabled: !!projectId && !sessionIdForWorkspace,
-    refetchInterval: 30_000,
-  })
 
   useEffect(() => {
     setSelectedTreePath(null)
@@ -1478,15 +1445,10 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
       : ["agent-board", "dir-entries", projectId, rootPath],
     queryFn: () => sessionIdForWorkspace
       ? fetchSessionDirEntries(sessionIdForWorkspace, rootPath)
-      : fetchDirEntries(rootPath),
-    enabled: sessionIdForWorkspace ? !!sessionIdForWorkspace : (!!projectId && (syncQuery.isSuccess || syncQuery.isError)),
+      : fetchProjectDirEntries(projectId, rootPath),
+    enabled: sessionIdForWorkspace ? !!sessionIdForWorkspace : !!projectId,
     select: sortDirEntries,
   })
-
-  useEffect(() => {
-    if (!syncQuery.dataUpdatedAt || !projectId) return
-    void queryClient.invalidateQueries({ queryKey: ["agent-board", "dir-entries", projectId] })
-  }, [projectId, queryClient, syncQuery.dataUpdatedAt])
 
   const handleEntriesLoaded = useCallback((entries: AgentBoardDirEntry[]) => {
     if (!entries.length) return
@@ -1656,39 +1618,6 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
       <Panel defaultSize={28} minSize={22} maxSize={42}>
         <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
           <div className="border-b border-[hsl(var(--border))] bg-white px-3 py-3">
-            {!sessionIdForWorkspace ? (
-              <div className="mb-2 flex items-center justify-start">
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${
-                    syncQuery.isFetching
-                      ? "bg-amber-50 text-amber-700 ring-amber-200"
-                      : syncQuery.isError || syncQuery.data?.state === "failed"
-                        ? "bg-red-50 text-red-600 ring-red-200"
-                        : "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                  }`}
-                  title={
-                    syncQuery.isFetching
-                        ? "正在同步本地 main"
-                      : syncQuery.isError
-                        ? syncQuery.error instanceof Error ? syncQuery.error.message : "同步失败"
-                        : syncQuery.data?.state === "failed"
-                          ? syncQuery.data.message || "同步失败"
-                          : "已同步本地 Git main"
-                  }
-                >
-                  {syncQuery.isFetching ? (
-                    <Loader2 size={10} className="animate-spin" />
-                  ) : (
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                  )}
-                  {syncQuery.isFetching
-                    ? "同步中"
-                    : syncQuery.isError || syncQuery.data?.state === "failed"
-                      ? "同步失败"
-                      : "已同步"}
-                </span>
-              </div>
-            ) : null}
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
                 <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
@@ -1697,7 +1626,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                 </h3>
               </div>
               <p className="mt-1.5 line-clamp-2 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
-                展示本地 Git main 分支的当前文件
+                展示项目工作目录中的当前文件
               </p>
             </div>
             <div className="mt-2.5 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2.5 py-1.5 font-mono text-[12px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
@@ -1889,7 +1818,7 @@ function AgentBoardTreeNodeView({
       : ["agent-board", "dir-entries", projectId, path],
     queryFn: () => sessionIdForWorkspace
       ? fetchSessionDirEntries(sessionIdForWorkspace, path)
-      : fetchDirEntries(path),
+      : fetchProjectDirEntries(projectId, path),
     enabled: isExpanded && (sessionIdForWorkspace ? !!sessionIdForWorkspace : Boolean(projectId)),
     staleTime: 30_000,
     select: sortDirEntries,
@@ -1992,7 +1921,7 @@ function DiffView({ type, content }: { type: "new" | "diff"; content: string }) 
   )
 }
 
-export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | "dir_path"> | null }) {
+export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | "workspace_path"> | null }) {
   const queryClient = useQueryClient()
   const projectId = project?.id ? String(project.id) : ""
   const [message, setMessage] = useState("chore: 更新项目文件")
@@ -2017,7 +1946,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
   const gitStatus = gitQuery.data ?? null
   const changes = gitStatus?.changes ?? []
   const stagedCount = changes.filter((change) => change.index_status !== " " && change.index_status !== "?").length
-  const canCommit = Boolean(gitStatus?.is_git && gitStatus.has_project_repo && stagedCount > 0 && message.trim())
+  const canCommit = Boolean(gitStatus?.is_git && stagedCount > 0 && message.trim())
 
   const refreshGit = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["agent-board", "git-status", projectId] })
@@ -2039,7 +1968,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
           setActionStatus("已添加变更")
         } else {
           await commitAndPushProject(projectId, message.trim())
-          setActionStatus("已提交并推送")
+          setActionStatus("已提交")
         }
         refreshGit()
       } catch (error) {
@@ -2129,7 +2058,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
                       : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
                   }`}
                   >
-                    {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
+              {gitStatus.has_project_repo ? "有远端地址" : "本地仓库"}
                   </span>
                 </div>
 
@@ -2220,7 +2149,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
           <div className="grid gap-3 [align-content:start]">
           <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
             <span className="block text-xs font-bold text-[hsl(var(--muted-foreground))]">当前目录</span>
-            <span className="mt-1 block truncate font-mono text-xs">{project.dir_path}</span>
+            <span className="mt-1 block truncate font-mono text-xs">{project.workspace_path}</span>
           </div>
 
           <button
@@ -2241,13 +2170,9 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
             />
           </label>
 
-          {!gitStatus?.has_project_repo ? (
-            <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-              项目没有绑定仓库，不能提交和推送。
-            </p>
-          ) : stagedCount === 0 ? (
+          {stagedCount === 0 ? (
             <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-              请先添加变更，再提交并推送。
+              请先添加变更，再提交。
             </p>
           ) : null}
 
@@ -2268,7 +2193,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
             disabled={!canCommit || runningAction !== null}
             onClick={() => void runAction("push")}
           >
-            {runningAction === "push" ? "提交中..." : "提交并推送"}
+            {runningAction === "push" ? "提交中..." : "提交"}
           </button>
           </div>
         </div>

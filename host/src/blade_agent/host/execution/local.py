@@ -53,11 +53,18 @@ class LocalExecutionRuntime(ExecutionRuntime):
         workspace_root: Path,
         *,
         provider: SandboxProvider,
+        runtime_state_root: Path | None = None,
         max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         del max_pipe_capture_bytes
         self._workspace_root = workspace_root.resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
+        self._runtime_state_root = (
+            runtime_state_root.resolve()
+            if runtime_state_root is not None
+            else (self._workspace_root / ".agent").resolve()
+        )
+        self._runtime_state_root.mkdir(parents=True, exist_ok=True)
         self._provider = provider
         self._sandbox = Sandbox(provider)
         from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
@@ -81,6 +88,20 @@ class LocalExecutionRuntime(ExecutionRuntime):
     @property
     def background_manager(self) -> SandboxBgTracker:
         return self._background_manager
+
+    def rebind_workspace(self, root: Path, workspace_path: str) -> None:
+        """Update cwd identity while retaining the sandbox and BgBash tracker."""
+        resolved = root.resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        rebind = getattr(self._provider, "rebind_workspace", None)
+        if not callable(rebind):
+            raise RuntimeError("当前运行环境不支持切换工作目录")
+        rebind(resolved, workspace_path)
+        self._workspace_root = resolved
+
+    def runtime_path(self, host_path: Path) -> str:
+        """Return the path visible to commands in this session runtime."""
+        return self._container_path(host_path)
 
     def background_manager_for_session(self, session_id: str) -> SandboxBgTracker:
         del session_id
@@ -296,7 +317,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         container_tool_path = self.container_tool_path(skill_dir)
 
         # 将 runner 脚本复制到 workspace（容器可见）
-        runner_dir = session_dir / ".agent" / "runner"
+        runner_dir = self._runtime_state_root / "runner"
         runner_dir.mkdir(parents=True, exist_ok=True)
         host_runner = Path(__file__).with_name("langchain_runner.py")
         dest_runner = runner_dir / "langchain_runner.py"
@@ -311,17 +332,11 @@ class LocalExecutionRuntime(ExecutionRuntime):
             )
         ).resolve()
         host_skill_state_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            state_rel = host_skill_state_dir.relative_to(session_dir.resolve())
-        except ValueError as exc:
-            raise ValueError(
-                f"skill_state_dir must stay within session workspace: {host_skill_state_dir}"
-            ) from exc
-        container_skill_state_dir = f"{container_session_dir}/{state_rel.as_posix()}"
+        container_skill_state_dir = self._container_path(host_skill_state_dir)
         injections["skill_state_dir"] = container_skill_state_dir
 
         request_path, result_path = self._write_request(
-            session_dir=session_dir,
+            session_dir=self._runtime_state_root,
             skill_dir=skill_dir,
             tool_path=container_tool_path,
             tool_name=tool_name,
@@ -330,8 +345,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
         )
 
         # 计算容器内的 request/result/runner 路径
-        container_runner = f"{container_session_dir}/.agent/runner/langchain_runner.py"
-        container_request = f"{container_session_dir}/.agent/runner/{request_path.name}"
+        container_runner = self._container_path(dest_runner)
+        container_request = self._container_path(request_path)
 
         cmd = f"python3 {shlex.quote(container_runner)} {shlex.quote(container_request)}"
         logger.debug("Docker skill exec: sandbox_type=%s, cmd=%s", sandbox_type, cmd)
@@ -372,6 +387,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
         skill_dir_resolved = skill_dir.resolve()
         workspace_root = self.workspace_root.resolve()
 
+        if skill_dir_resolved.is_relative_to(self._runtime_state_root):
+            return "session", self._container_path(skill_dir_resolved)
+
         # session skill: workspace/.agents/skills/<name>/
         agent_skills = workspace_root / ".agents" / "skills"
         try:
@@ -390,6 +408,33 @@ class LocalExecutionRuntime(ExecutionRuntime):
             except ValueError:
                 pass
         return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.parent.name}/{skill_dir.name}"
+
+    def _container_path(self, host_path: Path) -> str:
+        """Map a host path under Workspace or user Home to its runtime path."""
+        resolved = host_path.resolve()
+        container_session_dir = self._sandbox.container_session_dir
+        if resolved.is_relative_to(self._runtime_state_root):
+            runtime_state_path = getattr(
+                self._sandbox.provider,
+                "runtime_state_path",
+                None,
+            )
+            if callable(runtime_state_path):
+                return str(
+                    runtime_state_path(
+                        resolved.relative_to(self._runtime_state_root)
+                    )
+                )
+        if container_session_dir == str(self.workspace_root):
+            return str(resolved)
+        if resolved.is_relative_to(self.workspace_root):
+            rel = resolved.relative_to(self.workspace_root)
+            return f"{container_session_dir}/{rel.as_posix()}"
+        user_home = getattr(self._provider, "_user_home_host_path", None)
+        if isinstance(user_home, Path) and resolved.is_relative_to(user_home.resolve()):
+            rel = resolved.relative_to(user_home.resolve())
+            return f"/root/{rel.as_posix()}"
+        return str(resolved)
 
     def container_tool_path(self, skill_dir: Path) -> str:
         """根据 skill 来源返回容器可见的工具入口路径。"""
@@ -421,8 +466,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
         arguments: dict[str, Any],
         injections: dict[str, Any],
     ) -> tuple[Path, Path]:
-        """将 request JSON 写入 workspace，返回 (request_path, result_path)。"""
-        request_dir = session_dir / ".agent" / "runner"
+        """将 request JSON 写入 runtime state，返回 (request_path, result_path)。"""
+        request_dir = session_dir / "runner"
         request_dir.mkdir(parents=True, exist_ok=True)
         safe_name = skill_dir.name.replace(" ", "_")
         request_path = request_dir / f"{safe_name}-{uuid.uuid4().hex[:8]}.json"

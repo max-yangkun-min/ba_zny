@@ -162,7 +162,7 @@ class Compactor:
                 "message": {"role": "user", "content": content},
                 "data": {
                     "compaction_id": compaction_id,
-                    "archive_dir": f".agent/artifacts/{compaction_id}",
+                    "archive_dir": self._archiver.archive_dir(compaction_id),
                     "archived_files": [asdict(archived_file) for archived_file in archived_files],
                     "summary_range": dict(summary_range),
                     "tokens_before": tokens_before,
@@ -277,7 +277,7 @@ class Compactor:
     ) -> CompactionResult:
         placeholder = (
             "<compaction-summary>\n"
-            f"早期对话因整理失败已省略，归档目录：.agent/artifacts/{compaction_id}\n"
+            f"早期对话因整理失败已省略，归档目录：{self._archiver.archive_dir(compaction_id)}\n"
             "</compaction-summary>"
         )
         txn = self._archiver.write([], [], compaction_id)
@@ -290,7 +290,7 @@ class Compactor:
                     "message": {"role": "user", "content": placeholder},
                     "data": {
                         "compaction_id": compaction_id,
-                        "archive_dir": f".agent/artifacts/{compaction_id}",
+                        "archive_dir": self._archiver.archive_dir(compaction_id),
                         "archived_files": [],
                         "summary_range": dict(summary_range),
                         "tokens_before": tokens_before,
@@ -331,7 +331,10 @@ class Compactor:
         return CompactionResult(
             compaction_id=compaction_id,
             new_branch_tip=new_branch_tip,
-            summary_text=f"早期对话因整理失败已省略，归档目录：.agent/artifacts/{compaction_id}",
+            summary_text=(
+                "早期对话因整理失败已省略，归档目录："
+                f"{self._archiver.archive_dir(compaction_id)}"
+            ),
             archived_files=[],
             tokens_before=tokens_before,
             tokens_after=tokens_after,
@@ -415,7 +418,7 @@ class Compactor:
                 "loop_name": "root",
                 "data": {
                     "compaction_id": compaction_id,
-                    "archive_dir": f".agent/artifacts/{compaction_id}",
+                    "archive_dir": self._archiver.archive_dir(compaction_id),
                     "archived_files": [asdict(archived_file) for archived_file in archived_files],
                     "archived_tool_calls": [asdict(item) for item in archived_tool_calls],
                     "tokens_before": tokens_before,

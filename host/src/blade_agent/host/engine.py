@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -40,6 +41,7 @@ from ._engine_token_count import EngineTokenCountMixin
 from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
+from .execution.workspace_lease import WorkspaceLeaseRegistry
 from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
 from .llm import EngineConfig, PayloadLoggingLLMClient
@@ -55,6 +57,7 @@ from .memory import (
 from .orchestrator import (
     ChatOrchestrator,
     PromptBuilder,
+    WorkspaceRuntimeContext,
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
 )
@@ -123,8 +126,14 @@ class Engine(
 
         if isinstance(skill_source_paths, (str, Path)):
             skill_source_paths = [skill_source_paths]
-        self._skill_source_paths = tuple(Path(path).resolve() for path in skill_source_paths)
-        self._download_cache_path = Path(download_cache_path).resolve() if download_cache_path is not None else None
+        self._skill_source_paths = tuple(
+            Path(path).resolve() for path in skill_source_paths
+        )
+        self._download_cache_path = (
+            Path(download_cache_path).resolve()
+            if download_cache_path is not None
+            else None
+        )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
         self._event_handler = event_handler
@@ -136,7 +145,9 @@ class Engine(
         mark_stage("basic_paths")
 
         profile = self._initialize_model_config(config)
-        self._session_manager = session_manager or SessionManager(self._workspace, default_model=profile.model)
+        self._session_manager = session_manager or SessionManager(
+            self._workspace, default_model=profile.model
+        )
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")
         self._llm = llm_client or self._build_runtime_llm()
@@ -154,7 +165,9 @@ class Engine(
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
         # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
-        self._user_solutions_root = self._workspace / "users" / "system" / "智能体解决方案"
+        self._user_solutions_root = (
+            self._workspace / "users" / "system" / "智能体解决方案"
+        )
         # session-scoped solutions:create_session(... session_solution=...) 写入,
         # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
         # 全局 registry 影响其他用户。key 是 session_id(就是新建出来的那个)。
@@ -176,9 +189,7 @@ class Engine(
                 skill_registry=self._skill_registry,
             )
             if loaded:
-                logger.info(
-                    "loaded %d user-solution(s) from existing sessions", loaded
-                )
+                logger.info("loaded %d user-solution(s) from existing sessions", loaded)
         except Exception:
             logger.exception("scan_user_sessions failed; continuing with builtin only")
         mark_stage("scan_user_sessions")
@@ -196,15 +207,23 @@ class Engine(
             ),
         )
         mark_stage("prepare_sandbox_skill_mount")
-        self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
-            self._workspace,
-            session_dir_resolver=self._session_manager.sandbox_workspace_for_session,
-            sandbox_provider_factory=lambda root, session_id: self._create_sandbox_provider(
-                root=root,
-                session_id=session_id,
-            ),
-            sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
+        self._execution_runtime: ExecutionRuntime = (
+            execution_runtime
+            or SessionExecutionRuntime(
+                self._workspace,
+                session_dir_resolver=self._session_manager.sandbox_workspace_for_session,
+                workspace_display_resolver=self._session_manager.workspace_display_path,
+                runtime_state_dir_resolver=self._session_manager.runtime_state_dir,
+                sandbox_provider_factory=lambda root, session_id: (
+                    self._create_sandbox_provider(
+                        root=root,
+                        session_id=session_id,
+                    )
+                ),
+                sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
+            )
         )
+        self._workspace_leases = WorkspaceLeaseRegistry()
         mark_stage("execution_runtime")
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
@@ -268,7 +287,9 @@ class Engine(
             self._skill_use_service = SkillUseService(
                 self._skill_registry,
                 self._execution_runtime,
-                runtime_resolver=getattr(self._execution_runtime, "runtime_for_session", None),
+                runtime_resolver=getattr(
+                    self._execution_runtime, "runtime_for_session", None
+                ),
                 session_workspace_resolver=self._session_manager.sandbox_workspace_for_session,
                 session_skill_root_resolver=self._session_manager.sandbox_skill_root,
                 memory_store=self._memory_store,
@@ -282,7 +303,9 @@ class Engine(
                 builtin_skills=self._builtin_skills,
             )
         mark_stage("skill_use_service")
-        self._pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None
+        self._pending_user_message_drainer: (
+            Callable[[str], Callable[[], list[str]]] | None
+        ) = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._last_auto_titles: dict[str, str] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
@@ -341,6 +364,10 @@ class Engine(
             builtin_skills=self._builtin_skills,
             builtin_skills_resolver=self._prompt_builtin_skills_for_session,
             session_access_host_resolver=self._resolve_session_access_host,
+            workspace_leases=self._workspace_leases,
+            workspace_context_resolver=self._workspace_context_for_session,
+            session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+            session_skill_display_root_resolver=self._session_skill_display_root,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -348,10 +375,19 @@ class Engine(
             self.display_name_for_tool,
             sequence_provider=lambda: self._session_manager.next_sequence(session_id),
         )
-        logger.info("engine init finished in %.1f ms", (time.perf_counter() - engine_start) * 1000.0)
+        logger.info(
+            "engine init finished in %.1f ms",
+            (time.perf_counter() - engine_start) * 1000.0,
+        )
 
-    def _build_pending_user_message_drainer(self) -> Callable[[str], Callable[[], list[str]]]:
-        return lambda sid: self._pending_user_message_drainer(sid) if self._pending_user_message_drainer else lambda: []
+    def _build_pending_user_message_drainer(
+        self,
+    ) -> Callable[[str], Callable[[], list[str]]]:
+        return lambda sid: (
+            self._pending_user_message_drainer(sid)
+            if self._pending_user_message_drainer
+            else lambda: []
+        )
 
     @property
     def tool_registry(self) -> ToolRegistry:
@@ -420,6 +456,28 @@ class Engine(
         self._daemon_registry = daemon_registry
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
+        self._session_manager.set_workspace_host_path_resolver(
+            self._workspace_host_path_for_runtime
+        )
+
+    def _workspace_host_path_for_runtime(
+        self,
+        session_id: str,
+        runtime_path: str,
+    ) -> Path | None:
+        """Return a stable server-side identity for a daemon-native workspace."""
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is None or binding.runtime_type != "daemon":
+            return None
+        identity = f"{binding.daemon_id or ''}\0{runtime_path}".encode()
+        digest = hashlib.sha256(identity).hexdigest()[:24]
+        return self._session_manager.workspace / ".daemon-workspaces" / digest
+
+    def rebind_session_workspace(self, session_id: str) -> bool:
+        """Refresh a cached runtime after the authoritative workspace changes."""
+        rebind = getattr(self._execution_runtime, "rebind_cached_runtime", None)
+        return bool(rebind(session_id)) if callable(rebind) else False
 
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
         sri = getattr(self, "_session_runtime_index", None)
@@ -428,16 +486,66 @@ class Engine(
             return []
         return list(self._builtin_skills)
 
+    def _session_skill_display_root(self, session_id: str) -> str:
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is not None and binding.runtime_type == "daemon":
+            registry = getattr(self, "_daemon_registry", None)
+            connection = (
+                registry.get(binding.daemon_id)
+                if registry is not None and binding.daemon_id
+                else None
+            )
+            user_home = (getattr(connection, "user_home", None) or "").strip()
+            if user_home:
+                from .sandbox.daemon_provider import daemon_native_path
+
+                return daemon_native_path(
+                    user_home,
+                    ".blade",
+                    "runtime",
+                    session_id,
+                    "skills",
+                )
+        return str(
+            self._session_manager.runtime_state_display_path(session_id)
+            / "skills"
+        )
+
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""
         sri = getattr(self, "_session_runtime_index", None)
         if sri is None:
             return
         binding = sri.get(session_id)
-        if binding is None or binding.runtime_type != "daemon" or not binding.blade_home:
+        if binding is None or binding.runtime_type != "daemon":
             return
         from .paths import register_daemon_session_path
-        register_daemon_session_path(session_id, binding.blade_home)
+
+        register_daemon_session_path(
+            session_id,
+            self._session_manager.workspace_display_path(session_id),
+        )
+
+    def _workspace_context_for_session(
+        self, session_id: str
+    ) -> WorkspaceRuntimeContext:
+        host_path = self._session_manager.sandbox_workspace_for_session(session_id)
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is not None and binding.runtime_type == "daemon":
+            return WorkspaceRuntimeContext(
+                host_path=host_path,
+                tool_cwd=self._session_manager.workspace_display_path(session_id),
+                lease_binding=f"daemon:{binding.daemon_id or ''}",
+                validate_host_path=False,
+            )
+        return WorkspaceRuntimeContext(
+            host_path=host_path,
+            tool_cwd=str(host_path),
+            lease_binding="sandbox",
+            validate_host_path=True,
+        )
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
@@ -463,7 +571,9 @@ class Engine(
             event_handler=event_handler,
         )
 
-    def answer_agent_question(self, session_id: str, agent_id: str, answer: str) -> None:
+    def answer_agent_question(
+        self, session_id: str, agent_id: str, answer: str
+    ) -> None:
         self._get_existing_modern_session(session_id)
         self._session_manager.history_store(session_id).append(
             {
@@ -480,7 +590,9 @@ class Engine(
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
         store = self._session_manager.history_store(session_id)
-        plan_yaml = extract_plan_yaml_from_history_entries(store.entries(branch_tip=branch_tip))
+        plan_yaml = extract_plan_yaml_from_history_entries(
+            store.entries(branch_tip=branch_tip)
+        )
         return load_tasks_from_plan_yaml(plan_yaml)
 
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
@@ -561,7 +673,12 @@ class Engine(
             loop_name="root",
             **{"from": current_mode, "to": ModeId.PLANNING},
         )
-        emit(event_handler or self._event_handler, "planning:enter", session_id, loop_name="root")
+        emit(
+            event_handler or self._event_handler,
+            "planning:enter",
+            session_id,
+            loop_name="root",
+        )
 
     async def exit_planning_mode(
         self,
@@ -708,7 +825,9 @@ class Engine(
         result["linear"] = linear
         return result
 
-    async def switch_branch(self, session_id: str, checkpoint_id: str) -> dict[str, Any]:
+    async def switch_branch(
+        self, session_id: str, checkpoint_id: str
+    ) -> dict[str, Any]:
         store = self._session_manager.history_store(session_id)
         if checkpoint_id not in set(store.branches):
             raise ValueError(f"Branch tip '{checkpoint_id}' not found")
@@ -753,7 +872,9 @@ class Engine(
         intent_before = session.intent or ""
         generated_title = await maybe_generate_session_title(
             self._get_session_llm(session_id),
-            self.resolve_model_profile(self._session_manager.get_session_config(session_id).model),
+            self.resolve_model_profile(
+                self._session_manager.get_session_config(session_id).model
+            ),
             pending.get("first_user_input", ""),
             pending.get("first_assistant_output", ""),
             conversation_excerpt=str(pending.get("conversation_excerpt") or ""),

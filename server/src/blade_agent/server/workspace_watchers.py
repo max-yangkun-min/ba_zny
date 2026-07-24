@@ -14,6 +14,7 @@ from blade_agent.host.workspace import FileWatcher
 from blade_agent.server.bridge import shared_viewer_room
 
 logger = logging.getLogger(__name__)
+_active_registry: WorkspaceWatcherRegistry | None = None
 
 
 class WorkspaceWatcherRegistry:
@@ -28,6 +29,7 @@ class WorkspaceWatcherRegistry:
         self._sio = sio
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
         self._watchers: dict[str, FileWatcher] = {}
+        self._watcher_paths: dict[str, Path] = {}
         self._session_sids: dict[str, set[str]] = defaultdict(set)
         self._sid_sessions: dict[str, set[str]] = defaultdict(set)
         self._lock = asyncio.Lock()
@@ -36,8 +38,11 @@ class WorkspaceWatcherRegistry:
         async with self._lock:
             self._session_sids[session_id].add(sid)
             self._sid_sessions[sid].add(session_id)
-            if session_id in self._watchers:
-                return
+            existing = self._watchers.get(session_id)
+            if existing is not None:
+                if self._watcher_paths.get(session_id) == workspace_path.resolve():
+                    return
+                await existing.stop()
 
             watcher = FileWatcher(
                 session_id=session_id,
@@ -46,6 +51,26 @@ class WorkspaceWatcherRegistry:
             )
             await watcher.start()
             self._watchers[session_id] = watcher
+            self._watcher_paths[session_id] = workspace_path.resolve()
+
+    async def rebind(self, session_id: str, workspace_path: Path) -> None:
+        """Move an active session watcher to its new authoritative workspace."""
+        async with self._lock:
+            if not self._session_sids.get(session_id):
+                return
+            existing = self._watchers.get(session_id)
+            if existing is not None:
+                if self._watcher_paths.get(session_id) == workspace_path.resolve():
+                    return
+                await existing.stop()
+            watcher = FileWatcher(
+                session_id=session_id,
+                workspace_path=workspace_path,
+                on_change=self._emit_workspace_files_changed,
+            )
+            await watcher.start()
+            self._watchers[session_id] = watcher
+            self._watcher_paths[session_id] = workspace_path.resolve()
 
     async def unsubscribe(self, sid: str, session_id: str) -> None:
         async with self._lock:
@@ -62,6 +87,7 @@ class WorkspaceWatcherRegistry:
                 return
             self._session_sids.pop(session_id, None)
             watcher = self._watchers.pop(session_id, None)
+            self._watcher_paths.pop(session_id, None)
         if watcher is not None:
             await watcher.stop()
 
@@ -81,3 +107,17 @@ class WorkspaceWatcherRegistry:
                 room=shared_viewer_room(session_id),
             )
         logger.debug("Emitted workspace:files_changed for session %s", session_id)
+
+
+def set_active_workspace_watcher_registry(
+    registry: WorkspaceWatcherRegistry | None,
+) -> None:
+    global _active_registry
+    _active_registry = registry
+
+
+async def rebind_active_workspace_watcher(
+    session_id: str, workspace_path: Path
+) -> None:
+    if _active_registry is not None:
+        await _active_registry.rebind(session_id, workspace_path)

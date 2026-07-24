@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import inspect
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -71,9 +73,17 @@ def build_submit_result_spec(output_schema: dict[str, Any] | None = None) -> Too
 class SubmitResultToolProvider:
     name = "headless"
 
-    def __init__(self, output_schema: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        output_schema: dict[str, Any] | None = None,
+        validator: Callable[
+            [dict[str, Any], ToolCallContext], str | None | Awaitable[str | None]
+        ]
+        | None = None,
+    ) -> None:
         self._output_schema = output_schema if isinstance(output_schema, dict) else None
         self._spec = build_submit_result_spec(self._output_schema)
+        self._validator = validator
 
     def list_tools(self) -> list[ToolSpec]:
         return [self._spec]
@@ -85,12 +95,16 @@ class SubmitResultToolProvider:
         *,
         context: ToolCallContext,
     ) -> ToolResult:
-        del context
         if tool_name != SUBMIT_RESULT_LOCAL_NAME:
             return _json_error(f"未知工具: {tool_name}")
         error = _validate_arguments(arguments, self._spec.parameters)
         if error is not None:
             return _json_error(error)
+        if self._validator is not None and not arguments["err_msg"].strip():
+            validation = self._validator(arguments, context)
+            error = await validation if inspect.isawaitable(validation) else validation
+            if error:
+                return _json_error(error)
         return ToolResult(output=json.dumps({"status": "submitted"}, ensure_ascii=False))
 
 

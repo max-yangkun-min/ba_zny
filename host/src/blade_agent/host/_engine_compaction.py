@@ -152,12 +152,22 @@ def build_compactor_factory(
                 token_counter = rough_counter
         else:
             token_counter = rough_counter
+        artifacts_root = session_manager.artifacts_dir(session_id)
+        display_path_resolver = getattr(
+            session_manager, "artifacts_display_path", None
+        )
+        artifacts_display_root = (
+            display_path_resolver(session_id)
+            if callable(display_path_resolver)
+            else artifacts_root
+        )
         return Compactor(
             history_store=resolved_history_store,
             context_builder=context_builder or session_manager.context_builder(session_id),
             archiver=Archiver(
                 session_manager.session_dir(session_id),
-                artifacts_root=session_manager.artifacts_dir(session_id),
+                artifacts_root=artifacts_root,
+                display_root=artifacts_display_root,
             ),
             summarizer=Summarizer(
                 effective_llm,

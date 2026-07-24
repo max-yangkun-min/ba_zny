@@ -4,19 +4,23 @@ import io
 import json
 import os
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server.routes import _session_file_helpers
+from blade_agent.server.routes import _session_daemon_files
 from blade_agent.server.routes import sessions as session_routes
 from blade_agent.server.routes import sessions_files as session_file_routes
 from blade_agent.server.routes._session_file_helpers import _deduplicate_filename, _normalize_upload_relative_path
 from blade_agent.host.file_tags import read_file_tags
 from auth_test_utils import get_current_auth_harness
+from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:
@@ -49,6 +53,239 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     session_id = engine.create_session("file-route-test", user_id=user_id)
     sandbox = engine.get_session_sandbox(session_id)
     return session_id, sandbox
+
+
+class _FakeDaemonSessionFiles:
+    path_type = PurePosixPath
+
+    def __init__(self) -> None:
+        self.root = "/Users/alice/project"
+        self.files: dict[str, bytes] = {
+            f"{self.root}/notes.txt": b"from daemon",
+        }
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def resolve(self, raw_path: str) -> tuple[str, str]:
+        requested = PurePosixPath(raw_path)
+        path = requested if requested.is_absolute() else PurePosixPath(self.root) / requested
+        path.relative_to(PurePosixPath(self.root))
+        return str(path), path.name
+
+    def display(self, native_path: str) -> str:
+        relative = PurePosixPath(native_path).relative_to(PurePosixPath(self.root))
+        return "." if not relative.parts else relative.as_posix()
+
+    async def info(self, raw_path: str) -> dict[str, object]:
+        path, _name = self.resolve(raw_path)
+        return {"exists": path in self.files, "is_dir": False}
+
+    async def read(self, raw_path: str) -> tuple[str, bytes]:
+        path, name = self.resolve(raw_path)
+        return name, self.files[path]
+
+    async def write(self, raw_path: str, content: bytes) -> str:
+        path, _name = self.resolve(raw_path)
+        self.files[path] = content
+        return path
+
+    async def request(
+        self,
+        method: str,
+        params: dict[str, object],
+        *,
+        timeout: float = 120,
+    ):
+        del timeout
+        self.calls.append((method, params))
+        if method == "list_dir":
+            return [
+                {
+                    "name": "notes.txt",
+                    "is_dir": False,
+                    "created_at": 123.0,
+                }
+            ]
+        if method == "rename_path":
+            source = str(params["source"])
+            target = str(params["target"])
+            self.files[target] = self.files.pop(source)
+        elif method == "copy_path":
+            self.files[str(params["target"])] = self.files[str(params["source"])]
+        elif method == "remove_path":
+            self.files.pop(str(params["path"]), None)
+        return {"ok": True}
+
+
+def test_daemon_session_file_routes_never_use_server_shadow_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    daemon_files = _FakeDaemonSessionFiles()
+    monkeypatch.setattr(
+        session_file_routes,
+        "daemon_session_files",
+        lambda _session_id, _user_id: daemon_files,
+    )
+
+    listed = client.get("/api/sessions/desktop-session/ls/.", headers=_auth())
+    assert listed.status_code == 200
+    assert listed.json() == [
+        {
+            "name": "notes.txt",
+            "path": "notes.txt",
+            "is_dir": False,
+            "created_at": 123.0,
+            "tags": [],
+        }
+    ]
+
+    read = client.get(
+        "/api/sessions/desktop-session/files/notes.txt",
+        headers=_auth(),
+    )
+    assert read.status_code == 200
+    assert read.text == "from daemon"
+
+    written = client.put(
+        "/api/sessions/desktop-session/files/docs/new.txt",
+        headers=_auth(),
+        json={"content": "saved remotely"},
+    )
+    assert written.status_code == 200
+    assert daemon_files.files[
+        "/Users/alice/project/docs/new.txt"
+    ] == b"saved remotely"
+
+    uploaded = client.post(
+        "/api/sessions/desktop-session/upload/.",
+        headers=_auth(),
+        files=[("files", ("upload.txt", b"uploaded remotely", "text/plain"))],
+    )
+    assert uploaded.status_code == 200
+    assert uploaded.json() == {"uploaded": ["upload.txt"], "failed": []}
+    assert daemon_files.files[
+        "/Users/alice/project/upload.txt"
+    ] == b"uploaded remotely"
+    assert not (tmp_path / "workspace" / "desktop-session").exists()
+
+
+def test_daemon_upload_enforces_rpc_sized_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    daemon_files = _FakeDaemonSessionFiles()
+    monkeypatch.setattr(
+        session_file_routes,
+        "daemon_session_files",
+        lambda _session_id, _user_id: daemon_files,
+    )
+    monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
+
+    response = client.post(
+        "/api/sessions/desktop-session/upload/.",
+        headers=_auth(),
+        files=[("files", ("large.bin", b"12345", "application/octet-stream"))],
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {"uploaded": [], "failed": ["large.bin"]}
+    assert f"{daemon_files.root}/large.bin" not in daemon_files.files
+
+
+def test_daemon_session_files_uses_authoritative_workspace_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    binding = SimpleNamespace(
+        runtime_type="daemon",
+        daemon_id="desktop-a",
+        blade_home="/Users/alice/智能助手工作空间/session-a",
+    )
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            workspace_display_path=lambda _session_id: "/Users/alice/projects/portal"
+        )
+    )
+    runtime = SimpleNamespace(daemon_os="darwin")
+    monkeypatch.setattr(
+        _session_daemon_files,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: binding),
+    )
+    monkeypatch.setattr(_session_daemon_files, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        _session_daemon_files,
+        "_get_readable_session",
+        lambda *_args: SimpleNamespace(user_id="owner-a"),
+    )
+    monkeypatch.setattr(
+        _session_daemon_files,
+        "session_runtime",
+        lambda *_args: runtime,
+    )
+
+    selected = _session_daemon_files.daemon_session_files(
+        "session-a",
+        "viewer-a",
+    )
+
+    assert selected is not None
+    assert selected.root == "/Users/alice/projects/portal"
+    assert selected.runtime is runtime
+
+
+def test_windows_daemon_session_files_reject_platform_state_case_insensitively() -> None:
+    daemon_files = _session_daemon_files.DaemonSessionFiles(
+        runtime=ProjectRuntime(
+            runtime_type="daemon",
+            home_path=r"C:\Users\alice",
+            daemon_id="desktop-a",
+            daemon_os="windows",
+        ),
+        root=r"C:\Users\alice",
+    )
+
+    with pytest.raises(HTTPException, match="Access denied"):
+        daemon_files.resolve(r".BLADE\runtime\session-a")
+    with pytest.raises(HTTPException, match="Access denied"):
+        daemon_files.resolve(r"C:\Users\alice\.BlAdE\runtime\session-a")
+
+
+def test_daemon_session_rename_copy_and_delete_use_daemon(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    daemon_files = _FakeDaemonSessionFiles()
+    monkeypatch.setattr(
+        session_file_routes,
+        "daemon_session_files",
+        lambda _session_id, _user_id: daemon_files,
+    )
+
+    renamed = client.post(
+        "/api/sessions/desktop-session/files/notes.txt/rename",
+        headers=_auth(),
+        json={"new_name": "renamed.txt"},
+    )
+    copied = client.post(
+        "/api/sessions/desktop-session/files/renamed.txt/copy",
+        headers=_auth(),
+    )
+    deleted = client.delete(
+        "/api/sessions/desktop-session/files/renamed_copy.txt",
+        headers=_auth(),
+    )
+
+    assert renamed.json() == {"path": "renamed.txt"}
+    assert copied.json() == {"path": "renamed_copy.txt"}
+    assert deleted.json() == {"deleted": True}
+    assert [method for method, _params in daemon_files.calls] == [
+        "rename_path",
+        "copy_path",
+        "remove_path",
+    ]
 
 
 def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(tmp_path: Path) -> None:
@@ -203,7 +440,7 @@ def test_file_routes_resolve_blade_os_user_home_before_sandbox_path(
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         user_home / "智能助手工作空间" / session_id
     )
-    assert (user_home / "智能助手工作空间" / session_id / ".agents" / "skills").is_dir()
+    assert (user_home / ".blade" / "runtime" / session_id / "skills").is_dir()
 
 
 def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:

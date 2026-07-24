@@ -18,7 +18,7 @@ from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
-from .paths import to_display_cwd
+from .paths import with_home_alias
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from ._engine_helpers import (
@@ -254,7 +254,7 @@ async def spawn_fork_agent(
         tools=request.tool_registry.list_tools(),
         skills=skills,
         memory=memories_text,
-        cwd=to_display_cwd(user_workspace, home_alias=True),
+        cwd=with_home_alias(session_manager.workspace_display_path(session_id)),
         user_workspace=user_workspace,
         sandbox_ports=sandbox_ports,
     )

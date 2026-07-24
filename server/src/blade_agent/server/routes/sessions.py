@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import urllib.request
 from pathlib import Path
 from typing import Any, Literal
@@ -13,25 +14,38 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.example_sessions import ensure_user_examples_imported
+from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
+from blade_agent.host.sandbox.daemon_provider import daemon_session_home
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
-    get_current_auth, get_current_user_id, get_current_user_id_with_query_token,
-    get_daemon_registry, get_daemon_store, get_session_runtime_index,
-    get_engine, get_registry_pat_for_user, get_runtime_env_store,
-    get_sandbox_port_pool, get_user_db, validate_model_selection,
+    get_current_auth,
+    get_current_user_id,
+    get_current_user_id_with_query_token,
+    get_daemon_registry,
+    get_daemon_store,
+    get_session_runtime_index,
+    get_engine,
+    get_registry_pat_for_user,
+    get_runtime_env_store,
+    get_sandbox_port_pool,
+    get_user_db,
+    validate_model_selection,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
 )
-from blade_agent.server.routes._session_preview_proxy import session_preview_proxy_response
+from blade_agent.server.routes._session_preview_proxy import (
+    session_preview_proxy_response,
+)
 from blade_agent.server.routes.sessions_helpers import (
     _fallback_history_token_breakdown,
     _get_owned_session,
@@ -43,6 +57,8 @@ from blade_agent.server.routes.sessions_helpers import (
     _session_to_dict,
 )
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
+from ._agent_board_runtime_binding import ProjectRuntime
+from ._daemon_session_assets import materialize_daemon_session_assets
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 log = logging.getLogger(__name__)
@@ -51,7 +67,9 @@ _resolve_import_target = _session_import_target
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    return (
+        get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    )
 
 
 class CreateSessionRequest(BaseModel):
@@ -77,7 +95,8 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("solution_id and template_id are mutually exclusive")
         if (
             self.solution_id
-            and self.solution_id not in (GENERAL_CHAT_SOLUTION_ID, TemplateId.DEFAULT.value)
+            and self.solution_id
+            not in (GENERAL_CHAT_SOLUTION_ID, TemplateId.DEFAULT.value)
             and self.primary_skill_id
         ):
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
@@ -94,8 +113,12 @@ class CreateSessionRequest(BaseModel):
                 raise ValueError(
                     "session_solution_asset_id and primary_skill_id are mutually exclusive"
                 )
-        if self.biz_role_id and not (self.solution_id or self.session_solution_asset_id):
-            raise ValueError("biz_role_id requires solution_id or session_solution_asset_id")
+        if self.biz_role_id and not (
+            self.solution_id or self.session_solution_asset_id
+        ):
+            raise ValueError(
+                "biz_role_id requires solution_id or session_solution_asset_id"
+            )
         return self
 
 
@@ -176,7 +199,6 @@ class TokenizeMessagesRequest(BaseModel):
     tools: list[dict[str, Any]] | None = None
 
 
-
 class SharingRequest(BaseModel):
     shared: bool
 
@@ -208,12 +230,16 @@ def _session_host_port_map(session_id: str) -> dict[int, int]:
 
 def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{host_port}{path}", method="HEAD")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{host_port}{path}", method="HEAD"
+        )
         with urllib.request.urlopen(req, timeout=2) as resp:
             return resp.status < 500
     except Exception:
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{host_port}{path}", method="GET")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{host_port}{path}", method="GET"
+            )
             with urllib.request.urlopen(req, timeout=2) as resp:
                 return resp.status < 500
         except Exception:
@@ -273,7 +299,9 @@ def list_sessions(
 
 
 @router.post("")
-async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
+async def create_session(
+    body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     try:
         default_resolver = getattr(engine, "resolve_default_model", None)
@@ -322,7 +350,11 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                 biz_role_id = roles[0].id
             elif roles and biz_role_id is None:
                 raise HTTPException(422, "biz_role_id is required for this solution")
-            if biz_role_id is not None and available_role_ids and biz_role_id not in available_role_ids:
+            if (
+                biz_role_id is not None
+                and available_role_ids
+                and biz_role_id not in available_role_ids
+            ):
                 raise HTTPException(422, "BizRole does not exist in this solution")
         template_id = body.template_id
         enable_thinking = body.enable_thinking
@@ -336,7 +368,9 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
             "enable_thinking": enable_thinking,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
-            "session_env": _validate_session_env(body.env) if body.env is not None else None,
+            "session_env": _validate_session_env(body.env)
+            if body.env is not None
+            else None,
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
         }
@@ -371,25 +405,23 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                 runtime_type = "sandbox"
         if runtime_type == "daemon":
             if not runtime_daemon_id:
-                raise HTTPException(422, "daemon_id is required when runtime_type=daemon")
+                raise HTTPException(
+                    422, "daemon_id is required when runtime_type=daemon"
+                )
             daemon_store = get_daemon_store()
             inst = daemon_store.get_instance(runtime_daemon_id)
             if inst is None or inst.user_id != user_id:
                 raise HTTPException(404, "daemon 实例不存在")
             daemon_registry = get_daemon_registry()
             if not daemon_registry.is_online(runtime_daemon_id):
-                raise HTTPException(
-                    409, f"daemon「{inst.label}」当前离线，请先启动"
-                )
+                raise HTTPException(409, f"daemon「{inst.label}」当前离线，请先启动")
 
-        session_id = engine.create_session(body.intent, **create_kwargs)
-
-        # 写入 session_runtime 绑定
-        workspace_path = None
         if runtime_type == "daemon" and runtime_daemon_id:
+            session_id = short_session_id()
+            registry = get_daemon_registry()
+            workspace_path: str | None = None
+            session_created = False
             try:
-                # 调 daemon RPC 创建 session 工作目录，获取真实路径
-                registry = get_daemon_registry()
                 rpc_result = await registry.send_request(
                     runtime_daemon_id,
                     "init_session",
@@ -403,23 +435,72 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                 if not isinstance(result, dict) or not result.get("workspace_path"):
                     raise HTTPException(502, "daemon 未返回会话工作目录")
                 workspace_path = str(result["workspace_path"])
-            except HTTPException:
-                await engine.delete_session_async(session_id)
-                raise
-            except Exception as exc:
-                await engine.delete_session_async(session_id)
-                raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
 
-        try:
-            sri = get_session_runtime_index()
-            sri.bind(
-                session_id=session_id,
-                runtime_type=runtime_type or "sandbox",
-                daemon_id=runtime_daemon_id,
-                blade_home=workspace_path,
-            )
-        except (AssertionError, Exception) as exc:
-            log.warning("session_runtime bind failed: %s", exc)
+                def _bind_daemon_runtime(
+                    created_session_id: str,
+                    _workspace: Path,
+                ) -> None:
+                    get_session_runtime_index().bind(
+                        session_id=created_session_id,
+                        runtime_type="daemon",
+                        daemon_id=runtime_daemon_id,
+                        blade_home=workspace_path,
+                    )
+
+                session_id = engine.create_session(
+                    body.intent,
+                    **create_kwargs,
+                    session_id=session_id,
+                    workspace_path=workspace_path,
+                    materialize_workspace=False,
+                    pre_workspace_hook=_bind_daemon_runtime,
+                    defer_solution_init=True,
+                )
+                session_created = True
+                await materialize_daemon_session_assets(
+                    engine,
+                    session_id,
+                    ProjectRuntime(
+                        runtime_type="daemon",
+                        home_path=daemon_session_home(workspace_path),
+                        daemon_id=runtime_daemon_id,
+                        daemon_os=inst.os,
+                    ),
+                )
+            except Exception as exc:
+                if session_created:
+                    try:
+                        await engine.delete_session_async(session_id)
+                    except Exception:
+                        log.warning(
+                            "failed to roll back daemon session record",
+                            exc_info=True,
+                        )
+                try:
+                    if workspace_path is not None:
+                        await registry.send_request(
+                            runtime_daemon_id,
+                            "remove_directory",
+                            {"path": workspace_path},
+                            timeout=30,
+                        )
+                except Exception:
+                    log.warning(
+                        "failed to clean daemon workspace after session creation error",
+                        exc_info=True,
+                    )
+                if isinstance(exc, HTTPException):
+                    raise
+                raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
+        else:
+            session_id = engine.create_session(body.intent, **create_kwargs)
+            try:
+                get_session_runtime_index().bind(
+                    session_id=session_id,
+                    runtime_type="sandbox",
+                )
+            except Exception as exc:
+                log.warning("session_runtime bind failed: %s", exc)
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
     except SessionAssetError as exc:
@@ -440,11 +521,15 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     detail = _session_to_dict(session, user_id, include_env=True)
     detail["solution"] = _session_solution_subset(engine, session, user_id)
     # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
-    detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
-        session_id,
+    detail["primary_skill_snapshot"] = (
+        engine.session_manager.read_primary_skill_snapshot(
+            session_id,
+        )
     )
     if detail["viewer_role"] == "owner":
-        detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(session_id)
+        detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(
+            session_id
+        )
         detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
     else:
         detail["session_setup"] = None
@@ -524,20 +609,81 @@ def pin_session(
 
 
 @router.delete("/{session_id}")
-async def delete_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+async def delete_session(
+    session_id: str,
+    delete_workspace: bool = Query(False),
+    user_id: str = Depends(get_current_user_id),
+):
     engine = get_engine()
     session = engine.get_session(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
+    workspace_to_delete: Path | None = None
+    daemon_workspace_to_delete: tuple[str, str] | None = None
+    if delete_workspace:
+        expected = container_workspace_path(session_id)
+        runtime_binding = get_session_runtime_index().get(session_id)
+        if (
+            runtime_binding is not None
+            and runtime_binding.runtime_type == "daemon"
+            and runtime_binding.daemon_id
+            and runtime_binding.blade_home
+        ):
+            expected = runtime_binding.blade_home
+        if (
+            engine.session_manager.project_workspace_path(session_id) is not None
+            or session.workspace_path != expected
+        ):
+            raise HTTPException(
+                409,
+                "只能同时删除这个会话自己的默认工作文件夹",
+            )
+        if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+            assert runtime_binding.daemon_id is not None
+            daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
+        else:
+            workspace_to_delete = engine.session_manager.default_workspace_for_session(
+                session_id
+            )
+            if workspace_to_delete is None or workspace_to_delete.is_symlink():
+                raise HTTPException(
+                    409,
+                    "默认工作文件夹不是可直接删除的普通文件夹",
+                )
+    workspace_deleted = False
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
     await _close_session_browser_tabs(engine, session_id, user_id)
     deleted = await engine.delete_session_async(session_id)
-    return {"deleted": deleted}
+    if deleted and daemon_workspace_to_delete is not None:
+        daemon_id, daemon_path = daemon_workspace_to_delete
+        try:
+            response = await get_daemon_registry().send_request(
+                daemon_id,
+                "remove_directory",
+                {"path": daemon_path},
+                timeout=30,
+            )
+        except Exception as exc:
+            log.exception("failed to delete daemon session workspace: %s", session_id)
+            raise HTTPException(
+                502,
+                "会话已删除，但桌面工作文件夹删除失败，请在本机手动清理",
+            ) from exc
+        if not response.get("ok"):
+            raise HTTPException(
+                502,
+                str(response.get("error") or "会话已删除，但桌面工作文件夹删除失败"),
+            )
+        workspace_deleted = True
+    if deleted and workspace_to_delete is not None and workspace_to_delete.exists():
+        await asyncio.to_thread(shutil.rmtree, workspace_to_delete)
+        workspace_deleted = True
+    return {"deleted": deleted, "workspace_deleted": workspace_deleted}
 
 
 async def _close_session_browser_tabs(engine, session_id: str, user_id: str) -> None:
@@ -649,8 +795,12 @@ def get_replay_preview(session_id: str, user_id: str = Depends(get_current_user_
         "supported": True,
         "reason": None,
     }
+
+
 @router.get("/{session_id}/context-stats")
-def get_session_context_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
+def get_session_context_stats(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return engine.get_context_stats(session_id)
@@ -675,8 +825,10 @@ def get_session_history(session_id: str, user_id: str = Depends(get_current_user
         system_tokens = system_stats.get("system_prompt_tokens")
         tools_tokens = tools_stats.get("tools_tokens_estimate")
         if (
-            not isinstance(system_tokens, int) or system_tokens < 0
-            or not isinstance(tools_tokens, int) or tools_tokens < 0
+            not isinstance(system_tokens, int)
+            or system_tokens < 0
+            or not isinstance(tools_tokens, int)
+            or tools_tokens < 0
         ):
             raise ValueError("invalid history token breakdown")
         payload["system_prompt_tokens"] = system_tokens
@@ -717,7 +869,9 @@ def tokenize_messages(
 
 
 @router.post("/{session_id}/rewind")
-async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
+async def rewind(
+    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return await engine.rewind(
@@ -736,7 +890,9 @@ async def compact_session(session_id: str, user_id: str = Depends(get_current_us
 
 
 @router.post("/{session_id}/checkout")
-async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)):
+async def checkout(
+    session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
@@ -752,7 +908,9 @@ async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depend
 
 
 @router.post("/{session_id}/switch-branch")
-async def switch_branch(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
+async def switch_branch(
+    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
@@ -813,11 +971,15 @@ async def get_skill_stats(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
-    return await engine.get_skill_stats(session_id, registry_token=_registry_token(auth))
+    return await engine.get_skill_stats(
+        session_id, registry_token=_registry_token(auth)
+    )
 
 
 @router.get("/{session_id}/skills")
-async def list_session_skills(session_id: str, user_id: str = Depends(get_current_user_id)):
+async def list_session_skills(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return await engine.list_session_skills(session_id)
@@ -837,7 +999,9 @@ def get_background_task(
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    task = engine.get_background_task_output(session_id, task_id, tail=tail, debug=debug)
+    task = engine.get_background_task_output(
+        session_id, task_id, tail=tail, debug=debug
+    )
     if not task:
         raise HTTPException(404, "Task not found")
     return task
@@ -862,9 +1026,10 @@ async def stop_background_task(
     return task
 
 
-
 @router.get("/{session_id}/probe-url")
-def probe_session_url(session_id: str, url: str, user_id: str = Depends(get_current_user_id)):
+def probe_session_url(
+    session_id: str, url: str, user_id: str = Depends(get_current_user_id)
+):
     """Probe one of this session's mapped preview URLs from the server side."""
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
@@ -913,7 +1078,9 @@ def proxy_session_preview(
     return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
 
 
-@router.head("/{session_id}/preview-proxy/{host_port}/{proxy_path:path}", include_in_schema=False)
+@router.head(
+    "/{session_id}/preview-proxy/{host_port}/{proxy_path:path}", include_in_schema=False
+)
 def head_proxy_session_preview(
     session_id: str,
     host_port: int,

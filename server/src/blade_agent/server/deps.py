@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -269,7 +270,23 @@ def init_deps(
     _session_access_host_store = session_access_host_store
     _session_service_route_store = session_service_route_store
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
-    _agent_board_store = AgentBoardStore(workspace / ".sessions.db")
+    agent_board_store = AgentBoardStore(workspace / ".sessions.db")
+    _agent_board_store = agent_board_store
+    engine.session_manager.set_project_workspace_resolver(
+        lambda session_id: (
+            project.workspace_path
+            if (project := agent_board_store.get_by_session(session_id)) is not None
+            else None
+        )
+    )
+    engine.session_manager.set_execution_workspace_resolver(
+        lambda session_id: (
+            str(json.loads(task.execution_json or "{}").get("workspace_path") or "")
+            or None
+            if (task := agent_board_store.get_task_by_session(session_id)) is not None
+            else None
+        )
+    )
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")

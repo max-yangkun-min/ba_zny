@@ -127,10 +127,23 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
 # task，topic_module 依赖 topic）。"delete" 对应 DDL 的 ON DELETE CASCADE 语义，
 # "set_null" 对应 ON DELETE SET NULL（agent_config_id 等可空外键）。
 _SQLITE_FK_ORPHAN_CLEANUPS: tuple[tuple[str, str, str, str, str], ...] = (
+    (
+        "agent_board_project_runtime",
+        "project_id",
+        "agent_board_project",
+        "id",
+        "delete",
+    ),
     ("agent_board_session", "project_id", "agent_board_project", "id", "delete"),
     ("agent_board_agent_config", "project_id", "agent_board_project", "id", "delete"),
     ("agent_board_task", "project_id", "agent_board_project", "id", "delete"),
-    ("agent_board_task", "agent_config_id", "agent_board_agent_config", "id", "set_null"),
+    (
+        "agent_board_task",
+        "agent_config_id",
+        "agent_board_agent_config",
+        "id",
+        "set_null",
+    ),
     ("agent_board_task_event", "project_id", "agent_board_project", "id", "delete"),
     ("agent_board_task_event", "task_id", "agent_board_task", "id", "delete"),
     ("payload_annotations", "payload_id", "llm_payloads", "id", "delete"),
@@ -194,12 +207,17 @@ def _run_alembic_upgrade(url: str) -> None:
     lock_engine = create_engine(url, poolclass=NullPool)
     try:
         with lock_engine.connect() as conn:
-            conn.execute(sa.text("SELECT pg_advisory_lock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY})
+            conn.execute(
+                sa.text("SELECT pg_advisory_lock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY}
+            )
             conn.commit()
             try:
                 command.upgrade(cfg, "head")
             finally:
-                conn.execute(sa.text("SELECT pg_advisory_unlock(:k)"), {"k": _PG_ALEMBIC_LOCK_KEY})
+                conn.execute(
+                    sa.text("SELECT pg_advisory_unlock(:k)"),
+                    {"k": _PG_ALEMBIC_LOCK_KEY},
+                )
                 conn.commit()
     finally:
         lock_engine.dispose()
@@ -264,7 +282,11 @@ def dialect_insert(session: Session):
     """按会话方言选 insert 入口。PG 与 SQLite 的
     ``on_conflict_do_update(index_elements=, set_=)`` 接口一致，只需挑对
     insert 构造器；``.excluded`` 两者同名。"""
-    return _pg_insert if session.get_bind().dialect.name == "postgresql" else _sqlite_insert
+    return (
+        _pg_insert
+        if session.get_bind().dialect.name == "postgresql"
+        else _sqlite_insert
+    )
 
 
 def is_postgresql(session: Session) -> bool:

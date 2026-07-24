@@ -49,6 +49,7 @@ from blade_agent.server.deps import (
     get_registry_pat_for_user,
     get_sandbox_port_pool,
     get_session_access_host_store,
+    get_session_runtime_index,
     get_session_service_route_store,
     get_user_db,
 )
@@ -67,7 +68,10 @@ from blade_agent.server.socket_schemas import (
     SessionSubscribeBatch,
     SessionUnsubscribe,
 )
-from blade_agent.server.workspace_watchers import WorkspaceWatcherRegistry
+from blade_agent.server.workspace_watchers import (
+    WorkspaceWatcherRegistry,
+    set_active_workspace_watcher_registry,
+)
 
 log = logging.getLogger(__name__)
 _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
@@ -496,6 +500,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             (shared_session := get_engine().get_session(sid)) and shared_session.shared
         ),
     )
+    set_active_workspace_watcher_registry(workspace_watchers)
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
@@ -720,8 +725,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session = engine.get_session(session_id)
         if session is not None:
             await asyncio.to_thread(ensure_session_user_home, engine, session)
+        runtime_binding = get_session_runtime_index().get(session_id)
         workspace_path = engine.get_session_sandbox(session_id)
-        if isinstance(workspace_path, Path):
+        if (
+            isinstance(workspace_path, Path)
+            and (
+                runtime_binding is None
+                or runtime_binding.runtime_type != "daemon"
+            )
+        ):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         if not is_running and payload.resume:
             terminal = _recent_raw_terminal_events.get(session_id)

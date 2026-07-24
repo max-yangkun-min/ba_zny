@@ -19,6 +19,7 @@ from .search import SearchToolProvider
 from .skill import SkillKernel
 from .skill_read import SkillReadToolProvider
 from .webfetch import JinaWebFetchProvider
+from .workspace import WorkspaceToolProvider
 
 __all__ = [
     "BashToolProvider",
@@ -32,6 +33,7 @@ __all__ = [
     "SubmitResultToolProvider",
     "build_submit_result_spec",
     "JinaWebFetchProvider",
+    "WorkspaceToolProvider",
     "LangChainToolAdapter",
     "DynamicToolEntry",
     "MutableLoopToolRegistry",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from blade_agent.core.protocols.execution import BackgroundTaskManager
@@ -156,3 +157,16 @@ class EngineBackgroundMixin:
                 else None
             ),
         }
+
+    async def stop_all_background_tasks(self, session_id: str) -> None:
+        """Stop every background command owned by one session."""
+        manager = self._get_bg_manager(session_id)
+        if manager is None:
+            return
+        task_ids = [
+            str(task.get("id") or task.get("task_id") or "").strip()
+            for task in manager.list_tasks()
+        ]
+        await asyncio.gather(
+            *(manager.stop(task_id) for task_id in task_ids if task_id),
+        )

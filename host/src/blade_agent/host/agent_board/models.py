@@ -32,14 +32,20 @@ class AgentBoardProject:
     user_id: str
     name: str
     description: str
-    dir_path: str
+    workspace_path: str
     create_mode: str  # "blank" | "local"
     status: str  # "running" | "pending" | "stopped"
     created_at: str
     updated_at: str
-    code_source: str = "local_git"  # "gitea" | "local_git"
-    source_repo_url: str = ""  # 迁移记录；切换后仍保留原 Gitea URL
     is_favorite: bool = False
+
+
+@dataclass(frozen=True)
+class AgentBoardProjectRuntime:
+    project_id: int
+    runtime_type: str
+    daemon_id: str | None
+    bound_at: str
 
 
 @dataclass
@@ -98,3 +104,4 @@ class AgentBoardTask:
     origin_session_id: str | None
     created_at: str
     updated_at: str
+    execution_json: str = "{}"

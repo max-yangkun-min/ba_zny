@@ -137,7 +137,7 @@ async function executeImport(
 ): Promise<{ project_id: number }> {
   const formData = new FormData()
   formData.append("file", file)
-  formData.append("dir_path", dirPath)
+  formData.append("workspace_path", dirPath)
   if (wsDirMapping && Object.keys(wsDirMapping).length > 0) {
     formData.append("workspace_dir_mapping", JSON.stringify(wsDirMapping))
   }

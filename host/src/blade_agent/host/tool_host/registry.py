@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -12,6 +13,22 @@ from blade_agent.core.protocols.tool_host import ToolProvider
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolCallContext, ToolResult, ToolSpec
 
 _OPENAI_FUNCTION_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+async def _call_provider(
+    provider: ToolProvider,
+    local_name: str,
+    arguments: dict[str, Any],
+    context: ToolCallContext,
+) -> ToolResult:
+    activate = getattr(provider, "activate_session", None)
+    scope = (
+        activate(context.session_id)
+        if callable(activate)
+        else nullcontext()
+    )
+    with scope:
+        return await provider.call_tool(local_name, arguments, context=context)
 
 
 def llm_visible_tool_name(runtime_name: str) -> str:
@@ -226,7 +243,9 @@ class ToolRegistry:
                 ),
                 is_error=True,
             )
-        return await entry.provider.call_tool(entry.local_name, arguments, context=context)
+        return await _call_provider(
+            entry.provider, entry.local_name, arguments, context
+        )
 
     def subset(
         self,
@@ -424,7 +443,9 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
     ) -> ToolResult:
         entry = self._dynamic_tools.get(tool_name)
         if entry is not None:
-            return await entry.provider.call_tool(entry.local_name, arguments, context=context)
+            return await _call_provider(
+                entry.provider, entry.local_name, arguments, context
+            )
         return await self._base.call_tool(tool_name, arguments, context=context)
 
     def subset(

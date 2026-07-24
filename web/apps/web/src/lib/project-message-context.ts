@@ -21,7 +21,6 @@ export function prependProjectContextToMessage(
     ...(projectId ? [`项目 ID：${projectId}`] : []),
     `项目名称：${name}`,
     `项目描述：${description}`,
-    ...(project?.id ? [`本地代码源：file:///root/projects/.repos/p-${project.id}.git`] : []),
   ].join("\n")
 
   const prefixPart: MessageContentPart = { type: "text", text: projectContext }

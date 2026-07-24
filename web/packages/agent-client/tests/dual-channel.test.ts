@@ -223,4 +223,44 @@ describe("平台注入消息的展示内容", () => {
 
     expect(turns[0]?.blocks).toEqual([{ type: "text", content: "用户输入" }])
   })
+
+  it("工作目录切换的流式与历史通知内容一致", async () => {
+    const change = {
+      from: "/root/智能助手工作空间/s1",
+      to: "/root/projects/customer-portal",
+      copy_current_files: true,
+      source: "tool:CD",
+      tool_call_id: "call_cd",
+      files_copied: 3,
+    }
+    const updates = new ClientProjectionBuilder().processBatch([
+      {
+        type: "workspace:changed",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "call_cd",
+          function: { name: "CD" },
+          workspace_change: change,
+        },
+      },
+    ])
+    const streamed = updates.find((update) => update.kind === "upsert")
+    if (!streamed || streamed.kind !== "upsert") {
+      throw new Error("missing streamed workspace notification")
+    }
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: streamed.turn.turn_id,
+        kind: "workspace_change",
+        loop_name: "root",
+        data: change,
+      },
+    ] as never)[0]
+
+    expect(streamed.turn.blocks).toEqual(historical?.blocks)
+    expect(streamed.turn.kind).toBe(historical?.kind)
+    expect(streamed.turn.status).toBe(historical?.status)
+  })
 })

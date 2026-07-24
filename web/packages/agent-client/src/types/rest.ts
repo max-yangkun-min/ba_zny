@@ -1351,7 +1351,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/ls/{dir_path}": {
+    "/api/sessions/{session_id}/ls/{workspace_path}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1362,7 +1362,7 @@ export interface paths {
          * List Dir
          * @description List files in a directory under a session's sandbox.
          */
-        get: operations["list_dir_api_sessions__session_id__ls__dir_path__get"];
+        get: operations["list_dir_api_sessions__session_id__ls__workspace_path__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1411,7 +1411,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/upload/{dir_path}": {
+    "/api/sessions/{session_id}/upload/{workspace_path}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1424,7 +1424,7 @@ export interface paths {
          * Upload Files
          * @description Upload files to a directory under a session's sandbox.
          */
-        post: operations["upload_files_api_sessions__session_id__upload__dir_path__post"];
+        post: operations["upload_files_api_sessions__session_id__upload__workspace_path__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1550,7 +1550,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/download-dir/{dir_path}": {
+    "/api/sessions/{session_id}/download-dir/{workspace_path}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1561,7 +1561,7 @@ export interface paths {
          * Download Dir
          * @description Download a directory as a zip archive.
          */
-        get: operations["download_dir_api_sessions__session_id__download_dir__dir_path__get"];
+        get: operations["download_dir_api_sessions__session_id__download_dir__workspace_path__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3989,7 +3989,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent-board/ls/{dir_path}": {
+    "/api/agent-board/workspace-runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Runtime */
+        get: operations["get_workspace_runtime_api_agent_board_workspace_runtime_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/pick-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pick Directory */
+        post: operations["pick_directory_api_agent_board_pick_directory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/ls/{workspace_path}": {
         parameters: {
             query?: never;
             header?: never;
@@ -4000,7 +4034,7 @@ export interface paths {
          * List Dir
          * @description List directories (and files) under a path on the user's cloud PC.
          */
-        get: operations["list_dir_api_agent_board_ls__dir_path__get"];
+        get: operations["list_dir_api_agent_board_ls__workspace_path__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4083,7 +4117,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent-board/projects/{project_id}/sync-repo": {
+    "/api/agent-board/projects/from-session": {
         parameters: {
             query?: never;
             header?: never;
@@ -4092,15 +4126,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sync Project Repo */
-        post: operations["sync_project_repo_api_agent_board_projects__project_id__sync_repo_post"];
+        /** Create Project From Session */
+        post: operations["create_project_from_session_api_agent_board_projects_from_session_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/agent-board/projects/{project_id}/migrate-to-local-git": {
+    "/api/agent-board/projects/import-local": {
         parameters: {
             query?: never;
             header?: never;
@@ -4109,8 +4143,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Migrate Project To Local Git */
-        post: operations["migrate_project_to_local_git_api_agent_board_projects__project_id__migrate_to_local_git_post"];
+        /** Import Local Project */
+        post: operations["import_local_project_api_agent_board_projects_import_local_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/projects/import-git": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Git Project */
+        post: operations["import_git_project_api_agent_board_projects_import_git_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4400,142 +4451,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent-board/projects/{project_id}/bootstrap": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bootstrap Project */
-        post: operations["bootstrap_project_api_agent_board_projects__project_id__bootstrap_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/export-git": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Export Project Main */
-        get: operations["export_project_main_api_agent_board_projects__project_id__export_git_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Project Changes */
-        get: operations["list_project_changes_api_agent_board_projects__project_id__changes_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes/{task_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Project Change */
-        get: operations["get_project_change_api_agent_board_projects__project_id__changes__task_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes/{task_id}/diff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Project Change Diff */
-        get: operations["get_project_change_diff_api_agent_board_projects__project_id__changes__task_id__diff_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes/{task_id}/merge": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Request Project Change Merge */
-        post: operations["request_project_change_merge_api_agent_board_projects__project_id__changes__task_id__merge_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes/{task_id}/close": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Close Project Change */
-        post: operations["close_project_change_api_agent_board_projects__project_id__changes__task_id__close_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-board/projects/{project_id}/changes/{task_id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Restore Project Change */
-        post: operations["restore_project_change_api_agent_board_projects__project_id__changes__task_id__restore_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agent-board/projects/{project_id}/file-ops": {
         parameters: {
             query?: never;
@@ -4545,6 +4460,26 @@ export interface paths {
         };
         /** List Project File Ops */
         get: operations["list_project_file_ops_api_agent_board_projects__project_id__file_ops_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/projects/{project_id}/dirs/{dir_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Project Dir
+         * @description List a project directory through the runtime bound to that project.
+         */
+        get: operations["list_project_dir_api_agent_board_projects__project_id__dirs__dir_path__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5174,15 +5109,15 @@ export interface components {
             /** File */
             file: string;
         };
-        /** Body_upload_files_api_sessions__session_id__upload__dir_path__post */
-        Body_upload_files_api_sessions__session_id__upload__dir_path__post: {
+        /** Body_upload_files_api_sessions__session_id__upload__post */
+        Body_upload_files_api_sessions__session_id__upload__post: {
             /** Files */
             files?: string[] | null;
             /** Paths */
             paths?: string | null;
         };
-        /** Body_upload_files_api_sessions__session_id__upload__post */
-        Body_upload_files_api_sessions__session_id__upload__post: {
+        /** Body_upload_files_api_sessions__session_id__upload__workspace_path__post */
+        Body_upload_files_api_sessions__session_id__upload__workspace_path__post: {
             /** Files */
             files?: string[] | null;
             /** Paths */
@@ -5210,13 +5145,6 @@ export interface components {
             args?: {
                 [key: string]: unknown;
             };
-        };
-        /** ChangeRevisionRequest */
-        ChangeRevisionRequest: {
-            /** Revision */
-            revision: number;
-            /** Head Sha */
-            head_sha: string;
         };
         /** CheckoutRequest */
         CheckoutRequest: {
@@ -5416,6 +5344,13 @@ export interface components {
              * @default false
              */
             architecture_ai_assist: boolean;
+        };
+        /** CreateProjectFromSessionRequest */
+        CreateProjectFromSessionRequest: {
+            /** Session Id */
+            session_id: string;
+            /** Path */
+            path: string;
         };
         /** CreateQuickScenarioRequest */
         CreateQuickScenarioRequest: {
@@ -5617,6 +5552,38 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** ImportGitProjectRequest */
+        ImportGitProjectRequest: {
+            /** Repo Url */
+            repo_url: string;
+            /** Parent Path */
+            parent_path: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+        };
+        /** ImportLocalProjectRequest */
+        ImportLocalProjectRequest: {
+            /** Workspace Path */
+            workspace_path: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
         };
         /** KeyResponse */
         KeyResponse: {
@@ -5888,6 +5855,14 @@ export interface components {
             thinkingAvailable: boolean;
             /** Models */
             models?: components["schemas"]["ModelOption"][];
+        };
+        /** PickDirectoryRequest */
+        PickDirectoryRequest: {
+            /**
+             * Initial Path
+             * @default
+             */
+            initial_path: string;
         };
         /** PinSessionRequest */
         PinSessionRequest: {
@@ -6750,6 +6725,8 @@ export interface components {
              * @default false
              */
             clear_biz_role_id: boolean;
+            /** Origin Session Id */
+            origin_session_id?: string | null;
         };
         /** UpdateInstanceRequest */
         UpdateInstanceRequest: {
@@ -8499,7 +8476,9 @@ export interface operations {
     };
     delete_session_api_sessions__session_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                delete_workspace?: boolean;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -9426,13 +9405,13 @@ export interface operations {
             };
         };
     };
-    list_dir_api_sessions__session_id__ls__dir_path__get: {
+    list_dir_api_sessions__session_id__ls__workspace_path__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 session_id: string;
-                dir_path: string;
+                workspace_path: string;
             };
             cookie?: never;
         };
@@ -9461,7 +9440,7 @@ export interface operations {
     list_dir_api_sessions__session_id__ls__get: {
         parameters: {
             query?: {
-                dir_path?: string;
+                workspace_path?: string;
             };
             header?: never;
             path: {
@@ -9494,7 +9473,7 @@ export interface operations {
     list_dir_api_sessions__session_id__ls_get: {
         parameters: {
             query?: {
-                dir_path?: string;
+                workspace_path?: string;
             };
             header?: never;
             path: {
@@ -9524,19 +9503,19 @@ export interface operations {
             };
         };
     };
-    upload_files_api_sessions__session_id__upload__dir_path__post: {
+    upload_files_api_sessions__session_id__upload__workspace_path__post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 session_id: string;
-                dir_path: string;
+                workspace_path: string;
             };
             cookie?: never;
         };
         requestBody?: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload__dir_path__post"];
+                "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload__workspace_path__post"];
             };
         };
         responses: {
@@ -9563,7 +9542,7 @@ export interface operations {
     upload_files_api_sessions__session_id__upload__post: {
         parameters: {
             query?: {
-                dir_path?: string;
+                workspace_path?: string;
             };
             header?: never;
             path: {
@@ -9600,7 +9579,7 @@ export interface operations {
     upload_files_api_sessions__session_id__upload_post: {
         parameters: {
             query?: {
-                dir_path?: string;
+                workspace_path?: string;
             };
             header?: never;
             path: {
@@ -9839,13 +9818,13 @@ export interface operations {
             };
         };
     };
-    download_dir_api_sessions__session_id__download_dir__dir_path__get: {
+    download_dir_api_sessions__session_id__download_dir__workspace_path__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 session_id: string;
-                dir_path: string;
+                workspace_path: string;
             };
             cookie?: never;
         };
@@ -15531,12 +15510,65 @@ export interface operations {
             };
         };
     };
-    list_dir_api_agent_board_ls__dir_path__get: {
+    get_workspace_runtime_api_agent_board_workspace_runtime_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    pick_directory_api_agent_board_pick_directory_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PickDirectoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dir_api_agent_board_ls__workspace_path__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                dir_path: string;
+                workspace_path: string;
             };
             cookie?: never;
         };
@@ -15761,16 +15793,18 @@ export interface operations {
             };
         };
     };
-    sync_project_repo_api_agent_board_projects__project_id__sync_repo_post: {
+    create_project_from_session_api_agent_board_projects_from_session_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                project_id: number;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectFromSessionRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -15792,16 +15826,51 @@ export interface operations {
             };
         };
     };
-    migrate_project_to_local_git_api_agent_board_projects__project_id__migrate_to_local_git_post: {
+    import_local_project_api_agent_board_projects_import_local_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                project_id: number;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportLocalProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_git_project_api_agent_board_projects_import_git_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportGitProjectRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -16519,270 +16588,6 @@ export interface operations {
             };
         };
     };
-    bootstrap_project_api_agent_board_projects__project_id__bootstrap_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_project_main_api_agent_board_projects__project_id__export_git_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_project_changes_api_agent_board_projects__project_id__changes_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_project_change_api_agent_board_projects__project_id__changes__task_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_project_change_diff_api_agent_board_projects__project_id__changes__task_id__diff_get: {
-        parameters: {
-            query: {
-                revision: number;
-                head_sha: string;
-            };
-            header?: never;
-            path: {
-                project_id: number;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    request_project_change_merge_api_agent_board_projects__project_id__changes__task_id__merge_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChangeRevisionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    close_project_change_api_agent_board_projects__project_id__changes__task_id__close_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChangeRevisionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    restore_project_change_api_agent_board_projects__project_id__changes__task_id__restore_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                task_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_project_file_ops_api_agent_board_projects__project_id__file_ops_get: {
         parameters: {
             query?: {
@@ -16791,6 +16596,38 @@ export interface operations {
             header?: never;
             path: {
                 project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_dir_api_agent_board_projects__project_id__dirs__dir_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                dir_path: string;
             };
             cookie?: never;
         };

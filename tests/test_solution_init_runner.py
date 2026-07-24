@@ -41,17 +41,29 @@ async def test_solution_init_defaults_to_absolute_workspace_cwd(tmp_path: Path) 
     init_dir.mkdir(parents=True)
     init_script = init_dir / "run.sh"
     init_script.write_text("#!/usr/bin/env bash\necho init\n", encoding="utf-8")
+    staged_solution_dir = tmp_path / "runtime" / "solution"
 
     runner = _FakeRunner()
     await init_runner.run(
         init_script=init_script,
         workspace_dir=workspace_dir,
         solution_dir=solution_dir,
+        staged_solution_dir=staged_solution_dir,
+        staged_solution_runtime_dir="/root/.blade/runtime/session-1/solution",
         command_runner=runner,
     )
 
     assert len(runner.calls) == 1
     assert runner.calls[0]["cwd"] == str(workspace_dir)
+    assert runner.calls[0]["command"] == (
+        "bash /root/.blade/runtime/session-1/solution/init/run.sh"
+    )
+    assert runner.calls[0]["env"] == {
+        "WORKSPACE_DIR": ".",
+        "SOLUTION_DIR": "/root/.blade/runtime/session-1/solution",
+    }
+    assert staged_solution_dir.joinpath("init/run.sh").is_file()
+    assert not (workspace_dir / ".agent").exists()
 
 
 @pytest.mark.asyncio
@@ -63,12 +75,15 @@ async def test_solution_init_supports_relative_cwd_override(tmp_path: Path) -> N
     init_dir.mkdir(parents=True)
     init_script = init_dir / "run.sh"
     init_script.write_text("#!/usr/bin/env bash\necho init\n", encoding="utf-8")
+    staged_solution_dir = tmp_path / "runtime" / "solution"
 
     runner = _FakeRunner()
     await init_runner.run(
         init_script=init_script,
         workspace_dir=workspace_dir,
         solution_dir=solution_dir,
+        staged_solution_dir=staged_solution_dir,
+        staged_solution_runtime_dir="/root/.blade/runtime/session-1/solution",
         command_runner=runner,
         cwd=".",
     )

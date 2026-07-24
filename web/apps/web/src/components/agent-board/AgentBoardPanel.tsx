@@ -32,7 +32,7 @@ interface AgentBoardProjectBoardProject {
   id: number
   name: string
   description: string
-  dir_path: string
+  workspace_path: string
 }
 
 interface AgentBoardAgentConfig {

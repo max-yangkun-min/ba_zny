@@ -168,9 +168,10 @@ async def test_engine_assembles_services_and_delegates_chat(
         "builtin",
         "bash",
         "file_ops",
-        "fork",
-        "skill",
-    }
+            "fork",
+            "skill",
+            "workspace",
+        }
 
 
 @pytest.mark.asyncio
@@ -313,6 +314,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
+        workspace_display_path=lambda session_id: str(tmp_path),
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),
@@ -424,6 +426,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
+        workspace_display_path=lambda session_id: str(tmp_path),
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),

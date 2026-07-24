@@ -17,7 +17,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import {
   ArrowUpRight,
-  ArrowRightLeft,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
@@ -37,8 +36,8 @@ import {
   Upload,
   X,
 } from "lucide-react"
-import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
+import { WorkspaceImportDialog } from "./WorkspaceImportDialog"
 import {
   isHiddenProjectHistoryTurn,
   isSystemGeneratedPrompt,
@@ -58,17 +57,12 @@ interface AppDevProject {
   id: number
   name: string
   description: string
-  dir_path: string
+  workspace_path: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
   is_favorite: boolean
-  code_source: "gitea" | "local_git"
   initialization_session_id?: string
-}
-
-interface MigrationResult {
-  message: string
 }
 
 interface AppDevTask {
@@ -122,12 +116,11 @@ function toProject(raw: unknown): AppDevProject | null {
     id,
     name: toText(item.name) || `项目 ${id}`,
     description: toText(item.description),
-    dir_path: toText(item.dir_path),
+    workspace_path: toText(item.workspace_path),
     status: status === "running" || status === "stopped" ? status : "pending",
     created_at: toText(item.created_at),
     updated_at: toText(item.updated_at),
     is_favorite: item.is_favorite === true || item.is_favorite === 1,
-    code_source: item.code_source === "gitea" ? "gitea" : "local_git",
     initialization_session_id: toText(item.initialization_session_id) || undefined,
   }
 }
@@ -221,22 +214,6 @@ async function deleteProject(id: number): Promise<void> {
   if (!resp.ok) throw new Error("项目删除失败")
 }
 
-async function migrateProject(id: number): Promise<MigrationResult> {
-  const resp = await apiFetchResponse(`${API}/projects/${id}/migrate-to-local-git`, {
-    method: "POST",
-  })
-  const payload = await resp.json().catch(() => null)
-  if (!resp.ok) {
-    const detail = payload?.detail
-    throw new Error(
-      typeof detail === "string"
-        ? detail
-        : detail?.message || "迁移失败，请检查原代码库连接后重试",
-    )
-  }
-  return payload
-}
-
 async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppDevProject> {
   const resp = await apiFetchResponse(`${API}/projects/${id}/favorite`, {
     method: isFavorite ? "PUT" : "DELETE",
@@ -320,16 +297,6 @@ function readDroppedFile(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => {
     entry.file(resolve, reject)
   })
-}
-
-function projectDeleteDirLabel(dirPath: string) {
-  const normalized = dirPath.replace(/\\/g, "/")
-  if (normalized === "/root" || normalized.startsWith("/root/")) return normalized
-  return normalized.startsWith("/") ? `/root${normalized}` : `/root/${normalized}`
-}
-
-function sessionWorkspaceDeleteDirLabel(sessionId: string) {
-  return `/root/智能助手工作空间/${sessionId}`
 }
 
 function readDroppedDirectory(entry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
@@ -441,7 +408,7 @@ function buildUploadedFileEntries(files: File[]): UploadedFileEntry[] {
 }
 
 function projectSlug(project: AppDevProject) {
-  const folder = project.dir_path.split("/").filter(Boolean).at(-1)
+  const folder = project.workspace_path.split("/").filter(Boolean).at(-1)
   return folder || `project-${project.id}`
 }
 
@@ -869,23 +836,6 @@ export function AppDevPage() {
     return map
   }, [sidebarProjects, sidebarHistoryQueries])
 
-  const deletingProjectSessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", deletingProject?.id],
-    queryFn: () => fetchProjectSessions(deletingProject!.id),
-    enabled: Boolean(deletingProject),
-  })
-
-  const deletingProjectDirs = useMemo(() => {
-    if (!deletingProject) return []
-    const dirs = [
-      projectDeleteDirLabel(deletingProject.dir_path),
-      ...(deletingProjectSessionsQuery.data ?? []).map((session) =>
-        sessionWorkspaceDeleteDirLabel(session.session_id),
-      ),
-    ]
-    return Array.from(new Set(dirs))
-  }, [deletingProject, deletingProjectSessionsQuery.data])
-
   const projectName =
     projectNameInput.trim() || projectPromptTitle(projectRequirement).replace(/^新对话$/, "") || "新建项目"
   const resetCreateForm = useCallback(() => {
@@ -1018,17 +968,6 @@ export function AppDevPage() {
     },
   })
 
-  const migrationMutation = useMutation({
-    mutationFn: migrateProject,
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
-      toast.success(result.message)
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "迁移失败")
-    },
-  })
-
   const favoriteMutation = useMutation({
     mutationFn: (payload: { id: number; isFavorite: boolean }) =>
       setProjectFavorite(payload.id, payload.isFavorite),
@@ -1094,17 +1033,6 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
-  const startProjectMigration = useCallback(
-    (project: AppDevProject) => {
-      setOpenMenuProjectId(null)
-      if (window.confirm(`将「${project.name}」迁移到本地代码库？原 Gitea 仓库会保留。`)) {
-        migrationMutation.mutate(project.id)
-      }
-    },
-    [migrationMutation],
-  )
-
-
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === selectedTemplateId) ?? templates[0],
     [selectedTemplateId, templates],
@@ -1161,11 +1089,6 @@ export function AppDevPage() {
 
   const openProjectDefaultConversation = useCallback(
     async (projectId: number) => {
-      const project = projects.find((item) => item.id === projectId)
-      if (project?.code_source === "gitea") {
-        startProjectMigration(project)
-        return
-      }
       const latestItem = historyItemsByProjectId.get(projectId)?.[0]
       if (latestItem) {
         navigate(
@@ -1183,7 +1106,7 @@ export function AppDevPage() {
           : `/p/${projectId}/chat`,
       )
     },
-    [historyItemsByProjectId, navigate, projects, startProjectMigration],
+    [historyItemsByProjectId, navigate],
   )
 
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
@@ -1428,9 +1351,6 @@ export function AppDevPage() {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
                     }}
-                    onMigrate={() => {
-                      startProjectMigration(project)
-                    }}
                     onFavoriteToggle={() => {
                       setOpenMenuProjectId(null)
                       favoriteMutation.mutate({
@@ -1521,8 +1441,6 @@ export function AppDevPage() {
       {deletingProject ? (
         <DeleteProjectDialog
           project={deletingProject}
-          deleteDirs={deletingProjectDirs}
-          isLoadingDirs={deletingProjectSessionsQuery.isFetching}
           isPending={deleteMutation.isPending}
           onClose={() => setDeletingProject(null)}
           onConfirm={() => deleteMutation.mutate(deletingProject.id)}
@@ -1592,11 +1510,9 @@ function SoftwareFactoryTemplateCenter({
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
+  const [workspaceImportOpen, setWorkspaceImportOpen] = useState(false)
   const preparedTargetRef = useRef<{
-    projectId: number
-    project: AppDevProject
     sessionId: string
-    bootstrapStarted: boolean
   } | null>(null)
   const reviewProjects = projects
     .map((project) => ({
@@ -1615,31 +1531,18 @@ function SoftwareFactoryTemplateCenter({
     ) => {
       if (preparedTargetRef.current) return preparedTargetRef.current.sessionId
       const title = projectPromptTitle(draftText)
-      const pendingFiles = composerAttachments.flatMap((attachment) =>
-        attachment.status === "pending" && attachment.file ? [attachment.file] : [],
-      )
-      const targetProject = await createAppDevProject(
-        {
-          name: title,
-          description: draftText.trim(),
-          create_mode: "blank",
-          auto_name: true,
-          model: options?.model || undefined,
-          enable_thinking: options?.thinkingOverride,
-        },
-        pendingFiles.length > 0 ? pendingFiles : undefined,
-      )
-      if (!targetProject.initialization_session_id) {
-        await deleteProject(targetProject.id)
-        throw new Error("项目初始化会话创建失败")
-      }
-      const sessionId = targetProject.initialization_session_id
-      const bootstrapStarted = true
+      const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+        intent: title,
+        solution_id: APP_DEV_SOLUTION_ID,
+        biz_role_id: "default",
+        model: options?.model || undefined,
+        enable_thinking: options?.thinkingOverride,
+      })
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession(
         {
           id: sessionId,
-          intent: targetProject.name,
+          intent: title,
           status: "created",
           created_at: now,
           updated_at: now,
@@ -1650,15 +1553,10 @@ function SoftwareFactoryTemplateCenter({
         "executing",
       )
       useSessionStore.getState().setMode(sessionId, "executing")
-      preparedTargetRef.current = {
-        projectId: targetProject.id,
-        project: targetProject,
-        sessionId,
-        bootstrapStarted,
-      }
+      preparedTargetRef.current = { sessionId }
       return sessionId
     },
-    [composerAttachments],
+    [],
   )
 
   const handleComposerSend = useCallback(
@@ -1672,33 +1570,19 @@ function SoftwareFactoryTemplateCenter({
         const sessionId = options?.targetSessionId ?? await ensureFactorySession(plainText, options)
         const target = preparedTargetRef.current
         if (!target || target.sessionId !== sessionId) {
-          throw new Error("项目会话准备失败")
+          throw new Error("会话准备失败")
         }
-        markFactorySessionInitializing(sessionId)
-        if (!target.bootstrapStarted) {
-          const contextualMessage = prependProjectContextToMessage(
-            message,
-            target.project,
-            String(target.projectId),
-          )
-          getSocket().send(sessionId, contextualMessage, "executing", undefined, {
-            model: options?.model || undefined,
-            thinkingOverride: options?.thinkingOverride,
-          })
-        }
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] }),
-          queryClient.invalidateQueries({
-            queryKey: ["agent-board", "sessions", target.projectId],
-          }),
-        ])
-        navigate(`/p/${target.projectId}/chat/${sessionId}`)
+        getSocket().send(sessionId, message, "executing", undefined, {
+          model: options?.model || undefined,
+          thinkingOverride: options?.thinkingOverride,
+        })
+        navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
       } catch (error) {
         preparedTargetRef.current = null
         throw error instanceof Error ? error : new Error("创建项目对话失败")
       }
     },
-    [ensureFactorySession, navigate, queryClient],
+    [ensureFactorySession, navigate],
   )
 
   const ensureFactoryUploadSession = useCallback(
@@ -1707,9 +1591,7 @@ function SoftwareFactoryTemplateCenter({
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
     ) => {
       const sessionId = await ensureFactorySession(draftText, options)
-      return preparedTargetRef.current?.bootstrapStarted
-        ? { sessionId, pendingFilesHandled: true }
-        : sessionId
+      return sessionId
     },
     [ensureFactorySession],
   )
@@ -1754,6 +1636,14 @@ function SoftwareFactoryTemplateCenter({
         </div>
 
         <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setWorkspaceImportOpen(true)}
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
+          >
+            <FolderOpen size={15} />
+            导入已有项目
+          </button>
           {TEMPLATE_PROMPT_CHIPS.map((chip, index) => {
             const SceneIcon = [CalendarClock, CheckCircle2, ArrowUpRight][index % 3] ?? ArrowUpRight
             return (
@@ -1772,6 +1662,17 @@ function SoftwareFactoryTemplateCenter({
           })}
         </div>
 
+        {workspaceImportOpen ? (
+          <WorkspaceImportDialog
+            onClose={() => setWorkspaceImportOpen(false)}
+            onImported={async (project) => {
+              setWorkspaceImportOpen(false)
+              await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+              navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)
+            }}
+          />
+        ) : null}
+
         <div className="mt-14">
           <div className="mb-4 flex items-center justify-between gap-4">
             <h2 className="text-[19px] font-bold tracking-tight text-foreground">等待我处理</h2>
@@ -1789,7 +1690,7 @@ function SoftwareFactoryTemplateCenter({
                 <button
                   key={project.id}
                   type="button"
-                  onClick={() => navigate(`/p/${project.id}/changes`)}
+                  onClick={() => navigate(`/p/${project.id}/tasks?view=list`)}
                   className="group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
                 >
                   <span className="flex w-full items-start gap-3">
@@ -2710,7 +2611,6 @@ function ProjectCard({
   onRename,
   onExportGit,
   onInfo,
-  onMigrate,
   onFavoriteToggle,
   onDelete,
 }: {
@@ -2723,7 +2623,6 @@ function ProjectCard({
   onRename: () => void
   onExportGit: () => void
   onInfo: () => void
-  onMigrate: () => void
   onFavoriteToggle: () => void
   onDelete: () => void
 }) {
@@ -2787,12 +2686,6 @@ function ProjectCard({
                 <Info size={14} />
                 信息
               </DropdownMenuItem>
-              {project.code_source === "gitea" ? (
-                <DropdownMenuItem onSelect={onMigrate}>
-                  <ArrowRightLeft size={14} />
-                  迁移到本地代码库
-                </DropdownMenuItem>
-              ) : null}
               <DropdownMenuItem onSelect={onFavoriteToggle}>
                 <Star size={14} fill={project.is_favorite ? "currentColor" : "none"} />
                 {project.is_favorite ? "取消收藏" : "收藏项目"}
@@ -3199,15 +3092,11 @@ function EditProjectDialog({
 
 function DeleteProjectDialog({
   project,
-  deleteDirs,
-  isLoadingDirs,
   isPending,
   onClose,
   onConfirm,
 }: {
   project: AppDevProject
-  deleteDirs: string[]
-  isLoadingDirs: boolean
   isPending: boolean
   onClose: () => void
   onConfirm: () => void
@@ -3234,27 +3123,11 @@ function DeleteProjectDialog({
         </button>
         <h2 className="text-2xl font-semibold tracking-normal text-foreground">删除项目</h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
-          删除后会移除「{project.name}」及其云电脑上的文件目录，此操作不可撤销。
+          删除后会移除「{project.name}」的项目记录、会话和看板任务。
+          工作目录中的文件会原样保留。
         </p>
-        <div className="mt-5 rounded-xl border border-red-200 bg-red-50/70 p-4 dark:border-red-900/70 dark:bg-red-950/25">
-          <div className="text-sm font-semibold text-red-950 dark:text-red-100">将删除以下文件夹</div>
-          {isLoadingDirs ? (
-            <div className="mt-3 flex items-center gap-2 text-sm text-red-900/70 dark:text-red-100/70">
-              <Loader2 size={15} className="animate-spin" />
-              正在读取关联会话...
-            </div>
-          ) : (
-            <ul className="mt-3 max-h-36 space-y-2 overflow-auto text-sm text-red-950 dark:text-red-100">
-              {deleteDirs.map((dir) => (
-                <li
-                  key={dir}
-                  className="rounded-md border border-red-200/80 bg-white/75 px-3 py-2 font-mono text-[13px] leading-5 dark:border-red-900/70 dark:bg-red-950/30"
-                >
-                  {dir}
-                </li>
-              ))}
-            </ul>
-          )}
+        <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm leading-6 text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/25 dark:text-emerald-100">
+          保留工作目录：<span className="font-mono">{project.workspace_path}</span>
         </div>
 
         <div className="mt-7 flex justify-end gap-3">
@@ -3363,19 +3236,12 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
           ) : null}
 
           <div className="mt-5 space-y-3 text-sm">
-            <InfoRow label="工作目录" value={project.dir_path} />
+            <InfoRow label="工作目录" value={project.workspace_path} />
             <InfoRow label="状态" value={project.status === "running" ? "运行中" : project.status === "pending" ? "待启动" : "已停止"} />
             <InfoRow label="创建时间" value={new Date(project.created_at).toLocaleString("zh-CN")} />
             <InfoRow label="更新时间" value={new Date(project.updated_at).toLocaleString("zh-CN")} />
 
-            <InfoRow
-              label="代码源"
-              value={
-                project.code_source === "gitea"
-                  ? "原 Gitea 代码库（待迁移）"
-                  : `本地 Git · ${projectSlug(project)}`
-              }
-            />
+            <InfoRow label="项目标识" value={projectSlug(project)} />
           </div>
 
           {/* 会话列表 */}

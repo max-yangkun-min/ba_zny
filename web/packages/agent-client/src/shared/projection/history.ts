@@ -8,6 +8,7 @@ import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
   buildCompactionTurn,
+  buildSystemNotificationTurn,
   setToolCallStatus,
 } from "./helpers"
 
@@ -83,6 +84,30 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
 
     if (kind === "mode_change") {
       turns.push(markerTurn(id, ++sequence, loopId, "mode_change", entry.data ?? {}))
+    } else if (kind === "workspace_change") {
+      const change = isRecord(entry.data) ? entry.data : {}
+      const source = stringOrNull(change.source) ?? ""
+      const projectName = stringOrNull(change.project_name) ?? ""
+      const fromPath = stringOrNull(change.from) ?? ""
+      const toPath = stringOrNull(change.to) ?? ""
+      const filesCopied =
+        typeof change.files_copied === "number" ? change.files_copied : 0
+      turns.push(
+        buildSystemNotificationTurn(
+          ++sequence,
+          id,
+          loopId,
+          "workspace_change",
+          "done",
+          source === "cli:blade" && projectName
+            ? `项目「${projectName}」已创建`
+            : "工作目录已切换",
+          source === "cli:blade" && projectName
+            ? `${filesCopied > 0 ? `已复制 ${filesCopied} 项当前文件。` : "已原地使用当前文件夹。"} 后续工作将在 ${toPath} 进行。`
+            : `工作目录已从 ${fromPath} 切换到 ${toPath}。后续工作将在新目录进行。`,
+          { ...change },
+        ),
+      )
     } else if (kind === "plan_status") {
       const data = entry.data ?? {}
       turns.push(

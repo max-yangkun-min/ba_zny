@@ -882,6 +882,44 @@ async def test_drop_cached_runtime_disconnects_sandbox_client(tmp_path: Path) ->
     assert "session-a" not in runtime._runtimes
 
 
+def test_rebind_cached_runtime_preserves_runtime_and_background_tracker(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    original = workspace / "session-a"
+    changed = workspace / "project"
+    original.mkdir(parents=True)
+    changed.mkdir()
+    current_root = original
+    current_display = "/root/智能助手工作空间/session-a"
+    provider = fake_runtime_provider(original)
+
+    def rebind_provider(root: Path, workspace_path: str) -> None:
+        provider._root = root  # type: ignore[attr-defined]
+        provider.CONTAINER_SESSION_DIR = workspace_path
+
+    provider.rebind_workspace = rebind_provider  # type: ignore[attr-defined]
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda _sid: current_root,
+        workspace_display_resolver=lambda _sid: current_display,
+        sandbox_provider_factory=lambda _root, _sid: provider,
+    )
+    local_runtime = runtime.runtime_for_session("session-a")
+    background_manager = local_runtime.background_manager
+
+    current_root = changed
+    current_display = "/root/projects/portal"
+    rebound = runtime.rebind_cached_runtime("session-a")
+
+    assert rebound is True
+    assert runtime.runtime_for_session("session-a") is local_runtime
+    assert local_runtime.background_manager is background_manager
+    assert local_runtime.workspace_root == changed
+    assert provider.root == changed
+    assert provider.CONTAINER_SESSION_DIR == "/root/projects/portal"
+
+
 @pytest.mark.asyncio
 async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"

@@ -10,15 +10,15 @@ import (
 )
 
 type kanbanProject struct {
-	ID          int    `json:"id"`
-	UserID      string `json:"user_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	DirPath     string `json:"dir_path"`
-	CreateMode  string `json:"create_mode"`
-	Status      string `json:"status"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	ID            int    `json:"id"`
+	UserID        string `json:"user_id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	WorkspacePath string `json:"workspace_path"`
+	CreateMode    string `json:"create_mode"`
+	Status        string `json:"status"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 func newKanbanProjectCmd() *cobra.Command {
@@ -93,7 +93,7 @@ func renderKanbanProject(data any) string {
 	fmt.Fprintf(&b, "看板项目 #%d\n", project.ID)
 	format.PrependLabel(&b, "Name", project.Name)
 	format.PrependLabel(&b, "Status", project.Status)
-	format.PrependLabel(&b, "Local Git", fmt.Sprintf("file:///root/projects/.repos/p-%d.git", project.ID))
+	format.PrependLabel(&b, "Workspace", project.WorkspacePath)
 	format.PrependLabel(&b, "Created", project.CreatedAt)
 	format.PrependLabel(&b, "Updated", project.UpdatedAt)
 	if strings.TrimSpace(project.Description) != "" {
@@ -111,7 +111,5 @@ func renderKanbanProjectCurrent(data any) string {
 	}
 	var b strings.Builder
 	b.WriteString(renderKanbanProject(project))
-	b.WriteString("--\n")
-	fmt.Fprintf(&b, "Bootstrap: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id %d\n", project.ID)
 	return b.String()
 }

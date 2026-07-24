@@ -135,9 +135,12 @@ export function HomeSidebar() {
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
   }
 
-  async function handleConfirmDelete(session: SessionInfo) {
+  async function handleConfirmDelete(
+    session: SessionInfo,
+    deleteWorkspace: boolean,
+  ) {
     const wasActive = location === `/chat/${session.id}`
-    await deleteSessionAction(session.id)
+    await deleteSessionAction(session.id, { deleteWorkspace })
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
     if (wasActive) {
       navigate("/chat")
@@ -289,7 +292,9 @@ export function HomeSidebar() {
                           onDraftChange={setTitleDraft}
                           onSaveTitle={() => saveTitle(session)}
                           onTogglePin={() => handleTogglePin(session)}
-                          onConfirmDelete={() => handleConfirmDelete(session)}
+                          onConfirmDelete={(deleteWorkspace) =>
+                            handleConfirmDelete(session, deleteWorkspace)
+                          }
                         />
                       ))}
                     </div>

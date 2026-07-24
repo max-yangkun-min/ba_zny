@@ -79,7 +79,6 @@ from .routes import (
     scheduled_tasks,
     self_test,
     agent_board,
-    agent_board_changes,
     agent_board_favorites,
     agent_board_file_ops,
     agent_board_git,
@@ -278,6 +277,22 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         logger.info("startup background archive tmp cleanup finished")
     except Exception:
         logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+
+
+async def _run_startup_agent_board_recovery() -> None:
+    try:
+        from .routes.agent_board import recover_agent_board_task_workspaces
+
+        result = await recover_agent_board_task_workspaces()
+        logger.info(
+            "startup agent board recovery finished: "
+            "resumed=%d cleaned=%d reconciled=%d",
+            result["resumed"],
+            result["cleaned"],
+            result["reconciled"],
+        )
+    except Exception:
+        logger.warning("agent board recovery failed (non-fatal)", exc_info=True)
 
 
 async def _run_asset_cleanup(
@@ -558,6 +573,9 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
+        startup_agent_board_recovery_task = asyncio.create_task(
+            _run_startup_agent_board_recovery()
+        )
         await engine._network_monitor.start()
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
@@ -571,10 +589,6 @@ def create_app(
             _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
         )
         event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
-        local_git_task = asyncio.create_task(
-            agent_board_changes.run_local_git_worker(),
-            name="agent-board-local-git-worker",
-        )
         mark_lifespan_stage("background_tasks_start")
         logger.info(
             "[server startup ready] factory_ms=%.1f lifespan_ms=%.1f total_ms=%.1f",
@@ -586,11 +600,6 @@ def create_app(
         try:
             yield
         finally:
-            local_git_task.cancel()
-            try:
-                await local_git_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
             event_loop_lag_task.cancel()
             try:
                 await event_loop_lag_task
@@ -628,6 +637,11 @@ def create_app(
             startup_archive_tmp_cleanup_task.cancel()
             try:
                 await startup_archive_tmp_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_agent_board_recovery_task.cancel()
+            try:
+                await startup_agent_board_recovery_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             asset_cleanup_task.cancel()
@@ -815,7 +829,6 @@ def create_app(
     app.include_router(app_dev_templates.router)
     app.include_router(agent_board_favorites.router)
     app.include_router(agent_board.router)
-    app.include_router(agent_board_changes.router)
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)

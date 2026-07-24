@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +21,7 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.server.routes import agent_board_changes
+from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 from blade_agent.services.sandbox_port_pool import (
     DEFAULT_USER_BLOCK_SIZE,
     HOST_PORT_END,
@@ -29,6 +30,14 @@ from blade_agent.services.sandbox_port_pool import (
     SandboxPortPoolExhausted,
 )
 from auth_test_utils import get_current_auth_harness
+
+
+def _sandbox_runtime() -> ProjectRuntime:
+    return ProjectRuntime(
+        runtime_type="sandbox",
+        home_path="/root",
+        host_home=Path("/tmp"),
+    )
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -63,7 +72,9 @@ class _ExhaustedPortPool:
 def _assert_user_port_block(bindings: list[PortBinding]) -> None:
     assert len(bindings) == DEFAULT_USER_BLOCK_SIZE
     assert all(binding.host_port == binding.container_port for binding in bindings)
-    assert all(HOST_PORT_START <= binding.host_port <= HOST_PORT_END for binding in bindings)
+    assert all(
+        HOST_PORT_START <= binding.host_port <= HOST_PORT_END for binding in bindings
+    )
 
 
 @pytest.mark.asyncio
@@ -76,7 +87,7 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
         user_id="u1",
         name="Task Auto Run",
         description="",
-        dir_path="/root/task-auto-run",
+        workspace_path="/root/task-auto-run",
         create_mode="blank",
         status="running",
         created_at="2026-01-01T00:00:00+00:00",
@@ -103,12 +114,16 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
     class FakeStore:
         current_task = task
 
-        def get_for_user(self, project_id: int, user_id: str) -> AgentBoardProject | None:
+        def get_for_user(
+            self, project_id: int, user_id: str
+        ) -> AgentBoardProject | None:
             assert project_id == project.id
             assert user_id == "u1"
             return project
 
-        def update_task(self, task_id: int, project_id: int, **updates: object) -> AgentBoardTask:
+        def update_task(
+            self, task_id: int, project_id: int, **updates: object
+        ) -> AgentBoardTask:
             assert task_id == task.id
             assert project_id == project.id
             calls.append(("update_task", updates))
@@ -123,9 +138,18 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
         def add_session(self, **kwargs: object) -> None:
             calls.append(("add_session", kwargs))
 
+    class FakeSessionManager:
+        def clear_standalone_workspace_path(self, _session_id: str) -> None:
+            calls.append(("clear_workspace", _session_id))
+
     class FakeEngine:
+        session_manager = FakeSessionManager()
+
         def create_session(self, **kwargs: object) -> str:
             calls.append(("create_session", kwargs))
+            hook = kwargs["pre_workspace_hook"]
+            assert callable(hook)
+            hook("session-auto", Path("/unused"))
             return "session-auto"
 
     fake_store = FakeStore()
@@ -138,13 +162,34 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
     async def fake_run_task_headless(**kwargs: object) -> None:
         calls.append(("run_headless", kwargs))
 
+    def fake_bind_runtime(
+        session_id: str,
+        runtime: ProjectRuntime,
+    ) -> None:
+        calls.append(("bind_runtime", (session_id, runtime)))
+
     monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: fake_store)
     monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(
         agent_board_routes, "emit_board_task_changed", fake_emit_board_task_changed
     )
-    monkeypatch.setattr(agent_board_routes, "_run_task_headless", fake_run_task_headless)
-    monkeypatch.setattr(agent_board_routes, "resolve_bootstrap_model", lambda _user_id: None)
+    monkeypatch.setattr(
+        agent_board_routes, "_run_task_headless", fake_run_task_headless
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "bind_session_runtime_record",
+        fake_bind_runtime,
+    )
+    runtime = _sandbox_runtime()
+    monkeypatch.setattr(
+        agent_board_routes,
+        "project_runtime",
+        lambda *_args: runtime,
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "resolve_bootstrap_model", lambda _user_id: None
+    )
 
     await agent_board_routes._maybe_auto_run_task(project.id, task, "u1")
 
@@ -152,6 +197,12 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
     run_calls = [payload for name, payload in calls if name == "run_headless"]
     assert len(run_calls) == 1
     assert run_calls[0]["session_id"] == "session-auto"
+    assert run_calls[0]["initialize_solution"] is True
+    create_kwargs = next(payload for name, payload in calls if name == "create_session")
+    assert create_kwargs["workspace_path"] == project.workspace_path
+    assert create_kwargs["materialize_workspace"] is True
+    assert create_kwargs["defer_solution_init"] is True
+    assert ("bind_runtime", ("session-auto", runtime)) in calls
 
 
 @pytest.mark.asyncio
@@ -163,7 +214,7 @@ async def test_headless_task_prepares_task_branch_before_chat(
         user_id="u1",
         name="Task Repo",
         description="",
-        dir_path="/root/projects/p-7",
+        workspace_path="/root/projects/p-7",
         create_mode="blank",
         status="running",
         created_at="2026-01-01T00:00:00+00:00",
@@ -185,11 +236,32 @@ async def test_headless_task_prepares_task_branch_before_chat(
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )
-    prepared: list[tuple[int, str, str]] = []
+    prepared: list[int] = []
+    cleanup_order: list[str] = []
+    execution_order: list[str] = []
 
     class FakeEngine:
-        async def chat(self, *_args: object, **_kwargs: object) -> None:
-            assert prepared == [(project.id, "task-session", "task/4")]
+        def rebind_session_workspace(self, session_id: str) -> bool:
+            assert session_id == "task-session"
+            execution_order.append("rebind")
+            return True
+
+        async def run_deferred_solution_init(self, session_id: str) -> None:
+            assert session_id == "task-session"
+            execution_order.append("solution_init")
+
+        async def chat(self, *_args: object, **_kwargs: object) -> object:
+            assert prepared == [task.id]
+            execution_order.append("chat")
+            return SimpleNamespace(
+                structured_result={},
+                finish_reason="terminal_tool",
+                status="completed",
+            )
+
+        async def stop_all_background_tasks(self, session_id: str) -> None:
+            assert session_id == "task-session"
+            cleanup_order.append("stop_backgrounds")
 
     class FakeStore:
         def get(self, project_id: int) -> AgentBoardProject | None:
@@ -198,6 +270,9 @@ async def test_headless_task_prepares_task_branch_before_chat(
 
         def get_task(self, _task_id: int, _project_id: int) -> None:
             return None
+
+        def update_task(self, *_args: object, **_kwargs: object) -> AgentBoardTask:
+            return task
 
     class FakeSocket:
         async def emit(self, *_args: object, **_kwargs: object) -> None:
@@ -208,23 +283,47 @@ async def test_headless_task_prepares_task_branch_before_chat(
 
     background_sessions: dict[str, asyncio.Task[None]] = {}
 
-    async def fake_prepare(
-        item: AgentBoardProject, session_id: str, branch: str = "main"
-    ) -> dict[str, str]:
-        prepared.append((item.id, session_id, branch))
-        return {"branch": branch, "head_sha": "task-sha"}
+    def fake_prepare(**_kwargs: object) -> agent_board_routes.TaskWorkspace:
+        prepared.append(task.id)
+        execution_order.append("prepare")
+        return agent_board_routes.TaskWorkspace(
+            "shared", project.workspace_path, "not_git", project.workspace_path
+        )
 
     monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(agent_board_routes, "get_socketio_server", lambda: FakeSocket())
-    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: FakeStore())
+    monkeypatch.setattr(
+        agent_board_routes, "get_agent_board_store", lambda: FakeStore()
+    )
     monkeypatch.setattr(
         agent_board_routes, "create_socket_bridge", lambda *_args: FakeBridge()
     )
     monkeypatch.setattr(
         agent_board_routes, "get_background_sessions", lambda: background_sessions
     )
+    monkeypatch.setattr(agent_board_routes, "prepare_task_workspace", fake_prepare)
     monkeypatch.setattr(
-        agent_board_routes, "_prepare_project_session_repository", fake_prepare
+        agent_board_routes, "project_runtime", lambda *_args: _sandbox_runtime()
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_get_user_home_or_raise", lambda _user: Path("/tmp")
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_resolve_dir_path", lambda *_args: Path("/tmp/project")
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "enrich_task_handoff",
+        lambda workspace, **_kwargs: workspace,
+    )
+
+    def fake_cleanup(_workspace: object, **_kwargs: object) -> None:
+        cleanup_order.append("cleanup_worktree")
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "cleanup_task_workspace",
+        fake_cleanup,
     )
 
     await agent_board_routes._run_task_headless(
@@ -232,10 +331,13 @@ async def test_headless_task_prepares_task_branch_before_chat(
         task=task,
         message="do it",
         session_id="task-session",
+        initialize_solution=True,
     )
     await background_sessions["task-session"]
 
-    assert prepared == [(project.id, "task-session", "task/4")]
+    assert prepared == [task.id]
+    assert execution_order == ["prepare", "rebind", "solution_init", "chat"]
+    assert cleanup_order == ["stop_backgrounds", "cleanup_worktree"]
 
 
 @pytest.mark.asyncio
@@ -257,7 +359,7 @@ async def test_headless_task_prepare_failure_remains_retryable(
         user_id="u1",
         name="Task Repo",
         description="",
-        dir_path="/root/projects/p-7",
+        workspace_path="/root/projects/p-7",
         create_mode="blank",
         status="running",
         created_at="2026-01-01T00:00:00+00:00",
@@ -313,7 +415,7 @@ async def test_headless_task_prepare_failure_remains_retryable(
     class FakeBridge:
         chat_ended = True
 
-    async def fail_prepare(*_args: object, **_kwargs: object) -> None:
+    def fail_prepare(**_kwargs: object) -> None:
         raise RuntimeError("工作区不能快进")
 
     async def no_op_async(*_args: object, **_kwargs: object) -> None:
@@ -330,22 +432,31 @@ async def test_headless_task_prepare_failure_remains_retryable(
     monkeypatch.setattr(
         agent_board_routes, "get_background_sessions", lambda: background_sessions
     )
+    monkeypatch.setattr(agent_board_routes, "prepare_task_workspace", fail_prepare)
     monkeypatch.setattr(
-        agent_board_routes, "_prepare_project_session_repository", fail_prepare
+        agent_board_routes, "project_runtime", lambda *_args: _sandbox_runtime()
     )
-    monkeypatch.setattr(agent_board_routes, "sync_task_runtime_events", lambda _task: None)
+    monkeypatch.setattr(
+        agent_board_routes, "_get_user_home_or_raise", lambda _user: Path("/tmp")
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_resolve_dir_path", lambda *_args: Path("/tmp/project")
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "sync_task_runtime_events", lambda _task: None
+    )
     monkeypatch.setattr(
         agent_board_routes, "_settle_session_from_submit_result", lambda _task: None
     )
     monkeypatch.setattr(agent_board_routes, "emit_board_task_changed", no_op_async)
     monkeypatch.setattr(agent_board_routes, "notify_origin_session", no_op_async)
-    monkeypatch.setattr(agent_board_changes, "record_task_revision", lambda *_args: None)
 
     await agent_board_routes._run_task_headless(
         project_id=project.id,
         task=task,
         message="返工",
         session_id="task-session",
+        reset_on_prepare_failure=should_remove_session,
     )
     await background_sessions["task-session"]
     await asyncio.sleep(0)
@@ -365,7 +476,7 @@ def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) ->
         json={
             "name": "Ports",
             "description": "",
-            "dir_path": "/root/ports-app",
+            "workspace_path": "/root/ports-app",
             "create_mode": "blank",
         },
     )
@@ -385,7 +496,7 @@ def test_agent_board_task_auto_run_uses_shared_user_ports(
         json={
             "name": "Task Ports",
             "description": "",
-            "dir_path": "/root/task-ports-app",
+            "workspace_path": "/root/task-ports-app",
             "create_mode": "blank",
         },
     )
@@ -396,7 +507,9 @@ def test_agent_board_task_auto_run_uses_shared_user_ports(
     async def fake_run_task_headless(**kwargs: object) -> None:
         calls.append(kwargs)
 
-    monkeypatch.setattr(agent_board_routes, "_run_task_headless", fake_run_task_headless)
+    monkeypatch.setattr(
+        agent_board_routes, "_run_task_headless", fake_run_task_headless
+    )
 
     task_response = client.post(
         f"/api/agent-board/projects/{project_id}/board-tasks",
@@ -434,7 +547,7 @@ def test_agent_board_project_bootstrap_port_exhaustion_rolls_back_session(
         json={
             "name": "Exhausted",
             "description": "",
-            "dir_path": "/root/exhausted-app",
+            "workspace_path": "/root/exhausted-app",
             "create_mode": "blank",
         },
     )

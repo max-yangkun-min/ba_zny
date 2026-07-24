@@ -33,6 +33,8 @@ async def test_run_skips_missing_init_script(tmp_path: Path) -> None:
         init_script=tmp_path / "solution" / "init" / "run.sh",
         workspace_dir=tmp_path / "workspace",
         solution_dir=tmp_path / "solution",
+        staged_solution_dir=tmp_path / "runtime" / "solution",
+        staged_solution_runtime_dir="/root/.blade/runtime/session-1/solution",
         command_runner=runner,
     )
 
@@ -46,28 +48,32 @@ async def test_run_executes_script_with_expected_cwd_env_and_timeout(tmp_path: P
     init_script.parent.mkdir(parents=True)
     init_script.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     workspace_dir = tmp_path / "workspace"
+    staged_solution_dir = tmp_path / "runtime" / "solution"
     runner = FakeCommandRunner(ExecuteResult(output="ok", exit_code=0))
 
     await run(
         init_script=init_script,
         workspace_dir=workspace_dir,
         solution_dir=solution_dir,
+        staged_solution_dir=staged_solution_dir,
+        staged_solution_runtime_dir="/root/.blade/runtime/session-1/solution",
         command_runner=runner,
         timeout_seconds=7,
     )
 
     assert runner.calls == [
         {
-            "command": "bash .agent/solution/init/run.sh",
+            "command": "bash /root/.blade/runtime/session-1/solution/init/run.sh",
             "cwd": str(workspace_dir),
             "timeout": 7,
             "env": {
                 "WORKSPACE_DIR": ".",
-                "SOLUTION_DIR": ".agent/solution",
+                "SOLUTION_DIR": "/root/.blade/runtime/session-1/solution",
             },
         }
     ]
-    assert (workspace_dir / ".agent" / "solution" / "init" / "run.sh").is_file()
+    assert staged_solution_dir.joinpath("init/run.sh").is_file()
+    assert not (workspace_dir / ".agent").exists()
 
 
 @pytest.mark.asyncio
@@ -82,6 +88,8 @@ async def test_run_raises_on_nonzero_exit_with_output_tail(tmp_path: Path) -> No
             init_script=init_script,
             workspace_dir=tmp_path / "workspace",
             solution_dir=tmp_path / "solution",
+            staged_solution_dir=tmp_path / "runtime" / "solution",
+            staged_solution_runtime_dir="/root/.blade/runtime/session-1/solution",
             command_runner=runner,
         )
 

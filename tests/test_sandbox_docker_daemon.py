@@ -19,7 +19,7 @@ async def _run_sync(func, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
 
 
 @pytest.mark.asyncio
-async def test_start_daemon_uses_user_workspace_root_and_reaps_old_daemon(
+async def test_start_daemon_uses_user_home_and_does_not_kill_its_own_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = DockerSandboxProvider(
@@ -41,10 +41,9 @@ async def test_start_daemon_uses_user_workspace_root_and_reaps_old_daemon(
 
     await provider._start_daemon_process(container)
 
-    assert captured["workdir"] == "/root/智能助手工作空间"
+    assert captured["workdir"] == "/root"
     command = captured["cmd"][2]  # type: ignore[index]
-    assert "--workspace '/root/智能助手工作空间'" in command
-    assert "--workspace '/root/智能助手工作空间/session-daemon-start'" not in command
+    assert "--workspace /root" in command
     assert "blade-daemon.pid" in command
     assert "blade-daemon.lock" in command
-    assert "pkill -TERM -f '/[u]sr/local/bin/blade daemon'" in command
+    assert "pkill" not in command

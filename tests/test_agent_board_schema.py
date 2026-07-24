@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import importlib.util
 import sqlite3
 from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from blade_agent.host.agent_board import AgentBoardStore
 
@@ -19,7 +24,7 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
                 user_id       TEXT NOT NULL,
                 name          TEXT NOT NULL,
                 description   TEXT NOT NULL DEFAULT '',
-                dir_path      TEXT NOT NULL DEFAULT '',
+                workspace_path      TEXT NOT NULL DEFAULT '',
                 create_mode   TEXT NOT NULL DEFAULT 'blank',
                 source_repo   TEXT NOT NULL DEFAULT '',
                 status        TEXT NOT NULL DEFAULT 'pending',
@@ -31,7 +36,7 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
         conn.execute(
             f"""
             INSERT INTO {legacy_prefix}_project
-                (user_id, name, description, dir_path, create_mode, source_repo, status, created_at, updated_at)
+                (user_id, name, description, workspace_path, create_mode, source_repo, status, created_at, updated_at)
             VALUES ('u1', 'Legacy board', '', '', 'blank', '', 'pending', '2026-01-01', '2026-01-01')
             """
         )
@@ -55,71 +60,119 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
     assert f"{legacy_prefix}_project" in table_names
 
 
-def test_legacy_gitea_project_is_marked_for_migration(tmp_path: Path) -> None:
-    db_path = tmp_path / "legacy-gitea.db"
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute(
-            """
-            CREATE TABLE agent_board_project (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                dir_path TEXT NOT NULL DEFAULT '',
-                create_mode TEXT NOT NULL DEFAULT 'gitea',
-                gitea_repo TEXT NOT NULL DEFAULT '',
-                gitea_host TEXT NOT NULL DEFAULT '',
-                gitea_pat TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'pending',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO agent_board_project
-                (user_id, name, dir_path, gitea_repo, gitea_host, gitea_pat,
-                 created_at, updated_at)
-            VALUES
-                ('u1', '老项目', '/root/projects/old', 'team/old.git',
-                 'http://gitea:3000', 'secret', '2026-01-01', '2026-01-01')
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO agent_board_project
-                (user_id, name, dir_path, gitea_repo, gitea_host,
-                 created_at, updated_at)
-            VALUES
-                ('u1', '完整地址项目', '/root/projects/full-url',
-                 'https://alice:secret@gitea.example/team/full.git', 'http://wrong-host',
-                '2026-01-02', '2026-01-02')
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    store = AgentBoardStore(db_path)
-    project = store.get_for_user(1, "u1")
-
-    assert project is not None
-    assert project.code_source == "gitea"
-    assert project.source_repo_url == "http://gitea:3000/team/old.git"
-    assert store.get_legacy_gitea_details(1, "u1")["gitea_pat"] == "secret"
-    absolute_project = store.get_for_user(2, "u1")
-    assert absolute_project is not None
-    assert absolute_project.source_repo_url == "https://gitea.example/team/full.git"
-    store.set_code_source_for_user(
-        1,
-        "u1",
-        "local_git",
-        source_repo_url=project.source_repo_url,
-        expected_source="gitea",
+def test_project_workspace_identity_is_database_unique(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    first_store = AgentBoardStore(db_path)
+    second_store = AgentBoardStore(db_path)
+    first_store.create(
+        user_id="u1",
+        name="Portal",
+        description="",
+        workspace_path="/root/projects/portal",
+        create_mode="local",
+        runtime_type="sandbox",
     )
-    # Re-opening the upgraded DB must not mark a completed migration as Gitea again.
-    reopened = AgentBoardStore(db_path).get_for_user(1, "u1")
-    assert reopened is not None
-    assert reopened.code_source == "local_git"
+
+    with pytest.raises(IntegrityError):
+        second_store.create(
+            user_id="u1",
+            name="Duplicate",
+            description="",
+            workspace_path="/root/projects/portal",
+            create_mode="local",
+            runtime_type="sandbox",
+        )
+
+    daemon_project = second_store.create(
+        user_id="u1",
+        name="Desktop Portal",
+        description="",
+        workspace_path="/root/projects/portal",
+        create_mode="local",
+        runtime_type="daemon",
+        daemon_id="desktop-a",
+    )
+    assert daemon_project.id > 0
+
+
+def test_workspace_key_migration_backfills_projects_without_runtime_rows(
+    tmp_path: Path,
+) -> None:
+    migration_path = (
+        Path(__file__).parents[1]
+        / "server"
+        / "alembic"
+        / "versions"
+        / "f8b9c0d1e2f3_project_workspace_uniqueness.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "project_workspace_uniqueness_migration",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE agent_board_project ("
+            "id INTEGER PRIMARY KEY, workspace_path TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, workspace_key TEXT)"
+        )
+        connection.exec_driver_sql(
+            "CREATE TABLE agent_board_project_runtime ("
+            "project_id INTEGER PRIMARY KEY, runtime_type TEXT NOT NULL, "
+            "daemon_id TEXT, bound_at TEXT NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "CREATE TABLE agent_board_session ("
+            "id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, "
+            "session_id TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "CREATE TABLE session_runtime ("
+            "session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, "
+            "daemon_id TEXT)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO agent_board_project "
+            "(id, workspace_path, created_at) VALUES "
+            "(1, '/projects/desktop', '2026-07-23T00:00:00Z'), "
+            "(2, '/projects/sandbox', '2026-07-23T00:00:01Z')"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO agent_board_session "
+            "(id, project_id, session_id, created_at) VALUES "
+            "(1, 1, 'desktop-session', '2026-07-23T00:00:00Z')"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO session_runtime "
+            "(session_id, runtime_type, daemon_id) VALUES "
+            "('desktop-session', 'daemon', 'desktop-a')"
+        )
+
+        migration._backfill_runtime_bindings(connection)
+        migration._backfill_workspace_keys(connection)
+
+        runtimes = connection.execute(
+            sa.text(
+                "SELECT project_id, runtime_type, daemon_id "
+                "FROM agent_board_project_runtime ORDER BY project_id"
+            )
+        ).all()
+        keys = connection.execute(
+            sa.text(
+                "SELECT id, workspace_key "
+                "FROM agent_board_project ORDER BY id"
+            )
+        ).all()
+
+    assert runtimes == [
+        (1, "daemon", "desktop-a"),
+        (2, "sandbox", None),
+    ]
+    assert keys == [
+        (1, '["daemon:desktop-a","/projects/desktop"]'),
+        (2, '["sandbox","/projects/sandbox"]'),
+    ]

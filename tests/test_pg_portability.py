@@ -615,6 +615,7 @@ def test_agent_board_project_cascade_delete_clears_children(tmp_path: Path) -> N
     assert len(store.list_sessions(project.id)) == 1
     assert len(store.list_tasks(project.id)) == 1
     assert len(store.list_all_task_events(project.id)) == 1
+    assert _raw_count("agent_board_project_runtime", project_id=project.id) == 1
     assert _raw_count("agent_board_agent_config", project_id=project.id) > 0  # create() 已种默认 agent
 
     assert store.delete_for_user(project.id, "u1") is True
@@ -624,6 +625,7 @@ def test_agent_board_project_cascade_delete_clears_children(tmp_path: Path) -> N
     assert store.list_sessions(project.id) == []
     assert store.list_tasks(project.id) == []
     assert store.list_all_task_events(project.id) == []
+    assert _raw_count("agent_board_project_runtime", project_id=project.id) == 0
     assert _raw_count("agent_board_session", project_id=project.id) == 0
     assert _raw_count("agent_board_agent_config", project_id=project.id) == 0
     assert _raw_count("agent_board_task", project_id=project.id) == 0

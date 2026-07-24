@@ -75,10 +75,13 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> 
     session_id = engine.create_session("intent", user_id="user-1")
 
     drop_mock = AsyncMock()
+    cleanup_mock = AsyncMock()
     engine._execution_runtime.drop_session_async = drop_mock  # type: ignore[assignment]
+    engine._execution_runtime.cleanup_runtime_state_async = cleanup_mock  # type: ignore[assignment]
 
     await engine.delete_session_async(session_id)
 
+    cleanup_mock.assert_awaited_once_with(session_id, ensure_runtime=False)
     drop_mock.assert_called_once_with(session_id)
     assert engine.get_session(session_id) is None
 

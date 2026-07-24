@@ -13,7 +13,18 @@ if TYPE_CHECKING:
 
 Entry: TypeAlias = dict[str, Any]
 
-BUILTIN_PROVIDERS = frozenset({"bash", "file_ops", "skill", "builtin", "fork", "search", "webfetch"})
+BUILTIN_PROVIDERS = frozenset(
+    {
+        "bash",
+        "file_ops",
+        "skill",
+        "builtin",
+        "fork",
+        "search",
+        "webfetch",
+        "workspace",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +55,7 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    cwd_resolver: Callable[[], str] | None = None
     tool_call_id: str | None = None
     max_turns: int | None = None
     trace_context: dict[str, str] | None = None
@@ -57,6 +69,11 @@ class ToolCallContext:
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
     drain_pending_user_messages: Callable[[], list[str]] | None = None
     model: str | None = None
+
+    def with_current_cwd(self, *, tool_call_id: str | None = None) -> ToolCallContext:
+        """Snapshot the authoritative cwd immediately before one tool call."""
+        current = self.cwd_resolver() if self.cwd_resolver is not None else self.cwd
+        return replace(self, cwd=current, tool_call_id=tool_call_id)
 
 
 @dataclass(frozen=True, slots=True)

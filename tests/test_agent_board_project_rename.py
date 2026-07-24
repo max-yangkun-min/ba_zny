@@ -43,7 +43,7 @@ def test_rename_project_keeps_physical_directory(tmp_path: Path) -> None:
         user_id="u1",
         name="旧项目",
         description="",
-        dir_path="/root/旧项目",
+        workspace_path="/root/旧项目",
         create_mode="local",
     )
 
@@ -54,12 +54,12 @@ def test_rename_project_keeps_physical_directory(tmp_path: Path) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json()["dir_path"] == "/root/旧项目"
+    assert response.json()["workspace_path"] == "/root/旧项目"
     assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
     assert not (user_home / "新项目").exists()
     stored = get_agent_board_store().get_for_user(project.id, "u1")
     assert stored is not None
-    assert stored.dir_path == "/root/旧项目"
+    assert stored.workspace_path == "/root/旧项目"
 
 
 def test_project_files_hide_git_directory(tmp_path: Path) -> None:
@@ -68,16 +68,16 @@ def test_project_files_hide_git_directory(tmp_path: Path) -> None:
     project_dir = user_home / "日程管理"
     (project_dir / ".git").mkdir(parents=True)
     (project_dir / "src").mkdir()
-    get_agent_board_store().create(
+    project = get_agent_board_store().create(
         user_id="u1",
         name="日程管理",
         description="",
-        dir_path="/root/日程管理",
+        workspace_path="/root/日程管理",
         create_mode="local",
     )
 
     response = client.get(
-        "/api/agent-board/ls/%2Froot%2F日程管理",
+        f"/api/agent-board/projects/{project.id}/dirs/%2Froot%2F日程管理",
         headers=_auth(),
     )
 
@@ -95,7 +95,7 @@ def test_rename_managed_project_keeps_id_based_directory(tmp_path: Path) -> None
         user_id="u1",
         name="旧项目",
         description="",
-        dir_path="/root/projects/p-1",
+        workspace_path="/root/projects/p-1",
         create_mode="local",
     )
 
@@ -106,7 +106,7 @@ def test_rename_managed_project_keeps_id_based_directory(tmp_path: Path) -> None
     )
 
     assert response.status_code == 200
-    assert response.json()["dir_path"] == "/root/projects/p-1"
+    assert response.json()["workspace_path"] == "/root/projects/p-1"
     assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
     assert not (user_home / "projects" / "新项目").exists()
 
@@ -121,7 +121,7 @@ def test_rename_session_workspace_project_keeps_workspace_path(tmp_path: Path) -
         user_id="u1",
         name="旧项目",
         description="",
-        dir_path="/root/智能助手工作空间/session-123",
+        workspace_path="/root/智能助手工作空间/session-123",
         create_mode="local",
     )
 
@@ -133,9 +133,9 @@ def test_rename_session_workspace_project_keeps_workspace_path(tmp_path: Path) -
 
     assert response.status_code == 200
     assert response.json()["name"] == "新项目"
-    assert response.json()["dir_path"] == "/root/智能助手工作空间/session-123"
+    assert response.json()["workspace_path"] == "/root/智能助手工作空间/session-123"
     assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
     assert not (user_home / "智能助手工作空间" / "新项目").exists()
     stored = get_agent_board_store().get_for_user(project.id, "u1")
     assert stored is not None
-    assert stored.dir_path == "/root/智能助手工作空间/session-123"
+    assert stored.workspace_path == "/root/智能助手工作空间/session-123"

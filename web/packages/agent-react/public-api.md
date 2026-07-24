@@ -649,7 +649,7 @@ label: string
 ## `PatchEnvelope` (interface)
 
 ```ts
-data: { turn?: TurnProjection; workspace_changed?: { tool_call_id?: string; tool_name?: string; }; }
+data: { turn?: TurnProjection; workspace_changed?: { tool_call_id?: string; tool_name?: string; workspace_path?: string; }; }
 loop_id: string
 patch_type: string
 sequence: number
@@ -824,6 +824,7 @@ status: "completed" | "failed" | "interrupted" | "running" | "created" | "waitin
 template_id: TemplateId | null | undefined
 updated_at: string
 viewer_role: "owner" | "viewer" | undefined
+workspace_path: string | null | undefined
 ```
 
 ## `SessionHistory` (interface)
@@ -882,6 +883,7 @@ SessionInfo = type({
   "disable_tools?": "string[]",
   "runtime_type?": "string | null",
   "daemon_id?": "string | null",
+  "workspace_path?": "string | null",
   "match?": "unknown",
 })
 ```
@@ -935,7 +937,7 @@ createSessionWithRequest: (request: CreateSessionRequest) => Promise<{ session_i
 createShare: (sessionId: string) => Promise<ShareLinkResult>
 createWithProfile: (params: { intent: string; profile: SessionProfile; }) => Promise<{ session_id: string; }>
 deleteFile: (sessionId: string, filePath: string) => Promise<void>
-deleteSession: (sessionId: string) => Promise<{ deleted: boolean; }>
+deleteSession: (sessionId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; workspace_deleted?: boolean; }>
 downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
 exportSession: (sessionId: string) => Promise<void>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>

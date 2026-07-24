@@ -186,7 +186,18 @@ class ProjectionBuilder:
             )
 
         if event_type == "workspace:changed":
-            return self._workspace_changed_patch(loop_id, payload)
+            patch = self._workspace_changed_patch(loop_id, payload)
+            raw_change = payload.get("workspace_change")
+            if isinstance(raw_change, dict):
+                return [
+                    self._workspace_change_notification(
+                        loop_id=loop_id,
+                        change=raw_change,
+                        turn_id=self._next_turn_id("workspace_change"),
+                    ),
+                    patch,
+                ]
+            return patch
 
         if event_type == "agent:start":
             description = self._as_optional_str(payload.get("description"))
@@ -836,12 +847,19 @@ class ProjectionBuilder:
     ) -> PatchEnvelope:
         sequence = self._next_sequence()
         state = self._active_turns.get(loop_id)
-        data: dict[str, Any] = {
-            "workspace_changed": {
-                "tool_call_id": self._as_optional_str(payload.get("tool_call_id")),
-                "tool_name": self._tool_name_from_payload(payload) or None,
-            }
+        raw_change = payload.get("workspace_change")
+        workspace_path = (
+            self._as_optional_str(raw_change.get("to"))
+            if isinstance(raw_change, dict)
+            else None
+        )
+        workspace_changed = {
+            "tool_call_id": self._as_optional_str(payload.get("tool_call_id")),
+            "tool_name": self._tool_name_from_payload(payload) or None,
         }
+        if workspace_path:
+            workspace_changed["workspace_path"] = workspace_path
+        data: dict[str, Any] = {"workspace_changed": workspace_changed}
         turn_id = self._last_turn_ids.get(loop_id) or self._next_turn_id(f"workspace:{loop_id}")
         if state is not None:
             turn = state.snapshot(sequence=sequence, status="streaming")
@@ -854,6 +872,43 @@ class ProjectionBuilder:
             loop_id=loop_id,
             patch_type="workspace_changed",
             data=data,
+        )
+
+    def _workspace_change_notification(
+        self,
+        *,
+        loop_id: str,
+        change: dict[str, Any],
+        turn_id: str,
+    ) -> TurnProjection:
+        source = str(change.get("source") or "")
+        project_name = str(change.get("project_name") or "").strip()
+        old_path = str(change.get("from") or "").strip()
+        new_path = str(change.get("to") or "").strip()
+        files_copied = int(change.get("files_copied") or 0)
+        if source == "cli:blade" and project_name:
+            title = f"项目「{project_name}」已创建"
+            copy_note = (
+                f"已复制 {files_copied} 项当前文件。"
+                if files_copied
+                else "已原地使用当前文件夹。"
+            )
+            detail = f"{copy_note} 后续工作将在 {new_path} 进行。"
+        else:
+            title = "工作目录已切换"
+            detail = (
+                f"工作目录已从 {old_path} 切换到 {new_path}。"
+                "后续工作将在新目录进行。"
+            )
+        return _build_system_notification_turn(
+            sequence=self._next_sequence(),
+            turn_id=turn_id,
+            loop_id=loop_id,
+            notification_type="workspace_change",
+            status="done",
+            title=title,
+            detail=detail,
+            metadata=dict(change),
         )
 
     def _source_loop_for(self, loop_id: str) -> dict[str, str] | None:

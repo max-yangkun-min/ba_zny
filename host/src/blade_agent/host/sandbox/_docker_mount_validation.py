@@ -115,7 +115,6 @@ def expected_persistent_mount_sources(
         raise create_error_cls(str(exc)) from exc
 
     expected = {
-        DAEMON_MOUNT_PATH: str(provider._daemon_run_root),
         GLOBAL_SKILLS_DIR: str(builtin_skills_source),
         SUPERVISOR_CONTAINER_PATH: str(
             provider._supervisor_mount_source(
@@ -123,13 +122,16 @@ def expected_persistent_mount_sources(
                 running_in_container=running_in_container,
             )
         ),
-        BACKGROUND_MOUNT_PATH: str(
+    }
+    if provider._user_home_host_path is None:
+        expected[DAEMON_MOUNT_PATH] = str(provider._daemon_run_root)
+    if provider._needs_background_bind_mount():
+        expected[BACKGROUND_MOUNT_PATH] = str(
             provider._bg_logs_mount_source(
                 current_mounts=current_mounts,
                 running_in_container=running_in_container,
             )
-        ),
-    }
+        )
     if provider._user_home_host_path is None:
         expected[str(Path(container_workspace_path(provider._session_id)).parent)] = (
             str(Path(workspace_str).parent)

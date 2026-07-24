@@ -19,8 +19,6 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.agent_board.local_git import LocalProjectRepository
-
 from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
@@ -217,7 +215,7 @@ def _export_in_thread(
         try:
             # 解析并合并有嵌套关系的工作空间路径（仅去重嵌套，不去掉与项目目录重叠的）
             user_home = resolve_dir_path_fn(user_id)
-            project_host_dir = _resolve_project_dir(project.dir_path, user_home)
+            project_host_dir = _resolve_project_dir(project.workspace_path, user_home)
             ws_host_dirs: list[tuple[str, Path]] = []
             effective_ws: list[tuple[str, Path]] = []
             if workspace_paths:
@@ -243,7 +241,7 @@ def _export_in_thread(
                 "project": {
                     "name": project.name,
                     "description": project.description,
-                    "dir_path": project.dir_path,
+                    "workspace_path": project.workspace_path,
                     "create_mode": project.create_mode,
                 },
             }
@@ -418,7 +416,7 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
     return {
         "project_name": project_meta.get("name", ""),
         "description": project_meta.get("description", ""),
-        "original_dir_path": project_meta.get("dir_path", ""),
+        "original_dir_path": project_meta.get("workspace_path", ""),
         "include_sessions": manifest.get("include_sessions", False),
         "session_count": len(sessions) if isinstance(sessions, list) else 0,
         "task_count": len(tasks) if isinstance(tasks, list) else 0,
@@ -432,7 +430,7 @@ def import_project(
     engine,
     store,
     file: UploadFile,
-    dir_path: str,
+    workspace_path: str,
     user_id: str,
     resolve_dir_path_fn,
     workspace_dir_mapping: dict[str, str] | None = None,
@@ -444,7 +442,7 @@ def import_project(
         raise HTTPException(400, f"无效的归档文件: {exc}") from exc
 
     try:
-        return _import_from_tar(engine, store, tf, dir_path, user_id, resolve_dir_path_fn, workspace_dir_mapping)
+        return _import_from_tar(engine, store, tf, workspace_path, user_id, resolve_dir_path_fn, workspace_dir_mapping)
     finally:
         tf.close()
 
@@ -453,7 +451,7 @@ def _import_from_tar(
     engine,
     store,
     tf: tarfile.TarFile,
-    dir_path: str,
+    workspace_path: str,
     user_id: str,
     resolve_dir_path_fn,
     workspace_dir_mapping: dict[str, str] | None = None,
@@ -484,22 +482,20 @@ def _import_from_tar(
 
     # 1. Create project
     user_home = resolve_dir_path_fn(user_id)
-    host_dir = _resolve_project_dir(dir_path, user_home)
+    host_dir = _resolve_project_dir(workspace_path, user_home)
     host_dir.mkdir(parents=True, exist_ok=True)
 
     project = store.create(
         user_id=user_id,
         name=project_meta.get("name", "导入的项目"),
         description=project_meta.get("description", ""),
-        dir_path=dir_path,
+        workspace_path=workspace_path,
         create_mode=project_meta.get("create_mode", "blank"),
     )
     new_project_id = project.id
 
     # 2. Extract project files
     _extract_tar_dir(tf, f"{prefix}project_files/", host_dir)
-    LocalProjectRepository.for_project(user_home, host_dir, new_project_id).bootstrap()
-
     # 3. Import agent configs (ID remap)
     old_config_to_new: dict[int, int] = {}
     for cfg in agent_configs_data:
@@ -648,7 +644,7 @@ def _import_from_tar(
                 archived_ws_dirs.add(parts[0])
 
         mapping = workspace_dir_mapping or {}
-        original_project_dir = _normalize_container_path(str(project_meta.get("dir_path", "")))
+        original_project_dir = _normalize_container_path(str(project_meta.get("workspace_path", "")))
         original_project_name = original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
         workspace_paths = [
             _normalize_container_path(str(p))
@@ -711,13 +707,13 @@ def _add_json_to_tar(tf: tarfile.TarFile, data: Any, arcname: str) -> None:
     tf.addfile(info, BytesIO(raw))
 
 
-def _resolve_project_dir(dir_path: str, user_home: Path) -> Path:
+def _resolve_project_dir(workspace_path: str, user_home: Path) -> Path:
     """Map container path /root/... to host path under user_home."""
-    if dir_path == "/root":
+    if workspace_path == "/root":
         return user_home
-    if not dir_path.startswith("/root/"):
+    if not workspace_path.startswith("/root/"):
         raise HTTPException(400, "路径必须以 /root 开头")
-    rel = dir_path[len("/root/"):]
+    rel = workspace_path[len("/root/"):]
     resolved = (user_home / rel).resolve()
     if not resolved.is_relative_to(user_home.resolve()):
         raise HTTPException(403, "路径越界")

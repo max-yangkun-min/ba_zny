@@ -402,6 +402,50 @@ def test_projection_builder_workspace_changed_uses_patch_envelope() -> None:
     assert patch.data["turn"]["turn_id"] == patch.turn_id
 
 
+def test_projection_builder_workspace_change_notification_matches_history() -> None:
+    change = {
+        "from": "/root/智能助手工作空间/s1",
+        "to": "/root/projects/customer-portal",
+        "copy_current_files": True,
+        "source": "tool:CD",
+        "tool_call_id": "call_cd",
+        "files_copied": 3,
+    }
+    stream_builder = ProjectionBuilder()
+    streamed = stream_builder.on_event(
+        event(
+            "workspace:changed",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call_cd",
+                "function": {"name": "CD"},
+                "workspace_change": change,
+            },
+        )
+    )
+    assert isinstance(streamed, list)
+    stream_notification, patch = streamed
+    assert isinstance(stream_notification, TurnProjection)
+    assert isinstance(patch, PatchEnvelope)
+    assert patch.data["workspace_changed"]["workspace_path"] == change["to"]
+
+    history_turn = ProjectionBuilder().from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": stream_notification.turn_id,
+                    "kind": "workspace_change",
+                    "loop_name": "root",
+                    "data": change,
+                }
+            ]
+        )
+    )[0]
+
+    assert strip_turn(stream_notification) == strip_turn(history_turn)
+
+
 def test_projection_builder_on_event_attaches_tool_ui_block() -> None:
     builder = ProjectionBuilder()
 

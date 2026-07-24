@@ -322,6 +322,125 @@ func TestPendingPreparationCancellationsAreBounded(t *testing.T) {
 	}
 }
 
+func TestInitSessionRejectsExistingDirectory(t *testing.T) {
+	home := t.TempDir()
+	server := &Server{home: home}
+	params := initSessionParams{SessionID: "session-1"}
+
+	result, err := server.initSession(params)
+	if err != nil {
+		t.Fatalf("first initSession failed: %v", err)
+	}
+	workspacePath := result["workspace_path"]
+	if workspacePath == "" {
+		t.Fatal("first initSession returned no workspace_path")
+	}
+	if _, err := server.initSession(params); err == nil {
+		t.Fatal("second initSession unexpectedly reused an existing directory")
+	}
+	if _, err := os.Stat(workspacePath); err != nil {
+		t.Fatalf("existing session directory was changed: %v", err)
+	}
+}
+
+func TestCreateDirectoryExclusiveDoesNotReuseExistingDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      workspace,
+	}
+	target := filepath.Join(workspace, "project")
+	params, _ := json.Marshal(createDirectoryParams{Path: target, Exclusive: true})
+
+	first := server.dispatch(request{Method: "create_directory", Params: params})
+	if !first.OK {
+		t.Fatalf("first create_directory failed: %+v", first)
+	}
+	second := server.dispatch(request{Method: "create_directory", Params: params})
+	if second.OK {
+		t.Fatalf("exclusive create unexpectedly reused existing directory: %+v", second)
+	}
+}
+
+func TestCreateDirectoryRejectsProjectSymlinkEscape(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "project")
+	outside := filepath.Join(home, "outside")
+	if err := os.MkdirAll(filepath.Join(project, ".share"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(project, ".share", "link")); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		workspace: project,
+		home:      home,
+	}
+	params, _ := json.Marshal(createDirectoryParams{
+		Path: filepath.Join(project, ".share", "link", "new"),
+		Root: project,
+	})
+
+	result := server.dispatch(request{Method: "create_directory", Params: params})
+
+	if result.OK {
+		t.Fatalf("create_directory followed a symlink outside project: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("outside directory was created: %v", err)
+	}
+}
+
+func TestCopyDirectoryClaimsTargetExclusively(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      workspace,
+	}
+	source := filepath.Join(workspace, "source")
+	target := filepath.Join(workspace, "target")
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "data.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := server.copyDirectory(source, target)
+			results <- err
+		}()
+	}
+	close(start)
+
+	successes := 0
+	failures := 0
+	for range 2 {
+		if err := <-results; err != nil {
+			failures++
+		} else {
+			successes++
+		}
+	}
+	if successes != 1 || failures != 1 {
+		t.Fatalf("expected one owner and one conflict, got successes=%d failures=%d", successes, failures)
+	}
+	data, err := os.ReadFile(filepath.Join(target, "data.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("unexpected copied content: %q", string(data))
+	}
+}
+
 func TestResolvePathRejectsOutsideRoots(t *testing.T) {
 	workspace := t.TempDir()
 	server := &Server{
@@ -351,6 +470,82 @@ func TestResolvePathAllowsReadOnlyRootsForReadsOnly(t *testing.T) {
 	}
 }
 
+func TestCopyDirectoryRejectsTargetInsideSource(t *testing.T) {
+	workspace := t.TempDir()
+	source := filepath.Join(workspace, "source")
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "data.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+	target := filepath.Join(source, "nested")
+
+	if _, err := server.copyDirectory(source, target); err == nil {
+		t.Fatal("copy into source descendant unexpectedly succeeded")
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("descendant target was created: %v", err)
+	}
+}
+
+func TestPathInfoReturnsCanonicalDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	target := filepath.Join(workspace, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "project")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+	raw, err := json.Marshal(listDirParams{Path: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := server.dispatch(request{Method: "path_info", Params: raw})
+
+	if !result.OK {
+		t.Fatalf("path_info failed: %s", result.Error)
+	}
+	info, ok := result.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected result type: %T", result.Result)
+	}
+	if info["canonical_path"] != target {
+		t.Fatalf("canonical path = %v, want %s", info["canonical_path"], target)
+	}
+	if info["is_dir"] != true {
+		t.Fatalf("symlinked directory is_dir = %v", info["is_dir"])
+	}
+}
+
+func TestReadFileRejectsMaxBytesBeforeReading(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "large.bin")
+	if err := os.WriteFile(path, []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+	raw, err := json.Marshal(readFileParams{
+		Path:     path,
+		Root:     workspace,
+		MaxBytes: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := server.dispatch(request{Method: "read_file", Params: raw})
+
+	if result.OK {
+		t.Fatal("oversized read unexpectedly succeeded")
+	}
+}
+
 func TestReadFileAllowsPathOutsideConfiguredRoots(t *testing.T) {
 	workspace := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
@@ -362,12 +557,157 @@ func TestReadFileAllowsPathOutsideConfiguredRoots(t *testing.T) {
 		home:      filepath.Join(workspace, "home"),
 	}
 
-	data, err := server.readFile(outside)
+	data, err := server.readFile(readFileParams{Path: outside})
 	if err != nil {
 		t.Fatalf("read outside path: %v", err)
 	}
 	if string(data) != "outside" {
 		t.Fatalf("unexpected content: %q", data)
+	}
+}
+
+func TestProjectFileOpsRejectSymlinkEscape(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	outside := filepath.Join(workspace, "outside")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "important.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(project, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+
+	if _, err := server.readFile(readFileParams{
+		Path: filepath.Join(project, "linked", "important.txt"),
+		Root: project,
+	}); err == nil {
+		t.Fatal("expected project read through escaping symlink to fail")
+	}
+	if err := server.writeFile(writeFileParams{
+		Path:          filepath.Join(project, "linked", "important.txt"),
+		Root:          project,
+		ContentBase64: base64.StdEncoding.EncodeToString([]byte("changed")),
+	}); err == nil {
+		t.Fatal("expected project write through escaping symlink to fail")
+	}
+	data, err := os.ReadFile(outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("outside file changed: %q", data)
+	}
+}
+
+func TestProjectPathMutationsStayInsideRoot(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.MkdirAll(filepath.Join(project, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(project, "docs", "notes.txt")
+	if err := os.WriteFile(source, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+
+	renamed := filepath.Join(project, "docs", "renamed.txt")
+	if err := server.renamePath(pathOperationParams{
+		Source: source,
+		Target: renamed,
+		Root:   project,
+	}); err != nil {
+		t.Fatalf("rename path: %v", err)
+	}
+	copied := filepath.Join(project, "docs", "copied.txt")
+	if err := server.copyPath(pathOperationParams{
+		Source: renamed,
+		Target: copied,
+		Root:   project,
+	}); err != nil {
+		t.Fatalf("copy path: %v", err)
+	}
+	if data, err := os.ReadFile(copied); err != nil || string(data) != "hello" {
+		t.Fatalf("copied data = %q, err=%v", data, err)
+	}
+	if err := server.removePath(pathOperationParams{
+		Path: copied,
+		Root: project,
+	}); err != nil {
+		t.Fatalf("remove path: %v", err)
+	}
+	if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("copied path still exists: %v", err)
+	}
+	if err := server.removePath(pathOperationParams{
+		Path: project,
+		Root: project,
+	}); err == nil {
+		t.Fatal("workspace root removal unexpectedly succeeded")
+	}
+	if err := server.renamePath(pathOperationParams{
+		Source: renamed,
+		Target: filepath.Join(workspace, "outside.txt"),
+		Root:   project,
+	}); err == nil {
+		t.Fatal("rename outside project unexpectedly succeeded")
+	}
+}
+
+func TestProjectPathMutationsPreserveSymlinkLeaf(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	target := filepath.Join(project, "target.txt")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removeLink := filepath.Join(project, "remove-link")
+	if err := os.Symlink(target, removeLink); err != nil {
+		t.Fatal(err)
+	}
+	renameLink := filepath.Join(project, "rename-link")
+	if err := os.Symlink(target, renameLink); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{workspace: workspace, home: workspace}
+
+	if err := server.removePath(pathOperationParams{
+		Path: removeLink,
+		Root: project,
+	}); err != nil {
+		t.Fatalf("remove symlink: %v", err)
+	}
+	if _, err := os.Lstat(removeLink); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("symlink still exists: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+		t.Fatalf("target changed after symlink removal: data=%q err=%v", data, err)
+	}
+
+	renamedLink := filepath.Join(project, "renamed-link")
+	if err := server.renamePath(pathOperationParams{
+		Source: renameLink,
+		Target: renamedLink,
+		Root:   project,
+	}); err != nil {
+		t.Fatalf("rename symlink: %v", err)
+	}
+	if info, err := os.Lstat(renamedLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("renamed path is not a symlink: info=%v err=%v", info, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+		t.Fatalf("target changed after symlink rename: data=%q err=%v", data, err)
 	}
 }
 

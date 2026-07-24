@@ -35,6 +35,7 @@ from ..checkpoints import (
     is_file_checkpoints_enabled,
 )
 from .._engine_compaction import resolve_compaction_ratio
+from ..execution.workspace_lease import MovableWorkspaceLease, WorkspaceLeaseRegistry
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..memory import (
     InjectionResult,
@@ -42,7 +43,7 @@ from ..memory import (
     MemoryService,
     MemoryStore,
 )
-from ..paths import to_display_cwd
+from ..paths import with_home_alias
 from ..sessions import (
     ContextBuilder,
     ModeId,
@@ -68,7 +69,6 @@ from .chat_compaction import (
     CompactionTaskState,
     cancel_compaction_task,
     maybe_run_auto_compaction,
-    run_forced_retry_compaction,
     run_manual_compaction,
 )
 from .chat_history import (
@@ -82,21 +82,20 @@ from .chat_history import (
 from .chat_hooks import (
     CompressLlmRequestHook,
     compact_history_before_turn,
-    latest_branch_tip,
 )
 from .chat_llm_config import build_llm_config
 from .chat_messages import (
     inject_user_message,
     message_preview,
     message_text_for_memory,
-    replace_current_user_content,
 )
+from .chat_retry import run_agent_with_compaction_retry
 from .chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,
 )
 from .chat_tracing import finish_chat_tracing
-from .chat_types import ChatRequest, ChatResult
+from .chat_types import ChatRequest, ChatResult, WorkspaceRuntimeContext
 from .headless_setup import (
     HEADLESS_TERMINAL_TOOLS,
     build_headless_end_result,
@@ -185,9 +184,23 @@ class ChatOrchestrator:
         model_profile_resolver: Callable[[str | None], Any] | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
         session_llm_factory: Callable[[str, str | None], LLMClient] | None = None,
+        workspace_leases: WorkspaceLeaseRegistry | None = None,
+        workspace_context_resolver: Callable[
+            [str], WorkspaceRuntimeContext
+        ]
+        | None = None,
+        session_skill_root_resolver: Callable[[str], Path] | None = None,
+        session_skill_display_root_resolver: Callable[[str], str | Path]
+        | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
+        self._workspace_leases = workspace_leases or WorkspaceLeaseRegistry()
+        self._workspace_context_resolver = workspace_context_resolver
+        self._session_skill_root_resolver = session_skill_root_resolver
+        self._session_skill_display_root_resolver = (
+            session_skill_display_root_resolver
+        )
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -230,6 +243,17 @@ class ChatOrchestrator:
         self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
         self._workspace_tree_injected_sessions: set[str] = set()
+
+    def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
+        if self._workspace_context_resolver is not None:
+            return self._workspace_context_resolver(session_id)
+        host_path = self._session_manager.sandbox_workspace_for_session(session_id)
+        return WorkspaceRuntimeContext(
+            host_path=host_path,
+            tool_cwd=str(host_path),
+            lease_binding="sandbox",
+            validate_host_path=True,
+        )
 
     def apply_model_config(
         self,
@@ -431,9 +455,13 @@ class ChatOrchestrator:
         # 持久 session 时容器挂的是 user 级共享 workspace，tool 的 cwd 必须用同一 resolver；
         # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
         # 第一条 Bash/BgBash 命令会被 sandbox 拒绝。
-        user_workspace = self._session_manager.sandbox_workspace_for_session(
-            request.session_id
-        )
+        workspace_context = self._workspace_context(request.session_id)
+        user_workspace = workspace_context.host_path
+        if workspace_context.validate_host_path and not user_workspace.is_dir():
+            raise RuntimeError(
+                "项目文件夹已被移动或删除，无法继续工作。"
+                "你可以重新导入它作为新项目；本项目的历史记录仍可查看。"
+            )
         resolved = resolve_for_db(
             solution_id=getattr(session_info, "solution_id", None),
             template_id=getattr(session_info, "template_id", None),
@@ -516,7 +544,11 @@ class ChatOrchestrator:
             disable_tools=getattr(session_info, "disable_tools", ()),
         )
         if request.headless:
-            inject_submit_result_tool(mode_registry, request.output_schema)
+            inject_submit_result_tool(
+                mode_registry,
+                request.output_schema,
+                request.submit_result_validator,
+            )
         if paused_dynamic_tools:
             entries_to_load = list(paused_dynamic_tools)
             if entries_to_load:
@@ -864,6 +896,58 @@ class ChatOrchestrator:
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
 
+        async def _refresh_system_prompt() -> str:
+            refreshed_workspace = self._workspace_context(
+                request.session_id
+            ).host_path
+            refreshed_agents_md = (
+                await self._sandbox_agents_md_resolver(session_info.id)
+                if self._sandbox_agents_md_resolver is not None
+                else None
+            )
+            refreshed_builtin_skills = (
+                self._builtin_skills_resolver(session_info.id)
+                if self._builtin_skills_resolver is not None
+                else self._builtin_skills
+            )
+            refreshed_prompt, _ = await asyncio.to_thread(
+                self._build_prompt,
+                message=request.message,
+                template=template,
+                solution=solution,
+                biz_role_id=prompt_biz_role_id,
+                session_id=session_info.id,
+                mode=mode,
+                session_user_id=session_info.user_id,
+                session_dir=refreshed_workspace,
+                tools=available_tools,
+                current_skill=current_skill,
+                memory_enabled=memory_enabled,
+                registry_token=request.registry_token,
+                registry_allowed=registry_allowed,
+                sandbox_agents_md=refreshed_agents_md,
+                builtin_skills=refreshed_builtin_skills,
+                headless=request.headless,
+                output_schema=request.output_schema,
+                compaction_enabled=compaction_enabled,
+            )
+            return refreshed_prompt.system_prompt
+
+        active_workspace_lease: MovableWorkspaceLease | None = None
+
+        async def _move_workspace_lease() -> None:
+            current = self._workspace_context(request.session_id)
+            if active_workspace_lease is not None:
+                await active_workspace_lease.move(
+                    current.host_path,
+                    runtime_binding=current.lease_binding,
+                )
+            rebind_runtime = getattr(
+                self._command_runner, "rebind_cached_runtime", None
+            )
+            if callable(rebind_runtime):
+                rebind_runtime(request.session_id)
+
         async def _call_agent_loop(history: list[dict[str, Any]]) -> Any:
             llm_request_hooks: list[LlmRequestHook] = []
             if compactor is not None:
@@ -883,6 +967,9 @@ class ChatOrchestrator:
                 else None
             )
 
+            def _current_tool_cwd() -> str:
+                return self._workspace_context(request.session_id).tool_cwd
+
             return await agent_loop(
                 llm=session_llm,
                 llm_config=llm_config,
@@ -894,7 +981,8 @@ class ChatOrchestrator:
                 context=ToolCallContext(
                     session_id=request.session_id,
                     loop_name="root",
-                    cwd=str(user_workspace),
+                    cwd=_current_tool_cwd(),
+                    cwd_resolver=_current_tool_cwd,
                     max_turns=effective_max_turns,
                     trace_context=tracing_headers,
                     event_handler=handler,
@@ -937,6 +1025,8 @@ class ChatOrchestrator:
                 plan_progress_tracker=plan_progress_tracker,
                 tracing_provider=self._tracing_provider,
                 suppress_llm_error=lambda exc: isinstance(exc, ContextLengthExceeded),
+                system_prompt_resolver=_refresh_system_prompt,
+                on_workspace_path_changed=_move_workspace_lease,
             )
 
         started = time.monotonic()
@@ -973,48 +1063,26 @@ class ChatOrchestrator:
                 except Exception:
                     pass
 
-            try:
-                loop_result = await _call_agent_loop(
-                    [*llm_history, runtime_user_message]
-                    if runtime_user_message is not None
-                    else list(llm_history)
-                )
-            except ContextLengthExceeded as exc:
+            lease_context = self._workspace_context(request.session_id)
+            async with self._workspace_leases.hold_movable(
+                lease_context.host_path,
+                runtime_binding=lease_context.lease_binding,
+            ) as acquired_lease:
+                active_workspace_lease = acquired_lease
                 try:
-                    retry_branch_tip_input = latest_branch_tip(
-                        history_store,
-                        current_branch_tip_ref[0],
-                    )
-                    retry_branch_tip = await run_forced_retry_compaction(
+                    loop_result = await run_agent_with_compaction_retry(
+                        call_agent_loop=_call_agent_loop,
+                        llm_history=llm_history,
+                        runtime_user_message=runtime_user_message,
+                        history_store=history_store,
+                        current_branch_tip_ref=current_branch_tip_ref,
                         compactor=compactor,
                         session_id=request.session_id,
-                        branch_tip=retry_branch_tip_input,
                         event_handler=handler,
+                        context_builder=context_builder,
                     )
-                except Exception:
-                    logger.exception(
-                        "forced retry compaction failed for session %s",
-                        request.session_id,
-                    )
-                    raise
-                if retry_branch_tip is None:
-                    raise RuntimeError(
-                        "当前对话超出模型上下文限制，请开启新会话"
-                    ) from exc
-                current_branch_tip_ref[0] = retry_branch_tip
-                try:
-                    retry_history = context_builder.build_llm_context(
-                        branch_tip=retry_branch_tip
-                    )
-                    retry_history = replace_current_user_content(
-                        retry_history,
-                        runtime_user_message=runtime_user_message,
-                    )
-                    loop_result = await _call_agent_loop(retry_history)
-                except ContextLengthExceeded as retry_exc:
-                    raise RuntimeError(
-                        "上下文整理后仍超出模型限制，请开启新会话"
-                    ) from retry_exc
+                finally:
+                    active_workspace_lease = None
         except asyncio.CancelledError:
             duration_ms = int((time.monotonic() - started) * 1000)
             self._session_manager.index.update_status(
@@ -1263,8 +1331,18 @@ class ChatOrchestrator:
             )
             memories_text = injection_result["text"]
 
+        session_skill_root = (
+            self._session_skill_root_resolver(session_id)
+            if self._session_skill_root_resolver is not None
+            else Path(session_dir)
+        )
+        session_skill_display_root = (
+            self._session_skill_display_root_resolver(session_id)
+            if self._session_skill_display_root_resolver is not None
+            else Path(session_dir)
+        )
         session_skills = (
-            self._skill_registry.get_session_skills(session_dir)
+            self._skill_registry.get_session_skills(session_skill_root)
             if self._skill_registry is not None
             else []
         )
@@ -1285,10 +1363,7 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
-        cwd_display = to_display_cwd(
-            session_dir,
-            home_alias=True,
-        )
+        cwd_display = with_home_alias(self._workspace_context(session_id).tool_cwd)
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
         available_env_keys: list[str] = []
@@ -1317,6 +1392,8 @@ class ChatOrchestrator:
             auto_search_skills=remote_auto_search,
             cwd=cwd_display,
             user_workspace=Path(session_dir),
+            session_skill_root=session_skill_root,
+            session_skill_display_root=session_skill_display_root,
             workspace_tree=self._maybe_build_workspace_tree(session_id, session_dir),
             compaction_enabled=compaction_enabled,
             available_env_keys=available_env_keys,

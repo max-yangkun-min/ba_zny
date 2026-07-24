@@ -271,6 +271,7 @@ def test_tool_spec_namespaces_and_builtin_providers() -> None:
         "fork",
         "search",
         "webfetch",
+        "workspace",
     })
     assert "mcp" not in BUILTIN_PROVIDERS
     assert ToolSpec(

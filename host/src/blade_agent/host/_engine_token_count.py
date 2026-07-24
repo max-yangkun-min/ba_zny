@@ -12,7 +12,7 @@ from .orchestrator.chat_solution_setup import (
 )
 from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
-from .paths import to_display_cwd
+from .paths import with_home_alias
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from .tokenize.client import TokenizerClient, TokenizerClientConfig
@@ -163,7 +163,8 @@ class EngineTokenCountMixin:
         mode = self._session_manager.mode_manager.get_spec(mode_id)
         # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
-        session_skills = self._skill_registry.get_session_skills(session_dir)
+        session_skill_root = self._session_manager.sandbox_skill_root(session_id)
+        session_skills = self._skill_registry.get_session_skills(session_skill_root)
         sandbox_ports = build_sandbox_port_mappings(
             self._session_manager,
             session_id,
@@ -179,8 +180,14 @@ class EngineTokenCountMixin:
             base_prompt=DEFAULT_BASE_PROMPT,
             tools=self._tool_registry.list_tools(),
             skills=session_skills,
-            cwd=to_display_cwd(session_dir),
+            cwd=with_home_alias(
+                self._session_manager.workspace_display_path(session_id)
+            ),
             user_workspace=Path(session_dir),
+            session_skill_root=session_skill_root,
+            session_skill_display_root=(
+                self._session_manager.runtime_state_display_path(session_id) / "skills"
+            ),
             compaction_enabled=self._config.compaction_ratio > 0,
             sandbox_ports=sandbox_ports,
         )

@@ -60,26 +60,41 @@ def build_task_notification_message(
             parts.append(f"文本交付物：{output['content']}")
     if err_msg:
         parts.append(f"错误信息：{err_msg}")
-    parts.append("请根据结果进行后续处理。")
+    try:
+        execution = json.loads(task.execution_json or "{}")
+    except (TypeError, ValueError):
+        execution = {}
+    if execution.get("mode") == "git_worktree":
+        parts.extend(
+            [
+                "代码交接信息：",
+                f"- 项目工作目录：{execution.get('project_workspace_path', '')}",
+                f"- 仓库身份：{execution.get('repo_identity', '')}",
+                f"- 任务分支：{execution.get('branch', '')}",
+                f"- 目标分支：{execution.get('target_branch', '')}",
+                f"- 起点提交：{execution.get('base_sha', '')}",
+                f"- 结果提交：{execution.get('head_sha', '')}",
+                f"- 新增提交数：{execution.get('commit_count', 0)}",
+                f"- 变更统计：{execution.get('diffstat', '') or '无文件变更'}",
+                "- 修改已在主工作目录：否",
+                "临时 worktree 已由平台清理，任务分支仍保留在项目仓库中。"
+                "请自行检查提交并决定如何合并。",
+            ]
+        )
+    elif execution.get("mode") == "shared_workspace":
+        parts.extend(
+            [
+                "代码交接信息：",
+                "- 执行模式：共享工作目录",
+                f"- 串行原因：{execution.get('serial_reason', '')}",
+                "- 修改已在主工作目录：是",
+                "请检查项目现场并继续处理。",
+            ]
+        )
+    else:
+        parts.append("请根据结果和项目现场进行后续处理。")
     body = "\n".join(parts)
     return f"<system-notification>\n{body}\n</system-notification>"
-
-
-def _find_fallback_conversation_session(
-    project_id: int, exclude_session_id: str | None, owner_user_id: str
-) -> str | None:
-    store = get_agent_board_store()
-    engine = get_engine()
-    sessions = store.list_sessions(project_id)
-    for board_session in reversed(sessions):
-        if board_session.session_id == exclude_session_id:
-            continue
-        if board_session.session_type == "agent_board_task":
-            continue
-        session = engine.session_manager.index.get(board_session.session_id)
-        if session is not None and session.user_id == owner_user_id:
-            return board_session.session_id
-    return None
 
 
 async def notify_origin_session(
@@ -106,10 +121,6 @@ async def notify_origin_session(
     else:
         target_sid = None
 
-    if not target_sid:
-        target_sid = _find_fallback_conversation_session(
-            task.project_id, exclude_session_id, owner_user_id
-        )
     if not target_sid:
         return
 

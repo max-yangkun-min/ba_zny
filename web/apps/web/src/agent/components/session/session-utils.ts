@@ -25,6 +25,11 @@ export function getSessionLabel(session: SessionInfo, fallback = "未命名对�
   return normalized ? normalized : fallback
 }
 
+export function isDefaultSessionWorkspace(session: SessionInfo) {
+  const workspacePath = session.workspace_path?.replaceAll("\\", "/")
+  return workspacePath?.endsWith(`/智能助手工作空间/${session.id}`) ?? false
+}
+
 export function shouldShowSessionInHistory(session: SessionInfo) {
   return !(session.status === "created" && !session.intent.trim())
 }

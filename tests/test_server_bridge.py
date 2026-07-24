@@ -28,6 +28,20 @@ class _FakeSocketServer:
         self.emitted.append((event, payload, room))
 
 
+def test_daemon_workspace_change_does_not_start_server_watcher() -> None:
+    def fail_workspace_lookup(_session_id: str) -> None:
+        raise AssertionError("daemon workspace must not be watched on the server")
+
+    bridge = SocketBridge(
+        _FakeSocketServer(),
+        "session-1",
+        workspace_path_resolver=fail_workspace_lookup,
+        workspace_watchable_resolver=lambda _session_id: False,
+    )
+
+    bridge._schedule_workspace_watcher_rebind("session-1")
+
+
 @pytest.mark.asyncio
 async def test_socket_bridge_emits_only_raw_turn_events() -> None:
     sio = _FakeSocketServer()

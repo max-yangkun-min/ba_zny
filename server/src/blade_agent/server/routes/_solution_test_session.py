@@ -258,11 +258,11 @@ def resync_test_session_solution(
     try:
         from blade_agent.host.solutions import sync_solution_skills
 
-        user_workspace = engine._session_manager.sandbox_workspace_for_session(
+        skill_root = engine._session_manager.sandbox_skill_root(
             test_session_id
         )  # type: ignore[attr-defined]
         sync_solution_skills(
-            workspace_root=user_workspace,
+            target_root=skill_root,
             solution=solution,
             skill_registry=engine.skill_registry,
             biz_role_id=biz_role_id,

@@ -309,9 +309,9 @@ def build_sandbox_config(
     )
 
 
-def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
+def sync_session_skills(skill_root: Path, registry: Any) -> list[str]:
     """Copy registered skill sources into the session skill directory."""
-    target_dir = user_workspace / ".agents" / "skills"
+    target_dir = skill_root
     target_dir.mkdir(parents=True, exist_ok=True)
 
     written: list[str] = []

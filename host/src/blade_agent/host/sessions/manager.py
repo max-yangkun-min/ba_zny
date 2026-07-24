@@ -10,6 +10,7 @@ import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
@@ -20,8 +21,13 @@ from .history import JsonlHistoryStore
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 from .. import db
-from ..container_paths import AGENT_WORKSPACE_DIR_NAME
+from ..container_paths import (
+    AGENT_WORKSPACE_DIR_NAME,
+    CONTAINER_AGENT_HOME,
+    container_workspace_path,
+)
 from ..db_models import SandboxPortPoolRow, SessionRow
+from ..paths import register_user_home_path
 
 
 CURRENT_WORKSPACE_VERSION = 1
@@ -81,6 +87,11 @@ class SessionManager:
         # LRU cache: session_id → (JsonlHistoryStore, file_size_at_load)
         self._history_cache: OrderedDict[str, tuple[JsonlHistoryStore, int]] = OrderedDict()
         self._history_cache_max = 32
+        self._project_workspace_resolver: Callable[[str], str | None] | None = None
+        self._execution_workspace_resolver: Callable[[str], str | None] | None = None
+        self._workspace_host_path_resolver: (
+            Callable[[str, str], Path | None] | None
+        ) = None
 
     @property
     def workspace(self) -> Path:
@@ -100,7 +111,42 @@ class SessionManager:
 
     def register_user_home(self, user_id: str, path: Path) -> None:
         """注册用户文件目录的 host 路径，供 server 端路径解析使用。"""
-        self._user_home_paths[user_id] = path.resolve()
+        resolved = path.resolve()
+        self._user_home_paths[user_id] = resolved
+        register_user_home_path(resolved)
+
+    def set_project_workspace_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        """Register the server-owned Project workspace lookup.
+
+        Host deliberately depends only on this tiny callback so Agent Board remains
+        a server concern while every tool still reads one authoritative path.
+        """
+        self._project_workspace_resolver = resolver
+
+    def set_execution_workspace_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        """Register temporary per-execution workspaces, such as board worktrees."""
+        self._execution_workspace_resolver = resolver
+
+    def set_workspace_host_path_resolver(
+        self,
+        resolver: Callable[[str, str], Path | None] | None,
+    ) -> None:
+        """Map runtime-native paths to server-local execution identities."""
+        self._workspace_host_path_resolver = resolver
+
+    def project_workspace_path(self, session_id: str) -> str | None:
+        if self._project_workspace_resolver is None or not session_id:
+            return None
+        return self._project_workspace_resolver(session_id)
+
+    def execution_workspace_path(self, session_id: str) -> str | None:
+        if self._execution_workspace_resolver is None or not session_id:
+            return None
+        return self._execution_workspace_resolver(session_id)
 
     def user_home_for_session(self, session_id: str) -> Path | None:
         """查询会话对应的用户文件目录。"""
@@ -114,6 +160,11 @@ class SessionManager:
 
     def user_workspace(self, session_id: str) -> Path:
         return self.session_root(session_id) / "workspace"
+
+    def default_workspace_for_session(self, session_id: str) -> Path | None:
+        """返回未解析软链接的默认工作目录，仅用于精确清理该目录本身。"""
+        session = self._index.get(session_id) if session_id else None
+        return self._persistent_workspace_path(session_id, session)
 
     def local_user_home(self, user_id: str) -> Path:
         """本地/mock 用户文件根目录。
@@ -138,12 +189,27 @@ class SessionManager:
         return True
 
     def sandbox_workspace_for_session(self, session_id: str) -> Path:
-        """返回 sandbox / file API 实际使用的 workspace root。
+        """返回 sandbox / file API 实际使用的权威 workspace root。
 
-        仅持久会话且用户文件目录已注册时，workspace 在 user_home/智能助手工作空间/{session_id} 下，
-        让文件在 blade-os 文件管理器中可见。临时会话始终 fallback 到本地 workspace 目录。
+        Project resolver 命中时由 Project.workspace_path 接管；否则读取独立
+        Session Meta。存储值属于 runtime 命名空间，因此 sandbox 的 /root/...
+        在 host 上映射到当前用户 Home。
         """
         session = self._index.get(session_id) if session_id else None
+        runtime_path = self.execution_workspace_path(session_id) or self.project_workspace_path(
+            session_id
+        ) or (
+            session.workspace_path if session is not None else None
+        )
+        if runtime_path:
+            if self._workspace_host_path_resolver is not None:
+                host_path = self._workspace_host_path_resolver(
+                    session_id,
+                    runtime_path,
+                )
+                if host_path is not None:
+                    return host_path
+            return self._runtime_path_to_host(runtime_path, session)
         if session is not None and session.user_id:
             user_home = self._user_home_paths.get(session.user_id)
             if user_home is not None:
@@ -155,26 +221,86 @@ class SessionManager:
             return path
         return self.user_workspace(session_id)
 
+    def _runtime_path_to_host(
+        self, runtime_path: str, session: SessionInfo | None
+    ) -> Path:
+        path = Path(runtime_path)
+        if (
+            session is not None
+            and session.user_id
+            and (
+                runtime_path == CONTAINER_AGENT_HOME
+                or runtime_path.startswith(f"{CONTAINER_AGENT_HOME}/")
+            )
+        ):
+            user_home = self._user_home_paths.get(session.user_id)
+            if user_home is None:
+                user_home = self.local_user_home(session.user_id)
+            relative = runtime_path.removeprefix(CONTAINER_AGENT_HOME).lstrip("/")
+            return (user_home / relative).resolve()
+        return path.resolve()
+
+    def workspace_display_path(self, session_id: str) -> str:
+        """Return the runtime-visible authoritative workspace path."""
+        session = self._index.get(session_id) if session_id else None
+        execution_path = self.execution_workspace_path(session_id)
+        if execution_path:
+            return execution_path
+        project_path = self.project_workspace_path(session_id)
+        if project_path:
+            return project_path
+        if session is not None and session.workspace_path:
+            return session.workspace_path
+        return container_workspace_path(session_id)
+
+    def update_workspace_path(
+        self, session_id: str, workspace_path: str
+    ) -> SessionInfo:
+        if self.project_workspace_path(session_id) is not None:
+            raise ValueError(
+                "当前会话已属于项目，不能切换项目工作目录；请创建或导入另一个项目。"
+            )
+        updated = self._index.update_workspace_path(session_id, workspace_path)
+        if updated is None:
+            raise ValueError("会话不存在")
+        return updated
+
+    def clear_standalone_workspace_path(self, session_id: str) -> None:
+        self._index.update_workspace_path(session_id, None)
+
     def agent_meta_dir(self, session_id: str) -> Path:
-        return self.user_workspace(session_id) / ".agent"
+        return self.runtime_state_dir(session_id)
+
+    def runtime_state_dir(self, session_id: str) -> Path:
+        session = self._index.get(session_id) if session_id else None
+        if session is not None and session.user_id:
+            user_home = self._user_home_paths.get(session.user_id)
+            if user_home is None:
+                user_home = self.local_user_home(session.user_id)
+            return user_home / ".blade" / "runtime" / session_id
+        return self.session_root(session_id) / ".runtime"
+
+    def runtime_state_display_path(self, session_id: str) -> Path:
+        session = self._index.get(session_id) if session_id else None
+        if session is not None and session.user_id:
+            return Path(CONTAINER_AGENT_HOME) / ".blade" / "runtime" / session_id
+        return self.runtime_state_dir(session_id)
 
     def blade_meta_dir(self, session_id: str) -> Path:
         return self.session_root(session_id) / ".blade"
 
     def skill_root(self, session_id: str) -> Path:
-        # Session skills live in the same workspace visible inside the shared container.
-        return self.sandbox_workspace_for_session(session_id) / ".agents" / "skills"
+        return self.runtime_state_dir(session_id) / "skills"
 
     def sandbox_skill_root(self, session_id: str) -> Path:
-        """容器内 session 工作目录 .agents/skills 对应的 host 路径。
-
-        持久 session 时返回 user 级共享 workspace 的 .agents/skills（与
-        sandbox_workspace_for_session 一致）；临时 session 时与 skill_root 相同。
-        """
-        return self.sandbox_workspace_for_session(session_id) / ".agents" / "skills"
+        """会话 Skill 的 runtime 运行副本，不写入用户 Workspace。"""
+        return self.skill_root(session_id)
 
     def artifacts_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "artifacts"
+
+    def artifacts_display_path(self, session_id: str) -> Path:
+        return self.runtime_state_display_path(session_id) / "artifacts"
 
     def bg_logs_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "bg_logs"
@@ -285,8 +411,14 @@ class SessionManager:
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
+        workspace_path: str | None = None,
+        materialize_workspace: bool = True,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
-        self.heal_session_layout(session_id)
+        # SessionIndex needs the two top-level directories to exist when it
+        # computes the legacy flag. Runtime state, however, depends on the
+        # persisted user_id and must therefore be created after the row.
+        self.user_workspace(session_id).mkdir(parents=True, exist_ok=True)
+        self.blade_meta_dir(session_id).mkdir(parents=True, exist_ok=True)
         info = self._index.create(
             session_id,
             intent,
@@ -301,8 +433,20 @@ class SessionManager:
             is_headless=is_headless,
             session_env=session_env,
             compaction_ratio=compaction_ratio,
+            workspace_path=workspace_path
+            or (
+                container_workspace_path(session_id)
+                if user_id
+                else str(self.user_workspace(session_id).resolve())
+            ),
             disable_tools=disable_tools,
         )
+        self.heal_session_layout(session_id)
+        if materialize_workspace:
+            self.sandbox_workspace_for_session(session_id).mkdir(
+                parents=True,
+                exist_ok=True,
+            )
         history = self.history_store(session_id)
         history.create_header(
             session_id=session_id,
@@ -590,12 +734,9 @@ class SessionManager:
 
     def delete_session(self, session_id: str) -> bool:
         self.invalidate_history_cache(session_id)
-        session = self._index.get(session_id)
-        persistent_workspace = self._persistent_workspace_path(session_id, session)
+        runtime_state = self.runtime_state_dir(session_id)
         deleted = self._index.delete(session_id)
         session_root = self.session_root(session_id)
-        self._remove_path_best_effort(session_root, label="session 工作区")
-        if persistent_workspace is not None:
-            self._remove_path_best_effort(persistent_workspace, label="persistent 工作区")
-            self._remove_empty_dir(persistent_workspace.parent)
+        self._remove_path_best_effort(session_root, label="session 状态")
+        self._remove_path_best_effort(runtime_state, label="session runtime 状态")
         return deleted

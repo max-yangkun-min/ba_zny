@@ -66,6 +66,7 @@ _SELECT_COLUMNS = (
     SessionRow.session_env,
     SessionRow.compaction_ratio,
     SessionRow.workspace_id,
+    SessionRow.workspace_path,
     SessionRow.disable_tools_json,
 )
 
@@ -159,6 +160,7 @@ class SessionIndex:
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
         workspace_id: str | None = None,
+        workspace_path: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
     ) -> SessionInfo:
         now = _now()
@@ -191,6 +193,7 @@ class SessionIndex:
         if biz_role_id and not solution_id:
             raise ValueError("biz_role_id requires solution_id")
         workspace_id = _clean_optional(workspace_id)
+        workspace_path = _clean_optional(workspace_path)
         disable_tools_json = json.dumps(
             [str(item).strip() for item in (disable_tools or []) if str(item).strip()],
             ensure_ascii=False,
@@ -216,6 +219,7 @@ class SessionIndex:
                     session_env=serialized_session_env,
                     compaction_ratio=compaction_ratio,
                     workspace_id=workspace_id,
+                    workspace_path=workspace_path,
                     disable_tools_json=disable_tools_json,
                 )
             )
@@ -238,6 +242,7 @@ class SessionIndex:
             session_env=dict(session_env or {}),
             compaction_ratio=compaction_ratio,
             workspace_id=workspace_id,
+            workspace_path=workspace_path,
             disable_tools=tuple(
                 str(item).strip()
                 for item in (disable_tools or [])
@@ -316,6 +321,30 @@ class SessionIndex:
                 .values(model=model, updated_at=_now().isoformat())
             )
             s.commit()
+
+    def update_workspace_path(
+        self, session_id: str, workspace_path: str | None
+    ) -> SessionInfo | None:
+        """Replace the standalone session's sole persisted workspace path."""
+        cleaned = _clean_optional(workspace_path)
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(workspace_path=cleaned, updated_at=_now().isoformat())
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                return None
+            row = s.execute(
+                sa.select(*_SELECT_COLUMNS).where(SessionRow.id == session_id)
+            ).first()
+            s.commit()
+        return (
+            _row_to_info(row, legacy_checker=self._legacy_checker)
+            if row is not None
+            else None
+        )
 
     def update_solution_binding(
         self,

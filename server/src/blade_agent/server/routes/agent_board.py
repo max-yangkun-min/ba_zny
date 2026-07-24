@@ -6,46 +6,47 @@ import asyncio
 import base64
 import json
 import logging
-import os
+import re
+import shlex
+import shutil
 from dataclasses import asdict
 from datetime import datetime, timezone
-from pathlib import Path
-from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
     AgentBoardTask,
     AgentBoardTaskStatus,
 )
-from blade_agent.host.sessions import SessionStatus
-from blade_agent.host.agent_board.local_git import LocalProjectRepository, task_branch
-from blade_agent.host.agent_board.session_git_refs import (
-    SessionGitError as LocalGitError,
+from blade_agent.host.agent_board.task_workspace import (
+    TaskWorkspace,
+    cleanup_orphan_task_worktrees,
+    cleanup_task_workspace,
+    enrich_task_handoff,
+    prepare_task_workspace,
+    reopen_task_workspace,
+    task_workspace_is_registered,
+    validate_task_handoff,
 )
-from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
+from blade_agent.host.sessions import SessionStatus
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
-from ._agent_board_messages import build_headless_message
-from ._agent_board_project_dir import (
-    prepare_project_directory,
-    rollback_project_directory,
-)
+from ._agent_board_messages import ProjectBootstrapOrigin, build_headless_message
+from ._daemon_session_assets import materialize_daemon_session_assets
+from ._agent_board_project_dir import rollback_project_directory
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_fs import (
     delete_linked_sessions,
-    delete_project_dir,
-    managed_project_container_path,
     validate_linked_session_id,
     validate_linked_sessions,
-    validate_project_dir_deletable,
 )
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
@@ -53,12 +54,27 @@ from ._agent_board_runtime import (
     sync_task_runtime_events,
     task_runtime_summary,
 )
+from ._agent_board_runtime_binding import (
+    ProjectRuntime,
+    bind_session_runtime_record,
+    daemon_execute_command,
+    daemon_request,
+    default_project_runtime,
+    project_runtime,
+    session_runtime,
+)
 from ._agent_board_uploads import (
     PROJECT_UPLOAD_FORM_MAX_FILES,
     validate_project_content_path,
     validate_project_uploads,
     write_project_uploads,
 )
+from ._session_file_helpers import _normalize_upload_relative_path
+from ._session_daemon_files import (
+    daemon_rpc_file_size_limit,
+    read_daemon_upload_content,
+)
+from ._git_url import git_repo_folder_name
 from ._project_import_export import (
     _resolve_project_dir,
     build_download_response,
@@ -75,8 +91,8 @@ from ..deps import (
     get_agent_board_store,
     get_publish_service,
     get_sandbox_port_pool,
+    get_session_runtime_index,
     get_socketio_server,
-    get_user_db,
     validate_model_selection,
 )
 
@@ -194,27 +210,76 @@ def _resolve_visible_root(user_home: Path, root_name: str) -> Path:
     return alias
 
 
-def _root_visible_parts(dir_path: str) -> list[str]:
-    if dir_path == "/root":
+def _root_visible_parts(workspace_path: str) -> list[str]:
+    if workspace_path == "/root":
         return []
-    if not dir_path.startswith("/root/"):
+    if not workspace_path.startswith("/root/"):
         raise HTTPException(400, "路径必须以 /root 开头")
-    rel = Path(dir_path[len("/root/") :])
+    rel = Path(workspace_path[len("/root/") :])
     parts = list(rel.parts)
     if any(part in ("..", "") for part in parts):
         raise HTTPException(403, "路径越界")
     return parts
 
 
-def _resolve_dir_path(dir_path: str, user_home: Path) -> Path:
+def _resolve_dir_path(workspace_path: str, user_home: Path) -> Path:
     """Map /root/... to user_home/..., reject anything else."""
-    parts = _root_visible_parts(dir_path)
+    parts = _root_visible_parts(workspace_path)
     if not parts:
         return user_home
     resolved = _resolve_visible_root(user_home, parts[0]).joinpath(*parts[1:]).resolve()
     if not resolved.is_relative_to(user_home.resolve()):
         raise HTTPException(403, "路径越界")
     return resolved
+
+
+def _reject_platform_state_workspace(
+    runtime: ProjectRuntime,
+    workspace_path: str,
+) -> None:
+    """Keep project files separate from Blade's own runtime state."""
+    if runtime.runtime_type == "daemon":
+        path_type = (
+            PureWindowsPath
+            if (runtime.daemon_os or "").lower().startswith("windows")
+            else PurePosixPath
+        )
+        home = path_type(runtime.home_path)
+        candidate = path_type(workspace_path)
+        if not candidate.is_absolute():
+            candidate = home / candidate
+        state_root = home / ".blade"
+        try:
+            candidate.relative_to(state_root)
+        except ValueError:
+            return
+        raise HTTPException(422, "项目文件夹不能放在 Blade 平台状态目录中")
+
+    assert runtime.host_home is not None
+    candidate = _resolve_dir_path(workspace_path, runtime.host_home).resolve()
+    state_root = (runtime.host_home / ".blade").resolve()
+    try:
+        candidate.relative_to(state_root)
+    except ValueError:
+        return
+    raise HTTPException(422, "项目文件夹不能放在 Blade 平台状态目录中")
+
+
+async def _canonical_daemon_directory(
+    runtime: ProjectRuntime,
+    workspace_path: str,
+) -> str:
+    """Resolve an existing daemon directory before persisting its identity."""
+    result = await daemon_request(runtime, "path_info", {"path": workspace_path})
+    if not isinstance(result, dict) or not result.get("exists"):
+        raise HTTPException(404, "所选文件夹不存在")
+    if not result.get("is_dir"):
+        raise HTTPException(422, "所选路径不是文件夹")
+    canonical_path = str(result.get("canonical_path") or "").strip()
+    if not canonical_path:
+        raise HTTPException(502, "本地运行时未返回文件夹的真实路径")
+    _reject_platform_state_workspace(runtime, canonical_path)
+    return canonical_path
 
 
 def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
@@ -225,12 +290,7 @@ def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     return project
 
 
-def _ensure_local_git_source(project: AgentBoardProject) -> None:
-    if project.code_source != "local_git":
-        raise HTTPException(409, "项目尚未迁移到本地代码库")
-
-
-def _start_project_bootstrap(
+async def _start_project_bootstrap(
     project: AgentBoardProject,
     user_id: str,
     uploaded_files: list[str] | None = None,
@@ -238,8 +298,23 @@ def _start_project_bootstrap(
     model: str | None = None,
     enable_thinking: bool | None = None,
     auto_name: bool = False,
+    runtime: ProjectRuntime | None = None,
+    origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
+    git_url: str = "",
 ) -> str:
-    return start_project_bootstrap(
+    selected_runtime = runtime or default_project_runtime(user_id)
+
+    def _bind(session_id: str) -> None:
+        bind_session_runtime_record(session_id, selected_runtime)
+
+    async def _prepare_runtime_assets(session_id: str) -> None:
+        await materialize_daemon_session_assets(
+            get_engine(),
+            session_id,
+            selected_runtime,
+        )
+
+    return await start_project_bootstrap(
         project,
         user_id,
         solution_id=APP_DEV_SOLUTION_ID,
@@ -252,6 +327,16 @@ def _start_project_bootstrap(
         model=model,
         enable_thinking=enable_thinking,
         auto_name=auto_name,
+        bind_runtime=_bind,
+        workspace_path=project.workspace_path,
+        materialize_workspace=selected_runtime.runtime_type != "daemon",
+        prepare_runtime_assets=(
+            _prepare_runtime_assets
+            if selected_runtime.runtime_type == "daemon"
+            else None
+        ),
+        origin=origin,
+        git_url=git_url,
     )
 
 
@@ -260,24 +345,8 @@ def _resolve_project_root(
 ) -> tuple[AgentBoardProject, Path, Path]:
     project = _get_project_or_404(project_id, user_id)
     user_home = _get_user_home_or_raise(user_id)
-    project_root = _resolve_dir_path(project.dir_path, user_home).resolve()
+    project_root = _resolve_dir_path(project.workspace_path, user_home).resolve()
     return project, user_home, project_root
-
-
-async def _prepare_project_session_repository(
-    project: AgentBoardProject,
-    session_id: str,
-    branch: str = "main",
-) -> dict[str, str]:
-    user_home = _get_user_home_or_raise(project.user_id)
-    project_root = _resolve_dir_path(project.dir_path, user_home)
-    repository = LocalProjectRepository.for_project(
-        user_home, project_root, project.id
-    )
-    workspace = get_engine().session_manager.sandbox_workspace_for_session(session_id)
-    return await asyncio.to_thread(
-        repository.prepare_session_worktree, workspace, branch
-    )
 
 
 def _resolve_project_file_path(
@@ -330,7 +399,9 @@ async def _run_git(
         await proc.communicate()
         raise HTTPException(504, "Git 操作超时") from exc
 
-    stdout = stdout_bytes.decode(errors="replace").strip()
+    # Porcelain status uses a leading space to represent an unchanged index.
+    # Preserve leading whitespace and remove only line endings.
+    stdout = stdout_bytes.decode(errors="replace").rstrip("\r\n")
     stderr = stderr_bytes.decode(errors="replace").strip()
     if check and proc.returncode != 0:
         raise HTTPException(400, stderr or stdout or f"Git 命令失败: {proc.returncode}")
@@ -339,20 +410,46 @@ async def _run_git(
 
 
 async def _is_git_worktree(project_root: Path) -> bool:
-    """Check whether the project root itself contains a `.git` entry."""
-    git_path = project_root / ".git"
-    return git_path.exists()
+    """Check whether Git manages this directory, including from an ancestor."""
+    code, output, _error = await _run_git(
+        project_root,
+        "rev-parse",
+        "--is-inside-work-tree",
+        check=False,
+        timeout=5,
+    )
+    return code == 0 and output.strip() == "true"
 
 
-def _parse_porcelain_status(output: str) -> list[dict[str, str]]:
+def _parse_porcelain_status(
+    output: str,
+    *,
+    path_prefix: str = "",
+) -> list[dict[str, str]]:
     changes: list[dict[str, str]] = []
-    for line in output.splitlines():
+    normalized_prefix = path_prefix.replace("\\", "/").strip("/")
+    nul_delimited = "\0" in output
+    records = output.split("\0") if nul_delimited else output.splitlines()
+    record_index = 0
+    while record_index < len(records):
+        line = records[record_index]
+        record_index += 1
         if not line:
             continue
         xy = line[:2]
         raw_path = line[3:] if len(line) > 3 else ""
-        if " -> " in raw_path:
+        if nul_delimited and ("R" in xy or "C" in xy):
+            # With -z, rename/copy records contain the destination first and
+            # the source as the following NUL-delimited field.
+            record_index += 1
+        elif " -> " in raw_path:
             raw_path = raw_path.split(" -> ", 1)[1]
+        normalized_path = raw_path.replace("\\", "/")
+        if normalized_prefix:
+            prefix = f"{normalized_prefix}/"
+            if not normalized_path.startswith(prefix):
+                continue
+            raw_path = normalized_path.removeprefix(prefix)
         staged = xy[0] != " " and xy[0] != "?"
         worktree = xy[1] != " "
         status = (
@@ -376,14 +473,79 @@ def _parse_porcelain_status(output: str) -> list[dict[str, str]]:
 # ── directory browsing ──────────────────────────────────────────────────────
 
 
-@router.get("/ls/{dir_path:path}")
+def _join_runtime_path(runtime: ProjectRuntime, parent: str, child: str) -> str:
+    path_type = (
+        PureWindowsPath
+        if (runtime.daemon_os or "").lower().startswith("windows")
+        else PurePosixPath
+    )
+    return str(path_type(parent) / child)
+
+
+@router.get("/workspace-runtime")
+async def get_workspace_runtime(
+    user_id: str = Depends(get_current_user_id),
+):
+    runtime = default_project_runtime(user_id)
+    return {
+        "runtime_type": runtime.runtime_type,
+        "home_path": runtime.home_path,
+        "os": runtime.daemon_os,
+        "native_picker": runtime.runtime_type == "daemon",
+    }
+
+
+class PickDirectoryRequest(BaseModel):
+    initial_path: str = ""
+
+
+@router.post("/pick-directory")
+async def pick_directory(
+    req: PickDirectoryRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    runtime = default_project_runtime(user_id)
+    if runtime.runtime_type != "daemon":
+        raise HTTPException(409, "当前运行环境使用网页目录选择器")
+    result = await daemon_request(
+        runtime,
+        "pick_directory",
+        {"path": req.initial_path.strip() or runtime.home_path},
+    )
+    if not isinstance(result, dict) or not result.get("path"):
+        raise HTTPException(400, "未选择文件夹")
+    return {"path": str(result["path"])}
+
+
+@router.get("/ls/{workspace_path:path}")
 async def list_dir(
-    dir_path: str,
+    workspace_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
     """List directories (and files) under a path on the user's cloud PC."""
-    user_home = _get_user_home_or_raise(user_id)
-    resolved = _resolve_dir_path(dir_path, user_home)
+    runtime = default_project_runtime(user_id)
+    if runtime.runtime_type == "daemon":
+        result = await daemon_request(
+            runtime,
+            "list_dir",
+            {"path": workspace_path or runtime.home_path},
+        )
+        items = result if isinstance(result, list) else []
+        return [
+            {
+                "name": str(item.get("name") or ""),
+                "path": _join_runtime_path(
+                    runtime,
+                    workspace_path or runtime.home_path,
+                    str(item.get("name") or ""),
+                ),
+                "is_dir": bool(item.get("is_dir")),
+            }
+            for item in items
+            if isinstance(item, dict) and str(item.get("name") or "") != ".git"
+        ]
+    assert runtime.host_home is not None
+    resolved = _resolve_dir_path(workspace_path, runtime.host_home)
     if not resolved.exists() or not resolved.is_dir():
         return []
     entries = []
@@ -396,7 +558,7 @@ async def list_dir(
             entries.append(
                 {
                     "name": child.name,
-                    "path": _to_user_visible_path(child, user_home),
+                    "path": _to_user_visible_path(child, runtime.host_home),
                     "is_dir": child.is_dir(),
                 }
             )
@@ -411,8 +573,19 @@ async def check_path(
     user_id: str = Depends(get_current_user_id),
 ):
     """Check if a path already exists."""
-    user_home = _get_user_home_or_raise(user_id)
-    resolved = _resolve_dir_path(path, user_home)
+    runtime = default_project_runtime(user_id)
+    if runtime.runtime_type == "daemon":
+        result = await daemon_request(runtime, "path_info", {"path": path})
+        return (
+            {
+                "exists": bool(result.get("exists")),
+                "is_dir": bool(result.get("is_dir")),
+            }
+            if isinstance(result, dict)
+            else {"exists": False, "is_dir": False}
+        )
+    assert runtime.host_home is not None
+    resolved = _resolve_dir_path(path, runtime.host_home)
     return {
         "exists": resolved.exists(),
         "is_dir": resolved.is_dir() if resolved.exists() else False,
@@ -430,6 +603,24 @@ class CreateProjectRequest(BaseModel):
     auto_name: bool = False
     model: str = ""
     enable_thinking: bool | None = None
+
+
+class CreateProjectFromSessionRequest(BaseModel):
+    session_id: str
+    path: str
+
+
+class ImportLocalProjectRequest(BaseModel):
+    workspace_path: str
+    name: str = ""
+    description: str = ""
+
+
+class ImportGitProjectRequest(BaseModel):
+    repo_url: str
+    parent_path: str
+    name: str = ""
+    description: str = ""
 
 
 class UpdateProjectRequest(BaseModel):
@@ -459,29 +650,7 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
     existing = store.get_by_session_for_user(session_id, user_id)
     if existing is not None:
         return existing
-
-    project = store.create(
-        user_id=user_id,
-        name=session.intent or "看板项目",
-        description="由当前会话自动创建的 Agent Board 看板。",
-        dir_path=container_workspace_path(session_id),
-        create_mode="local",
-    )
-    project_root = _resolve_dir_path(project.dir_path, _get_user_home_or_raise(user_id))
-    repository = LocalProjectRepository.for_project(
-        _get_user_home_or_raise(user_id), project_root, project.id
-    )
-    repository.bootstrap()
-    repository.prepare_session_worktree(project_root)
-    store.add_session(
-        project_id=project.id,
-        session_id=session_id,
-        session_type="conversation",
-        label=session.intent or "看板会话",
-        solution_id=session.solution_id or "",
-        biz_role_id=session.biz_role_id or "",
-    )
-    return project
+    raise HTTPException(404, "当前会话尚未创建项目")
 
 
 @router.get("/sessions/{session_id}/board-project")
@@ -538,39 +707,149 @@ async def create_project(
             raise HTTPException(422, str(exc)) from exc
     else:
         selected_model = await asyncio.to_thread(resolve_bootstrap_model, user_id)
+    runtime = default_project_runtime(user_id)
     store = get_agent_board_store()
-    user_home = _get_user_home_or_raise(user_id)
-    project = store.create(
-        user_id=user_id,
-        name=req.name,
-        description=req.description,
-        dir_path="",
-        create_mode=req.create_mode,
-    )
-    managed_dir_path = managed_project_container_path(project.id)
-    project = store.update_for_user(project.id, user_id, dir_path=managed_dir_path)
-    assert project is not None
-    resolved = _resolve_dir_path(managed_dir_path, user_home)
+    project_name = req.name.strip() or "新建项目"
     created_project_dir = False
-    try:
-        resolved, created_project_dir = prepare_project_directory(
-            req.create_mode,
-            managed_dir_path,
-            user_home,
-            _resolve_dir_path,
-            source_path=req.source_path,
+    resolved: Path | None = None
+    if req.create_mode == "local":
+        if not req.source_path.strip():
+            raise HTTPException(422, "请选择本地文件夹")
+        workspace_path = req.source_path.strip()
+        _reject_platform_state_workspace(runtime, workspace_path)
+        if runtime.runtime_type == "daemon":
+            workspace_path = await _canonical_daemon_directory(
+                runtime,
+                workspace_path,
+            )
+        else:
+            assert runtime.host_home is not None
+            resolved = _resolve_dir_path(workspace_path, runtime.host_home)
+            if not resolved.is_dir():
+                raise HTTPException(404, "所选文件夹不存在")
+    else:
+        readable_name = re.sub(r"[\\\\/]+", "-", project_name).strip(" .-")
+        readable_name = re.sub(r"\s+", "-", readable_name) or "new-project"
+        projects_path = _join_runtime_path(runtime, runtime.home_path, "projects")
+        workspace_path = _join_runtime_path(
+            runtime,
+            projects_path,
+            readable_name,
         )
-        uploaded_files = await write_project_uploads(resolved, files)
+        if runtime.runtime_type == "daemon":
+            await daemon_request(
+                runtime,
+                "create_directory",
+                {"path": projects_path},
+            )
+            projects_path = await _canonical_daemon_directory(
+                runtime,
+                projects_path,
+            )
+            workspace_path = _join_runtime_path(
+                runtime,
+                projects_path,
+                readable_name,
+            )
+            path_info = await daemon_request(
+                runtime, "path_info", {"path": workspace_path}
+            )
+            if isinstance(path_info, dict) and path_info.get("exists"):
+                raise HTTPException(409, f"目标文件夹已存在：{workspace_path}")
+            await daemon_request(
+                runtime,
+                "create_directory",
+                {"path": workspace_path, "exclusive": True},
+            )
+        else:
+            assert runtime.host_home is not None
+            resolved = _resolve_dir_path(workspace_path, runtime.host_home)
+            if resolved.exists():
+                raise HTTPException(409, f"目标文件夹已存在：{workspace_path}")
+            resolved.mkdir(parents=True)
+        created_project_dir = True
 
-        # 导入 zip：解压到 .include/
+    try:
+        project = store.create(
+            user_id=user_id,
+            name=project_name,
+            description=req.description,
+            workspace_path=workspace_path,
+            create_mode=req.create_mode,
+            runtime_type=runtime.runtime_type,
+            daemon_id=runtime.daemon_id,
+        )
+    except Exception as exc:
+        if runtime.runtime_type == "daemon":
+            if created_project_dir:
+                try:
+                    await daemon_request(
+                        runtime, "remove_directory", {"path": workspace_path}
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to roll back daemon project directory: %s",
+                        workspace_path,
+                    )
+        elif resolved is not None:
+            rollback_project_directory(resolved, created=created_project_dir)
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(
+                409,
+                "这个文件夹已经是一个软件工厂项目",
+            ) from exc
+        raise
+    try:
+        if runtime.runtime_type == "daemon":
+            uploaded_files = []
+            for upload in files:
+                normalized = _normalize_upload_relative_path(upload.filename or "")
+                if normalized is None:
+                    await upload.close()
+                    continue
+                display_path, _relative_path = normalized
+                validate_project_content_path(display_path)
+                target = _join_runtime_path(runtime, workspace_path, display_path)
+                try:
+                    content, too_large = await read_daemon_upload_content(upload)
+                    if too_large:
+                        raise HTTPException(
+                            413,
+                            f"文件 {display_path} 超过 daemon 单文件 "
+                            f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
+                        )
+                    await daemon_request(
+                        runtime,
+                        "write_file",
+                        {
+                            "path": target,
+                            "root": workspace_path,
+                            "content_base64": base64.b64encode(content).decode("ascii"),
+                        },
+                    )
+                    uploaded_files.append(display_path)
+                finally:
+                    await upload.close()
+        else:
+            assert resolved is not None
+            uploaded_files = await write_project_uploads(resolved, files)
+
+        # 模板/zip 是显式导入，直接解压到 Project.workspace_path。
         has_include = False
         if import_zip is not None:
             import io
             import zipfile
 
-            include_dir = resolved / ".include"
-            include_dir.mkdir(parents=True, exist_ok=True)
-            zip_data = await import_zip.read()
+            if runtime.runtime_type == "daemon":
+                zip_data, too_large = await read_daemon_upload_content(import_zip)
+                if too_large:
+                    raise HTTPException(
+                        413,
+                        "导入压缩包超过 daemon 单文件 "
+                        f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
+                    )
+            else:
+                zip_data = await import_zip.read()
             with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
                 for info in zf.infolist():
                     if info.is_dir():
@@ -589,22 +868,38 @@ async def create_project(
                     if not rel_path:
                         continue
                     validate_project_content_path(rel_path)
-                    include_root = include_dir.resolve()
-                    dest = (include_root / rel_path).resolve()
-                    if not dest.is_relative_to(include_root):
-                        continue
-                    validate_project_content_path(
-                        dest.relative_to(include_root).as_posix()
-                    )
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(zf.read(info))
+                    if runtime.runtime_type == "daemon":
+                        if info.file_size > daemon_rpc_file_size_limit():
+                            raise HTTPException(
+                                413,
+                                f"压缩包内文件 {rel_path} 超过 daemon 单文件 "
+                                f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
+                            )
+                        target = _join_runtime_path(runtime, workspace_path, rel_path)
+                        await daemon_request(
+                            runtime,
+                            "write_file",
+                            {
+                                "path": target,
+                                "root": workspace_path,
+                                "content_base64": base64.b64encode(
+                                    zf.read(info)
+                                ).decode("ascii"),
+                            },
+                        )
+                    else:
+                        assert resolved is not None
+                        project_root = resolved.resolve()
+                        dest = (project_root / rel_path).resolve()
+                        if not dest.is_relative_to(project_root):
+                            continue
+                        validate_project_content_path(
+                            dest.relative_to(project_root).as_posix()
+                        )
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(info))
             has_include = True
-        repository = LocalProjectRepository.for_project(user_home, resolved, project.id)
-        await asyncio.to_thread(
-            repository.bootstrap,
-            resolved / ".include" if has_include else None,
-        )
-        initialization_session_id = _start_project_bootstrap(
+        initialization_session_id = await _start_project_bootstrap(
             project,
             user_id,
             uploaded_files=uploaded_files,
@@ -612,15 +907,415 @@ async def create_project(
             model=selected_model,
             enable_thinking=req.enable_thinking,
             auto_name=req.auto_name,
+            runtime=runtime,
         )
     except Exception as exc:
-        LocalProjectRepository.for_project(user_home, resolved, project.id).delete()
         store.delete_for_user(project.id, user_id)
-        rollback_project_directory(resolved, created=created_project_dir)
+        if runtime.runtime_type == "daemon":
+            if created_project_dir:
+                try:
+                    await daemon_request(
+                        runtime, "remove_directory", {"path": workspace_path}
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to roll back daemon project directory: %s",
+                        workspace_path,
+                    )
+        else:
+            assert resolved is not None
+            rollback_project_directory(resolved, created=created_project_dir)
         if isinstance(exc, SandboxPortPoolExhausted):
             raise HTTPException(409, str(exc)) from exc
         raise
     return {**asdict(project), "initialization_session_id": initialization_session_id}
+
+
+def _workspace_change_entry(
+    *,
+    from_path: str,
+    to_path: str,
+    project: AgentBoardProject,
+    files_copied: int,
+) -> dict[str, object]:
+    return {
+        "from": from_path,
+        "to": to_path,
+        "copy_current_files": files_copied > 0,
+        "source": "cli:blade",
+        "project_id": project.id,
+        "project_name": project.name,
+        "files_copied": files_copied,
+    }
+
+
+def _copy_workspace_tree(source: Path, target: Path) -> int:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, target, symlinks=True)
+    return sum(1 for item in target.rglob("*") if item.is_file())
+
+
+async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> None:
+    sio = get_socketio_server()
+    await sio.emit(
+        "turn:events",
+        {
+            "session_id": session_id,
+            "events": [
+                {
+                    "type": "workspace:changed",
+                    "payload": {
+                        "loop_name": "root",
+                        "function": {"name": "blade project create"},
+                        "workspace_change": data,
+                    },
+                }
+            ],
+        },
+        room=session_id,
+    )
+    await sio.emit(
+        "workspace:files_changed",
+        {"session_id": session_id, "file_path": str(data["to"])},
+        room=session_id,
+    )
+    await sio.emit(
+        "session:updated",
+        {"session_id": session_id, "workspace_path": str(data["to"])},
+        room=session_id,
+    )
+    runtime_binding = get_session_runtime_index().get(session_id)
+    workspace = get_engine().get_session_sandbox(session_id)
+    if (
+        isinstance(workspace, Path)
+        and (
+            runtime_binding is None
+            or runtime_binding.runtime_type != "daemon"
+        )
+    ):
+        from blade_agent.server.workspace_watchers import (
+            rebind_active_workspace_watcher,
+        )
+
+        await rebind_active_workspace_watcher(session_id, workspace)
+
+
+@router.post("/projects/from-session")
+async def create_project_from_session(
+    req: CreateProjectFromSessionRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    manager = engine.session_manager
+    session = manager.index.get(req.session_id)
+    if session is None or session.user_id != user_id:
+        raise HTTPException(404, "会话不存在")
+    store = get_agent_board_store()
+    if store.get_by_session(req.session_id) is not None:
+        raise HTTPException(409, "当前会话已经属于项目")
+
+    runtime = session_runtime(req.session_id, user_id)
+    from_path = manager.workspace_display_path(req.session_id)
+    old_workspace_path = session.workspace_path
+    target_path = req.path.strip()
+    if not target_path:
+        raise HTTPException(422, "项目路径不能为空")
+    target_root: Path | None = None
+    if runtime.runtime_type == "daemon":
+        path_type = (
+            PureWindowsPath
+            if (runtime.daemon_os or "").lower().startswith("windows")
+            else PurePosixPath
+        )
+        normalized_target = str(path_type(target_path))
+        same_path = normalized_target == str(path_type(from_path))
+        project_name = path_type(normalized_target).name
+        if not same_path:
+            canonical_parent = await _canonical_daemon_directory(
+                runtime,
+                str(path_type(normalized_target).parent),
+            )
+            normalized_target = str(path_type(canonical_parent) / project_name)
+    else:
+        assert runtime.host_home is not None
+        current_root = manager.sandbox_workspace_for_session(req.session_id).resolve()
+        target_root = _resolve_dir_path(target_path, runtime.host_home).resolve()
+        normalized_target = _to_user_visible_path(target_root, runtime.host_home)
+        same_path = target_root == current_root
+        project_name = target_root.name
+    _reject_platform_state_workspace(runtime, normalized_target)
+    created_target = False
+    project: AgentBoardProject | None = None
+    try:
+        if runtime.runtime_type == "daemon":
+            if same_path:
+                await daemon_request(runtime, "list_dir", {"path": normalized_target})
+                files_copied = 0
+            else:
+                copied = await daemon_request(
+                    runtime,
+                    "copy_directory",
+                    {"source": from_path, "target": normalized_target},
+                )
+                created_target = True
+                files_copied = (
+                    int(copied.get("files_copied") or 0)
+                    if isinstance(copied, dict)
+                    else 0
+                )
+        else:
+            assert target_root is not None
+            if same_path:
+                if not target_root.is_dir():
+                    raise HTTPException(404, "当前工作目录不存在")
+            else:
+                if target_root.is_relative_to(current_root):
+                    raise HTTPException(
+                        422,
+                        "项目文件夹不能创建在当前工作目录内部，请选择同级或其他文件夹",
+                    )
+                if target_root.exists():
+                    raise HTTPException(409, f"目标文件夹已存在：{target_path}")
+                created_target = True
+                files_copied = await asyncio.to_thread(
+                    _copy_workspace_tree,
+                    current_root,
+                    target_root,
+                )
+            if same_path:
+                files_copied = 0
+        project = store.create(
+            user_id=user_id,
+            name=project_name or session.intent or "新建项目",
+            description=session.intent or "",
+            workspace_path=normalized_target,
+            create_mode="local",
+            runtime_type=runtime.runtime_type,
+            daemon_id=runtime.daemon_id,
+        )
+        store.add_session(
+            project_id=project.id,
+            session_id=req.session_id,
+            session_type="conversation",
+            label=session.intent or project.name,
+            solution_id=session.solution_id or "",
+            biz_role_id=session.biz_role_id or "",
+        )
+        manager.clear_standalone_workspace_path(req.session_id)
+        change = _workspace_change_entry(
+            from_path=from_path,
+            to_path=normalized_target,
+            project=project,
+            files_copied=files_copied,
+        )
+        manager.history_store(req.session_id).append(
+            {"kind": "workspace_change", "loop_name": "root", "data": change}
+        )
+    except Exception as exc:
+        if project is not None:
+            store.delete_for_user(project.id, user_id)
+        manager.index.update_workspace_path(req.session_id, old_workspace_path)
+        if created_target:
+            if runtime.runtime_type == "daemon":
+                try:
+                    await daemon_request(
+                        runtime,
+                        "remove_directory",
+                        {"path": normalized_target},
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to roll back daemon project directory: %s",
+                        normalized_target,
+                    )
+            else:
+                assert target_root is not None
+                rollback_project_directory(target_root, created=True)
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(
+                409,
+                "这个文件夹已经是一个软件工厂项目",
+            ) from exc
+        raise
+    try:
+        await _notify_workspace_change(req.session_id, change)
+    except Exception:
+        logger.exception(
+            "workspace change notification failed after project creation: session=%s project=%s",
+            req.session_id,
+            project.id,
+        )
+    return {**asdict(project), "files_copied": files_copied}
+
+
+async def _create_imported_project(
+    *,
+    user_id: str,
+    workspace_path: str,
+    name: str,
+    description: str,
+    runtime: ProjectRuntime,
+    origin: ProjectBootstrapOrigin,
+    git_url: str = "",
+) -> dict[str, object]:
+    store = get_agent_board_store()
+    try:
+        project = store.create(
+            user_id=user_id,
+            name=name,
+            description=description,
+            workspace_path=workspace_path,
+            create_mode="local",
+            runtime_type=runtime.runtime_type,
+            daemon_id=runtime.daemon_id,
+        )
+    except IntegrityError as exc:
+        raise HTTPException(
+            409,
+            "这个文件夹已经是一个软件工厂项目",
+        ) from exc
+    try:
+        session_id = await _start_project_bootstrap(
+            project,
+            user_id,
+            runtime=runtime,
+            origin=origin,
+            git_url=git_url,
+        )
+    except Exception:
+        store.delete_for_user(project.id, user_id)
+        raise
+    return {**asdict(project), "initialization_session_id": session_id}
+
+
+@router.post("/projects/import-local")
+async def import_local_project(
+    req: ImportLocalProjectRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    runtime = default_project_runtime(user_id)
+    path = req.workspace_path.strip()
+    _reject_platform_state_workspace(runtime, path)
+    if runtime.runtime_type == "daemon":
+        normalized = await _canonical_daemon_directory(runtime, path)
+        path_type = (
+            PureWindowsPath
+            if (runtime.daemon_os or "").lower().startswith("windows")
+            else PurePosixPath
+        )
+        folder_name = path_type(normalized).name
+    else:
+        assert runtime.host_home is not None
+        resolved = _resolve_dir_path(path, runtime.host_home)
+        if not resolved.is_dir():
+            raise HTTPException(404, "所选文件夹不存在")
+        normalized = _to_user_visible_path(resolved, runtime.host_home)
+        folder_name = resolved.name
+    return await _create_imported_project(
+        user_id=user_id,
+        workspace_path=normalized,
+        name=req.name.strip() or folder_name or "导入项目",
+        description=req.description.strip(),
+        runtime=runtime,
+        origin=ProjectBootstrapOrigin.LOCAL,
+    )
+
+
+@router.post("/projects/import-git")
+async def import_git_project(
+    req: ImportGitProjectRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    repo_url = req.repo_url.strip()
+    if not repo_url:
+        raise HTTPException(422, "Git 地址不能为空")
+    folder_name = git_repo_folder_name(repo_url)
+    if not folder_name or folder_name in {".", ".."}:
+        raise HTTPException(422, "无法从 Git 地址识别项目文件夹名称")
+    runtime = default_project_runtime(user_id)
+    parent_path = req.parent_path.strip()
+    _reject_platform_state_workspace(runtime, parent_path)
+    if runtime.runtime_type == "daemon":
+        parent_path = await _canonical_daemon_directory(runtime, parent_path)
+        target_workspace_path = _join_runtime_path(runtime, parent_path, folder_name)
+        _reject_platform_state_workspace(runtime, target_workspace_path)
+        target_path = target_workspace_path
+        try:
+            await daemon_request(
+                runtime,
+                "create_directory",
+                {"path": target_path, "exclusive": True},
+            )
+        except HTTPException as exc:
+            raise HTTPException(409, f"目标文件夹已存在：{folder_name}") from exc
+        windows = (runtime.daemon_os or "").lower().startswith("windows")
+
+        def _quote(value: str) -> str:
+            return (
+                "'" + value.replace("'", "''") + "'" if windows else shlex.quote(value)
+            )
+
+        try:
+            result = await daemon_execute_command(
+                runtime,
+                command=f"git clone -- {_quote(repo_url)} .",
+                cwd=target_path,
+                timeout=600,
+            )
+            if not isinstance(result, dict) or int(result.get("exit_code", 1)) != 0:
+                detail = (
+                    str(result.get("output") or "Git clone 失败")
+                    if isinstance(result, dict)
+                    else "Git clone 失败"
+                )
+                raise HTTPException(400, detail)
+            return await _create_imported_project(
+                user_id=user_id,
+                workspace_path=target_path,
+                name=req.name.strip() or folder_name,
+                description=req.description.strip(),
+                runtime=runtime,
+                origin=ProjectBootstrapOrigin.GIT,
+                git_url=repo_url,
+            )
+        except Exception:
+            try:
+                await daemon_request(
+                    runtime,
+                    "remove_directory",
+                    {"path": target_path},
+                )
+            except Exception:
+                logger.exception("failed to clean daemon clone target: %s", target_path)
+            raise
+
+    assert runtime.host_home is not None
+    target_workspace_path = _join_runtime_path(runtime, parent_path, folder_name)
+    _reject_platform_state_workspace(runtime, target_workspace_path)
+    parent = _resolve_dir_path(parent_path, runtime.host_home)
+    if not parent.is_dir():
+        raise HTTPException(404, "存放文件夹不存在")
+    target = parent / folder_name
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise HTTPException(409, f"目标文件夹已存在：{folder_name}")
+    try:
+        await _run_git(target, "clone", "--", repo_url, ".", timeout=600)
+        normalized = _to_user_visible_path(target, runtime.host_home)
+        return await _create_imported_project(
+            user_id=user_id,
+            workspace_path=normalized,
+            name=req.name.strip() or folder_name,
+            description=req.description.strip(),
+            runtime=runtime,
+            origin=ProjectBootstrapOrigin.GIT,
+            git_url=repo_url,
+        )
+    except Exception:
+        if target.exists():
+            rollback_project_directory(target, created=True)
+        raise
 
 
 @router.patch("/projects/{project_id}")
@@ -644,224 +1339,6 @@ async def update_project(
     return asdict(project)
 
 
-@router.post("/projects/{project_id}/sync-repo")
-async def sync_project_repo(
-    project_id: int,
-    user_id: str = Depends(get_current_user_id),
-):
-    project = _get_project_or_404(project_id, user_id)
-    _ensure_local_git_source(project)
-    user_home = _get_user_home_or_raise(user_id)
-    repository = LocalProjectRepository.for_project(
-        user_home, _resolve_dir_path(project.dir_path, user_home), project.id
-    )
-    try:
-        result = await asyncio.to_thread(repository.materialize)
-    except LocalGitError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return asdict(result)
-
-
-def _migration_source(
-    project: AgentBoardProject,
-    repository: LocalProjectRepository,
-    legacy: dict[str, str],
-) -> tuple[str, str, str]:
-    repo = legacy.get("gitea_repo", "").strip()
-    host = legacy.get("gitea_host", "").strip().rstrip("/")
-    repo_is_absolute = bool(urlparse(repo).scheme) or repo.startswith("git@")
-    legacy_url = f"{host}/{repo}" if host and repo and not repo_is_absolute else repo
-    legacy_source, legacy_username, legacy_password = _sanitize_git_url(legacy_url)
-
-    recorded = project.source_repo_url.strip()
-    if recorded and (
-        bool(urlparse(recorded).scheme)
-        or Path(recorded).is_absolute()
-        or recorded.startswith("git@")
-    ):
-        source, username, password = _sanitize_git_url(recorded)
-        if source == legacy_source and not password:
-            return source, legacy_username or username, legacy_password
-        return source, username, password
-    if legacy_source and (
-        bool(urlparse(legacy_source).scheme)
-        or Path(legacy_source).is_absolute()
-        or legacy_source.startswith("git@")
-    ):
-        return legacy_source, legacy_username, legacy_password
-    origin = repository.worktree_origin()
-    if origin and not origin.startswith("file://"):
-        return _sanitize_git_url(origin)
-    return "", "", ""
-
-
-def _migration_git_env(
-    source_url: str,
-    user_id: str,
-    user_db: UserDB,
-    legacy: dict[str, str],
-    inline_username: str = "",
-    inline_password: str = "",
-) -> dict[str, str] | None:
-    if urlparse(source_url).scheme not in {"http", "https"}:
-        return None
-    user_env = user_db.get_env_bucket(user_id, "global")
-    platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
-    token = (
-        legacy.get("gitea_pat", "")
-        or user_env.get("GIT_PASSWORD")
-        or user_env.get("GIT_ACCESS_TOKEN")
-        or user_env.get("GITEA_TOKEN")
-        or platform_env.get("GIT_PASSWORD")
-        or platform_env.get("GIT_ACCESS_TOKEN")
-        or platform_env.get("GITEA_TOKEN")
-        or os.environ.get("GIT_PASSWORD")
-        or os.environ.get("GIT_ACCESS_TOKEN")
-        or os.environ.get("GITEA_TOKEN")
-        or ""
-    )
-    if not token:
-        if not inline_password:
-            return None
-    username = inline_username if inline_password else inline_username or "git"
-    password = inline_password or token
-    auth = base64.b64encode(f"{username}:{password}".encode()).decode()
-    env = os.environ.copy()
-    env["GIT_CONFIG_COUNT"] = "1"
-    env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-    env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {auth}"
-    return env
-
-
-def _sanitize_git_url(source_url: str) -> tuple[str, str, str]:
-    """Remove URL userinfo before persisting the migration record."""
-    parsed = urlsplit(source_url)
-    if not parsed.scheme or (
-        parsed.username is None and parsed.password is None
-    ):
-        return source_url, "", ""
-    host = parsed.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    if parsed.port is not None:
-        host = f"{host}:{parsed.port}"
-    username = unquote(parsed.username or "")
-    password = unquote(parsed.password or "")
-    if parsed.scheme == "ssh" and parsed.username:
-        host = f"{parsed.username}@{host}"
-    sanitized = urlunsplit(
-        (parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)
-    )
-    return sanitized, username, password
-
-
-@router.post("/projects/{project_id}/migrate-to-local-git")
-async def migrate_project_to_local_git(
-    project_id: int,
-    user_id: str = Depends(get_current_user_id),
-    user_db: UserDB = Depends(get_user_db),
-):
-    store = get_agent_board_store()
-    project, user_home, project_root = _resolve_project_root(project_id, user_id)
-    repository = LocalProjectRepository.for_project(
-        user_home, project_root, project.id
-    )
-    if project.code_source == "local_git":
-        if not repository.exists():
-            raise HTTPException(409, "项目记录已是本地代码库，但仓库不存在")
-        try:
-            await asyncio.to_thread(
-                repository.set_worktree_origin, repository.file_url
-            )
-        except LocalGitError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        return {
-            "state": "already_migrated",
-            "message": "项目已经迁移到本地代码库",
-            "code_source": "local_git",
-            "source_repo_url": project.source_repo_url,
-            "repo_url": repository.container_url,
-        }
-    if project.code_source != "gitea":
-        raise HTTPException(409, "当前项目不是可迁移的 Gitea 项目")
-
-    legacy = store.get_legacy_gitea_details(project.id, user_id)
-    source_url, inline_username, inline_password = _migration_source(
-        project, repository, legacy
-    )
-    if not source_url:
-        raise HTTPException(409, "未找到项目原 Gitea 仓库地址")
-    env = _migration_git_env(
-        source_url,
-        user_id,
-        user_db,
-        legacy,
-        inline_username=inline_username,
-        inline_password=inline_password,
-    )
-    try:
-        migration = await asyncio.to_thread(
-            repository.migrate_from, source_url, env=env
-        )
-        dirty = await asyncio.to_thread(repository.worktree_dirty)
-        worktree_head = await asyncio.to_thread(repository.worktree_head)
-    except LocalGitError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-    if dirty:
-        raise HTTPException(
-            409,
-            detail={
-                "state": "worktree_dirty",
-                "message": "本地代码库已准备完成，但项目目录有未提交修改。请处理现场后重试，系统不会覆盖这些修改。",
-                "repo_url": repository.container_url,
-            },
-        )
-    if worktree_head != migration.default_sha:
-        raise HTTPException(
-            409,
-            detail={
-                "state": "worktree_diverged",
-                "message": "本地代码库已准备完成，但项目目录不在 Gitea 默认版本。请先切回默认分支并确认 HEAD 与远端一致后重试，系统不会重置当前历史。",
-                "repo_url": repository.container_url,
-            },
-        )
-
-    switched = store.set_code_source_for_user(
-        project.id,
-        user_id,
-        "local_git",
-        source_repo_url=source_url,
-        expected_source="gitea",
-    )
-    if switched is None:
-        current = store.get_for_user(project.id, user_id)
-        if current is None or current.code_source != "local_git":
-            raise HTTPException(409, "项目代码源已被其他操作修改，请刷新后重试")
-    try:
-        await asyncio.to_thread(repository.set_worktree_origin, repository.file_url)
-    except LocalGitError as exc:
-        store.set_code_source_for_user(
-            project.id,
-            user_id,
-            "gitea",
-            source_repo_url=source_url,
-            expected_source="local_git",
-        )
-        raise HTTPException(409, f"更新项目目录 origin 失败：{exc}") from exc
-
-    return {
-        "state": "migrated",
-        "message": "已迁移到本地代码库",
-        "code_source": "local_git",
-        "source_repo_url": source_url,
-        "repo_url": repository.container_url,
-        "default_branch": migration.default_branch,
-        "default_sha": migration.default_sha,
-        "ref_count": migration.ref_count,
-    }
-
-
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
@@ -870,12 +1347,17 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
         raise HTTPException(404, "项目不存在")
     user_home = _get_user_home_or_raise(user_id)
     validate_linked_sessions(project.id, store, get_engine(), user_id)
-    validate_project_dir_deletable(project, user_home, _resolve_dir_path)
     await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
-    delete_project_dir(project, user_home, _resolve_dir_path)
-    LocalProjectRepository.for_project(
-        user_home, _resolve_dir_path(project.dir_path, user_home), project.id
-    ).delete()
+    for task in store.list_tasks(project.id):
+        try:
+            workspace = TaskWorkspace.from_json(task.execution_json)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            logger.warning(
+                "ignore invalid task workspace while deleting project: task=%s",
+                task.id,
+            )
+            continue
+        cleanup_task_workspace(workspace, user_home=user_home)
     store.delete_for_user(project_id, user_id)
     return {"ok": True}
 
@@ -916,7 +1398,6 @@ async def register_project_session(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
-    _ensure_local_git_source(project)
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
@@ -925,10 +1406,19 @@ async def register_project_session(
         raise HTTPException(403, "会话不属于当前用户")
     if linked_session.status.value in {"running", "streaming"}:
         raise HTTPException(409, "会话正在运行，暂时不能加入软件工厂项目")
+    project_execution = project_runtime(project.id, user_id)
+    session_execution = session_runtime(session_id, user_id)
+    if (
+        project_execution.runtime_type != session_execution.runtime_type
+        or project_execution.daemon_id != session_execution.daemon_id
+    ):
+        raise HTTPException(409, "这个对话与项目不在同一个运行环境，不能加入")
     store = get_agent_board_store()
     existing_project = store.get_by_session(session_id)
     if existing_project is not None:
         raise HTTPException(409, "会话已经加入其他软件工厂项目")
+    old_workspace_path = linked_session.workspace_path
+    from_path = get_engine().session_manager.workspace_display_path(session_id)
     try:
         session = store.add_session(
             project_id,
@@ -940,14 +1430,36 @@ async def register_project_session(
         )
     except IntegrityError as exc:
         raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
+    engine = get_engine()
     try:
-        await _prepare_project_session_repository(project, session_id)
-    except LocalGitError as exc:
-        store.remove_session(project_id, session_id)
-        raise HTTPException(409, str(exc)) from exc
+        engine.session_manager.clear_standalone_workspace_path(session_id)
+        engine.rebind_session_workspace(session_id)
+        change = _workspace_change_entry(
+            from_path=from_path,
+            to_path=project.workspace_path,
+            project=project,
+            files_copied=0,
+        )
+        engine.session_manager.history_store(session_id).append(
+            {"kind": "workspace_change", "loop_name": "root", "data": change}
+        )
     except Exception:
         store.remove_session(project_id, session_id)
+        engine.session_manager.index.update_workspace_path(
+            session_id,
+            old_workspace_path,
+        )
+        engine.rebind_session_workspace(session_id)
         raise
+    try:
+        await _notify_workspace_change(session_id, change)
+    except Exception:
+        logger.exception(
+            "workspace change notification failed after attaching session: "
+            "session=%s project=%s",
+            session_id,
+            project_id,
+        )
     return asdict(session)
 
 
@@ -957,10 +1469,13 @@ async def remove_project_session(
     session_id: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     if not store.remove_session(project_id, session_id):
         raise HTTPException(404, "会话不存在")
+    get_engine().session_manager.update_workspace_path(
+        session_id, project.workspace_path
+    )
     return {"ok": True}
 
 
@@ -976,28 +1491,98 @@ async def _run_task_headless(
     task: AgentBoardTask,
     message: str,
     session_id: str,
+    prepared_workspace: TaskWorkspace | None = None,
+    reset_on_prepare_failure: bool = False,
+    initialize_solution: bool = False,
 ) -> None:
     engine = get_engine()
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, session_id)
 
     async def _run_auto_task() -> None:
-        repository_prepared = False
+        workspace_prepared = prepared_workspace is not None
+        task_workspace = prepared_workspace
+        user_home: Path | None = None
+        handoff_ready = False
         try:
-            project = get_agent_board_store().get(project_id)
+            store = get_agent_board_store()
+            project = store.get(project_id)
             if project is None:
                 raise RuntimeError("看板项目不存在")
-            await _prepare_project_session_repository(
-                project, session_id, task_branch(task.id)
+            runtime = project_runtime(project.id, project.user_id)
+            if runtime.runtime_type == "sandbox":
+                user_home = runtime.host_home
+            if task_workspace is None:
+                if runtime.runtime_type == "daemon":
+                    task_workspace = TaskWorkspace(
+                        mode="shared_workspace",
+                        workspace_path=project.workspace_path,
+                        serial_reason="daemon_runtime",
+                        project_workspace_path=project.workspace_path,
+                    )
+                else:
+                    assert user_home is not None
+                    project_root = _resolve_dir_path(
+                        project.workspace_path, user_home
+                    ).resolve()
+                    task_workspace = await asyncio.to_thread(
+                        prepare_task_workspace,
+                        user_home=user_home,
+                        project_workspace=project_root,
+                        visible_project_workspace=project.workspace_path,
+                        project_id=project.id,
+                        task_id=task.id,
+                    )
+                store.update_task(
+                    task.id,
+                    project_id,
+                    execution_json=task_workspace.to_json(),
+                )
+                workspace_prepared = True
+
+            engine.rebind_session_workspace(session_id)
+            if initialize_solution:
+                if runtime.runtime_type == "daemon":
+                    await materialize_daemon_session_assets(
+                        engine,
+                        session_id,
+                        runtime,
+                    )
+                else:
+                    await engine.run_deferred_solution_init(session_id)
+
+            async def _validate_submit(_arguments, _context):  # noqa: ANN001
+                assert task_workspace is not None
+                return await asyncio.to_thread(
+                    validate_task_handoff, task_workspace, user_home=user_home
+                )
+
+            async def _chat():
+                return await engine.chat(
+                    session_id,
+                    message,
+                    headless=True,
+                    event_handler=bridge,
+                    output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
+                    submit_result_validator=_validate_submit,
+                )
+
+            chat_result = await _chat()
+            structured_result = chat_result.structured_result or {}
+            handoff_ready = (
+                chat_result.finish_reason == "terminal_tool"
+                and chat_result.status == "completed"
+                and not str(structured_result.get("err_msg") or "").strip()
             )
-            repository_prepared = True
-            await engine.chat(
-                session_id,
-                message,
-                headless=True,
-                event_handler=bridge,
-                output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
-            )
+            if handoff_ready:
+                task_workspace = await asyncio.to_thread(
+                    enrich_task_handoff, task_workspace, user_home=user_home
+                )
+                store.update_task(
+                    task.id,
+                    project_id,
+                    execution_json=task_workspace.to_json(),
+                )
         except Exception as exc:
             logger.exception(
                 "[agent-board] headless task failed: task=%d session=%s",
@@ -1021,13 +1606,25 @@ async def _run_task_headless(
                     room=status_room(session_id),
                 )
         finally:
+            if handoff_ready and task_workspace is not None and user_home is not None:
+                try:
+                    await engine.stop_all_background_tasks(session_id)
+                    await asyncio.to_thread(
+                        cleanup_task_workspace,
+                        task_workspace,
+                        user_home=user_home,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[agent-board] cleanup task worktree failed: task=%d",
+                        task.id,
+                    )
             get_background_sessions().pop(session_id, None)
             store = get_agent_board_store()
             updated_task = store.get_task(task.id, project_id)
             if updated_task is not None:
                 sync_task_runtime_events(updated_task)
-                _settle_session_from_submit_result(updated_task)
-                if not repository_prepared and task.status == AgentBoardTaskStatus.TODO:
+                if not workspace_prepared and reset_on_prepare_failure:
                     store.remove_session(project_id, session_id)
                     updated_task = store.update_task(
                         updated_task.id,
@@ -1035,18 +1632,13 @@ async def _run_task_headless(
                         session_id=None,
                     )
                 if updated_task is not None:
-                    project = store.get(project_id)
-                    if project is not None:
-                        from .agent_board_changes import record_task_revision
-
-                        record_task_revision(project, updated_task)
                     if updated_task.status == AgentBoardTaskStatus.RUNNING:
                         updated_task = store.update_task(
                             updated_task.id,
                             project_id,
                             status=(
                                 AgentBoardTaskStatus.REVIEW
-                                if repository_prepared
+                                if workspace_prepared
                                 else AgentBoardTaskStatus.TODO
                             ),
                         )
@@ -1063,6 +1655,127 @@ async def _run_task_headless(
         _run_auto_task(), name=f"agent-board-auto:{session_id}"
     )
     get_background_sessions()[session_id] = bg_task
+
+
+async def recover_agent_board_task_workspaces() -> dict[str, int]:
+    """Resume registered task worktrees and reclaim stale ones after restart."""
+    store = get_agent_board_store()
+    engine = get_engine()
+    resumed = 0
+    cleaned = 0
+    reconciled = 0
+
+    def reconcile_running_task(task: AgentBoardTask, project_id: int) -> bool:
+        if task.status != AgentBoardTaskStatus.RUNNING:
+            return False
+        if task.session_id:
+            session = engine.session_manager.index.get(task.session_id)
+            if session is not None:
+                engine.session_manager.index.update_status(
+                    task.session_id,
+                    SessionStatus.INTERRUPTED,
+                )
+        store.update_task(
+            task.id,
+            project_id,
+            status=AgentBoardTaskStatus.REVIEW,
+        )
+        return True
+
+    for project in store.list_all_projects():
+        binding = store.get_runtime(project.id)
+        if binding is not None and binding.runtime_type == "daemon":
+            for task in store.list_tasks(project.id):
+                if reconcile_running_task(task, project.id):
+                    reconciled += 1
+            continue
+        try:
+            runtime = project_runtime(project.id, project.user_id)
+        except Exception:
+            logger.exception(
+                "[agent-board] skip workspace recovery for project=%d",
+                project.id,
+            )
+            continue
+        assert runtime.host_home is not None
+        user_home = runtime.host_home
+        known_worktree_roots: set[str] = set()
+        for task in store.list_tasks(project.id):
+            try:
+                workspace = TaskWorkspace.from_json(task.execution_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if workspace.mode == "shared_workspace":
+                if reconcile_running_task(task, project.id):
+                    reconciled += 1
+                continue
+            if workspace.mode != "git_worktree" or not workspace.worktree_root:
+                continue
+            known_worktree_roots.add(workspace.worktree_root)
+            registered = await asyncio.to_thread(
+                task_workspace_is_registered,
+                workspace,
+                user_home=user_home,
+            )
+            session = (
+                engine.session_manager.index.get(task.session_id)
+                if task.session_id
+                else None
+            )
+            session_is_active = bool(
+                session
+                and session.status.value
+                in {"created", "running", "streaming", "waiting_for_input"}
+            )
+            if (
+                task.status == AgentBoardTaskStatus.RUNNING
+                and task.session_id
+                and session_is_active
+                and registered
+            ):
+                await _run_task_headless(
+                    project_id=project.id,
+                    task=task,
+                    message=(
+                        "服务刚刚恢复。请从当前任务历史和工作目录继续未完成的工作，"
+                        "完成验证与 Git 提交后调用 submit_result。"
+                    ),
+                    session_id=task.session_id,
+                    prepared_workspace=workspace,
+                )
+                resumed += 1
+                continue
+            if registered and task.status == AgentBoardTaskStatus.REVIEW:
+                continue
+            if (
+                registered
+                and task.status == AgentBoardTaskStatus.RUNNING
+                and session is not None
+                and not session_is_active
+            ):
+                store.update_task(
+                    task.id,
+                    project.id,
+                    status=AgentBoardTaskStatus.REVIEW,
+                )
+                continue
+            await asyncio.to_thread(
+                cleanup_task_workspace,
+                workspace,
+                user_home=user_home,
+            )
+            cleaned += 1
+        cleaned += await asyncio.to_thread(
+            cleanup_orphan_task_worktrees,
+            user_home=user_home,
+            project_id=project.id,
+            known_worktree_roots=known_worktree_roots,
+        )
+    return {
+        "resumed": resumed,
+        "cleaned": cleaned,
+        "reconciled": reconciled,
+    }
 
 
 def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | None]:
@@ -1107,10 +1820,13 @@ async def _maybe_auto_run_task(
     if not project:
         logger.warning("[agent-board] project not found for user %s", user_id)
         return
-    if project.code_source != "local_git":
-        return
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
+    runtime = project_runtime(project_id, user_id)
+
+    def _bind_runtime(session_id: str, _workspace: Path) -> None:
+        bind_session_runtime_record(session_id, runtime)
+
     session_id = engine.create_session(
         intent=f"看板任务 - {task.title}",
         user_id=user_id,
@@ -1119,11 +1835,16 @@ async def _maybe_auto_run_task(
         model=resolve_bootstrap_model(user_id),
         is_headless=True,
         pre_init_hook=_ensure_user_sandbox_ports,
+        pre_workspace_hook=_bind_runtime,
+        workspace_path=project.workspace_path,
+        materialize_workspace=runtime.runtime_type != "daemon",
+        defer_solution_init=True,
     )
     logger.info("[agent-board] auto-run: task=%d session=%s", task.id, session_id)
     store.update_task(
         task.id,
         project_id,
+        status=AgentBoardTaskStatus.RUNNING,
         session_id=session_id,
         solution_id=solution_id or "",
         biz_role_id=biz_role_id or "",
@@ -1140,11 +1861,14 @@ async def _maybe_auto_run_task(
         solution_id=solution_id or "",
         biz_role_id=biz_role_id or "",
     )
+    engine.session_manager.clear_standalone_workspace_path(session_id)
     await _run_task_headless(
         project_id=project_id,
         task=task,
         message=build_headless_message(project, task),
         session_id=session_id,
+        reset_on_prepare_failure=True,
+        initialize_solution=True,
     )
 
 
@@ -1177,9 +1901,7 @@ def _is_session_running(session_id: str) -> bool:
     return bool(session and session.status.value in {"running", "streaming"})
 
 
-def _require_project_session(
-    session_id: str, project_id: int, user_id: str
-) -> None:
+def _require_project_session(session_id: str, project_id: int, user_id: str) -> None:
     session = get_engine().session_manager.index.get(session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(403, "session 不属于当前用户")
@@ -1226,7 +1948,6 @@ async def request_board_task_rework(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
-    _ensure_local_git_source(project)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -1236,6 +1957,29 @@ async def request_board_task_rework(
         raise HTTPException(400, "这个卡片还没有关联任务会话")
     if _is_session_running(task.session_id):
         raise HTTPException(409, "任务会话正在运行，不能发起返工")
+    prepared_workspace: TaskWorkspace | None = None
+    try:
+        candidate = TaskWorkspace.from_json(task.execution_json)
+        user_home = _get_user_home_or_raise(project.user_id)
+        if candidate.mode == "shared_workspace":
+            prepared_workspace = candidate
+        elif await asyncio.to_thread(
+            task_workspace_is_registered,
+            candidate,
+            user_home=user_home,
+        ):
+            prepared_workspace = candidate
+        elif candidate.mode == "git_worktree":
+            prepared_workspace = await asyncio.to_thread(
+                reopen_task_workspace,
+                candidate,
+                user_home=user_home,
+            )
+    except (TypeError, ValueError, json.JSONDecodeError):
+        prepared_workspace = None
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
     now = datetime.now(timezone.utc).isoformat()
     store.add_task_event(
         project_id=project_id,
@@ -1265,6 +2009,7 @@ async def request_board_task_rework(
         task=updated_task,
         message=build_headless_message(project, updated_task, comment=comment),
         session_id=task.session_id,
+        prepared_workspace=prepared_workspace,
     )
     return _task_payload(updated_task)
 
@@ -1296,6 +2041,7 @@ class UpdateBoardTaskRequest(BaseModel):
     clear_solution_id: bool = False
     biz_role_id: str | None = None
     clear_biz_role_id: bool = False
+    origin_session_id: str | None = None
 
 
 @router.get("/projects/{project_id}/board-tasks")
@@ -1327,7 +2073,7 @@ async def create_board_task(
     req: CreateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
+    _get_project_or_404(project_id, user_id)
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -1397,7 +2143,7 @@ async def update_board_task(
     req: UpdateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
+    _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:
@@ -1425,6 +2171,11 @@ async def update_board_task(
         if req.session_id:
             _require_project_session(req.session_id, project_id, user_id)
         updates["session_id"] = req.session_id
+    if "origin_session_id" in payload:
+        origin_session_id = (req.origin_session_id or "").strip()
+        if origin_session_id:
+            _require_project_session(origin_session_id, project_id, user_id)
+            updates["origin_session_id"] = origin_session_id
 
     if assignee_type == "user":
         updates["assignee_type"] = "user"
@@ -1599,7 +2350,7 @@ async def list_workspace_dirs(
     """列出指定容器路径下的子目录，供导出文件选择器逐级浏览。"""
     project = _get_project_or_404(project_id, user_id)
     user_home = _resolve_user_home(user_id)
-    proj_resolved = _resolve_project_dir(project.dir_path, user_home).resolve()
+    proj_resolved = _resolve_project_dir(project.workspace_path, user_home).resolve()
     host_dir = _resolve_project_dir(parent, user_home)
     dirs: list[dict] = []
     if host_dir.is_dir():
@@ -1627,6 +2378,12 @@ async def export_project(
     from starlette.responses import StreamingResponse as SSEResponse
 
     _get_project_or_404(project_id, user_id)
+    runtime = project_runtime(project_id, user_id)
+    if runtime.runtime_type == "daemon":
+        raise HTTPException(
+            409,
+            "当前桌面项目暂不支持直接导出，请先在桌面环境中打包项目文件",
+        )
     paths_list = (
         [p.strip() for p in workspace_paths.split(",") if p.strip()]
         if workspace_paths
@@ -1674,14 +2431,14 @@ async def do_import_project(
     file: UploadFile, request: Request, user_id: str = Depends(get_current_user_id)
 ):
     form = await request.form()
-    dir_path = str(form.get("dir_path", "/root"))
+    workspace_path = str(form.get("workspace_path", "/root"))
     raw = str(form.get("workspace_dir_mapping", ""))
     ws_mapping = json.loads(raw) if raw else None
     return import_project(
         engine=get_engine(),
         store=get_agent_board_store(),
         file=file,
-        dir_path=dir_path,
+        workspace_path=workspace_path,
         user_id=user_id,
         resolve_dir_path_fn=_resolve_user_home,
         workspace_dir_mapping=ws_mapping,

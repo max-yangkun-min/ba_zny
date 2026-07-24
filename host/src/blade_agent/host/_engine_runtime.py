@@ -28,6 +28,7 @@ from .tool_host import (
     JinaWebFetchProvider,
     SearchToolProvider,
     SkillReadToolProvider,
+    WorkspaceToolProvider,
 )
 
 logger = logging.getLogger(__name__)
@@ -268,6 +269,18 @@ class EngineRuntimeMixin:
         )
         if isinstance(runtime, CommandRunner):
             self._tool_registry.register(
+                WorkspaceToolProvider(
+                    runtime,
+                    self._session_manager,
+                    workspace_leases=self._workspace_leases,
+                    runtime_binding_resolver=lambda session_id: (
+                        self._workspace_context_for_session(
+                            session_id
+                        ).lease_binding
+                    ),
+                )
+            )
+            self._tool_registry.register(
                 BashToolProvider(
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
@@ -387,9 +400,13 @@ class EngineRuntimeMixin:
         conn = daemon_registry.get(daemon_id)
         if conn is None:
             raise DaemonOfflineError(daemon_id)
+        user_home = (getattr(conn, "user_home", None) or "").strip()
+        if not user_home:
+            raise RuntimeError("daemon 未报告用户 Home 路径")
 
-        # blade_home 在这里实际存的是 daemon init_session 返回的真实 workspace 路径
-        workspace_path = binding.blade_home
+        # Session/Project 的 workspace_path 是工作目录唯一真相。blade_home 只记录
+        # daemon 初始化落点，不能覆盖顶级 CD 或加入 Project 后的新路径。
+        workspace_path = self._session_manager.workspace_display_path(session_id)
         if not workspace_path:
             logger.warning("daemon session has no workspace_path: session=%s", session_id)
             return None
@@ -406,6 +423,7 @@ class EngineRuntimeMixin:
             daemon_id=daemon_id,
             workspace_path=workspace_path,
             session_id=session_id,
+            user_home=user_home,
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

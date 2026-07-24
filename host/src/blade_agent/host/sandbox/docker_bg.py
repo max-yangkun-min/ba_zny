@@ -100,6 +100,7 @@ def _start_exec_poller(api: Any, exec_id: str, state: BgStreamState) -> None:
 class DockerBackgroundMixin:
     _session_id: str
     _session_root: Path
+    _user_home_host_path: Path | None
     CONTAINER_SESSION_DIR: str
 
     def _remap_to_host(self, container_path: Path) -> Path | None:
@@ -112,11 +113,26 @@ class DockerBackgroundMixin:
     _bg_streams: dict[str, BgStreamState]
     _max_bg_output_lines: int
 
+    def _background_container_root(self) -> str:
+        if self._user_home_host_path is not None:
+            try:
+                relative = self._bg_logs_root.relative_to(
+                    self._user_home_host_path.resolve()
+                )
+            except ValueError:
+                pass
+            else:
+                return str(Path("/root") / relative)
+        return BACKGROUND_MOUNT_PATH
+
+    def _needs_background_bind_mount(self) -> bool:
+        return self._background_container_root() == BACKGROUND_MOUNT_PATH
+
     def _background_dir(self, bg_id: str) -> Path:
         return background_dir(self._bg_logs_root, bg_id)
 
     def _background_logical_path(self, bg_id: str) -> str:
-        return f"{self.CONTAINER_SESSION_DIR}/.agent/bg_tasks/{bg_id}/combined.log"
+        return f"{self._background_container_root()}/{bg_id}/combined.log"
 
     def _background_log_path(self, bg_id: str) -> Path:
         return self._background_dir(bg_id) / "combined.log"
@@ -262,7 +278,7 @@ class DockerBackgroundMixin:
                 cmd=[WRAPPER_CONTAINER_PATH, bg_id, cwd],
                 environment={
                     **(dict(env) if env else {}),
-                    "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
+                    "BLADE_BG_ROOT": self._background_container_root(),
                 },
                 workdir=self.CONTAINER_SESSION_DIR,
             )

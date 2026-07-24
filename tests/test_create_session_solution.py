@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -29,6 +30,7 @@ class _FakeSolutionRegistry:
 class _FakeEngine:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.create_kwargs: list[dict[str, object]] = []
         self.solution_registry = _FakeSolutionRegistry()
 
     def create_session(
@@ -43,6 +45,7 @@ class _FakeEngine:
         memory_enabled=None,
         **kwargs,
     ):
+        self.create_kwargs.append(dict(kwargs))
         self.calls.append(
             {
                 "intent": intent,
@@ -56,10 +59,14 @@ class _FakeEngine:
         )
         if solution_id == "missing":
             raise SolutionNotFound("solution 'missing' not found")
+        created_session_id = str(kwargs.get("session_id") or "session-1")
+        pre_workspace_hook = kwargs.get("pre_workspace_hook")
+        if pre_workspace_hook is not None:
+            pre_workspace_hook(created_session_id, Path("workspace/session-1"))
         pre_init_hook = kwargs.get("pre_init_hook")
         if pre_init_hook is not None:
-            pre_init_hook("session-1", Path("workspace/session-1"))
-        return "session-1"
+            pre_init_hook(created_session_id, Path("workspace/session-1"))
+        return created_session_id
 
 
 class _FakeSandboxPortPool:
@@ -96,7 +103,9 @@ def _client(
         lambda: port_pool or _FakeSandboxPortPool(),
     )
     monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
-    monkeypatch.setattr(sessions, "validate_model_selection", lambda model: model.strip())
+    monkeypatch.setattr(
+        sessions, "validate_model_selection", lambda model: model.strip()
+    )
     return TestClient(app)
 
 
@@ -121,6 +130,89 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
     ]
 
 
+def test_create_daemon_session_persists_native_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _FakeEngine()
+    bindings: list[dict[str, object]] = []
+    daemon_instance = SimpleNamespace(user_id="user-1", label="桌面", os="windows")
+    materialized: list[tuple[str, str]] = []
+
+    class _DaemonRegistry:
+        @staticmethod
+        def is_online(_daemon_id: str) -> bool:
+            return True
+
+        @staticmethod
+        async def send_request(
+            _daemon_id: str,
+            method: str,
+            params: dict[str, str],
+            timeout: int,
+        ) -> dict[str, object]:
+            assert method == "init_session"
+            assert params == {"session_id": "session-1"}
+            assert timeout == 10
+            return {
+                "ok": True,
+                "result": {"workspace_path": r"C:\Users\alice\Blade\session-1"},
+            }
+
+    monkeypatch.setattr(
+        sessions,
+        "get_daemon_store",
+        lambda: SimpleNamespace(get_instance=lambda _daemon_id: daemon_instance),
+    )
+    monkeypatch.setattr(sessions, "get_daemon_registry", _DaemonRegistry)
+    monkeypatch.setattr(
+        sessions,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(bind=lambda **kwargs: bindings.append(kwargs)),
+    )
+    monkeypatch.setattr(sessions, "short_session_id", lambda: "session-1")
+
+    async def fake_materialize(
+        _engine,
+        session_id: str,
+        runtime,
+    ) -> None:
+        materialized.append((session_id, runtime.home_path))
+
+    monkeypatch.setattr(
+        sessions,
+        "materialize_daemon_session_assets",
+        fake_materialize,
+    )
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={
+                "intent": "桌面任务",
+                "runtime_type": "daemon",
+                "daemon_id": "desktop-a",
+            },
+        )
+
+    assert response.status_code == 200
+    assert engine.create_kwargs[-1]["session_id"] == "session-1"
+    assert (
+        engine.create_kwargs[-1]["workspace_path"]
+        == r"C:\Users\alice\Blade\session-1"
+    )
+    assert engine.create_kwargs[-1]["materialize_workspace"] is False
+    assert engine.create_kwargs[-1]["defer_solution_init"] is True
+    assert materialized == [("session-1", r"C:\Users\alice")]
+    assert bindings == [
+        {
+            "session_id": "session-1",
+            "runtime_type": "daemon",
+            "daemon_id": "desktop-a",
+            "blade_home": r"C:\Users\alice\Blade\session-1",
+        }
+    ]
+
+
 def test_create_session_ensures_user_port_block(monkeypatch) -> None:
     engine = _FakeEngine()
     port_pool = _FakeSandboxPortPool()
@@ -136,7 +228,9 @@ def test_create_session_passes_model(monkeypatch) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:
-        response = client.post("/api/sessions", json={"intent": "demo", "model": "qwen3"})
+        response = client.post(
+            "/api/sessions", json={"intent": "demo", "model": "qwen3"}
+        )
 
     assert response.status_code == 200
     assert engine.calls[0]["model"] == "qwen3"
@@ -148,7 +242,9 @@ def test_create_session_does_not_call_license_gate(monkeypatch) -> None:
             raise AssertionError("session creation must not call license validation")
 
     engine = _FakeEngine()
-    monkeypatch.setattr(deps_license, "get_license_client", lambda: FailingLicenseClient())
+    monkeypatch.setattr(
+        deps_license, "get_license_client", lambda: FailingLicenseClient()
+    )
 
     with _client(engine, monkeypatch) as client:
         response = client.post("/api/sessions", json={"intent": "demo"})
@@ -162,7 +258,9 @@ def test_create_session_does_not_apply_legacy_model_allowlist(monkeypatch) -> No
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
 
     with _client(engine, monkeypatch) as client:
-        response = client.post("/api/sessions", json={"intent": "demo", "model": "claude-opus"})
+        response = client.post(
+            "/api/sessions", json={"intent": "demo", "model": "claude-opus"}
+        )
 
     assert response.status_code == 200
     assert engine.calls[0]["model"] == "claude-opus"
@@ -198,7 +296,9 @@ def test_create_session_rejects_solution_and_template(monkeypatch) -> None:
     assert engine.calls == []
 
 
-def test_create_session_accepts_general_chat_alias_and_primary_skill(monkeypatch) -> None:
+def test_create_session_accepts_general_chat_alias_and_primary_skill(
+    monkeypatch,
+) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:
@@ -212,7 +312,9 @@ def test_create_session_accepts_general_chat_alias_and_primary_skill(monkeypatch
     assert engine.calls[0]["primary_skill_id"] == "demo/skill"
 
 
-def test_create_session_primary_skill_delegates_default_solution_to_engine(monkeypatch) -> None:
+def test_create_session_primary_skill_delegates_default_solution_to_engine(
+    monkeypatch,
+) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:

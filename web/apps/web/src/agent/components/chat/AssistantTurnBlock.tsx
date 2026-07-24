@@ -48,6 +48,21 @@ const EMPTY_MESSAGES: ChatMessage[] = []
 
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
+function toolCallAnswered(
+  toolCall: ToolCallInfo,
+  sessionStatus: string | undefined,
+  answerData: AskUserAnswerData | undefined,
+) {
+  if (formatToolName(toolCall.name) !== "AskUserQuestion") {
+    return sessionStatus !== "waiting_for_input"
+  }
+  if (answerData) return true
+  return !(
+    toolCall.status === "awaiting_answer" ||
+    (toolCall.status === "done" && sessionStatus === "waiting_for_input")
+  )
+}
+
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
 export function defaultTurnDisplayMode({
   forceExpanded,
@@ -486,7 +501,11 @@ function AssistantMessages({
                           toolCall={toolCall}
                           answerData={askAnswers?.[toolCall.id]}
                           onAnswer={onAnswer}
-                          answered={sessionStatus !== "waiting_for_input"}
+                          answered={toolCallAnswered(
+                            toolCall,
+                            sessionStatus,
+                            askAnswers?.[toolCall.id],
+                          )}
                           sessionId={sessionId}
                           sessionStatus={sessionStatus}
                           level={level}
@@ -500,7 +519,11 @@ function AssistantMessages({
                         toolCall={toolCall}
                         answerData={askAnswers?.[toolCall.id]}
                         onAnswer={onAnswer}
-                        answered={sessionStatus !== "waiting_for_input"}
+                        answered={toolCallAnswered(
+                          toolCall,
+                          sessionStatus,
+                          askAnswers?.[toolCall.id],
+                        )}
                         sessionId={sessionId}
                         sessionStatus={sessionStatus}
                         level={level}
@@ -657,7 +680,11 @@ function CompactToolGroupBlock({
                 toolCall={toolCall}
                 answerData={askAnswers?.[toolCall.id]}
                 onAnswer={onAnswer}
-                answered={sessionStatus !== "waiting_for_input"}
+                answered={toolCallAnswered(
+                  toolCall,
+                  sessionStatus,
+                  askAnswers?.[toolCall.id],
+                )}
                 sessionId={sessionId}
                 sessionStatus={sessionStatus}
                 level={level}
@@ -670,7 +697,11 @@ function CompactToolGroupBlock({
                 toolCall={toolCall}
                 answerData={askAnswers?.[toolCall.id]}
                 onAnswer={onAnswer}
-                answered={sessionStatus !== "waiting_for_input"}
+                answered={toolCallAnswered(
+                  toolCall,
+                  sessionStatus,
+                  askAnswers?.[toolCall.id],
+                )}
                 sessionId={sessionId}
                 sessionStatus={sessionStatus}
                 level={level}

@@ -22,7 +22,7 @@ type AgentBoardProject = {
   id: number
   name: string
   description: string
-  dir_path: string
+  workspace_path: string
 }
 
 type AgentBoardSession = {
@@ -440,12 +440,12 @@ export function AgentMonitorPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {project?.dir_path ? (
+          {project?.workspace_path ? (
             <span
               className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400"
-              title={project.dir_path}
+              title={project.workspace_path}
             >
-              {project.dir_path}
+              {project.workspace_path}
             </span>
           ) : null}
           <button

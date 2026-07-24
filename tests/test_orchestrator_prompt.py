@@ -176,6 +176,31 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     assert "21000" in result.system_prompt
 
 
+def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:
+    solution = Solution(
+        id="app-dev",
+        name="应用开发",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=Path("/tmp/solution"),
+        compiled_template=compile_template(
+            "workspace={{ workspace_dir }}",
+            name="workspace-path",
+        ),
+    )
+
+    result = PromptBuilder().build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.EXECUTING],
+        cwd="$HOME/文档/paseo",
+        user_workspace=Path("/host/user/文档/paseo"),
+    )
+
+    assert "workspace=$HOME/文档/paseo" in result.system_prompt
+    assert "当前工作目录: $HOME/文档/paseo" in result.system_prompt
+    assert "$HOME/智能助手工作空间/paseo" not in result.system_prompt
+
+
 def test_solution_prompt_extends_platform_prompt() -> None:
     builder = PromptBuilder()
     solution = Solution(
@@ -304,7 +329,7 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info
     assert "`$HOME` 的绝对路径为 `/root`" in info
-    assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" in info
+    assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" not in info
 
 
 def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(tmp_path: Path) -> None:

@@ -44,6 +44,7 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("session_env", "TEXT"),
         ("compaction_ratio", "REAL"),
         ("workspace_id", "TEXT"),
+        ("workspace_path", "TEXT"),
         ("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'"),
     ):
         if name not in columns:

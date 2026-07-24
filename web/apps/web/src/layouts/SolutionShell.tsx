@@ -1,5 +1,6 @@
 import { apiFetch, sessionsApi, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
+import type { ReactNode } from "react"
 import { useEffect, useMemo } from "react"
 import { Redirect, useParams } from "wouter"
 import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
@@ -93,7 +94,20 @@ export function SolutionShell() {
   }
 
   if (routeSolutionId === "app-dev") {
-    return <AppDevProjectRedirect sessionId={sessionId} />
+    return (
+      <AppDevProjectRedirect
+        sessionId={sessionId}
+        fallback={
+          <SolutionRuntimeLayout
+            session={runtimeSession}
+            sessionId={sessionId}
+            routeSolutionId={routeSolutionId}
+            dynamicManifestUrl={dynamicManifestUrl}
+            embeddedPreview={embeddedPreview}
+          />
+        }
+      />
+    )
   }
 
   return (
@@ -107,7 +121,13 @@ export function SolutionShell() {
   )
 }
 
-function AppDevProjectRedirect({ sessionId }: { sessionId: string }) {
+function AppDevProjectRedirect({
+  sessionId,
+  fallback,
+}: {
+  sessionId: string
+  fallback: ReactNode
+}) {
   const projectQuery = useQuery({
     queryKey: ["app-dev", "board-project", sessionId],
     queryFn: () => fetchAppDevBoardProject(sessionId),
@@ -120,7 +140,7 @@ function AppDevProjectRedirect({ sessionId }: { sessionId: string }) {
   }
 
   if (projectQuery.isError || !projectQuery.data) {
-    return <Redirect to="/projects" />
+    return fallback
   }
 
   return <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />

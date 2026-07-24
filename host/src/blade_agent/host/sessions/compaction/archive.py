@@ -13,7 +13,13 @@ ARCHIVE_PREVIEW_CHARS = 600
 
 
 class Archiver:
-    def __init__(self, session_dir: Path, *, artifacts_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        session_dir: Path,
+        *,
+        artifacts_root: Path | None = None,
+        display_root: Path | None = None,
+    ) -> None:
         self._session_dir = Path(session_dir)
         self._archive_root = (
             Path(artifacts_root)
@@ -22,9 +28,12 @@ class Archiver:
         )
         self._stable_filenames = artifacts_root is not None
         if artifacts_root is not None:
-            self._relative_root = Path(".agent") / "artifacts"
+            self._relative_root = display_root or Path(".agent") / "artifacts"
         else:
             self._relative_root = Path("archive")
+
+    def archive_dir(self, compaction_id: str) -> str:
+        return str(self._relative_root / compaction_id)
 
     @property
     def session_dir(self) -> Path:

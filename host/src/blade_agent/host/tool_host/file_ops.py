@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 import json
 import logging
 import re
@@ -272,6 +273,10 @@ class FileToolProvider:
         self._file_system = file_system
         self._tool_result_image_mode = tool_result_image_mode
         self._command_runner = command_runner
+
+    def activate_session(self, session_id: str):
+        activate = getattr(self._file_system, "activate_session", None)
+        return activate(session_id) if callable(activate) else nullcontext()
 
     async def _read_office_with_officecli(
         self,

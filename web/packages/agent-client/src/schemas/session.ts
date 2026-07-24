@@ -71,6 +71,7 @@ export const SessionInfo = type({
   "disable_tools?": "string[]",
   "runtime_type?": "string | null",
   "daemon_id?": "string | null",
+  "workspace_path?": "string | null",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -98,6 +99,7 @@ export type SessionInfo = Omit<
   disable_tools?: string[]
   runtime_type?: "sandbox" | "daemon" | string | null
   daemon_id?: string | null
+  workspace_path?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

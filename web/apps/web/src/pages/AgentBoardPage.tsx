@@ -13,7 +13,7 @@ interface AgentBoardProject {
   id: number
   name: string
   description: string
-  dir_path: string
+  workspace_path: string
   create_mode: string
   status: "running" | "pending" | "stopped"
   created_at: string
@@ -343,19 +343,9 @@ function CreateLocalDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const normalizedDir = selectedDir.replace(/\/+$/, "") || "/"
-  const managedRoot = "/root/projects"
-  const sourceIsTooBroad =
-    normalizedDir === managedRoot ||
-    managedRoot.startsWith(normalizedDir === "/" ? "/" : `${normalizedDir}/`)
-  const sourceIsManagedInternal =
-    normalizedDir === `${managedRoot}/.repos` ||
-    normalizedDir.startsWith(`${managedRoot}/.repos/`)
-  const sourceIsInvalid = sourceIsTooBroad || sourceIsManagedInternal
   const canSubmit =
     name.trim().length > 0 &&
     selectedDir.length > 0 &&
-    !sourceIsInvalid &&
     !createMutation.isPending
 
   return (
@@ -386,16 +376,10 @@ function CreateLocalDialog({
           <span className={labelClass}>选择已有目录</span>
           <DirPicker currentPath="/root" onSelect={handleDirSelect} />
           {selectedDir ? (
-            sourceIsInvalid ? (
-              <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
-                请选择具体的项目目录，不能选择项目管理目录或内部代码源。
-              </p>
-            ) : (
-              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
-                <FolderOpen size={13} />
-                {selectedDir}
-              </p>
-            )
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
+              <FolderOpen size={13} />
+              {selectedDir}
+            </p>
           ) : null}
         </div>
       </div>

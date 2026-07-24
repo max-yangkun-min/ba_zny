@@ -484,8 +484,12 @@ export class SessionsResource {
     })
   }
 
-  deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
-    return this.client.json("DELETE", `/api/sessions/${sessionId}`)
+  deleteSession(
+    sessionId: string,
+    options?: { deleteWorkspace?: boolean },
+  ): Promise<{ deleted: boolean; workspace_deleted?: boolean }> {
+    const query = options?.deleteWorkspace ? "?delete_workspace=true" : ""
+    return this.client.json("DELETE", `/api/sessions/${sessionId}${query}`)
   }
 
   listBackgroundTasks(sessionId: string, init?: RequestInit): Promise<BackgroundTask[]> {

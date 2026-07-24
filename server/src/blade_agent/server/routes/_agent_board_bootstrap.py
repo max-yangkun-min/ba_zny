@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from blade_agent.host.agent_board.local_git import LocalProjectRepository
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.bridge import create_socket_bridge, status_room
 
@@ -18,11 +17,10 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import (
+    ProjectBootstrapOrigin,
     build_project_bootstrap_display_message,
     build_project_bootstrap_message,
 )
-from ._agent_board_uploads import copy_project_uploads_to_session
-
 logger = logging.getLogger(__name__)
 
 
@@ -31,7 +29,7 @@ def resolve_bootstrap_model(user_id: str) -> str | None:
     return get_engine().resolve_default_model(user_id)
 
 
-def start_project_bootstrap(
+async def start_project_bootstrap(
     project: AgentBoardProject,
     user_id: str,
     *,
@@ -45,6 +43,12 @@ def start_project_bootstrap(
     model: str | None = None,
     enable_thinking: bool | None = None,
     auto_name: bool = False,
+    bind_runtime: Callable[[str], None] | None = None,
+    workspace_path: str | None = None,
+    materialize_workspace: bool = True,
+    prepare_runtime_assets: Callable[[str], Awaitable[None]] | None = None,
+    origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
+    git_url: str = "",
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -56,38 +60,56 @@ def start_project_bootstrap(
         model=model,
         enable_thinking=enable_thinking,
         pre_init_hook=pre_init_hook,
+        workspace_path=workspace_path,
+        materialize_workspace=materialize_workspace,
+        pre_workspace_hook=(
+            (lambda session_id, _path: bind_runtime(session_id))
+            if bind_runtime is not None
+            else None
+        ),
+        defer_solution_init=prepare_runtime_assets is not None,
     )
-    store.add_session(
-        project_id=project.id,
-        session_id=session_id,
-        session_type="conversation",
-        label="项目初始化",
-        solution_id=solution_id,
-        biz_role_id=biz_role_id,
-    )
-    copied_uploads = _copy_bootstrap_uploads(
-        project, user_id, session_id, resolve_dir_path, get_user_home, uploaded_files
-    )
+    try:
+        if prepare_runtime_assets is not None:
+            await prepare_runtime_assets(session_id)
+        store.add_session(
+            project_id=project.id,
+            session_id=session_id,
+            session_type="conversation",
+            label="项目初始化",
+            solution_id=solution_id,
+            biz_role_id=biz_role_id,
+        )
+        engine.session_manager.clear_standalone_workspace_path(session_id)
+        copied_uploads = _copy_bootstrap_uploads(
+            project,
+            user_id,
+            session_id,
+            resolve_dir_path,
+            get_user_home,
+            uploaded_files,
+        )
+    except Exception:
+        await engine.delete_session_async(session_id)
+        raise
     message = build_project_bootstrap_message(
-        project, uploaded_files=copied_uploads, has_include=has_include
+        project,
+        uploaded_files=copied_uploads,
+        has_include=has_include,
+        origin=origin,
+        git_url=git_url,
     )
     display_message = build_project_bootstrap_display_message(
-        project, uploaded_files=copied_uploads, has_include=has_include
+        project,
+        uploaded_files=copied_uploads,
+        has_include=has_include,
+        origin=origin,
+        git_url=git_url,
     )
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, session_id)
-    user_home = get_user_home(user_id)
-    project_root = resolve_dir_path(project.dir_path, user_home)
-    repository = LocalProjectRepository.for_project(
-        user_home, project_root, project.id
-    )
-    session_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
-
     async def _run_bootstrap() -> None:
         try:
-            await asyncio.to_thread(
-                repository.prepare_session_worktree, session_workspace, "main"
-            )
             await engine.chat(
                 session_id,
                 message,
@@ -173,19 +195,4 @@ def _copy_bootstrap_uploads(
 ) -> list[str]:
     if not uploaded_files:
         return []
-    engine = get_engine()
-    try:
-        project_root = resolve_dir_path(project.dir_path, get_user_home(user_id))
-        session_workspace = engine.session_manager.sandbox_workspace_for_session(
-            session_id
-        )
-        return copy_project_uploads_to_session(
-            project_root, session_workspace, uploaded_files
-        )
-    except Exception:
-        logger.exception(
-            "[agent-board] failed to mirror project uploads: project=%d session=%s",
-            project.id,
-            session_id,
-        )
-        return []
+    return list(uploaded_files)

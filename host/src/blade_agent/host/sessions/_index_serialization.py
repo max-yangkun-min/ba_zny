@@ -126,6 +126,7 @@ def row_to_info(
         session_env,
         compaction_ratio,
         workspace_id,
+        workspace_path,
         disable_tools_json,
     ) = row
     session_id = str(sid)
@@ -183,6 +184,7 @@ def row_to_info(
         session_env=load_session_env(session_env),
         compaction_ratio=None if compaction_ratio is None else float(compaction_ratio),
         workspace_id=None if workspace_id is None else str(workspace_id),
+        workspace_path=None if workspace_path is None else str(workspace_path),
         disable_tools=tuple(
             item for item in load_string_list_json(disable_tools_json) if item.strip()
         ),

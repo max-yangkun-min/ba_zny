@@ -11,11 +11,13 @@ import pytest
 import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox._docker_file_daemon as docker_file_daemon_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
+import blade_agent.host.sandbox._docker_mount_validation as mount_validation_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 import blade_agent.host.sandbox.docker_container_create as docker_create_module
 from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
     expected_persistent_mount_sources,
+    persistent_container_mount_mismatch,
 )
 from blade_agent.host.sandbox._docker_persistent import (
     resolve_newest_local_sandbox_image,
@@ -91,6 +93,57 @@ def test_daemon_run_root_is_shared_by_user_not_session(tmp_path: Path) -> None:
 
     assert first._daemon_run_root == second._daemon_run_root
     assert first._daemon_run_root != other._daemon_run_root
+
+
+def test_persistent_user_home_reuses_container_across_session_background_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_home = tmp_path / "user-home"
+    first = DockerSandboxProvider(
+        user_home / "projects" / "first",
+        session_id="session-1",
+        user_id="user-1",
+        user_home_host_path=user_home,
+    )
+    second = DockerSandboxProvider(
+        user_home / "projects" / "second",
+        session_id="session-2",
+        user_id="user-1",
+        user_home_host_path=user_home,
+    )
+    monkeypatch.setattr(mount_validation_module, "current_container_id", lambda: None)
+
+    first_sources = expected_persistent_mount_sources(
+        first, "default", docker_module.SandboxCreateError
+    )
+    first_mounts = [
+        {
+            "Destination": destination,
+            "Source": source,
+            "RW": destination != GLOBAL_SKILLS_DIR,
+        }
+        for destination, source in first_sources.items()
+    ]
+    first_mounts.append(
+        {
+            "Destination": BACKGROUND_MOUNT_PATH,
+            "Source": str(user_home / ".blade" / "runtime" / ".warmup" / "bg_logs"),
+        }
+    )
+    existing = SimpleNamespace(attrs={"Mounts": first_mounts})
+
+    assert first._background_container_root() == (
+        "/root/.blade/runtime/session-1/bg_logs"
+    )
+    assert second._background_container_root() == (
+        "/root/.blade/runtime/session-2/bg_logs"
+    )
+    assert first._needs_background_bind_mount() is False
+    assert second._needs_background_bind_mount() is False
+    assert BACKGROUND_MOUNT_PATH not in first_sources
+    assert not persistent_container_mount_mismatch(
+        second, existing, "default", docker_module.SandboxCreateError
+    )
 
 
 class _FakeDaemonClient:
@@ -465,7 +518,7 @@ def test_baked_agents_md_cache_key_tracks_container_generation(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_daemon_busy_client_uses_docker_fallback_without_ping_or_close(
+async def test_daemon_busy_client_waits_on_same_connection_without_ping_or_close(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _FakeDaemonClient.instances = []
@@ -488,7 +541,7 @@ async def test_daemon_busy_client_uses_docker_fallback_without_ping_or_close(
     monkeypatch.setattr(docker_file_daemon_module.sys, "platform", "linux")
     monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
 
-    assert await provider._maybe_get_daemon_client() is None
+    assert await provider._maybe_get_daemon_client() is client
     assert client.ping_calls == 0
     assert client.closed is False
     assert provider._daemon_clients[container.id] is client
@@ -1503,6 +1556,54 @@ def test_resolve_container_user_is_root() -> None:
     )
 
     assert provider._resolve_container_user() == "0:0"
+
+
+def test_persistent_provider_uses_workspace_path_under_user_home(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "home"
+    workspace = user_home / "文档" / "paseo"
+    workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-project",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        user_id="user-1",
+        user_home_host_path=user_home,
+    )
+
+    assert provider.CONTAINER_SESSION_DIR == "/root/文档/paseo"
+    assert provider._daemon_run_root == user_home / ".blade" / "runtime" / "daemon"
+    assert provider._container_daemon_run_root == "/root/.blade/runtime/daemon"
+
+
+def test_persistent_provider_rebinds_workspace_without_losing_background_state(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "home"
+    original = user_home / "智能助手工作空间" / "session-a"
+    changed = user_home / "projects" / "portal"
+    original.mkdir(parents=True)
+    changed.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=original,
+        image="blade-sandbox:default",
+        session_id="session-project",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        user_id="user-1",
+        user_home_host_path=user_home,
+    )
+    streams = provider._bg_streams
+    streams["bg-1"] = object()
+
+    provider.rebind_workspace(changed, "/root/projects/portal")
+
+    assert provider.root == changed
+    assert provider.CONTAINER_SESSION_DIR == "/root/projects/portal"
+    assert provider._bg_streams is streams
+    assert provider._bg_streams["bg-1"] is not None
 
 
 def test_current_container_id_extracts_hex_from_systemd_scope(

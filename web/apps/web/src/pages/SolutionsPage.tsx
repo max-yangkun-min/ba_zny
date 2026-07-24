@@ -24,6 +24,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
+import { isDefaultSessionWorkspace } from "@/components/session/session-utils"
 
 export function SolutionsPage() {
   const [, navigate] = useLocation()
@@ -251,8 +252,10 @@ export function SolutionsPage() {
                               ) ?? current,
                           )
                         }}
-                        onDelete={async () => {
-                          await sessionsApi.deleteSession(session.id)
+                        onDelete={async (deleteWorkspace) => {
+                          await useSessionStore
+                            .getState()
+                            .deleteSession(session.id, { deleteWorkspace })
                           await queryClient.invalidateQueries({
                             queryKey: ["solutions", "sessions", selectedSolution.id],
                           })
@@ -361,7 +364,7 @@ function SessionRow({
   solution: Solution
   onOpen: () => void
   onRename: (nextName: string) => void
-  onDelete: () => Promise<void>
+  onDelete: (deleteWorkspace: boolean) => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(session.intent || solution.name)
@@ -369,6 +372,7 @@ function SessionRow({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteWorkspace, setDeleteWorkspace] = useState(false)
   const roleName =
     solution.roles?.find((role) => role.id === session.biz_role_id)?.name ??
     (session.biz_role_id && session.biz_role_id !== "default" ? session.biz_role_id : null)
@@ -401,7 +405,7 @@ function SessionRow({
     setDeleting(true)
     setDeleteError(null)
     try {
-      await onDelete()
+      await onDelete(deleteWorkspace)
       setDeleteOpen(false)
     } catch (error) {
       const message = error instanceof Error ? error.message : "请稍后再试"
@@ -512,6 +516,17 @@ function SessionRow({
                   删除后这个对话和它的所有内容都会消失，无法恢复。
                 </p>
               </div>
+              {isDefaultSessionWorkspace(session) ? (
+                <label className="flex items-start gap-2 rounded-md bg-[hsl(var(--muted))] p-2 text-xs text-[hsl(var(--foreground))]">
+                  <input
+                    type="checkbox"
+                    checked={deleteWorkspace}
+                    onChange={(event) => setDeleteWorkspace(event.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>同时删除这个会话在“智能助手工作空间”中的文件</span>
+                </label>
+              ) : null}
               {deleteError ? (
                 <p className="text-xs text-[hsl(var(--destructive))]">{deleteError}</p>
               ) : null}

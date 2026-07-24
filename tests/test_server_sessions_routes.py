@@ -63,6 +63,7 @@ def test_session_to_dict_hides_owner_user_id_from_shared_viewer() -> None:
         updated_at="2026-04-10T00:00:00Z",
         plan_summary=None,
         user_id="user-1",
+        workspace_path=r"C:\Users\Alice\Clients\Acquisition",
         template_id="default",
         shared=True,
     )
@@ -71,6 +72,7 @@ def test_session_to_dict_hides_owner_user_id_from_shared_viewer() -> None:
 
     assert payload["viewer_role"] == "viewer"
     assert payload["user_id"] is None
+    assert payload["workspace_path"] is None
 
 
 # ---------------------------------------------------------------------------

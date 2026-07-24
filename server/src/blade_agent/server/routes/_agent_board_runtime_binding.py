@@ -1,0 +1,216 @@
+"""Runtime selection and binding helpers for software-factory projects."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import HTTPException
+
+from blade_agent.host._engine_runtime import _resolve_user_home_host_path
+
+from ..deps import (
+    get_agent_board_store,
+    get_daemon_registry,
+    get_daemon_store,
+    get_engine,
+    get_session_runtime_index,
+    get_user_db,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ProjectRuntime:
+    runtime_type: str
+    home_path: str
+    daemon_id: str | None = None
+    daemon_os: str | None = None
+    host_home: Path | None = None
+
+
+class _User:
+    def __init__(self, user_id: str) -> None:
+        self.user_id = user_id
+
+
+def _sandbox_runtime(user_id: str) -> ProjectRuntime:
+    host_home = _resolve_user_home_host_path(_User(user_id))
+    if host_home is None:
+        host_home = get_engine().session_manager.local_user_home(user_id)
+        host_home.mkdir(parents=True, exist_ok=True)
+    return ProjectRuntime(
+        runtime_type="sandbox",
+        home_path="/root",
+        host_home=host_home.resolve(),
+    )
+
+
+def _daemon_runtime(user_id: str, daemon_id: str) -> ProjectRuntime:
+    instance = get_daemon_store().get_instance(daemon_id)
+    if instance is None or instance.user_id != user_id:
+        raise HTTPException(404, "daemon 实例不存在")
+    connection = get_daemon_registry().get(daemon_id)
+    if connection is None:
+        raise HTTPException(409, f"daemon「{instance.label}」当前离线，请先启动")
+    home_path = (connection.user_home or "").strip()
+    if not home_path:
+        raise HTTPException(409, "daemon 未报告用户 Home 路径，请升级并重新连接 daemon")
+    return ProjectRuntime(
+        runtime_type="daemon",
+        home_path=home_path,
+        daemon_id=daemon_id,
+        daemon_os=instance.os,
+    )
+
+
+def default_project_runtime(user_id: str) -> ProjectRuntime:
+    preference = get_user_db().get_preference(user_id, "runtime.default")
+    if preference and preference.startswith("dmi_"):
+        return _daemon_runtime(user_id, preference)
+    return _sandbox_runtime(user_id)
+
+
+def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
+    store = get_agent_board_store()
+    project = store.get_for_user(project_id, user_id)
+    if project is None:
+        raise HTTPException(404, "项目不存在")
+    binding = store.get_runtime(project_id)
+    if binding is None:
+        raise HTTPException(500, "项目运行环境绑定不存在")
+    if binding.runtime_type == "daemon" and binding.daemon_id:
+        return _daemon_runtime(user_id, binding.daemon_id)
+    return _sandbox_runtime(user_id)
+
+
+def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
+    binding = get_session_runtime_index().get(session_id)
+    if binding is not None and binding.runtime_type == "daemon" and binding.daemon_id:
+        return _daemon_runtime(user_id, binding.daemon_id)
+    return _sandbox_runtime(user_id)
+
+
+async def bind_session_runtime(
+    session_id: str,
+    runtime: ProjectRuntime,
+) -> None:
+    workspace_path: str | None = None
+    if runtime.runtime_type == "daemon" and runtime.daemon_id:
+        response = await get_daemon_registry().send_request(
+            runtime.daemon_id,
+            "init_session",
+            {"session_id": session_id},
+            timeout=10,
+        )
+        if not response.get("ok"):
+            raise HTTPException(
+                502, str(response.get("error") or "daemon 初始化会话失败")
+            )
+        result = response.get("result")
+        if not isinstance(result, dict) or not result.get("workspace_path"):
+            raise HTTPException(502, "daemon 未返回会话工作目录")
+        workspace_path = str(result["workspace_path"])
+        get_engine().session_manager.index.update_workspace_path(
+            session_id, workspace_path
+        )
+    bind_session_runtime_record(
+        session_id,
+        runtime,
+        blade_home=workspace_path,
+    )
+
+
+def bind_session_runtime_record(
+    session_id: str,
+    runtime: ProjectRuntime,
+    *,
+    blade_home: str | None = None,
+) -> None:
+    """Persist a runtime binding without creating a standalone workspace."""
+    get_session_runtime_index().bind(
+        session_id=session_id,
+        runtime_type=runtime.runtime_type,
+        daemon_id=runtime.daemon_id,
+        blade_home=blade_home,
+    )
+
+
+async def daemon_request(
+    runtime: ProjectRuntime,
+    method: str,
+    params: dict[str, Any],
+    *,
+    timeout: float = 120,
+) -> Any:
+    if runtime.runtime_type != "daemon" or not runtime.daemon_id:
+        raise RuntimeError("daemon request requires daemon runtime")
+    response = await get_daemon_registry().send_request(
+        runtime.daemon_id,
+        method,
+        params,
+        timeout=timeout,
+    )
+    if not response.get("ok"):
+        raise HTTPException(400, str(response.get("error") or f"daemon {method} 失败"))
+    return response.get("result")
+
+
+async def daemon_execute_command(
+    runtime: ProjectRuntime,
+    *,
+    command: str,
+    cwd: str,
+    timeout: float,
+    env: dict[str, str] | None = None,
+) -> Any:
+    """Execute one daemon command through the cancellable execution protocol."""
+    execution_id = uuid.uuid4().hex
+    prepared = False
+    try:
+        await daemon_request(
+            runtime,
+            "prepare_execution",
+            {"execution_id": execution_id},
+            timeout=10,
+        )
+        prepared = True
+        return await daemon_request(
+            runtime,
+            "execute_command",
+            {
+                "execution_id": execution_id,
+                "command": command,
+                "cwd": cwd,
+                "timeout_sec": int(timeout),
+                "env": env,
+            },
+            timeout=timeout + 10,
+        )
+    except asyncio.CancelledError:
+        try:
+            await asyncio.wait_for(
+                daemon_request(
+                    runtime,
+                    "cancel_execution",
+                    {
+                        "execution_id": execution_id,
+                        "prepare_pending": not prepared,
+                    },
+                    timeout=1,
+                ),
+                timeout=1,
+            )
+        except Exception:
+            logger.warning(
+                "cancel daemon route execution failed: daemon=%s execution=%s",
+                runtime.daemon_id,
+                execution_id,
+                exc_info=True,
+            )
+        raise

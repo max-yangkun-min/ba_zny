@@ -104,6 +104,7 @@ async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp
         archiver=Archiver(
             manager.session_dir(session_id),
             artifacts_root=manager.artifacts_dir(session_id),
+            display_root=manager.artifacts_display_path(session_id),
         ),
         summarizer=Summarizer(_StaticSummaryLLM()),
         config=CompactionConfig(ratio=0.75, context_window=80_000),
@@ -120,18 +121,18 @@ async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp
     compaction_entry = store.entries(branch_tip=result.new_branch_tip)[-1]
     archived_files = compaction_entry["data"]["archived_files"]
 
-    assert compaction_entry["data"]["archive_dir"] == f".agent/artifacts/{result.compaction_id}"
+    display_root = manager.artifacts_display_path(session_id)
+    assert compaction_entry["data"]["archive_dir"] == str(display_root / result.compaction_id)
     assert archived_files == [
         {
             "tool_name": "RunSkillTool",
             "filename": "call-1.json",
-            "relative_path": f".agent/artifacts/{result.compaction_id}/call-1.json",
+            "relative_path": str(display_root / result.compaction_id / "call-1.json"),
                 "size_bytes": len(json.dumps(_ARCHIVED_TOOL_OUTPUT, ensure_ascii=False).encode("utf-8")),
         }
     ]
 
-    user_workspace = manager.user_workspace(session_id)
-    archived_path = user_workspace / archived_files[0]["relative_path"]
+    archived_path = Path(archived_files[0]["relative_path"])
     assert archived_path.is_file()
 
     content = archived_path.read_text(encoding="utf-8")

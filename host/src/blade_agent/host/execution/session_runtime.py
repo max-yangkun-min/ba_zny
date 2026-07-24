@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 SandboxProviderFactory = Callable[[Path, str], SandboxProvider | None]
 SessionDirResolver = Callable[[str], Path]
+WorkspaceDisplayResolver = Callable[[str], str]
 
 
 class SessionExecutionRuntime(ExecutionRuntime):
@@ -67,12 +68,16 @@ class SessionExecutionRuntime(ExecutionRuntime):
         workspace_root: Path,
         *,
         session_dir_resolver: SessionDirResolver,
+        workspace_display_resolver: WorkspaceDisplayResolver | None = None,
+        runtime_state_dir_resolver: SessionDirResolver | None = None,
         sandbox_provider_factory: SandboxProviderFactory | None = None,
         sandbox_max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         self._workspace_root = Path(workspace_root).resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
         self._session_dir_resolver = session_dir_resolver
+        self._workspace_display_resolver = workspace_display_resolver
+        self._runtime_state_dir_resolver = runtime_state_dir_resolver
         self._sandbox_provider_factory = sandbox_provider_factory
         self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
@@ -122,6 +127,11 @@ class SessionExecutionRuntime(ExecutionRuntime):
             runtime = LocalExecutionRuntime(
                 session_dir,
                 provider=sandbox_provider,
+                runtime_state_root=(
+                    self._runtime_state_dir_resolver(session_id)
+                    if self._runtime_state_dir_resolver is not None
+                    else None
+                ),
                 max_pipe_capture_bytes=self._sandbox_max_pipe_capture_bytes,
             )
             self._runtimes[session_id] = runtime
@@ -132,6 +142,41 @@ class SessionExecutionRuntime(ExecutionRuntime):
             runtime = self._runtimes.pop(session_id, None)
         if runtime is not None:
             self._schedule_sandbox_disconnect(runtime)
+
+    def rebind_cached_runtime(self, session_id: str) -> bool:
+        """Refresh a cached runtime's cwd without losing background state."""
+        with self._lock_for(session_id):
+            runtime = self._runtimes.get(session_id)
+            if runtime is None:
+                return False
+            root = self._session_dir_resolver(session_id).resolve()
+            workspace_path = (
+                self._workspace_display_resolver(session_id)
+                if self._workspace_display_resolver is not None
+                else str(root)
+            )
+            runtime.rebind_workspace(root, workspace_path)
+        return True
+
+    def runtime_path_for_session(self, session_id: str, host_path: Path) -> str:
+        """Map a host Session-state path to the command runtime."""
+        return self.runtime_for_session(session_id).runtime_path(host_path)
+
+    async def cleanup_runtime_state_async(
+        self,
+        session_id: str,
+        *,
+        ensure_runtime: bool = False,
+    ) -> None:
+        """Remove provider-owned Session state before its runtime binding is lost."""
+        runtime = self._runtimes.get(session_id)
+        if runtime is None and ensure_runtime:
+            runtime = self.runtime_for_session(session_id)
+        if runtime is None:
+            return
+        cleanup = getattr(runtime.sandbox.provider, "remove_runtime_state", None)
+        if callable(cleanup):
+            await cleanup()
 
     async def release_idle_runtime_async(self, session_id: str) -> bool:
         """Release a cached runtime after chat when no background state must be retained."""

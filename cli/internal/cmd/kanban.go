@@ -235,6 +235,9 @@ func newKanbanUpdateCmd() *cobra.Command {
 				}
 				body["assignee_type"] = "agent"
 				body["assignee_name"] = agent
+				if originSID := os.Getenv("BLADE_SESSION_ID"); originSID != "" {
+					body["origin_session_id"] = originSID
+				}
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}

@@ -12,6 +12,7 @@ import {
   getSessionLabel,
   getSessionTimestamp,
   getStatusMeta,
+  isDefaultSessionWorkspace,
 } from "../session/session-utils"
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
@@ -37,7 +38,7 @@ export interface HomeSessionItemProps {
   onDraftChange: (text: string) => void
   onSaveTitle: () => Promise<void> | void
   onTogglePin: () => Promise<void> | void
-  onConfirmDelete: () => Promise<void>
+  onConfirmDelete: (deleteWorkspace: boolean) => Promise<void>
 }
 
 export function HomeSessionItem({
@@ -59,6 +60,7 @@ export function HomeSessionItem({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteWorkspace, setDeleteWorkspace] = useState(false)
 
   const label = getSessionLabel(session)
   const statusMeta = getStatusMeta(session.status)
@@ -86,7 +88,7 @@ export function HomeSessionItem({
     setDeleting(true)
     setDeleteError(null)
     try {
-      await onConfirmDelete()
+      await onConfirmDelete(deleteWorkspace)
       setDeleteOpen(false)
     } catch (error) {
       const message = error instanceof Error ? error.message : "请稍后再试"
@@ -253,6 +255,17 @@ export function HomeSessionItem({
                     删除后这个对话和它的所有内容都会消失，无法恢复。
                   </p>
                 </div>
+                {isDefaultSessionWorkspace(session) ? (
+                  <label className="flex items-start gap-2 rounded-md bg-[hsl(var(--muted))] p-2 text-xs text-[hsl(var(--foreground))]">
+                    <input
+                      type="checkbox"
+                      checked={deleteWorkspace}
+                      onChange={(event) => setDeleteWorkspace(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>同时删除这个会话在“智能助手工作空间”中的文件</span>
+                  </label>
+                ) : null}
                 {deleteError ? (
                   <p className="text-xs text-[hsl(var(--destructive))]">{deleteError}</p>
                 ) : null}

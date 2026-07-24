@@ -237,9 +237,14 @@ class DockerSandboxProvider(
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
+        self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
         if is_persistent and user_home_host_path is not None:
             self._session_root = user_home_host_path
-            self._bg_logs_root = (user_home_host_path / ".agent" / "bg_logs").resolve()
+            self._bg_logs_root = (
+                bg_logs_dir.resolve()
+                if bg_logs_dir is not None
+                else (user_home_host_path / ".blade" / "runtime" / self._session_id / "bg_logs").resolve()
+            )
         else:
             self._session_root = self._root.parent
             self._bg_logs_root = (
@@ -251,8 +256,7 @@ class DockerSandboxProvider(
         self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
         self.event_handler = event_handler
-        self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
-        self.CONTAINER_SESSION_DIR = container_workspace_path(self._session_id)
+        self.CONTAINER_SESSION_DIR = self._container_workspace_path()
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
         # Engine/session APIs require a real user_id. Keep a deterministic
@@ -290,11 +294,34 @@ class DockerSandboxProvider(
         self._daemon_clients: dict[str, SandboxDaemonClient] = {}
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
-        self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
+        if self._user_home_host_path is not None:
+            self._daemon_run_root = (
+                self._user_home_host_path / ".blade" / "runtime" / "daemon"
+            ).resolve()
+            self._daemon_run_root.mkdir(parents=True, exist_ok=True)
+            self._container_daemon_run_root = "/root/.blade/runtime/daemon"
+        else:
+            self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
+            self._container_daemon_run_root = DAEMON_MOUNT_PATH
         builtin_source = builtin_skills_source_root or builtin_skills_root()
         self._builtin_skills_source_root = (
             builtin_source.resolve() if builtin_source is not None else None
         )
+
+    def _container_workspace_path(self) -> str:
+        user_home = self._user_home_host_path
+        if user_home is not None:
+            try:
+                relative = self._root.relative_to(user_home.resolve())
+            except ValueError:
+                pass
+            else:
+                return (
+                    CONTAINER_HOME
+                    if relative == Path(".")
+                    else f"{CONTAINER_HOME}/{relative.as_posix()}"
+                )
+        return container_workspace_path(self._session_id)
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -327,6 +354,20 @@ class DockerSandboxProvider(
     @property
     def root(self) -> Path:
         return self._root
+
+    def rebind_workspace(self, root: Path, workspace_path: str) -> None:
+        """Move the provider's logical cwd without replacing its sandbox state."""
+        del workspace_path
+        resolved = root.resolve()
+        if self._user_home_host_path is not None:
+            try:
+                resolved.relative_to(self._user_home_host_path.resolve())
+            except ValueError as exc:
+                raise ValueError("工作目录不在当前用户 Home 下") from exc
+        elif resolved != self._root:
+            raise ValueError("当前沙盒未挂载用户 Home，不能切换工作目录")
+        self._root = resolved
+        self.CONTAINER_SESSION_DIR = self._container_workspace_path()
 
     async def start(self) -> None:
         """Provider 级准备。不预创建容器，保持懒创建语义。"""

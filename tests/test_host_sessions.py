@@ -9,7 +9,12 @@ import pytest
 import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.orchestrator.chat import _resolve_session_solution
-from blade_agent.host.sessions import SessionIndex, SessionManager, TemplateId
+from blade_agent.host.sessions import (
+    SessionIndex,
+    SessionManager,
+    TemplateId,
+)
+from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.host.sessions.templates import normalize_template_prefix
 from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 from tests._helpers import make_skill_disk_path
@@ -285,7 +290,7 @@ def test_delete_session_keeps_index_deleted_when_workspace_cleanup_fails(
     assert manager._index.get("session-1") is None
 
 
-def test_delete_session_removes_local_persistent_workspace(tmp_path: Path) -> None:
+def test_delete_session_keeps_local_persistent_workspace(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace")
     manager.create_session("session-1", "intent", user_id="-1")
     persistent_workspace = manager.sandbox_workspace_for_session("session-1")
@@ -294,11 +299,11 @@ def test_delete_session_removes_local_persistent_workspace(tmp_path: Path) -> No
     assert manager.delete_session("session-1") is True
 
     assert not manager.session_root("session-1").exists()
-    assert not persistent_workspace.exists()
-    assert not persistent_workspace.parent.exists()
+    assert persistent_workspace.exists()
+    assert (persistent_workspace / "report.txt").read_text(encoding="utf-8") == "keep until delete"
 
 
-def test_delete_session_removes_only_matching_registered_persistent_workspace(
+def test_delete_session_keeps_all_registered_persistent_workspaces(
     tmp_path: Path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
@@ -308,13 +313,16 @@ def test_delete_session_removes_only_matching_registered_persistent_workspace(
     manager.register_user_home("-1", user_home)
     deleted_workspace = manager.sandbox_workspace_for_session("session-1")
     remaining_workspace = manager.sandbox_workspace_for_session("session-2")
+    deleted_workspace.mkdir(parents=True, exist_ok=True)
+    remaining_workspace.mkdir(parents=True, exist_ok=True)
     (deleted_workspace / "deleted.txt").write_text("deleted", encoding="utf-8")
     (remaining_workspace / "remaining.txt").write_text("remaining", encoding="utf-8")
 
     assert manager.delete_session("session-1") is True
 
     assert not manager.session_root("session-1").exists()
-    assert not deleted_workspace.exists()
+    assert deleted_workspace.exists()
+    assert (deleted_workspace / "deleted.txt").read_text(encoding="utf-8") == "deleted"
     assert remaining_workspace.exists()
     assert (remaining_workspace / "remaining.txt").read_text(encoding="utf-8") == "remaining"
 
@@ -463,6 +471,90 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
     assert not (engine.get_session_sandbox(session_id)).exists()
 
 
+def test_engine_create_session_rolls_back_when_workspace_binding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = "workspace-binding-fail"
+    monkeypatch.setattr(session_create_module, "short_session_id", lambda: session_id)
+    runtime_index = SessionRuntimeIndex(engine.session_manager.workspace)
+    engine._session_runtime_index = runtime_index
+
+    def fail_binding(created_session_id: str, _workspace: Path) -> None:
+        runtime_index.bind(created_session_id, "daemon", "desktop-a")
+        raise RuntimeError("binding failed")
+
+    with pytest.raises(RuntimeError, match="binding failed"):
+        engine.create_session(
+            "project session",
+            user_id="user-1",
+            workspace_path="/root/projects/app",
+            pre_workspace_hook=fail_binding,
+        )
+
+    assert engine.get_session(session_id) is None
+    assert runtime_index.get(session_id) is None
+
+
+def test_engine_binds_runtime_before_solution_initialization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    bound = False
+
+    def bind_runtime(_session_id: str, _workspace: Path) -> None:
+        nonlocal bound
+        bound = True
+
+    def assert_bound_before_init(
+        _session_id: str,
+        _solution: object,
+        _biz_role_id: str | None,
+    ) -> None:
+        assert bound is True
+
+    monkeypatch.setattr(engine, "_run_solution_init", assert_bound_before_init)
+
+    created = engine.create_session(
+        "desktop solution",
+        session_id="daemon-solution-session",
+        user_id="user-1",
+        solution_id=TemplateId.SKILL_EDITOR.value,
+        workspace_path=r"C:\Users\alice\workspace",
+        materialize_workspace=False,
+        pre_workspace_hook=bind_runtime,
+    )
+
+    assert created == "daemon-solution-session"
+
+
+def test_engine_project_session_does_not_materialize_default_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = "daemon-project-session"
+    monkeypatch.setattr(session_create_module, "short_session_id", lambda: session_id)
+    project_workspace = r"C:\Users\alice\projects\portal"
+
+    created = engine.create_session(
+        "project session",
+        user_id="user-1",
+        workspace_path=project_workspace,
+        materialize_workspace=False,
+    )
+
+    assert created == session_id
+    session = engine.get_session(session_id)
+    assert session is not None
+    assert session.workspace_path == project_workspace
+    default_workspace = engine.session_manager.default_workspace_for_session(
+        session_id
+    )
+    assert default_workspace is not None
+    assert not default_workspace.exists()
+
+
 def test_session_local_solution_survives_restart_and_global_id_collision(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
@@ -502,7 +594,7 @@ def test_session_local_solution_survives_restart_and_global_id_collision(tmp_pat
         session_solution=uploaded,
     )
     workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
-    snapshot = workspace / ".blade" / "session-solution"
+    snapshot = engine.session_manager.blade_meta_dir(session_id) / "session-solution"
     assert (snapshot / "solution.yaml").is_file()
     assert (snapshot / "roles" / "resume-writer" / "AGENTS.md.j2").read_text() == "uploaded prompt"
 

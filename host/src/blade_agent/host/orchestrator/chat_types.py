@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.tool_host import ToolApproval
@@ -20,7 +21,18 @@ class ChatRequest:
     tool_approval_override: ToolApproval | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
+    submit_result_validator: Any | None = None
     compaction_ratio: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceRuntimeContext:
+    """One authoritative view of a Session workspace for chat execution."""
+
+    host_path: Path
+    tool_cwd: str
+    lease_binding: str
+    validate_host_path: bool
 
 
 @dataclass(frozen=True, slots=True)

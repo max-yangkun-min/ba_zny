@@ -49,6 +49,7 @@ class SessionInfo:
     session_env: dict[str, str] | None = None
     compaction_ratio: float | None = None
     workspace_id: str | None = None
+    workspace_path: str | None = None
     disable_tools: tuple[str, ...] = ()
 
 

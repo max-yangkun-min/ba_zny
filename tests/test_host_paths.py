@@ -8,6 +8,7 @@ import blade_agent.host.paths as paths_module
 from blade_agent.host.paths import (
     PathOutsideWorkspaceError,
     ResolvedWorkspacePath,
+    register_user_home_path,
     resolve_tool_path,
     to_display_cwd,
 )
@@ -64,6 +65,21 @@ def test_resolve_tool_path_accepts_host_absolute_path(tmp_path: Path) -> None:
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
 
 
+def test_resolve_tool_path_preserves_workspace_under_registered_user_home(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "home"
+    workspace = user_home / "文档" / "paseo"
+    workspace.mkdir(parents=True)
+    register_user_home_path(user_home)
+
+    resolved = resolve_tool_path(str(workspace), user_workspace=workspace)
+
+    assert resolved.as_host_path() == workspace.resolve()
+    assert resolved.as_sandbox_path() == "/root/文档/paseo"
+    assert to_display_cwd(workspace, home_alias=True) == "$HOME/文档/paseo"
+
+
 def test_resolve_tool_path_handles_chinese_and_spaces(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
     target = workspace / "法务 文档" / "合同 版本一.txt"
@@ -76,6 +92,18 @@ def test_resolve_tool_path_handles_chinese_and_spaces(tmp_path: Path) -> None:
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/法务 文档/合同 版本一.txt"
 
 
+def test_resolve_tool_path_preserves_windows_daemon_native_path() -> None:
+    resolved = resolve_tool_path(
+        r"src\main.ts",
+        user_workspace=r"C:\Users\ly\projects\blade-agent",
+    )
+
+    assert (
+        str(resolved.as_host_path()) == r"C:\Users\ly\projects\blade-agent\src\main.ts"
+    )
+    assert resolved.as_display() == r"C:\Users\ly\projects\blade-agent\src\main.ts"
+
+
 def test_resolve_tool_path_rejects_dot_dot_escape(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
@@ -83,7 +111,9 @@ def test_resolve_tool_path_rejects_dot_dot_escape(tmp_path: Path) -> None:
         resolve_tool_path("../outside.txt", user_workspace=workspace)
 
 
-def test_resolve_tool_path_rejects_host_absolute_path_outside_workspace(tmp_path: Path) -> None:
+def test_resolve_tool_path_rejects_host_absolute_path_outside_workspace(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
     outside = tmp_path / "outside.txt"
     outside.write_text("nope", encoding="utf-8")
@@ -92,7 +122,9 @@ def test_resolve_tool_path_rejects_host_absolute_path_outside_workspace(tmp_path
         resolve_tool_path(str(outside), user_workspace=workspace)
 
 
-def test_resolve_tool_path_allows_root_absolute_path_under_user_home(tmp_path: Path) -> None:
+def test_resolve_tool_path_allows_root_absolute_path_under_user_home(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
     target = workspace / ".root" / "文档" / "合同.txt"
     target.parent.mkdir(parents=True)
@@ -110,20 +142,26 @@ def test_resolve_tool_path_accepts_home_workspace_absolute_path(tmp_path: Path) 
     target.parent.mkdir()
     target.write_text("ok", encoding="utf-8")
 
-    resolved = resolve_tool_path("$HOME/智能助手工作空间/session-1/reports/q1.txt", user_workspace=workspace)
+    resolved = resolve_tool_path(
+        "$HOME/智能助手工作空间/session-1/reports/q1.txt", user_workspace=workspace
+    )
 
     assert resolved.as_host_path() == target.resolve()
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
 
 
-def test_resolve_tool_path_rejects_legacy_workspace_absolute_path(tmp_path: Path) -> None:
+def test_resolve_tool_path_rejects_legacy_workspace_absolute_path(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
 
     with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
         resolve_tool_path("/workspace/docs/note.md", user_workspace=workspace)
 
 
-def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(tmp_path: Path) -> None:
+def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
     docs = workspace / "docs"
     docs.mkdir()
@@ -138,7 +176,9 @@ def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(tmp_path: Pa
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/docs/inside.txt"
 
 
-def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(tmp_path: Path) -> None:
+def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
     outside = tmp_path / "outside-target.txt"
     outside.write_text("nope", encoding="utf-8")
@@ -159,7 +199,9 @@ def test_resolved_workspace_path_display_helpers(tmp_path: Path) -> None:
     assert resolved.as_display() == f"{DISPLAY_ROOT}/nested/file.txt"
 
 
-def test_resolved_workspace_path_differs_from_uses_host_location(tmp_path: Path) -> None:
+def test_resolved_workspace_path_differs_from_uses_host_location(
+    tmp_path: Path,
+) -> None:
     workspace = _user_workspace(tmp_path)
     (workspace / "a").mkdir()
     (workspace / "b").mkdir()
@@ -205,7 +247,9 @@ def test_to_display_cwd_supports_relative_subdirectory(tmp_path: Path) -> None:
 def test_to_display_cwd_can_use_home_alias(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
-    assert to_display_cwd(workspace, home_alias=True) == "$HOME/智能助手工作空间/session-1"
+    assert (
+        to_display_cwd(workspace, home_alias=True) == "$HOME/智能助手工作空间/session-1"
+    )
 
 
 def test_to_display_cwd_is_a_display_only_helper(

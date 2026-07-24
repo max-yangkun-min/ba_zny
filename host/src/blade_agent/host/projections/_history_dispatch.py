@@ -167,6 +167,21 @@ def build_turns_from_history(
             )
             continue
 
+        if kind == "workspace_change":
+            data = entry.get("data")
+            change = data if isinstance(data, dict) else {}
+            projections.append(
+                builder._workspace_change_notification(
+                    loop_id=str(entry.get("loop_name") or "root"),
+                    change=change,
+                    turn_id=str(
+                        entry.get("id")
+                        or builder._next_turn_id("workspace_change")
+                    ),
+                )
+            )
+            continue
+
         if kind == "plan_status":
             projections.append(
                 builder._history_marker(

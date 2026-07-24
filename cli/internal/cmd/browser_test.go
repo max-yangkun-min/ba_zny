@@ -429,7 +429,7 @@ func TestBrowserClickSendsExpectedTextForCoordinateGuard(t *testing.T) {
 }
 
 func TestBrowserClickConvertsExplicitScreenshotCoordinatesUsingDisplayedSize(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	var clicked browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -477,7 +477,7 @@ func TestBrowserClickConvertsExplicitScreenshotCoordinatesUsingDisplayedSize(t *
 }
 
 func TestBrowserClickAutoConvertIgnoresDevicePixelRatio(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	var clicked browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -525,7 +525,7 @@ func TestBrowserClickAutoConvertIgnoresDevicePixelRatio(t *testing.T) {
 }
 
 func TestBrowserClickErrorsWhenScreenshotMetadataMissingDisplayed(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
 		var got browserCommandRequest
@@ -567,7 +567,7 @@ func TestBrowserClickErrorsWhenScreenshotMetadataMissingDisplayed(t *testing.T) 
 }
 
 func TestBrowserClickTreatsBareCoordinatesAsViewportWithoutScreenshot(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	var clicked browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
 		var got browserCommandRequest
@@ -589,7 +589,7 @@ func TestBrowserClickTreatsBareCoordinatesAsViewportWithoutScreenshot(t *testing
 }
 
 func TestBrowserClickKeepsBareViewportCoordinatesAfterScreenshot(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	var clicked browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -648,7 +648,7 @@ func TestBrowserClickKeepsBareViewportCoordinatesAfterScreenshot(t *testing.T) {
 }
 
 func TestBrowserClickConvertsScaledImageCoordinatesUsingLastScreenshot(t *testing.T) {
-	t.Chdir(t.TempDir())
+	chdirForTest(t, t.TempDir())
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
 	var clicked browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {

@@ -48,7 +48,9 @@ class _PrepareLimitLLM(_FakeLLM):
         *,
         config: Any = None,
     ) -> list[dict[str, Any]]:
-        if any("原始大上下文" in str(message.get("content", "")) for message in messages):
+        if any(
+            "原始大上下文" in str(message.get("content", "")) for message in messages
+        ):
             raise RuntimeError("context length exceeded before hook")
         return super().prepare_history(messages, config=config)
 
@@ -102,7 +104,10 @@ class _StreamingToolCallLLM(_FakeLLM):
                     "index": 0,
                     "id": tool_call["id"],
                     "type": "function",
-                    "function": {"name": tool_call["function"]["name"], "arguments": ""},
+                    "function": {
+                        "name": tool_call["function"]["name"],
+                        "arguments": "",
+                    },
                 }
             )
             arguments = tool_call["function"]["arguments"]
@@ -140,10 +145,14 @@ def test_parse_arguments_keeps_invalid_mid_json_as_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues() -> None:
+async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues() -> (
+    None
+):
     raw_arguments = '{"text":"hello",'
     recorder = _EventRecorder()
-    tool_caller = _ToolCaller(lambda _name, _arguments: ToolResult(output="should not run"))
+    tool_caller = _ToolCaller(
+        lambda _name, _arguments: ToolResult(output="should not run")
+    )
     llm = _FakeLLM(
         [
             {
@@ -176,12 +185,16 @@ async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues(
     assert result.output == "已修正"
     assert tool_caller.calls == []
     replay_messages = llm.complete_calls[1]
-    assistant = next(message for message in replay_messages if message.get("tool_calls"))
+    assistant = next(
+        message for message in replay_messages if message.get("tool_calls")
+    )
     arguments = assistant["tool_calls"][0]["function"]["arguments"]
     sanitized = json.loads(arguments)
     assert sanitized["original_malformed_arguments"] == raw_arguments
     assert "JSON 格式错误" in sanitized["error"]
-    tool_message = next(message for message in replay_messages if message.get("role") == "tool")
+    tool_message = next(
+        message for message in replay_messages if message.get("role") == "tool"
+    )
     assert tool_message["tool_call_id"] == "tool-bad-json"
     assert "Invalid arguments for tool 'Echo'" in tool_message["content"]
 
@@ -254,7 +267,9 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
         "file_path": "frontend/package.json",
         "content": '{"name":"demo"}',
     }
-    response_events = [event for event in recorder.events if event.type == "llm:response:done"]
+    response_events = [
+        event for event in recorder.events if event.type == "llm:response:done"
+    ]
     assert response_events[0].payload["content"] == ""
     assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
 
@@ -294,7 +309,9 @@ async def test_agent_loop_emits_streaming_tool_call_argument_deltas() -> None:
     )
 
     assert result.output == "完成"
-    tool_events = [event for event in recorder.events if event.type == "llm:tool_call:created"]
+    tool_events = [
+        event for event in recorder.events if event.type == "llm:tool_call:created"
+    ]
     assert tool_events[0].payload["id"] == "call-1"
     assert tool_events[0].payload["function"]["name"] == "Write"
     deltas = [
@@ -303,7 +320,9 @@ async def test_agent_loop_emits_streaming_tool_call_argument_deltas() -> None:
         if "arguments_delta" in event.payload
     ]
     assert "".join(deltas) == arguments
-    response_event = next(event for event in recorder.events if event.type == "llm:response:done")
+    response_event = next(
+        event for event in recorder.events if event.type == "llm:response:done"
+    )
     assert response_event.payload["finish_reason"] == "tool_calls"
 
 
@@ -370,7 +389,9 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and_event() -> None:
+async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and_event() -> (
+    None
+):
     recorder = _EventRecorder()
     raw_tool_output = json.dumps(
         {
@@ -427,9 +448,13 @@ async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and
     )
 
     second_turn_history = llm.prepare_calls[1]
-    tool_message = next(message for message in second_turn_history if message.get("role") == "tool")
+    tool_message = next(
+        message for message in second_turn_history if message.get("role") == "tool"
+    )
     assert json.loads(tool_message["content"]) == {"message": "已渲染 HTML。"}
-    done_event = next(event for event in recorder.events if event.type == "tool:result:done")
+    done_event = next(
+        event for event in recorder.events if event.type == "tool:result:done"
+    )
     assert json.loads(done_event.payload["content"]) == {"message": "已渲染 HTML。"}
 
 
@@ -488,8 +513,13 @@ async def test_agent_loop_records_all_parallel_fork_results_before_pause() -> No
     assert result.finish_reason == "paused"
     assert result.pause_tool == {"kind": "askuser", "tool_call_id": "fork-frontend"}
     tool_messages = [entry for entry in appended if entry.get("role") == "tool"]
-    assert [entry["tool_call_id"] for entry in tool_messages] == ["fork-frontend", "fork-backend"]
-    done_events = [event for event in recorder.events if event.type == "tool:result:done"]
+    assert [entry["tool_call_id"] for entry in tool_messages] == [
+        "fork-frontend",
+        "fork-backend",
+    ]
+    done_events = [
+        event for event in recorder.events if event.type == "tool:result:done"
+    ]
     assert [event.payload["tool_call_id"] for event in done_events] == [
         "fork-frontend",
         "fork-backend",
@@ -505,8 +535,12 @@ async def test_agent_loop_stops_sequential_tools_after_pause() -> None:
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    _tool_call("AskUserQuestion", {"question": "确认吗"}, tool_call_id="ask-1"),
-                    _tool_call("Write", {"content": "should not run"}, tool_call_id="write-1"),
+                    _tool_call(
+                        "AskUserQuestion", {"question": "确认吗"}, tool_call_id="ask-1"
+                    ),
+                    _tool_call(
+                        "Write", {"content": "should not run"}, tool_call_id="write-1"
+                    ),
                 ],
             },
         ]
@@ -558,7 +592,11 @@ async def test_agent_loop_completes_after_tool_result() -> None:
             {"role": "assistant", "content": "已完成"},
         ]
     )
-    caller = _ToolCaller(lambda tool_name, arguments: ToolResult(output=f"{tool_name}:{arguments['text']}"))
+    caller = _ToolCaller(
+        lambda tool_name, arguments: ToolResult(
+            output=f"{tool_name}:{arguments['text']}"
+        )
+    )
     entries: list[dict[str, Any]] = []
 
     result = await agent_loop(
@@ -585,8 +623,12 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert "tool:start" in event_types
     assert "tool:result:done" in event_types
     assert event_types.index("tool:start") < event_types.index("tool:result:done")
-    tool_start_event = next(event for event in recorder.events if event.type == "tool:start")
-    tool_done_event = next(event for event in recorder.events if event.type == "tool:result:done")
+    tool_start_event = next(
+        event for event in recorder.events if event.type == "tool:start"
+    )
+    tool_done_event = next(
+        event for event in recorder.events if event.type == "tool:result:done"
+    )
     assert tool_start_event.payload["arguments"] == {"text": "hello"}
     assert tool_done_event.payload["is_error"] is False
     assert tool_done_event.payload["duration_ms"] >= 0
@@ -636,7 +678,9 @@ async def test_agent_loop_emits_user_message_for_injected_pending_messages() -> 
     assert user_events[0].payload["entry_id"] == "entry-user"
     # 注入的补充消息应参与下一轮 LLM 调用
     second_call = llm.complete_calls[1]
-    supplement = next(m for m in second_call if "user-supplement" in str(m.get("content", "")))
+    supplement = next(
+        m for m in second_call if "user-supplement" in str(m.get("content", ""))
+    )
     assert "看板任务已完成" in supplement["content"]
 
 
@@ -695,7 +739,9 @@ async def test_agent_loop_terminal_tool_stops_with_payload() -> None:
         history=[{"role": "user", "content": "执行任务"}],
         tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
         call_tool=caller,
-        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        resolve_tool_name=lambda name: (
+            "headless:submit_result" if name == "submit_result" else name
+        ),
         context=_context(recorder),
         terminal_tools={"headless:submit_result"},
         on_entry=entries.append,
@@ -711,15 +757,23 @@ async def test_agent_loop_terminal_tool_stops_with_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_terminal_tool_completes_remaining_batch_tool_responses() -> None:
+async def test_agent_loop_terminal_tool_completes_remaining_batch_tool_responses() -> (
+    None
+):
     llm = _FakeLLM(
         [
             {
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    _tool_call("submit_result", {"answer": 42}, tool_call_id="submit-1"),
-                    _tool_call("Bash", {"command": "echo should-not-run"}, tool_call_id="bash-1"),
+                    _tool_call(
+                        "submit_result", {"answer": 42}, tool_call_id="submit-1"
+                    ),
+                    _tool_call(
+                        "Bash",
+                        {"command": "echo should-not-run"},
+                        tool_call_id="bash-1",
+                    ),
                 ],
             },
             {"role": "assistant", "content": "should not run"},
@@ -738,7 +792,9 @@ async def test_agent_loop_terminal_tool_completes_remaining_batch_tool_responses
             {"type": "function", "function": {"name": "Bash"}},
         ],
         call_tool=caller,
-        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        resolve_tool_name=lambda name: (
+            "headless:submit_result" if name == "submit_result" else name
+        ),
         context=_context(),
         terminal_tools={"headless:submit_result"},
         on_entry=entries.append,
@@ -755,15 +811,21 @@ async def test_agent_loop_terminal_tool_completes_remaining_batch_tool_responses
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_terminal_tool_completes_remaining_cross_batch_tool_responses() -> None:
+async def test_agent_loop_terminal_tool_completes_remaining_cross_batch_tool_responses() -> (
+    None
+):
     llm = _FakeLLM(
         [
             {
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    _tool_call("submit_result", {"answer": 42}, tool_call_id="submit-1"),
-                    _tool_call("Agent", {"task": "should-not-run"}, tool_call_id="fork-1"),
+                    _tool_call(
+                        "submit_result", {"answer": 42}, tool_call_id="submit-1"
+                    ),
+                    _tool_call(
+                        "Agent", {"task": "should-not-run"}, tool_call_id="fork-1"
+                    ),
                 ],
             },
             {"role": "assistant", "content": "should not run"},
@@ -825,7 +887,9 @@ async def test_agent_loop_terminal_tool_stops_with_error_payload() -> None:
         history=[{"role": "user", "content": "执行任务"}],
         tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
         call_tool=caller,
-        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        resolve_tool_name=lambda name: (
+            "headless:submit_result" if name == "submit_result" else name
+        ),
         context=_context(),
         terminal_tools={"headless:submit_result"},
     )
@@ -848,7 +912,9 @@ async def test_agent_loop_terminal_tool_error_does_not_stop() -> None:
             {"role": "assistant", "content": "修正后完成"},
         ]
     )
-    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="invalid", is_error=True))
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(output="invalid", is_error=True)
+    )
 
     result = await agent_loop(
         llm=llm,
@@ -857,7 +923,9 @@ async def test_agent_loop_terminal_tool_error_does_not_stop() -> None:
         history=[{"role": "user", "content": "执行任务"}],
         tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
         call_tool=caller,
-        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        resolve_tool_name=lambda name: (
+            "headless:submit_result" if name == "submit_result" else name
+        ),
         context=_context(),
         terminal_tools={"headless:submit_result"},
     )
@@ -898,7 +966,10 @@ async def test_agent_loop_on_no_tool_call_can_continue_with_follow_up() -> None:
     assert result.output == "已按要求结束"
     assert result.turns_used == 2
     assert reminders == ["我直接回答了", "已按要求结束"]
-    assert entries[1] == {"role": "user", "content": "请调用 submit_result 工具交付结果"}
+    assert entries[1] == {
+        "role": "user",
+        "content": "请调用 submit_result 工具交付结果",
+    }
     assert llm.complete_calls[1][-1] == entries[1]
 
 
@@ -928,7 +999,9 @@ async def test_agent_loop_on_no_tool_call_none_keeps_normal_completion() -> None
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origin() -> None:
+async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origin() -> (
+    None
+):
     recorder = _EventRecorder()
     llm = _ToolCapturingLLM(
         [
@@ -940,14 +1013,14 @@ async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origi
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [_tool_call("demo_tool", {"city": "shanghai"}, tool_call_id="tool-2")],
+                "tool_calls": [
+                    _tool_call("demo_tool", {"city": "shanghai"}, tool_call_id="tool-2")
+                ],
             },
             {"role": "assistant", "content": "已完成"},
         ]
     )
-    tool_specs_holder = [
-        {"type": "function", "function": {"name": "LoadSkillTools"}}
-    ]
+    tool_specs_holder = [{"type": "function", "function": {"name": "LoadSkillTools"}}]
     entries: list[dict[str, Any]] = []
 
     async def _caller(
@@ -958,7 +1031,9 @@ async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origi
     ) -> ToolResult:
         del context
         if tool_name == "LoadSkillTools":
-            tool_specs_holder.append({"type": "function", "function": {"name": "demo_tool"}})
+            tool_specs_holder.append(
+                {"type": "function", "function": {"name": "demo_tool"}}
+            )
             return ToolResult(output=json.dumps({"loaded": True}, ensure_ascii=False))
         return ToolResult(
             output=json.dumps({"ok": True}, ensure_ascii=False),
@@ -985,18 +1060,22 @@ async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origi
     )
 
     assert result.output == "已完成"
-    assert [item["function"]["name"] for item in llm.tools_calls[0] or []] == ["LoadSkillTools"]
+    assert [item["function"]["name"] for item in llm.tools_calls[0] or []] == [
+        "LoadSkillTools"
+    ]
     assert [item["function"]["name"] for item in llm.tools_calls[1] or []] == [
         "LoadSkillTools",
         "demo_tool",
     ]
     dynamic_tool_entry = next(
-        entry for entry in entries
+        entry
+        for entry in entries
         if entry.get("role") == "tool" and entry.get("tool_call_id") == "tool-2"
     )
     assert dynamic_tool_entry["_skill_origin"]["tool_name"] == "demo_tool"
     tool_done_event = next(
-        event for event in recorder.events
+        event
+        for event in recorder.events
         if event.type == "tool:result:done"
         and event.payload["function"]["name"] == "demo_tool"
     )
@@ -1048,7 +1127,9 @@ async def test_agent_loop_applies_llm_request_hook_after_tool_result() -> None:
         resolve_tool_name=lambda name: name,
         context=_context(recorder),
         event_handler=recorder,
-        hook_runner=HookRunner([], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]),
+        hook_runner=HookRunner(
+            [], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]
+        ),
     )
 
     assert result.output == "已完成综述"
@@ -1079,7 +1160,9 @@ async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None
         resolve_tool_name=lambda name: name,
         context=_context(recorder),
         event_handler=recorder,
-        hook_runner=HookRunner([], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]),
+        hook_runner=HookRunner(
+            [], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]
+        ),
     )
 
     assert result.output == "已完成"
@@ -1136,7 +1219,9 @@ async def test_agent_loop_waits_for_background_follow_up_before_returning() -> N
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_request() -> None:
+async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_request() -> (
+    None
+):
     llm = _FakeLLM([{"role": "assistant", "content": "已处理"}])
     completed = [
         {
@@ -1184,7 +1269,9 @@ async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_r
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requests_it() -> None:
+async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requests_it() -> (
+    None
+):
     recorder = _EventRecorder()
     llm = _FakeLLM(
         [
@@ -1220,8 +1307,138 @@ async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requ
     workspace_changed_index = event_types.index("workspace:changed")
 
     assert workspace_changed_index == tool_done_index + 1
-    assert recorder.events[workspace_changed_index].payload["function"] == {"name": "Write"}
+    assert recorder.events[workspace_changed_index].payload["function"] == {
+        "name": "Write"
+    }
     assert recorder.events[workspace_changed_index].payload["tool_call_id"] == "tool-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_refreshes_system_prompt_after_workspace_change() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("CD", {"path": "/root/projects/app"})],
+            },
+            {"role": "assistant", "content": "已切换"},
+        ]
+    )
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="ok",
+            metadata={
+                "workspace_changed": True,
+                "workspace_path_changed": True,
+            },
+        )
+    )
+
+    workspace_change_calls = 0
+
+    async def on_workspace_changed() -> None:
+        nonlocal workspace_change_calls
+        workspace_change_calls += 1
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="旧工作目录",
+        system_prompt_resolver=lambda: "新工作目录 /root/projects/app",
+        history=[{"role": "user", "content": "切换目录"}],
+        tool_specs=[{"type": "function", "function": {"name": "CD"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(_EventRecorder()),
+        on_workspace_path_changed=on_workspace_changed,
+    )
+
+    assert llm.complete_calls[0][0]["content"] == "旧工作目录"
+    assert llm.complete_calls[1][0]["content"] == "新工作目录 /root/projects/app"
+    assert workspace_change_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_moves_workspace_after_partial_shell_failure() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Bash", {"command": "blade project create; false"})],
+            },
+            {"role": "assistant", "content": "项目已创建，后续命令失败"},
+        ]
+    )
+    workspace_change_calls = 0
+
+    async def on_workspace_changed() -> None:
+        nonlocal workspace_change_calls
+        workspace_change_calls += 1
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="旧工作目录",
+        system_prompt_resolver=lambda: "新工作目录 /root/projects/app",
+        history=[{"role": "user", "content": "创建项目"}],
+        tool_specs=[{"type": "function", "function": {"name": "Bash"}}],
+        call_tool=_ToolCaller(
+            lambda _tool_name, _arguments: ToolResult(
+                output='{"exit_code": 1}',
+                is_error=True,
+                metadata={
+                    "workspace_changed": True,
+                    "workspace_path_changed": True,
+                },
+            )
+        ),
+        resolve_tool_name=lambda name: name,
+        context=_context(_EventRecorder()),
+        on_workspace_path_changed=on_workspace_changed,
+    )
+
+    assert workspace_change_calls == 1
+    assert llm.complete_calls[1][0]["content"] == "新工作目录 /root/projects/app"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_does_not_move_workspace_for_file_change() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "notes.txt"})],
+            },
+            {"role": "assistant", "content": "已写入"},
+        ]
+    )
+    workspace_change_calls = 0
+
+    async def on_workspace_changed() -> None:
+        nonlocal workspace_change_calls
+        workspace_change_calls += 1
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写入文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=_ToolCaller(
+            lambda _tool_name, _arguments: ToolResult(
+                output="ok",
+                metadata={"workspace_changed": True},
+            )
+        ),
+        resolve_tool_name=lambda name: name,
+        context=_context(_EventRecorder()),
+        on_workspace_path_changed=on_workspace_changed,
+    )
+
+    assert workspace_change_calls == 0
 
 
 @pytest.mark.asyncio
@@ -1242,7 +1459,9 @@ async def test_agent_loop_emits_llm_error_when_complete_raises() -> None:
             event_handler=recorder,
         )
 
-    llm_error_event = next(event for event in recorder.events if event.type == "llm:error")
+    llm_error_event = next(
+        event for event in recorder.events if event.type == "llm:error"
+    )
     assert llm_error_event.payload == {"loop_name": "root", "error": "llm boom"}
 
 
@@ -1260,7 +1479,11 @@ async def test_agent_loop_reports_tool_tracing_with_trace_context() -> None:
             {"role": "assistant", "content": "done"},
         ]
     )
-    caller = _ToolCaller(lambda tool_name, arguments: ToolResult(output=f"{tool_name}:{arguments['text']}"))
+    caller = _ToolCaller(
+        lambda tool_name, arguments: ToolResult(
+            output=f"{tool_name}:{arguments['text']}"
+        )
+    )
 
     await agent_loop(
         llm=llm,
@@ -1387,18 +1610,26 @@ async def test_agent_loop_updates_and_finalizes_plan_progress_tracker() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_injects_background_completion_reminder_before_next_turn() -> None:
+async def test_agent_loop_injects_background_completion_reminder_before_next_turn() -> (
+    None
+):
     llm = _FakeLLM(
         [
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [_tool_call("BgBash", {"command": "sleep 1", "description": "run task"})],
+                "tool_calls": [
+                    _tool_call(
+                        "BgBash", {"command": "sleep 1", "description": "run task"}
+                    )
+                ],
             },
             {"role": "assistant", "content": "已收到后台完成通知"},
         ]
     )
-    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output='{"task_id":"bg-1"}'))
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(output='{"task_id":"bg-1"}')
+    )
     recorder = _EventRecorder()
 
     completed = [

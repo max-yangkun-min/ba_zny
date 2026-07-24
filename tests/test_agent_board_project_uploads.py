@@ -14,12 +14,14 @@ from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
+from blade_agent.server.routes import agent_board_git as agent_board_git_routes
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
 from blade_agent.server.routes import _agent_board_uploads as upload_routes
 from blade_agent.server.routes._agent_board_uploads import (
     MAX_PROJECT_UPLOAD_FILES,
     write_project_uploads,
 )
+from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 from auth_test_utils import get_current_auth_harness
 
 
@@ -47,13 +49,13 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _project(dir_path: str = "/root/upload-app") -> AgentBoardProject:
+def _project(workspace_path: str = "/root/upload-app") -> AgentBoardProject:
     return AgentBoardProject(
         id=42,
         user_id="u1",
         name="Upload App",
         description="",
-        dir_path=dir_path,
+        workspace_path=workspace_path,
         create_mode="blank",
         status="running",
         created_at="2026-01-01T00:00:00+00:00",
@@ -88,13 +90,114 @@ def test_project_creation_upload_rejects_reserved_directory() -> None:
         upload_routes.validate_project_uploads([upload])
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../important.txt",
+        r"root/..\important.txt",
+        r"C:\Users\alice\important.txt",
+    ],
+)
+def test_project_creation_upload_rejects_cross_platform_escape(path: str) -> None:
+    with pytest.raises(HTTPException, match="不能跳出项目文件夹"):
+        upload_routes.validate_project_content_path(path)
+
+
+def test_daemon_project_export_is_rejected_before_streaming(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_get_project_or_404",
+        lambda *_args: _project(r"C:\Users\alice\project"),
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "project_runtime",
+        lambda *_args: ProjectRuntime(
+            runtime_type="daemon",
+            home_path=r"C:\Users\alice",
+            daemon_id="desktop-a",
+            daemon_os="windows",
+        ),
+    )
+
+    response = client.get("/api/agent-board/projects/42/export", headers=_auth())
+
+    assert response.status_code == 409
+    assert "桌面项目暂不支持直接导出" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_project_directory_uses_project_bound_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path=r"C:\Users\alice",
+        daemon_id="desktop-a",
+        daemon_os="windows",
+    )
+    calls: list[tuple[str, str, str]] = []
+
+    monkeypatch.setattr(
+        agent_board_git_routes,
+        "_daemon_project",
+        lambda *_args: (_project(r"C:\Users\alice\project"), runtime),
+    )
+
+    async def fake_daemon_request(
+        selected_runtime: ProjectRuntime,
+        method: str,
+        params: dict[str, str],
+    ):
+        calls.append(
+            (
+                selected_runtime.daemon_id or "",
+                params["path"],
+                params["root"],
+            )
+        )
+        assert method == "list_dir"
+        return [{"name": "src", "is_dir": True}, {"name": ".git", "is_dir": True}]
+
+    monkeypatch.setattr(
+        agent_board_git_routes,
+        "daemon_request",
+        fake_daemon_request,
+    )
+
+    result = await agent_board_git_routes.list_project_dir(
+        42,
+        r"C:\Users\alice\project",
+        "u1",
+    )
+
+    assert calls == [
+        (
+            "desktop-a",
+            r"C:\Users\alice\project",
+            r"C:\Users\alice\project",
+        )
+    ]
+    assert result == [
+        {
+            "name": "src",
+            "path": r"C:\Users\alice\project\src",
+            "is_dir": True,
+        }
+    ]
+
+
 def test_create_project_route_keeps_uploaded_relative_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
     bootstrap_uploads: list[str] = []
 
-    def fake_start_bootstrap(
+    async def fake_start_bootstrap(
         _project: AgentBoardProject,
         _user_id: str,
         uploaded_files: list[str] | None = None,
@@ -102,8 +205,9 @@ def test_create_project_route_keeps_uploaded_relative_path(
         model: str | None = None,
         enable_thinking: bool | None = None,
         auto_name: bool = False,
+        runtime: object | None = None,
     ) -> str:
-        del has_include, model, enable_thinking, auto_name
+        del has_include, model, enable_thinking, auto_name, runtime
         bootstrap_uploads.extend(uploaded_files or [])
         return "bootstrap-session"
 
@@ -119,18 +223,17 @@ def test_create_project_route_keeps_uploaded_relative_path(
             "description": "",
             "create_mode": "blank",
         },
-        files={
-            "files": ("docs/需求说明.md", "# 需求\n".encode(), "text/markdown")
-        },
+        files={"files": ("docs/需求说明.md", "# 需求\n".encode(), "text/markdown")},
     )
 
     assert response.status_code == 200
     user_home = get_engine().session_manager.local_user_home("u1")
+    relative_root = response.json()["workspace_path"].removeprefix("/root/")
     assert (
-        user_home / "projects" / "p-1" / "docs" / "需求说明.md"
+        user_home / relative_root / "docs" / "需求说明.md"
     ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
-    assert response.json()["dir_path"] == "/root/projects/p-1"
+    assert response.json()["workspace_path"] == "/root/projects/Upload-App"
 
 
 def test_create_project_rejects_reserved_directory_in_import_zip(
@@ -162,7 +265,7 @@ def test_create_project_rejects_reserved_directory_in_import_zip(
     )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "导入内容不能包含平台保留目录：项目资料"
+    assert response.json()["detail"] == "导入内容不能跳出项目文件夹"
     assert started == []
 
 
@@ -175,7 +278,7 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
     )
     bootstrap_options: list[tuple[str | None, bool | None, bool]] = []
 
-    def fake_start(
+    async def fake_start(
         *_args,
         model: str | None = None,
         enable_thinking: bool | None = None,
@@ -193,7 +296,7 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
         data={
             "name": "Composer App",
             "description": "统一输入框创建",
-            "dir_path": "/root/composer-app",
+            "workspace_path": "/root/composer-app",
             "create_mode": "blank",
             "model": "factory-model",
             "enable_thinking": "true",
@@ -237,6 +340,46 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
     ).exists()
 
 
+def test_create_project_route_rolls_back_when_project_insert_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "validate_model_selection", lambda model: model
+    )
+
+    class FailingStore:
+        def list_for_user(self, _user_id: str) -> list[object]:
+            return []
+
+        def create(self, **_kwargs: object) -> None:
+            raise RuntimeError("database write failed")
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "get_agent_board_store",
+        lambda: FailingStore(),
+    )
+
+    with pytest.raises(RuntimeError, match="database write failed"):
+        client.post(
+            "/api/agent-board/projects",
+            headers=_auth(),
+            json={
+                "name": "Insert Failure",
+                "description": "数据库失败时清理目录",
+                "create_mode": "blank",
+                "model": "factory-model",
+            },
+        )
+
+    assert not (
+        get_engine().session_manager.local_user_home("u1")
+        / "projects"
+        / "Insert-Failure"
+    ).exists()
+
+
 def test_create_project_route_does_not_apply_legacy_model_allowlist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,7 +390,7 @@ def test_create_project_route_does_not_apply_legacy_model_allowlist(
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "allowed-model")
     seen_models: list[str | None] = []
 
-    def fake_start(*_args, model=None, **_kwargs) -> str:
+    async def fake_start(*_args, model=None, **_kwargs) -> str:
         if len(_args) >= 6:
             model = _args[4]
         seen_models.append(model)
@@ -261,7 +404,7 @@ def test_create_project_route_does_not_apply_legacy_model_allowlist(
         json={
             "name": "Allowed App",
             "description": "不裁剪网关模型",
-            "dir_path": "/root/rejected-app",
+            "workspace_path": "/root/rejected-app",
             "create_mode": "blank",
             "model": "forbidden-model",
         },
@@ -276,7 +419,9 @@ def test_create_project_route_rejects_too_many_uploaded_files(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "_start_project_bootstrap", lambda *_args, **_kwargs: "bootstrap-session"
+        agent_board_routes,
+        "_start_project_bootstrap",
+        lambda *_args, **_kwargs: "bootstrap-session",
     )
 
     files = [
@@ -289,7 +434,7 @@ def test_create_project_route_rejects_too_many_uploaded_files(
         data={
             "name": "Too Many Files",
             "description": "",
-            "dir_path": "/root/too-many-files",
+            "workspace_path": "/root/too-many-files",
             "create_mode": "blank",
         },
         files=files,
@@ -304,7 +449,9 @@ def test_create_project_route_rejects_oversized_uploaded_file(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "_start_project_bootstrap", lambda *_args, **_kwargs: "bootstrap-session"
+        agent_board_routes,
+        "_start_project_bootstrap",
+        lambda *_args, **_kwargs: "bootstrap-session",
     )
     monkeypatch.setattr(upload_routes, "MAX_PROJECT_UPLOAD_FILE_SIZE", 1024)
 
@@ -314,7 +461,7 @@ def test_create_project_route_rejects_oversized_uploaded_file(
         data={
             "name": "Oversized File",
             "description": "",
-            "dir_path": "/root/oversized-file",
+            "workspace_path": "/root/oversized-file",
             "create_mode": "blank",
         },
         files={
@@ -330,25 +477,90 @@ def test_create_project_route_rejects_oversized_uploaded_file(
     assert response.json()["detail"] == "文件 large.bin 超过 500 MB 限制，当前 1.0 KB"
 
 
+def test_daemon_project_upload_enforces_shared_rpc_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.server.routes import _session_daemon_files
+
+    client = _make_client(tmp_path)
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path="/home/alice",
+        daemon_id="desktop-a",
+        daemon_os="linux",
+    )
+    write_calls: list[dict[str, object]] = []
+
+    async def fake_daemon_request(
+        _runtime: ProjectRuntime,
+        method: str,
+        params: dict[str, object],
+        **_kwargs: object,
+    ) -> dict[str, object]:
+        if method == "path_info":
+            path = str(params["path"])
+            if path == "/home/alice/projects":
+                return {
+                    "exists": True,
+                    "is_dir": True,
+                    "canonical_path": path,
+                }
+            return {"exists": False, "is_dir": False, "canonical_path": ""}
+        if method == "write_file":
+            write_calls.append(params)
+        return {}
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "default_project_runtime",
+        lambda _user_id: runtime,
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "daemon_request",
+        fake_daemon_request,
+    )
+    monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "name": "Daemon Upload",
+            "description": "",
+            "create_mode": "blank",
+        },
+        files={
+            "files": (
+                "large.bin",
+                b"12345",
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 413
+    assert "daemon" in response.json()["detail"]
+    assert write_calls == []
+
+
 @pytest.mark.asyncio
-async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
+async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_home = tmp_path / "home"
     project_root = user_home / "upload-app"
-    session_workspace = tmp_path / "sessions" / "bootstrap-session"
     (project_root / "docs").mkdir(parents=True)
     (project_root / "docs" / "需求说明.md").write_text("# 需求\n")
     chat_messages: list[str] = []
-    prepared: list[tuple[Path, str]] = []
     created_intents: list[str] = []
     renamed_projects: list[tuple[int, str, str]] = []
     emitted_updates: list[dict[str, object]] = []
 
     class FakeSessionManager:
-        def sandbox_workspace_for_session(self, session_id: str) -> Path:
-            assert session_id == "bootstrap-session"
-            return session_workspace
+        def clear_standalone_workspace_path(self, _session_id: str) -> None:
+            return None
 
     class FakeEngine:
         session_manager = FakeSessionManager()
@@ -358,11 +570,7 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
             return "bootstrap-session"
 
         async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
-            assert prepared == [(session_workspace, "main")]
-            assert (
-                session_workspace / "项目资料" / "docs" / "需求说明.md"
-            ).read_text() == "# 需求\n"
-            assert not (session_workspace / "docs" / "需求说明.md").exists()
+            assert (project_root / "docs" / "需求说明.md").read_text() == "# 需求\n"
             chat_messages.append(message)
 
         def take_pending_session_title(self, session_id: str) -> dict[str, str]:
@@ -411,21 +619,22 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
     )
     monkeypatch.setattr(
-        bootstrap_routes.LocalProjectRepository,
-        "prepare_session_worktree",
-        lambda _self, workspace, branch: prepared.append((workspace, branch)),
-    )
-    monkeypatch.setattr(
         agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home
     )
 
-    session_id = agent_board_routes._start_project_bootstrap(
-        _project(), "u1", uploaded_files=["docs/需求说明.md"], auto_name=True
+    session_id = await agent_board_routes._start_project_bootstrap(
+        _project(),
+        "u1",
+        uploaded_files=["docs/需求说明.md"],
+        auto_name=True,
+        runtime=ProjectRuntime(
+            runtime_type="sandbox", home_path="/root", host_home=user_home
+        ),
     )
 
     assert session_id == "bootstrap-session"
     await background_sessions[session_id]
-    assert "项目资料/docs/需求说明.md" in chat_messages[0]
+    assert "./docs/需求说明.md" in chat_messages[0]
     assert created_intents == [""]
     assert renamed_projects == [(42, "u1", "上传资料管理应用")]
     assert emitted_updates == [
@@ -445,7 +654,7 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
 
 
 @pytest.mark.asyncio
-async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
+async def test_project_bootstrap_does_not_copy_project_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_home = tmp_path / "home"
@@ -461,6 +670,9 @@ async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
         def sandbox_workspace_for_session(self, _session_id: str) -> Path:
             return session_workspace
 
+        def clear_standalone_workspace_path(self, _session_id: str) -> None:
+            return None
+
     class FakeEngine:
         session_manager = FakeSessionManager()
 
@@ -468,16 +680,9 @@ async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
             return "bootstrap-session"
 
         async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
-            assert not (
-                session_workspace / ".agents" / "skills" / "agent_board" / "SKILL.md"
-            ).exists()
+            assert not session_workspace.exists()
             assert (
-                session_workspace
-                / "项目资料"
-                / ".agents"
-                / "skills"
-                / "agent_board"
-                / "SKILL.md"
+                project_root / ".agents" / "skills" / "agent_board" / "SKILL.md"
             ).read_text() == "stale skill"
             chat_messages.append(message)
 
@@ -511,19 +716,17 @@ async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
     )
     monkeypatch.setattr(
-        bootstrap_routes.LocalProjectRepository,
-        "prepare_session_worktree",
-        lambda _self, _workspace, _branch: None,
-    )
-    monkeypatch.setattr(
         agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home
     )
 
-    session_id = agent_board_routes._start_project_bootstrap(
+    session_id = await agent_board_routes._start_project_bootstrap(
         _project(),
         "u1",
         uploaded_files=[".agents/skills/agent_board/SKILL.md"],
+        runtime=ProjectRuntime(
+            runtime_type="sandbox", home_path="/root", host_home=user_home
+        ),
     )
 
     await background_sessions[session_id]
-    assert "项目资料/.agents/skills/agent_board/SKILL.md" in chat_messages[0]
+    assert "./.agents/skills/agent_board/SKILL.md" in chat_messages[0]

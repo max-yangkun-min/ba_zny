@@ -100,15 +100,22 @@ class DockerContainerCreateMixin:
                     running_in_container=running_in_container,
                 )
             ): {"bind": SUPERVISOR_CONTAINER_PATH, "mode": "ro"},
-            str(
-                self._bg_logs_mount_source(
-                    current_mounts=current_mounts,
-                    running_in_container=running_in_container,
-                )
-            ): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
-            str(self._daemon_run_root): {"bind": DAEMON_MOUNT_PATH, "mode": "rw"},
             str(builtin_skills_source): {"bind": GLOBAL_SKILLS_DIR, "mode": "ro"},
         }
+        if self._user_home_host_path is None:
+            volumes[str(self._daemon_run_root)] = {
+                "bind": DAEMON_MOUNT_PATH,
+                "mode": "rw",
+            }
+        if self._needs_background_bind_mount():
+            volumes[
+                str(
+                    self._bg_logs_mount_source(
+                        current_mounts=current_mounts,
+                        running_in_container=running_in_container,
+                    )
+                )
+            ] = {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"}
         if self._user_home_host_path is None:
             # Fallback deployments keep the user workspace tree on the host
             # while HOME itself remains a named volume. Mount the whole tree so

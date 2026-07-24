@@ -31,7 +31,7 @@ func (r *resourceID) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (r resourceID) String() string         { return string(r) }
+func (r resourceID) String() string { return string(r) }
 func (r resourceID) MarshalJSON() ([]byte, error) {
 	// 序列化回 JSON 用 string，保留 raw 形态——agent 拿到的 JSON 输出
 	// 不再依赖原始数值类型，跨版本一致。

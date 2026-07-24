@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import re
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
@@ -34,6 +35,11 @@ from blade_agent.server.routes._session_import_export import (
     build_session_export_response,
     import_session_archive,
     preview_session_import,
+)
+from blade_agent.server.routes._session_daemon_files import (
+    DaemonSessionFiles,
+    daemon_session_files,
+    read_daemon_upload_content,
 )
 from blade_agent.server.routes._session_office_preview import (
     can_convert_to_pdf,
@@ -77,18 +83,42 @@ class ShareFileRequest(BaseModel):
 
 @router.get("/{session_id}/ls")
 @router.get("/{session_id}/ls/")
-@router.get("/{session_id}/ls/{dir_path:path}")
-def list_dir(
+@router.get("/{session_id}/ls/{workspace_path:path}")
+async def list_dir(
     session_id: str,
-    dir_path: str = ".",
+    workspace_path: str = ".",
     user_id: str = Depends(get_current_user_id),
 ):
     """List files in a directory under a session's sandbox."""
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        path, _name = daemon_files.resolve(workspace_path)
+        result = await daemon_files.request("list_dir", {"path": path})
+        items = result if isinstance(result, list) else []
+        entries = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            if not name or name.startswith("."):
+                continue
+            child_path = str(daemon_files.path_type(path) / name)
+            entries.append(
+                {
+                    "name": name,
+                    "path": daemon_files.display(child_path),
+                    "is_dir": bool(item.get("is_dir")),
+                    "created_at": float(item.get("created_at") or 0),
+                    "tags": [],
+                }
+            )
+        entries.sort(key=lambda entry: entry["created_at"])
+        return entries
     ctx = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, user_home=ctx.user_home)
+    resolved = _resolve_sandbox_path(ctx.sandbox, workspace_path, user_home=ctx.user_home)
     if not resolved.exists() or not resolved.is_dir():
         return []
-    prefer_user_home = dir_path == "/root" or dir_path.startswith("/root/")
+    prefer_user_home = workspace_path == "/root" or workspace_path.startswith("/root/")
     entries = []
     for child in resolved.iterdir():
         if _should_hide_workspace_entry(child):
@@ -157,12 +187,136 @@ async def _write_upload_to_target(
         raise
 
 
+async def _daemon_available_upload_path(
+    daemon_files: DaemonSessionFiles,
+    target_path: str,
+) -> str:
+    if not (await daemon_files.info(target_path)).get("exists"):
+        return target_path
+    path_type = daemon_files.path_type
+    target = path_type(target_path)
+    filename = Path(target.name)
+    suffix = "".join(filename.suffixes)
+    stem = target.name[: -len(suffix)] if suffix else target.name
+    match = re.match(r"^(?P<base>.+?)_(?P<index>\d+)$", stem)
+    base = match.group("base") if match else stem
+    start_index = int(match.group("index")) + 1 if match else 1
+    for index in range(start_index, start_index + 10_000):
+        candidate = target.with_name(f"{base}_{index}{suffix}")
+        if not (await daemon_files.info(str(candidate))).get("exists"):
+            return str(candidate)
+    raise HTTPException(409, "Too many conflicting files")
+
+
+async def _upload_files_to_daemon(
+    daemon_files: DaemonSessionFiles,
+    workspace_path: str,
+    files: list[UploadFile],
+    upload_paths: list[str] | None,
+) -> dict[str, object] | JSONResponse:
+    target_dir, _name = daemon_files.resolve(workspace_path)
+    uploaded: list[str] = []
+    failed: list[str] = []
+    has_oversized_file = False
+    for index, upload in enumerate(files):
+        filename = upload.filename or ""
+        raw_relative_path = upload_paths[index] if upload_paths is not None else None
+        if raw_relative_path:
+            normalized = _normalize_upload_relative_path(raw_relative_path)
+        else:
+            normalized = _normalize_upload_relative_path(Path(filename).name)
+        if normalized is None:
+            failed.append(raw_relative_path or filename or "unknown")
+            await upload.close()
+            continue
+        target_name, relative_path = normalized
+        original_target = str(
+            daemon_files.path_type(target_dir) / relative_path.as_posix()
+        )
+        try:
+            target_path = await _daemon_available_upload_path(
+                daemon_files,
+                original_target,
+            )
+            content, too_large = await read_daemon_upload_content(upload)
+            if too_large:
+                has_oversized_file = True
+                failed.append(target_name)
+                continue
+            await daemon_files.write(target_path, content)
+            uploaded.append(
+                target_name
+                if target_path == original_target
+                else daemon_files.display(target_path)
+            )
+        except Exception:
+            log.warning(
+                "failed to upload file %s to daemon workspace",
+                target_name,
+                exc_info=True,
+            )
+            failed.append(target_name)
+        finally:
+            await upload.close()
+    if has_oversized_file:
+        return JSONResponse(
+            status_code=413,
+            content={"uploaded": uploaded, "failed": failed},
+        )
+    return {"uploaded": uploaded, "failed": failed}
+
+
+def _daemon_file_response(
+    name: str,
+    content: bytes,
+    *,
+    preserve_text_mime: bool,
+) -> Response:
+    mime, _ = mimetypes.guess_type(name)
+    ext = Path(name).suffix.lower()
+    if not mime:
+        mime = MEDIA_MIME_BY_EXTENSION.get(ext)
+    headers = {"Cache-Control": "no-cache"}
+    if preserve_text_mime:
+        return Response(
+            content=content,
+            media_type=mime or "application/octet-stream",
+            headers=headers,
+        )
+    is_binary = (
+        mime is not None
+        and (
+            mime.startswith("image/")
+            or mime.startswith("video/")
+            or mime.startswith("audio/")
+            or mime == "application/pdf"
+            or mime in EXCEL_MIME_TYPES
+            or mime in PRESENTATION_MIME_TYPES
+        )
+    ) or ext in EXCEL_EXTENSIONS or ext in PRESENTATION_EXTENSIONS
+    if is_binary:
+        return Response(
+            content=content,
+            media_type=mime or "application/octet-stream",
+            headers=headers,
+        )
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return Response(
+            content=content,
+            media_type=mime or "application/octet-stream",
+            headers=headers,
+        )
+    return PlainTextResponse(text, headers=headers)
+
+
 @router.post("/{session_id}/upload")
 @router.post("/{session_id}/upload/")
-@router.post("/{session_id}/upload/{dir_path:path}")
+@router.post("/{session_id}/upload/{workspace_path:path}")
 async def upload_files(
     session_id: str,
-    dir_path: str = ".",
+    workspace_path: str = ".",
     files: list[UploadFile] | None = File(default=None),
     paths: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id_with_query_token),
@@ -183,8 +337,17 @@ async def upload_files(
             raise HTTPException(400, "Paths count does not match files count")
         upload_paths = parsed_paths
 
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        return await _upload_files_to_daemon(
+            daemon_files,
+            workspace_path,
+            files,
+            upload_paths,
+        )
+
     ctx = _require_session_sandbox(session_id, user_id)
-    target_dir = _resolve_sandbox_path(ctx.sandbox, dir_path, follow_leaf=False, user_home=ctx.user_home)
+    target_dir = _resolve_sandbox_path(ctx.sandbox, workspace_path, follow_leaf=False, user_home=ctx.user_home)
     if target_dir.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")
 
@@ -228,7 +391,7 @@ async def upload_files(
 
         target_file = _resolve_sandbox_path(
             ctx.sandbox,
-            str(Path(dir_path) / target_relative_path),
+            str(Path(workspace_path) / target_relative_path),
             follow_leaf=False,
             user_home=ctx.user_home,
         )
@@ -304,11 +467,20 @@ async def upload_files(
 
 
 @router.delete("/{session_id}/files/{file_path:path}")
-def delete_file_or_dir(
+async def delete_file_or_dir(
     session_id: str,
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        path, _name = daemon_files.resolve(file_path)
+        if daemon_files.display(path) == ".":
+            raise HTTPException(400, "Cannot operate on workspace root")
+        if not (await daemon_files.info(path)).get("exists"):
+            raise HTTPException(404, "File not found")
+        await daemon_files.request("remove_path", {"path": path})
+        return {"deleted": True}
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
@@ -325,12 +497,24 @@ def delete_file_or_dir(
 
 
 @router.post("/{session_id}/files/{file_path:path}/rename")
-def rename_file(
+async def rename_file(
     session_id: str,
     file_path: str,
     body: RenameFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
+    new_name = _validate_new_name(body.new_name)
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        source, _name = daemon_files.resolve(file_path)
+        if daemon_files.display(source) == ".":
+            raise HTTPException(400, "Cannot operate on workspace root")
+        target = str(daemon_files.path_type(source).with_name(new_name))
+        await daemon_files.request(
+            "rename_path",
+            {"source": source, "target": target},
+        )
+        return {"path": daemon_files.display(target)}
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
@@ -338,7 +522,6 @@ def rename_file(
         raise HTTPException(404, "File not found")
     _reject_symlink_path(resolved)
 
-    new_name = _validate_new_name(body.new_name)
     target = _resolve_sandbox_path(
         ctx.sandbox,
         _to_sandbox_path(ctx.sandbox, resolved.with_name(new_name), user_home=ctx.user_home),
@@ -354,11 +537,36 @@ def rename_file(
 
 
 @router.post("/{session_id}/files/{file_path:path}/copy")
-def copy_file(
+async def copy_file(
     session_id: str,
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        source, _name = daemon_files.resolve(file_path)
+        if daemon_files.display(source) == ".":
+            raise HTTPException(400, "Cannot operate on workspace root")
+        source_path = daemon_files.path_type(source)
+        filename = Path(source_path.name)
+        suffix = "".join(filename.suffixes)
+        stem = source_path.name[: -len(suffix)] if suffix else source_path.name
+        remote_target: str | None = None
+        for index in range(1, 10_001):
+            copy_suffix = "" if index == 1 else f"_{index}"
+            candidate = source_path.with_name(
+                f"{stem}_copy{copy_suffix}{suffix}"
+            )
+            if not (await daemon_files.info(str(candidate))).get("exists"):
+                remote_target = str(candidate)
+                break
+        if remote_target is None:
+            raise HTTPException(409, "Too many conflicting files")
+        await daemon_files.request(
+            "copy_path",
+            {"source": source, "target": remote_target},
+        )
+        return {"path": daemon_files.display(remote_target)}
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
@@ -377,7 +585,7 @@ def copy_file(
 
 
 @router.post("/{session_id}/share-file")
-def share_file(
+async def share_file(
     session_id: str,
     body: ShareFileRequest,
     user_id: str = Depends(get_current_user_id_with_query_token),
@@ -388,6 +596,36 @@ def share_file(
         raise HTTPException(400, "source_path is required")
     if source_path in {".share", "."} or source_path.startswith(".share/"):
         raise HTTPException(400, "source_path cannot be inside .share")
+
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        source, source_name = daemon_files.resolve(source_path)
+        if not (await daemon_files.info(source)).get("exists"):
+            raise HTTPException(404, "Source not found")
+        target_dir, _name = daemon_files.resolve(".share")
+        await daemon_files.request("create_directory", {"path": target_dir})
+        share_folder = body.share_folder.strip()
+        if share_folder:
+            normalized = _normalize_upload_relative_path(share_folder)
+            if normalized is None:
+                raise HTTPException(400, "Invalid share folder")
+            _display_folder, relative_folder = normalized
+            target_dir = str(
+                daemon_files.path_type(target_dir) / relative_folder.as_posix()
+            )
+            await daemon_files.request("create_directory", {"path": target_dir})
+        link_name = _validate_new_name(body.link_name.strip() or source_name)
+        target = str(daemon_files.path_type(target_dir) / link_name)
+        if (await daemon_files.info(target)).get("exists"):
+            await daemon_files.request("remove_path", {"path": target})
+        await daemon_files.request(
+            "copy_path",
+            {"source": source, "target": target},
+        )
+        return {
+            "path": daemon_files.display(target),
+            "target": daemon_files.display(source),
+        }
 
     ctx = _require_session_sandbox(session_id, user_id)
     source = _resolve_sandbox_path(ctx.sandbox, source_path, user_home=ctx.user_home)
@@ -437,15 +675,17 @@ def share_file(
     }
 
 
-@router.get("/{session_id}/download-dir/{dir_path:path}")
+@router.get("/{session_id}/download-dir/{workspace_path:path}")
 def download_dir(
     session_id: str,
-    dir_path: str,
+    workspace_path: str,
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Download a directory as a zip archive."""
+    if daemon_session_files(session_id, user_id) is not None:
+        raise HTTPException(409, "桌面工作区暂不支持直接下载整个文件夹")
     ctx = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, follow_leaf=False, user_home=ctx.user_home)
+    resolved = _resolve_sandbox_path(ctx.sandbox, workspace_path, follow_leaf=False, user_home=ctx.user_home)
     if not _path_exists(resolved) or not resolved.is_dir():
         raise HTTPException(404, "Directory not found")
     _reject_symlink_path(resolved)
@@ -481,6 +721,8 @@ def export_session(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """将 session 根目录打包为 zip 导出。"""
+    if daemon_session_files(session_id, user_id) is not None:
+        raise HTTPException(409, "桌面工作区暂不支持直接导出会话")
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return build_session_export_response(engine, session_id)
@@ -509,12 +751,16 @@ def import_session(
 
 
 @router.get("/{session_id}/files/{file_path:path}")
-def read_file(
+async def read_file(
     session_id: str,
     file_path: str,
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Read a file from a session's sandbox directory."""
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        name, content = await daemon_files.read(file_path)
+        return _daemon_file_response(name, content, preserve_text_mime=False)
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
@@ -562,7 +808,7 @@ def read_file(
 
 
 @router.get("/{session_id}/serve/{file_path:path}")
-def serve_workspace_file(
+async def serve_workspace_file(
     session_id: str,
     file_path: str,
     user_id: str = Depends(get_current_user_id_with_query_token),
@@ -574,6 +820,10 @@ def serve_workspace_file(
     inside an ``<iframe src=...>``.  Relative links between sibling files
     resolve naturally because the URL path mirrors the workspace tree.
     """
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        name, content = await daemon_files.read(file_path)
+        return _daemon_file_response(name, content, preserve_text_mime=True)
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
@@ -596,6 +846,8 @@ async def preview_as_pdf(
     转换结果按源文件 mtime+size 缓存，避免重复转换。
     需要沙盒镜像内安装 LibreOffice。
     """
+    if daemon_session_files(session_id, user_id) is not None:
+        raise HTTPException(409, "桌面工作区暂不支持在线转换 Office 预览")
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
@@ -621,13 +873,18 @@ async def preview_as_pdf(
 
 
 @router.put("/{session_id}/files/{file_path:path}")
-def write_file(
+async def write_file(
     session_id: str,
     file_path: str,
     body: dict,
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Write content to a file in a session's sandbox directory."""
+    daemon_files = daemon_session_files(session_id, user_id)
+    if daemon_files is not None:
+        content = body.get("content", "")
+        await daemon_files.write(file_path, str(content).encode("utf-8"))
+        return {"success": True}
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
 

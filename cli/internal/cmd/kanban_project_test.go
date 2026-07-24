@@ -14,10 +14,10 @@ func TestKanbanProjectGetShowsLocalGit(t *testing.T) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		writeJSON(t, w, kanbanProject{
-			ID:      4,
-			Name:    "住宿登记 3",
-			DirPath: "/root/住宿登记-3",
-			Status:  "pending",
+			ID:            4,
+			Name:          "住宿登记 3",
+			WorkspacePath: "/root/住宿登记-3",
+			Status:        "pending",
 		})
 	}))
 	defer server.Close()
@@ -29,7 +29,7 @@ func TestKanbanProjectGetShowsLocalGit(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/projects/4" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
-	if !strings.Contains(out, "file:///root/projects/.repos/p-4.git") {
+	if !strings.Contains(out, "Workspace: /root/住宿登记-3") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
@@ -41,10 +41,10 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		writeJSON(t, w, kanbanProject{
-			ID:      7,
-			Name:    "Vibe App",
-			DirPath: "/root/智能助手工作空间/sess-1",
-			Status:  "pending",
+			ID:            7,
+			Name:          "Vibe App",
+			WorkspacePath: "/root/智能助手工作空间/sess-1",
+			Status:        "pending",
 		})
 	}))
 	defer server.Close()
@@ -57,18 +57,19 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/sessions/sess-1/board-project" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
-	if !strings.Contains(out, "看板项目 #7") || !strings.Contains(out, "p-7.git") {
+	if !strings.Contains(out, "看板项目 #7") ||
+		!strings.Contains(out, "Workspace: /root/智能助手工作空间/sess-1") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
 
-func TestKanbanProjectCurrentShowsIdempotentBootstrap(t *testing.T) {
+func TestKanbanProjectCurrentShowsWorkspace(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, kanbanProject{
-			ID:      7,
-			Name:    "Vibe App",
-			DirPath: "/root/智能助手工作空间/sess-1",
-			Status:  "pending",
+			ID:            7,
+			Name:          "Vibe App",
+			WorkspacePath: "/root/智能助手工作空间/sess-1",
+			Status:        "pending",
 		})
 	}))
 	defer server.Close()
@@ -78,7 +79,7 @@ func TestKanbanProjectCurrentShowsIdempotentBootstrap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Bootstrap: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id 7") {
+	if !strings.Contains(out, "Workspace: /root/智能助手工作空间/sess-1") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }

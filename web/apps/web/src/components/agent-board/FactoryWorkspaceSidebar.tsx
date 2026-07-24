@@ -26,7 +26,6 @@ interface SidebarProject {
   id: number
   name: string
   description: string
-  code_source: "gitea" | "local_git"
   is_favorite?: boolean
   created_at: string
   updated_at: string
@@ -114,9 +113,9 @@ export function FactoryWorkspaceSidebar({
     const withCurrent = currentProject && !items.some((project) => project.id === currentProject.id)
       ? [currentProject, ...items]
       : items
-    return [...withCurrent]
-      .filter((project) => project.code_source === "local_git")
-      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    return [...withCurrent].sort(
+      (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at),
+    )
   }, [currentProject, projectsQuery.data])
 
   const sessionQueries = useQueries({

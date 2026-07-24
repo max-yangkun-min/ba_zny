@@ -89,3 +89,14 @@ class SessionRuntimeIndex:
             blade_home=row[3],
             bound_at=str(row[4]),
         )
+
+    def delete(self, session_id: str) -> bool:
+        """Remove the runtime binding owned by a deleted or rolled-back session."""
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.delete(SessionRuntimeRow).where(
+                    SessionRuntimeRow.session_id == session_id
+                )
+            )
+            s.commit()
+        return db.rowcount(result) > 0

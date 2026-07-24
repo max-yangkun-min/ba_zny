@@ -794,3 +794,84 @@ async def test_foreground_cleanup_finishes_when_docker_exec_is_not_found(
 
     assert finished is True
     assert execution.wrapper_finished is True
+
+
+@pytest.mark.asyncio
+async def test_streaming_command_prefers_sandbox_daemon() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeDaemon:
+        async def execute_command(
+            self,
+            command: str,
+            **kwargs: object,
+        ) -> dict[str, object]:
+            calls.append({"command": command, **kwargs})
+            return {"output": "ok\n", "exit_code": 0, "timed_out": False}
+
+    class Provider(docker_exec_module.DockerExecMixin):
+        CONTAINER_SESSION_DIR = "/root/文档/paseo"
+
+        async def _maybe_get_daemon_client(self) -> FakeDaemon:
+            return FakeDaemon()
+
+        async def _ensure_container(self, _sandbox_type: str) -> object:
+            raise AssertionError("daemon 可用时不应调用 Docker exec")
+
+    chunks = [
+        chunk
+        async for chunk in Provider().execute_stream(
+            "pwd",
+            cwd="/root/文档/paseo",
+            timeout=5,
+        )
+    ]
+
+    assert calls == [
+        {
+            "command": "pwd",
+            "cwd": "/root/文档/paseo",
+            "timeout": 5,
+            "env": None,
+        }
+    ]
+    assert [(chunk.kind, chunk.data, chunk.exit_code) for chunk in chunks] == [
+        ("stdout", "ok\n", None),
+        ("end", "", 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_daemon_command_failure_is_not_replayed_with_docker_exec() -> None:
+    class FailingDaemon:
+        async def execute_command(
+            self,
+            _command: str,
+            **_kwargs: object,
+        ) -> dict[str, object]:
+            raise docker_exec_module.SandboxDaemonError("invalid daemon cwd")
+
+    class Provider(docker_exec_module.DockerExecMixin):
+        async def _maybe_get_daemon_client(self) -> FailingDaemon:
+            return FailingDaemon()
+
+        async def _ensure_container(self, _sandbox_type: str) -> object:
+            raise AssertionError("已派发到 daemon 的命令不能通过 Docker exec 重放")
+
+    chunks = [
+        chunk
+        async for chunk in Provider().execute_stream(
+            "touch side-effect",
+            cwd="/missing",
+            timeout=5,
+        )
+    ]
+
+    assert [(chunk.kind, chunk.data, chunk.exit_code) for chunk in chunks] == [
+        (
+            "stdout",
+            "sandbox daemon execute failed: invalid daemon cwd",
+            None,
+        ),
+        ("end", "", 1),
+    ]

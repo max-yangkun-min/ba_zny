@@ -35,8 +35,9 @@ def build_headless_tool_filter(tool_filter: ToolFilter) -> ToolFilter:
 def inject_submit_result_tool(
     mode_registry: MutableLoopToolRegistry,
     output_schema: dict[str, Any] | None,
+    validator=None,  # noqa: ANN001
 ) -> None:
-    provider = SubmitResultToolProvider(output_schema)
+    provider = SubmitResultToolProvider(output_schema, validator)
     spec = provider.list_tools()[0]
     mode_registry.load_dynamic_tools(
         [
