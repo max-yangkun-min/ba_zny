@@ -1,12 +1,11 @@
 import {
-  resolveEffectiveTheme,
   useAuthStore,
   useConnectionStore,
-  useUiStore,
 } from "@/agent"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
 import { VersionBadge } from "./VersionBadge"
+import { BrandLogos } from "./BrandLogos"
 
 function getConnectionMeta(
   status: "connecting" | "connected" | "disconnected",
@@ -37,8 +36,6 @@ function getConnectionMeta(
 export function AgentBoardHeader() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
-  const theme = useUiStore((s) => s.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const connectionStatus = useConnectionStore((s) => s.status)
   const reconnectAttempt = useConnectionStore((s) => s.reconnectAttempt)
   const hasEverConnected = useConnectionStore((s) => s.hasEverConnected)
@@ -51,11 +48,7 @@ export function AgentBoardHeader() {
           href="/agent-board"
           className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
         >
-          <img
-            src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-            alt="Blade AI"
-            className="h-7"
-          />
+          <BrandLogos />
         </Link>
         <VersionBadge />
         <div className="flex items-baseline gap-2">

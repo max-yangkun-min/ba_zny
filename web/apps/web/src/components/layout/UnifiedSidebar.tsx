@@ -1,12 +1,10 @@
 import { cn } from "@/lib/utils"
 import {
-  resolveEffectiveTheme,
   publishedAppsApi,
   type SessionInfo,
   sessionsApi,
   useAuthStore,
   useSessionStore,
-  useUiStore,
 } from "@/agent"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -28,6 +26,7 @@ import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 
 const SESSION_PAGE_SIZE = 20
@@ -48,8 +47,6 @@ export function UnifiedSidebar({
   onToggleMode,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -159,8 +156,6 @@ export function UnifiedSidebar({
     }
   }
 
-  const logoClassName = "h-7"
-
   if (mode === "rail") {
     const railButtonClass =
       "grid h-9 w-9 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
@@ -171,11 +166,7 @@ export function UnifiedSidebar({
       <aside className="flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-1.5 py-3">
         <Link href="/chat" className="mb-2 grid h-9 w-9 place-items-center" title="Blade AI">
           <span className="block h-7 w-7 overflow-hidden" aria-hidden="true">
-            <img
-              src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-              alt=""
-              className="h-7 w-auto max-w-none"
-            />
+            <BrandLogos className="h-7 max-w-none" compact />
           </span>
         </Link>
         <button
@@ -214,18 +205,14 @@ export function UnifiedSidebar({
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
-      <div className="flex items-center justify-between gap-2 px-1 pb-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Link href="/chat" className="flex items-center">
-            <img
-              src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-              alt="Blade AI"
-              className={logoClassName}
-            />
+      <div className="flex items-start justify-between gap-2 px-1 pb-3">
+        <div className="flex min-w-0 flex-1 flex-col items-start">
+          <Link href="/chat" className="flex min-w-0 max-w-full items-center">
+            <BrandLogos variant="sidebar" />
           </Link>
-          <VersionBadge />
+          <VersionBadge className="mt-1.5" />
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => setSearchDialogOpen(true)}

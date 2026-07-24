@@ -99,6 +99,7 @@ from .routes import (
     solutions,
     swagger,
     system_info,
+    user_config,
     user_env,
     user_preferences,
 )
@@ -800,6 +801,7 @@ def create_app(
     app.include_router(session_browser.router)
     app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)
+    app.include_router(user_config.router)
     app.include_router(user_env.router)
     app.include_router(admin_env.router)
     app.include_router(admin_model_config.router)

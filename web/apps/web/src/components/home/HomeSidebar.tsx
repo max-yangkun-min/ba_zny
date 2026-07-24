@@ -1,12 +1,10 @@
 import { cn } from "@/lib/utils"
 import {
-  resolveEffectiveTheme,
   publishedAppsApi,
   type SessionInfo,
   sessionsApi,
   useAuthStore,
   useSessionStore,
-  useUiStore,
 } from "@/agent"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CalendarClock, Code2, Loader2, MessageSquarePlus, Pin, Search, Upload } from "lucide-react"
@@ -14,6 +12,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
+import { BrandLogos } from "../layout/BrandLogos"
 import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
 import { useSessionImport } from "../session/useSessionImport"
 import { SidebarUserFooter } from "../layout/SidebarUserFooter"
@@ -26,8 +25,6 @@ const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
 
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -149,13 +146,9 @@ export function HomeSidebar() {
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
-      <div className="flex items-center gap-2 pb-4">
-        <Link href="/chat" className="flex items-center gap-2.5">
-          <img
-            src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-            alt="Blade AI"
-            className="h-14"
-          />
+      <div className="flex items-end gap-2 pb-4">
+        <Link href="/chat" className="flex min-w-0 items-center">
+          <BrandLogos variant="prominent" />
         </Link>
         <VersionBadge />
       </div>

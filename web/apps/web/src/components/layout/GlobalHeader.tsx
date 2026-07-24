@@ -1,11 +1,9 @@
 import {
-  resolveEffectiveTheme,
   sessionsApi,
   useAuthStore,
   useConnectionStore,
   useRuntimeFeaturesStore,
   useSessionStore,
-  useUiStore,
 } from "@/agent"
 import { Lightbulb, Pencil } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
@@ -16,6 +14,7 @@ import { getConnectionMeta } from "./connection-utils"
 import { HeaderActions } from "./HeaderActions"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 import { VersionBadge } from "./VersionBadge"
+import { BrandLogos } from "./BrandLogos"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -32,8 +31,6 @@ export function GlobalHeader() {
   const publicSharingEnabled = useRuntimeFeaturesStore(
     (state) => state.publicSharingEnabled,
   )
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(
     () => useConnectionStore.getState().lastConnectedAt,
   )
@@ -154,7 +151,7 @@ export function GlobalHeader() {
             href="/chat"
             className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
           >
-            <img src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-7" />
+            <BrandLogos />
           </Link>
           <VersionBadge />
         </div>
