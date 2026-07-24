@@ -18,6 +18,7 @@ import {
   Clock3,
   FileText,
   GitPullRequest,
+  Globe,
   Link2,
   Monitor,
   PanelRightOpen,
@@ -163,6 +164,7 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   board: Clock3,
   "vibe-access": Link2,
   git: GitPullRequest,
+  browser: Globe,
 }
 
 function WorkspaceTabBar({
@@ -469,7 +471,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "files", "board", "git"]
+    return ["vibe-preview", "files", "board", "git", "browser"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, workspaceMode])
