@@ -1,0 +1,122 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it } from "vitest"
+
+import {
+  AssistantTurnBlock,
+  collectTurnMessages,
+  getPersistentAskUserQuestions,
+} from "../src/agent/components/chat/AssistantTurnBlock"
+import type { ChatMessage, ToolCallInfo } from "../src/agent/schemas/message"
+
+function makeQuestion(status: ToolCallInfo["status"]): ChatMessage {
+  return {
+    role: "assistant",
+    content: "",
+    status: status === "awaiting_answer" ? "paused" : "completed",
+    tool_calls: [
+      {
+        id: "ask-1",
+        name: "ask_user_question",
+        arguments: JSON.stringify({
+          questions: [
+            {
+              question: "请选择部署方式",
+              options: [
+                { label: "云端", description: "由平台托管" },
+                { label: "本地", description: "部署到本地环境" },
+              ],
+            },
+          ],
+        }),
+        status,
+      },
+    ],
+  }
+}
+
+function renderQuestion({
+  isStreaming,
+  status,
+  sessionStatus,
+}: {
+  isStreaming: boolean
+  status: ToolCallInfo["status"]
+  sessionStatus: string
+}) {
+  const queryClient = new QueryClient()
+  return renderToStaticMarkup(
+    <QueryClientProvider client={queryClient}>
+      <AssistantTurnBlock
+        turnKey="turn-1"
+        sessionId="session-1"
+        messages={[makeQuestion(status)]}
+        isStreaming={isStreaming}
+        sessionStatus={sessionStatus}
+      />
+    </QueryClientProvider>,
+  )
+}
+
+describe("AssistantTurnBlock AskUserQuestion", () => {
+  it("流式生成和生成停止后都保持展示题卡", () => {
+    const streaming = renderQuestion({
+      isStreaming: true,
+      status: "awaiting_answer",
+      sessionStatus: "waiting_for_input",
+    })
+    const stopped = renderQuestion({
+      isStreaming: false,
+      status: "done",
+      sessionStatus: "waiting_for_input",
+    })
+
+    expect(streaming).toContain("请选择部署方式")
+    expect(stopped).toContain("请选择部署方式")
+    expect(stopped).not.toContain("详情 ·")
+  })
+
+  it("历史对话中的已回答题卡仍保持展示", () => {
+    const history = renderQuestion({
+      isStreaming: false,
+      status: "done",
+      sessionStatus: "completed",
+    })
+
+    expect(history).toContain("请选择部署方式")
+    expect(history).not.toContain("详情 ·")
+  })
+
+  it("子智能体的题卡在生成停止后仍保持展示", () => {
+    const rootMessage: ChatMessage = {
+      role: "assistant",
+      content: "",
+      status: "paused",
+      tool_calls: [
+        {
+          id: "agent-1",
+          name: "Agent",
+          arguments: JSON.stringify({ description: "部署助手" }),
+          status: "awaiting_answer",
+        },
+      ],
+    }
+    const childQuestion = {
+      ...makeQuestion("done"),
+      loop_name: "child-loop",
+    }
+    const turnMessages = collectTurnMessages({
+      rootMessages: [rootMessage],
+      sessionMessages: [rootMessage, childQuestion],
+      agentLoops: {
+        "child-loop": {
+          toolCallId: "agent-1",
+        },
+      },
+    })
+    const questions = getPersistentAskUserQuestions(turnMessages)
+
+    expect(questions).toHaveLength(1)
+    expect(questions[0]?.toolCall.arguments).toContain("请选择部署方式")
+  })
+})

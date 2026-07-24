@@ -20,6 +20,7 @@ interface Props {
   toolCall: ToolCallInfo
   sessionId: string
   reasoning?: string
+  hideAskUserQuestions?: boolean
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -68,7 +69,12 @@ function stripFileExtension(fileName: string): string {
   return fileName.replace(/\.[^.]+$/, "")
 }
 
-export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
+export function AgentLoopBlock({
+  toolCall,
+  sessionId,
+  reasoning,
+  hideAskUserQuestions = false,
+}: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
 
@@ -360,6 +366,7 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                       message={message}
                       sessionId={sessionId}
                       isStreaming={message.status === "streaming"}
+                      hideAskUserQuestions={hideAskUserQuestions}
                     />
                   ) : message.role === "user" ? (
                     <ExpandedChildUserMessage
@@ -406,10 +413,12 @@ function ExpandedChildAssistantMessage({
   message,
   sessionId,
   isStreaming,
+  hideAskUserQuestions,
 }: {
   message: ChatMessage
   sessionId: string
   isStreaming: boolean
+  hideAskUserQuestions: boolean
 }) {
   const text =
     typeof message.content === "string"
@@ -419,7 +428,11 @@ function ExpandedChildAssistantMessage({
           .map((part) => part.text)
           .join("")
           .trim()
-  const toolCalls = message.tool_calls ?? []
+  const toolCalls = hideAskUserQuestions
+    ? (message.tool_calls ?? []).filter(
+        (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+      )
+    : message.tool_calls ?? []
   const hasToolCalls = toolCalls.length > 0
 
   return (
@@ -450,6 +463,7 @@ function ExpandedChildAssistantMessage({
                 toolCall={toolCall}
                 sessionId={sessionId}
                 reasoning={undefined}
+                hideAskUserQuestions={hideAskUserQuestions}
               />
             ) : (
               <ToolCallBlock

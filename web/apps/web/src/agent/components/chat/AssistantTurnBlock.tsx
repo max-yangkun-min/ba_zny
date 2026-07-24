@@ -63,7 +63,7 @@ function toolCallAnswered(
   )
 }
 
-// 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
+// 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消）默认展开为详细模式
 export function defaultTurnDisplayMode({
   forceExpanded,
   hasActionableToolCall,
@@ -126,6 +126,21 @@ type ToolRenderItem =
   | { key: string; kind: "single"; toolCall: ToolCallInfo }
   | { key: string; kind: "read_group"; toolCalls: ToolCallInfo[] }
 
+type PersistentAskUserQuestion = {
+  toolCall: ToolCallInfo
+  turnBlocks: ChatMessage["blocks"]
+}
+
+export function getPersistentAskUserQuestions(
+  messages: ChatMessage[],
+): PersistentAskUserQuestion[] {
+  return messages.flatMap((message) =>
+    (message.tool_calls ?? [])
+      .filter((toolCall) => formatToolName(toolCall.name) === "AskUserQuestion")
+      .map((toolCall) => ({ toolCall, turnBlocks: message.blocks })),
+  )
+}
+
 function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   const items: ToolRenderItem[] = []
   let index = 0
@@ -183,7 +198,7 @@ function getAgentToolCallIds(messages: ChatMessage[]) {
   )
 }
 
-function collectTurnMessages({
+export function collectTurnMessages({
   rootMessages,
   sessionMessages,
   agentLoops,
@@ -247,19 +262,23 @@ function AssistantTurnBlockBase({
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const allToolCalls = useMemo(() => messages.flatMap((m) => m.tool_calls ?? []), [messages])
+  const detailToolCalls = useMemo(
+    () =>
+      allToolCalls.filter(
+        (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+      ),
+    [allToolCalls],
+  )
   const hasAgentToolCall = useMemo(
     () => allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent"),
     [allToolCalls],
   )
   const hasActionableToolCall = useMemo(
     () =>
-      allToolCalls.some(
-        (tc) =>
-          tc.status === "error" ||
-          tc.status === "cancelled" ||
-          (formatToolName(tc.name) === "AskUserQuestion" && tc.status === "awaiting_answer"),
+      detailToolCalls.some((toolCall) =>
+        toolCall.status === "error" || toolCall.status === "cancelled"
       ),
-    [allToolCalls],
+    [detailToolCalls],
   )
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
@@ -284,6 +303,10 @@ function AssistantTurnBlockBase({
         ? collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops })
         : messages,
     [agentLoops, hasAgentToolCall, messages, sessionMessages],
+  )
+  const persistentAskUserQuestions = useMemo(
+    () => getPersistentAskUserQuestions(turnMessages),
+    [turnMessages],
   )
   // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
   const turnToolCalls = useMemo(
@@ -318,7 +341,7 @@ function AssistantTurnBlockBase({
           已中断
         </div>
       )}
-      {!isStreaming && allToolCalls.length > 0 && (
+      {!isStreaming && detailToolCalls.length > 0 && (
         // 详情药丸（原型）：左对齐，展示步骤数；展开后是带左边线的步骤卡。
         <button
           type="button"
@@ -327,7 +350,7 @@ function AssistantTurnBlockBase({
           className="inline-flex h-[30px] shrink-0 select-none items-center gap-1.5 self-start rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pl-2.5 pr-3 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
         >
           <Check size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
-          <span>详情 · {allToolCalls.length} 个步骤</span>
+          <span>详情 · {detailToolCalls.length} 个步骤</span>
           <ChevronDown
             size={14}
             className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-180")}
@@ -340,7 +363,8 @@ function AssistantTurnBlockBase({
         <div
           className={cn(
             "flex flex-col gap-3",
-            allToolCalls.length > 0 && "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-4",
+            detailToolCalls.length > 0 &&
+              "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-4",
           )}
         >
           <AssistantMessages
@@ -352,6 +376,7 @@ function AssistantTurnBlockBase({
             sessionStatus={sessionStatus}
             level={level}
             showToolDetails
+            hideAskUserQuestions
             customization={customization}
           />
         </div>
@@ -385,6 +410,35 @@ function AssistantTurnBlockBase({
           ) : null}
         </div>
       </div>
+      )}
+      {persistentAskUserQuestions.map(({ toolCall, turnBlocks }) =>
+        customization?.components?.ToolCall ? (
+          <customization.components.ToolCall
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={turnBlocks}
+            customization={customization}
+          />
+        ) : (
+          <ToolCallBlock
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={turnBlocks}
+            customization={customization}
+          />
+        ),
       )}
       {level === 1 && (
         // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
@@ -425,6 +479,7 @@ function AssistantMessages({
   sessionStatus,
   level,
   showToolDetails,
+  hideAskUserQuestions,
   customization,
 }: {
   messages: ChatMessage[]
@@ -435,6 +490,7 @@ function AssistantMessages({
   sessionStatus?: string
   level: 1 | 2
   showToolDetails: boolean
+  hideAskUserQuestions?: boolean
   customization?: ChatViewCustomization
 }) {
   return messages.map((message, index) =>
@@ -443,7 +499,11 @@ function AssistantMessages({
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
           const reasoning = message.reasoning
           const hasReasoning = !!reasoning
-          const toolCalls = message.tool_calls ?? []
+          const toolCalls = hideAskUserQuestions
+            ? (message.tool_calls ?? []).filter(
+                (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+              )
+            : message.tool_calls ?? []
           const hasToolCalls = toolCalls.length > 0
           const toolRenderItems = groupDetailedToolCalls(toolCalls)
 
@@ -493,6 +553,7 @@ function AssistantMessages({
                         toolCall={toolCall}
                         sessionId={sessionId}
                         reasoning={undefined}
+                        hideAskUserQuestions={hideAskUserQuestions}
                       />
                     ) : (
                       customization?.components?.ToolCall ? (
