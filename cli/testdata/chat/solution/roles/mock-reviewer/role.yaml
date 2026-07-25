@@ -1,0 +1,8 @@
+id: mock-reviewer
+name: Mock Reviewer
+version: 0.1.0
+description: 严格按用户要求检查输入并生成测试产物
+layout_type: default
+initial_mode: executing
+local_skills: []
+imported_skills: []

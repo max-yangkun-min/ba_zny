@@ -1,11 +1,95 @@
 package client
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestNewReportsAllMissingEnvironmentVariables(t *testing.T) {
+	t.Setenv(EnvAPIURL, "")
+	t.Setenv(EnvAPIToken, "")
+	_, err := New()
+	if err == nil {
+		t.Fatal("expected configuration error")
+	}
+	typed := AsTypedError(err)
+	if typed == nil || typed.Kind != ErrConfig {
+		t.Fatalf("error = %#v, want ErrConfig", err)
+	}
+	if !strings.Contains(err.Error(), EnvAPIURL) || !strings.Contains(err.Error(), EnvAPIToken) {
+		t.Fatalf("error must list both variables: %q", err)
+	}
+}
+
+func TestPostMultipartFilesPreservesPaths(t *testing.T) {
+	tempDir := t.TempDir()
+	firstPath := filepath.Join(tempDir, "a.txt")
+	secondPath := filepath.Join(tempDir, "b.bin")
+	if err := os.WriteFile(firstPath, []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("beta"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.MultipartForm.Value["paths"]; len(got) != 1 || got[0] != `["input/a.txt","nested/b.bin"]` {
+			t.Fatalf("paths = %#v", got)
+		}
+		files := r.MultipartForm.File["files"]
+		if len(files) != 2 {
+			t.Fatalf("files = %d", len(files))
+		}
+		for index, want := range []string{"alpha", "beta"} {
+			file, err := files[index].Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(file)
+			_ = file.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != want {
+				t.Fatalf("file %d = %q", index, data)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"uploaded": []string{"a.txt", "b.bin"}})
+	}))
+	defer server.Close()
+
+	api, err := NewWith(server.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Uploaded []string `json:"uploaded"`
+	}
+	err = api.PostMultipartFiles(
+		"/upload",
+		nil,
+		[]MultipartFile{{Name: "a.txt", Path: firstPath}, {Name: "b.bin", Path: secondPath}},
+		[]string{"input/a.txt", "nested/b.bin"},
+		&result,
+		time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Uploaded) != 2 {
+		t.Fatalf("result = %#v", result)
+	}
+}
 
 func TestClientErrorUsesJSONDetail(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

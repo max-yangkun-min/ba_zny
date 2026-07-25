@@ -6,8 +6,9 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 
 | 命令组 | 功能 |
 |--------|------|
+| `blade chat` | 创建会话、发送普通消息、等待或停止运行 |
 | `blade memory` | 记忆机制：搜索、列举、读取、写入 |
-| `blade session` | 历史会话：列举、搜索、查看文件、按文件名搜索、复制文件 |
+| `blade session` | 历史会话：列举、搜索、上传、查看 tree、下载文件或目录 |
 | `blade version` | 显示版本 |
 
 ## 构建
@@ -34,6 +35,31 @@ export BLADE_API_TOKEN=***   # 从 Web「个人 API Key」拿
 ```
 
 智能体通过 `blade --help` 发现命令组，再使用 `blade <命令组> --help` 查看所需说明。
+
+### 脚本化会话测试
+
+```bash
+# 默认阻塞，结束后输出 session_id、状态和本轮 AI 消息
+./dist/blade chat run "开发一个图书管理软件"
+
+# 确认本轮启动后立即退出，再由独立命令等待
+SESSION_ID="$(./dist/blade chat run "生成一份报告" -d --jq '.session_id')"
+./dist/blade chat wait "$SESSION_ID"
+
+# Ask User Question 的回答仍是普通文字消息
+./dist/blade chat send "$SESSION_ID" "选择蓝色，并继续"
+
+# 上传开发中的本地资源
+./dist/blade chat run "读取输入并生成摘要" \
+  --solution ./solution --biz-role reviewer \
+  --skill ./skill \
+  --file ./fixtures/source.txt=input/source.txt
+
+# 查找并下载 workspace 成果
+./dist/blade session tree "$SESSION_ID" -L 4
+./dist/blade session copy-file "$SESSION_ID" output/report.pptx
+./dist/blade session copy-dir "$SESSION_ID" output
+```
 
 ## 设计原则
 

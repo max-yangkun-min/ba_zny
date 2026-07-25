@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,12 +24,14 @@ const (
 type ErrKind int
 
 const (
-	ErrUnknown ErrKind = iota
-	ErrConfig          // 缺少 URL/Token：退出码 4
-	ErrAuth            // 401/403：退出码 4
-	ErrServer          // 5xx 或解析失败：退出码 5
-	ErrNetwork         // 连接失败/超时：退出码 6
-	ErrInput           // 4xx 业务报错：退出码 2
+	ErrUnknown     ErrKind = iota
+	ErrConfig              // 缺少 URL/Token：退出码 4
+	ErrAuth                // 401/403：退出码 4
+	ErrServer              // 5xx 或解析失败：退出码 5
+	ErrNetwork             // 连接失败/超时：退出码 6
+	ErrInput               // 4xx 业务报错：退出码 2
+	ErrTimeout             // 本地等待超时：退出码 124
+	ErrInterrupted         // 用户中断：退出码 130
 )
 
 type Error struct {
@@ -44,6 +48,26 @@ func newError(kind ErrKind, format string, args ...any) *Error {
 
 func NewInputError(format string, args ...any) *Error {
 	return newError(ErrInput, format, args...)
+}
+
+func NewAuthError(format string, args ...any) *Error {
+	return newError(ErrAuth, format, args...)
+}
+
+func NewServerError(format string, args ...any) *Error {
+	return newError(ErrServer, format, args...)
+}
+
+func NewNetworkError(format string, args ...any) *Error {
+	return newError(ErrNetwork, format, args...)
+}
+
+func NewTimeoutError(format string, args ...any) *Error {
+	return newError(ErrTimeout, format, args...)
+}
+
+func NewInterruptedError(format string, args ...any) *Error {
+	return newError(ErrInterrupted, format, args...)
 }
 
 // Client 是对 REST API 的薄封装。每次调用都从 env 重新读取，方便测试覆盖。
@@ -89,15 +113,19 @@ func readConfig(url, token string) (string, string, error) {
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv(EnvAPIToken))
 	}
+	var missing []string
 	if url == "" {
-		return "", "", newError(ErrConfig,
-			"%s is not set; hint: 在会话内运行 blade 时由后端自动注入，本机使用可手动 export %s=http://127.0.0.1:8020",
-			EnvAPIURL, EnvAPIURL)
+		missing = append(missing, EnvAPIURL)
 	}
 	if token == "" {
-		return "", "", newError(ErrConfig,
-			"%s is not set; hint: 在 Web 控制台「个人 API Key」页面创建一个 token 后 export %s=sk-blade-...",
-			EnvAPIToken, EnvAPIToken)
+		missing = append(missing, EnvAPIToken)
+	}
+	if len(missing) > 0 {
+		return "", "", newError(
+			ErrConfig,
+			"configuration error: %s required; set the missing environment variable(s) before running blade",
+			strings.Join(missing, " and "),
+		)
 	}
 	return strings.TrimRight(url, "/"), token, nil
 }
@@ -135,6 +163,32 @@ func (c *Client) GetBinary(path string, query map[string]string) ([]byte, error)
 		return nil, newError(ErrNetwork, "read response body: %v", readErr)
 	}
 	return body, nil
+}
+
+// GetToWriter 将 GET 响应直接流式写入 destination，避免大文件完整进入内存。
+func (c *Client) GetToWriter(
+	path string,
+	query map[string]string,
+	destination io.Writer,
+) error {
+	req := c.rest.R().SetDoNotParseResponse(true)
+	for key, value := range query {
+		if value != "" {
+			req.SetQueryParam(key, value)
+		}
+	}
+	resp, err := req.Get(path)
+	if err != nil {
+		return c.handle(resp, err)
+	}
+	defer resp.RawBody().Close()
+	if handleErr := c.handle(resp, nil); handleErr != nil {
+		return handleErr
+	}
+	if _, copyErr := io.Copy(destination, resp.RawBody()); copyErr != nil {
+		return newError(ErrInput, "write downloaded file: %v", copyErr)
+	}
+	return nil
 }
 
 // Post 发起 POST 请求并把 JSON 反序列化到 out。
@@ -201,6 +255,90 @@ func (c *Client) PostMultipart(
 	}
 	resp, err := req.Post(path)
 	return c.handle(resp, err)
+}
+
+type MultipartFile struct {
+	Name string
+	Path string
+}
+
+// PostMultipartFiles 上传多个文件，并可通过 paths 保留或指定 workspace 相对路径。
+func (c *Client) PostMultipartFiles(
+	path string,
+	query map[string]string,
+	files []MultipartFile,
+	paths []string,
+	out any,
+	timeout time.Duration,
+) error {
+	bodyReader, bodyWriter := io.Pipe()
+	writer := multipart.NewWriter(bodyWriter)
+	contentType := writer.FormDataContentType()
+	writeResult := make(chan error, 1)
+	go func() {
+		err := writeMultipartFiles(writer, files, paths)
+		if err == nil {
+			err = writer.Close()
+		}
+		_ = bodyWriter.CloseWithError(err)
+		writeResult <- err
+	}()
+
+	rest := resty.New().
+		SetBaseURL(c.URL).
+		SetHeader("Authorization", "Bearer "+c.Token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(timeout)
+	req := rest.R().SetBody(bodyReader).SetHeader("Content-Type", contentType)
+	for key, value := range query {
+		if value != "" {
+			req.SetQueryParam(key, value)
+		}
+	}
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Post(path)
+	_ = bodyReader.Close()
+	if writeErr := <-writeResult; writeErr != nil {
+		return newError(ErrInput, "prepare upload: %v", writeErr)
+	}
+	return c.handle(resp, err)
+}
+
+func writeMultipartFiles(
+	writer *multipart.Writer,
+	files []MultipartFile,
+	paths []string,
+) error {
+	for _, file := range files {
+		source, err := os.Open(file.Path)
+		if err != nil {
+			return fmt.Errorf("open %q: %w", file.Path, err)
+		}
+		part, err := writer.CreateFormFile("files", filepath.Base(file.Name))
+		if err == nil {
+			_, err = io.Copy(part, source)
+		}
+		closeErr := source.Close()
+		if err != nil {
+			return fmt.Errorf("write %q: %w", file.Path, err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close %q: %w", file.Path, closeErr)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(paths)
+	if err != nil {
+		return fmt.Errorf("encode upload paths: %w", err)
+	}
+	if err := writer.WriteField("paths", string(raw)); err != nil {
+		return fmt.Errorf("write upload paths: %w", err)
+	}
+	return nil
 }
 
 // Delete 发起 DELETE 请求并把 JSON 反序列化到 out。

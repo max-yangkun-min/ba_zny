@@ -1,0 +1,1 @@
+Blade CLI local Solution, Skill, and workspace upload are connected.

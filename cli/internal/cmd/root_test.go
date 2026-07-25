@@ -4,7 +4,18 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/so2liu/blade-agent/cli/internal/client"
 )
+
+func TestExitCodeForChatTimeoutAndInterrupt(t *testing.T) {
+	if got := ExitCodeFor(client.NewTimeoutError("timeout")); got != 124 {
+		t.Fatalf("timeout exit code = %d", got)
+	}
+	if got := ExitCodeFor(client.NewInterruptedError("interrupt")); got != 130 {
+		t.Fatalf("interrupt exit code = %d", got)
+	}
+}
 
 func TestRootHelpMarksDaemonAsPlatformInternal(t *testing.T) {
 	var output bytes.Buffer

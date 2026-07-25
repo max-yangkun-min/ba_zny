@@ -76,7 +76,7 @@ type copyFileResp struct {
 func newSessionCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "session",
-		Short: "历史会话：列举、搜索、查看文件、复制文件",
+		Short: "历史会话：列举、搜索、上传、查看和下载 workspace 文件",
 	}
 	c.AddCommand(newSessionListCmd())
 	c.AddCommand(newSessionSearchCmd())
@@ -84,6 +84,10 @@ func newSessionCmd() *cobra.Command {
 	c.AddCommand(newSessionFilesCmd())
 	c.AddCommand(newSessionFindFileCmd())
 	c.AddCommand(newSessionCopyFileCmd())
+	c.AddCommand(newSessionUploadCmd())
+	c.AddCommand(newSessionUploadSkillCmd())
+	c.AddCommand(newSessionTreeCmd())
+	c.AddCommand(newSessionCopyDirCmd())
 	return c
 }
 
@@ -372,18 +376,11 @@ blade session copy-file abc12345 "output/年度报告.pptx" --out ./report.pptx`
 			if err != nil {
 				return err
 			}
-			body, err := cli.GetBinary(sessionFilePath(args[0], args[1]), nil)
-			if err != nil {
-				return err
-			}
 			target, err := deduplicateOutputPath(out, args[1])
 			if err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			if err := os.WriteFile(target, body, 0o644); err != nil {
+			if err := downloadToFile(cli, sessionFilePath(args[0], args[1]), target); err != nil {
 				return err
 			}
 			abs, err := filepath.Abs(target)

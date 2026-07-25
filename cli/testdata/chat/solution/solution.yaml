@@ -1,0 +1,10 @@
+id: cli-mock-reviewer
+name: CLI Mock Reviewer
+manifest_version: 3
+version: 0.1.0
+description: 用于验证 Blade CLI 本地 Solution 上传
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - mock-reviewer
