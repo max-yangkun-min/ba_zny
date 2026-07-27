@@ -165,26 +165,8 @@ jobs:
         working-directory: web
         run: pnpm install --frozen-lockfile
 
-      - name: Provide OAuth mock config
-        run: cp configs/oauth_config.mock.yaml configs/oauth_config.yaml
-
-      - name: Start backend for type generation
-        env:
-          OAUTH_CONFIG_YAML_PATH: configs/oauth_config.yaml
-          WORKSPACE_PATH: ${{ runner.temp }}/blade-workspace
-        run: |
-          set -euo pipefail
-          uv sync --frozen
-          mkdir -p "$WORKSPACE_PATH"
-          uv run --no-sync uvicorn blade_agent.server.app:create_app --factory --port 8020 >"${RUNNER_TEMP}/blade-backend.log" 2>&1 &
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8020/openapi.json -o /dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          cat "${RUNNER_TEMP}/blade-backend.log"
-          exit 1
+      - name: Install Python dependencies for type generation
+        run: uv sync --frozen
 
       - name: Regenerate SDK types
         working-directory: web

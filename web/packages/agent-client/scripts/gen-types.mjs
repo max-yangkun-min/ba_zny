@@ -1,65 +1,18 @@
-import { execFileSync, execSync } from "node:child_process"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { compile } from "json-schema-to-typescript"
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = resolve(packageDir, "../../..")
-const webRoot = resolve(packageDir, "../..")
 const typesDir = resolve(packageDir, "src/types")
-const restPath = resolve(typesDir, "rest.ts")
 const socketPath = resolve(typesDir, "socket-events.ts")
-const openApiSnapshotPath = resolve(packageDir, ".openapi-snapshot.json")
-const backendUrl = (process.env.BACKEND_URL ?? "http://localhost:8020").replace(/\/+$/, "")
-const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm"
 
 mkdirSync(typesDir, { recursive: true })
 
 async function main() {
-  await generateRestTypes()
   await generateSocketTypes()
-}
-
-async function generateRestTypes() {
-  const response = await fetch(`${backendUrl}/openapi.json`)
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${backendUrl}/openapi.json: ${response.status}`)
-  }
-
-  const schema = await response.json()
-  uniquifyOperationIds(schema)
-  writeFileSync(openApiSnapshotPath, `${JSON.stringify(schema, null, 2)}\n`)
-  if (process.platform === "win32") {
-    execSync(
-      `${pnpmBin} exec openapi-typescript "${openApiSnapshotPath}" -o "${restPath}"`,
-      { cwd: webRoot, stdio: "inherit" },
-    )
-  } else {
-    execFileSync(
-      pnpmBin,
-      ["exec", "openapi-typescript", openApiSnapshotPath, "-o", restPath],
-      { cwd: webRoot, stdio: "inherit" },
-    )
-  }
-  rmSync(openApiSnapshotPath, { force: true })
-}
-
-function uniquifyOperationIds(openApiSchema) {
-  const seen = new Map()
-  for (const pathItem of Object.values(openApiSchema.paths ?? {})) {
-    for (const operation of Object.values(pathItem ?? {})) {
-      if (!operation || typeof operation !== "object" || !operation.operationId) {
-        continue
-      }
-      const operationId = operation.operationId
-      const count = seen.get(operationId) ?? 0
-      seen.set(operationId, count + 1)
-      if (count > 0) {
-        operation.operationId = `${operationId}_${count + 1}`
-      }
-    }
-  }
 }
 
 async function generateSocketTypes() {
