@@ -2283,6 +2283,18 @@ def test_local_and_git_import_create_project_with_first_session(
     _git(source, "commit", "-m", "init")
     git_parent = user_home / "imports"
     git_parent.mkdir()
+    original_run_git = agent_board_routes._run_git
+    clone_urls: list[str] = []
+
+    async def capture_clone_url(project_root, *args, **kwargs):  # noqa: ANN001
+        if args[:2] == ("clone", "--") and args[2].startswith("git@github.com:"):
+            clone_urls.append(args[2])
+            (project_root / ".git").mkdir()
+            (project_root / "README.md").write_text("public", encoding="utf-8")
+            return 0, "", ""
+        return await original_run_git(project_root, *args, **kwargs)
+
+    monkeypatch.setattr(agent_board_routes, "_run_git", capture_clone_url)
     git_response = client.post(
         "/api/agent-board/projects/import-git",
         headers=headers,
@@ -2294,3 +2306,16 @@ def test_local_and_git_import_create_project_with_first_session(
     assert (git_parent / "source-repo" / ".git").is_dir()
     assert bootstrap_calls[1]["origin"] == ProjectBootstrapOrigin.GIT
     assert bootstrap_calls[1]["git_url"] == str(source)
+
+    ssh_parent = user_home / "ssh-imports"
+    ssh_parent.mkdir()
+    ssh_url = "git@github.com:blade-hq/public-skills.git"
+    ssh_response = client.post(
+        "/api/agent-board/projects/import-git",
+        headers=headers,
+        json={"repo_url": ssh_url, "parent_path": "/root/ssh-imports"},
+    )
+    assert ssh_response.status_code == 200, ssh_response.text
+    assert ssh_response.json()["workspace_path"] == "/root/ssh-imports/public-skills"
+    assert clone_urls == [ssh_url]
+    assert bootstrap_calls[2]["git_url"] == ssh_url

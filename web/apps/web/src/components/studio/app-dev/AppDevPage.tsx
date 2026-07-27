@@ -23,6 +23,7 @@ import {
   Download,
   FileText,
   FolderOpen,
+  GitBranch,
   Home,
   Info,
   Loader2,
@@ -1510,7 +1511,7 @@ function SoftwareFactoryTemplateCenter({
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
-  const [workspaceImportOpen, setWorkspaceImportOpen] = useState(false)
+  const [workspaceImportMode, setWorkspaceImportMode] = useState<"local" | "git" | null>(null)
   const preparedTargetRef = useRef<{
     sessionId: string
   } | null>(null)
@@ -1614,7 +1615,7 @@ function SoftwareFactoryTemplateCenter({
             你想搭建什么？
           </h1>
           <p className="mt-4 text-base text-muted-foreground">
-            用一句话描述你的想法，或挑一个模板改一改 —— 剩下的交给智能体。
+            用一句话描述目标，也可以从现有文件夹或 Git 地址继续开发。
           </p>
         </div>
 
@@ -1638,11 +1639,19 @@ function SoftwareFactoryTemplateCenter({
         <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2.5">
           <button
             type="button"
-            onClick={() => setWorkspaceImportOpen(true)}
+            onClick={() => setWorkspaceImportMode("local")}
             className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
           >
             <FolderOpen size={15} />
-            导入已有项目
+            从文件夹创建
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceImportMode("git")}
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
+          >
+            <GitBranch size={15} />
+            从 Git 地址创建
           </button>
           {TEMPLATE_PROMPT_CHIPS.map((chip, index) => {
             const SceneIcon = [CalendarClock, CheckCircle2, ArrowUpRight][index % 3] ?? ArrowUpRight
@@ -1662,11 +1671,12 @@ function SoftwareFactoryTemplateCenter({
           })}
         </div>
 
-        {workspaceImportOpen ? (
+        {workspaceImportMode ? (
           <WorkspaceImportDialog
-            onClose={() => setWorkspaceImportOpen(false)}
+            initialMode={workspaceImportMode}
+            onClose={() => setWorkspaceImportMode(null)}
             onImported={async (project) => {
-              setWorkspaceImportOpen(false)
+              setWorkspaceImportMode(null)
               await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
               navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)
             }}

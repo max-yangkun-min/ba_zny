@@ -709,7 +709,7 @@ async def test_auto_title_uses_session_model_profile(
 
 
 @pytest.mark.asyncio
-async def test_auto_title_disables_thinking() -> None:
+async def test_auto_title_uses_model_default_thinking() -> None:
     captured: dict[str, Any] = {}
 
     class RecordingLLM:
@@ -727,7 +727,7 @@ async def test_auto_title_disables_thinking() -> None:
 
     assert title == "Paseo 项目开发"
     assert captured["config"].model == "qwen3.5-122b-int4"
-    assert captured["config"].enable_thinking is False
+    assert captured["config"].enable_thinking is None
 
 
 @pytest.mark.asyncio

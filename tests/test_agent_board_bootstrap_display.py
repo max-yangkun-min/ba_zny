@@ -37,7 +37,7 @@ def test_bootstrap_display_contains_only_user_input() -> None:
     assert "仓库初始化" not in display
 
 
-def test_bootstrap_message_uses_current_skill_and_first_outcome_guidance() -> None:
+def test_bootstrap_message_routes_existing_and_empty_workspaces() -> None:
     message = build_project_bootstrap_message(
         _project(description="基于模板开发智能规划系统")
     )
@@ -46,7 +46,8 @@ def test_bootstrap_message_uses_current_skill_and_first_outcome_guidance() -> No
     assert "平台没有创建或修改 Git 仓库" in message
     assert "bootstrap_project.sh" not in message
     assert "先启动并用 `blade ui` 展示" in message
-    assert "不要先写 PRD、功能清单或拆分看板" in message
+    assert "不要重新询问新应用的开始方式" in message
+    assert "目录为空或没有可继续的应用时，读取 `start-app`" in message
 
 
 def test_git_import_bootstrap_reports_completed_clone() -> None:

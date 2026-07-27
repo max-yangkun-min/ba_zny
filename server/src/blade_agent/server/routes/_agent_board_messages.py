@@ -68,8 +68,7 @@ def build_project_bootstrap_message(
         )
     return (
         f"{origin_note}"
-        "当前会话已使用 app-dev/default 角色启动，"
-        "本地 agent_board skill 已可用。\n\n"
+        "当前会话已使用 app-dev/default 角色启动。\n\n"
         f"- project_id: {project.id}\n"
         f"- 项目名称: {project.name}\n"
         f"- 项目描述: {(project.description or '').strip() or '未填写'}\n"
@@ -77,8 +76,8 @@ def build_project_bootstrap_message(
         f"{upload_note}"
         "当前会话直接使用项目工作目录。"
         f"{git_note}"
-        "按 app-dev 角色提示继续。工作区已有模板或应用时，"
-        "先启动并用 `blade ui` 展示给用户，不要先写 PRD、功能清单或拆分看板。\n"
+        "按 app-dev 角色提示继续。工作区已有可继续的应用时，先启动并用 `blade ui` 展示，"
+        "不要重新询问新应用的开始方式；目录为空或没有可继续的应用时，读取 `start-app`。\n"
     )
 
 
@@ -125,9 +124,8 @@ def build_headless_message(
         base += f"\n用户追加说明：\n{comment}\n"
     return (
         base
-        + "\n启动后第一步必须读取 `<available_skills>` 中 agent_board 的 path。\n"
-        + "按该 Skill 的后台 headless session 工作流程执行，并先运行："
-        + f"`blade kanban update {task.id} --project-id {project.id} --status running`。\n"
+        + "\n这是已经明确委派的独立后台任务，直接完成任务描述，不重新发起新应用流程、"
+        + "需求访谈、项目登记或其他任务委派。\n"
         + "平台已准备好本任务的执行目录；不要自行切换到项目外的目录。"
         + "如果当前目录是 Git worktree，完成修改和验证后先用标准 Git 提交本任务改动；"
         + "不需要 push。\n"

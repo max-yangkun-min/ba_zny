@@ -87,13 +87,15 @@ export function resolveBrowseRoot(browseRoots: string[], currentRoot: string): s
 }
 
 export function WorkspaceImportDialog({
+  initialMode = "local",
   onClose,
   onImported,
 }: {
+  initialMode?: "local" | "git"
   onClose: () => void
   onImported: (project: ImportedWorkspaceProject) => void | Promise<void>
 }) {
-  const [mode, setMode] = useState<"local" | "git">("local")
+  const [mode, setMode] = useState<"local" | "git">(initialMode)
   const [browseRoot, setBrowseRoot] = useState("")
   const [browsePath, setBrowsePath] = useState("")
   const [repoUrl, setRepoUrl] = useState("")

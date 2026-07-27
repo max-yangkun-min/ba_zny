@@ -33,6 +33,7 @@ func TestKanbanUpdateAgentFlagWritesBizRole(t *testing.T) {
 }
 
 func TestKanbanCreateAgentFlagWritesRunnableTask(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "origin-session")
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/agent-board/projects/5/board-tasks" {
@@ -61,6 +62,7 @@ func TestKanbanCreateAgentFlagWritesRunnableTask(t *testing.T) {
 		"--description", "创建住宿登记页面",
 		"--agent", "default",
 		"--solution-id", "app-dev",
+		"--role-id", "default",
 		"--status", "todo",
 	)
 	if err != nil {
@@ -72,7 +74,8 @@ func TestKanbanCreateAgentFlagWritesRunnableTask(t *testing.T) {
 		body["assignee_type"] != "agent" ||
 		body["assignee_name"] != "default" ||
 		body["solution_id"] != "app-dev" ||
-		body["biz_role_id"] != "default" {
+		body["biz_role_id"] != "default" ||
+		body["origin_session_id"] != "origin-session" {
 		t.Fatalf("body = %#v", body)
 	}
 }

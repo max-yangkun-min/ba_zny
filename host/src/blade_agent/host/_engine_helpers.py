@@ -507,7 +507,7 @@ async def maybe_generate_session_title(
             "请生成标题。"
         )
 
-    config = LLMRequestConfig(model=profile.model, enable_thinking=False)
+    config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
         build_trace_headers(

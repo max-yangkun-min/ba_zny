@@ -1,4 +1,11 @@
-import { MarkdownContent, getSocket, sessionsApi, useChatStore, useSessionStore } from "@/agent"
+import {
+  MarkdownContent,
+  apiFetchResponse,
+  getSocket,
+  sessionsApi,
+  useChatStore,
+  useSessionStore,
+} from "@/agent"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -386,7 +393,7 @@ async function createBoardTask(
     agent_config_id?: number | null
   },
 ): Promise<AgentBoardBoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -400,7 +407,7 @@ async function updateBoardTask(
   taskId: number,
   payload: Record<string, unknown>,
 ): Promise<AgentBoardBoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -414,7 +421,7 @@ async function addBoardTaskComment(
   taskId: number,
   message: string,
 ): Promise<AgentBoardBoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}/comments`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks/${taskId}/comments`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
