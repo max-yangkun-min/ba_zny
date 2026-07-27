@@ -161,7 +161,7 @@ export function ModelSelector({
         <div
           className={`absolute left-0 z-50 w-[320px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
             dropdownPosition
-          }`}
+          } max-[767px]:fixed max-[767px]:inset-x-2 max-[767px]:bottom-2 max-[767px]:top-auto max-[767px]:w-auto`}
         >
           <div className="border-b border-[hsl(var(--border))] p-2">
             <input

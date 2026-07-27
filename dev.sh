@@ -97,7 +97,7 @@ echo "==> build @blade-hq/agent-kit"
 
 # ── 启动后端（后台） ──
 echo "==> starting backend on :8020"
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020 &
+uv run uvicorn blade_agent.server.app:create_app --factory --host 0.0.0.0 --port 8020 &
 BACKEND_PID=$!
 
 echo "==> waiting for backend to be ready..."

@@ -68,3 +68,6 @@ configs/oauth_config.casdoor-shared.yaml
 docs/specs/260715-frontend-ui-optimization/*.png
 docs/specs/260715-frontend-ui-optimization/*.jpg
 docs/specs/260715-frontend-ui-optimization/*.jpeg
+
+# superpowers 本地执行草稿（不入库）
+.superpowers/

@@ -1,0 +1,1829 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>用 Blade AI 软件工厂开发 Blade AI</title>
+    <style>
+      :root {
+        --blue: #1768f2;
+        --blue-2: #39a8f4;
+        --ink: #121722;
+        --text: #303642;
+        --muted: #7c8596;
+        --line: #e3e8f0;
+        --soft: #f4f6f9;
+        --sidebar: #f7f8fa;
+        --green: #0dbb83;
+        --canvas-scale: 1;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #eaf0f8;
+        color: var(--text);
+        font-family:
+          Inter, "SF Pro Display", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      }
+
+      body {
+        overflow: auto;
+      }
+
+      button {
+        color: inherit;
+        font: inherit;
+      }
+
+      .lucide {
+        display: block;
+        width: 1em;
+        height: 1em;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      #stage-wrap {
+        width: calc(1600px * var(--canvas-scale));
+        height: calc(900px * var(--canvas-scale));
+      }
+
+      .stage {
+        position: relative;
+        width: 1600px;
+        height: 900px;
+        overflow: hidden;
+        transform: scale(var(--canvas-scale));
+        transform-origin: left top;
+        background:
+          radial-gradient(circle at 50% 50%, rgba(58, 157, 250, 0.15), transparent 36%),
+          linear-gradient(180deg, #ffffff 0%, #f8fbff 62%, #f2f7fd 100%);
+      }
+
+      .stage::before,
+      .stage::after {
+        position: absolute;
+        content: "";
+        border-radius: 999px;
+        filter: blur(2px);
+        pointer-events: none;
+      }
+
+      .stage::before {
+        top: -220px;
+        right: -130px;
+        width: 500px;
+        height: 500px;
+        background: radial-gradient(circle, rgba(39, 114, 244, 0.09), transparent 66%);
+      }
+
+      .stage::after {
+        bottom: -260px;
+        left: -140px;
+        width: 560px;
+        height: 560px;
+        background: radial-gradient(circle, rgba(62, 177, 246, 0.1), transparent 67%);
+      }
+
+      .hero {
+        position: relative;
+        z-index: 2;
+        padding-top: 28px;
+        text-align: center;
+      }
+
+      .hero h1 {
+        margin: 0;
+        color: #091324;
+        font-size: 29px;
+        font-weight: 760;
+        letter-spacing: -1.5px;
+      }
+
+      .hero p {
+        margin: 8px 0 0;
+        color: #667085;
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.3px;
+      }
+
+      .journey {
+        position: relative;
+        z-index: 2;
+        display: grid;
+        grid-template-columns: repeat(3, 364px);
+        justify-content: center;
+        gap: 74px;
+        margin-top: 12px;
+      }
+
+      .step {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      .step-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        height: 34px;
+        margin-bottom: 8px;
+        color: var(--blue);
+        font-size: 12px;
+        font-weight: 720;
+        white-space: nowrap;
+      }
+
+      .step-number {
+        display: grid;
+        width: 30px;
+        height: 30px;
+        place-items: center;
+        border: 1px solid rgba(23, 104, 242, 0.2);
+        border-radius: 10px;
+        background: rgba(23, 104, 242, 0.07);
+        font-size: 9px;
+      }
+
+      .phone {
+        position: relative;
+        width: 364px;
+        height: 694px;
+        padding: 11px;
+        border: 1px solid #17191d;
+        border-radius: 51px;
+        background: linear-gradient(145deg, #2b2c30 0%, #08090b 52%, #27282c 100%);
+        box-shadow:
+          0 24px 50px rgba(22, 39, 67, 0.2),
+          0 5px 12px rgba(11, 21, 39, 0.14),
+          inset 0 0 0 2px #3a3b3e;
+      }
+
+      .phone::after {
+        position: absolute;
+        bottom: 18px;
+        left: 50%;
+        width: 118px;
+        height: 4px;
+        border-radius: 4px;
+        background: rgba(12, 15, 20, 0.82);
+        content: "";
+        transform: translateX(-50%);
+      }
+
+      .phone-screen {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        border-radius: 41px;
+        background: #fff;
+      }
+
+      .statusbar {
+        position: relative;
+        z-index: 3;
+        display: flex;
+        height: 30px;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 18px;
+        color: #11151c;
+        font-size: 8px;
+        font-weight: 720;
+      }
+
+      .status-icons {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+      }
+
+      .signal {
+        display: flex;
+        height: 11px;
+        align-items: flex-end;
+        gap: 1.5px;
+      }
+
+      .signal i {
+        display: block;
+        width: 2.5px;
+        border-radius: 1px;
+        background: currentColor;
+      }
+
+      .signal i:nth-child(1) { height: 4px; }
+      .signal i:nth-child(2) { height: 6px; }
+      .signal i:nth-child(3) { height: 8px; }
+      .signal i:nth-child(4) { height: 10px; }
+
+      .battery {
+        position: relative;
+        width: 18px;
+        height: 9px;
+        border: 1.3px solid currentColor;
+        border-radius: 2px;
+      }
+
+      .battery::before {
+        position: absolute;
+        inset: 1.4px 3px 1.4px 1.4px;
+        border-radius: 1px;
+        background: currentColor;
+        content: "";
+      }
+
+      .battery::after {
+        position: absolute;
+        top: 2px;
+        right: -3px;
+        width: 2px;
+        height: 4px;
+        border-radius: 0 1px 1px 0;
+        background: currentColor;
+        content: "";
+      }
+
+      .mobile-header {
+        display: flex;
+        height: 44px;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--line);
+        padding: 0 14px;
+        background: rgba(255, 255, 255, 0.96);
+      }
+
+      .icon-button {
+        display: grid;
+        width: 31px;
+        height: 31px;
+        place-items: center;
+        border: 0;
+        border-radius: 9px;
+        background: transparent;
+        color: #4b5565;
+        font-size: 20px;
+      }
+
+      .mobile-title {
+        min-width: 0;
+        overflow: hidden;
+        color: #202632;
+        font-size: 9px;
+        font-weight: 680;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .blade-logo {
+        display: block;
+        width: 149px;
+        height: auto;
+        object-fit: contain;
+        object-position: left center;
+      }
+
+      /* Phone 1: real sidebar */
+      .sidebar-page {
+        height: calc(100% - 30px);
+        padding: 6px 15px 11px;
+        background: var(--sidebar);
+      }
+
+      .sidebar-top {
+        display: flex;
+        height: 38px;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .sidebar-logo-wrap {
+        width: 132px;
+        overflow: hidden;
+      }
+
+      .sidebar-logo-wrap .blade-logo {
+        width: 112px;
+      }
+
+      .sidebar-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .sidebar-actions .lucide {
+        width: 18px;
+        height: 18px;
+        margin: 4px;
+        color: #343a45;
+      }
+
+      .nav-list {
+        display: grid;
+        gap: 3px;
+        margin-top: 2px;
+      }
+
+      .nav-row {
+        display: flex;
+        height: 34px;
+        align-items: center;
+        gap: 10px;
+        border-radius: 10px;
+        padding: 0 7px;
+        color: #282f39;
+        font-size: 13px;
+        font-weight: 570;
+      }
+
+      .nav-row > .lucide {
+        width: 19px;
+        height: 19px;
+        flex: 0 0 19px;
+      }
+
+      .online {
+        margin-left: auto;
+        border: 1px solid #b8eadc;
+        border-radius: 999px;
+        padding: 3px 7px;
+        background: #e5f8f2;
+        color: #009d70;
+        font-size: 8px;
+        font-weight: 600;
+      }
+
+      .factory-head {
+        display: flex;
+        height: 39px;
+        align-items: center;
+        gap: 7px;
+        padding: 0 2px;
+      }
+
+      .factory-mark {
+        display: grid;
+        width: 29px;
+        height: 29px;
+        flex: 0 0 29px;
+        place-items: center;
+        border-radius: 8px;
+        background: linear-gradient(145deg, #4385ff, #1d5de0);
+        color: #fff;
+      }
+
+      .factory-mark .lucide {
+        width: 15px;
+        height: 15px;
+        fill: currentColor;
+      }
+
+      .factory-name {
+        color: #111827;
+        font-size: 12px;
+        font-weight: 760;
+      }
+
+      .factory-head-actions {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        margin-left: auto;
+        color: #5f6b7d;
+      }
+
+      .factory-head-actions .lucide {
+        width: 16px;
+        height: 16px;
+        margin: 5px;
+      }
+
+      .factory-nav {
+        display: grid;
+        gap: 1px;
+        margin-top: 4px;
+      }
+
+      .factory-nav-row {
+        display: flex;
+        height: 31px;
+        align-items: center;
+        gap: 9px;
+        border-radius: 7px;
+        padding: 0 7px;
+        color: #343b46;
+        font-size: 10px;
+        font-weight: 550;
+      }
+
+      .factory-nav-row .lucide {
+        width: 15px;
+        height: 15px;
+      }
+
+      .factory-divider {
+        height: 1px;
+        margin: 8px 1px 7px;
+        background: #dfe4ea;
+      }
+
+      .factory-section-head {
+        display: flex;
+        height: 27px;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 7px;
+        color: #7c8798;
+        font-size: 8px;
+        font-weight: 720;
+      }
+
+      .factory-section-head .lucide {
+        width: 13px;
+        height: 13px;
+      }
+
+      .project-tree {
+        display: grid;
+        gap: 2px;
+      }
+
+      .project-row {
+        display: flex;
+        min-width: 0;
+        height: 31px;
+        align-items: center;
+        gap: 6px;
+        border-radius: 7px;
+        padding: 0 6px 0 4px;
+        color: #28313d;
+        font-size: 9px;
+        font-weight: 680;
+      }
+
+      .project-row.selected {
+        background: #e9eff9;
+      }
+
+      .project-row > .lucide {
+        width: 12px;
+        height: 12px;
+        flex: 0 0 12px;
+        color: #7b8798;
+      }
+
+      .project-row > .project-folder {
+        width: 15px;
+        height: 15px;
+        flex: 0 0 15px;
+        color: #596679;
+      }
+
+      .project-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .project-sessions {
+        display: grid;
+        gap: 1px;
+        margin: 0 0 2px 23px;
+        border-left: 1px solid #dce2e9;
+        padding-left: 8px;
+      }
+
+      .project-session {
+        display: flex;
+        min-width: 0;
+        height: 27px;
+        align-items: center;
+        gap: 7px;
+        border-radius: 6px;
+        padding: 0 6px;
+        color: #687386;
+        font-size: 8px;
+      }
+
+      .project-session.active {
+        background: #eef3fb;
+        color: #26303e;
+        font-weight: 620;
+      }
+
+      .project-session .lucide {
+        width: 12px;
+        height: 12px;
+        flex: 0 0 12px;
+      }
+
+      .project-session span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .history {
+        margin-top: 5px;
+      }
+
+      .history-title {
+        margin: 10px 7px 4px;
+        color: #858e9e;
+        font-size: 11px;
+        font-weight: 720;
+      }
+
+      .history-row {
+        display: flex;
+        height: 30px;
+        min-width: 0;
+        align-items: center;
+        gap: 9px;
+        border-radius: 8px;
+        padding: 0 7px;
+        color: #404651;
+        font-size: 11px;
+      }
+
+      .history-row.active {
+        background: #eaf1fc;
+        color: #1f2937;
+      }
+
+      .history-bubble {
+        position: relative;
+        width: 16px;
+        height: 13px;
+        flex: 0 0 auto;
+        border: 1.8px solid #7f8a9c;
+        border-radius: 3px;
+      }
+
+      .history-bubble::after {
+        position: absolute;
+        right: -5px;
+        bottom: -4px;
+        width: 8px;
+        height: 6px;
+        border-right: 1.8px solid #7f8a9c;
+        border-bottom: 1.8px solid #7f8a9c;
+        border-radius: 0 0 3px;
+        content: "";
+      }
+
+      .history-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .user-footer {
+        position: absolute;
+        right: 15px;
+        bottom: 17px;
+        left: 15px;
+        display: flex;
+        height: 38px;
+        align-items: center;
+        gap: 9px;
+        border-top: 1px solid #e1e6ed;
+        padding-top: 8px;
+        color: #2d3440;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .avatar {
+        display: grid;
+        width: 31px;
+        height: 31px;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--blue);
+        color: #fff;
+        font-size: 12px;
+      }
+
+      .more {
+        margin-left: auto;
+        color: #8b93a1;
+        letter-spacing: 2px;
+      }
+
+      /* Phone 2: conversation */
+      .chat-page {
+        position: relative;
+        height: calc(100% - 30px);
+        background: #fff;
+      }
+
+      .chat-header-center {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .sandbox-pill {
+        flex: 0 0 auto;
+        border: 1px solid #dbe1eb;
+        border-radius: 999px;
+        padding: 3px 7px;
+        background: #f7f8fa;
+        color: #8290a5;
+        font-size: 7px;
+      }
+
+      .chat-scroll {
+        height: calc(100% - 44px);
+        overflow: hidden;
+        padding: 9px 16px 101px;
+      }
+
+      .user-message {
+        width: 260px;
+        margin-left: auto;
+        border: 1px solid #dce2ea;
+        border-radius: 19px 19px 5px 19px;
+        padding: 7px 9px;
+        background: #f6f7f9;
+        color: #282e38;
+        font-size: 8px;
+        line-height: 1.45;
+      }
+
+      .user-message.follow-up {
+        margin-top: 4px;
+        padding: 7px 9px;
+        font-size: 8px;
+        line-height: 1.45;
+      }
+
+      .conversation-response {
+        margin-top: 5px;
+      }
+
+      .detail-pill {
+        display: inline-flex;
+        height: 22px;
+        align-items: center;
+        gap: 7px;
+        margin: 6px 0 5px;
+        border: 1px solid #d9e0ea;
+        border-radius: 999px;
+        padding: 0 9px;
+        background: #f9fafc;
+        color: #788497;
+        font-size: 7px;
+      }
+
+      .check {
+        color: #07a879;
+        font-size: 15px;
+        font-weight: 800;
+      }
+
+      .assistant-copy {
+        color: #343a46;
+        font-size: 8px;
+        line-height: 1.45;
+      }
+
+      .assistant-copy strong {
+        display: block;
+        margin-bottom: 3px;
+        color: #202631;
+        font-size: 9px;
+      }
+
+      .task-card {
+        display: flex;
+        height: 30px;
+        align-items: center;
+        gap: 7px;
+        margin-top: 2px;
+        border: 1px solid #dfe5ee;
+        border-radius: 9px;
+        padding: 0 8px;
+        background: #fff;
+        box-shadow: 0 4px 12px rgba(30, 52, 84, 0.04);
+      }
+
+      .task-icon {
+        display: grid;
+        width: 20px;
+        height: 20px;
+        place-items: center;
+        border-radius: 6px;
+        background: #eef4ff;
+        color: var(--blue);
+        font-size: 12px;
+      }
+
+      .task-main {
+        min-width: 0;
+        flex: 1;
+      }
+
+      .task-name {
+        overflow: hidden;
+        color: #29313e;
+        font-size: 7.5px;
+        font-weight: 650;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .task-meta {
+        margin-top: 1px;
+        color: #8a94a5;
+        font-size: 6.2px;
+      }
+
+      .chat-success {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-top: 9px;
+        color: #148a67;
+        font-size: 9px;
+        font-weight: 600;
+      }
+
+      .composer {
+        position: absolute;
+        z-index: 4;
+        right: 13px;
+        bottom: 13px;
+        left: 13px;
+        height: 82px;
+        border: 1px solid #d9e0ea;
+        border-radius: 23px;
+        background: rgba(255, 255, 255, 0.97);
+        box-shadow: 0 10px 25px rgba(32, 55, 89, 0.08);
+        padding: 12px 13px;
+      }
+
+      .composer-placeholder {
+        color: #a3adbc;
+        font-size: 8px;
+      }
+
+      .composer-actions {
+        position: absolute;
+        right: 11px;
+        bottom: 9px;
+        left: 11px;
+        display: flex;
+        align-items: center;
+      }
+
+      .composer-plus {
+        display: grid;
+        width: 29px;
+        height: 29px;
+        place-items: center;
+        border: 1px solid #dbe2ec;
+        border-radius: 50%;
+        color: #758195;
+        font-size: 20px;
+      }
+
+      .composer-spacer {
+        flex: 1;
+      }
+
+      .composer-mic {
+        display: grid;
+        width: 20px;
+        height: 23px;
+        place-items: center;
+        margin-right: 9px;
+        color: #8b96a7;
+      }
+
+      .composer-mic .lucide {
+        width: 19px;
+        height: 19px;
+      }
+
+      .send {
+        display: grid;
+        width: 31px;
+        height: 31px;
+        place-items: center;
+        border-radius: 50%;
+        background: #bcd3ff;
+        color: #fff;
+        font-size: 15px;
+      }
+
+      .send .lucide {
+        width: 16px;
+        height: 16px;
+      }
+
+      /* Phone 3: real right panel / browser */
+      .workspace-page {
+        height: calc(100% - 30px);
+        background: #fff;
+      }
+
+      .workspace-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 5px;
+        height: 44px;
+        border-bottom: 1px solid #dfe4ec;
+        padding: 5px 9px;
+      }
+
+      .workspace-tab {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        border: 1px solid #dce3ec;
+        border-radius: 10px;
+        background: #fff;
+        color: #687488;
+        font-size: 8px;
+        font-weight: 580;
+      }
+
+      .workspace-tab.active {
+        border-color: #d3dbe7;
+        color: #1f2733;
+        box-shadow: 0 3px 8px rgba(37, 55, 82, 0.1);
+      }
+
+      .workspace-tab .lucide {
+        width: 14px;
+        height: 14px;
+      }
+
+      .factory-toolbar {
+        display: flex;
+        height: 44px;
+        align-items: center;
+        gap: 5px;
+        border-bottom: 1px solid #dfe4ec;
+        padding: 5px 8px;
+        background: #fff;
+      }
+
+      .factory-tool {
+        display: flex;
+        width: 31px;
+        height: 31px;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        border: 1px solid #dce3ec;
+        border-radius: 8px;
+        background: #fff;
+        color: #6c7789;
+        font-size: 8px;
+        font-weight: 650;
+      }
+
+      .factory-tool.active {
+        width: auto;
+        border-color: #1768f2;
+        padding: 0 8px;
+        color: #1768f2;
+      }
+
+      .factory-tool .lucide {
+        width: 13px;
+        height: 13px;
+      }
+
+      .factory-publish {
+        display: flex;
+        height: 31px;
+        align-items: center;
+        gap: 4px;
+        margin-left: auto;
+        border-radius: 8px;
+        padding: 0 9px;
+        background: #17191d;
+        color: #fff;
+        font-size: 8px;
+        font-weight: 650;
+      }
+
+      .factory-publish .lucide {
+        width: 12px;
+        height: 12px;
+      }
+
+      .browser-head {
+        border-bottom: 1px solid #e0e5ed;
+        background: #fff;
+      }
+
+      .browser-tabline {
+        display: flex;
+        height: 33px;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 9px;
+      }
+
+      .browser-tab {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        height: 27px;
+        align-items: center;
+        gap: 7px;
+        border: 1px solid #bfc9d8;
+        border-radius: 8px;
+        padding: 0 9px;
+        background: #edf1f5;
+        color: #333b47;
+        font-size: 10px;
+      }
+
+      .browser-tab span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tab-close {
+        margin-left: auto;
+      }
+
+      .connection {
+        flex: 0 0 auto;
+        border: 1px solid #a8e8c9;
+        border-radius: 6px;
+        padding: 3px 6px;
+        color: #0aa675;
+        font-size: 9px;
+      }
+
+      .browser-urlbar {
+        display: flex;
+        height: 36px;
+        align-items: center;
+        gap: 11px;
+        padding: 0 10px;
+        color: #2e3541;
+        font-size: 12px;
+      }
+
+      .browser-nav {
+        flex: 0 0 auto;
+        color: #384150;
+        font-size: 16px;
+      }
+
+      .url {
+        min-width: 0;
+        overflow: hidden;
+        flex: 1;
+        border: 1px solid #e0e5ed;
+        border-radius: 9px;
+        padding: 6px 8px;
+        background: #f8fafc;
+        color: #526073;
+        font-size: 10px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .browser-viewport {
+        position: relative;
+        height: calc(100% - 113px);
+        overflow: hidden;
+        background: #f5f7fa;
+      }
+
+      .web-preview {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        display: grid;
+        width: 760px;
+        height: 470px;
+        grid-template-columns: 180px 1fr;
+        overflow: hidden;
+        border: 1px solid #dce2ea;
+        border-radius: 12px;
+        background: #fff;
+        box-shadow: 0 12px 35px rgba(31, 49, 76, 0.14);
+        transform: scale(0.42);
+        transform-origin: left top;
+      }
+
+      .web-sidebar {
+        padding: 15px 11px;
+        border-right: 1px solid #dfe4eb;
+        background: #f5f6f8;
+      }
+
+      .web-logo {
+        width: 138px;
+        margin-bottom: 14px;
+      }
+
+      .web-nav {
+        display: flex;
+        height: 37px;
+        align-items: center;
+        gap: 11px;
+        border-radius: 9px;
+        padding: 0 9px;
+        color: #303743;
+        font-size: 13px;
+        font-weight: 580;
+      }
+
+      .web-nav.on {
+        background: #e9eef7;
+      }
+
+      .web-nav.factory-target {
+        position: relative;
+        background: #eef4ff;
+        color: #155fd9;
+        box-shadow: inset 0 0 0 1px rgba(23, 104, 242, 0.18);
+      }
+
+      .web-nav .lucide {
+        width: 18px;
+        height: 18px;
+        flex: 0 0 18px;
+      }
+
+      .web-group {
+        margin: 11px 7px 4px;
+        color: #858e9c;
+        font-size: 10px;
+        font-weight: 700;
+      }
+
+      .web-history {
+        display: flex;
+        height: 28px;
+        align-items: center;
+        gap: 8px;
+        overflow: hidden;
+        padding: 0 8px;
+        color: #4c5460;
+        font-size: 10px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .web-main {
+        position: relative;
+        padding: 0 34px;
+        background: #fff;
+      }
+
+      .web-main-header {
+        display: flex;
+        height: 58px;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid #e4e8ee;
+        color: #28303b;
+        font-size: 11px;
+      }
+
+      .web-home {
+        display: flex;
+        height: 330px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .web-home h3 {
+        margin: 0 0 25px;
+        color: #1f2733;
+        font-size: 27px;
+        font-weight: 630;
+        letter-spacing: -1px;
+      }
+
+      .web-composer {
+        width: 410px;
+        height: 108px;
+        border: 1px solid #d5dce6;
+        border-radius: 23px;
+        padding: 18px;
+        color: #a0a9b8;
+        font-size: 15px;
+        box-shadow: 0 5px 18px rgba(39, 59, 91, 0.06);
+      }
+
+      .web-actions {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 38px;
+        color: #758195;
+      }
+
+      .web-action-left {
+        display: flex;
+        gap: 12px;
+      }
+
+      .round-action {
+        display: grid;
+        width: 28px;
+        height: 28px;
+        place-items: center;
+        border: 1px solid #dbe1e9;
+        border-radius: 50%;
+      }
+
+      .web-send {
+        display: grid;
+        width: 29px;
+        height: 29px;
+        place-items: center;
+        border-radius: 50%;
+        background: #9fc0ff;
+        color: #fff;
+      }
+
+      .browser-caption {
+        position: absolute;
+        top: 220px;
+        left: 12px;
+        display: flex;
+        width: max-content;
+        max-width: calc(100% - 24px);
+        height: 30px;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid #cbdcff;
+        border-radius: 999px;
+        padding: 0 9px;
+        background: rgba(242, 247, 255, 0.96);
+        color: #3f4b5d;
+        font-size: 7.5px;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+
+      .loading-ring {
+        width: 11px;
+        height: 11px;
+        flex: 0 0 11px;
+        border: 2px solid #cfe0ff;
+        border-top-color: #1768f2;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+      }
+
+      .browser-agent-icon {
+        display: grid;
+        width: 18px;
+        height: 18px;
+        flex: 0 0 18px;
+        place-items: center;
+        border-radius: 6px;
+        background: #e3edff;
+        color: #1768f2;
+      }
+
+      .browser-agent-icon .lucide {
+        width: 12px;
+        height: 12px;
+      }
+
+      .browser-agent-name {
+        color: #1768f2;
+        font-weight: 760;
+      }
+
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+
+      .intent-bubble {
+        position: absolute;
+        z-index: 4;
+        top: 109px;
+        left: 166px;
+        width: 210px;
+        border: 1px solid #bfd4ff;
+        border-radius: 12px;
+        padding: 9px 11px;
+        background: #fff;
+        color: #2e3b4e;
+        box-shadow: 0 8px 24px rgba(27, 72, 145, 0.16);
+        font-size: 11px;
+        font-weight: 650;
+      }
+
+      .intent-bubble::before {
+        position: absolute;
+        bottom: -6px;
+        left: 24px;
+        width: 10px;
+        height: 10px;
+        border-right: 1px solid #bfd4ff;
+        border-bottom: 1px solid #bfd4ff;
+        background: #fff;
+        content: "";
+        transform: rotate(45deg);
+      }
+
+      .virtual-cursor {
+        position: absolute;
+        z-index: 5;
+        top: 146px;
+        left: 112px;
+        display: grid;
+        width: 34px;
+        height: 34px;
+        place-items: center;
+        border: 2px solid #fff;
+        border-radius: 12px;
+        background: #eaf1ff;
+        color: #1768f2;
+        box-shadow: 0 5px 14px rgba(27, 79, 171, 0.24);
+      }
+
+      .virtual-cursor .lucide {
+        width: 19px;
+        height: 19px;
+      }
+
+      .virtual-cursor::after {
+        position: absolute;
+        right: -5px;
+        bottom: -5px;
+        width: 9px;
+        height: 9px;
+        border: 2px solid #fff;
+        border-radius: 50%;
+        background: #1768f2;
+        box-shadow: 0 0 0 4px rgba(23, 104, 242, 0.16);
+        content: "";
+      }
+
+      .runtime-grid {
+        position: absolute;
+        top: 271px;
+        right: 12px;
+        bottom: 12px;
+        left: 12px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .runtime-tabs {
+        display: flex;
+        height: 29px;
+        flex: 0 0 29px;
+        align-items: center;
+        gap: 2px;
+        border: 1px solid #dfe5ed;
+        border-bottom: 0;
+        border-radius: 10px 10px 0 0;
+        padding: 3px 4px 0;
+        background: #f7f9fc;
+      }
+
+      .runtime-tab {
+        display: flex;
+        height: 25px;
+        align-items: center;
+        gap: 3px;
+        border-radius: 6px 6px 0 0;
+        padding: 0 5px;
+        color: #7b8697;
+        font-size: 7px;
+        white-space: nowrap;
+      }
+
+      .runtime-tab.active {
+        background: #fff;
+        color: #263244;
+        font-weight: 700;
+        box-shadow: 0 -1px 0 #dfe5ed, 1px 0 0 #dfe5ed, -1px 0 0 #dfe5ed;
+      }
+
+      .runtime-tab .lucide {
+        width: 9px;
+        height: 9px;
+      }
+
+      .runtime-card {
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid #dfe5ed;
+        flex: 1;
+        border-radius: 0 0 11px 11px;
+        background: #fff;
+        box-shadow: 0 4px 12px rgba(34, 54, 83, 0.05);
+      }
+
+      .runtime-card-head {
+        display: flex;
+        height: 33px;
+        align-items: center;
+        gap: 6px;
+        border-bottom: 1px solid #e5e9ef;
+        padding: 0 9px;
+        color: #384150;
+        font-size: 9px;
+        font-weight: 700;
+      }
+
+      .runtime-card-head .lucide {
+        width: 13px;
+        height: 13px;
+        color: #657287;
+      }
+
+      .runtime-badge {
+        margin-left: auto;
+        border-radius: 999px;
+        padding: 2px 5px;
+        background: #e9f9f3;
+        color: #0a9e71;
+        font-size: 8px;
+      }
+
+      .log-lines {
+        display: grid;
+        gap: 8px;
+        padding: 11px;
+        color: #596577;
+        font-family: "SFMono-Regular", Consolas, monospace;
+        font-size: 8px;
+        line-height: 1.25;
+      }
+
+      .log-line {
+        display: flex;
+        min-width: 0;
+        gap: 5px;
+      }
+
+      .log-time {
+        flex: 0 0 auto;
+        color: #9aa4b2;
+      }
+
+      .log-ok {
+        color: #0a9e71;
+      }
+
+
+      .live-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 0 4px rgba(13, 187, 131, 0.11);
+      }
+
+      .footnote {
+        position: absolute;
+        z-index: 3;
+        right: 0;
+        bottom: 13px;
+        left: 0;
+        color: #8a94a5;
+        text-align: center;
+        font-size: 11px;
+        letter-spacing: 0.4px;
+      }
+
+      @media print {
+        @page {
+          size: 16in 9in;
+          margin: 0;
+        }
+
+        body {
+          background: #fff;
+        }
+
+        #stage-wrap {
+          width: 1600px;
+          height: 900px;
+        }
+
+        .stage {
+          transform: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 当前前端 lucide-react 所用图标的静态版本，供独立 HTML 复用。 -->
+    <svg width="0" height="0" aria-hidden="true" style="position:absolute;overflow:hidden">
+      <symbol id="icon-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+      </symbol>
+      <symbol id="icon-panel-left" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path>
+      </symbol>
+      <symbol id="icon-message-square-plus" viewBox="0 0 24 24">
+        <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h6"></path>
+        <path d="M12 8v6"></path><path d="M9 11h6"></path>
+      </symbol>
+      <symbol id="icon-message-square" viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"></path></symbol>
+      <symbol id="icon-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6A2 2 0 0 1 18.46 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+      <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></symbol>
+      <symbol id="icon-file-text" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"></path></symbol>
+      <symbol id="icon-star" viewBox="0 0 24 24"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"></path></symbol>
+      <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
+      <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+      <symbol id="icon-zap" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-13h-7z"></path></symbol>
+      <symbol id="icon-code-2" viewBox="0 0 24 24">
+        <path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path>
+      </symbol>
+      <symbol id="icon-calendar-clock" viewBox="0 0 24 24">
+        <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h4.5"></path>
+        <path d="M16 2v4M8 2v4M3 10h5"></path><circle cx="16" cy="16" r="6"></circle><path d="M16 14v2l1 1"></path>
+      </symbol>
+      <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></symbol>
+      <symbol id="icon-git-branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+      <symbol id="icon-folder-git" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="9" cy="13" r="1"></circle><circle cx="15" cy="11" r="1"></circle><circle cx="15" cy="16" r="1"></circle><path d="M10 13h2a3 3 0 0 0 3-2M10 13h2a3 3 0 0 1 3 3"></path></symbol>
+      <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"></path></symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"></path></symbol>
+      <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"></path></symbol>
+      <symbol id="icon-more-horizontal" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></symbol>
+      <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"></path></symbol>
+      <symbol id="icon-rotate-cw" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><path d="M21 3v5h-5"></path></symbol>
+      <symbol id="icon-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol>
+      <symbol id="icon-mic" viewBox="0 0 24 24">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"></path>
+      </symbol>
+      <symbol id="icon-send" viewBox="0 0 24 24">
+        <path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path>
+      </symbol>
+      <symbol id="icon-monitor-play" viewBox="0 0 24 24">
+        <path d="M10 7.75a.75.75 0 0 1 1.142-.638l3.664 2.25a.75.75 0 0 1 0 1.276l-3.664 2.25A.75.75 0 0 1 10 12.25z"></path>
+        <rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M8 21h8M12 17v4"></path>
+      </symbol>
+      <symbol id="icon-globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"></path>
+      </symbol>
+      <symbol id="icon-terminal" viewBox="0 0 24 24">
+        <path d="m4 17 6-6-6-6M12 19h8"></path>
+      </symbol>
+      <symbol id="icon-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"></path></symbol>
+      <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 16l4-4 3 3 5-7"></path></symbol>
+      <symbol id="icon-mouse-pointer-click" viewBox="0 0 24 24"><path d="m9 9 5 12 1.8-5.2L21 14Z"></path><path d="M7.2 2.2 8 5.1M5.1 8l-2.9-.8M14 4.1l-2 2M6 12l-1.9 2"></path></symbol>
+      <symbol id="icon-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M9 13v2M15 13v2"></path></symbol>
+      <symbol id="icon-search-file" viewBox="0 0 24 24">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h7"></path><path d="M14 2v6h6M16.5 17.5 21 22"></path><circle cx="14" cy="15" r="3"></circle>
+      </symbol>
+    </svg>
+    <div id="stage-wrap">
+      <main class="stage" aria-label="Blade AI 手机端开发网页端 Blade AI 原型">
+        <header class="hero">
+          <h1>用 Blade AI 软件工厂开发 Blade AI</h1>
+          <p>在手机上进入真实项目、驱动开发，并实时验证网页端智能助手</p>
+        </header>
+
+        <section class="journey" aria-label="三步产品体验">
+          <article class="step">
+            <div class="step-label"><span class="step-number">01</span>进入软件工厂项目</div>
+            <div class="phone">
+              <div class="phone-screen">
+                <div class="statusbar">
+                  <span>9:41</span>
+                  <span class="status-icons">
+                    <span class="signal"><i></i><i></i><i></i><i></i></span>
+                    <span>⌁</span>
+                    <span class="battery"></span>
+                  </span>
+                </div>
+                <div class="sidebar-page">
+                  <div class="factory-head">
+                    <span class="factory-mark"><svg class="lucide"><use href="#icon-zap"></use></svg></span>
+                    <span class="factory-name">软件工厂</span>
+                    <span class="factory-head-actions" aria-hidden="true">
+                      <svg class="lucide"><use href="#icon-search"></use></svg>
+                      <svg class="lucide"><use href="#icon-panel-left"></use></svg>
+                    </span>
+                  </div>
+
+                  <nav class="factory-nav" aria-label="软件工厂导航">
+                    <div class="factory-nav-row"><svg class="lucide"><use href="#icon-folder-open"></use></svg><span>项目</span></div>
+                    <div class="factory-nav-row"><svg class="lucide"><use href="#icon-file-text"></use></svg><span>模板</span></div>
+                    <div class="factory-nav-row"><svg class="lucide"><use href="#icon-star"></use></svg><span>收藏</span></div>
+                  </nav>
+
+                  <div class="factory-divider"></div>
+                  <div class="factory-section-head"><span>项目</span><svg class="lucide"><use href="#icon-plus"></use></svg></div>
+
+                  <section class="project-tree" aria-label="软件工厂项目与对话">
+                    <div class="project-row selected">
+                      <svg class="lucide"><use href="#icon-chevron-down"></use></svg>
+                      <svg class="lucide project-folder"><use href="#icon-folder-open"></use></svg><span class="project-name">Blade AI 智能助手</span>
+                    </div>
+                    <div class="project-sessions">
+                      <div class="project-session active"><svg class="lucide"><use href="#icon-message-square"></use></svg><span>智能助手首页 UI 优化</span></div>
+                      <div class="project-session"><svg class="lucide"><use href="#icon-message-square"></use></svg><span>智能助手预览界面实现</span></div>
+                      <div class="project-session"><svg class="lucide"><use href="#icon-message-square"></use></svg><span>移动端工作区适配</span></div>
+                      <div class="project-session"><svg class="lucide"><use href="#icon-message-square"></use></svg><span>浏览器工具栏调整</span></div>
+                    </div>
+
+                    <div class="project-row"><svg class="lucide"><use href="#icon-chevron-right"></use></svg><svg class="lucide project-folder"><use href="#icon-folder"></use></svg><span class="project-name">经营数据分析助手</span></div>
+                    <div class="project-row"><svg class="lucide"><use href="#icon-chevron-right"></use></svg><svg class="lucide project-folder"><use href="#icon-folder"></use></svg><span class="project-name">合同审阅工作台</span></div>
+                    <div class="project-row"><svg class="lucide"><use href="#icon-chevron-right"></use></svg><svg class="lucide project-folder"><use href="#icon-folder"></use></svg><span class="project-name">市场活动复盘助手</span></div>
+                    <div class="project-row"><svg class="lucide"><use href="#icon-chevron-right"></use></svg><svg class="lucide project-folder"><use href="#icon-folder"></use></svg><span class="project-name">客户洞察看板</span></div>
+                    <div class="project-row"><svg class="lucide"><use href="#icon-chevron-right"></use></svg><svg class="lucide project-folder"><use href="#icon-folder"></use></svg><span class="project-name">产品需求分析工具</span></div>
+                  </section>
+
+                  <div class="user-footer"><span class="avatar">L</span><span>Local Dev</span><span class="more">•••</span></div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="step">
+            <div class="step-label"><span class="step-number">02</span>对话驱动智能助手开发</div>
+            <div class="phone">
+              <div class="phone-screen">
+                <div class="statusbar">
+                  <span>9:41</span>
+                  <span class="status-icons">
+                    <span class="signal"><i></i><i></i><i></i><i></i></span>
+                    <span>⌁</span>
+                    <span class="battery"></span>
+                  </span>
+                </div>
+                <div class="chat-page">
+                  <header class="mobile-header">
+                    <button class="icon-button" aria-label="返回"><svg class="lucide"><use href="#icon-chevron-left"></use></svg></button>
+                    <div class="chat-header-center">
+                      <span class="mobile-title">智能助手首页 UI 优化</span>
+                      <span class="sandbox-pill">Blade 沙盒</span>
+                    </div>
+                    <button class="icon-button" aria-label="更多"><svg class="lucide"><use href="#icon-more-horizontal"></use></svg></button>
+                  </header>
+
+                  <div class="chat-scroll">
+                    <div class="user-message">优化智能助手首页，让项目入口和历史会话更清晰。</div>
+
+                    <div class="detail-pill"><span class="check">✓</span><span>详情 · 5 个步骤</span><span>⌄</span></div>
+
+                    <div class="assistant-copy">
+                      <strong>正在开发 Blade AI 智能助手</strong>
+                      我会先检查首页布局，再完成界面调整与浏览器验证。
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-search-file"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">分析智能助手首页结构</div>
+                        <div class="task-meta">已完成 · 12 个相关文件</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-file-text"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">读取首页与侧边栏组件</div>
+                        <div class="task-meta">读取 · 4 个关键文件</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-code-2"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">调整项目入口与历史分组</div>
+                        <div class="task-meta">已完成 · 6 个文件已更新</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-terminal"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">运行前端类型检查</div>
+                        <div class="task-meta">检查 · 通过</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-monitor-play"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">生成智能助手首页预览</div>
+                        <div class="task-meta">已完成 · 页面已可访问</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="user-message follow-up">首页效果不错，再把右侧预览里的浏览器和日志入口补齐。</div>
+                    <div class="assistant-copy conversation-response">
+                      <strong>已补齐预览工作区</strong>
+                      新增浏览器、前端日志和后端日志入口，并保留文件预览能力。
+                    </div>
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-monitor-play"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">预览工作区已完成</div>
+                        <div class="task-meta">已完成 · 8 个文件已更新</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-search-file"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">检查浏览器与日志入口</div>
+                        <div class="task-meta">验证 · 4 个工作区标签</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+
+                    <div class="user-message follow-up">现在用内置浏览器打开智能助手首页，检查软件工厂入口。</div>
+                    <div class="assistant-copy conversation-response">
+                      <strong>正在进行浏览器验证</strong>
+                      测试助手已打开首页，准备点击软件工厂标签页。
+                    </div>
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-globe"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">打开智能助手首页</div>
+                        <div class="task-meta">浏览器 · 页面已加载</div>
+                      </div>
+                      <span class="check">✓</span>
+                    </div>
+                    <div class="task-card">
+                      <span class="task-icon"><svg class="lucide"><use href="#icon-mouse-pointer-click"></use></svg></span>
+                      <div class="task-main">
+                        <div class="task-name">定位软件工厂标签页</div>
+                        <div class="task-meta">浏览器测试进行中</div>
+                      </div>
+                      <span style="color:#1768f2">•••</span>
+                    </div>
+
+                  </div>
+
+                  <div class="composer" aria-label="消息输入框">
+                    <div class="composer-placeholder">输入 / 调用技能，输入 @ 引用文件…</div>
+                    <div class="composer-actions">
+                      <span class="composer-plus"><svg class="lucide"><use href="#icon-plus"></use></svg></span>
+                      <span class="composer-spacer"></span>
+                      <span class="composer-mic"><svg class="lucide"><use href="#icon-mic"></use></svg></span>
+                      <span class="send"><svg class="lucide"><use href="#icon-send"></use></svg></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="step">
+            <div class="step-label"><span class="step-number">03</span>在内置浏览器中自动测试</div>
+            <div class="phone">
+              <div class="phone-screen">
+                <div class="statusbar">
+                  <span>9:41</span>
+                  <span class="status-icons">
+                    <span class="signal"><i></i><i></i><i></i><i></i></span>
+                    <span>⌁</span>
+                    <span class="battery"></span>
+                  </span>
+                </div>
+                <div class="workspace-page">
+                  <div class="factory-toolbar" role="toolbar" aria-label="软件工厂工作区工具栏">
+                    <div class="factory-tool"><svg class="lucide"><use href="#icon-monitor-play"></use></svg></div>
+                    <div class="factory-tool"><svg class="lucide"><use href="#icon-file-text"></use></svg></div>
+                    <div class="factory-tool"><svg class="lucide"><use href="#icon-clock"></use></svg></div>
+                    <div class="factory-tool"><svg class="lucide"><use href="#icon-git-branch"></use></svg></div>
+                    <div class="factory-tool active"><svg class="lucide"><use href="#icon-globe"></use></svg><span>浏览器</span></div>
+                    <div class="factory-publish"><svg class="lucide"><use href="#icon-upload"></use></svg><span>发布</span></div>
+                  </div>
+
+                  <div class="browser-head">
+                    <div class="browser-tabline">
+                      <div class="browser-tab"><svg class="lucide" style="width:11px;height:11px"><use href="#icon-globe"></use></svg><span>Blade AI 智能助手</span><span class="tab-close"><svg class="lucide"><use href="#icon-x"></use></svg></span></div>
+                      <svg class="lucide" style="width:14px;height:14px"><use href="#icon-plus"></use></svg>
+                      <span class="connection">已连接</span>
+                    </div>
+                    <div class="browser-urlbar">
+                      <span class="browser-nav"><svg class="lucide"><use href="#icon-arrow-left"></use></svg></span>
+                      <span class="browser-nav"><svg class="lucide"><use href="#icon-rotate-cw"></use></svg></span>
+                      <span class="url">https://blade.local/projects/blade-ai</span>
+                    </div>
+                  </div>
+
+                  <div class="browser-viewport">
+                    <div class="web-preview" aria-label="浏览器中的网页端 Blade AI">
+                      <aside class="web-sidebar">
+                        <img
+                          class="web-logo"
+                          src="../../web/apps/web/public/images/logo.png"
+                          alt="Blade AI 领铄智能"
+                        />
+                        <div class="web-nav"><svg class="lucide"><use href="#icon-message-square-plus"></use></svg><span>新建对话</span></div>
+                        <div class="web-nav factory-target"><svg class="lucide"><use href="#icon-code-2"></use></svg><span>软件工厂</span></div>
+                        <div class="web-nav"><svg class="lucide"><use href="#icon-calendar-clock"></use></svg><span>定时任务</span></div>
+                        <div class="web-group">今天</div>
+                        <div class="web-history">▢ 智能助手首页 UI 优化</div>
+                        <div class="web-history">▢ 智能助手预览界面实现</div>
+                        <div class="web-group">昨天</div>
+                        <div class="web-history">▢ 移动端工作区适配</div>
+                      </aside>
+                      <section class="web-main">
+                        <header class="web-main-header"><span>Blade AI</span><span>搜索　☰</span></header>
+                        <div class="web-home">
+                          <h3>我能为你做什么？</h3>
+                          <div class="web-composer">
+                            <span>告诉 Blade AI 你想完成什么…</span>
+                            <div class="web-actions">
+                              <span class="web-action-left"><span class="round-action">＋</span><span class="round-action">@</span></span>
+                              <span class="web-send">➤</span>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                      <div class="intent-bubble">现在已经打开智能助手首页，我来点击进入软件工厂标签页</div>
+                      <div class="virtual-cursor" aria-hidden="true"><svg class="lucide"><use href="#icon-mouse-pointer-click"></use></svg></div>
+                    </div>
+
+                    <div class="browser-caption">
+                      <span class="loading-ring"></span>
+                      <span class="browser-agent-icon"><svg class="lucide"><use href="#icon-bot"></use></svg></span>
+                      <span class="browser-agent-name">测试助手</span>
+                      <span>现在已经打开智能助手首页，我来点击进入软件工厂标签页</span>
+                    </div>
+
+                    <div class="runtime-grid" aria-label="运行环境信息">
+                      <div class="runtime-tabs" role="tablist" aria-label="运行数据">
+                        <div class="runtime-tab"><svg class="lucide"><use href="#icon-terminal"></use></svg><span>前端日志</span></div>
+                        <div class="runtime-tab active" aria-selected="true"><svg class="lucide"><use href="#icon-terminal"></use></svg><span>后端日志</span></div>
+                        <div class="runtime-tab"><svg class="lucide"><use href="#icon-database"></use></svg><span>数据库</span></div>
+                        <div class="runtime-tab"><svg class="lucide"><use href="#icon-chart"></use></svg><span>运营数据</span></div>
+                      </div>
+                      <section class="runtime-card">
+                        <header class="runtime-card-head">
+                          <svg class="lucide"><use href="#icon-terminal"></use></svg>
+                          <span>后端日志</span><span class="runtime-badge">运行中</span>
+                        </header>
+                        <div class="log-lines">
+                          <div class="log-line"><span class="log-time">14:32:05</span><span class="log-ok">Server ready · :8020</span></div>
+                          <div class="log-line"><span class="log-time">14:32:06</span><span>读取工作区配置</span><span class="log-ok">完成</span></div>
+                          <div class="log-line"><span class="log-time">14:32:08</span><span>GET /api/sessions</span><span class="log-ok">200</span></div>
+                          <div class="log-line"><span class="log-time">14:32:09</span><span>WebSocket connected</span></div>
+                          <div class="log-line"><span class="log-time">14:32:10</span><span>构建网页端资源</span><span class="log-ok">完成</span></div>
+                          <div class="log-line"><span class="log-time">14:32:11</span><span>运行界面检查</span><span class="log-ok">通过</span></div>
+                          <div class="log-line"><span class="log-time">14:32:12</span><span class="log-ok">页面预览已更新</span></div>
+                          <div class="log-line"><span class="log-time">14:32:12</span><span>GET /chat</span><span class="log-ok">200</span></div>
+                          <div class="log-line"><span class="log-time">14:32:13</span><span>自动测试</span><span class="log-ok">18 / 18</span></div>
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <p class="footnote">手机端复用现有工作流与界面能力，以最低成本实现移动访问</p>
+      </main>
+    </div>
+
+    <script>
+      function fitCanvas() {
+        const scale = Math.min(window.innerWidth / 1600, window.innerHeight / 900)
+        document.documentElement.style.setProperty("--canvas-scale", String(scale))
+      }
+
+      fitCanvas()
+      window.addEventListener("resize", fitCanvas)
+    </script>
+  </body>
+</html>

@@ -1,207 +1,50 @@
-import {
-  buildMessageContent,
-  apiFetch,
-  getSocket,
-  sessionsApi,
-  type QuickScenario,
-  uploadFiles,
-  useSessionStore,
-} from "@/agent"
+import { useSessionStore } from "@/agent"
 import { useEffect } from "react"
-import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
-import type { HomeAttachment } from "../components/home/HomeInput"
+import { useCreateSession } from "../components/home/use-create-session"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { GENERAL_CHAT_SOLUTION_ID } from "../components/session/session-list-utils"
-
-interface InternalCreateSessionRequest {
-  intent: string
-  model: string | null
-  enable_thinking?: boolean
-  solution_id: string
-}
-
-interface CreateSessionResponse {
-  session_id: string
-}
-
-function createBladeFrontendSession(request: InternalCreateSessionRequest) {
-  return apiFetch<CreateSessionResponse>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify(request),
-  })
-}
+import { MobileHomePage } from "../components/mobile/MobileHomePage"
+import { useIsMobile } from "../hooks/use-is-mobile"
 
 export function HomePage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
-  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
-  const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
-  const setMode = useSessionStore((state) => state.setMode)
-  const [, navigate] = useLocation()
+  const createSession = useCreateSession()
+  const isMobile = useIsMobile()
 
   useEffect(() => {
     clearActiveSession()
   }, [clearActiveSession])
 
-  const renderScenarioPrompt = (scenario: QuickScenario | null, userInput: string): string => {
-    if (!scenario) return userInput
-    const input = userInput.trim()
-    const template = (scenario.prompt_template || "").trim()
-    if (!template) return input
-    if (template.includes("{user_input}")) {
-      return template.replaceAll("{user_input}", input)
-    }
-    return `${template}\n${input}`.trim()
-  }
-
-  const writeSupportedSkillsFile = async (sessionId: string, scenario: QuickScenario) => {
-    const payload = {
-      scenario: {
-        // id: scenario.id,
-        name: scenario.name,
-        // icon: scenario.icon,
-      },
-      skills: scenario.skills,
-      preview_urls: scenario.preview_urls,
-      init_script: scenario.init_script,
-      generated_at: new Date().toISOString(),
-    }
-    await sessionsApi.writeFile(
-      sessionId,
-      ".agent/scenario/config.json",
-      JSON.stringify(payload, null, 2),
-    )
-  }
-
-  const handleSend = async (
-    text: string,
-    attachments: HomeAttachment[],
-    isPlanningMode: boolean,
-    isAppDevMode: boolean,
-    selectedScenario: QuickScenario | null,
-    model: string | null,
-    thinkingEnabled: boolean | undefined,
-    onUploadProgress?: (progress: number) => void,
-  ) => {
-    const rawIntent = text.trim() || "新会话"
-    const intent = Array.from(rawIntent).slice(0, 20).join("")
-    const mode = isPlanningMode ? "planning" : "executing"
-
-    try {
-      let sessionId: string
-      let sessionPath: string
-
-      if (isAppDevMode) {
-        const result = await sessionsApi.createSessionWithRequest({
-          intent,
-          solution_id: "app-dev",
-          model,
-          enable_thinking: thinkingEnabled,
-        })
-        sessionId = result.session_id
-        sessionPath = `/sol/app-dev/sess/${sessionId}`
-        const now = new Date().toISOString()
-        registerCreatedSession(
-          {
-            id: sessionId,
-            intent,
-            status: "created",
-            created_at: now,
-            updated_at: now,
-            solution_id: "app-dev",
-            enable_thinking: thinkingEnabled,
-          },
-          mode,
-        )
-      } else {
-        const result = await createBladeFrontendSession({
-          intent,
-          model,
-          enable_thinking: thinkingEnabled,
-          solution_id: GENERAL_CHAT_SOLUTION_ID,
-        })
-        sessionId = result.session_id
-        sessionPath = `/chat/${sessionId}`
-        const now = new Date().toISOString()
-        registerCreatedSession(
-          {
-            id: sessionId,
-            intent,
-            status: "created",
-            created_at: now,
-            updated_at: now,
-            is_persistent: true,
-            solution_id: GENERAL_CHAT_SOLUTION_ID,
-            enable_thinking: thinkingEnabled,
-          },
-          mode,
-        )
-      }
-
-      let uploadedFilePaths = new Map<string, string>()
-
-      if (attachments.length > 0) {
-        const result = await uploadFiles(
-          sessionId,
-          ".",
-          attachments.map((attachment) => attachment.file),
-          {
-            onProgress: (progress) => {
-              if (typeof progress.percent === "number") {
-                onUploadProgress?.(progress.percent)
-              }
-            },
-          },
-        )
-        const failedCounts = new Map<string, number>()
-        for (const failedName of result.failed) {
-          failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
-        }
-        const uploadedQueue = [...result.uploaded]
-        uploadedFilePaths = new Map(
-          attachments.flatMap((attachment) => {
-            const failedCount = failedCounts.get(attachment.name) ?? 0
-            if (failedCount > 0) {
-              failedCounts.set(attachment.name, failedCount - 1)
-              return []
-            }
-            const uploadedPath = uploadedQueue.shift()
-            return uploadedPath ? [[attachment.id, uploadedPath] as const] : []
-          }),
-        )
-      }
-
-      if (selectedScenario) {
-        await writeSupportedSkillsFile(sessionId, selectedScenario)
-      }
-
-      const finalText = renderScenarioPrompt(selectedScenario, text)
-      const message = buildMessageContent(
-        finalText,
-        attachments.map((attachment) => ({
-          kind: "file" as const,
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          uploadedPath: uploadedFilePaths.get(attachment.id),
-        })),
-      )
-      updateSessionIntent(sessionId, intent)
-      setMode(sessionId, mode)
-      navigate(sessionPath)
-      getSocket().send(sessionId, message, mode, undefined, {
-        model: model || undefined,
-        thinkingOverride: thinkingEnabled,
-      })
-    } catch (error) {
-      console.error("[home] failed to create session", error)
-      throw error
-    }
+  if (isMobile) {
+    return <MobileHomePage />
   }
 
   return (
     <UnifiedShell variant="home" showHeader={false}>
       <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-8">
-        <HomeContent onSendMessage={handleSend} />
+        <HomeContent
+          onSendMessage={(
+            text,
+            attachments,
+            isPlanningMode,
+            isAppDevMode,
+            selectedScenario,
+            model,
+            thinkingEnabled,
+            onUploadProgress,
+          ) =>
+            createSession({
+              text,
+              attachments,
+              isPlanningMode,
+              isAppDevMode,
+              selectedScenario,
+              model,
+              thinkingEnabled,
+              onUploadProgress,
+            })
+          }
+        />
       </main>
     </UnifiedShell>
   )

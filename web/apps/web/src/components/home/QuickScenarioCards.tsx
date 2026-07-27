@@ -49,7 +49,7 @@ interface QuickScenarioCardsProps {
   onSelectAppDev: () => void
 }
 
-const BUILTIN_SCENARIOS = [
+export const BUILTIN_SCENARIOS = [
   {
     icon: FileSearch,
     iconColor: "#8B5CF6",

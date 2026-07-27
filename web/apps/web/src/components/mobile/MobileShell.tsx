@@ -1,0 +1,38 @@
+import { Menu } from "lucide-react"
+import { type ReactNode, useState } from "react"
+import { MobileSessionDrawer } from "./MobileSessionDrawer"
+
+interface MobileShellProps {
+  title?: ReactNode
+  actions?: ReactNode
+  children: ReactNode
+}
+
+export function MobileShell({ title, actions, children }: MobileShellProps) {
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
+  return (
+    // 双声明：不支持 dvh 的浏览器（Chrome < 108）回落到 vh。
+    <div className="flex h-[100vh] h-[100dvh] flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <header
+        className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-1"
+        style={{ paddingTop: "env(safe-area-inset-top)" }}
+      >
+        <button
+          type="button"
+          aria-label="打开历史对话"
+          onClick={() => setDrawerOpen(true)}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+        >
+          <Menu size={20} />
+        </button>
+        <div className="min-w-0 flex-1 truncate text-center text-sm font-medium">{title}</div>
+        <div className="flex h-11 min-w-11 shrink-0 items-center justify-end">{actions}</div>
+      </header>
+
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
+
+      <MobileSessionDrawer open={drawerOpen} onOpenChange={setDrawerOpen} />
+    </div>
+  )
+}

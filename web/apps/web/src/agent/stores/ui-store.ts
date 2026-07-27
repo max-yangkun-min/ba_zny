@@ -99,6 +99,8 @@ interface UiState extends ClientAwareState {
   previewUnreadArtifactKeys: string[]
   /** 文件区顶栏的「预览 / 代码」切换；由顶栏驱动，CollabEditor 受控消费。 */
   filePreviewMode: FilePreviewMode
+  /** 移动端全屏文件预览是否打开；仅在用户主动点击文件卡/文件树时置 true，智能体自动展示文件不触发。 */
+  mobilePreviewOpen: boolean
   theme: ThemeValue
 
   setFilePreviewMode: (mode: FilePreviewMode) => void
@@ -121,6 +123,8 @@ interface UiState extends ClientAwareState {
   upsertArtifact: (target: PreviewTarget, options?: UpsertArtifactOptions) => void
   /** Switch to a tab by index */
   setActiveArtifact: (index: number) => void
+  /** 打开/关闭移动端全屏文件预览 */
+  setMobilePreviewOpen: (open: boolean) => void
   /** Close a tab by index */
   closeArtifact: (index: number) => void
   /** Close a tab by stable key if it exists. */
@@ -241,6 +245,7 @@ export const useUiStore = create<UiState>()((set) => ({
   activeArtifactIndex: -1,
   previewUnreadArtifactKeys: [],
   filePreviewMode: "preview",
+  mobilePreviewOpen: false,
   theme: storedTheme,
 
   setFilePreviewMode: (mode) => set({ filePreviewMode: mode }),
@@ -312,6 +317,8 @@ export const useUiStore = create<UiState>()((set) => ({
           : state.rightPanelUnreadTabs,
       }
     }),
+
+  setMobilePreviewOpen: (open) => set({ mobilePreviewOpen: open }),
 
   closeArtifact: (index) => set((state) => removeArtifactAtIndex(state, index)),
 

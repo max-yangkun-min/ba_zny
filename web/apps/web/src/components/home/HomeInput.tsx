@@ -789,8 +789,8 @@ export function HomeInput({
             )}
 
             {selectedScenario && (
-              <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--accent))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--foreground))]">
-                <span>{selectedScenario.name}</span>
+              <div className="flex min-w-0 items-center gap-1 rounded-lg bg-[hsl(var(--accent))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--foreground))]">
+                <span className="max-w-[40vw] truncate">{selectedScenario.name}</span>
                 <button
                   type="button"
                   onClick={onClearSelectedScenario}

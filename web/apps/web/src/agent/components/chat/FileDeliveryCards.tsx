@@ -88,6 +88,11 @@ function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: str
       uiStore.setRightPanelCollapsed(false)
       uiStore.setActiveRightTab("preview")
       uiStore.pushArtifact(target)
+      // 移动端（≤767px）：点击文件卡即打开全屏预览。用 matchMedia 同步判断，
+      // 避免把 app 专属 hook 引入 vendored 的 src/agent 代码。断点与 use-is-mobile 保持一致。
+      if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+        uiStore.setMobilePreviewOpen(true)
+      }
     } finally {
       setOpening(false)
     }

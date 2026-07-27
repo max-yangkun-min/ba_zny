@@ -186,9 +186,11 @@ interface Props {
   activeIndex: number
   /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
+  /** 隐藏顶部标签栏（移动端全屏预览已有自己的标题栏，避免重复头部）。默认 false。 */
+  hideTabBar?: boolean
 }
 
-export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar }: Props) {
+export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const setRightPanelAutoJump = useUiStore((s) => s.setRightPanelAutoJump)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
@@ -273,7 +275,12 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar }:
   return (
     <div className="flex h-full flex-col">
       {/* Tab bar */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.3] pr-1">
+      <div
+        className={cn(
+          "flex items-center gap-1 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.3] pr-1",
+          hideTabBar && "hidden",
+        )}
+      >
         <div className="flex min-w-0 flex-1">
           {artifacts.length > 0 ? (
             artifacts.map((art, i) => (

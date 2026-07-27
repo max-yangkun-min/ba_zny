@@ -76,6 +76,7 @@ export function ChatView({
     [classNames, components, renderers],
   )
   const SkillStatus = components?.SkillStatusBar
+  const Composer = components?.Composer ?? ChatInput
 
   return (
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classNames?.root ?? ""}`}>
@@ -109,7 +110,7 @@ export function ChatView({
         scrollToEntryKey={scrollToEntryKey}
       />
       {!isViewer && (
-        <ChatInput
+        <Composer
           onSend={(msg, options) =>
             send(msg, mode, undefined, {
               model: options?.model || undefined,

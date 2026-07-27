@@ -1,7 +1,8 @@
-import { createElement, type ComponentType, type ReactNode } from "react"
+import { createElement, type ComponentProps, type ComponentType, type ReactNode } from "react"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import type { ChatInput } from "./ChatInput"
 import type { ErrorChatMessage, UserChatMessage } from "./UserMessageBubble"
 
 export type ChatViewClassNames = Partial<{
@@ -22,6 +23,13 @@ export type ChatViewClassNames = Partial<{
   skillStatusBarInner: string
 }>
 
+/**
+ * 输入框（Composer）的 props 契约。
+ * 直接取自 ChatInput，保证默认实现始终可赋值，且不随 ChatInput 演进而漂移。
+ * 自定义实现只需取用其中关心的字段，其余忽略即可。
+ */
+export type ComposerProps = ComponentProps<typeof ChatInput>
+
 export interface ChatViewComponents {
   EmptyState?: ComponentType
   UserMessage?: ComponentType<{ message: UserChatMessage; className?: string }>
@@ -29,6 +37,8 @@ export interface ChatViewComponents {
   AssistantTurn?: ComponentType<AssistantTurnComponentProps>
   ToolCall?: ComponentType<ToolCallComponentProps>
   SkillStatusBar?: ComponentType<SkillStatusBarComponentProps>
+  /** 自定义输入框；不传时使用默认的 ChatInput。 */
+  Composer?: ComponentType<ComposerProps>
 }
 
 export interface ChatViewRenderers {

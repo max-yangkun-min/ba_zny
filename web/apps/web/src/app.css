@@ -937,3 +937,34 @@ select:not(:disabled) {
   -webkit-text-fill-color: transparent;
   animation: shimmer-slide 2s linear infinite;
 }
+
+/* --- 移动端聊天详情：整体字号收紧 -------------------------------
+   用户/助手正文都渲染在 .chat-prose 里；prose 标题用 em 相对单位，
+   因此只需给容器压一个基准字号即可整体缩放。规则未分层，特异性高于
+   Tailwind 的 text-sm/text-base utility，可覆盖硬编码在气泡上的字号。
+   仅在移动端由 ChatView root 加 .chat-compact 生效，桌面不受影响。 */
+.chat-compact .chat-prose {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.chat-compact .chat-prose h1 {
+  font-size: 1.3em;
+}
+.chat-compact .chat-prose h2 {
+  font-size: 1.15em;
+}
+
+/* --- 移动端输入框（复用桌面 HomeInput/ChatInput）整体调小 ----------
+   输入框是桌面共享组件，无法改组件本身而不影响桌面；这里用作用域类
+   .mobile-input-compact 只在移动端包裹层/ChatView chatInputRoot 上生效：
+   - 富文本编辑区（Tiptap .ProseMirror）字号调小
+   - 按钮里的图标（lucide svg）尺寸调小（CSS 覆盖 svg 的 width/height 属性）
+   规则未分层，特异性高于组件里的 text-[15px] 等 utility。 */
+.mobile-input-compact .ProseMirror {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.mobile-input-compact button svg {
+  width: 16px;
+  height: 16px;
+}

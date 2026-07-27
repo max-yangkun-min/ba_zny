@@ -1,0 +1,68 @@
+import { type QuickScenario, useSessionStore } from "@/agent"
+import { useEffect, useState } from "react"
+import { GreetingHeader } from "../home/GreetingHeader"
+import { HomeInput } from "../home/HomeInput"
+import { useCreateSession } from "../home/use-create-session"
+import { MobileScenarioCards } from "./MobileScenarioCards"
+import { MobileShell } from "./MobileShell"
+
+export function MobileHomePage() {
+  const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
+  const createSession = useCreateSession()
+  const [draft, setDraft] = useState("")
+  const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
+
+  useEffect(() => {
+    clearActiveSession()
+  }, [clearActiveSession])
+
+  return (
+    <MobileShell title="Blade AI">
+      {/* [&_h1]:text-[22px]：缩小桌面版 GreetingHeader 的 30px 标题以适配窄屏 */}
+      <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
+        <GreetingHeader />
+        <MobileScenarioCards
+          selectedScenarioId={selectedScenario?.id ?? null}
+          onSelectScenario={(scenario) => {
+            setSelectedScenario(scenario)
+          }}
+          onSelectPrompt={(prompt) => {
+            setDraft(prompt)
+            setSelectedScenario(null)
+          }}
+        />
+      </div>
+      {/* 与网页版一致：使用桌面 HomeInput（语音、加号菜单上传、选模型、规划/思考、技能引用）。
+          创建失败时 HomeInput 内部会 toast 并保留草稿。 */}
+      <div className="mobile-input-compact border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+8px)]">
+        <HomeInput
+          value={draft}
+          onValueChange={setDraft}
+          selectedScenario={selectedScenario}
+          onClearSelectedScenario={() => setSelectedScenario(null)}
+          onSend={(
+            text,
+            attachments,
+            isPlanningMode,
+            isAppDevMode,
+            scenario,
+            model,
+            thinkingEnabled,
+            onUploadProgress,
+          ) =>
+            createSession({
+              text,
+              attachments,
+              isPlanningMode,
+              isAppDevMode,
+              selectedScenario: scenario,
+              model,
+              thinkingEnabled,
+              onUploadProgress,
+            })
+          }
+        />
+      </div>
+    </MobileShell>
+  )
+}

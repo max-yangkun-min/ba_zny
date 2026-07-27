@@ -1,8 +1,10 @@
 import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@/agent"
+import { useIsMobile } from "@/hooks/use-is-mobile"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
+import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 
 type ChatRouteBridgeProps = {
@@ -13,6 +15,7 @@ type ChatRouteBridgeProps = {
 
 export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const isMobile = useIsMobile()
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
 
@@ -194,7 +197,8 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     )
   }
 
-  return renderShell ? renderShell() : <AppShell />
+  if (renderShell) return renderShell()
+  return isMobile && redirectSolutionSessions ? <MobileChatPage /> : <AppShell />
 }
 
 function parseScenarioPreviewItems(raw: string): Array<{ name: string; url: string }> {
