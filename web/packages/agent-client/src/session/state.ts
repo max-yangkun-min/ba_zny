@@ -80,6 +80,7 @@ function normalizedToolName(name: string): string {
 function inferLoopStatusFromMessages(messages: ChatMessage[]): AgentLoopInfo["status"] {
   const toolCalls = messages.flatMap((message) => message.tool_calls ?? [])
   if (messages.some((message) => message.status === "streaming")) return "running"
+  if (messages.some((message) => message.status === "failed")) return "error"
   if (toolCalls.some((toolCall) => toolCall.status === "awaiting_answer")) return "awaiting_answer"
   if (toolCalls.some((toolCall) => toolCall.status === "error")) return "error"
   if (toolCalls.some((toolCall) => toolCall.status === "cancelled")) return "cancelled"

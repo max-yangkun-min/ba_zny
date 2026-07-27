@@ -326,6 +326,7 @@ class ProjectionBuilder:
             return self._sync_patch(state)
 
         if event_type == "llm:response:done":
+            state.response_done = True
             if model := self._as_optional_str(payload.get("model")):
                 state.model = model
             usage = payload.get("usage")
@@ -496,15 +497,20 @@ class ProjectionBuilder:
             }.get(status)
             if final_status is None:
                 return None
+            if final_status == "failed":
+                self._drop_incomplete_tool_calls(state)
             if loop_id not in self._active_turns:
                 self._pending_memory_inject.pop(loop_id, None)
             return self._finalize(loop_id, final_status, event.timestamp)
 
         if event_type == "agent:end":
+            ok = bool(payload.get("ok", True))
+            if not ok:
+                self._drop_incomplete_tool_calls(state)
             state.blocks.append(
                 _build_system_notification_block(
                     notification_type="agent:end",
-                    status="done" if bool(payload.get("ok", True)) else "error",
+                    status="done" if ok else "error",
                     title=f"Agent: {payload.get('description') or payload.get('skill_id') or 'agent'}",
                     detail=self._as_optional_str(payload.get("error")),
                     metadata={
@@ -513,14 +519,22 @@ class ProjectionBuilder:
                         "parent_fork_tool_call_id": self._as_optional_str(
                             payload.get("parent_fork_tool_call_id")
                         ),
-                        "ok": bool(payload.get("ok", True)),
+                        "ok": ok,
                     },
                 )
             )
-            ok = bool(payload.get("ok", True))
             return self._finalize(loop_id, "completed" if ok else "failed", event.timestamp)
 
         return None
+
+    @staticmethod
+    def _drop_incomplete_tool_calls(state: _TurnState) -> None:
+        if state.response_done:
+            return
+        state.tool_calls.clear()
+        state.blocks = [
+            block for block in state.blocks if block.type != "tool_use"
+        ]
 
     def from_history(
         self,

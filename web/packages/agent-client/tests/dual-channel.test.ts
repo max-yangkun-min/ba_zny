@@ -56,6 +56,96 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("失败的流式 turn 不保留无法进入历史的半截工具调用", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "failed-turn" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "已经处理了一半" },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "partial-call",
+          function: { name: "Write", arguments: '{"file_path":' },
+        },
+      },
+      { type: "chat:end", payload: { loop_name: "root", status: "failed" } },
+    ])
+    const final = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "failed-turn",
+    )
+
+    if (!final || final.kind !== "upsert") throw new Error("missing failed turn")
+    expect(final.turn.status).toBe("failed")
+    expect(final.turn.tool_calls).toEqual([])
+    expect(final.turn.blocks.map((block) => block.type)).toEqual(["text"])
+  })
+
+  it("完整响应后的失败保留工具调用，子智能体断流则移除半截工具调用", () => {
+    const complete = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "complete-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "complete-call",
+          function: { name: "Write", arguments: '{"file_path":"done.txt"}' },
+        },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [
+            {
+              id: "complete-call",
+              function: { name: "Write", arguments: '{"file_path":"done.txt"}' },
+            },
+          ],
+        },
+      },
+      { type: "chat:end", payload: { loop_name: "root", status: "failed" } },
+    ])
+    const completeFinal = complete.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "complete-turn",
+    )
+    if (!completeFinal || completeFinal.kind !== "upsert") {
+      throw new Error("missing complete failed turn")
+    }
+    expect(completeFinal.turn.tool_calls.map((tool) => tool.id)).toEqual(["complete-call"])
+
+    const child = new ClientProjectionBuilder().processBatch([
+      {
+        type: "loop:turn",
+        payload: { loop_name: "agent:child", turn_id: "child-turn" },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "agent:child",
+          id: "partial-call",
+          function: { name: "Write", arguments: '{"file_path":' },
+        },
+      },
+      {
+        type: "agent:end",
+        payload: { loop_name: "agent:child", ok: false, error: "断流" },
+      },
+    ])
+    const childFinal = child.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "child-turn",
+    )
+    if (!childFinal || childFinal.kind !== "upsert") {
+      throw new Error("missing child failed turn")
+    }
+    expect(childFinal.turn.tool_calls).toEqual([])
+    expect(childFinal.turn.blocks.map((block) => block.type)).toEqual([
+      "system_notification",
+    ])
+  })
+
   it("分片工具结果完成后保留重组内容", () => {
     const builder = new ClientProjectionBuilder()
     const updates = builder.processBatch([

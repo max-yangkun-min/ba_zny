@@ -375,6 +375,10 @@ class ContextBuilder:
                 runtime_content = copied.pop("_runtime_content", None)
                 if runtime_content is not None:
                     copied["content"] = runtime_content
+                if copied.get("_error") and not cls._extract_text(
+                    copied.get("content")
+                ).strip():
+                    continue
                 entry_id = entry.get("id")
                 if isinstance(entry_id, str) and entry_id in deprecated_ids:
                     copied["content"] = cls._prefix_deprecated(copied.get("content"))

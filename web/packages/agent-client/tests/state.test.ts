@@ -331,6 +331,33 @@ describe("历史状态恢复", () => {
 
     expect(state.status).toBe("waiting_for_input")
   })
+
+  it("失败的子智能体历史消息恢复为 error", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "root-agent",
+        sequence: 1,
+        tool_calls: [
+          makeToolCall({
+            id: "fork-1",
+            tool_name: "fork:Agent",
+            arguments: '{"description":"分析数据"}',
+            status: "pending",
+          }),
+        ],
+      }),
+      makeTurn({
+        turn_id: "child-failed",
+        sequence: 2,
+        loop_id: "agent:child",
+        status: "failed",
+        blocks: [textBlock("处理到一半")],
+        parent_fork_tool_call_id: "fork-1",
+      }),
+    ])
+
+    expect(state.agentLoops["agent:child"]?.status).toBe("error")
+  })
 })
 
 describe("markInterrupted / markFailed", () => {

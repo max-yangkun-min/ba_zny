@@ -5,6 +5,148 @@ from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnK
 from tests.projection_fixtures import FakeHistoryStore, event, strip_turn
 
 
+def test_projection_builder_marks_failed_partial_history_turn() -> None:
+    turns = ProjectionBuilder().from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": "failed-turn",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": "已经处理了一半",
+                        "_error": True,
+                    },
+                }
+            ]
+        )
+    )
+
+    assert len(turns) == 1
+    assert turns[0].status == "failed"
+    assert turns[0].blocks[0].content == "已经处理了一半"
+
+
+def test_projection_builder_removes_incomplete_tool_call_from_failed_turn() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=0,
+            payload={"loop_name": "root", "turn_id": "failed-turn"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={"loop_name": "root", "content": "已经处理了一半"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "id": "partial-call",
+                "function": {"name": "Write", "arguments": '{"file_path":'},
+            },
+        )
+    )
+
+    turn = builder.on_event(
+        event(
+            "chat:end",
+            seconds=3,
+            payload={"loop_name": "root", "status": "failed"},
+        )
+    )
+
+    assert isinstance(turn, TurnProjection)
+    assert turn.status == "failed"
+    assert turn.tool_calls == []
+    assert [block.type for block in turn.blocks] == ["text"]
+
+
+def test_projection_builder_keeps_complete_tool_call_when_later_step_fails() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=0,
+            payload={"loop_name": "root", "turn_id": "failed-turn"},
+        )
+    )
+    tool_call = {
+        "id": "complete-call",
+        "function": {"name": "Write", "arguments": '{"file_path":"done.txt"}'},
+    }
+    builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=1,
+            payload={"loop_name": "root", **tool_call},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=2,
+            payload={"loop_name": "root", "tool_calls": [tool_call]},
+        )
+    )
+
+    turn = builder.on_event(
+        event(
+            "chat:end",
+            seconds=3,
+            payload={"loop_name": "root", "status": "failed"},
+        )
+    )
+
+    assert isinstance(turn, TurnProjection)
+    assert turn.status == "failed"
+    assert [tool.id for tool in turn.tool_calls] == ["complete-call"]
+    assert [block.type for block in turn.blocks] == ["tool_use"]
+
+
+def test_projection_builder_removes_incomplete_child_tool_on_agent_error() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=0,
+            payload={"loop_name": "agent:child", "turn_id": "child-turn"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=1,
+            payload={
+                "loop_name": "agent:child",
+                "id": "partial-call",
+                "function": {"name": "Write", "arguments": '{"file_path":'},
+            },
+        )
+    )
+
+    turn = builder.on_event(
+        event(
+            "agent:end",
+            seconds=2,
+            payload={"loop_name": "agent:child", "ok": False, "error": "断流"},
+        )
+    )
+
+    assert isinstance(turn, TurnProjection)
+    assert turn.status == "failed"
+    assert turn.tool_calls == []
+    assert [block.type for block in turn.blocks] == ["system_notification"]
+
+
 def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
     # delta_flush_interval=0 关闭流式 delta 合并窗口，逐 delta 断言补丁序列
     builder = ProjectionBuilder(

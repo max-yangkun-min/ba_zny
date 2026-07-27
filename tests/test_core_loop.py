@@ -1466,6 +1466,122 @@ async def test_agent_loop_emits_llm_error_when_complete_raises() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
+    class _FailingStreamingLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del tools, config
+            self.complete_calls.append([dict(item) for item in messages])
+            assert on_delta is not None
+            assert on_reasoning_delta is not None
+            assert on_tool_call_created is not None
+            on_delta({"content": "已经"})
+            on_reasoning_delta("正在分析")
+            on_delta({"content": "处理了一半"})
+            on_tool_call_created(
+                {
+                    "index": 0,
+                    "id": "partial-call",
+                    "function": {
+                        "name": "Write",
+                        "arguments_delta": '{"file_path":',
+                    },
+                }
+            )
+            raise RuntimeError("upstream disconnected")
+
+    recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
+    context = replace(
+        _context(recorder),
+        turn_id_factory=lambda _turn: "failed-turn",
+    )
+
+    with pytest.raises(RuntimeError, match="upstream disconnected"):
+        await agent_loop(
+            llm=_FailingStreamingLLM([]),
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "继续处理"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=context,
+            event_handler=recorder,
+            on_entry=entries.append,
+        )
+
+    assert entries == [
+        {
+            "role": "assistant",
+            "content": "已经处理了一半",
+            "_reasoning": "正在分析",
+            "_blocks": [
+                {"type": "text", "text": "已经"},
+                {"type": "thinking", "thinking": "正在分析"},
+                {"type": "text", "text": "处理了一半"},
+            ],
+            "_error": True,
+            "_turn_id": "failed-turn",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_persists_streamed_reasoning_when_llm_fails() -> None:
+    class _FailingReasoningLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del messages, tools, config, on_delta, on_tool_call_created
+            assert on_reasoning_delta is not None
+            on_reasoning_delta("还没来得及输出答案")
+            raise RuntimeError("upstream disconnected")
+
+    entries: list[dict[str, Any]] = []
+
+    with pytest.raises(RuntimeError, match="upstream disconnected"):
+        await agent_loop(
+            llm=_FailingReasoningLLM([]),
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "继续处理"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=_context(_EventRecorder()),
+            on_entry=entries.append,
+        )
+
+    assert entries == [
+        {
+            "role": "assistant",
+            "content": "",
+            "_reasoning": "还没来得及输出答案",
+            "_blocks": [
+                {"type": "thinking", "thinking": "还没来得及输出答案"},
+            ],
+            "_error": True,
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_reports_tool_tracing_with_trace_context() -> None:
     recorder = _EventRecorder()
     tracing_provider = _RecordingTracingProvider()

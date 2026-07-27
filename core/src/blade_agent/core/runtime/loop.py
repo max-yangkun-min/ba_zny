@@ -587,6 +587,21 @@ async def agent_loop(
                 if context.turn_id_factory is not None
                 else None
             )
+            streamed_content_parts: list[str] = []
+            streamed_reasoning_parts: list[str] = []
+            streamed_blocks: list[dict[str, Any]] = []
+
+            def _append_streamed_block(
+                block_type: str,
+                content_key: str,
+                text: str,
+            ) -> None:
+                if streamed_blocks and streamed_blocks[-1].get("type") == block_type:
+                    previous = str(streamed_blocks[-1].get(content_key) or "")
+                    streamed_blocks[-1][content_key] = previous + text
+                    return
+                streamed_blocks.append({"type": block_type, content_key: text})
+
             if context.drain_background_tasks is not None:
                 _append_background_completion_reminder(
                     conversation=conversation,
@@ -605,15 +620,22 @@ async def agent_loop(
             )
 
             def _on_delta(delta: Any) -> None:
+                payload = _to_payload(delta)
+                content = payload.get("content")
+                if isinstance(content, str):
+                    streamed_content_parts.append(content)
+                    _append_streamed_block("text", "text", content)
                 emit(
                     handler,
                     "llm:content:delta",
                     context.session_id,
                     loop_name=context.loop_name,
-                    **_to_payload(delta),
+                    **payload,
                 )
 
             def _on_reasoning_delta(text: str) -> None:
+                streamed_reasoning_parts.append(text)
+                _append_streamed_block("thinking", "thinking", text)
                 emit(
                     handler,
                     "llm:thinking:delta",
@@ -660,7 +682,10 @@ async def agent_loop(
                     on_tool_call_created=_on_tool_call_created,
                 )
             except Exception as exc:
-                if suppress_llm_error is None or not suppress_llm_error(exc):
+                suppress_error = (
+                    suppress_llm_error is not None and suppress_llm_error(exc)
+                )
+                if not suppress_error:
                     emit(
                         handler,
                         "llm:error",
@@ -668,6 +693,20 @@ async def agent_loop(
                         loop_name=context.loop_name,
                         error=str(exc),
                     )
+                    partial_content = "".join(streamed_content_parts)
+                    partial_reasoning = "".join(streamed_reasoning_parts)
+                    if partial_content or partial_reasoning:
+                        partial_message: Entry = {
+                            "role": "assistant",
+                            "content": partial_content,
+                            "_blocks": [dict(block) for block in streamed_blocks],
+                            "_error": True,
+                        }
+                        if partial_reasoning:
+                            partial_message["_reasoning"] = partial_reasoning
+                        if current_turn_id is not None:
+                            partial_message["_turn_id"] = current_turn_id
+                        _append_entry(conversation, partial_message, on_entry)
                 raise
             assistant_message = apply_response_patches(
                 _normalize_message(raw_response),

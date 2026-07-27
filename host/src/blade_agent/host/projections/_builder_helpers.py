@@ -42,7 +42,7 @@ def projection_from_assistant_message(
         turn_id=entry_id,
         loop_id=loop_id,
         role="assistant",
-        status="completed",
+        status="failed" if message.get("_error") else "completed",
         blocks=blocks,
         tool_calls=tool_calls,
         model=as_optional_str(message.get("_model")),

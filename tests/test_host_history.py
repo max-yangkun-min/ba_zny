@@ -35,6 +35,29 @@ def _append_message(
     return store.append(payload)
 
 
+def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(store, "user", "开始处理")
+    store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "_reasoning": "尚未输出答案",
+                "_blocks": [{"type": "thinking", "thinking": "尚未输出答案"}],
+                "_error": True,
+            },
+        }
+    )
+    _append_message(store, "user", "请继续")
+
+    assert ContextBuilder(store).build_llm_context() == [
+        {"role": "user", "content": "开始处理"},
+        {"role": "user", "content": "请继续"},
+    ]
+
+
 def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     store.create_header(session_id="session-1", model="demo", intent="intent")

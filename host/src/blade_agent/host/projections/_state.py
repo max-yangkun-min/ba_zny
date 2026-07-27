@@ -137,6 +137,7 @@ class TurnState:
     blocks: list[ContentBlock] = field(default_factory=list)
     tool_calls: list[ToolCallProjection] = field(default_factory=list)
     usage: dict[str, Any] | None = None
+    response_done: bool = False
     memory_refs: list[MemoryRef] | None = None
 
     def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:

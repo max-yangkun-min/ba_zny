@@ -448,6 +448,7 @@ export class ClientProjectionBuilder {
     loopId: string,
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
+    state.responseDone = true
     const model = optStr(payload.model)
     if (model) state.model = model
     if (typeof payload.usage === "object" && payload.usage !== null) {
@@ -686,6 +687,7 @@ export class ClientProjectionBuilder {
     )[status]
 
     if (!finalStatus) return null
+    if (finalStatus === "failed") this.dropIncompleteToolCalls(state)
     if (!this.activeTurns.has(loopId)) {
       this.pendingMemoryRefs.delete(loopId)
     }
@@ -708,6 +710,7 @@ export class ClientProjectionBuilder {
       ok,
     }
     if (state) {
+      if (!ok) this.dropIncompleteToolCalls(state)
       state.blocks.push(buildSystemNotificationBlock("agent:end", status, title, detail, metadata))
       return this.finalize(loopId, ok ? "completed" : "failed")
     }
@@ -715,6 +718,12 @@ export class ClientProjectionBuilder {
       this.nextSeq(), this.nextTurnId("agent:end"), loopId, "agent:end", status, title, detail, metadata,
     )
     return [{ kind: "upsert", turn }]
+  }
+
+  private dropIncompleteToolCalls(state: TurnState): void {
+    if (state.responseDone) return
+    state.toolCalls = []
+    state.blocks = state.blocks.filter((block) => block.type !== "tool_use")
   }
 
   private onCompaction(

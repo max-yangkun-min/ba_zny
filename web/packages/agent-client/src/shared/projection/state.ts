@@ -16,6 +16,7 @@ export interface TurnState {
   blocks: ContentBlock[]
   toolCalls: ToolCallProjection[]
   usage: Record<string, unknown> | null
+  responseDone: boolean
   memoryRefs: MemoryRef[] | null
   parentForkToolCallId: string | null
 }
@@ -39,6 +40,7 @@ export function createTurnState(
     blocks: [],
     toolCalls: [],
     usage: null,
+    responseDone: false,
     memoryRefs: opts.memoryRefs ?? null,
     parentForkToolCallId: null,
   }
