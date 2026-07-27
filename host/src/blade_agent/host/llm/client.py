@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import logging
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -607,6 +608,51 @@ def _raise_if_context_length_exceeded(exc: Exception) -> None:
         raise ContextLengthExceeded(message) from exc
 
 
+def _session_affinity_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Add the session affinity headers understood by common LLM proxies.
+
+    Keep this provider-agnostic: the same request may go through an OpenAI
+    compatible gateway, OpenRouter, or another proxy, and callers should not
+    need to maintain a base-URL-specific header policy.
+    """
+    session_id = next(
+        (
+            value.strip()
+            for key, value in headers.items()
+            if key.lower() == "x-session-id" and value.strip()
+        ),
+        "",
+    )
+    if not session_id:
+        session_id = next(
+            (
+                value.strip()
+                for key, value in headers.items()
+                if key.lower() == "x-trace-session-id" and value.strip()
+            ),
+            "",
+        )
+    if not session_id:
+        return headers
+
+    affinity_header_names = {
+        "session_id",
+        "x-client-request-id",
+        "x-session-affinity",
+        "x-session-id",
+    }
+    result = {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in affinity_header_names
+    }
+    result["session_id"] = session_id
+    result["x-client-request-id"] = uuid.uuid4().hex
+    result["x-session-affinity"] = session_id
+    result["x-session-id"] = session_id
+    return result
+
+
 def _validate_current_user_auth(profile: LLMProfile) -> None:
     if profile.model_auth_mode != "current_user":
         return
@@ -779,7 +825,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             client = AsyncOpenAI(
                 api_key=profile.api_key or "EMPTY",
                 base_url=profile.api_base or None,
-                default_headers=profile.extra_headers or None,
+                default_headers=_session_affinity_headers(profile.extra_headers) or None,
                 http_client=http_client,
             )
             try:
