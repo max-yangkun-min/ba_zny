@@ -196,11 +196,9 @@ class SessionManager:
         在 host 上映射到当前用户 Home。
         """
         session = self._index.get(session_id) if session_id else None
-        runtime_path = self.execution_workspace_path(session_id) or self.project_workspace_path(
-            session_id
-        ) or (
+        runtime_path = self.execution_workspace_path(session_id) or (
             session.workspace_path if session is not None else None
-        )
+        ) or self.project_workspace_path(session_id)
         if runtime_path:
             if self._workspace_host_path_resolver is not None:
                 host_path = self._workspace_host_path_resolver(
@@ -246,11 +244,11 @@ class SessionManager:
         execution_path = self.execution_workspace_path(session_id)
         if execution_path:
             return execution_path
+        if session is not None and session.workspace_path:
+            return session.workspace_path
         project_path = self.project_workspace_path(session_id)
         if project_path:
             return project_path
-        if session is not None and session.workspace_path:
-            return session.workspace_path
         return container_workspace_path(session_id)
 
     def update_workspace_path(

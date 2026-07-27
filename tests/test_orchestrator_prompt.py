@@ -460,3 +460,61 @@ def test_workspace_tree_reminder_absent_when_none() -> None:
     )
 
     assert "# 工作区目录结构" not in result.system_prompt
+
+
+def test_build_agents_md_skips_symlink_escaping_workspace(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+
+    outside = tmp_path / "outside" / "secrets.md"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("HOST SECRET TOKEN", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").symlink_to(outside)
+
+    assert PromptBuilder.build_agents_md(user_workspace=workspace) == ""
+
+
+def test_build_agents_md_reads_project_file_in_workspace(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("项目约定", encoding="utf-8")
+
+    assert "项目约定" in PromptBuilder.build_agents_md(user_workspace=workspace)
+
+
+def test_build_agents_md_falls_back_to_legacy_path(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+
+    workspace = tmp_path / "workspace"
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / ".agents" / "AGENTS.md").write_text("旧位置约定", encoding="utf-8")
+
+    assert "旧位置约定" in PromptBuilder.build_agents_md(user_workspace=workspace)
+
+
+def test_build_agents_md_skips_file_reached_through_linked_parent(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("HOST SECRET", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / ".agents").symlink_to(outside, target_is_directory=True)
+
+    assert PromptBuilder.build_agents_md(user_workspace=workspace) == ""
+
+
+def test_build_agents_md_truncates_oversized_project_file(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("约" * 100_000, encoding="utf-8")
+
+    rendered = PromptBuilder.build_agents_md(user_workspace=workspace)
+
+    assert len(rendered.encode("utf-8")) <= 64 * 1024 + 512

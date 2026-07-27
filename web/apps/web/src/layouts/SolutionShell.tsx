@@ -1,8 +1,9 @@
-import { apiFetch, sessionsApi, useSessionStore } from "@/agent"
+import { apiFetch, sessionsApi, trackEvent, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { Redirect, useParams } from "wouter"
+import { AppDevDraftLayout } from "./AppDevDraftLayout"
 import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
 import {
   appDevBoardProjectQueryKey,
@@ -100,15 +101,7 @@ export function SolutionShell() {
     return (
       <AppDevProjectRedirect
         sessionId={sessionId}
-        fallback={
-          <SolutionRuntimeLayout
-            session={runtimeSession}
-            sessionId={sessionId}
-            routeSolutionId={routeSolutionId}
-            dynamicManifestUrl={dynamicManifestUrl}
-            embeddedPreview={embeddedPreview}
-          />
-        }
+        fallback={<AppDevDraftLayout session={runtimeSession} sessionId={sessionId} />}
       />
     )
   }
@@ -136,13 +129,43 @@ function AppDevProjectRedirect({
     queryFn: () => fetchAppDevBoardProject(sessionId),
     enabled: Boolean(sessionId),
     staleTime: 60_000,
+    // 还没有项目时保持轮询：智能体把草稿保存成项目后，这个页面要自动切过去，
+    // 而不是停在「尚未保存为长期项目」。
+    refetchInterval: (query) => (query.state.data ? false : 15_000),
   })
+  const showedDraft = useRef(false)
+  const linkedProjectId = projectQuery.data?.id ?? null
+
+  useEffect(() => {
+    if (linkedProjectId === null || !showedDraft.current) return
+    showedDraft.current = false
+    // 草稿真的变成项目之后才算一次成功保存。
+    trackEvent("factory_project_saved", { origin: "draft" })
+  }, [linkedProjectId])
 
   if (projectQuery.isLoading) {
     return <RouteLoading />
   }
 
-  if (projectQuery.isError || !projectQuery.data) {
+  // 只有后端明确回答「没有关联项目」(null) 才按草稿渲染；请求失败时不能猜，
+  // 否则已经保存进项目的对话会被当成未保存草稿。
+  if (projectQuery.isError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-[hsl(var(--muted-foreground))]">
+        <p>没能读取这个对话所属的项目</p>
+        <button
+          type="button"
+          onClick={() => void projectQuery.refetch()}
+          className="rounded-lg bg-[#2f6df6] px-3 py-1.5 text-xs font-semibold text-white"
+        >
+          重试
+        </button>
+      </div>
+    )
+  }
+
+  if (!projectQuery.data) {
+    showedDraft.current = true
     return fallback
   }
 

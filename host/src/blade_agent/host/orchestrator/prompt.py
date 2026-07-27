@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from itertools import islice
@@ -35,6 +37,9 @@ if TYPE_CHECKING:
     from ..skills import SkillMeta
 
 logger = logging.getLogger(__name__)
+
+# 项目自带的 AGENTS.md 属于不可信输入：超大文件会挤爆上下文，读取时截断。
+_MAX_AGENTS_MD_BYTES = 64 * 1024
 
 _tool_guidance_cache: dict[tuple[tuple[str, str], ...], str] = {}
 _tool_guidance_cache_lock = threading.Lock()
@@ -742,6 +747,94 @@ class PromptBuilder:
         )
 
     @staticmethod
+    def _open_no_follow(root: Path, target: Path) -> int | None:
+        """Open ``target`` by walking down from ``root`` without following links.
+
+        Each component is opened relative to its parent directory descriptor
+        with ``O_NOFOLLOW``, so a link swapped in after the check (including an
+        ancestor such as ``.agents``) cannot redirect the read outside the
+        workspace.
+        """
+        no_follow = getattr(os, "O_NOFOLLOW", 0)
+        directory_flag = getattr(os, "O_DIRECTORY", 0)
+        try:
+            relative = target.relative_to(root)
+        except ValueError:
+            return None
+        try:
+            parent_fd = os.open(root, os.O_RDONLY | directory_flag)
+        except OSError:
+            return None
+        parts = relative.parts
+        try:
+            for part in parts[:-1]:
+                next_fd = os.open(
+                    part,
+                    os.O_RDONLY | directory_flag | no_follow,
+                    dir_fd=parent_fd,
+                )
+                os.close(parent_fd)
+                parent_fd = next_fd
+            return os.open(
+                parts[-1], os.O_RDONLY | no_follow, dir_fd=parent_fd
+            )
+        except (OSError, IndexError):
+            return None
+        finally:
+            with suppress(OSError):
+                os.close(parent_fd)
+
+    @staticmethod
+    def _read_workspace_agents_md(workspace: Path) -> str | None:
+        """Read the project AGENTS.md, refusing anything outside the workspace.
+
+        A project can ship a root ``AGENTS.md`` symlink to any host file; the
+        prompt must never carry content from outside the project folder.
+        """
+        try:
+            workspace_root = workspace.resolve()
+        except OSError:
+            return None
+        for candidate in (workspace / "AGENTS.md", workspace / ".agents" / "AGENTS.md"):
+            try:
+                resolved = candidate.resolve()
+                if not resolved.is_file():
+                    continue
+            except OSError:
+                continue
+            if not resolved.is_relative_to(workspace_root):
+                logger.warning(
+                    "skip AGENTS.md pointing outside the workspace: %s -> %s",
+                    candidate,
+                    resolved,
+                )
+                continue
+            fd = PromptBuilder._open_no_follow(workspace_root, resolved)
+            if fd is None:
+                logger.warning("skip AGENTS.md reached through a link: %s", resolved)
+                continue
+            try:
+                with os.fdopen(fd, "rb") as handle:
+                    raw = handle.read(_MAX_AGENTS_MD_BYTES + 1)
+            except OSError as exc:
+                logger.warning("failed to read AGENTS.md at %s: %s", resolved, exc)
+                continue
+            if len(raw) > _MAX_AGENTS_MD_BYTES:
+                logger.warning(
+                    "AGENTS.md at %s is larger than %d bytes and was truncated",
+                    resolved,
+                    _MAX_AGENTS_MD_BYTES,
+                )
+                raw = raw[:_MAX_AGENTS_MD_BYTES]
+            try:
+                content = raw.decode("utf-8", errors="ignore").strip()
+            except UnicodeDecodeError as exc:
+                logger.warning("AGENTS.md at %s is not valid utf-8: %s", resolved, exc)
+                continue
+            return content
+        return None
+
+    @staticmethod
     def _build_agents_md(
         *,
         user_workspace: Path | None,
@@ -775,27 +868,16 @@ class PromptBuilder:
                 segments.append(
                     PromptBuilder._wrap_context_agents_md(content, source=source)
                 )
-        candidates = []
         if user_workspace is not None:
-            candidates.append(
-                ("workspace", Path(user_workspace) / ".agents" / "AGENTS.md")
+            workspace_content = PromptBuilder._read_workspace_agents_md(
+                Path(user_workspace)
             )
-        for source, path in candidates:
-            try:
-                if not path.is_file():
-                    continue
-                content = path.read_text(encoding="utf-8").strip()
-            except OSError as exc:
-                logger.warning("failed to read AGENTS.md at %s: %s", path, exc)
-                continue
-            except UnicodeDecodeError as exc:
-                logger.warning("AGENTS.md at %s is not valid utf-8: %s", path, exc)
-                continue
-            if not content:
-                continue
-            segments.append(
-                PromptBuilder._wrap_context_agents_md(content, source=source)
-            )
+            if workspace_content:
+                segments.append(
+                    PromptBuilder._wrap_context_agents_md(
+                        workspace_content, source="workspace"
+                    )
+                )
         return "\n\n".join(segments)
 
     @staticmethod

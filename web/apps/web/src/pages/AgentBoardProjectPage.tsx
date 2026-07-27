@@ -3,7 +3,9 @@ import { CenterPanel } from "@/components/layout/CenterPanel"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
+import { deleteProjectSession } from "@/lib/project-conversation"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
+import { toast } from "sonner"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import {
   FactoryWorkspaceSidebar,
@@ -68,6 +70,7 @@ import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project
 // ── Types & API ────────────────────────────────────────────────────────────
 
 const API = "/api/agent-board"
+const APP_DEV_SOLUTION_ID = "app-dev"
 const PROJECT_BRIDGE_KEY_PREFIX = "agent-board-project-session-init"
 const MonacoCodeView = lazy(async () => ({
   default: (await import("@/components/preview/MonacoCodeView")).MonacoCodeView,
@@ -189,7 +192,14 @@ async function fetchProjectPublishedApps(projectId: string): Promise<PublishedAp
 
 async function registerSession(
   projectId: string,
-  payload: { session_id: string; session_type: string; label: string; solution_id: string; biz_role_id: string },
+  payload: {
+    session_id: string
+    session_type: string
+    label: string
+    solution_id: string
+    biz_role_id: string
+    workspace_mode?: "shared_workspace" | "git_worktree"
+  },
 ): Promise<AgentBoardSession> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
     method: "POST",
@@ -826,7 +836,10 @@ function ChatPanel({
   )
 
   const createConversation = useCallback(
-    async (targetProjectId = projectId) => {
+    async (
+      targetProjectId = projectId,
+      workspaceMode: "shared_workspace" | "git_worktree" = "shared_workspace",
+    ) => {
       const solutionId = "app-dev"
       const bizRoleId = "default"
       setCreatingType(bizRoleId)
@@ -853,13 +866,23 @@ function ChatPanel({
           biz_role_id: bizRoleId,
           is_persistent: true,
         })
-        await registerSession(targetProjectId, {
-          session_id: sessionId,
-          session_type: "conversation",
-          label: "新对话",
-          solution_id: solutionId,
-          biz_role_id: bizRoleId,
-        })
+        try {
+          await registerSession(targetProjectId, {
+            session_id: sessionId,
+            session_type: "conversation",
+            label: "新对话",
+            solution_id: solutionId,
+            biz_role_id: bizRoleId,
+            workspace_mode: workspaceMode,
+          })
+        } catch (error) {
+          // 关联项目失败时删掉刚建的空会话，否则每次重试都会留下一个孤立草稿。
+          await useSessionStore
+            .getState()
+            .deleteSession(sessionId, { deleteWorkspace: true })
+            .catch(() => undefined)
+          throw error
+        }
         queryClient.setQueryData<AgentBoardSession[]>(["agent-board", "sessions", targetProjectId], (prev) => {
           const current = prev ?? []
           const newItem: AgentBoardSession = {
@@ -899,17 +922,15 @@ function ChatPanel({
   const removeSession = useCallback(
     async (targetProjectId: string, sessionId: string) => {
       try {
-        const response = await apiFetchResponse(
-          `${API}/projects/${targetProjectId}/sessions/${sessionId}`,
-          { method: "DELETE" },
-        )
-        if (!response.ok) return
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
-        if (targetProjectId === projectId && activeSessionId === sessionId) {
-          setActiveSessionId(null)
-        }
-      } catch {
-        // Keep the conversation visible when the unlink request fails.
+        await deleteProjectSession(Number(targetProjectId), sessionId)
+      } catch (error) {
+        // 删除失败（例如对话还在运行）时保留对话，并把后端给的原因告诉用户。
+        toast.error(error instanceof Error ? error.message : "删除对话失败")
+        return
+      }
+      void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
+      if (targetProjectId === projectId && activeSessionId === sessionId) {
+        setActiveSessionId(null)
       }
     },
     [activeSessionId, projectId, queryClient, setActiveSessionId],
@@ -984,8 +1005,11 @@ function ChatPanel({
           collapsed={!showLeftPanel}
           creatingConversation={Boolean(creatingType)}
           onToggle={() => setShowLeftPanel((value) => !value)}
-          onCreateConversation={(targetProjectId) => {
-            return createConversation(String(targetProjectId))
+          onCreateConversation={(targetProjectId, workspaceMode) => {
+            return createConversation(String(targetProjectId), workspaceMode)
+          }}
+          onSelectDraft={(draftSessionId) => {
+            navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${draftSessionId}`)
           }}
           onSelectSession={(targetProjectId, sessionId) => {
             if (targetProjectId === Number(projectId)) {

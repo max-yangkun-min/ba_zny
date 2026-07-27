@@ -616,6 +616,458 @@ def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> No
     assert response.json()[0]["label"] == "新的对话名称"
 
 
+def test_register_project_session_can_create_and_remove_git_worktree(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "git-project"
+    project_dir.mkdir(parents=True)
+    import subprocess
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(project_dir), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (project_dir / "app.txt").write_text("one", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    engine.session_manager.index.create(
+        session_id="worktree-session",
+        intent="worktree",
+        user_id="u1",
+        is_persistent=True,
+    )
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Git Project",
+        description="",
+        workspace_path="/root/git-project",
+        create_mode="local",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": "worktree-session",
+            "session_type": "conversation",
+            "label": "worktree",
+            "workspace_mode": "git_worktree",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    session = engine.session_manager.index.get("worktree-session")
+    assert session is not None and session.workspace_path is not None
+    assert session.workspace_path.startswith(
+        f"/root/.blade/worktrees/{project.id}/sessions/"
+    )
+    worktree_root = engine.session_manager.sandbox_workspace_for_session(
+        "worktree-session"
+    )
+    assert (worktree_root / "app.txt").read_text(encoding="utf-8") == "one"
+
+    removed = client.delete(
+        f"/api/agent-board/projects/{project.id}/sessions/worktree-session",
+        headers=_auth(),
+    )
+    assert removed.status_code == 200
+    assert not worktree_root.exists()
+    # 删除对话本身，但项目文件夹里的文件保持不变。
+    assert engine.session_manager.index.get("worktree-session") is None
+    assert (project_dir / "app.txt").read_text(encoding="utf-8") == "one"
+
+
+def test_delete_project_cleans_linked_session_worktrees(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "git-project-delete"
+    project_dir.mkdir(parents=True)
+    import subprocess
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(project_dir), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (project_dir / "app.txt").write_text("one", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    engine.session_manager.index.create(
+        session_id="worktree-session-delete",
+        intent="worktree",
+        user_id="u1",
+        is_persistent=True,
+    )
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Git Project Delete",
+        description="",
+        workspace_path="/root/git-project-delete",
+        create_mode="local",
+    )
+    registered = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": "worktree-session-delete",
+            "session_type": "conversation",
+            "label": "worktree",
+            "workspace_mode": "git_worktree",
+        },
+    )
+    assert registered.status_code == 200, registered.text
+    worktree_root = engine.session_manager.sandbox_workspace_for_session(
+        "worktree-session-delete"
+    )
+    assert worktree_root.exists()
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert not worktree_root.exists()
+    assert "worktree-session-delete" not in git("worktree", "list")
+
+
+def test_remove_project_session_deletes_conversation_and_keeps_files(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "shared-project"
+    project_dir.mkdir(parents=True)
+    (project_dir / "app.txt").write_text("kept", encoding="utf-8")
+    project = store.create(
+        user_id="u1",
+        name="Shared Project",
+        description="",
+        workspace_path="/root/shared-project",
+        create_mode="local",
+    )
+    session_id = engine.create_session("共用工作区对话", user_id="u1")
+    registered = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": session_id,
+            "session_type": "conversation",
+            "label": "对话",
+        },
+    )
+    assert registered.status_code == 200, registered.text
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}/sessions/{session_id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert engine.session_manager.index.get(session_id) is None
+    assert store.list_sessions(project.id) == []
+    assert (project_dir / "app.txt").read_text(encoding="utf-8") == "kept"
+
+
+def test_remove_project_session_restores_link_when_deletion_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    user_home = engine.session_manager.local_user_home("u1")
+    (user_home / "rollback-project").mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Rollback Project",
+        description="",
+        workspace_path="/root/rollback-project",
+        create_mode="local",
+    )
+    session_id = engine.create_session("对话", user_id="u1")
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="对话",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    async def fail_delete(_session_id: str) -> bool:
+        raise RuntimeError("runtime cleanup failed")
+
+    monkeypatch.setattr(engine, "delete_session_async", fail_delete)
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}/sessions/{session_id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 500
+    assert store.get_by_session(session_id) == project
+    assert engine.session_manager.index.get(session_id) is not None
+
+
+def test_remove_project_session_rejects_running_conversation(tmp_path: Path) -> None:
+    from blade_agent.host.sessions import SessionStatus
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    user_home = engine.session_manager.local_user_home("u1")
+    (user_home / "busy-project").mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Busy Project",
+        description="",
+        workspace_path="/root/busy-project",
+        create_mode="local",
+    )
+    session_id = engine.create_session("运行中的对话", user_id="u1")
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="对话",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+    engine.session_manager.index.update_status(session_id, SessionStatus.RUNNING)
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}/sessions/{session_id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 409
+    assert engine.session_manager.index.get(session_id) is not None
+
+    deleted = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert deleted.status_code == 409
+    assert store.get_for_user(project.id, "u1") is not None
+
+
+def test_remove_project_session_keeps_link_when_changes_cannot_be_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host.agent_board.task_workspace import WorktreeChangesAtRisk
+
+    client = _make_client(tmp_path)
+    store = get_agent_board_store()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "at-risk-project"
+    project_dir.mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="At Risk",
+        description="",
+        workspace_path="/root/at-risk-project",
+        create_mode="local",
+    )
+    engine.session_manager.index.create(
+        session_id="at-risk-session",
+        intent="worktree",
+        user_id="u1",
+        is_persistent=True,
+        workspace_path=f"/root/.blade/worktrees/{project.id}/sessions/abcd1234",
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id="at-risk-session",
+        session_type="conversation",
+        label="worktree",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    def refuse_preserve(*_args: object, **_kwargs: object) -> None:
+        raise WorktreeChangesAtRisk("未提交的修改无法自动保存")
+
+    monkeypatch.setattr(
+        agent_board_routes, "preserve_session_worktree_changes", refuse_preserve
+    )
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}/sessions/at-risk-session",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 409
+    assert store.get_by_session("at-risk-session") == project
+
+    deleted = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert deleted.status_code == 409
+    assert store.get_for_user(project.id, "u1") is not None
+    assert engine.session_manager.index.get("at-risk-session") is not None
+
+
+def test_delete_project_keeps_all_worktrees_when_one_cannot_be_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host.agent_board.task_workspace import WorktreeChangesAtRisk
+
+    client = _make_client(tmp_path)
+    store = get_agent_board_store()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    project_dir = user_home / "multi-worktree"
+    project_dir.mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Multi Worktree",
+        description="",
+        workspace_path="/root/multi-worktree",
+        create_mode="local",
+    )
+    for index, session_id in enumerate(("first-session", "second-session")):
+        engine.session_manager.index.create(
+            session_id=session_id,
+            intent="worktree",
+            user_id="u1",
+            is_persistent=True,
+            workspace_path=(
+                f"/root/.blade/worktrees/{project.id}/sessions/short{index}"
+            ),
+        )
+        store.add_session(
+            project_id=project.id,
+            session_id=session_id,
+            session_type="conversation",
+            label=session_id,
+            solution_id="app-dev",
+            biz_role_id="default",
+        )
+    cleaned: list[str] = []
+
+    def preserve(workspace_path: str, **_kwargs: object) -> None:
+        if workspace_path.endswith("short1"):
+            raise WorktreeChangesAtRisk("未提交的修改无法自动保存")
+
+    monkeypatch.setattr(
+        agent_board_routes, "preserve_session_worktree_changes", preserve
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "cleanup_session_worktree",
+        lambda workspace_path, **_kwargs: bool(cleaned.append(workspace_path)),
+    )
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 409
+    # 任何一个工作区救不回来时，一个都不能删。
+    assert cleaned == []
+    assert store.get_for_user(project.id, "u1") is not None
+    assert engine.session_manager.index.get("first-session") is not None
+
+
+def test_register_project_session_uses_shared_project_workspace_by_default(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    engine.session_manager.index.create(
+        session_id="shared-session",
+        intent="shared",
+        user_id="u1",
+        is_persistent=True,
+    )
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Shared Project",
+        description="",
+        workspace_path="/root/shared-project",
+        create_mode="local",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": "shared-session",
+            "session_type": "conversation",
+            "label": "shared",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["workspace_mode"] == "shared_workspace"
+    assert engine.session_manager.index.get("shared-session").workspace_path is None
+    assert engine.session_manager.workspace_display_path("shared-session") == (
+        "/root/shared-project"
+    )
+
+
+def test_register_project_session_rejects_unknown_workspace_mode(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    get_engine().session_manager.index.create(
+        session_id="bad-mode",
+        intent="bad",
+        user_id="u1",
+        is_persistent=True,
+    )
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Bad Mode",
+        description="",
+        workspace_path="/root/bad-mode",
+        create_mode="local",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": "bad-mode",
+            "session_type": "conversation",
+            "label": "bad",
+            "workspace_mode": "magic",
+        },
+    )
+
+    assert response.status_code == 422
+    assert get_agent_board_store().get_by_session("bad-mode") is None
+
+
 def test_register_project_session_rejects_existing_project(
     tmp_path: Path,
 ) -> None:
@@ -662,6 +1114,84 @@ def test_register_project_session_rejects_existing_project(
 
     assert response.status_code == 409
     assert store.get_by_session("linked-session") == first
+
+
+def test_list_factory_drafts_excludes_linked_headless_and_other_users(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    index = engine.session_manager.index
+    index.create(
+        session_id="visible-draft",
+        intent="客户管理系统",
+        user_id="u1",
+        solution_id="app-dev",
+        biz_role_id="default",
+        is_persistent=True,
+    )
+    index.create(
+        session_id="linked-draft",
+        intent="已保存项目",
+        user_id="u1",
+        solution_id="app-dev",
+        biz_role_id="default",
+        is_persistent=True,
+    )
+    index.create(
+        session_id="headless-draft",
+        intent="后台会话",
+        user_id="u1",
+        solution_id="app-dev",
+        biz_role_id="default",
+        is_persistent=True,
+        is_headless=True,
+    )
+    index.create(
+        session_id="other-user-draft",
+        intent="其他用户草稿",
+        user_id="u2",
+        solution_id="app-dev",
+        biz_role_id="default",
+        is_persistent=True,
+    )
+    index.create(
+        session_id="general-chat",
+        intent="普通聊天",
+        user_id="u1",
+        solution_id="general-chat",
+        biz_role_id="default",
+        is_persistent=True,
+    )
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="Saved Project",
+        description="",
+        workspace_path="/root/saved-project",
+        create_mode="local",
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id="linked-draft",
+        session_type="coding",
+        label="linked",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    response = client.get("/api/agent-board/drafts", headers=_auth())
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "session_id": "visible-draft",
+            "session_type": "draft",
+            "label": "客户管理系统",
+            "biz_role_id": "default",
+            "created_at": index.get("visible-draft").updated_at.isoformat(),
+        }
+    ]
 
 
 def test_create_task_rejects_origin_session_from_another_project(

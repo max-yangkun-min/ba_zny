@@ -572,6 +572,9 @@ def _import_from_tar(
             solution_id=bs.get("solution_id", ""),
             biz_role_id=bs.get("biz_role_id", ""),
         )
+        # 导入的会话共用项目文件夹，必须清掉建会话时写入的独立 workspace 路径，
+        # 否则它会盖过项目路径，打开会话看到的是空目录。
+        engine.session_manager.clear_standalone_workspace_path(new_sid)
         imported_session_count += 1
 
     # 6. Import tasks (ID remap)

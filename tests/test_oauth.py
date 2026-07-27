@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 import pytest
 
 from blade_agent.server import auth_setup as auth_setup_module
@@ -245,6 +245,45 @@ def test_callback_hides_internal_error_details(client) -> None:
 
     assert callback_response.status_code == 500
     assert callback_response.json() == {"detail": "bad authorization code"}
+
+
+@pytest.mark.asyncio
+async def test_authenticate_request_passes_central_session_client(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_authenticate_request(*args, session_client=None, **kwargs):
+        captured.update(kwargs)
+        captured["session_client"] = session_client
+        return None
+
+    monkeypatch.setattr(
+        auth_setup_module,
+        "sdk_authenticate_request",
+        fake_authenticate_request,
+    )
+    auth_setup_module.init_auth(UserDB(Path("/tmp/test-central-session-client.db")))
+    auth = auth_setup_module.get_auth()
+    expected_session_client = object()
+    auth._session = expected_session_client
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/auth/me",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("testclient", 50000),
+            "headers": [],
+            "query_string": b"",
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth_setup_module.authenticate_request(request)
+
+    assert exc_info.value.status_code == 401
+    assert captured["pat_manager"] is auth._pat
+    assert captured["session_client"] is expected_session_client
 
 
 @pytest.mark.asyncio

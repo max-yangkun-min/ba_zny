@@ -126,13 +126,43 @@ def test_agents_md_workspace_is_appended_with_sandbox(
 def test_agents_md_workspace_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     workspace = tmp_path / "ws"
-    (workspace / ".agents").mkdir(parents=True)
-    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace)
     assert '<agents-md source="workspace">' in prompt
     assert "WS_BODY" in prompt
     assert '<agents-md source="home">' not in prompt
+
+
+def test_agents_md_workspace_root_wins_over_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    workspace = tmp_path / "ws"
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / "AGENTS.md").write_text("ROOT_BODY", encoding="utf-8")
+    (workspace / ".agents" / "AGENTS.md").write_text(
+        "LEGACY_BODY", encoding="utf-8"
+    )
+
+    prompt = _build(user_workspace=workspace)
+    assert "ROOT_BODY" in prompt
+    assert "LEGACY_BODY" not in prompt
+
+
+def test_agents_md_workspace_falls_back_to_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    workspace = tmp_path / "ws"
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / ".agents" / "AGENTS.md").write_text(
+        "LEGACY_BODY", encoding="utf-8"
+    )
+
+    prompt = _build(user_workspace=workspace)
+    assert "LEGACY_BODY" in prompt
 
 
 def test_agents_md_both_present_home_first(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import shutil
 import subprocess
@@ -12,9 +13,13 @@ import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
+
 _REPO_LOCKS: dict[str, threading.Lock] = {}
 _REPO_LOCKS_GUARD = threading.Lock()
 _CONFLICT_STATUSES = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+_SESSION_WORKTREE_DIR_NAME = "sessions"
 
 
 @dataclass(frozen=True)
@@ -61,13 +66,19 @@ class TaskWorkspace:
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    # 平台侧的仓库维护操作一律不执行仓库自带的钩子：钩子由项目内容决定，
+    # 不能在服务端进程里运行（`worktree add` 也会触发 post-checkout）。
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(cwd), "-c", "core.hooksPath=/dev/null", *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # 超时按普通 Git 失败处理，调用方的错误分支才能接住并做清理。
+        raise RuntimeError("Git 操作超时，请稍后重试") from exc
     if check and result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or "Git 操作失败"
         raise RuntimeError(detail)
@@ -186,6 +197,235 @@ def prepare_task_workspace(
         repo_identity=repo_identity,
         changes_already_applied=False,
     )
+
+
+def prepare_session_worktree(
+    *,
+    user_home: Path,
+    project_workspace: Path,
+    visible_project_workspace: str,
+    project_id: int,
+    session_id: str,
+) -> TaskWorkspace:
+    """Create an isolated Git worktree for a foreground project session."""
+    repo_text = _git(project_workspace, "rev-parse", "--show-toplevel", check=False)
+    if not repo_text:
+        raise RuntimeError("当前项目没有使用 Git，不能创建独立工作区")
+    repo_root = Path(repo_text).resolve()
+    try:
+        relative = project_workspace.resolve().relative_to(repo_root)
+    except ValueError as exc:
+        raise RuntimeError("项目文件夹不在 Git 仓库内") from exc
+    base_commit = _git(repo_root, "rev-parse", "--verify", "HEAD", check=False)
+    if not base_commit:
+        raise RuntimeError("Git 仓库还没有提交，不能创建独立工作区")
+
+    common_dir_text = _git(repo_root, "rev-parse", "--git-common-dir")
+    common_dir = Path(common_dir_text)
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    repo_identity = hashlib.sha256(
+        _runtime_path(common_dir, user_home).encode("utf-8")
+    ).hexdigest()
+    short_id = base64.b32encode(secrets.token_bytes(5)).decode("ascii").lower()[:8]
+    worktree_root = (
+        user_home
+        / ".blade"
+        / "worktrees"
+        / str(project_id)
+        / _SESSION_WORKTREE_DIR_NAME
+        / short_id
+    )
+    safe_session_id = "".join(
+        character if character.isalnum() or character in "-_" else "-"
+        for character in session_id
+    )[:48]
+    branch = f"blade/session/{safe_session_id}-{short_id}"
+    worktree_root.parent.mkdir(parents=True, exist_ok=True)
+    with _repo_lock(repo_identity):
+        try:
+            _git(
+                repo_root,
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(worktree_root),
+                base_commit,
+            )
+        except RuntimeError:
+            # 创建失败（含超时被杀）时 Git 可能已经写了一半：目录、注册项和
+            # 分支都要收干净，否则每次重试都留下一个残缺工作区。
+            _discard_partial_worktree(repo_root, worktree_root, branch)
+            raise
+    visible_root = f"/root/.blade/worktrees/{project_id}/sessions/{short_id}"
+    visible_workspace = (
+        visible_root if relative == Path(".") else f"{visible_root}/{relative.as_posix()}"
+    )
+    return TaskWorkspace(
+        mode="git_worktree",
+        workspace_path=visible_workspace,
+        serial_reason="",
+        project_workspace_path=visible_project_workspace,
+        repo_root=_runtime_path(repo_root, user_home),
+        worktree_root=visible_root,
+        branch=branch,
+        base_sha=base_commit,
+        short_id=short_id,
+        repo_identity=repo_identity,
+        changes_already_applied=False,
+    )
+
+
+class WorktreeChangesAtRisk(RuntimeError):
+    """Raised when pending edits cannot be saved, so removal must not continue."""
+
+
+def _snapshot_dirty_worktree(worktree_root: Path) -> bool:
+    """Commit pending edits onto the retained branch so removal never loses work.
+
+    Returns False when edits are still uncommitted, so the caller keeps the
+    directory instead of deleting work that cannot be recovered. Repository
+    hooks and signing stay off: they are project-controlled programs and must
+    not run in the server process.
+    """
+    if not worktree_root.exists():
+        return True
+    if not _git(worktree_root, "status", "--porcelain", "--untracked-files=all"):
+        return True
+    _git(worktree_root, "add", "--all", check=False)
+    _git(
+        worktree_root,
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Blade",
+        "-c",
+        "user.email=blade@localhost",
+        "commit",
+        "--no-verify",
+        "--no-gpg-sign",
+        "-m",
+        "保存移除对话前的未提交修改",
+        check=False,
+    )
+    return not _git(worktree_root, "status", "--porcelain", "--untracked-files=all")
+
+
+def _discard_partial_worktree(repo_root: Path, worktree_root: Path, branch: str) -> None:
+    """Clean up a worktree whose creation failed halfway."""
+    _git(
+        repo_root,
+        "worktree",
+        "remove",
+        "--force",
+        "--force",
+        str(worktree_root),
+        check=False,
+    )
+    _git(repo_root, "worktree", "prune", check=False)
+    if worktree_root.exists():
+        shutil.rmtree(worktree_root, ignore_errors=True)
+    _git(repo_root, "branch", "-D", branch, check=False)
+
+
+def _session_worktree_root(
+    workspace_path: str,
+    *,
+    project_id: int,
+    user_home: Path,
+) -> Path | None:
+    """Resolve the platform-created worktree root, or None for other workspaces."""
+    prefix = f"/root/.blade/worktrees/{project_id}/sessions/"
+    if not workspace_path.startswith(prefix):
+        return None
+    short_id = workspace_path.removeprefix(prefix).split("/", 1)[0]
+    if not short_id:
+        return None
+    worktree_root = (
+        user_home
+        / ".blade"
+        / "worktrees"
+        / str(project_id)
+        / _SESSION_WORKTREE_DIR_NAME
+        / short_id
+    ).resolve()
+    allowed_parent = (
+        user_home / ".blade" / "worktrees" / str(project_id) / _SESSION_WORKTREE_DIR_NAME
+    ).resolve()
+    if not worktree_root.is_relative_to(allowed_parent):
+        return None
+    return worktree_root
+
+
+def is_platform_session_worktree(workspace_path: str, *, project_id: int) -> bool:
+    """Whether this workspace is a worktree the platform created for a session."""
+    return workspace_path.startswith(f"/root/.blade/worktrees/{project_id}/sessions/")
+
+
+def preserve_session_worktree_changes(
+    workspace_path: str,
+    *,
+    project_id: int,
+    user_home: Path,
+) -> None:
+    """Commit pending edits so a later removal cannot lose them.
+
+    Callers that remove several worktrees run this for all of them first, so a
+    worktree that cannot be saved stops the whole operation before anything is
+    deleted.
+    """
+    worktree_root = _session_worktree_root(
+        workspace_path, project_id=project_id, user_home=user_home
+    )
+    if worktree_root is None:
+        return
+    if _snapshot_dirty_worktree(worktree_root):
+        return
+    logger.warning(
+        "keep session worktree: uncommitted changes could not be saved: %s",
+        worktree_root,
+    )
+    raise WorktreeChangesAtRisk(
+        "这个对话的独立工作区还有未提交的修改，系统无法自动保存，"
+        "请先在对话里提交这些修改再移除。"
+    )
+
+
+def cleanup_session_worktree(
+    workspace_path: str,
+    *,
+    project_id: int,
+    project_workspace: Path,
+    user_home: Path,
+) -> bool:
+    """Remove a platform-created foreground-session worktree, keeping its branch."""
+    worktree_root = _session_worktree_root(
+        workspace_path, project_id=project_id, user_home=user_home
+    )
+    if worktree_root is None:
+        return False
+    repo_text = _git(project_workspace, "rev-parse", "--show-toplevel", check=False)
+    if not repo_text:
+        return False
+    repo_root = Path(repo_text).resolve()
+    preserve_session_worktree_changes(
+        workspace_path, project_id=project_id, user_home=user_home
+    )
+    # 双 --force 才能移除被 lock 的 worktree，否则注册项会留在仓库里。
+    _git(
+        repo_root,
+        "worktree",
+        "remove",
+        "--force",
+        "--force",
+        str(worktree_root),
+        check=False,
+    )
+    _git(repo_root, "worktree", "prune", check=False)
+    if worktree_root.exists():
+        shutil.rmtree(worktree_root)
+    return True
 
 
 def validate_task_handoff(
@@ -349,6 +589,9 @@ def cleanup_orphan_task_worktrees(
     }
     cleaned = 0
     for child in parent.iterdir():
+        # sessions/ 放的是前台会话的独立工作区，不是任务工作区，绝不能当孤儿删掉。
+        if child.name == _SESSION_WORKTREE_DIR_NAME:
+            continue
         resolved = child.resolve()
         if not child.is_dir() or resolved in known:
             continue

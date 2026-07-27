@@ -225,6 +225,7 @@ def _session_to_dict(
         "shared": session.shared,
         "memory_enabled": bool(getattr(session, "memory_enabled", True)),
         "is_persistent": bool(getattr(session, "is_persistent", False)),
+        "is_headless": bool(getattr(session, "is_headless", False)),
         "primary_skill_id": getattr(session, "primary_skill_id", None),
         "bound_skill_id": getattr(session, "bound_skill_id", None),
         "replay_state": getattr(session, "replay_state", None),

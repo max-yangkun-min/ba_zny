@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 
 const API = "/api/agent-board"
@@ -42,11 +43,16 @@ export interface SidebarSession {
 interface FactoryWorkspaceSidebarProps {
   currentProject: SidebarProject | null
   currentSessions: SidebarSession[]
+  drafts?: SidebarSession[]
   activeSessionId: string | null
   collapsed: boolean
   creatingConversation: boolean
   onToggle: () => void
-  onCreateConversation: (projectId: number) => void | Promise<void>
+  onCreateConversation: (
+    projectId: number,
+    workspaceMode?: "shared_workspace" | "git_worktree",
+  ) => void | Promise<void>
+  onSelectDraft?: (sessionId: string) => void
   onSelectSession: (projectId: number, sessionId: string) => void
   onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
   onRemoveSession: (projectId: number, sessionId: string) => void
@@ -64,6 +70,12 @@ async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]
   return response.json()
 }
 
+async function fetchFactoryDrafts(): Promise<SidebarSession[]> {
+  const response = await apiFetchResponse(`${API}/drafts`)
+  if (!response.ok) return []
+  return response.json()
+}
+
 function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
@@ -75,11 +87,13 @@ function sessionIsVisible(session: SidebarSession) {
 export function FactoryWorkspaceSidebar({
   currentProject,
   currentSessions,
+  drafts = [],
   activeSessionId,
   collapsed,
   creatingConversation,
   onToggle,
   onCreateConversation,
+  onSelectDraft,
   onSelectSession,
   onRenameSession,
   onRemoveSession,
@@ -89,6 +103,7 @@ export function FactoryWorkspaceSidebar({
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(
     () => new Set(currentProject ? [currentProject.id] : []),
   )
+  const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
@@ -97,11 +112,28 @@ export function FactoryWorkspaceSidebar({
   const [sessionTitleDraft, setSessionTitleDraft] = useState("")
   const [sessionTitleSaving, setSessionTitleSaving] = useState(false)
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
+  const [workspaceChoiceProject, setWorkspaceChoiceProject] = useState<SidebarProject | null>(null)
+  const [workspaceCreatingMode, setWorkspaceCreatingMode] = useState<
+    "shared_workspace" | "git_worktree" | null
+  >(null)
+  const [workspaceCreateError, setWorkspaceCreateError] = useState("")
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
     queryFn: fetchProjects,
   })
+  const draftsQuery = useQuery({
+    queryKey: ["agent-board", "drafts"],
+    queryFn: fetchFactoryDrafts,
+    enabled: drafts.length === 0,
+  })
+  const visibleDrafts = useMemo(
+    () =>
+      (drafts.length > 0 ? drafts : (draftsQuery.data ?? []))
+        .slice()
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
+    [drafts, draftsQuery.data],
+  )
   const templatesQuery = useQuery({
     queryKey: ["app-dev", "templates"],
     queryFn: () => appDevTemplatesApi.list({ limit: 100 }),
@@ -209,11 +241,47 @@ export function FactoryWorkspaceSidebar({
     }
   }
 
+  const createConversationWithMode = async (
+    projectId: number,
+    workspaceMode: "shared_workspace" | "git_worktree",
+  ) => {
+    if (creatingProjectId !== null || creatingConversation) return
+    setCreatingProjectId(projectId)
+    setWorkspaceCreatingMode(workspaceMode)
+    setWorkspaceCreateError("")
+    try {
+      await onCreateConversation(projectId, workspaceMode)
+      setWorkspaceChoiceProject(null)
+    } catch (error) {
+      setWorkspaceCreateError(error instanceof Error ? error.message : "创建对话失败，请重试")
+    } finally {
+      setCreatingProjectId(null)
+      setWorkspaceCreatingMode(null)
+    }
+  }
+
   const createConversationForProject = async (projectId: number) => {
     if (creatingProjectId !== null || creatingConversation) return
     setCreatingProjectId(projectId)
     try {
-      await onCreateConversation(projectId)
+      const response = await apiFetchResponse(`${API}/projects/${projectId}/git/status`)
+      if (!response.ok) throw new Error("项目状态读取失败")
+      const status = (await response.json()) as {
+        is_git?: boolean
+        supports_worktree?: boolean
+      }
+      if (!status.is_git || status.supports_worktree === false) {
+        await onCreateConversation(projectId, "shared_workspace")
+        return
+      }
+      const project = projects.find((item) => item.id === projectId) ?? currentProject
+      if (project) {
+        setWorkspaceCreateError("")
+        setWorkspaceChoiceProject(project)
+      }
+    } catch (error) {
+      // 读取项目状态或建对话失败时必须让用户看到，否则点击后没有任何反馈。
+      toast.error(error instanceof Error ? error.message : "新建对话失败，请重试")
     } finally {
       setCreatingProjectId(null)
     }
@@ -335,6 +403,44 @@ export function FactoryWorkspaceSidebar({
             >
               <Plus size={14} />
             </button>
+          </div>
+        ) : null}
+
+        {!collapsed && visibleDrafts.length > 0 ? (
+          <div className="mb-3">
+            <button
+              type="button"
+              onClick={() => setDraftsExpanded((expanded) => !expanded)}
+              className="flex h-8 w-full items-center gap-1 px-2 text-left text-[11px] font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              title={draftsExpanded ? "收起草稿" : "展开草稿"}
+            >
+              {draftsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span>草稿</span>
+              <span className="ml-auto tabular-nums">{visibleDrafts.length}</span>
+            </button>
+            {draftsExpanded ? (
+              <div className="ml-[14px] max-h-48 overflow-y-auto border-l border-sidebar-border pl-3">
+                {visibleDrafts.map((draft) => {
+                  const active = draft.session_id === activeSessionId
+                  return (
+                    <button
+                      key={draft.session_id}
+                      type="button"
+                      onClick={() => onSelectDraft?.(draft.session_id)}
+                      className={`flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] ${
+                        active
+                          ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
+                          : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                      }`}
+                      title={getSessionTitle(draft)}
+                    >
+                      <MessageSquare size={12} className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -462,9 +568,15 @@ export function FactoryWorkspaceSidebar({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onRemoveSession(project.id, session.session_id)}
+                              onClick={() => {
+                                const confirmed = window.confirm(
+                                  `删除对话「${getSessionTitle(session)}」后不能恢复，项目文件不受影响。确认删除吗？`,
+                                )
+                                if (!confirmed) return
+                                onRemoveSession(project.id, session.session_id)
+                              }}
                               className="grid h-6 w-6 place-items-center rounded hover:bg-red-50 hover:text-red-600"
-                              title="从项目中移除"
+                              title="删除对话"
                             >
                               <Trash2 size={11} />
                             </button>
@@ -485,6 +597,84 @@ export function FactoryWorkspaceSidebar({
       <div className={`shrink-0 border-t border-sidebar-border p-2 ${collapsed ? "flex justify-center" : ""}`}>
         <SidebarUserFooter variant={collapsed ? "rail" : "expanded"} />
       </div>
+
+      {workspaceChoiceProject ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/45 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
+            <div className="mb-1 text-base font-bold">这次对话怎样修改项目文件？</div>
+            <p className="mb-4 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+              如果你熟悉 Git，可以让这次对话在独立分支中工作；如果不熟悉 Git，建议直接修改当前项目文件夹。
+            </p>
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={workspaceCreatingMode !== null}
+                className="w-full rounded-xl border border-blue-500/35 bg-blue-500/5 p-4 text-left hover:bg-blue-500/10 disabled:cursor-wait disabled:opacity-70"
+                onClick={() => {
+                  void createConversationWithMode(workspaceChoiceProject.id, "git_worktree")
+                }}
+              >
+                <span className="flex items-center gap-2 font-bold">
+                  {workspaceCreatingMode === "git_worktree" ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : null}
+                  使用 Git 独立分支
+                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                    适合熟悉 Git 的用户
+                  </span>
+                </span>
+                <span className="mt-2 block text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                  为这次对话创建独立分支，不直接改动当前项目。工作完成后，在项目仓库中发起合并申请（PR），由你或有权限的团队成员检查并合并到主分支。
+                </span>
+                <span className="mt-2 block text-xs font-medium text-blue-700">
+                  {workspaceCreatingMode === "git_worktree"
+                    ? "正在创建独立分支和工作区，通常需要 10–15 秒，请不要关闭页面…"
+                    : "创建通常需要 10–15 秒"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={workspaceCreatingMode !== null}
+                className="w-full rounded-xl border border-[hsl(var(--border))] p-4 text-left hover:bg-[hsl(var(--muted))] disabled:cursor-wait disabled:opacity-70"
+                onClick={() => {
+                  void createConversationWithMode(workspaceChoiceProject.id, "shared_workspace")
+                }}
+              >
+                <span className="flex items-center gap-2 font-bold">
+                  {workspaceCreatingMode === "shared_workspace" ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : null}
+                  直接修改当前项目文件夹
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                    不熟悉 Git 时推荐
+                  </span>
+                </span>
+                <span className="mt-2 block text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                  所有对话始终修改同一个文件夹，不需要创建分支或合并 PR。适合个人连续开发，但多个对话同时修改时可能互相影响。
+                </span>
+                {workspaceCreatingMode === "shared_workspace" ? (
+                  <span className="mt-2 block text-xs font-medium text-emerald-700">
+                    正在创建对话，请稍候…
+                  </span>
+                ) : null}
+              </button>
+            </div>
+            {workspaceCreateError ? (
+              <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                {workspaceCreateError}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              disabled={workspaceCreatingMode !== null}
+              className="mt-4 w-full rounded-lg px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] disabled:cursor-wait disabled:opacity-50"
+              onClick={() => setWorkspaceChoiceProject(null)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {searchOpen ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩点击关闭，关闭按钮提供键盘操作

@@ -9,6 +9,7 @@ import logging
 import re
 import shlex
 import shutil
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -26,9 +27,14 @@ from blade_agent.host.agent_board.models import (
 )
 from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
+    WorktreeChangesAtRisk,
     cleanup_orphan_task_worktrees,
+    cleanup_session_worktree,
     cleanup_task_workspace,
     enrich_task_handoff,
+    is_platform_session_worktree,
+    preserve_session_worktree_changes,
+    prepare_session_worktree,
     prepare_task_workspace,
     reopen_task_workspace,
     task_workspace_is_registered,
@@ -1355,6 +1361,72 @@ async def update_project(
     return asdict(project)
 
 
+_BUSY_SESSION_STATUSES = {"running", "streaming"}
+
+
+def _reject_busy_sessions(session_ids: list[str]) -> None:
+    """智能体还在跑时不能删工作区：它随时可能写入，删了就找不回来。"""
+    index = get_engine().session_manager.index
+    for session_id in session_ids:
+        session = index.get(session_id)
+        if session is not None and session.status.value in _BUSY_SESSION_STATUSES:
+            raise HTTPException(409, "这个对话还在运行，请先停止它再删除。")
+
+
+def _linked_session_workspace_paths(project_id: int, store) -> list[str]:
+    """Collect explicit workspace paths of linked sessions before they are deleted."""
+    index = get_engine().session_manager.index
+    paths: list[str] = []
+    for linked_session in store.list_sessions(project_id):
+        session = index.get(linked_session.session_id)
+        if session is not None and session.workspace_path:
+            paths.append(session.workspace_path)
+    return paths
+
+
+async def _cleanup_session_worktrees(
+    project,
+    workspace_paths: list[str],
+    user_id: str,
+) -> None:
+    if not workspace_paths:
+        return
+    runtime = project_runtime(project.id, user_id)
+    if runtime.runtime_type == "daemon" or runtime.host_home is None:
+        return
+    project_root = _resolve_dir_path(project.workspace_path, runtime.host_home).resolve()
+    # 先把所有工作区的未提交修改都保存下来，任何一个救不回来就整体中止，
+    # 避免删了一半之后再报错，留下指向已删目录的会话。
+    for workspace_path in workspace_paths:
+        try:
+            await asyncio.to_thread(
+                preserve_session_worktree_changes,
+                workspace_path,
+                project_id=project.id,
+                user_home=runtime.host_home,
+            )
+        except WorktreeChangesAtRisk as exc:
+            raise HTTPException(409, str(exc)) from exc
+    for workspace_path in workspace_paths:
+        removed = await asyncio.to_thread(
+            cleanup_session_worktree,
+            workspace_path,
+            project_id=project.id,
+            project_workspace=project_root,
+            user_home=runtime.host_home,
+        )
+        if not removed and is_platform_session_worktree(
+            workspace_path, project_id=project.id
+        ):
+            # 项目仓库已经不是有效的 Git 仓库，工作区清不掉；此时继续删记录
+            # 只会留下产品里再也看不到的目录，所以直接中止。
+            raise HTTPException(
+                409,
+                "项目的 Git 仓库已经不可用，无法清理这个对话的独立工作区，"
+                "请先修复项目仓库再重试。",
+            )
+
+
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
@@ -1363,7 +1435,25 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
         raise HTTPException(404, "项目不存在")
     user_home = _get_user_home_or_raise(user_id)
     validate_linked_sessions(project.id, store, get_engine(), user_id)
-    await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
+    _reject_busy_sessions(
+        [linked.session_id for linked in store.list_sessions(project.id)]
+    )
+    session_workspace_paths = _linked_session_workspace_paths(project.id, store)
+    # 先清理独立工作区：其中任何一个还有救不回来的修改，整个删除都应该中止，
+    # 此时项目和会话都还完整。
+    await _cleanup_session_worktrees(project, session_workspace_paths, user_id)
+    try:
+        await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
+    except HTTPException:
+        # 工作区已经删了但会话没删掉时，把这些会话的路径清空，让它们回落到
+        # 项目文件夹，而不是继续指向已经不存在的目录。
+        for linked in store.list_sessions(project.id):
+            with suppress(Exception):
+                get_engine().session_manager.clear_standalone_workspace_path(
+                    linked.session_id
+                )
+                get_engine().rebind_session_workspace(linked.session_id)
+        raise
     for task in store.list_tasks(project.id):
         try:
             workspace = TaskWorkspace.from_json(task.execution_json)
@@ -1381,12 +1471,32 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
 # ── project sessions ────────────────────────────────────────────────────────
 
 
+@router.get("/drafts")
+async def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    store = get_agent_board_store()
+    sessions = engine.list_sessions(user_id=user_id, solution_id=APP_DEV_SOLUTION_ID)
+    return [
+        {
+            "session_id": session.id,
+            "session_type": "draft",
+            "label": (session.intent or "").strip() or "未命名草稿",
+            "biz_role_id": session.biz_role_id or APP_DEV_DEFAULT_ROLE_ID,
+            "created_at": (session.updated_at or session.created_at).isoformat(),
+        }
+        for session in sessions
+        if not session.is_headless
+        and store.get_by_session_for_user(session.id, user_id) is None
+    ]
+
+
 class RegisterSessionRequest(BaseModel):
     session_id: str
     session_type: str  # "requirements" | "ui_design" | "coding"
     label: str = ""
     solution_id: str = ""
     biz_role_id: str = ""
+    workspace_mode: str = "shared_workspace"
 
 
 @router.get("/projects/{project_id}/sessions")
@@ -1403,6 +1513,15 @@ async def list_project_sessions(
         intent = (linked_session.intent or "").strip() if linked_session else ""
         if intent:
             data["label"] = intent
+        workspace_path = linked_session.workspace_path if linked_session else None
+        data["workspace_mode"] = (
+            "git_worktree"
+            if workspace_path
+            and workspace_path.startswith(
+                f"/root/.blade/worktrees/{project_id}/sessions/"
+            )
+            else "shared_workspace"
+        )
         result.append(data)
     return result
 
@@ -1433,8 +1552,30 @@ async def register_project_session(
     existing_project = store.get_by_session(session_id)
     if existing_project is not None:
         raise HTTPException(409, "会话已经加入其他软件工厂项目")
+    workspace_mode = req.workspace_mode.strip() or "shared_workspace"
+    if workspace_mode not in {"shared_workspace", "git_worktree"}:
+        raise HTTPException(422, "不支持的工作空间方式")
     old_workspace_path = linked_session.workspace_path
     from_path = get_engine().session_manager.workspace_display_path(session_id)
+    session_workspace: TaskWorkspace | None = None
+    if workspace_mode == "git_worktree":
+        if project_execution.runtime_type == "daemon":
+            raise HTTPException(422, "当前运行环境暂不支持独立工作区")
+        assert project_execution.host_home is not None
+        project_root = _resolve_dir_path(
+            project.workspace_path, project_execution.host_home
+        ).resolve()
+        try:
+            session_workspace = await asyncio.to_thread(
+                prepare_session_worktree,
+                user_home=project_execution.host_home,
+                project_workspace=project_root,
+                visible_project_workspace=project.workspace_path,
+                project_id=project.id,
+                session_id=session_id,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
     try:
         session = store.add_session(
             project_id,
@@ -1444,15 +1585,35 @@ async def register_project_session(
             req.solution_id,
             req.biz_role_id,
         )
-    except IntegrityError as exc:
-        raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
+    except Exception as exc:
+        # 任何入库失败都要回收刚创建的独立工作区，否则重试一次泄漏一个。
+        if session_workspace is not None and project_execution.host_home is not None:
+            with suppress(WorktreeChangesAtRisk):
+                await asyncio.to_thread(
+                    cleanup_session_worktree,
+                    session_workspace.workspace_path,
+                    project_id=project.id,
+                    project_workspace=project_root,
+                    user_home=project_execution.host_home,
+                )
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
+        logger.exception("failed to register project session: %s", session_id)
+        raise HTTPException(500, "加入项目失败") from exc
     engine = get_engine()
     try:
-        engine.session_manager.clear_standalone_workspace_path(session_id)
+        if session_workspace is None:
+            engine.session_manager.clear_standalone_workspace_path(session_id)
+            target_workspace_path = project.workspace_path
+        else:
+            engine.session_manager.index.update_workspace_path(
+                session_id, session_workspace.workspace_path
+            )
+            target_workspace_path = session_workspace.workspace_path
         engine.rebind_session_workspace(session_id)
         change = _workspace_change_entry(
             from_path=from_path,
-            to_path=project.workspace_path,
+            to_path=target_workspace_path,
             project=project,
             files_copied=0,
         )
@@ -1466,6 +1627,18 @@ async def register_project_session(
             old_workspace_path,
         )
         engine.rebind_session_workspace(session_id)
+        if session_workspace is not None and project_execution.host_home is not None:
+            project_root = _resolve_dir_path(
+                project.workspace_path, project_execution.host_home
+            ).resolve()
+            with suppress(WorktreeChangesAtRisk):
+                await asyncio.to_thread(
+                    cleanup_session_worktree,
+                    session_workspace.workspace_path,
+                    project_id=project.id,
+                    project_workspace=project_root,
+                    user_home=project_execution.host_home,
+                )
         raise
     try:
         await _notify_workspace_change(session_id, change)
@@ -1476,7 +1649,7 @@ async def register_project_session(
             session_id,
             project_id,
         )
-    return asdict(session)
+    return {**asdict(session), "workspace_mode": workspace_mode}
 
 
 @router.delete("/projects/{project_id}/sessions/{session_id}")
@@ -1487,11 +1660,43 @@ async def remove_project_session(
 ):
     project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
+    engine = get_engine()
+    linked_session = engine.session_manager.index.get(session_id)
+    workspace_path = linked_session.workspace_path if linked_session else None
+    linked_record = next(
+        (item for item in store.list_sessions(project_id) if item.session_id == session_id),
+        None,
+    )
+    if linked_record is None:
+        raise HTTPException(404, "会话不存在")
+    _reject_busy_sessions([session_id])
+    # 先清理独立工作区：修改救不回来时直接 409，关联关系保持不变。
+    await _cleanup_session_worktrees(
+        project,
+        [workspace_path] if workspace_path else [],
+        user_id,
+    )
     if not store.remove_session(project_id, session_id):
         raise HTTPException(404, "会话不存在")
-    get_engine().session_manager.update_workspace_path(
-        session_id, project.workspace_path
-    )
+    # 删除对话本身，项目文件夹里的文件保持不变。
+    try:
+        await engine.delete_session_async(session_id)
+    except Exception as exc:
+        logger.exception("failed to delete project conversation: %s", session_id)
+        # 会话没删掉就把它放回项目里，否则它会变成一个指向已删工作区、
+        # 在产品里既打不开也重试不了的孤儿草稿。
+        with suppress(Exception):
+            store.add_session(
+                project_id=project_id,
+                session_id=session_id,
+                session_type=linked_record.session_type,
+                label=linked_record.label,
+                solution_id=linked_record.solution_id,
+                biz_role_id=linked_record.biz_role_id,
+            )
+            engine.session_manager.clear_standalone_workspace_path(session_id)
+            engine.rebind_session_workspace(session_id)
+        raise HTTPException(500, "删除对话失败") from exc
     return {"ok": True}
 
 

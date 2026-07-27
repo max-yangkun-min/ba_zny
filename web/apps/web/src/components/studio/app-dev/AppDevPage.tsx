@@ -3,6 +3,7 @@ import {
   appDevTemplatesApi,
   getSocket,
   sessionsApi,
+  trackEvent,
   useSessionStore,
   type MessageContent,
 } from "@/agent"
@@ -15,6 +16,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
+import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
   ArrowUpRight,
   CalendarClock,
@@ -47,7 +49,7 @@ import {
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { toast } from "sonner"
-import { useLocation, useRoute } from "wouter"
+import { useLocation, useRoute, useSearch } from "wouter"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
@@ -80,6 +82,12 @@ interface AppDevProjectSession {
   solution_id: string
   biz_role_id: string
   created_at: string
+}
+
+interface AppDevDraft {
+  id: string
+  title: string
+  createdAt: string
 }
 
 interface AppDevProjectHistoryItem {
@@ -164,6 +172,18 @@ async function fetchProjectSessions(projectId: number): Promise<AppDevProjectSes
   return resp.json()
 }
 
+interface FactoryDraftSession {
+  session_id: string
+  label: string
+  created_at: string
+}
+
+async function fetchFactoryDrafts(): Promise<FactoryDraftSession[]> {
+  const resp = await apiFetchResponse(`${API}/drafts`)
+  if (!resp.ok) throw new Error("读取草稿失败")
+  return resp.json()
+}
+
 async function createAppDevProject(
   payload: {
     name: string
@@ -233,39 +253,6 @@ function projectPromptTitle(prompt: string) {
 function markFactorySessionInitializing(sessionId: string) {
   if (typeof window === "undefined") return
   localStorage.setItem(`factory-session-initializing:${sessionId}`, String(Date.now()))
-}
-
-async function createProjectConversation(projectId: number, prompt: string): Promise<string> {
-  const solutionId = APP_DEV_SOLUTION_ID
-  const bizRoleId = "default"
-  const title = projectPromptTitle(prompt)
-  const sessionResp = await apiFetchResponse("/api/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      intent: "",
-      solution_id: solutionId,
-      biz_role_id: bizRoleId,
-    }),
-  })
-  if (!sessionResp.ok) throw new Error("创建项目对话失败")
-  const { session_id: sessionId } = (await sessionResp.json()) as { session_id: string }
-  const registerResp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      session_id: sessionId,
-      session_type: "conversation",
-      label: title,
-      solution_id: solutionId,
-      biz_role_id: bizRoleId,
-    }),
-  })
-  if (!registerResp.ok) {
-    await sessionsApi.deleteSession(sessionId).catch(() => undefined)
-    throw new Error("关联项目对话失败")
-  }
-  return sessionId
 }
 
 async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
@@ -620,6 +607,8 @@ function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject)
 export function AppDevPage() {
   const [, navigate] = useLocation()
   const [isNewRoute] = useRoute("/projects/new")
+  const redirectedFromNew = new URLSearchParams(useSearch()).get("entry") === "new"
+  const entryTrackedRef = useRef(false)
   const [isProjectListRoute] = useRoute("/projects/list")
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
   const [, templateDetailParams] = useRoute("/projects/templates/:templateId")
@@ -659,11 +648,32 @@ export function AppDevPage() {
 
   useEffect(() => {
     clearActiveSession()
-  }, [clearActiveSession])
+    // /projects/new 会立刻重定向到 /projects，入口只在重定向之后记一次，
+    // 来源由重定向带上的 entry 参数还原，避免同一次访问被计成两条。
+    if (isNewRoute) return
+    // 页面内切换首页/项目/模板不算新的入口，只在进入软件工厂时记一次。
+    if (entryTrackedRef.current) return
+    entryTrackedRef.current = true
+    trackEvent("factory_entry_opened", {
+      source: redirectedFromNew
+        ? "new"
+        : isProjectListRoute
+          ? "list"
+          : isTemplateCenterRoute
+            ? "template"
+            : "default",
+    })
+  }, [
+    clearActiveSession,
+    isNewRoute,
+    isProjectListRoute,
+    isTemplateCenterRoute,
+    redirectedFromNew,
+  ])
 
   useEffect(() => {
     if (isNewRoute) {
-      navigate("/projects")
+      navigate("/projects?entry=new", { replace: true })
     }
   }, [isNewRoute, navigate])
 
@@ -800,6 +810,23 @@ export function AppDevPage() {
   }, [selectedTemplateId, templates])
 
   const projects = projectsQuery.data ?? []
+  // 草稿判定由后端 /drafts 给出（已排除加入项目的会话和后台会话），
+  // 前端不再按项目会话列表反推，避免加载期或某个项目请求失败时把项目对话误标成草稿。
+  const draftSessionsQuery = useQuery({
+    queryKey: ["agent-board", "drafts"],
+    queryFn: fetchFactoryDrafts,
+  })
+  const drafts = useMemo<AppDevDraft[]>(
+    () =>
+      (draftSessionsQuery.data ?? [])
+        .map((session) => ({
+          id: session.session_id,
+          title: session.label?.trim() || "未命名草稿",
+          createdAt: session.created_at,
+        }))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    [draftSessionsQuery.data],
+  )
   const taskQueries = useQueries({
     queries: projects.map((project) => ({
       queryKey: ["agent-board", "tasks", project.id],
@@ -1120,16 +1147,18 @@ export function AppDevPage() {
             active={factoryActiveSection}
             templates={templates}
             projects={projects}
+            drafts={drafts}
             projectHistoryItems={historyItemsByProjectId}
             favoriteProjects={favoriteProjects}
             onOpenProject={openProjectDefaultConversation}
+            onOpenDraft={(sessionId) => navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)}
             onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
             onOpenHome={openFactoryHome}
             onOpenProjects={openProjectsPage}
             onOpenTemplates={openTemplatesPage}
-            onCreateConversation={async (projectId) => {
+            onCreateConversation={async (projectId, workspaceMode = "shared_workspace") => {
               try {
-                const sessionId = await createProjectConversation(projectId, "")
+                const sessionId = await createProjectConversation(projectId, "", workspaceMode)
                 const now = new Date().toISOString()
                 useSessionStore.getState().registerCreatedSession(
                   {
@@ -1166,6 +1195,7 @@ export function AppDevPage() {
                 })
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : "创建项目对话失败")
+                throw error
               }
             }}
             onOpenSession={(projectId, sessionId) => navigate(`/p/${projectId}/chat/${sessionId}?focus=start`)}
@@ -1184,15 +1214,15 @@ export function AppDevPage() {
               )
             }}
             onRemoveSession={async (projectId, sessionId) => {
-              const response = await apiFetchResponse(
-                `${API}/projects/${projectId}/sessions/${sessionId}`,
-                { method: "DELETE" },
-              )
-              if (response.ok) {
-                await queryClient.invalidateQueries({
-                  queryKey: ["agent-board", "sessions", String(projectId)],
-                })
+              try {
+                await deleteProjectSession(projectId, sessionId)
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "删除对话失败")
+                return
               }
+              await queryClient.invalidateQueries({
+                queryKey: ["agent-board", "sessions", String(projectId)],
+              })
             }}
           >
           {detailTemplate ? (
@@ -1219,6 +1249,38 @@ export function AppDevPage() {
               templatesLoading={hubTemplatesQuery.isLoading}
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
+              drafts={drafts}
+              onOpenDraft={(sessionId) => {
+                trackEvent("factory_draft_resumed")
+                navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
+              }}
+              onSaveDraft={(sessionId) => {
+                // 是否真的保存成功由草稿页的项目关联查询确认。
+                getSocket().send(
+                  sessionId,
+                  "请把当前成果保存为一个长期维护的软件工厂项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",
+                  "executing",
+                )
+                navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
+              }}
+              onDeleteDraft={async (sessionId) => {
+                const draft = drafts.find((item) => item.id === sessionId)
+                const confirmed = window.confirm(
+                  `删除草稿「${draft?.title ?? "未命名草稿"}」会同时删除它的全部文件，且无法恢复。确认删除吗？`,
+                )
+                if (!confirmed) return
+                try {
+                  await useSessionStore
+                    .getState()
+                    .deleteSession(sessionId, { deleteWorkspace: true })
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "删除草稿失败")
+                  return
+                }
+                await queryClient.invalidateQueries({
+                  queryKey: ["agent-board", "drafts"],
+                })
+              }}
               tasksByProjectId={tasksByProjectId}
               onOpenProject={openProjectDefaultConversation}
               onOpenProjects={openProjectsPage}
@@ -1485,6 +1547,10 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading,
   templatesError,
   projects,
+  drafts,
+  onOpenDraft,
+  onSaveDraft,
+  onDeleteDraft,
   tasksByProjectId,
   onOpenProject,
   onOpenProjects,
@@ -1499,6 +1565,10 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading: boolean
   templatesError: boolean
   projects: AppDevProject[]
+  drafts: AppDevDraft[]
+  onOpenDraft: (sessionId: string) => void
+  onSaveDraft: (sessionId: string) => void
+  onDeleteDraft: (sessionId: string) => void | Promise<void>
   tasksByProjectId: Map<number, AppDevTask[]>
   onOpenProject: (projectId: number) => void
   onOpenProjects: () => void
@@ -1639,7 +1709,10 @@ function SoftwareFactoryTemplateCenter({
         <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2.5">
           <button
             type="button"
-            onClick={() => setWorkspaceImportMode("local")}
+            onClick={() => {
+              trackEvent("factory_work_started", { source: "folder" })
+              setWorkspaceImportMode("local")
+            }}
             className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
           >
             <FolderOpen size={15} />
@@ -1647,7 +1720,10 @@ function SoftwareFactoryTemplateCenter({
           </button>
           <button
             type="button"
-            onClick={() => setWorkspaceImportMode("git")}
+            onClick={() => {
+              trackEvent("factory_work_started", { source: "git" })
+              setWorkspaceImportMode("git")
+            }}
             className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
           >
             <GitBranch size={15} />
@@ -1681,6 +1757,30 @@ function SoftwareFactoryTemplateCenter({
               navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)
             }}
           />
+        ) : null}
+
+        {drafts.length > 0 ? (
+          <div className="mt-14">
+            <div className="mb-4">
+              <h2 className="text-[19px] font-bold tracking-tight text-foreground">继续草稿</h2>
+              <p className="mt-1 text-sm text-muted-foreground">尚未长期保存的工作会保留在这里。</p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {drafts.slice(0, 6).map((draft) => (
+                <div key={draft.id} className="rounded-xl border border-border bg-card p-4 shadow-sm">
+                  <button type="button" className="block w-full text-left" onClick={() => onOpenDraft(draft.id)}>
+                    <span className="block truncate text-sm font-semibold text-foreground">{draft.title}</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">{formatRelativeTime(draft.createdAt)}</span>
+                  </button>
+                  <div className="mt-4 flex gap-2">
+                    <button type="button" className="rounded-lg bg-[#2f6df6] px-3 py-1.5 text-xs font-semibold text-white" onClick={() => onOpenDraft(draft.id)}>继续</button>
+                    <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold" onClick={() => onSaveDraft(draft.id)}>保存为项目</button>
+                    <button type="button" className="ml-auto rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:bg-red-50 hover:text-red-600" onClick={() => void onDeleteDraft(draft.id)}>删除</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         ) : null}
 
         <div className="mt-14">
@@ -2144,9 +2244,11 @@ function SoftwareFactoryLayout({
   active,
   templates,
   projects,
+  drafts,
   projectHistoryItems,
   favoriteProjects,
   onOpenProject,
+  onOpenDraft,
   onOpenHistoryItem,
   onOpenHome,
   onOpenProjects,
@@ -2160,14 +2262,19 @@ function SoftwareFactoryLayout({
   active: "home" | "projects" | "templates"
   templates: FactoryTemplate[]
   projects: AppDevProject[]
+  drafts: AppDevDraft[]
   projectHistoryItems: Map<number, AppDevProjectHistoryItem[]>
   favoriteProjects: AppDevProject[]
   onOpenProject: (projectId: number) => void
+  onOpenDraft: (sessionId: string) => void
   onOpenHistoryItem: (projectId: number, item: AppDevProjectHistoryItem) => void
   onOpenHome: () => void
   onOpenProjects: () => void
   onOpenTemplates: () => void
-  onCreateConversation: (projectId: number) => void | Promise<void>
+  onCreateConversation: (
+    projectId: number,
+    workspaceMode?: "shared_workspace" | "git_worktree",
+  ) => void | Promise<void>
   onOpenSession: (projectId: number, sessionId: string) => void
   onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
   onRemoveSession: (projectId: number, sessionId: string) => Promise<void>
@@ -2194,11 +2301,19 @@ function SoftwareFactoryLayout({
       <FactoryWorkspaceSidebar
         currentProject={null}
         currentSessions={[]}
+        drafts={drafts.map((draft) => ({
+          session_id: draft.id,
+          session_type: "draft",
+          label: draft.title,
+          biz_role_id: "default",
+          created_at: draft.createdAt,
+        }))}
         activeSessionId={null}
         collapsed={!sidebarVisible}
         creatingConversation={false}
         onToggle={() => setSidebarVisible((visible) => !visible)}
         onCreateConversation={onCreateConversation}
+        onSelectDraft={onOpenDraft}
         onSelectSession={onOpenSession}
         onRenameSession={onRenameSession}
         onRemoveSession={(projectId, sessionId) => void onRemoveSession(projectId, sessionId)}

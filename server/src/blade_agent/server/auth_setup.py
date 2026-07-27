@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import asyncio
+import inspect
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -404,12 +405,21 @@ async def authenticate_request(
     auth = get_auth()
     # 访问 lazy props 一次，确保内部 _verifier / _oidc 已构造（测试里会 monkeypatch）
     _ = auth.config
+    auth_kwargs: dict[str, Any] = {
+        "allow_query_token": allow_query_token,
+        "pat_manager": auth._pat,  # type: ignore[attr-defined]
+    }
+    # blade-auth-client 0.4.15 validates blade-oauth's central session on every
+    # cookie request. Keep source compatibility with 0.4.14 used by tests and
+    # older developer environments, where this keyword did not exist yet.
+    if "session_client" in inspect.signature(sdk_authenticate_request).parameters:
+        auth_kwargs["session_client"] = getattr(auth, "_session", None)
     authenticated = await sdk_authenticate_request(
         request,
         auth.config,
         auth._verifier,  # type: ignore[attr-defined]
         auth.provisioner,
-        allow_query_token=allow_query_token,
+        **auth_kwargs,
     )
     if authenticated is None:
         raise HTTPException(
