@@ -62,6 +62,12 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "blade task" not in start_app
 
     assert "blade project create" in project_management
+    assert "禁止原地保存" in project_management
+    assert "当前 Workspace 不能作为目标项目路径" in project_management
+    assert "Session ID" in project_management
+    assert "缺失时只创建父目录" in project_management
+    assert "从新 Workspace 重启并复验" in project_management
+    assert "原地登记当前成果" not in start_app
     assert "Kanban CLI" in project_management
     assert "不调用" in project_management
     assert "blade kanban" not in project_management

@@ -75,7 +75,8 @@ Agent 对话时，先读取 `connect-blade-agent-frontend` 的完整说明。
 
 只有真实应用和浏览器验收已经通过，且成果值得长期保留时，才以业务语言询问是否保存为项目。
 
-- 用户同意：从 `<available_skills>` 读取 `project-management`，由它原地登记当前成果。
+- 用户同意：从 `<available_skills>` 读取 `project-management`，由它把成果保存到业务名称的新
+  项目目录。
 - 用户拒绝：保留当前草稿，本会话不再重复提醒。
 - 用户明确要求上线或分享：另行读取 `deploy`，不要把“保存项目”说成“已经上线”。
 

@@ -162,20 +162,20 @@ Task 仍使用现有 `agent_board_task` 和五种历史状态。主界面只把�
   → 同一 App Dev Session
   → 读取 project-management
   → 检查当前 Workspace 与 Project 关联
-  → blade project create <当前 Workspace 绝对路径>
+  → blade project create <业务名称的新项目目录绝对路径>
   → /projects/from-session
   → Project + Session 关联
   → workspace:changed / session:updated
   → 首页缓存刷新
 ```
 
-第二阶段可以进一步把 CLI 默认语义收窄为“登记当前 Workspace”，但不能在没有完整 CLI/API
-兼容审计时直接删除现有路径参数。最低要求是：
+`/projects/from-session` 仍是共享平台能力，不对其他调用方强制业务命名策略。App Dev Skill
+的最低要求是：
 
-- 新 Skill 路径始终传当前权威绝对路径；
-- 相同路径原地登记；
+- 始终传入以业务名称命名的新项目目录，不传当前 Workspace；
+- 项目名和目录名不使用 Session ID、UUID 或其他内部标识；
 - 重复请求不产生第二个 Project；
-- 任何复制/移动必须是用户明确意图，并有独立测试；
+- 保存到新目录必须是用户明确意图，并有独立测试；
 - 首页保存按钮不得自己调用 Project 创建 API。
 
 ### 6.2 状态刷新
@@ -386,7 +386,7 @@ Daemon runtime 第二阶段不在服务端远程拼接 Git 命令；即使 Git �
 
 1. 草稿推导过滤 Project Session 和 headless Session。
 2. 草稿删除不影响 Project。
-3. 保存项目原地登记且幂等。
+3. 保存项目使用业务名称的新目录且幂等。
 4. 保存后的 REST 历史和 Socket 更新一致。
 5. 根 `AGENTS.md` 权威、旧 `.agents/AGENTS.md` 回退。
 6. Project 新会话共享 Workspace。
@@ -409,8 +409,8 @@ Daemon runtime 第二阶段不在服务端远程拼接 Git 命令；即使 Git �
 
 1. 在场景 A 的原会话同意保存。
 2. 读取 `project-management`。
-3. 原地创建 Project。
-4. 文件哈希和 Workspace 路径不变。
+3. 使用业务名称的新目录创建 Project。
+4. 文件哈希不变，Workspace 切换到新项目目录。
 5. 原草稿变为项目，聊天连续。
 
 #### 场景 C：项目新会话

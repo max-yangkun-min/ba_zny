@@ -226,10 +226,11 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
             _response("Browser", "regression", scenario="normal-regression"),
             _ask("save", "应用已通过验收，要保存为长期项目吗？", "保存", "先不保存"),
             _read("project-management"),
+            _response("Bash", "prepare-project-parent", command="mkdir -p /root/projects"),
             _response(
                 "Bash",
                 "save-project",
-                command="blade project create /root/workspace",
+                command="blade project create /root/projects/library-management",
             ),
             {"role": "assistant", "content": "图书管理应用已保存。"},
         ],
@@ -282,11 +283,16 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
     project_management = _index(
         calls, "Read", "file_path", "/project-management/"
     )
+    prepare_project_parent = _index(calls, "Bash", "command", "mkdir -p /root/projects")
     save_project = _index(calls, "Bash", "command", "blade project create")
     assert requirements < show_requirements < app < show_app < functional
     assert functional < browser < failed < fixed
     assert fixed < regression
-    assert regression < project_management < save_project
+    assert regression < project_management < prepare_project_parent < save_project
+    assert (
+        calls[save_project][1]["command"]
+        == "blade project create /root/projects/library-management"
+    )
     assert any(
         name == "Write" and failed < index < fixed
         for index, (name, _, _) in enumerate(calls)
