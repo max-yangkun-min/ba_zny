@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wait-codex-review.sh — Block until PR needs attention or review is complete
 #
-# Usage: wait-codex-review.sh <owner/repo> <pr_number>
+# Usage: wait-codex-review.sh <owner/repo> <pr_number> [--ignore-check <check_name>]...
 #
 # Stop conditions (either one → exit 1 "review passed"):
 #   A. Codex left a 👍 reaction on the PR body
@@ -15,7 +15,7 @@
 #       (stdout: JSON array of comment IDs)
 #   1 — Review passed (condition A or B above)
 #   2 — Timeout (max wait exceeded)
-#   3 — CI check failure (stdout: JSON array of failed check names)
+#   3 — Non-ignored CI check failure (stdout: JSON array of failed check names)
 #   4 — Merge conflict detected
 #   5 — Unresolved review thread(s) from other reviewers (stdout: JSON array of comment IDs)
 #
@@ -25,8 +25,30 @@
 
 set -uo pipefail
 
-REPO="${1:?Usage: wait-codex-review.sh <owner/repo> <pr_number>}"
-PR="${2:?Usage: wait-codex-review.sh <owner/repo> <pr_number>}"
+usage() {
+    echo "Usage: wait-codex-review.sh <owner/repo> <pr_number> [--ignore-check <check_name>]..." >&2
+    exit 64
+}
+
+(( $# >= 2 )) || usage
+
+REPO="$1"
+PR="$2"
+shift 2
+
+ignored_checks='[]'
+while (( $# > 0 )); do
+    case "$1" in
+        --ignore-check)
+            (( $# >= 2 )) || usage
+            ignored_checks=$(jq -c --arg name "$2" '. + [$name] | unique' <<<"$ignored_checks")
+            shift 2
+            ;;
+        *)
+            usage
+            ;;
+    esac
+done
 
 OWNER="${REPO%/*}"
 NAME="${REPO#*/}"
@@ -34,6 +56,11 @@ NAME="${REPO#*/}"
 POLL_INTERVAL=60    # seconds between polls
 MAX_POLLS=60        # max polls (~60 min)
 CODEX_BOT="chatgpt-codex-connector"
+
+responder_login=$(gh api user --jq '.login' 2>&1) || {
+    echo "[babysit] WARNING: Failed to resolve authenticated GitHub user: $responder_login" >&2
+    responder_login=""
+}
 
 poll_count=0
 
@@ -72,11 +99,16 @@ while (( poll_count < MAX_POLLS )); do
     (( poll_count++ ))
 
     # --- Check 1: CI Actions status ---
-    failed_checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state \
-        --jq '[.[] | select(.state == "FAILURE" or .state == "ERROR")] | [.[].name]' 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch CI checks: $failed_checks" >&2
-        failed_checks="[]"
-    }
+    checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state 2>&1)
+    checks_status=$?
+    if ! jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1; then
+        echo "[babysit] WARNING: Failed to fetch CI checks (exit ${checks_status}): $checks" >&2
+        checks="[]"
+    fi
+
+    failed_checks=$(jq -c --argjson ignored "$ignored_checks" \
+        '[.[] | select(.state == "FAILURE" or .state == "ERROR") | .name | select(. as $name | $ignored | index($name) | not)]' \
+        <<<"$checks" 2>/dev/null) || failed_checks="[]"
 
     if [ "$failed_checks" != "[]" ] && [ -n "$failed_checks" ]; then
         echo "[babysit] CI check(s) failed."
@@ -84,11 +116,9 @@ while (( poll_count < MAX_POLLS )); do
         exit 3
     fi
 
-    pending_checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state \
-        --jq '[.[] | select(.state == "PENDING" or .state == "QUEUED" or .state == "IN_PROGRESS")] | length' 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch pending checks: $pending_checks" >&2
-        pending_checks=0
-    }
+    pending_checks=$(jq \
+        '[.[] | select(.state == "PENDING" or .state == "QUEUED" or .state == "IN_PROGRESS")] | length' \
+        <<<"$checks" 2>/dev/null) || pending_checks=0
 
     if (( pending_checks > 0 )); then
         ci_pending=true
@@ -97,10 +127,11 @@ while (( poll_count < MAX_POLLS )); do
     fi
 
     # --- Check 2: Merge conflict ---
-    mergeable=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq '.mergeable' 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch mergeable status: $mergeable" >&2
-        mergeable="UNKNOWN"
+    pr_state=$(gh pr view "$PR" --repo "$REPO" --json mergeable 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch PR status: $pr_state" >&2
+        pr_state='{"mergeable":"UNKNOWN"}'
     }
+    mergeable=$(jq -r '.mergeable // "UNKNOWN"' <<<"$pr_state")
 
     if [ "$mergeable" = "CONFLICTING" ]; then
         echo "[babysit] Merge conflict detected."
@@ -129,32 +160,10 @@ while (( poll_count < MAX_POLLS )); do
         exit 5
     fi
 
-    # --- Check 3b: Unreplied Codex issue comments ---
-    # Codex sometimes posts reviews as issue-level comments instead of review threads.
-    # Detect Codex issue comments that have no reply from us (the PR author).
-    unreplied_issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" \
-        --jq "
-            [.[] | {id, login: .user.login}] as \$all
-            | (\$all | map(select(.login != \"${CODEX_BOT}[bot]\")) | map(.id)) as \$non_codex
-            | [
-                \$all[]
-                | select(.login == \"${CODEX_BOT}[bot]\")
-                | .id as \$cid
-                | select([\$non_codex[] | select(. > \$cid)] | length == 0)
-              ]
-            | map(.id)
-        " 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch issue comments: $unreplied_issue_comments" >&2
-        unreplied_issue_comments="[]"
-    }
-
-    if [ "$unreplied_issue_comments" != "[]" ] && [ -n "$unreplied_issue_comments" ]; then
-        echo "[babysit] Unreplied Codex issue comment(s) found."
-        echo "$unreplied_issue_comments"
-        exit 0
-    fi
-
     # --- Check 4: Codex reactions on PR body (👀 reviewing, 👍 approved) ---
+    # Reactions take precedence over issue-level comments: Codex posts a final
+    # "no major issues" issue comment together with 👍, and that is a pass signal,
+    # not a comment that requires a reply.
     reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
         --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\") | .content]" 2>&1) || {
         echo "[babysit] WARNING: Failed to fetch reactions: $reactions" >&2
@@ -181,11 +190,35 @@ while (( poll_count < MAX_POLLS )); do
         exit 1
     fi
 
-    # --- Check if Codex has left any issue comment (for stop condition B) ---
-    has_codex_issue_comment=$(gh api "repos/${REPO}/issues/${PR}/comments" \
-        --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\")] | length > 0" 2>&1) || {
-        has_codex_issue_comment="false"
+    # --- Check 5: Unreplied Codex issue comments ---
+    # Codex sometimes posts reviews as issue-level comments instead of review threads.
+    # Detect Codex issue comments that have no reply from the authenticated babysitter.
+    issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch issue comments: $issue_comments" >&2
+        issue_comments="[]"
     }
+    unreplied_issue_comments=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg responder "$responder_login" '
+            [.[] | {id, login: .user.login}] as $all
+            | ($all | map(select(.login == $responder)) | map(.id)) as $responder_comments
+            | [
+                $all[]
+                | select(.login == $bot)
+                | .id as $cid
+                | select([$responder_comments[] | select(. > $cid)] | length == 0)
+              ]
+            | map(.id)
+        ' <<<"$issue_comments" 2>/dev/null) || unreplied_issue_comments="[]"
+
+    if [ "$unreplied_issue_comments" != "[]" ] && [ -n "$unreplied_issue_comments" ]; then
+        echo "[babysit] Unreplied Codex issue comment(s) found."
+        echo "$unreplied_issue_comments"
+        exit 0
+    fi
+
+    # --- Check if Codex has left any issue comment (for stop condition B) ---
+    has_codex_issue_comment=$(jq --arg bot "${CODEX_BOT}[bot]" \
+        '[.[] | select(.user.login == $bot)] | length > 0' \
+        <<<"$issue_comments" 2>/dev/null) || has_codex_issue_comment="false"
     codex_has_any_comment="false"
     if [ "$has_codex_review" = "true" ] || [ "$has_codex_issue_comment" = "true" ]; then
         codex_has_any_comment="true"
