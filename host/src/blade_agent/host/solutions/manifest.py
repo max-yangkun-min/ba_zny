@@ -33,7 +33,25 @@ ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
 
 class SolutionLoadError(ValueError):
-    """Raised when a solution cannot be loaded."""
+    """Raised when a solution cannot be loaded.
+
+    ``field`` / ``value`` / ``allowed`` are filled in for field-level validation
+    failures so callers can build a message that names the offending field and
+    its accepted values instead of only echoing the raw text.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        field: str | None = None,
+        value: object = None,
+        allowed: tuple[str, ...] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.field = field
+        self.value = value
+        self.allowed = allowed
 
 
 def load_manifest(solution_dir: Path) -> SolutionManifest:
@@ -65,9 +83,12 @@ def _load_ui_config(solution_dir: Path) -> dict[str, Any] | None:
     ui_json_path = solution_dir / "ui.json"
     if not ui_json_path.is_file():
         return None
+    # 读不到文件是环境问题,不是方案包写错了。和上面读 solution.yaml 一样让 OSError 原样
+    # 抛出去,调用方才能把它当成服务端故障而不是内容错误。
+    source = ui_json_path.read_text(encoding="utf-8")
     try:
-        data = json.loads(ui_json_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        data = json.loads(source)
+    except json.JSONDecodeError as exc:
         raise SolutionLoadError(f"failed to parse {ui_json_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise SolutionLoadError(f"{ui_json_path} must contain a JSON object")
@@ -85,14 +106,20 @@ def _parse_manifest(
     required = ("id", "name", "version", "layout_type")
     missing = [key for key in required if not _non_empty_str(raw.get(key))]
     if missing:
-        raise SolutionLoadError(f"{manifest_path} missing required field(s): {', '.join(missing)}")
+        raise SolutionLoadError(
+            f"{manifest_path} missing required field(s): {', '.join(missing)}",
+            field=", ".join(missing),
+        )
 
     manifest_version = _manifest_version(raw.get("manifest_version"), manifest_path)
     layout_type = str(raw["layout_type"]).strip()
     if layout_type not in ALLOWED_LAYOUT_TYPES:
         raise SolutionLoadError(
             f"{manifest_path} has unsupported layout_type={layout_type!r}; "
-            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}"
+            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}",
+            field="layout_type",
+            value=layout_type,
+            allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
         )
 
     if ui_config is not None and layout_type != "solution-app":
@@ -106,7 +133,10 @@ def _parse_manifest(
     if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
         raise SolutionLoadError(
             f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
-            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}"
+            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}",
+            field="initial_mode",
+            value=initial_mode,
+            allowed=tuple(sorted(ALLOWED_INITIAL_MODES)),
         )
 
     imported_skills = _string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path)
@@ -211,13 +241,19 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
     if layout_type is not None and layout_type not in ALLOWED_LAYOUT_TYPES:
         raise SolutionLoadError(
             f"{manifest_path} has unsupported layout_type={layout_type!r}; "
-            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}"
+            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}",
+            field="layout_type",
+            value=layout_type,
+            allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
         )
     initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
     if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
         raise SolutionLoadError(
             f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
-            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}"
+            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}",
+            field="initial_mode",
+            value=initial_mode,
+            allowed=tuple(sorted(ALLOWED_INITIAL_MODES)),
         )
     return BizRoleManifest(
         id=str(raw["id"]).strip(),

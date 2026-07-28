@@ -253,11 +253,27 @@ def test_edit_tool_uses_replace_edits_schema() -> None:
 
     assert edit_spec.parameters["required"] == ["description", "file_path", "edits"]
     assert list(edit_properties)[:3] == ["description", "file_path", "edits"]
-    assert "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed" in edit_spec.description
+    assert "追加、前置、按行插入、正则替换请使用 Bash/sed" in edit_spec.description
     assert edit_properties["description"]["description"] == TOOL_INTENT_DESCRIPTION
     assert "file_path" in edit_properties
     assert "edits" in edit_properties
     assert "old_string" not in edit_properties
+
+
+def test_edit_tool_spells_out_empty_new_text_for_deletion() -> None:
+    """删除文本时智能体容易省略 new_text，说明里必须给出空字符串规则和示例。"""
+    provider = FileToolProvider(FakeFileSystem())
+    specs = {tool.name: tool for tool in provider.list_tools()}
+
+    edit_spec = specs["Edit"]
+    edits = edit_spec.parameters["properties"]["edits"]
+    item_properties = edits["items"]["properties"]
+
+    assert "删除一段文本时把 new_text 设为空字符串" in edit_spec.description
+    assert '删除 old_text 时必须传空字符串 ""' in item_properties["new_text"]["description"]
+    assert '"new_text": ""' in item_properties["new_text"]["description"]
+    assert edits["items"]["required"] == ["old_text", "new_text"]
+    assert "任意一项缺少必填字段都会导致整批替换失败" in edits["description"]
 
 
 def test_file_tools_put_description_first_in_schema() -> None:
@@ -560,6 +576,51 @@ async def test_file_tool_provider_rejects_empty_old_text_with_bash_append_hint(t
 
     assert result.is_error is True
     assert "追加文件请使用 Bash" in json.loads(result.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_deletes_text_with_empty_new_text(tmp_path: Path) -> None:
+    file_system = FakeFileSystem()
+    file_system._reads["app.py"] = file_system._reads["edited.txt"].__class__(
+        "keep\ndrop me\ntail\n",
+        "sum-app-1",
+        3,
+    )
+    provider = FileToolProvider(file_system)
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "path": "app.py",
+            "edits": [{"old_text": "drop me\n", "new_text": ""}],
+            "expected_checksum": "sum-app-1",
+        },
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert file_system.write_calls == [(_display_path(tmp_path, "app.py"), "keep\ntail\n")]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_missing_new_text_error_shows_empty_string_rule(
+    tmp_path: Path,
+) -> None:
+    """智能体想删除文本时常直接省略 new_text，报错必须直接给出修复方式。"""
+    provider = FileToolProvider(FakeFileSystem())
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "path": "edited.txt",
+            "edits": [{"old_text": "two"}],
+            "expected_checksum": "sum-2",
+        },
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert '删除文本时请传 new_text: ""' in json.loads(result.output)["error"]
 
 
 @pytest.mark.asyncio

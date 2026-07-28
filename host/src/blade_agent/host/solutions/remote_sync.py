@@ -27,6 +27,53 @@ class RemoteSolutionError(RuntimeError):
     """下载 / 解包 / 注册远端 solution 失败。"""
 
 
+class RemoteSolutionManifestError(RemoteSolutionError):
+    """远端 solution 包本身不合法。
+
+    覆盖解包后的所有内容校验失败:缺 solution.yaml、solution.yaml 字段值不被支持,
+    以及 solution.yaml 合法但注册时才发现的 role.yaml / ui.json 问题。这是方案包的
+    内容问题,不是本服务或 blade_hub 故障,调用方应按客户端错误处理,不要计入服务端
+    错误监控。
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        registry_id: str,
+        field: str | None = None,
+        value: object = None,
+        allowed: tuple[str, ...] | None = None,
+    ) -> None:
+        super().__init__(f"方案包内容非法: {reason}")
+        self.reason = reason
+        self.registry_id = registry_id
+        self.field = field
+        self.value = value
+        self.allowed = allowed
+
+    @property
+    def user_message(self) -> str:
+        """给方案使用者看的说明。
+
+        打开方案的人多数不是开发者,所以先说清楚"发生了什么、该找谁",
+        再把字段名这类只有方案作者用得上的信息放到末尾的排查信息里。
+        """
+        if self.field and self.allowed:
+            diagnostic = (
+                f"{self.field} 的取值 {self.value!r} 不受支持,"
+                f"可选值为 {'、'.join(self.allowed)}"
+            )
+        elif self.field:
+            diagnostic = f"{self.field} 缺失或取值不合法"
+        else:
+            diagnostic = self.reason
+        return (
+            f"无法打开方案「{self.registry_id}」:这个方案包的配置不完整或不正确,暂时不能使用。"
+            f"请联系方案作者更新后重新发布。(作者排查信息:{diagnostic})"
+        )
+
+
 def _service_token() -> str:
     # 下载 blade-hub 私有 solution 用的 service token,值与 blade-os service token 同源
     # (bh 服务端按 settings.blade_os_service_token 校验)。env 名保持历史 SKILL_REGISTRY_ /
@@ -171,10 +218,23 @@ def download_and_unpack(
     _unpack_zip(data, dest)
     if not (dest / "solution.yaml").is_file():
         shutil.rmtree(dest, ignore_errors=True)
-        raise RemoteSolutionError("下载包缺 solution.yaml")
+        raise RemoteSolutionManifestError(
+            "下载包缺 solution.yaml", registry_id=registry_id, field="solution.yaml"
+        )
     try:
         manifest = load_manifest(dest)
     except SolutionLoadError as exc:
         shutil.rmtree(dest, ignore_errors=True)
-        raise RemoteSolutionError(f"solution.yaml 非法: {exc}") from exc
+        raise RemoteSolutionManifestError(
+            strip_package_path(str(exc), dest),
+            registry_id=registry_id,
+            field=exc.field,
+            value=exc.value,
+            allowed=exc.allowed,
+        ) from exc
     return manifest.id
+
+
+def strip_package_path(message: str, dest: Path) -> str:
+    """去掉校验消息里的服务端绝对路径,只保留包内相对文件名。"""
+    return message.replace(f"{dest}{os.sep}", "").replace(str(dest), "solution")

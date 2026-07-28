@@ -122,6 +122,47 @@ def test_missing_manifest_reports_path_and_filename(tmp_path: Path) -> None:
     assert "solution.yaml" in registry.list_invalid()["broken"]
 
 
+def test_invalid_error_preserves_failure_type(tmp_path: Path) -> None:
+    """调用方要能区分「方案包写错了」和「加载时机器出问题了」，只留字符串分不出来。"""
+    solution_dir = tmp_path / "broken"
+    solution_dir.mkdir()
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    assert isinstance(registry.invalid_error("broken"), SolutionLoadError)
+    assert registry.invalid_error("not-scanned") is None
+
+
+@pytest.mark.parametrize("lenient", [False, True])
+def test_broken_prompt_template_is_recorded_as_content_error(
+    tmp_path: Path, lenient: bool
+) -> None:
+    """提示词模板写错是方案包的内容问题，不能以 jinja 异常的形式冒出来当成环境故障。"""
+    _write_solution(tmp_path, "broken", prompt="hello {{ solution.id }")
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry(), lenient=lenient)
+
+    cause = registry.invalid_error("broken")
+    assert isinstance(cause, SolutionLoadError)
+    assert "AGENTS.md.j2" in str(cause)
+
+
+def test_invalid_error_is_cleared_when_solution_loads(tmp_path: Path) -> None:
+    registry = SolutionRegistry()
+    (tmp_path / "demo").mkdir()
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+    assert registry.invalid_error("demo") is not None
+
+    (tmp_path / "demo").rmdir()
+    _write_solution(tmp_path, "demo")
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    assert registry.invalid_error("demo") is None
+    assert "demo" not in registry.list_invalid()
+
+
 def test_manifest_must_not_inline_system_prompt(tmp_path: Path) -> None:
     _write_solution(tmp_path, "broken", manifest_extra="system_prompt: no")
     registry = SolutionRegistry()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from blade_agent.server.solution_layout_builder import solution_has_layout
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/solutions", tags=["solutions"])
 
@@ -57,11 +60,23 @@ def ensure_solution_from_registry(
 
     返回本地 solution_id(= solution.yaml 的 id),前端据此建会话进对话页。
     """
-    from blade_agent.host.solutions.remote_sync import RemoteSolutionError
+    from blade_agent.host.solutions.remote_sync import (
+        RemoteSolutionError,
+        RemoteSolutionManifestError,
+    )
 
     engine = get_engine()
     try:
         solution_id = engine.ensure_solution_from_registry(req.registry_id.strip())
+    except RemoteSolutionManifestError as exc:
+        # 方案包内容不合法是可预期的校验失败,按 422 返回,不要作为服务端故障上报监控。
+        logger.warning(
+            "invalid remote solution manifest: registry_id=%s field=%s value=%r",
+            exc.registry_id,
+            exc.field,
+            exc.value,
+        )
+        raise HTTPException(422, exc.user_message) from exc
     except RemoteSolutionError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"solution_id": solution_id}

@@ -267,7 +267,10 @@ def _replace_one_edit(content: str, edit: dict[str, Any]) -> tuple[str, int]:
     new_text = edit.get("new_text")
     replace_all = bool(edit.get("all", False))
     if not isinstance(old_text, str) or not isinstance(new_text, str):
-        raise _EditMatchError("每个 edit 必须包含字符串 old_text 和 new_text")
+        raise _EditMatchError(
+            "每个 edit 必须包含字符串 old_text 和 new_text。"
+            '删除文本时请传 new_text: ""，不要省略该字段'
+        )
     if old_text == "":
         raise _EditMatchError("old_text 不能为空。追加文件请使用 Bash，例如 cat >> file <<'EOF' ... EOF")
 
@@ -542,7 +545,9 @@ class FileToolProvider:
                 display_name="编辑文件",
                 description=(
                     "对同一个文件执行一组严格字符串替换。必须先 Read 文件。"
-                    "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed。"
+                    "每个 edit 都必须同时给出 old_text 和 new_text；"
+                    "删除一段文本时把 new_text 设为空字符串 \"\"，不要省略这个字段。"
+                    "追加、前置、按行插入、正则替换请使用 Bash/sed。"
                 ),
                 parameters={
                     "type": "object",
@@ -554,7 +559,10 @@ class FileToolProvider:
                         "file_path": {"type": "string", "description": "文件路径"},
                         "edits": {
                             "type": "array",
-                            "description": "替换列表；按顺序应用到同一个文件",
+                            "description": (
+                                "替换列表；按顺序应用到同一个文件。"
+                                "任意一项缺少必填字段都会导致整批替换失败"
+                            ),
                             "minItems": 1,
                             "items": {
                                 "type": "object",
@@ -565,7 +573,10 @@ class FileToolProvider:
                                     },
                                     "new_text": {
                                         "type": "string",
-                                        "description": "替换后的文本",
+                                        "description": (
+                                            "替换后的文本；删除 old_text 时必须传空字符串 \"\"，"
+                                            "例如 {\"old_text\": \"def old_func(): ...\", \"new_text\": \"\"}"
+                                        ),
                                     },
                                     "all": {
                                         "type": "boolean",

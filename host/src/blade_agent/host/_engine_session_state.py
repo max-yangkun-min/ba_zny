@@ -12,6 +12,7 @@ from blade_agent.core.protocols.execution import EnvResolver
 
 from .sessions import SessionInfo
 from .solutions import Solution, SolutionNotFound, SolutionRegistry
+from .solutions.manifest import SolutionLoadError
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +30,10 @@ class EngineSessionStateMixin:
         """按 ``org/name`` 从 skill_registry 下载并热加载注册;返回本地 solution id。"""
         from .solutions.remote_sync import (
             RemoteSolutionError,
+            RemoteSolutionManifestError,
             download_and_unpack,
             resolve_registry_coord,
+            strip_package_path,
         )
 
         raw = (registry_id or "").strip().strip("/")
@@ -40,14 +43,32 @@ class EngineSessionStateMixin:
             local_id = download_and_unpack(
                 coord, user_solutions_root=self._user_solutions_root
             )
+        except RemoteSolutionManifestError:
+            # 内容非法是在 download_and_unpack 清掉旧目录之后才发现的,此时回退到
+            # "已装好的旧方案"只会返回一个没有文件的幻影,下次重扫或重启就消失。
+            # 传输失败发生在删除之前,旧目录还在,所以下面那条回退依然安全。
+            raise
         except RemoteSolutionError:
             if name in self._solution_registry:
                 return name
             raise
         self.reload_solution_registry()
         if local_id not in self._solution_registry:
-            reason = self._solution_registry.list_invalid().get(local_id, "未知原因")
-            raise RemoteSolutionError(f"注册失败: {local_id} — {reason}")
+            registry = self._solution_registry
+            # 注册失败时 registry 以目录名记录原因,目录名与 manifest id 可能不同。
+            invalid = registry.list_invalid()
+            reason = invalid.get(local_id) or invalid.get(name) or "未知原因"
+            cause = registry.invalid_error(local_id) or registry.invalid_error(name)
+            if isinstance(cause, SolutionLoadError):
+                # 下载成功但内容校验没过(例如 role.yaml / ui.json 不合法),
+                # 和 solution.yaml 非法同属内容错误,不能再退化成服务端故障。
+                raise RemoteSolutionManifestError(
+                    strip_package_path(reason, self._user_solutions_root / name),
+                    registry_id=coord,
+                ) from cause
+            # 其余情况(权限、IO、依赖异常,或压根没记下原因)是加载环境的问题,
+            # 保持服务端故障语义,不要把真实故障伪装成内容错误埋掉告警。
+            raise RemoteSolutionError(f"注册失败: {local_id} — {reason}") from cause
         return local_id
 
     def reload_solution_registry(self) -> SolutionRegistry:

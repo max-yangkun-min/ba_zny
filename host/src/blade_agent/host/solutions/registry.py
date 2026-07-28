@@ -34,6 +34,9 @@ class SolutionRegistry:
     def __init__(self) -> None:
         self._solutions: dict[str, Solution] = {}
         self._invalid_solutions: dict[str, str] = {}
+        # 同时留下原始异常:调用方需要区分"方案包写错了"和"加载时机器出问题了",
+        # 光看 str(exc) 分不出来。
+        self._invalid_errors: dict[str, Exception] = {}
 
     @classmethod
     def scan_builtin(
@@ -83,20 +86,28 @@ class SolutionRegistry:
                 solution = self._load_solution(solution_dir, skill_registry=skill_registry)
             except Exception as exc:
                 if not lenient:
-                    self._invalid_solutions[solution_dir.name] = str(exc)
+                    self._record_invalid(solution_dir.name, exc)
                     continue
                 try:
                     from .user_solution import load_user_solution_lenient
                     solution = load_user_solution_lenient(solution_dir)
                 except Exception as lenient_exc:
-                    self._invalid_solutions[solution_dir.name] = str(lenient_exc)
+                    self._record_invalid(solution_dir.name, lenient_exc)
                     continue
                 if solution is None:
-                    self._invalid_solutions[solution_dir.name] = str(exc)
+                    self._record_invalid(solution_dir.name, exc)
                     continue
             self._solutions[solution.id] = solution
-            self._invalid_solutions.pop(solution.id, None)
-            self._invalid_solutions.pop(solution_dir.name, None)
+            self._clear_invalid(solution.id)
+            self._clear_invalid(solution_dir.name)
+
+    def _record_invalid(self, key: str, exc: Exception) -> None:
+        self._invalid_solutions[key] = str(exc)
+        self._invalid_errors[key] = exc
+
+    def _clear_invalid(self, key: str) -> None:
+        self._invalid_solutions.pop(key, None)
+        self._invalid_errors.pop(key, None)
 
     def get(self, solution_id: str) -> Solution:
         try:
@@ -114,6 +125,14 @@ class SolutionRegistry:
 
     def list_invalid(self) -> dict[str, str]:
         return dict(self._invalid_solutions)
+
+    def invalid_error(self, key: str) -> Exception | None:
+        """返回某个 solution id / 目录名加载失败时的原始异常。
+
+        ``SolutionLoadError`` 表示方案包内容不合法;其它异常(如 ``PermissionError``)
+        表示加载环境本身出了问题,不应被当作内容错误。
+        """
+        return self._invalid_errors.get(key)
 
     def ids(self) -> frozenset[str]:
         return frozenset(self._solutions)
@@ -142,7 +161,7 @@ class SolutionRegistry:
                 "replace=True to overwrite or rename the draft"
             )
         self._solutions[solution.id] = solution
-        self._invalid_solutions.pop(solution.id, None)
+        self._clear_invalid(solution.id)
 
     def get_or_load_from_session(
         self,
