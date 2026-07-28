@@ -57,4 +57,17 @@ describe("turnTextSummary", () => {
       }),
     ).toBe(false)
   })
+
+  it("hides system notifications through the shared chat predicate", () => {
+    expect(
+      isHiddenProjectHistoryTurn({
+        blocks: [
+          {
+            type: "text",
+            content: "<system-notification>\n看板任务已完成\n</system-notification>",
+          },
+        ],
+      }),
+    ).toBe(true)
+  })
 })
