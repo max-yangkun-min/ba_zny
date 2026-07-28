@@ -44,6 +44,7 @@ jobs:
       ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
       package_version: ${{ steps.meta.outputs.package_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      npm_dist_tag: ${{ steps.meta.outputs.npm_dist_tag }}
     steps:
       - name: Prepare image metadata
         id: meta
@@ -56,22 +57,34 @@ jobs:
           ghcr_image="${GHCR_REGISTRY}/${GHCR_NAMESPACE}/${IMAGE_NAME}"
           release_tag="${EVENT_RELEASE_TAG:-${INPUT_RELEASE_TAG:-${GITHUB_REF_NAME}}}"
 
-          if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "::error::Release tag must use v<major>.<minor>.<patch>, got '${release_tag}'."
+          # beta 序号不允许前导零:01 不是合法 SemVer prerelease 标识符,
+          # 放过去会一路走到 npm publish 才失败,那时镜像已经推上公开仓库了。
+          if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.](0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::Release tag must use v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-beta.<n>, got '${release_tag}'."
             exit 1
           fi
           package_version="${release_tag#v}"
-          IFS=. read -r major minor patch <<< "${package_version}"
+          # 断点判断只看 major.minor.patch,-beta.N 后缀不参与比较。
+          IFS=. read -r major minor patch <<< "${package_version%%-*}"
           if (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
             echo "::error::Releases containing the breaking SDK change must use v1.1.1 or newer."
             exit 1
           fi
+
+          # beta 走 npm 的 beta dist-tag,不占用 latest;PyPI 侧由 PEP 440 自动
+          # 把 1.3.0-beta.1 规范化成 prerelease 1.3.0b1,pip 默认不会选中。
+          npm_dist_tag=latest
+          if [[ "${package_version}" == *-beta.* ]]; then
+            npm_dist_tag=beta
+          fi
+          echo "Release ${release_tag} -> npm dist-tag ${npm_dist_tag}"
 
           {
             echo "aliyun_image=${aliyun_image}"
             echo "release_tag=${release_tag}"
             echo "package_version=${package_version}"
             echo "ghcr_image=${ghcr_image}"
+            echo "npm_dist_tag=${npm_dist_tag}"
           } >> "${GITHUB_OUTPUT}"
 
   # web dist 是纯前端静态产物,与目标 CPU 架构无关,所以独立构建一次,
@@ -370,6 +383,7 @@ jobs:
         working-directory: web
         env:
           PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+          NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
         run: |
           for pkg in agent-client agent-react; do
             name="@blade-hq/${pkg}"
@@ -377,7 +391,7 @@ jobs:
               echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
               continue
             fi
-            (cd "packages/${pkg}/publish" && npm publish --access public)
+            (cd "packages/${pkg}/publish" && npm publish --access public --tag "${NPM_DIST_TAG}")
           done
 
       - name: Setup uv
