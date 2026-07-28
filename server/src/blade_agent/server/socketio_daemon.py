@@ -31,6 +31,7 @@ async def daemon_websocket_handler(
     blade_home = websocket.query_params.get("blade_home")
     machine_id = websocket.query_params.get("machine_id", "")
     user_home = websocket.query_params.get("user_home")
+    api_url = websocket.query_params.get("api_url")
     daemon_os = websocket.query_params.get("os")
     daemon_arch = websocket.query_params.get("arch")
 
@@ -71,6 +72,7 @@ async def daemon_websocket_handler(
         hostname=hostname,
         blade_home=blade_home,
         user_home=user_home,
+        api_url=api_url,
         allowed_paths=instance.allowed_paths,
     )
 

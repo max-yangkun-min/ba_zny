@@ -56,11 +56,13 @@ class DaemonSandboxProvider:
         session_id: str,
         user_home: str,
         sandbox_id: str | None = None,
+        api_url: str | None = None,
     ) -> None:
         self._registry = daemon_registry
         self._daemon_id = daemon_id
         self._session_id = session_id
         self._user_home = user_home
+        self._api_url = api_url
         self._id = sandbox_id or f"daemon-{uuid.uuid4().hex[:8]}"
         # workspace_path 是 daemon 端通过 init_session RPC 返回的真实绝对路径
         self._root_str = workspace_path
@@ -140,6 +142,9 @@ class DaemonSandboxProvider:
     ) -> ExecuteResult:
         execution_id = uuid.uuid4().hex
         prepared = False
+        execution_env = dict(env) if env else {}
+        if self._api_url:
+            execution_env["BLADE_API_URL"] = self._api_url
         try:
             await self._rpc(
                 "prepare_execution",
@@ -154,7 +159,7 @@ class DaemonSandboxProvider:
                     "command": command,
                     "cwd": cwd,
                     "timeout_sec": int(timeout),
-                    "env": dict(env) if env else None,
+                    "env": execution_env or None,
                 },
                 timeout=timeout + 10,
             )

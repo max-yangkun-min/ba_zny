@@ -29,6 +29,30 @@ func TestBuildWSURLReportsHomeFromBladeHome(t *testing.T) {
 	if got := parsed.Query().Get("user_home"); got != home {
 		t.Fatalf("user_home = %q, want %q", got, home)
 	}
+	if got := parsed.Query().Get("api_url"); got != "http://example.com:8020" {
+		t.Fatalf("api_url = %q, want %q", got, "http://example.com:8020")
+	}
+}
+
+func TestBuildWSURLReportsHTTPAPIURLForWebSocketBackend(t *testing.T) {
+	rawURL, err := buildWSURL(
+		"wss://ba.example.com",
+		"daemon-key",
+		"/workspace",
+		"blade-dev-01",
+		"/root/.blade",
+		"machine-id",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parsed.Query().Get("api_url"); got != "https://ba.example.com" {
+		t.Fatalf("api_url = %q, want %q", got, "https://ba.example.com")
+	}
 }
 
 func TestClientServerCreatesSessionsUnderUserHome(t *testing.T) {

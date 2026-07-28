@@ -335,6 +335,18 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) 
 		return "", fmt.Errorf("parse backend URL: %w", err)
 	}
 
+	apiURL := *u
+	switch apiURL.Scheme {
+	case "ws":
+		apiURL.Scheme = "http"
+	case "wss":
+		apiURL.Scheme = "https"
+	}
+	apiURL.Path = ""
+	apiURL.RawPath = ""
+	apiURL.RawQuery = ""
+	apiURL.Fragment = ""
+
 	switch u.Scheme {
 	case "https":
 		u.Scheme = "wss"
@@ -349,6 +361,7 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) 
 	u.Path = "/ws/daemon"
 	q := u.Query()
 	q.Set("key", key)
+	q.Set("api_url", apiURL.String())
 	if workspace != "" {
 		q.Set("workspace", workspace)
 	}

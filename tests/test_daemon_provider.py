@@ -60,6 +60,52 @@ async def test_remote_daemon_prepares_execution_before_start() -> None:
 
 
 @pytest.mark.asyncio
+async def test_remote_daemon_uses_its_connected_api_url() -> None:
+    execute_params: dict[str, Any] = {}
+
+    class Registry:
+        async def send_request(
+            self,
+            daemon_id: str,
+            method: str,
+            params: dict[str, Any] | None,
+            *,
+            timeout: float,
+        ) -> dict[str, Any]:
+            del daemon_id, timeout
+            if method == "prepare_execution":
+                return {"ok": True, "result": {"prepared": True}}
+            assert method == "execute_command"
+            execute_params.update(params or {})
+            return {
+                "ok": True,
+                "result": {"output": "ok", "exit_code": 0, "timed_out": False},
+            }
+
+    provider = DaemonSandboxProvider(
+        Registry(),  # type: ignore[arg-type]
+        "daemon-1",
+        "/workspace",
+        "session-1",
+        "/root",
+        api_url="http://192.168.122.1:8020",
+    )
+
+    await provider.execute_command(
+        "blade hub template list",
+        cwd="/workspace",
+        timeout=5,
+        env={
+            "BLADE_API_URL": "http://host.docker.internal:8020",
+            "KEEP_ME": "yes",
+        },
+    )
+
+    assert execute_params["env"]["BLADE_API_URL"] == "http://192.168.122.1:8020"
+    assert execute_params["env"]["KEEP_ME"] == "yes"
+
+
+@pytest.mark.asyncio
 async def test_remote_daemon_cancel_marks_preparation_as_pending() -> None:
     prepare_seen = asyncio.Event()
     cancel_seen = asyncio.Event()

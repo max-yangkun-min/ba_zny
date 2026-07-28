@@ -424,6 +424,7 @@ class EngineRuntimeMixin:
             workspace_path=workspace_path,
             session_id=session_id,
             user_home=user_home,
+            api_url=conn.api_url,
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

@@ -19,11 +19,22 @@ class _FakeWebSocket:
 
 def test_stale_unregister_does_not_remove_reconnected_daemon() -> None:
     registry = DaemonRegistry()
-    old = registry.register("dmi_1", "u1", _FakeWebSocket())
-    new = registry.register("dmi_1", "u1", _FakeWebSocket())
+    old = registry.register(
+        "dmi_1",
+        "u1",
+        _FakeWebSocket(),
+        api_url="http://192.168.122.1:8020",
+    )
+    new = registry.register(
+        "dmi_1",
+        "u1",
+        _FakeWebSocket(),
+        api_url="https://ba.example.com",
+    )
 
     assert old.conn_id != new.conn_id
     assert registry.get("dmi_1") is new
+    assert new.api_url == "https://ba.example.com"
 
     assert registry.unregister("dmi_1", conn_id=old.conn_id) is None
     assert registry.get("dmi_1") is new
