@@ -76,10 +76,19 @@ def build_task_notification_message(
                 f"- 结果提交：{execution.get('head_sha', '')}",
                 f"- 新增提交数：{execution.get('commit_count', 0)}",
                 f"- 变更统计：{execution.get('diffstat', '') or '无文件变更'}",
-                "- 修改已在主工作目录：否",
-                "临时 worktree 已由平台清理，任务分支仍保留在项目仓库中。"
-                "请自行检查提交并决定如何合并。",
             ]
+        )
+        if execution.get("target_head_sha"):
+            parts.append(f"- 目标分支当前提交：{execution['target_head_sha']}")
+        if execution.get("target_branch_changed"):
+            parts.append(
+                "警告：目标分支在任务执行期间已发生变化，请核对主工作目录与任务分支后再决定如何整合。"
+            )
+        else:
+            parts.append("- 修改已在主工作目录：否")
+        parts.append(
+            "临时 worktree 已由平台清理，任务分支仍保留在项目仓库中。"
+            "请自行检查提交并决定如何合并。"
         )
     elif execution.get("mode") == "shared_workspace":
         parts.extend(

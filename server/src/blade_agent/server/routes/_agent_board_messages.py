@@ -118,7 +118,6 @@ def build_headless_message(
         f"- 任务 ID: {task.id}\n"
         f"- 任务标题: {task.title}\n"
         f"- 任务描述: {task.description}\n"
-        f"- 项目工作目录: {project.workspace_path}\n"
     )
     if comment:
         base += f"\n用户追加说明：\n{comment}\n"
@@ -126,7 +125,8 @@ def build_headless_message(
         base
         + "\n这是已经明确委派的独立后台任务，直接完成任务描述，不重新发起新应用流程、"
         + "需求访谈、项目登记或其他任务委派。\n"
-        + "平台已准备好本任务的执行目录；不要自行切换到项目外的目录。"
+        + "平台已准备好本任务的默认工作目录；项目文件读写和 Git 命令使用默认工作目录"
+        + "或相对路径，不要显式传入项目原始目录或其他工作区的绝对路径。"
         + "如果当前目录是 Git worktree，完成修改和验证后先用标准 Git 提交本任务改动；"
         + "不需要 push。\n"
         + "完成后必须调用 submit_result：summary 字段填写结果摘要，outputs 字段填写交付物列表。"

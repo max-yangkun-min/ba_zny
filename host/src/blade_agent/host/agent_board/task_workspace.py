@@ -32,6 +32,8 @@ class TaskWorkspace:
     worktree_root: str = ""
     branch: str = ""
     target_branch: str = ""
+    target_head_sha: str = ""
+    target_branch_changed: bool = False
     base_sha: str = ""
     head_sha: str = ""
     short_id: str = ""
@@ -55,6 +57,8 @@ class TaskWorkspace:
             worktree_root=str(data.get("worktree_root") or ""),
             branch=str(data.get("branch") or ""),
             target_branch=str(data.get("target_branch") or ""),
+            target_head_sha=str(data.get("target_head_sha") or ""),
+            target_branch_changed=bool(data.get("target_branch_changed", False)),
             base_sha=str(data.get("base_sha") or ""),
             head_sha=str(data.get("head_sha") or ""),
             short_id=str(data.get("short_id") or ""),
@@ -493,6 +497,16 @@ def enrich_task_handoff(
         "--stat",
         f"{workspace.base_sha}..{head}",
     )
+    repo_root = _host_path(workspace.repo_root, user_home)
+    target_head = _git(
+        repo_root,
+        "rev-parse",
+        "--verify",
+        f"refs/heads/{workspace.target_branch}",
+        check=False,
+    )
+    data["target_head_sha"] = target_head
+    data["target_branch_changed"] = target_head != workspace.base_sha
     return TaskWorkspace(**data)
 
 

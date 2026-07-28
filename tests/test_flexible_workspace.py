@@ -41,7 +41,10 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes import sessions as session_routes
-from blade_agent.server.routes._agent_board_messages import ProjectBootstrapOrigin
+from blade_agent.server.routes._agent_board_messages import (
+    ProjectBootstrapOrigin,
+    build_headless_message,
+)
 from blade_agent.server.routes import agent_board_git as agent_board_git_routes
 from blade_agent.server.routes import (
     _agent_board_runtime_binding as runtime_binding_routes,
@@ -1068,6 +1071,8 @@ def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     assert handoff.target_branch == _git(
         project, "symbolic-ref", "--quiet", "--short", "HEAD"
     )
+    assert handoff.target_head_sha == handoff.base_sha
+    assert handoff.target_branch_changed is False
     assert handoff.commit_count == 1
     assert "a.txt" in handoff.diffstat
     assert len(handoff.repo_identity) == 64
@@ -1113,6 +1118,75 @@ def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
     assert error is not None
     assert workspace.branch in error
     cleanup_task_workspace(workspace, user_home=tmp_path)
+
+
+def test_task_handoff_records_target_movement_with_unchanged_task_branch(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _git(project, "init")
+    _git(project, "config", "user.email", "test@example.com")
+    _git(project, "config", "user.name", "Test")
+    (project / "a.txt").write_text("one", encoding="utf-8")
+    _git(project, "add", "a.txt")
+    _git(project, "commit", "-m", "init")
+    workspace = prepare_task_workspace(
+        user_home=tmp_path,
+        project_workspace=project,
+        visible_project_workspace="/root/project",
+        project_id=7,
+        task_id=11,
+    )
+    _git(project, "tag", workspace.target_branch, workspace.base_sha)
+    (project / "a.txt").write_text("changed on target", encoding="utf-8")
+    _git(project, "add", "a.txt")
+    _git(project, "commit", "-m", "unexpected target commit")
+
+    assert validate_task_handoff(workspace, user_home=tmp_path) is None
+    handoff = enrich_task_handoff(workspace, user_home=tmp_path)
+
+    assert handoff.head_sha == handoff.base_sha
+    assert handoff.commit_count == 0
+    assert handoff.target_head_sha != handoff.base_sha
+    assert handoff.target_branch_changed is True
+    cleanup_task_workspace(workspace, user_home=tmp_path)
+
+
+def test_headless_task_message_keeps_agent_in_prepared_workspace() -> None:
+    project = AgentBoardProject(
+        id=7,
+        user_id="u1",
+        name="Task Repo",
+        description="",
+        workspace_path="/root/projects/main-workspace",
+        create_mode="local",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    task = AgentBoardTask(
+        id=11,
+        project_id=project.id,
+        title="修改接口",
+        description="完成服务端校验",
+        status=AgentBoardTaskStatus.RUNNING,
+        assignee_type="agent",
+        assignee_name="default",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="parent-session",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+    message = build_headless_message(project, task)
+
+    assert project.workspace_path not in message
+    assert "默认工作目录" in message
+    assert "相对路径" in message
 
 
 @pytest.mark.asyncio
@@ -1458,6 +1532,56 @@ def test_task_notification_gives_parent_agent_complete_git_handoff(
     assert "2 files changed" in message
     assert "修改已在主工作目录：否" in message
     assert "请自行检查提交并决定如何合并" in message
+
+
+def test_task_notification_warns_when_target_branch_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handoff = TaskWorkspace(
+        mode="git_worktree",
+        workspace_path="/root/.blade/worktrees/7/abc12345",
+        serial_reason="",
+        project_workspace_path="/root/projects/app",
+        repo_root="/home/user/projects/app",
+        worktree_root="/home/user/.blade/worktrees/7/abc12345",
+        branch="blade/task/9-abc12345",
+        target_branch="main",
+        target_head_sha="target789",
+        target_branch_changed=True,
+        base_sha="base123",
+        head_sha="head456",
+        short_id="abc12345",
+        repo_identity="/home/user/projects/app/.git",
+        commit_count=1,
+        diffstat=" 1 file changed, 4 insertions(+)",
+        changes_already_applied=False,
+    )
+    task = AgentBoardTask(
+        id=9,
+        project_id=7,
+        title="实现登录页",
+        description="",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="开发智能体",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="parent-session",
+        created_at="2026-07-23T00:00:00+00:00",
+        updated_at="2026-07-23T00:01:00+00:00",
+        execution_json=handoff.to_json(),
+    )
+    monkeypatch.setattr(
+        board_notify, "_extract_submit_summary", lambda _task: "登录页已完成"
+    )
+
+    message = board_notify.build_task_notification_message(task, {})
+
+    assert "目标分支当前提交：target789" in message
+    assert "目标分支在任务执行期间已发生变化" in message
+    assert "修改已在主工作目录：否" not in message
 
 
 def test_agent_created_project_copies_files_and_switches_same_session(
