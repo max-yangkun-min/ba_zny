@@ -241,6 +241,25 @@ def test_generated_trees_are_pruned_before_descent(
     assert (src / "node_modules" / "deep" / "large.js").exists()
 
 
+def test_regular_files_matching_ignored_directory_names_are_tracked(
+    tmp_path: Path,
+) -> None:
+    src, _root, store = _make(tmp_path)
+    scripts = src / "scripts"
+    scripts.mkdir()
+    tracked = [src / "build", src / "dist", scripts / "target"]
+    for path in tracked:
+        path.write_text(f"saved:{path.name}", encoding="utf-8")
+
+    assert store.snapshot(src, "k0") is True
+    for path in tracked:
+        path.write_text("scratch", encoding="utf-8")
+
+    assert store.restore(src, ["k0"]) is True
+    for path in tracked:
+        assert path.read_text(encoding="utf-8") == f"saved:{path.name}"
+
+
 def test_ancestor_stats_skip_hashing_and_reuse_manifest_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

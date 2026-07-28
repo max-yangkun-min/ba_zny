@@ -65,11 +65,16 @@ _STORE_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = (
 _STORE_LOCKS_GUARD = threading.Lock()
 
 
-def _is_ignored(rel: str) -> bool:
+def _is_ignored_dir(rel: str) -> bool:
     parts = rel.split("/")
-    if any(part in _IGNORE_DIR_NAMES for part in parts):
-        return True
-    return rel.endswith(_IGNORE_SUFFIXES)
+    return any(part in _IGNORE_DIR_NAMES for part in parts)
+
+
+def _is_ignored_file(rel: str) -> bool:
+    parts = rel.split("/")
+    return any(part in _IGNORE_DIR_NAMES for part in parts[:-1]) or rel.endswith(
+        _IGNORE_SUFFIXES
+    )
 
 
 class FileSnapshotCorruptError(RuntimeError):
@@ -299,7 +304,7 @@ class FileSnapshotStore:
                 for name in dir_names:
                     path = root_path / name
                     rel = f"{rel_prefix}{name}"
-                    if path.is_symlink() or _is_ignored(rel):
+                    if path.is_symlink() or _is_ignored_dir(rel):
                         continue
                     tracked_dir_names.append(name)
                     dirs.append(rel)  # empty scaffold dirs must survive restore
@@ -308,7 +313,7 @@ class FileSnapshotStore:
                 for name in file_names:
                     path = root_path / name
                     rel = f"{rel_prefix}{name}"
-                    if _is_ignored(rel):
+                    if _is_ignored_file(rel):
                         continue
                     try:
                         stat_result = path.lstat()
@@ -558,10 +563,10 @@ class FileSnapshotStore:
         files: dict[str, str] = {
             rel: sha
             for rel, sha in manifest["files"].items()
-            if not _is_ignored(rel)
+            if not _is_ignored_file(rel)
         }
         dirs: list[str] = [
-            rel for rel in manifest["dirs"] if not _is_ignored(rel)
+            rel for rel in manifest["dirs"] if not _is_ignored_dir(rel)
         ]
         modes: dict[str, int] = {
             rel: mode for rel, mode in manifest["modes"].items() if rel in files
@@ -599,10 +604,10 @@ class FileSnapshotStore:
                 path = root_path / name
                 rel = path.relative_to(source_dir).as_posix()
                 if path.is_symlink():
-                    if not _is_ignored(rel) and rel not in wanted_files:
+                    if not _is_ignored_dir(rel) and rel not in wanted_files:
                         path.unlink(missing_ok=True)
                     continue
-                if _is_ignored(rel):
+                if _is_ignored_dir(rel):
                     continue
                 retained_dir_names.append(name)
                 tracked_dirs.append((path, rel))
@@ -610,7 +615,7 @@ class FileSnapshotStore:
             for name in file_names:
                 path = root_path / name
                 rel = path.relative_to(source_dir).as_posix()
-                if _is_ignored(rel):
+                if _is_ignored_file(rel):
                     continue
                 if rel not in wanted_files:
                     path.unlink(missing_ok=True)
