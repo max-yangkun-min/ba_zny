@@ -190,6 +190,7 @@ cd web && pnpm typecheck
 
 - Python: ruff check --fix（自动修复可修复的 lint 问题）
 - Python: PyArmor 加密源码行数检查（`core/src/`、`host/src/` 超过 1500 行会禁止提交）
+- Python: PyArmor 加密兼容性检查（仅当暂存改动涉及实际加密的源码或校验配置时运行）
 - TypeScript: tsc 类型检查
 
 首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：

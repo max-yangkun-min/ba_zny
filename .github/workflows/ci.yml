@@ -35,11 +35,13 @@ jobs:
               - 'cicd/Dockerfile.release'
               - 'host/**'
               - 'local_check.sh'
+              - 'scripts/check_pyarmor.sh'
               - 'server/**'
               - 'tests/**'
               - 'pyproject.toml'
               - 'uv.lock'
               - 'pyrightconfig.json'
+              - '.githooks/pre-commit'
               - '.github/workflows/ci.yml'
             web:
               - 'configs/**'
@@ -66,19 +68,7 @@ jobs:
         run: uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/
 
       - name: Check PyArmor encryption
-        run: |
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          uvx --python ${{ env.PYTHON_VERSION }} --from pyarmor-cli pyarmor gen -r \
-            --exclude '**/langchain_runner.py' \
-            --exclude '**/legacy_mcp_adapter.py' \
-            --exclude '**/tests/**' \
-            --exclude '**/test_*.py' \
-            --exclude '**/solutions/builtin/*/skills/**' \
-            --exclude '**/tokenize/data/**' \
-            -O "$tmp_dir/dist" \
-            core/src/blade_agent/core \
-            host/src/blade_agent/host
+        run: bash scripts/check_pyarmor.sh
 
       - name: Pyright type check
         run: uv run --no-sync pyright core/src/ server/src/

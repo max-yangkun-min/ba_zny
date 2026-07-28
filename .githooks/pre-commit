@@ -32,6 +32,9 @@ if [ -n "$PYTHON_STAGED" ]; then
   uv run ruff check $PYTHON_STAGED || exit 1
 fi
 
+# --- Python: PyArmor encryption ---
+bash scripts/check_pyarmor.sh --staged || exit 1
+
 # --- TypeScript: tsc ---
 TS_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- 'web/*.ts' 'web/*.tsx')
 if [ -n "$TS_STAGED" ]; then
