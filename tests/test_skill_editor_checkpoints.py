@@ -8,7 +8,10 @@ the real Engine.checkout is invoked unbound to test the three modes.
 
 from __future__ import annotations
 
+import asyncio
 import shutil
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +21,7 @@ from blade_agent.host.checkpoints import ROOT_SNAPSHOT_KEY, FileSnapshotStore
 from blade_agent.host.checkpoints.file_snapshots import FileSnapshotCorruptError
 from blade_agent.host.engine import Engine
 from blade_agent.host._engine_helpers import EngineHelperMixin
+from blade_agent.host.orchestrator import ChatOrchestrator
 from blade_agent.host.sessions import JsonlHistoryStore
 
 pytestmark = pytest.mark.asyncio
@@ -59,10 +63,15 @@ class _FakeManager:
     def history_store(self, session_id: str) -> JsonlHistoryStore:
         return self._store
 
+    def invalidate_history_cache(self, session_id: str) -> None:
+        self._store.load()
+
 
 class _FakeOrchestrator:
     def __init__(self) -> None:
         self.running_tasks: dict = {}
+        self._chat_entry_operations: set[str] = set()
+        self._file_checkpoint_operations: set[str] = set()
         self.compaction_settled: list[str] = []
 
     async def cancel_pending_compaction(self, session_id: str) -> None:
@@ -244,6 +253,19 @@ async def test_rewind_rejected_while_chat_is_running(tmp_path: Path) -> None:
     assert store.active_branch == ids["a2"]
 
 
+async def test_rewind_rejected_while_chat_is_still_preparing(tmp_path: Path) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    with engine._chat_operation(SID):
+        with pytest.raises(ValueError, match="会话正在进行中"):
+            await Engine.checkout(
+                engine,
+                SID,
+                ids["u2"],
+                "before",
+                mode="both",
+            )
+
+
 async def test_code_restore_resnapshots_current_tip(tmp_path: Path) -> None:
     store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
     # Files-only restore to before u2 (target a1 = v2); conversation stays at a2.
@@ -298,6 +320,7 @@ async def test_switch_branch_does_not_move_on_restore_failure(tmp_path: Path) ->
     with pytest.raises(FileSnapshotCorruptError):
         await Engine.switch_branch(engine, SID, ids["a2"])
     assert store.active_branch == before
+    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
 
 
 async def test_non_skill_editor_session_is_a_no_op(tmp_path: Path) -> None:
@@ -311,3 +334,252 @@ async def test_non_skill_editor_session_is_a_no_op(tmp_path: Path) -> None:
     assert engine._file_checkpoints_active(SID) is False
     await Engine.checkout(engine, SID, u1, "before", mode="both")
     assert md.read_text(encoding="utf-8") == "v2"      # untouched
+
+
+async def test_snapshot_work_does_not_block_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, snapshots = _build(tmp_path)
+    _skill_md(sandbox).write_text("v1", encoding="utf-8")
+    real_snapshot = FileSnapshotStore.snapshot
+    real_has_children = JsonlHistoryStore.has_children
+    real_ancestor_chain_ids = JsonlHistoryStore.ancestor_chain_ids
+
+    def slow_snapshot(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_snapshot(self, *args, **kwargs)
+
+    def slow_has_children(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_has_children(self, *args, **kwargs)
+
+    def slow_ancestor_chain_ids(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_ancestor_chain_ids(self, *args, **kwargs)
+
+    monkeypatch.setattr(FileSnapshotStore, "snapshot", slow_snapshot)
+    monkeypatch.setattr(JsonlHistoryStore, "has_children", slow_has_children)
+    monkeypatch.setattr(
+        JsonlHistoryStore, "ancestor_chain_ids", slow_ancestor_chain_ids
+    )
+    orchestrator_stub = SimpleNamespace(_session_manager=engine._session_manager)
+    task = asyncio.create_task(
+        ChatOrchestrator._maybe_snapshot_skill_files(
+            orchestrator_stub,
+            SID,
+            SimpleNamespace(solution_id="skill_editor"),
+            sandbox,
+            None,
+            history_store=store,
+        )
+    )
+    started = time.perf_counter()
+    await asyncio.sleep(0.02)
+    assert time.perf_counter() - started < 0.1
+    await task
+
+
+async def test_restore_work_does_not_block_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    real_restore = FileSnapshotStore.restore
+    real_ancestor_chain_ids = JsonlHistoryStore.ancestor_chain_ids
+
+    def slow_restore(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_restore(self, *args, **kwargs)
+
+    def slow_ancestor_chain_ids(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_ancestor_chain_ids(self, *args, **kwargs)
+
+    monkeypatch.setattr(FileSnapshotStore, "restore", slow_restore)
+    monkeypatch.setattr(
+        JsonlHistoryStore, "ancestor_chain_ids", slow_ancestor_chain_ids
+    )
+    task = asyncio.create_task(
+        Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
+    )
+    started = time.perf_counter()
+    await asyncio.sleep(0.02)
+    assert time.perf_counter() - started < 0.1
+    assert SID in engine._chat_orchestrator._file_checkpoint_operations
+    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
+        await ChatOrchestrator.chat(
+            engine._chat_orchestrator,
+            SimpleNamespace(session_id=SID),
+        )
+    with pytest.raises(ValueError, match="正在执行回溯"):
+        await Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
+    await task
+    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
+
+
+async def test_checkout_history_load_is_reserved_and_does_not_block_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    real_history_store = _FakeManager.history_store
+
+    def slow_history_store(self, session_id):
+        time.sleep(0.2)
+        return real_history_store(self, session_id)
+
+    monkeypatch.setattr(_FakeManager, "history_store", slow_history_store)
+    task = asyncio.create_task(
+        Engine.checkout(
+            engine,
+            SID,
+            ids["u2"],
+            "before",
+            mode="conversation",
+        )
+    )
+    started = time.perf_counter()
+    await asyncio.sleep(0.02)
+    assert time.perf_counter() - started < 0.1
+    assert SID in engine._chat_orchestrator._file_checkpoint_operations
+    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
+        await ChatOrchestrator.chat(
+            engine._chat_orchestrator,
+            SimpleNamespace(session_id=SID),
+        )
+    await task
+    assert store.active_branch == ids["a1"]
+
+
+async def test_switch_branch_history_load_does_not_block_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    real_history_store = _FakeManager.history_store
+
+    def slow_history_store(self, session_id):
+        time.sleep(0.2)
+        return real_history_store(self, session_id)
+
+    monkeypatch.setattr(_FakeManager, "history_store", slow_history_store)
+    task = asyncio.create_task(Engine.switch_branch(engine, SID, ids["a2"]))
+    started = time.perf_counter()
+    await asyncio.sleep(0.02)
+    assert time.perf_counter() - started < 0.1
+    assert SID in engine._chat_orchestrator._file_checkpoint_operations
+    await task
+    assert store.active_branch == ids["a2"]
+
+
+async def test_linear_history_truncate_does_not_block_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    real_truncate = JsonlHistoryStore.truncate_to
+
+    def slow_truncate(self, *args, **kwargs):
+        time.sleep(0.2)
+        return real_truncate(self, *args, **kwargs)
+
+    monkeypatch.setattr(JsonlHistoryStore, "truncate_to", slow_truncate)
+    task = asyncio.create_task(
+        Engine.checkout(
+            engine,
+            SID,
+            ids["u2"],
+            "before",
+            mode="conversation",
+            linear=True,
+        )
+    )
+    started = time.perf_counter()
+    await asyncio.sleep(0.02)
+    assert time.perf_counter() - started < 0.1
+    await task
+
+
+async def test_non_linear_checkout_cannot_race_linear_truncate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    truncate_started = threading.Event()
+    release_truncate = threading.Event()
+    real_truncate = JsonlHistoryStore.truncate_to
+
+    def held_truncate(self, *args, **kwargs):
+        truncate_started.set()
+        assert release_truncate.wait(timeout=2)
+        return real_truncate(self, *args, **kwargs)
+
+    monkeypatch.setattr(JsonlHistoryStore, "truncate_to", held_truncate)
+    linear = asyncio.create_task(
+        Engine.checkout(
+            engine,
+            SID,
+            ids["u2"],
+            "before",
+            mode="conversation",
+            linear=True,
+        )
+    )
+    for _ in range(100):
+        if truncate_started.is_set():
+            break
+        await asyncio.sleep(0.005)
+    assert truncate_started.is_set()
+
+    try:
+        with pytest.raises(ValueError, match="正在执行回溯"):
+            await Engine.checkout(
+                engine,
+                SID,
+                ids["a2"],
+                "turn_end",
+                mode="conversation",
+            )
+    finally:
+        release_truncate.set()
+    await linear
+
+    reloaded = JsonlHistoryStore(tmp_path / "session")
+    assert ids["a2"] not in reloaded._by_id
+    assert reloaded.active_branch == ids["a1"]
+
+
+async def test_cancelled_restore_keeps_reservation_until_worker_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
+    worker_started = threading.Event()
+    release_worker = threading.Event()
+    real_restore = FileSnapshotStore.restore
+
+    def held_restore(self, *args, **kwargs):
+        worker_started.set()
+        assert release_worker.wait(timeout=2)
+        return real_restore(self, *args, **kwargs)
+
+    monkeypatch.setattr(FileSnapshotStore, "restore", held_restore)
+    task = asyncio.create_task(
+        Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
+    )
+    for _ in range(100):
+        if worker_started.is_set():
+            break
+        await asyncio.sleep(0.005)
+    assert worker_started.is_set()
+
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    assert SID in engine._chat_orchestrator._file_checkpoint_operations
+    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
+        await ChatOrchestrator.chat(
+            engine._chat_orchestrator,
+            SimpleNamespace(session_id=SID),
+        )
+
+    release_worker.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
+    assert md.read_text(encoding="utf-8") == "v2"
+    assert store.active_branch == ids["a1"]

@@ -20,6 +20,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.tracing import TracingLLMClient
 
+from ._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ._chat_service import ChatService as _ChatService
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
@@ -781,27 +782,80 @@ class Engine(
         target instead of branching, keeping a single fork-free timeline. Has no
         effect for ``code`` mode (which does not move the conversation).
         """
-        store = self._session_manager.history_store(session_id)
-        # A destructive truncate (linear) or a real skill_data restore (both/code
-        # in a checkpoint-active session) must not race the running agent, which
-        # still holds the branch tip and keeps appending entries/files.
-        mutates = linear or (
-            mode in ("both", "code") and self._file_checkpoints_active(session_id)
+        # Every conversation/both checkout moves history; code-only mutates files
+        # when checkpoints are active. Serialize all such operations so a branch
+        # move cannot race a threaded truncate/restore from another request.
+        mutates = mode in ("conversation", "both") or (
+            mode == "code" and self._file_checkpoints_active(session_id)
         )
         if mutates:
-            self._reject_rewind_if_chat_running(session_id)
-            # Settle pending compaction (exit auto + manual) before any restore
-            # or branch move, so a late compactor can't move active_branch and
-            # diverge from the restored files — covers code/both/linear alike.
-            await self._chat_orchestrator.cancel_pending_compaction(session_id)
+            with self._file_checkpoint_operation(session_id):
+                return await run_async_cancellation_safe(
+                    Engine._checkout_reserved(
+                        self,
+                        session_id,
+                        checkpoint_id,
+                        position,
+                        mode=mode,
+                        linear=linear,
+                    )
+                )
+        store = await run_sync_cancellation_safe(
+            self._session_manager.history_store, session_id
+        )
+        return await Engine._checkout_after_checkpoint_guard(
+            self,
+            session_id,
+            checkpoint_id,
+            position,
+            mode=mode,
+            linear=linear,
+            store=store,
+        )
+
+    async def _checkout_reserved(
+        self,
+        session_id: str,
+        checkpoint_id: str,
+        position: str,
+        *,
+        mode: str,
+        linear: bool,
+    ) -> dict[str, Any]:
+        # Settle pending compaction (exit auto + manual) before any restore or
+        # branch move, so a late compactor cannot diverge from restored files.
+        await self._chat_orchestrator.cancel_pending_compaction(session_id)
+        store = await run_sync_cancellation_safe(
+            self._session_manager.history_store, session_id
+        )
+        return await Engine._checkout_after_checkpoint_guard(
+            self,
+            session_id,
+            checkpoint_id,
+            position,
+            mode=mode,
+            linear=linear,
+            store=store,
+        )
+
+    async def _checkout_after_checkpoint_guard(
+        self,
+        session_id: str,
+        checkpoint_id: str,
+        position: str,
+        *,
+        mode: str,
+        linear: bool,
+        store: Any,
+    ) -> dict[str, Any]:
         if mode == "code":
             # Files-only: do NOT move the branch or write a rewind_marker.
             target = store.resolve_checkout_target(checkpoint_id, position)
-            restored = self._restore_skill_files(session_id, target)
+            restored = await self._restore_skill_files(session_id, target)
             if restored:
                 # The current tip's files just changed without the conversation
                 # moving — re-record them so continuing from here rewinds right.
-                self._resnapshot_current_tip(session_id, store.active_branch)
+                await self._resnapshot_current_tip(session_id, store.active_branch)
             return {
                 "id": checkpoint_id,
                 "position": position,
@@ -814,18 +868,28 @@ class Engine(
         target = store.resolve_checkout_target(checkpoint_id, position)
         restored = False
         if mode == "both":
-            restored = self._restore_skill_files(session_id, target)
+            restored = await self._restore_skill_files(session_id, target)
         if linear:
             # Pending compaction was already settled above (mutates guard).
-            removed = store.truncate_to(target)
+            def _truncate_isolated_history() -> list[str]:
+                isolated = type(store)(
+                    store.session_dir,
+                    history_dir=store.history_dir,
+                )
+                return isolated.truncate_to(target)
+
+            removed = await run_sync_cancellation_safe(_truncate_isolated_history)
+            self._session_manager.invalidate_history_cache(session_id)
             if removed and self._file_checkpoints_active(session_id):
-                self._file_snapshot_store(session_id).prune_keys(removed)
+                await run_sync_cancellation_safe(
+                    self._file_snapshot_store(session_id).prune_keys, removed
+                )
             if not restored:
                 # Conversation-only linear rewind left skill_data/ at the current
                 # files while target's manifest still describes old files. Re-record
                 # so a later "both" rewind restores what the user kept. ("both"
                 # already restored files to match target, so skip there.)
-                self._resnapshot_current_tip(session_id, target)
+                await self._resnapshot_current_tip(session_id, target)
             result: dict[str, Any] = {
                 "id": checkpoint_id,
                 "position": position,
@@ -842,20 +906,40 @@ class Engine(
     async def switch_branch(
         self, session_id: str, checkpoint_id: str
     ) -> dict[str, Any]:
-        store = self._session_manager.history_store(session_id)
-        if checkpoint_id not in set(store.branches):
-            raise ValueError(f"Branch tip '{checkpoint_id}' not found")
-        # This path restores skill_data when checkpoints are active; same
-        # running-turn guard as checkout so a direct API/other-tab call can't
-        # rewrite files under the running agent, and settle any pending
-        # compaction so it can't move active_branch after the switch/restore.
-        if self._file_checkpoints_active(session_id):
-            self._reject_rewind_if_chat_running(session_id)
-            await self._chat_orchestrator.cancel_pending_compaction(session_id)
+        # Branch switching always moves history and may also restore files.
+        with self._file_checkpoint_operation(session_id):
+            return await run_async_cancellation_safe(
+                Engine._switch_branch_reserved(self, session_id, checkpoint_id)
+            )
+
+    async def _switch_branch_reserved(
+        self,
+        session_id: str,
+        checkpoint_id: str,
+    ) -> dict[str, Any]:
+        await self._chat_orchestrator.cancel_pending_compaction(session_id)
+
+        def _load_validated_store() -> Any:
+            store = self._session_manager.history_store(session_id)
+            if checkpoint_id not in set(store.branches):
+                raise ValueError(f"Branch tip '{checkpoint_id}' not found")
+            return store
+
+        store = await run_sync_cancellation_safe(_load_validated_store)
+        return await Engine._switch_branch_after_checkpoint_guard(
+            self, session_id, checkpoint_id, store
+        )
+
+    async def _switch_branch_after_checkpoint_guard(
+        self,
+        session_id: str,
+        checkpoint_id: str,
+        store: Any,
+    ) -> dict[str, Any]:
         # Restore files BEFORE moving the branch so a restore failure (e.g. a
         # corrupt/missing blob) leaves conversation and files in sync — the
         # branch isn't moved, so the request fails cleanly with no desync.
-        self._restore_skill_files(session_id, checkpoint_id)
+        await self._restore_skill_files(session_id, checkpoint_id)
         store.checkout(checkpoint_id, "turn_end")
         self._clear_fork_pause_states(session_id)
         return {"id": checkpoint_id, "leaf_id": checkpoint_id}

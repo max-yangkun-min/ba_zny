@@ -28,6 +28,7 @@ from blade_agent.core.runtime.types import (
 )
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
+from .._async_io import run_sync_cancellation_safe
 from ..checkpoints import (
     ROOT_SNAPSHOT_KEY,
     SKILL_EDITOR_SOLUTION_ID,
@@ -67,6 +68,7 @@ from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
 from .chat_compaction import (
     CompactionTaskState,
+    ManualCompactionConflictError,
     cancel_compaction_task,
     maybe_run_auto_compaction,
     run_manual_compaction,
@@ -234,6 +236,8 @@ class ChatOrchestrator:
         self._session_access_host_resolver = session_access_host_resolver
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
+        self._chat_entry_operations: set[str] = set()
+        self._file_checkpoint_operations: set[str] = set()
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         # Background exit auto-compaction tasks, tracked separately so a linear
         # rewind can settle them without changing stop()/manual-compaction.
@@ -335,6 +339,10 @@ class ChatOrchestrator:
         *,
         event_handler: EventHandler | None = None,
     ) -> ChatResult:
+        if request.session_id in self._file_checkpoint_operations:
+            raise RuntimeError(
+                f"Session '{request.session_id}' is restoring a checkpoint"
+            )
         existing = self._running_tasks.get(request.session_id)
         if existing is not None and not existing.done():
             raise RuntimeError(f"Session '{request.session_id}' is already running")
@@ -370,6 +378,10 @@ class ChatOrchestrator:
         *,
         event_handler: EventHandler | None = None,
     ) -> Any:
+        if session_id in self._file_checkpoint_operations:
+            raise ManualCompactionConflictError("会话正在执行回溯，请等待操作完成")
+        if session_id in self._chat_entry_operations:
+            raise ManualCompactionConflictError("会话正在对话中，请等待结束后再整理")
         session_llm = (
             self._session_llm_factory(session_id, None)
             if self._session_llm_factory is not None
@@ -766,7 +778,7 @@ class ChatOrchestrator:
             # decision must read the pre-append graph (after the append, prev_tip
             # would have this new message as a child and look non-overwritable).
             # The append doesn't touch skill_data/, so the captured files match.
-            self._maybe_snapshot_skill_files(
+            await self._maybe_snapshot_skill_files(
                 request.session_id,
                 session_info,
                 user_workspace,
@@ -1035,6 +1047,29 @@ class ChatOrchestrator:
         started = time.monotonic()
         tracker_registered = False
 
+        def _finish_interrupted() -> None:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            self._session_manager.index.update_status(
+                request.session_id,
+                SessionStatus.INTERRUPTED,
+            )
+            emit(
+                handler,
+                "chat:end",
+                request.session_id,
+                status="interrupted",
+                duration_ms=duration_ms,
+                chat_run_id=chat_run_id,
+            )
+            finish_chat_tracing(
+                provider=self._tracing_provider,
+                flush_lock=self._tracing_flush_lock,
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                status="interrupted",
+                duration_ms=duration_ms,
+            )
+
         try:
             if self._set_plan_tracker is not None:
                 self._set_plan_tracker(request.session_id, plan_progress_tracker)
@@ -1087,27 +1122,7 @@ class ChatOrchestrator:
                 finally:
                     active_workspace_lease = None
         except asyncio.CancelledError:
-            duration_ms = int((time.monotonic() - started) * 1000)
-            self._session_manager.index.update_status(
-                request.session_id,
-                SessionStatus.INTERRUPTED,
-            )
-            emit(
-                handler,
-                "chat:end",
-                request.session_id,
-                status="interrupted",
-                duration_ms=duration_ms,
-                chat_run_id=chat_run_id,
-            )
-            finish_chat_tracing(
-                provider=self._tracing_provider,
-                flush_lock=self._tracing_flush_lock,
-                session_id=request.session_id,
-                chat_run_id=chat_run_id,
-                status="interrupted",
-                duration_ms=duration_ms,
-            )
+            _finish_interrupted()
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -1214,26 +1229,23 @@ class ChatOrchestrator:
             if pause_tool_name:
                 end_payload["pause_tool"] = str(pause_tool_name)
             end_payload["pause_tool_data"] = dict(loop_result.pause_tool)
+        # Snapshot the final branch leaf before telling clients the turn is done.
+        try:
+            await self._maybe_snapshot_skill_files(
+                request.session_id,
+                session_info,
+                user_workspace,
+                current_branch_tip_ref[0],
+                history_store=history_store,
+            )
+        except asyncio.CancelledError:
+            _finish_interrupted()
+            raise
         emit(
             handler,
             "chat:end",
             request.session_id,
             **end_payload,
-        )
-        # End-of-turn snapshot keyed by the current tip, so the branch leaf (which
-        # never becomes a prev-tip unless another message follows) is restorable.
-        # ponytail: only the success path snapshots the leaf; a turn that errors
-        # or is cancelled mid-edit leaves its leaf unsnapshotted. The common
-        # "undo this turn" still works — rewinding to *before* that message
-        # targets the prior leaf, which is snapshotted — so we don't snapshot in
-        # the failure paths. Add it there if turn_end-of-a-failed-leaf restore is
-        # ever needed.
-        self._maybe_snapshot_skill_files(
-            request.session_id,
-            session_info,
-            user_workspace,
-            current_branch_tip_ref[0],
-            history_store=history_store,
         )
         if not paused and not headless_outcome.empty_output:
 
@@ -1410,7 +1422,7 @@ class ChatOrchestrator:
         )
         return prompt, injection_result
 
-    def _maybe_snapshot_skill_files(
+    async def _maybe_snapshot_skill_files(
         self,
         session_id: str,
         session_info: Any,
@@ -1439,15 +1451,23 @@ class ChatOrchestrator:
         try:
             if history_store is None:
                 history_store = self._session_manager.history_store(session_id)
-            overwrite = not history_store.has_children(key)
             store = FileSnapshotStore(
                 self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
             )
-            store.snapshot(
-                user_workspace / "skill_data",
-                key or ROOT_SNAPSHOT_KEY,
-                overwrite=overwrite,
-            )
+            snapshot_key = key or ROOT_SNAPSHOT_KEY
+
+            def _snapshot() -> None:
+                store.snapshot(
+                    user_workspace / "skill_data",
+                    snapshot_key,
+                    overwrite=not history_store.has_children(key),
+                    base_keys=[
+                        *history_store.ancestor_chain_ids(key),
+                        ROOT_SNAPSHOT_KEY,
+                    ],
+                )
+
+            await run_sync_cancellation_safe(_snapshot)
         except Exception:
             logger.warning(
                 "skill file snapshot failed (non-fatal) session=%s",

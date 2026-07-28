@@ -26,7 +26,10 @@ function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
   }
 }
 
-function fakeClient(fetchTurns: () => Promise<TurnProjection[]>): BladeClient {
+function fakeClient(
+  fetchTurns: () => Promise<TurnProjection[]>,
+  isRunning = false,
+): BladeClient {
   const handlers = new Map<string, (...args: unknown[]) => void>()
   const socket = {
     active: false,
@@ -45,7 +48,7 @@ function fakeClient(fetchTurns: () => Promise<TurnProjection[]>): BladeClient {
         _event: string,
         _payload: unknown,
         callback: (error: Error | null, response: unknown) => void,
-      ) => callback(null, { ok: true, is_running: false }),
+      ) => callback(null, { ok: true, is_running: isRunning }),
     })),
   }
   return {
@@ -73,5 +76,31 @@ describe("AgentSocket reconnect recovery", () => {
         useChatStore.getState().turns[sessionId]?.[0]?.tool_calls[0]?.status,
       ).toBe("awaiting_answer")
     })
+  })
+})
+
+describe("AgentSocket running state recovery", () => {
+  it("服务端确认空闲后清理残留的流式状态", async () => {
+    const sessionId = "session-stale-streaming"
+    const fetchTurns = vi.fn(async () => [])
+    useChatStore.getState().setStreaming(sessionId, true)
+
+    const agentSocket = new AgentSocket(fakeClient(fetchTurns))
+    await expect(agentSocket.refreshRunningState(sessionId)).resolves.toBe(false)
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+    await vi.waitFor(() => expect(fetchTurns).toHaveBeenCalledWith(sessionId))
+  })
+
+  it("服务端确认仍在运行时保留流式状态", async () => {
+    const sessionId = "session-real-streaming"
+    const fetchTurns = vi.fn(async () => [])
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    const agentSocket = new AgentSocket(fakeClient(fetchTurns, true))
+    await expect(agentSocket.refreshRunningState(sessionId)).resolves.toBe(true)
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(true)
+    expect(fetchTurns).not.toHaveBeenCalled()
   })
 })

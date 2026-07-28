@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 
 from blade_agent.host.checkpoints import FileSnapshotStore
+from blade_agent.host.checkpoints import file_snapshots
 from blade_agent.host.checkpoints.file_snapshots import FileSnapshotCorruptError
 
 
@@ -207,3 +211,216 @@ def test_missing_source_dir_snapshots_empty_and_restore_empties(tmp_path: Path) 
 
     assert store.restore(src, ["empty"]) is True
     assert list(src.rglob("*")) == []  # reconciled to the empty snapshot
+
+
+def test_generated_trees_are_pruned_before_descent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, root, store = _make(tmp_path)
+    for name in ("node_modules", "dist", ".venv", ".git"):
+        generated = src / name / "deep"
+        generated.mkdir(parents=True)
+        (generated / "large.js").write_bytes(b"x" * 4096)
+
+    real_scandir = os.scandir
+
+    def guarded_scandir(path):
+        assert not any(
+            part in {"node_modules", "dist", ".venv", ".git"}
+            for part in Path(path).parts
+        )
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
+    assert store.snapshot(src, "k0") is True
+    assert _blob_count(root) == 2
+
+    # Ignored build/dependency data is outside checkpoint ownership and survives
+    # restore untouched.
+    assert store.restore(src, ["k0"]) is True
+    assert (src / "node_modules" / "deep" / "large.js").exists()
+
+
+def test_ancestor_stats_skip_hashing_and_reuse_manifest_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, root, store = _make(tmp_path)
+    store.snapshot(src, "k0")
+    ingested: list[Path] = []
+    real_ingest = store._ingest_blob
+
+    def counting_ingest(path: Path):
+        ingested.append(path)
+        return real_ingest(path)
+
+    monkeypatch.setattr(store, "_ingest_blob", counting_ingest)
+    assert store.snapshot(src, "k1", base_keys=["k0"]) is True
+    assert ingested == []
+    k0 = root / "manifests" / "k0.json"
+    k1 = root / "manifests" / "k1.json"
+    assert k0.stat().st_ino == k1.stat().st_ino
+
+    (src / "SKILL.md").write_text("v2", encoding="utf-8")
+    assert store.snapshot(src, "k2", base_keys=["k1"]) is True
+    assert ingested == [src / "SKILL.md"]
+
+
+def test_many_changed_files_are_ingested_in_parallel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _root, store = _make(tmp_path)
+    extra = src / "extra.py"
+    extra.write_text("v1", encoding="utf-8")
+    store.snapshot(src, "k0")
+
+    (src / "SKILL.md").write_text("v2", encoding="utf-8")
+    extra.write_text("extra-v2", encoding="utf-8")
+    monkeypatch.setattr(file_snapshots, "_PARALLEL_INGEST_MIN_FILES", 2)
+    monkeypatch.setattr(file_snapshots, "_MAX_INGEST_WORKERS", 2)
+    barrier = threading.Barrier(2)
+    real_fsync = file_snapshots._fsync_staged_file
+
+    def synchronized_fsync(path: Path):
+        barrier.wait(timeout=2)
+        return real_fsync(path)
+
+    monkeypatch.setattr(file_snapshots, "_fsync_staged_file", synchronized_fsync)
+    assert store.snapshot(src, "k1", base_keys=["k0"]) is True
+
+    (src / "SKILL.md").write_text("scratch", encoding="utf-8")
+    extra.write_text("scratch", encoding="utf-8")
+    assert store.restore(src, ["k1"]) is True
+    assert (src / "SKILL.md").read_text(encoding="utf-8") == "v2"
+    assert extra.read_text(encoding="utf-8") == "extra-v2"
+
+
+def test_parallel_ingest_deduplicates_identical_new_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, root, store = _make(tmp_path)
+    extra = src / "extra.py"
+    extra.write_text("extra-v1", encoding="utf-8")
+    store.snapshot(src, "k0")
+
+    (src / "SKILL.md").write_text("shared-v2", encoding="utf-8")
+    extra.write_text("shared-v2", encoding="utf-8")
+    monkeypatch.setattr(file_snapshots, "_PARALLEL_INGEST_MIN_FILES", 2)
+    fsynced: list[Path] = []
+    real_fsync = file_snapshots._fsync_staged_file
+
+    def counting_fsync(path: Path):
+        fsynced.append(path)
+        return real_fsync(path)
+
+    monkeypatch.setattr(file_snapshots, "_fsync_staged_file", counting_fsync)
+    blobs_before = _blob_count(root)
+    assert store.snapshot(src, "k1", base_keys=["k0"]) is True
+    assert len(fsynced) == 1
+    assert _blob_count(root) == blobs_before + 1
+
+
+def test_parallel_ingest_failure_does_not_publish_manifest_or_leave_temps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, root, store = _make(tmp_path)
+    extra = src / "extra.py"
+    extra.write_text("extra-v1", encoding="utf-8")
+    store.snapshot(src, "k0")
+
+    (src / "SKILL.md").write_text("skill-v2", encoding="utf-8")
+    extra.write_text("extra-v2", encoding="utf-8")
+    monkeypatch.setattr(file_snapshots, "_PARALLEL_INGEST_MIN_FILES", 2)
+    monkeypatch.setattr(file_snapshots, "_MAX_INGEST_WORKERS", 2)
+    calls: list[Path] = []
+    calls_lock = threading.Lock()
+    real_fsync = file_snapshots._fsync_staged_file
+
+    def failing_fsync(path: Path):
+        with calls_lock:
+            call_number = len(calls)
+            calls.append(path)
+        if call_number == 0:
+            raise OSError("simulated fsync failure")
+        return real_fsync(path)
+
+    monkeypatch.setattr(file_snapshots, "_fsync_staged_file", failing_fsync)
+    with pytest.raises(OSError, match="simulated fsync failure"):
+        store.snapshot(src, "k1", base_keys=["k0"])
+
+    assert len(calls) == 2  # every submitted worker settled before cleanup
+    assert not (root / "manifests" / "k1.json").exists()
+    assert list((root / "blobs").glob(".*.tmp")) == []
+
+
+def test_prune_garbage_collects_only_unreferenced_blobs(tmp_path: Path) -> None:
+    src, root, store = _make(tmp_path)
+    store.snapshot(src, "k0")
+    k0_manifest = store._load_manifest("k0")
+    assert k0_manifest is not None
+    shared_hashes = set(k0_manifest["files"].values())
+
+    (src / "SKILL.md").write_text("v2", encoding="utf-8")
+    store.snapshot(src, "k1", base_keys=["k0"])
+    k1_manifest = store._load_manifest("k1")
+    assert k1_manifest is not None
+    abandoned_hashes = set(k1_manifest["files"].values()) - shared_hashes
+    assert len(abandoned_hashes) == 1
+
+    store.prune_keys(["k1"])
+    assert not (root / "manifests" / "k1.json").exists()
+    assert all((root / "blobs" / sha).exists() for sha in shared_hashes)
+    assert all(not (root / "blobs" / sha).exists() for sha in abandoned_hashes)
+
+
+def test_legacy_structured_manifest_restores_and_upgrades(tmp_path: Path) -> None:
+    src, root, store = _make(tmp_path)
+    store.snapshot(src, "legacy")
+    normalized = store._load_manifest("legacy")
+    assert normalized is not None
+    (root / "manifests" / "legacy.json").write_text(
+        json.dumps(
+            {
+                "files": normalized["files"],
+                "dirs": normalized["dirs"],
+                "modes": normalized["modes"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    (src / "SKILL.md").write_text("dirty", encoding="utf-8")
+    assert store.restore(src, ["legacy"]) is True
+    assert (src / "SKILL.md").read_text(encoding="utf-8") == "v1"
+
+    store.snapshot(src, "upgraded", base_keys=["legacy"])
+    upgraded = json.loads((root / "manifests" / "upgraded.json").read_text())
+    assert upgraded["version"] == 2
+    assert isinstance(upgraded["files"], dict)
+    assert isinstance(upgraded["stats"], list)
+
+
+def test_legacy_ignored_tree_cannot_restore_through_symlink(tmp_path: Path) -> None:
+    src, root, store = _make(tmp_path)
+    store.snapshot(src, "seed")
+    seed = store._load_manifest("seed")
+    assert seed is not None
+    sha = seed["files"]["SKILL.md"]
+    (root / "manifests" / "legacy.json").write_text(
+        json.dumps(
+            {
+                "files": {"node_modules/pkg/a.txt": sha},
+                "dirs": ["node_modules", "node_modules/pkg"],
+                "modes": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.txt").write_text("outside-original", encoding="utf-8")
+    (src / "node_modules").mkdir()
+    (src / "node_modules" / "pkg").symlink_to(outside, target_is_directory=True)
+
+    assert store.restore(src, ["legacy"]) is True
+    assert (outside / "a.txt").read_text(encoding="utf-8") == "outside-original"

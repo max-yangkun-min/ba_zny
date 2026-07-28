@@ -177,6 +177,28 @@ async def test_run_manual_compaction_returns_409_when_chat_is_running(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_during_checkpoint_restore(
+    tmp_path: Path,
+) -> None:
+    orchestrator = _build_orchestrator(tmp_path, compactor=_ManualCompactor())
+    orchestrator._file_checkpoint_operations.add("session-1")
+
+    with pytest.raises(ManualCompactionConflictError, match="正在执行回溯"):
+        await orchestrator.run_manual_compaction("session-1")
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_while_chat_is_preparing(
+    tmp_path: Path,
+) -> None:
+    orchestrator = _build_orchestrator(tmp_path, compactor=_ManualCompactor())
+    orchestrator._chat_entry_operations.add("session-1")
+
+    with pytest.raises(ManualCompactionConflictError, match="会话正在对话中"):
+        await orchestrator.run_manual_compaction("session-1")
+
+
+@pytest.mark.asyncio
 async def test_run_manual_compaction_returns_409_when_same_session_is_already_compacting(
     tmp_path: Path,
 ) -> None:

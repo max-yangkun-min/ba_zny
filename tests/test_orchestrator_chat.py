@@ -1535,3 +1535,80 @@ async def test_chat_orchestrator_stop_cancels_only_target_session(
         "session-1",
         SessionStatus.INTERRUPTED,
     )
+
+
+@pytest.mark.asyncio
+async def test_stop_during_final_snapshot_emits_interrupted_end_after_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    snapshot_started = asyncio.Event()
+    release_snapshot = asyncio.Event()
+    snapshot_calls = 0
+
+    async def completed_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "done"})
+        return AgentLoopResult(output="done", turns_used=1)
+
+    async def held_final_snapshot(*args: Any, **kwargs: Any) -> None:
+        nonlocal snapshot_calls
+        del args, kwargs
+        snapshot_calls += 1
+        if snapshot_calls == 1:
+            return
+        snapshot_started.set()
+        waiter = asyncio.create_task(release_snapshot.wait())
+        cancelled = False
+        while not waiter.done():
+            try:
+                await asyncio.shield(waiter)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", completed_agent_loop
+    )
+    session_manager = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    monkeypatch.setattr(
+        orchestrator, "_maybe_snapshot_skill_files", held_final_snapshot
+    )
+    handler = _RecordingEventHandler()
+    task = asyncio.create_task(
+        orchestrator.chat(
+            ChatRequest(session_id="session-1", message="hello"),
+            event_handler=handler,
+        )
+    )
+    await snapshot_started.wait()
+    assert session_manager.index.status_updates[-1] == (
+        "session-1",
+        SessionStatus.COMPLETED,
+    )
+
+    assert orchestrator.stop("session-1") is True
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    assert "session-1" in orchestrator.running_tasks
+    assert not [event for event in handler.events if event.type == "chat:end"]
+
+    release_snapshot.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert session_manager.index.status_updates[-1] == (
+        "session-1",
+        SessionStatus.INTERRUPTED,
+    )
+    chat_end = [event for event in handler.events if event.type == "chat:end"]
+    assert len(chat_end) == 1
+    assert chat_end[0].payload["status"] == "interrupted"
+    assert "session-1" not in orchestrator.running_tasks

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass, replace
+from functools import wraps
 from typing import Any
 
 from blade_agent.core.events import emit
@@ -34,7 +35,17 @@ class _PendingHistoryPause:
     description: str
 
 
+def _reserve_chat_operation(func):
+    @wraps(func)
+    async def _wrapped(self, session_id: str, *args: Any, **kwargs: Any):
+        with self._chat_operation(session_id):
+            return await func(self, session_id, *args, **kwargs)
+
+    return _wrapped
+
+
 class ForkResumeMixin:
+    @_reserve_chat_operation
     async def _chat(
         self,
         session_id: str,
