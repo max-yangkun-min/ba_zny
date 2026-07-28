@@ -406,6 +406,48 @@ class AgentBoardTask(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     origin_session_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+    # Current-generation pointer. The run already owns task_id via a cascading
+    # FK; adding the reverse FK would create a migration-order cycle.
+    active_run_id = sa.Column(sa.Integer, nullable=True)
+
+
+class AgentBoardTaskRun(Base):
+    __tablename__ = "agent_board_task_run"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "task_id",
+            "generation",
+            name="uq_agent_board_task_run_generation",
+        ),
+        sa.Index(
+            "idx_agent_board_task_run_state",
+            "state",
+            "updated_at",
+        ),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    project_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    task_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_task.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    generation = sa.Column(sa.Integer, nullable=False)
+    state = sa.Column(sa.Text, nullable=False, server_default="queued")
+    instruction = sa.Column(sa.Text, nullable=False, server_default="")
+    session_id = sa.Column(sa.Text, nullable=True)
+    solution_id = sa.Column(sa.Text, nullable=False, server_default="")
+    biz_role_id = sa.Column(sa.Text, nullable=False, server_default="")
+    origin_session_id = sa.Column(sa.Text, nullable=True)
+    execution_json = sa.Column(sa.Text, nullable=False, server_default="{}")
+    error = sa.Column(sa.Text, nullable=False, server_default="")
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
 
 
 class AgentBoardTaskEvent(Base):
@@ -446,6 +488,11 @@ class AgentBoardTaskEvent(Base):
     )  # 历史 ALTER 补列
     payload_json = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
+    run_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_task_run.id", ondelete="CASCADE"),
+        nullable=True,
+    )
 
 
 # ---------------------------------------------------------------------------

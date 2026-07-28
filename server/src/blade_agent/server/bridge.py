@@ -535,7 +535,9 @@ class SocketBridge(EventHandler):
         if event.type not in _AGENT_BOARD_FILE_OP_EVENTS:
             return
         try:
-            from blade_agent.server.routes.agent_board import agent_board_project_room
+            from blade_agent.server.routes._agent_board_projection import (
+                agent_board_project_room,
+            )
 
             project = self._get_agent_board_project(event.session_id or self.session_id)
             if project is None:

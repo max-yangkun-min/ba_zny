@@ -9,6 +9,7 @@ from blade_agent.host.tool_host.headless import SubmitResultToolProvider
 from blade_agent.server.routes._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
     extract_task_outputs,
+    task_runtime_summary,
 )
 
 
@@ -42,6 +43,52 @@ def test_extract_task_outputs_does_not_read_unknown_fields_or_guess_urls() -> No
 
     assert extract_task_outputs(payload) == [
         {"type": "text", "content": "http://example.com/result"}
+    ]
+
+
+def test_terminal_run_failure_overrides_earlier_submit_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = [
+        SimpleNamespace(
+            kind="submit_result",
+            description="代码已提交",
+            err_msg="",
+            payload_json=_payload(
+                [{"type": "text", "content": "交付说明"}]
+            ),
+        ),
+        SimpleNamespace(
+            kind="run_failed",
+            description="工作区交接失败",
+            err_msg="无法读取 worktree",
+            payload_json="",
+        ),
+    ]
+    monkeypatch.setattr(
+        "blade_agent.server.routes._agent_board_runtime.sync_task_runtime_events",
+        lambda _task: None,
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.deps.get_agent_board_store",
+        lambda: SimpleNamespace(
+            list_task_events=lambda *_args, **_kwargs: events
+        ),
+    )
+    task = SimpleNamespace(
+        id=9,
+        project_id=7,
+        assignee_type="agent",
+        active_run_id=2,
+    )
+
+    summary = task_runtime_summary(task)
+
+    assert summary["runtime_state"] == "error"
+    assert summary["runtime_description"] == "工作区交接失败"
+    assert summary["runtime_err_msg"] == "无法读取 worktree"
+    assert summary["outputs"] == [
+        {"type": "text", "content": "交付说明"}
     ]
 
 

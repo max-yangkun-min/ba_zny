@@ -57,7 +57,49 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
     finally:
         conn.close()
     assert "agent_board_project" in table_names
+    assert "agent_board_task_run" in table_names
     assert f"{legacy_prefix}_project" in table_names
+
+
+def test_agent_board_task_run_schema_links_projection_and_events(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "sessions.db"
+    AgentBoardStore(db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        task_columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(agent_board_task)"
+            ).fetchall()
+        }
+        event_columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(agent_board_task_event)"
+            ).fetchall()
+        }
+        run_columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(agent_board_task_run)"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+
+    assert "active_run_id" in task_columns
+    assert "run_id" in event_columns
+    assert {
+        "task_id",
+        "generation",
+        "state",
+        "instruction",
+        "session_id",
+        "execution_json",
+    } <= run_columns
 
 
 def test_project_workspace_identity_is_database_unique(tmp_path: Path) -> None:

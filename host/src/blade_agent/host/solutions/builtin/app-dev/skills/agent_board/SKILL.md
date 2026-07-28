@@ -37,11 +37,20 @@ blade kanban project current
 blade kanban create --project-id <project_id> \
   --title "<标题>" \
   --description "<自包含任务说明>" \
-  --agent default \
-  --solution-id app-dev \
-  --role-id default \
-  --status todo
+  --agent default
 ```
+
+如果任务需要未来由人类负责人处理：
+
+```bash
+blade kanban create --project-id <project_id> \
+  --title "<标题>" \
+  --description "<自包含任务说明>" \
+  --human "<负责人>"
+```
+
+两类任务创建时都由平台初始化为 `todo`。分配给智能体后会自动调度，后台真正开始执行时平台
+自动改为 `running`；分配给人类则保持 `todo`。创建时不要传状态，也不要调用额外的启动命令。
 
 项目不一定是 Git 仓库。平台会根据任务启动时的真实现场自动选择：
 
@@ -79,13 +88,23 @@ blade kanban update <task-id> --project-id <project_id> --status done
 验收不通过时写清失败证据和期望结果，使用现有评论/返工能力；若当前 CLI 没有合适入口，可重新
 创建一项说明清楚的任务。不要为了命令对称新增 CLI，也不要调用 `blade kanban start`。
 
+如果任务已经没有价值、方向发生变化、与其他任务冲突，或继续执行可能造成损失，主智能体可以
+停止当前 Session 自己派发的智能体任务：
+
+```bash
+blade kanban stop <task-id> --project-id <project_id>
+```
+
+停止不是暂停，也不会回滚已经产生的文件修改。停止后先检查保留的现场，再决定返工、接受部分
+成果或结束处理。不能停止其他 Session 派发的任务。
+
 ## 状态语义
 
-- `todo`：待办；分配给智能体后平台自动启动。
-- `running`：后台正在执行。
+- `todo`：尚未开始；智能体任务会自动调度，人类任务等待负责人处理。
+- `running`：后台已经真正开始执行。
 - `review`：后台已交付，等待主智能体检查。
 - `done`：业务上已经完成。
 - `archive`：历史卡片。
 
-这些状态是平台运行事实和进度投影，不是要求用户或主智能体手工推进的工作流。平台根据真实
-后台 Session 维护 `running/review`；主智能体只在实际验收通过后设置 `done`。
+这些状态是平台运行事实和进度投影，不是智能体启动协议。平台根据真实后台 Session 维护智能体
+任务的 `running/review`；主智能体只在实际验收通过后设置 `done`。

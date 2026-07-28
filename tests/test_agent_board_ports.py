@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import asyncio
-from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from blade_agent.host.agent_board.models import (
-    AgentBoardProject,
-    AgentBoardTask,
+    AgentBoardTaskRunState,
     AgentBoardTaskStatus,
 )
 from blade_agent.server.app import create_app
@@ -21,7 +17,7 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.services.sandbox_port_pool import (
     DEFAULT_USER_BLOCK_SIZE,
     HOST_PORT_END,
@@ -30,14 +26,6 @@ from blade_agent.services.sandbox_port_pool import (
     SandboxPortPoolExhausted,
 )
 from auth_test_utils import get_current_auth_harness
-
-
-def _sandbox_runtime() -> ProjectRuntime:
-    return ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/root",
-        host_home=Path("/tmp"),
-    )
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -77,396 +65,6 @@ def _assert_user_port_block(bindings: list[PortBinding]) -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_agent_board_task_auto_run_accepts_todo_status(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    status = AgentBoardTaskStatus.TODO
-    project = AgentBoardProject(
-        id=7,
-        user_id="u1",
-        name="Task Auto Run",
-        description="",
-        workspace_path="/root/task-auto-run",
-        create_mode="blank",
-        status="running",
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    task = AgentBoardTask(
-        id=4,
-        project_id=project.id,
-        title="实现首页",
-        description="",
-        status=status,
-        assignee_type="agent",
-        assignee_name="default",
-        agent_config_id=None,
-        session_id=None,
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id=None,
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    calls: list[tuple[str, object]] = []
-
-    class FakeStore:
-        current_task = task
-
-        def get_for_user(
-            self, project_id: int, user_id: str
-        ) -> AgentBoardProject | None:
-            assert project_id == project.id
-            assert user_id == "u1"
-            return project
-
-        def update_task(
-            self, task_id: int, project_id: int, **updates: object
-        ) -> AgentBoardTask:
-            assert task_id == task.id
-            assert project_id == project.id
-            calls.append(("update_task", updates))
-            self.current_task = replace(self.current_task, **updates)
-            return self.current_task
-
-        def get_task(self, task_id: int, project_id: int) -> AgentBoardTask | None:
-            assert task_id == task.id
-            assert project_id == project.id
-            return self.current_task
-
-        def add_session(self, **kwargs: object) -> None:
-            calls.append(("add_session", kwargs))
-
-    class FakeSessionManager:
-        def clear_standalone_workspace_path(self, _session_id: str) -> None:
-            calls.append(("clear_workspace", _session_id))
-
-    class FakeEngine:
-        session_manager = FakeSessionManager()
-
-        def create_session(self, **kwargs: object) -> str:
-            calls.append(("create_session", kwargs))
-            hook = kwargs["pre_workspace_hook"]
-            assert callable(hook)
-            hook("session-auto", Path("/unused"))
-            return "session-auto"
-
-    fake_store = FakeStore()
-
-    async def fake_emit_board_task_changed(
-        _project_id: int, _task: AgentBoardTask, _action: str
-    ) -> None:
-        calls.append(("emit", _task.session_id))
-
-    async def fake_run_task_headless(**kwargs: object) -> None:
-        calls.append(("run_headless", kwargs))
-
-    def fake_bind_runtime(
-        session_id: str,
-        runtime: ProjectRuntime,
-    ) -> None:
-        calls.append(("bind_runtime", (session_id, runtime)))
-
-    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: fake_store)
-    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
-    monkeypatch.setattr(
-        agent_board_routes, "emit_board_task_changed", fake_emit_board_task_changed
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_run_task_headless", fake_run_task_headless
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "bind_session_runtime_record",
-        fake_bind_runtime,
-    )
-    runtime = _sandbox_runtime()
-    monkeypatch.setattr(
-        agent_board_routes,
-        "project_runtime",
-        lambda *_args: runtime,
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "resolve_bootstrap_model", lambda _user_id: None
-    )
-
-    await agent_board_routes._maybe_auto_run_task(project.id, task, "u1")
-
-    assert ("emit", "session-auto") in calls
-    run_calls = [payload for name, payload in calls if name == "run_headless"]
-    assert len(run_calls) == 1
-    assert run_calls[0]["session_id"] == "session-auto"
-    assert run_calls[0]["initialize_solution"] is True
-    create_kwargs = next(payload for name, payload in calls if name == "create_session")
-    assert create_kwargs["workspace_path"] == project.workspace_path
-    assert create_kwargs["materialize_workspace"] is True
-    assert create_kwargs["defer_solution_init"] is True
-    assert ("bind_runtime", ("session-auto", runtime)) in calls
-
-
-@pytest.mark.asyncio
-async def test_headless_task_prepares_task_branch_before_chat(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = AgentBoardProject(
-        id=7,
-        user_id="u1",
-        name="Task Repo",
-        description="",
-        workspace_path="/root/projects/p-7",
-        create_mode="blank",
-        status="running",
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    task = AgentBoardTask(
-        id=4,
-        project_id=project.id,
-        title="实现首页",
-        description="",
-        status=AgentBoardTaskStatus.TODO,
-        assignee_type="agent",
-        assignee_name="default",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id=None,
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    prepared: list[int] = []
-    cleanup_order: list[str] = []
-    execution_order: list[str] = []
-
-    class FakeEngine:
-        def rebind_session_workspace(self, session_id: str) -> bool:
-            assert session_id == "task-session"
-            execution_order.append("rebind")
-            return True
-
-        async def run_deferred_solution_init(self, session_id: str) -> None:
-            assert session_id == "task-session"
-            execution_order.append("solution_init")
-
-        async def chat(self, *_args: object, **_kwargs: object) -> object:
-            assert prepared == [task.id]
-            execution_order.append("chat")
-            return SimpleNamespace(
-                structured_result={},
-                finish_reason="terminal_tool",
-                status="completed",
-            )
-
-        async def stop_all_background_tasks(self, session_id: str) -> None:
-            assert session_id == "task-session"
-            cleanup_order.append("stop_backgrounds")
-
-    class FakeStore:
-        def get(self, project_id: int) -> AgentBoardProject | None:
-            assert project_id == project.id
-            return project
-
-        def get_task(self, _task_id: int, _project_id: int) -> None:
-            return None
-
-        def update_task(self, *_args: object, **_kwargs: object) -> AgentBoardTask:
-            return task
-
-    class FakeSocket:
-        async def emit(self, *_args: object, **_kwargs: object) -> None:
-            return None
-
-    class FakeBridge:
-        chat_ended = True
-
-    background_sessions: dict[str, asyncio.Task[None]] = {}
-
-    def fake_prepare(**_kwargs: object) -> agent_board_routes.TaskWorkspace:
-        prepared.append(task.id)
-        execution_order.append("prepare")
-        return agent_board_routes.TaskWorkspace(
-            "shared", project.workspace_path, "not_git", project.workspace_path
-        )
-
-    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
-    monkeypatch.setattr(agent_board_routes, "get_socketio_server", lambda: FakeSocket())
-    monkeypatch.setattr(
-        agent_board_routes, "get_agent_board_store", lambda: FakeStore()
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "create_socket_bridge", lambda *_args: FakeBridge()
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "get_background_sessions", lambda: background_sessions
-    )
-    monkeypatch.setattr(agent_board_routes, "prepare_task_workspace", fake_prepare)
-    monkeypatch.setattr(
-        agent_board_routes, "project_runtime", lambda *_args: _sandbox_runtime()
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_get_user_home_or_raise", lambda _user: Path("/tmp")
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_resolve_dir_path", lambda *_args: Path("/tmp/project")
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "enrich_task_handoff",
-        lambda workspace, **_kwargs: workspace,
-    )
-
-    def fake_cleanup(_workspace: object, **_kwargs: object) -> None:
-        cleanup_order.append("cleanup_worktree")
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "cleanup_task_workspace",
-        fake_cleanup,
-    )
-
-    await agent_board_routes._run_task_headless(
-        project_id=project.id,
-        task=task,
-        message="do it",
-        session_id="task-session",
-        initialize_solution=True,
-    )
-    await background_sessions["task-session"]
-
-    assert prepared == [task.id]
-    assert execution_order == ["prepare", "rebind", "solution_init", "chat"]
-    assert cleanup_order == ["stop_backgrounds", "cleanup_worktree"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("initial_status", "expected_session_id", "should_remove_session"),
-    [
-        (AgentBoardTaskStatus.RUNNING, "task-session", False),
-        (AgentBoardTaskStatus.TODO, None, True),
-    ],
-)
-async def test_headless_task_prepare_failure_remains_retryable(
-    monkeypatch: pytest.MonkeyPatch,
-    initial_status: AgentBoardTaskStatus,
-    expected_session_id: str | None,
-    should_remove_session: bool,
-) -> None:
-    project = AgentBoardProject(
-        id=7,
-        user_id="u1",
-        name="Task Repo",
-        description="",
-        workspace_path="/root/projects/p-7",
-        create_mode="blank",
-        status="running",
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    task = AgentBoardTask(
-        id=4,
-        project_id=project.id,
-        title="返工任务",
-        description="",
-        status=initial_status,
-        assignee_type="agent",
-        assignee_name="default",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id=None,
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-    )
-    statuses: list[AgentBoardTaskStatus] = []
-    removed_sessions: list[tuple[int, str]] = []
-
-    class FakeStore:
-        current_task = task
-
-        def get(self, _project_id: int) -> AgentBoardProject:
-            return project
-
-        def get_task(self, _task_id: int, _project_id: int) -> AgentBoardTask:
-            return self.current_task
-
-        def update_task(
-            self, _task_id: int, _project_id: int, **updates: object
-        ) -> AgentBoardTask:
-            self.current_task = replace(self.current_task, **updates)
-            statuses.append(self.current_task.status)
-            return self.current_task
-
-        def remove_session(self, project_id: int, session_id: str) -> bool:
-            removed_sessions.append((project_id, session_id))
-            return True
-
-    class FakeEngine:
-        async def chat(self, *_args: object, **_kwargs: object) -> None:
-            raise AssertionError("仓库准备失败后不应启动智能体")
-
-    class FakeSocket:
-        async def emit(self, *_args: object, **_kwargs: object) -> None:
-            return None
-
-    class FakeBridge:
-        chat_ended = True
-
-    def fail_prepare(**_kwargs: object) -> None:
-        raise RuntimeError("工作区不能快进")
-
-    async def no_op_async(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    fake_store = FakeStore()
-    background_sessions: dict[str, asyncio.Task[None]] = {}
-    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
-    monkeypatch.setattr(agent_board_routes, "get_socketio_server", lambda: FakeSocket())
-    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: fake_store)
-    monkeypatch.setattr(
-        agent_board_routes, "create_socket_bridge", lambda *_args: FakeBridge()
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "get_background_sessions", lambda: background_sessions
-    )
-    monkeypatch.setattr(agent_board_routes, "prepare_task_workspace", fail_prepare)
-    monkeypatch.setattr(
-        agent_board_routes, "project_runtime", lambda *_args: _sandbox_runtime()
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_get_user_home_or_raise", lambda _user: Path("/tmp")
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_resolve_dir_path", lambda *_args: Path("/tmp/project")
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "sync_task_runtime_events", lambda _task: None
-    )
-    monkeypatch.setattr(
-        agent_board_routes, "_settle_session_from_submit_result", lambda _task: None
-    )
-    monkeypatch.setattr(agent_board_routes, "emit_board_task_changed", no_op_async)
-    monkeypatch.setattr(agent_board_routes, "notify_origin_session", no_op_async)
-
-    await agent_board_routes._run_task_headless(
-        project_id=project.id,
-        task=task,
-        message="返工",
-        session_id="task-session",
-        reset_on_prepare_failure=should_remove_session,
-    )
-    await background_sessions["task-session"]
-    await asyncio.sleep(0)
-
-    assert fake_store.current_task.status == AgentBoardTaskStatus.TODO
-    assert fake_store.current_task.session_id == expected_session_id
-    assert bool(removed_sessions) is should_remove_session
-    assert AgentBoardTaskStatus.REVIEW not in statuses
-
-
 def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
@@ -482,12 +80,13 @@ def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) ->
     )
 
     assert response.status_code == 200
-    port_pool = get_sandbox_port_pool()
-    _assert_user_port_block(port_pool.list_user_block("u1"))
+    _assert_user_port_block(get_sandbox_port_pool().list_user_block("u1"))
 
 
-def test_agent_board_task_auto_run_uses_shared_user_ports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("monkeypatch")
+def test_agent_task_create_returns_todo_and_queues_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _make_client(tmp_path)
     project_response = client.post(
@@ -502,13 +101,12 @@ def test_agent_board_task_auto_run_uses_shared_user_ports(
     )
     assert project_response.status_code == 200
     project_id = project_response.json()["id"]
-    calls: list[dict[str, object]] = []
 
-    async def fake_run_task_headless(**kwargs: object) -> None:
-        calls.append(kwargs)
-
+    scheduled: list[int] = []
     monkeypatch.setattr(
-        agent_board_routes, "_run_task_headless", fake_run_task_headless
+        task_run_routes,
+        "schedule_task_run",
+        lambda run_id: scheduled.append(run_id),
     )
 
     task_response = client.post(
@@ -518,21 +116,220 @@ def test_agent_board_task_auto_run_uses_shared_user_ports(
             "title": "实现首页",
             "assignee_type": "agent",
             "assignee_name": "default",
-            "status": "todo",
             "solution_id": "app-dev",
             "biz_role_id": "default",
         },
     )
 
     assert task_response.status_code == 200
-    session_id = task_response.json()["session_id"]
-    assert calls[0]["session_id"] == session_id
-    port_pool = get_sandbox_port_pool()
-    _assert_user_port_block(port_pool.list_user_block("u1"))
+    payload = task_response.json()
+    assert payload["status"] == "todo"
+    assert payload["active_run_id"] == scheduled[0].id
+
+
+def test_human_task_does_not_create_execution_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    project_response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Human Task",
+            "description": "",
+            "workspace_path": "/root/human-task-app",
+            "create_mode": "blank",
+        },
+    )
+    assert project_response.status_code == 200
+    project_id = project_response.json()["id"]
+    scheduled: list[int] = []
+    monkeypatch.setattr(
+        task_run_routes,
+        "schedule_task_run",
+        lambda run: scheduled.append(run.id),
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project_id}/board-tasks",
+        headers=_auth(),
+        json={
+            "title": "确认范围",
+            "assignee_type": "user",
+            "assignee_name": "产品负责人",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "todo"
+    assert payload["active_run_id"] is None
+    assert payload["session_id"] is None
+    assert scheduled == []
+
+
+def test_reassigning_agent_task_to_human_preserves_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    project_response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Human Handoff",
+            "description": "",
+            "workspace_path": "/root/human-handoff",
+            "create_mode": "blank",
+        },
+    )
+    project_id = project_response.json()["id"]
+    store = get_agent_board_store()
+    task = store.create_task(
+        project_id,
+        title="已完成的智能体任务",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="default",
+        origin_session_id="old-origin-session",
+        execution_json=(
+            '{"mode":"git_worktree","workspace_path":"/workspace/task",'
+            '"worktree_root":"/home/user/.blade/worktrees/1/task-1"}'
+        ),
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_require_project_session",
+        lambda *_args: None,
+    )
+
+    response = client.patch(
+        f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}",
+        headers=_auth(),
+        json={
+            "assignee_type": "user",
+            "assignee_name": "产品负责人",
+        },
+    )
+
+    assert response.status_code == 200
+    updated = store.get_task(task.id, project_id)
+    assert updated is not None
+    assert updated.assignee_type == "user"
+    assert updated.origin_session_id is None
+    assert updated.execution_json == task.execution_json
+
+
+def test_repeating_agent_type_preserves_omitted_configuration(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    project_response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Configured Agent",
+            "description": "",
+            "workspace_path": "/root/configured-agent",
+            "create_mode": "blank",
+        },
+    )
+    project_id = project_response.json()["id"]
+    store = get_agent_board_store()
+    config = store.add_agent_config(
+        project_id,
+        alias="开发智能体",
+        agent_key="developer",
+        solution_id="app-dev",
+        biz_role_id="developer",
+    )
+    task = store.create_task(
+        project_id,
+        title="继续开发",
+        status=AgentBoardTaskStatus.RUNNING,
+        assignee_type="agent",
+        assignee_name="developer",
+        agent_config_id=config.id,
+        solution_id="app-dev",
+        biz_role_id="developer",
+    )
+
+    response = client.patch(
+        f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}",
+        headers=_auth(),
+        json={"assignee_type": "agent"},
+    )
+
+    assert response.status_code == 200
+    updated = store.get_task(task.id, project_id)
+    assert updated is not None
+    assert updated.agent_config_id == config.id
+    assert updated.assignee_name == "developer"
+    assert updated.solution_id == "app-dev"
+    assert updated.biz_role_id == "developer"
+
+
+def test_task_events_endpoint_returns_only_active_run(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    project_response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Run Events",
+            "description": "",
+            "workspace_path": "/root/run-events",
+            "create_mode": "blank",
+        },
+    )
+    project_id = project_response.json()["id"]
+    store = get_agent_board_store()
+    task = store.create_task(
+        project_id,
+        title="返工任务",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="default",
+    )
+    first = store.create_task_run(task.id, project_id)
+    assert first is not None
+    assert store.claim_task_run(first.id)
+    assert store.finish_task_run(
+        first.id,
+        state=AgentBoardTaskRunState.FAILED,
+    )
+    second = store.create_task_run(task.id, project_id)
+    assert second is not None
+    for run, description in (
+        (first, "上一轮结果"),
+        (second, "当前轮进展"),
+    ):
+        store.add_task_event(
+            project_id=project_id,
+            task_id=task.id,
+            run_id=run.id,
+            session_id="board",
+            source_id=f"event:{run.id}",
+            kind="tool_description",
+            description=description,
+        )
+
+    response = client.get(
+        f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/events",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert [event["description"] for event in response.json()] == [
+        "当前轮进展"
+    ]
 
 
 def test_agent_board_project_bootstrap_port_exhaustion_rolls_back_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(

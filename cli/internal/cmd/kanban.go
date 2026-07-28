@@ -43,12 +43,13 @@ var kanbanTaskStatuses = map[string]struct{}{
 func newKanbanCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "kanban",
-		Short: "看板：列出、读取、创建、更新项目卡片",
+		Short: "看板：列出、读取、创建、更新和停止项目任务",
 	}
 	c.AddCommand(newKanbanListCmd())
 	c.AddCommand(newKanbanGetCmd())
 	c.AddCommand(newKanbanCreateCmd())
 	c.AddCommand(newKanbanProjectCmd())
+	c.AddCommand(newKanbanStopCmd())
 	c.AddCommand(newKanbanUpdateCmd())
 	return c
 }
@@ -111,7 +112,7 @@ func newKanbanGetCmd() *cobra.Command {
 }
 
 func newKanbanCreateCmd() *cobra.Command {
-	var projectID, title, description, assigneeType, assigneeName, status string
+	var projectID, title, description string
 	var agent, human, solutionID, roleID string
 	c := &cobra.Command{
 		Use:   "create --project-id <id> --title <title>",
@@ -129,8 +130,11 @@ func newKanbanCreateCmd() *cobra.Command {
 			if cmd.Flags().Changed("agent") && cmd.Flags().Changed("human") {
 				return client.NewInputError("--agent 和 --human 不能同时使用")
 			}
-			assigneeType = strings.TrimSpace(assigneeType)
-			assigneeName = strings.TrimSpace(assigneeName)
+			if !cmd.Flags().Changed("agent") && !cmd.Flags().Changed("human") {
+				return client.NewInputError("必须使用 --agent 或 --human 指定负责人")
+			}
+			assigneeType := ""
+			assigneeName := ""
 			if cmd.Flags().Changed("agent") {
 				agent = strings.TrimSpace(agent)
 				if agent == "" {
@@ -140,15 +144,12 @@ func newKanbanCreateCmd() *cobra.Command {
 				assigneeName = agent
 			}
 			if cmd.Flags().Changed("human") {
+				human = strings.TrimSpace(human)
+				if human == "" {
+					return client.NewInputError("--human 不能为空")
+				}
 				assigneeType = "user"
-				assigneeName = strings.TrimSpace(human)
-			}
-			if assigneeType != "user" && assigneeType != "agent" {
-				return client.NewInputError("--assignee-type 仅支持 user 或 agent")
-			}
-			status = strings.TrimSpace(status)
-			if err := validateKanbanStatus(status); err != nil {
-				return err
+				assigneeName = human
 			}
 			cli, err := newClient()
 			if err != nil {
@@ -159,7 +160,6 @@ func newKanbanCreateCmd() *cobra.Command {
 				"description":   strings.TrimSpace(description),
 				"assignee_type": assigneeType,
 				"assignee_name": assigneeName,
-				"status":        status,
 			}
 			if originSID := os.Getenv("BLADE_SESSION_ID"); originSID != "" {
 				body["origin_session_id"] = originSID
@@ -186,13 +186,45 @@ func newKanbanCreateCmd() *cobra.Command {
 	addProjectIDFlag(c, &projectID)
 	c.Flags().StringVar(&title, "title", "", "卡片标题（必填）")
 	c.Flags().StringVar(&description, "description", "", "卡片描述")
-	c.Flags().StringVar(&assigneeType, "assignee-type", "user", "分配类型：user | agent")
-	c.Flags().StringVar(&assigneeName, "assignee-name", "", "分配对象名称")
 	c.Flags().StringVar(&agent, "agent", "", "分配给智能体角色，例如 default")
 	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
 	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
 	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
-	c.Flags().StringVar(&status, "status", "todo", "卡片状态")
+	return c
+}
+
+func newKanbanStopCmd() *cobra.Command {
+	var projectID string
+	c := &cobra.Command{
+		Use:   "stop <task-id> --project-id <id>",
+		Short: "停止当前会话派发的智能体任务",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := requireProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			taskID, err := requireTaskID(args[0])
+			if err != nil {
+				return err
+			}
+			requesterSessionID := strings.TrimSpace(os.Getenv("BLADE_SESSION_ID"))
+			if requesterSessionID == "" {
+				return client.NewInputError("缺少 BLADE_SESSION_ID，无法确认任务派发来源")
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"requester_session_id": requesterSessionID}
+			var task kanbanTask
+			if err := cli.Post(kanbanTaskPath(projectID, taskID)+"/stop", body, &task); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), task, renderKanbanOne)
+		},
+	}
+	addProjectIDFlag(c, &projectID)
 	return c
 }
 
@@ -235,9 +267,6 @@ func newKanbanUpdateCmd() *cobra.Command {
 				}
 				body["assignee_type"] = "agent"
 				body["assignee_name"] = agent
-				if originSID := os.Getenv("BLADE_SESSION_ID"); originSID != "" {
-					body["origin_session_id"] = originSID
-				}
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}
@@ -266,6 +295,11 @@ func newKanbanUpdateCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("role-id") {
 				body["biz_role_id"] = strings.TrimSpace(roleID)
+			}
+			if body["assignee_type"] == "agent" {
+				if originSID := strings.TrimSpace(os.Getenv("BLADE_SESSION_ID")); originSID != "" {
+					body["origin_session_id"] = originSID
+				}
 			}
 			if len(body) == 0 {
 				return client.NewInputError("至少指定一个要更新的字段")

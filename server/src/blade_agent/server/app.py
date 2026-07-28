@@ -282,15 +282,19 @@ async def _run_startup_archive_tmp_cleanup() -> None:
 
 async def _run_startup_agent_board_recovery() -> None:
     try:
-        from .routes.agent_board import recover_agent_board_task_workspaces
+        from .routes._agent_board_task_runs import recover_task_runs
 
-        result = await recover_agent_board_task_workspaces()
+        result = await recover_task_runs()
         logger.info(
             "startup agent board recovery finished: "
-            "resumed=%d cleaned=%d reconciled=%d",
+            "scheduled=%d resumed=%d stopped=%d reconciled=%d "
+            "deferred=%d cleaned=%d",
+            result["scheduled"],
             result["resumed"],
-            result["cleaned"],
+            result["stopped"],
             result["reconciled"],
+            result["deferred"],
+            result["cleaned"],
         )
     except Exception:
         logger.warning("agent board recovery failed (non-fatal)", exc_info=True)

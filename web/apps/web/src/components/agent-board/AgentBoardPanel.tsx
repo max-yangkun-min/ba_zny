@@ -74,7 +74,7 @@ interface AgentBoardBoardTask {
   session_status?: string
   session_intent?: string
   runtime_description?: string
-  runtime_state?: "running" | "success" | "error" | string
+  runtime_state?: "running" | "success" | "error" | "interrupted" | string
   runtime_err_msg?: string
   outputs?: AgentBoardTextOutput[]
   created_at: string
@@ -89,7 +89,7 @@ interface AgentBoardBoardTaskChangedEvent {
 
 
 interface TaskRuntimeSummary {
-  kind: "idle" | "running" | "success" | "error"
+  kind: "idle" | "running" | "success" | "error" | "interrupted"
   text: string
 }
 
@@ -129,9 +129,9 @@ const BOARD_COLUMNS: Array<{
   statuses: ProgressLaneKey[]
 }> = [
   { key: "todo", title: "待办", createStatus: "todo", statuses: ["todo"] },
-  { key: "running", title: "进行中", createStatus: "running", statuses: ["running"] },
-  { key: "review", title: "待确认", createStatus: "review", statuses: ["review"] },
-  { key: "done", title: "已完成", createStatus: "done", statuses: ["done"] },
+  { key: "running", title: "进行中", statuses: ["running"] },
+  { key: "review", title: "待确认", statuses: ["review"] },
+  { key: "done", title: "已完成", statuses: ["done"] },
   { key: "archive", title: "已归档", statuses: ["archive"] },
 ]
 
@@ -387,7 +387,6 @@ async function createBoardTask(
   payload: {
     title: string
     description: string
-    status: ProgressLaneKey
     assignee_type: AssigneeType
     assignee_name: string
     agent_config_id?: number | null
@@ -444,6 +443,7 @@ function getAssigneeColors(name: string, type: AssigneeType) {
 function getRuntimeLineClass(kind: TaskRuntimeSummary["kind"]) {
   if (kind === "success") return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400"
   if (kind === "error") return "border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-400"
+  if (kind === "interrupted") return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-400"
   if (kind === "running") return "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-400"
   return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/45 text-[hsl(var(--muted-foreground))]"
 }
@@ -558,7 +558,6 @@ export function AgentBoardPanel({
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
-  const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
   const [startingTaskId] = useState<number | null>(null)
   const [commentInput, setCommentInput] = useState("")
@@ -606,32 +605,49 @@ export function AgentBoardPanel({
       ),
     [tasks],
   )
-  const taskRuntimeBySession = useMemo(() => {
-    const runtimeMap: Record<string, TaskRuntimeSummary> = {}
+  const taskRuntimeByTaskId = useMemo(() => {
+    const runtimeMap: Record<number, TaskRuntimeSummary> = {}
     for (const task of tasks) {
-      if (!task.session_id) continue
-      const messages = chatMessagesBySession[task.session_id] ?? []
+      const messages = task.session_id ? (chatMessagesBySession[task.session_id] ?? []) : []
+      const description = task.runtime_description || getLatestToolDescription(messages) || ""
+      const runtimeState =
+        task.runtime_state === "error" ||
+        task.runtime_state === "success" ||
+        task.runtime_state === "interrupted" ||
+        task.runtime_state === "running"
+          ? task.runtime_state
+          : null
+      if (runtimeState) {
+        runtimeMap[task.id] = {
+          kind: runtimeState,
+          text:
+            description ||
+            (runtimeState === "error"
+              ? "执行失败"
+              : runtimeState === "interrupted"
+                ? "任务已停止"
+                : runtimeState === "running"
+                  ? "智能体执行中"
+                  : "执行完成"),
+        }
+        continue
+      }
       const submitPayload = getLatestSubmitPayload(messages)
       if (submitPayload) {
-        runtimeMap[task.session_id] = {
+        runtimeMap[task.id] = {
           kind: submitPayload.errMsg ? "error" : "success",
           text: submitPayload.description || (submitPayload.errMsg ? "执行失败" : "执行完成"),
         }
         continue
       }
-      const description = getLatestToolDescription(messages) || task.runtime_description || ""
-      const runtimeState = task.runtime_state === "error" || task.runtime_state === "success" ? task.runtime_state : null
-      if (runtimeState) {
-        runtimeMap[task.session_id] = {
-          kind: runtimeState,
-          text: description || (runtimeState === "error" ? "执行失败" : "执行完成"),
-        }
-        continue
-      }
-      if (isRunningSessionStatus(sessionStatusById[task.session_id])) {
-        runtimeMap[task.session_id] = { kind: "running", text: description || "智能体执行中" }
+      if (
+        task.status === "running" &&
+        task.session_id &&
+        isRunningSessionStatus(sessionStatusById[task.session_id])
+      ) {
+        runtimeMap[task.id] = { kind: "running", text: description || "智能体执行中" }
       } else if (description) {
-        runtimeMap[task.session_id] = { kind: "idle", text: description }
+        runtimeMap[task.id] = { kind: "idle", text: description }
       }
     }
     return runtimeMap
@@ -719,7 +735,6 @@ export function AgentBoardPanel({
     mutationFn: (payload: {
       title: string
       description: string
-      status: ProgressLaneKey
       assignee_type: AssigneeType
       assignee_name: string
       agent_config_id?: number | null
@@ -828,7 +843,6 @@ export function AgentBoardPanel({
     setSelectedAgentId("")
     setStatusInput("todo")
     setAssigneeMenuOpen(false)
-    setStatusMenuOpen(false)
     setActionError("")
     setCommentInput("")
   }, [])
@@ -851,7 +865,6 @@ export function AgentBoardPanel({
       setSelectedAgentId(task.assignee_type === "agent" && task.agent_config_id ? task.agent_config_id : "")
       setStatusInput(task.status)
       setAssigneeMenuOpen(false)
-      setStatusMenuOpen(false)
       setActionError("")
       setCommentInput("")
       setDialogState({ mode: "edit", lane: task.status, task })
@@ -913,6 +926,21 @@ export function AgentBoardPanel({
     }
   }, [addCommentMutation, commentInput, dialogState])
 
+  const handleAcceptTask = useCallback(async () => {
+    if (!activeTaskCurrent || activeTaskCurrent.assignee_type !== "agent" || activeTaskCurrent.status !== "review") {
+      return
+    }
+    setActionError("")
+    try {
+      await updateTaskMutation.mutateAsync({
+        taskId: activeTaskCurrent.id,
+        payload: { status: "done" },
+      })
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "确认任务完成失败")
+    }
+  }, [activeTaskCurrent, updateTaskMutation])
+
   const handleSubmit = useCallback(async () => {
     const trimmedTitle = titleInput.trim()
     if (!trimmedTitle) {
@@ -925,7 +953,6 @@ export function AgentBoardPanel({
       await createTaskMutation.mutateAsync({
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "todo" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -981,20 +1008,22 @@ export function AgentBoardPanel({
     ? isRunningSessionStatus(sessionStatusById[activeTaskCurrent.session_id])
     : false
   const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending || addCommentMutation.isPending
-  const canMarkDone = dialogState?.mode === "edit" && activeTaskCurrent?.status === "review"
-  const availableStatusOptions = PROGRESS_COLUMNS.filter((item) => item.key !== "done" || canMarkDone)
-  const activeRuntime = activeTaskCurrent?.session_id ? taskRuntimeBySession[activeTaskCurrent.session_id] : null
+  const activeRuntime = activeTaskCurrent ? taskRuntimeByTaskId[activeTaskCurrent.id] : null
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
     ? selectedHuman
     : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
+  const activeAgentTaskLocked =
+    dialogState?.mode === "edit" &&
+    activeTaskCurrent?.assignee_type === "agent" &&
+    (activeTaskCurrent.status === "todo" || activeTaskCurrent.status === "running")
   // 详情只读展示用任务的实时状态（智能体可能在后台推进），而非打开时捕获的 statusInput。
   const displayStatus = activeTaskCurrent?.status ?? activeStatus
   const compactTasks = boardColumns.flatMap((column) =>
     column.items.map((item) => ({
       item,
-      runtime: item.session_id ? taskRuntimeBySession[item.session_id] : null,
+      runtime: taskRuntimeByTaskId[item.id] ?? null,
     })),
   )
   const hasVisibleBoardTask = boardColumns.some((column) => column.items.length > 0)
@@ -1245,7 +1274,7 @@ export function AgentBoardPanel({
                 <tbody>
                   {boardColumns.flatMap((column) =>
                     column.items.map((item) => {
-                      const runtime = item.session_id ? taskRuntimeBySession[item.session_id] : null
+                      const runtime = taskRuntimeByTaskId[item.id] ?? null
                       return (
                         <tr key={item.id} className="bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]/45">
                           <td className="border-b border-[hsl(var(--border))] px-5 py-3.5 align-top">
@@ -1330,6 +1359,7 @@ export function AgentBoardPanel({
                   const targetStatus = column.createStatus ?? column.statuses[0]
                   if (!targetStatus) return
                   const task = tasks.find((t) => t.id === taskId)
+                  if (task?.assignee_type === "agent") return
                   if (task && column.statuses.includes(task.status)) return
                   updateTaskMutation.mutate({ taskId, payload: { status: targetStatus } })
                 }}
@@ -1359,8 +1389,10 @@ export function AgentBoardPanel({
                       return (
                         <div
                           key={item.id}
-                          draggable
-                          onDragStart={() => { dragTaskIdRef.current = item.id }}
+                          draggable={item.assignee_type === "user"}
+                          onDragStart={() => {
+                            if (item.assignee_type === "user") dragTaskIdRef.current = item.id
+                          }}
                           onDragEnd={() => { dragTaskIdRef.current = null; setDragOverColumnKey(null) }}
                           className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs active:cursor-grabbing"
                         >
@@ -1369,13 +1401,13 @@ export function AgentBoardPanel({
                         </div>
                       )
                     }
-                    const runtime = item.session_id ? taskRuntimeBySession[item.session_id] : null
+                    const runtime = taskRuntimeByTaskId[item.id] ?? null
                     return (
                       <div
                         key={item.id}
-                        draggable
+                        draggable={item.assignee_type === "user"}
                         onDragStart={() => {
-                          dragTaskIdRef.current = item.id
+                          if (item.assignee_type === "user") dragTaskIdRef.current = item.id
                         }}
                         onDragEnd={() => {
                           dragTaskIdRef.current = null
@@ -1695,37 +1727,10 @@ export function AgentBoardPanel({
                 <div>
                   <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--muted-foreground))]">状态</div>
                   {dialogState.mode === "create" ? (
-                    // 新建任务时人工设初始状态是合理动作（且有保存落库）；查看已有任务时
-                    // 状态由智能体推进，这里只读展示实时状态，不提供下拉选择。
-                    <Popover open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          disabled={assigneeType === "user"}
-                          className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-left text-sm disabled:cursor-not-allowed disabled:text-[hsl(var(--muted-foreground))]"
-                        >
-                          <StatusFlowIcon status={activeStatus} size={15} />
-                          <span>{PROGRESS_STATUS_LABEL[activeStatus]}</span>
-                          <ChevronDown size={14} className="ml-auto text-[hsl(var(--muted-foreground))]" />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-52 p-1">
-                        {availableStatusOptions.map((item) => (
-                          <button
-                            key={item.key}
-                            type="button"
-                            className="flex w-full items-center justify-between rounded px-3 py-2 text-left text-sm hover:bg-[hsl(var(--muted))]"
-                            onClick={() => {
-                              setStatusInput(item.key)
-                              setStatusMenuOpen(false)
-                            }}
-                          >
-                            <span>{item.title}</span>
-                            {statusInput === item.key ? <span className="text-xs text-[hsl(var(--muted-foreground))]">当前</span> : null}
-                          </button>
-                        ))}
-                      </PopoverContent>
-                    </Popover>
+                    <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-sm text-[hsl(var(--foreground))]">
+                      <StatusFlowIcon status="todo" size={15} />
+                      <span>{PROGRESS_STATUS_LABEL.todo}</span>
+                    </div>
                   ) : (
                     <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-sm text-[hsl(var(--foreground))]">
                       <StatusFlowIcon status={displayStatus} size={15} />
@@ -1740,7 +1745,8 @@ export function AgentBoardPanel({
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="flex h-[62px] w-full items-center gap-3 rounded-lg border border-violet-200 bg-violet-50 px-3 text-left dark:border-violet-800 dark:bg-violet-950/40"
+                        disabled={activeAgentTaskLocked}
+                        className="flex h-[62px] w-full items-center gap-3 rounded-lg border border-violet-200 bg-violet-50 px-3 text-left disabled:cursor-not-allowed disabled:opacity-65 dark:border-violet-800 dark:bg-violet-950/40"
                       >
                         <AssigneeAvatar name={activeAssigneeName} type={assigneeType} />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">{activeAssigneeName}</span>
@@ -1840,7 +1846,28 @@ export function AgentBoardPanel({
               <div className="agent-board-task-error border-t border-[hsl(var(--border))] px-7 py-2 text-xs text-red-500">{actionError}</div>
             ) : null}
 
-            {dialogState.mode === "create" ? (
+            {dialogState.mode === "edit" &&
+            activeTaskCurrent?.assignee_type === "agent" &&
+            activeTaskCurrent.status === "review" ? (
+              <div className="agent-board-task-footer flex shrink-0 items-center justify-between border-t border-[hsl(var(--border))] px-7 py-4">
+                <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                  请检查交付结果；确认后任务将进入已完成。
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={updateTaskMutation.isPending}
+                  onClick={() => void handleAcceptTask()}
+                >
+                  {updateTaskMutation.isPending ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <CircleCheck size={13} />
+                  )}
+                  确认完成
+                </button>
+              </div>
+            ) : dialogState.mode === "create" ? (
               <div className="agent-board-task-footer flex shrink-0 items-center justify-between border-t border-[hsl(var(--border))] px-7 py-4">
                 <span />
                 <div className="flex items-center gap-2">

@@ -87,6 +87,10 @@ async def daemon_websocket_handler(
         "daemon connected: id=%s machine=%s user=%s hostname=%s",
         daemon_id, machine_id, user_id, hostname,
     )
+    asyncio.create_task(
+        _recover_daemon_task_runs(daemon_id),
+        name=f"agent-board-daemon-recovery:{daemon_id}",
+    )
 
     heartbeat_task = asyncio.create_task(_heartbeat_loop(websocket, daemon_id))
 
@@ -117,6 +121,29 @@ async def daemon_websocket_handler(
         heartbeat_task.cancel()
         daemon_registry.unregister(daemon_id, conn_id=conn.conn_id)
         logger.info("daemon disconnected: id=%s user=%s", daemon_id, user_id)
+
+
+async def _recover_daemon_task_runs(daemon_id: str) -> None:
+    try:
+        from .routes._agent_board_task_runs import recover_task_runs
+
+        result = await recover_task_runs(daemon_id=daemon_id)
+        logger.info(
+            "daemon agent board recovery finished: daemon=%s "
+            "scheduled=%d resumed=%d stopped=%d reconciled=%d deferred=%d",
+            daemon_id,
+            result["scheduled"],
+            result["resumed"],
+            result["stopped"],
+            result["reconciled"],
+            result["deferred"],
+        )
+    except Exception:
+        logger.warning(
+            "daemon agent board recovery failed: daemon=%s",
+            daemon_id,
+            exc_info=True,
+        )
 
 
 async def _heartbeat_loop(websocket: WebSocket, daemon_id: str) -> None:

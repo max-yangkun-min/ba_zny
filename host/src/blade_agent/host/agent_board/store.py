@@ -21,6 +21,14 @@ from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
+from ._schema import ensure_sqlite_legacy_columns
+from ._task_run_store import (
+    TASK_COLUMNS as _TASK_COLUMNS,
+)
+from ._task_run_store import (
+    TASK_EVENT_COLUMNS as _TASK_EVENT_COLUMNS,
+)
+from ._task_run_store import TaskRunStoreMixin, insert_queued_task_run
 from .models import (
     AgentBoardAgentConfig,
     AgentBoardProject,
@@ -81,39 +89,6 @@ _AGENT_CONFIG_COLUMNS = (
     AgentBoardAgentConfigRow.updated_at,
 )
 
-_TASK_COLUMNS = (
-    AgentBoardTaskRow.id,
-    AgentBoardTaskRow.project_id,
-    AgentBoardTaskRow.title,
-    AgentBoardTaskRow.description,
-    AgentBoardTaskRow.status,
-    AgentBoardTaskRow.assignee_type,
-    AgentBoardTaskRow.assignee_name,
-    AgentBoardTaskRow.agent_config_id,
-    AgentBoardTaskRow.session_id,
-    AgentBoardTaskRow.solution_id,
-    AgentBoardTaskRow.biz_role_id,
-    AgentBoardTaskRow.origin_session_id,
-    AgentBoardTaskRow.execution_json,
-    AgentBoardTaskRow.created_at,
-    AgentBoardTaskRow.updated_at,
-)
-
-_TASK_EVENT_COLUMNS = (
-    AgentBoardTaskEventRow.id,
-    AgentBoardTaskEventRow.project_id,
-    AgentBoardTaskEventRow.task_id,
-    AgentBoardTaskEventRow.session_id,
-    AgentBoardTaskEventRow.source_id,
-    AgentBoardTaskEventRow.kind,
-    AgentBoardTaskEventRow.description,
-    AgentBoardTaskEventRow.err_msg,
-    AgentBoardTaskEventRow.actor,
-    AgentBoardTaskEventRow.payload_json,
-    AgentBoardTaskEventRow.created_at,
-)
-
-
 def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
     return AgentBoardProject(
         id=row[0],
@@ -171,8 +146,9 @@ def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
         biz_role_id=row[10],
         origin_session_id=row[11],
         execution_json=row[12] or "{}",
-        created_at=row[13],
-        updated_at=row[14],
+        active_run_id=row[13],
+        created_at=row[14],
+        updated_at=row[15],
     )
 
 
@@ -189,6 +165,7 @@ def _row_to_task_event(row) -> AgentBoardTaskEvent:  # noqa: ANN001
         actor=row[8],
         payload_json=row[9],
         created_at=row[10],
+        run_id=row[11],
     )
 
 
@@ -210,7 +187,7 @@ def _parse_iso_datetime(value: str) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-class AgentBoardStore:
+class AgentBoardStore(TaskRunStoreMixin):
     """Project store for agent board. Shares the sessions DB (SQLite or PG)."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
@@ -228,69 +205,9 @@ class AgentBoardStore:
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
             if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
+                ensure_sqlite_legacy_columns(db_path)
         self._backfill_project_runtime_bindings()
         self._backfill_project_workspace_keys()
-
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            task_event_columns = {
-                row[1]
-                for row in conn.exec_driver_sql(
-                    "PRAGMA table_info(agent_board_task_event)"
-                )
-            }
-            if "actor" not in task_event_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_task_event ADD COLUMN actor TEXT NOT NULL DEFAULT 'agent'"
-                )
-            conn.exec_driver_sql(
-                "UPDATE agent_board_task_event SET actor='user' WHERE kind='user_comment'"
-            )
-
-            task_columns = {
-                row[1]
-                for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_task)")
-            }
-            if "description" not in task_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_task ADD COLUMN description TEXT NOT NULL DEFAULT ''"
-                )
-            if "origin_session_id" not in task_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_task ADD COLUMN origin_session_id TEXT DEFAULT NULL"
-                )
-            if "execution_json" not in task_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_task ADD COLUMN "
-                    "execution_json TEXT NOT NULL DEFAULT '{}'"
-                )
-
-            project_columns = {
-                row[1]
-                for row in conn.exec_driver_sql(
-                    "PRAGMA table_info(agent_board_project)"
-                )
-            }
-            if (
-                "workspace_path" not in project_columns
-                and "dir_path" in project_columns
-            ):
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project RENAME COLUMN dir_path TO workspace_path"
-                )
-                project_columns.remove("dir_path")
-                project_columns.add("workspace_path")
-            if "is_favorite" not in project_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
-                )
-            if "workspace_key" not in project_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project "
-                    "ADD COLUMN workspace_key TEXT NOT NULL DEFAULT ''"
-                )
 
     def _backfill_project_runtime_bindings(self) -> None:
         """Give existing projects one durable binding, then stop inferring at runtime."""
@@ -878,7 +795,10 @@ class AgentBoardStore:
         biz_role_id: str | None = None,
         origin_session_id: str | None = None,
         execution_json: str = "{}",
+        queue_run: bool = False,
     ) -> AgentBoardTask:
+        if queue_run and assignee_type != "agent":
+            raise ValueError("only agent tasks can queue an initial run")
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
             row = s.execute(
@@ -901,6 +821,20 @@ class AgentBoardStore:
                 )
                 .returning(*_TASK_COLUMNS)
             ).first()
+            assert row is not None
+            if queue_run:
+                task = _row_to_task(row)
+                insert_queued_task_run(
+                    s,
+                    task=task,
+                    execution_json=execution_json,
+                    now=now,
+                )
+                row = s.execute(
+                    sa.select(*_TASK_COLUMNS).where(
+                        AgentBoardTaskRow.id == task.id
+                    )
+                ).first()
             s.commit()
         assert row is not None
         return _row_to_task(row)
@@ -921,6 +855,8 @@ class AgentBoardStore:
         biz_role_id: str | None | object = _UNSET,
         origin_session_id: str | None | object = _UNSET,
         execution_json: str | object = _UNSET,
+        active_run_id: int | None | object = _UNSET,
+        queue_run: bool = False,
     ) -> AgentBoardTask | None:
         values: dict[str, object] = {}
         for field, value in (
@@ -935,13 +871,15 @@ class AgentBoardStore:
             ("biz_role_id", biz_role_id),
             ("origin_session_id", origin_session_id),
             ("execution_json", execution_json),
+            ("active_run_id", active_run_id),
         ):
             if value is _UNSET:
                 continue
             values[field] = value
-        if not values:
+        if not values and not queue_run:
             return self.get_task(task_id, project_id)
-        values["updated_at"] = _now_iso()
+        now = _now_iso()
+        values["updated_at"] = now
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(AgentBoardTaskRow)
@@ -957,6 +895,22 @@ class AgentBoardStore:
                     AgentBoardTaskRow.project_id == project_id,
                 )
             ).first()
+            if queue_run and row is not None:
+                task = _row_to_task(row)
+                if task.assignee_type != "agent":
+                    raise ValueError("only agent tasks can queue a run")
+                insert_queued_task_run(
+                    s,
+                    task=task,
+                    execution_json=task.execution_json,
+                    now=now,
+                )
+                row = s.execute(
+                    sa.select(*_TASK_COLUMNS).where(
+                        AgentBoardTaskRow.id == task_id,
+                        AgentBoardTaskRow.project_id == project_id,
+                    )
+                ).first()
             s.commit()
         return _row_to_task(row) if row else None
 
@@ -1006,6 +960,7 @@ class AgentBoardStore:
         payload_json: str = "",
         actor: str | None = None,
         created_at: str | None = None,
+        run_id: int | None = None,
     ) -> AgentBoardTaskEvent | None:
         timestamp = created_at or _now_iso()
         event_actor = actor or ("user" if kind == "user_comment" else "agent")
@@ -1021,6 +976,7 @@ class AgentBoardStore:
                 actor=event_actor,
                 payload_json=payload_json,
                 created_at=timestamp,
+                run_id=run_id,
             )
             stmt = stmt.on_conflict_do_update(
                 index_elements=["task_id", "session_id", "source_id"],
@@ -1031,6 +987,7 @@ class AgentBoardStore:
                     "actor": stmt.excluded.actor,
                     "payload_json": stmt.excluded.payload_json,
                     "created_at": stmt.excluded.created_at,
+                    "run_id": stmt.excluded.run_id,
                 },
             ).returning(*_TASK_EVENT_COLUMNS)
             row = s.execute(stmt).first()
@@ -1050,15 +1007,22 @@ class AgentBoardStore:
         return [_row_to_task_event(row) for row in rows]
 
     def list_task_events(
-        self, project_id: int, task_id: int
+        self,
+        project_id: int,
+        task_id: int,
+        *,
+        run_id: int | None | object = _UNSET,
     ) -> list[AgentBoardTaskEvent]:
+        conditions = [
+            AgentBoardTaskEventRow.project_id == project_id,
+            AgentBoardTaskEventRow.task_id == task_id,
+        ]
+        if run_id is not _UNSET:
+            conditions.append(AgentBoardTaskEventRow.run_id == run_id)
         with self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(*_TASK_EVENT_COLUMNS)
-                .where(
-                    AgentBoardTaskEventRow.project_id == project_id,
-                    AgentBoardTaskEventRow.task_id == task_id,
-                )
+                .where(*conditions)
                 .order_by(
                     AgentBoardTaskEventRow.created_at.asc(),
                     AgentBoardTaskEventRow.id.asc(),

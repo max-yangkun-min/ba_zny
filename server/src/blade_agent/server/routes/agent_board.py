@@ -22,43 +22,41 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
-    AgentBoardTask,
     AgentBoardTaskStatus,
 )
 from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
     WorktreeChangesAtRisk,
-    cleanup_orphan_task_worktrees,
     cleanup_session_worktree,
     cleanup_task_workspace,
-    enrich_task_handoff,
     is_platform_session_worktree,
     preserve_session_worktree_changes,
     prepare_session_worktree,
-    prepare_task_workspace,
-    reopen_task_workspace,
-    task_workspace_is_registered,
-    validate_task_handoff,
 )
-from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
-from ._agent_board_messages import ProjectBootstrapOrigin, build_headless_message
+from ._agent_board_messages import ProjectBootstrapOrigin
 from ._daemon_session_assets import materialize_daemon_session_assets
 from ._agent_board_project_dir import rollback_project_directory
-from ._agent_board_notify import notify_origin_session
+from ._agent_board_projection import (
+    emit_board_task_changed,
+    task_payload as _task_payload,
+    task_payloads as _task_payloads,
+)
+from ._agent_board_task_runs import (
+    enqueue_task_run,
+    schedule_queued_task_run,
+    stop_task_run,
+    task_run_route_session,
+)
 from ._agent_board_project_fs import (
     delete_linked_sessions,
     validate_linked_session_id,
     validate_linked_sessions,
 )
 from ._agent_board_runtime import (
-    HEADLESS_TASK_OUTPUT_SCHEMA,
-    session_display_fields,
     sync_task_runtime_events,
-    task_runtime_summary,
 )
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
@@ -109,60 +107,12 @@ APP_DEV_SOLUTION_ID = "app-dev"
 APP_DEV_DEFAULT_ROLE_ID = "default"
 
 
-def agent_board_project_room(project_id: int) -> str:
-    return f"agent-board:project:{project_id}"
-
-
 def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
     """Ensure the user's shared sandbox port block for headless sessions."""
     del workspace
     session = get_engine().session_manager.index.get(session_id)
     if session is not None:
         get_sandbox_port_pool().ensure_user_block(session.user_id)
-
-
-def _settle_session_from_submit_result(task: AgentBoardTask) -> None:
-    if not task.session_id:
-        return
-    engine = get_engine()
-    session = engine.session_manager.index.get(task.session_id)
-    if session is None or session.status.value not in {"running", "streaming"}:
-        return
-    events = get_agent_board_store().list_task_events(task.project_id, task.id)
-    submit_event = next(
-        (event for event in reversed(events) if event.kind == "submit_result"), None
-    )
-    if submit_event is None:
-        return
-    engine.session_manager.index.update_status(
-        task.session_id,
-        SessionStatus.FAILED if submit_event.err_msg else SessionStatus.COMPLETED,
-    )
-
-
-def _task_payload(task: AgentBoardTask) -> dict[str, object]:
-    payload = asdict(task)
-    payload.update(session_display_fields(task.session_id))
-    payload.update(task_runtime_summary(task))
-    return payload
-
-
-def _task_payloads(tasks: list[AgentBoardTask]) -> list[dict[str, object]]:
-    return [_task_payload(task) for task in tasks]
-
-
-async def emit_board_task_changed(
-    project_id: int, task: AgentBoardTask, action: str
-) -> None:
-    try:
-        sio = get_socketio_server()
-    except AssertionError:
-        return
-    await sio.emit(
-        "agent-board:board-task:changed",
-        {"project_id": project_id, "action": action, "task": _task_payload(task)},
-        room=agent_board_project_room(project_id),
-    )
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -1700,316 +1650,23 @@ async def remove_project_session(
     return {"ok": True}
 
 
-# ── board task auto-run ────────────────────────────────────────────────────
+# ── board task execution ──────────────────────────────────────────────────
 
 
-_AUTO_RUN_STATUSES = {AgentBoardTaskStatus.TODO}
-
-
-async def _run_task_headless(
-    *,
-    project_id: int,
-    task: AgentBoardTask,
-    message: str,
-    session_id: str,
-    prepared_workspace: TaskWorkspace | None = None,
-    reset_on_prepare_failure: bool = False,
-    initialize_solution: bool = False,
-) -> None:
-    engine = get_engine()
-    sio = get_socketio_server()
-    bridge = create_socket_bridge(sio, engine, session_id)
-
-    async def _run_auto_task() -> None:
-        workspace_prepared = prepared_workspace is not None
-        task_workspace = prepared_workspace
-        user_home: Path | None = None
-        handoff_ready = False
-        try:
-            store = get_agent_board_store()
-            project = store.get(project_id)
-            if project is None:
-                raise RuntimeError("看板项目不存在")
-            runtime = project_runtime(project.id, project.user_id)
-            if runtime.runtime_type == "sandbox":
-                user_home = runtime.host_home
-            if task_workspace is None:
-                if runtime.runtime_type == "daemon":
-                    task_workspace = TaskWorkspace(
-                        mode="shared_workspace",
-                        workspace_path=project.workspace_path,
-                        serial_reason="daemon_runtime",
-                        project_workspace_path=project.workspace_path,
-                    )
-                else:
-                    assert user_home is not None
-                    project_root = _resolve_dir_path(
-                        project.workspace_path, user_home
-                    ).resolve()
-                    task_workspace = await asyncio.to_thread(
-                        prepare_task_workspace,
-                        user_home=user_home,
-                        project_workspace=project_root,
-                        visible_project_workspace=project.workspace_path,
-                        project_id=project.id,
-                        task_id=task.id,
-                    )
-                store.update_task(
-                    task.id,
-                    project_id,
-                    execution_json=task_workspace.to_json(),
-                )
-                workspace_prepared = True
-
-            engine.rebind_session_workspace(session_id)
-            if initialize_solution:
-                if runtime.runtime_type == "daemon":
-                    await materialize_daemon_session_assets(
-                        engine,
-                        session_id,
-                        runtime,
-                    )
-                else:
-                    await engine.run_deferred_solution_init(session_id)
-
-            async def _validate_submit(_arguments, _context):  # noqa: ANN001
-                assert task_workspace is not None
-                return await asyncio.to_thread(
-                    validate_task_handoff, task_workspace, user_home=user_home
-                )
-
-            async def _chat():
-                return await engine.chat(
-                    session_id,
-                    message,
-                    headless=True,
-                    event_handler=bridge,
-                    output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
-                    submit_result_validator=_validate_submit,
-                )
-
-            chat_result = await _chat()
-            structured_result = chat_result.structured_result or {}
-            handoff_ready = (
-                chat_result.finish_reason == "terminal_tool"
-                and chat_result.status == "completed"
-                and not str(structured_result.get("err_msg") or "").strip()
-            )
-            if handoff_ready:
-                task_workspace = await asyncio.to_thread(
-                    enrich_task_handoff, task_workspace, user_home=user_home
-                )
-                store.update_task(
-                    task.id,
-                    project_id,
-                    execution_json=task_workspace.to_json(),
-                )
-        except Exception as exc:
-            logger.exception(
-                "[agent-board] headless task failed: task=%d session=%s",
-                task.id,
-                session_id,
-            )
-            if not bridge.chat_ended:
-                await sio.emit(
-                    "system:error",
-                    {"message": str(exc), "session_id": session_id},
-                    room=session_id,
-                )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=session_id,
-                )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=status_room(session_id),
-                )
-        finally:
-            if handoff_ready and task_workspace is not None and user_home is not None:
-                try:
-                    await engine.stop_all_background_tasks(session_id)
-                    await asyncio.to_thread(
-                        cleanup_task_workspace,
-                        task_workspace,
-                        user_home=user_home,
-                    )
-                except Exception:
-                    logger.exception(
-                        "[agent-board] cleanup task worktree failed: task=%d",
-                        task.id,
-                    )
-            get_background_sessions().pop(session_id, None)
-            store = get_agent_board_store()
-            updated_task = store.get_task(task.id, project_id)
-            if updated_task is not None:
-                sync_task_runtime_events(updated_task)
-                if not workspace_prepared and reset_on_prepare_failure:
-                    store.remove_session(project_id, session_id)
-                    updated_task = store.update_task(
-                        updated_task.id,
-                        project_id,
-                        session_id=None,
-                    )
-                if updated_task is not None:
-                    if updated_task.status == AgentBoardTaskStatus.RUNNING:
-                        updated_task = store.update_task(
-                            updated_task.id,
-                            project_id,
-                            status=(
-                                AgentBoardTaskStatus.REVIEW
-                                if workspace_prepared
-                                else AgentBoardTaskStatus.TODO
-                            ),
-                        )
-                if updated_task is not None:
-                    await emit_board_task_changed(project_id, updated_task, "updated")
-                    asyncio.create_task(
-                        notify_origin_session(
-                            updated_task, exclude_session_id=session_id
-                        ),
-                        name=f"board-notify:{updated_task.id}",
-                    )
-
-    bg_task = asyncio.create_task(
-        _run_auto_task(), name=f"agent-board-auto:{session_id}"
-    )
-    get_background_sessions()[session_id] = bg_task
-
-
-async def recover_agent_board_task_workspaces() -> dict[str, int]:
-    """Resume registered task worktrees and reclaim stale ones after restart."""
-    store = get_agent_board_store()
-    engine = get_engine()
-    resumed = 0
-    cleaned = 0
-    reconciled = 0
-
-    def reconcile_running_task(task: AgentBoardTask, project_id: int) -> bool:
-        if task.status != AgentBoardTaskStatus.RUNNING:
-            return False
-        if task.session_id:
-            session = engine.session_manager.index.get(task.session_id)
-            if session is not None:
-                engine.session_manager.index.update_status(
-                    task.session_id,
-                    SessionStatus.INTERRUPTED,
-                )
-        store.update_task(
-            task.id,
-            project_id,
-            status=AgentBoardTaskStatus.REVIEW,
-        )
-        return True
-
-    for project in store.list_all_projects():
-        binding = store.get_runtime(project.id)
-        if binding is not None and binding.runtime_type == "daemon":
-            for task in store.list_tasks(project.id):
-                if reconcile_running_task(task, project.id):
-                    reconciled += 1
-            continue
-        try:
-            runtime = project_runtime(project.id, project.user_id)
-        except Exception:
-            logger.exception(
-                "[agent-board] skip workspace recovery for project=%d",
-                project.id,
-            )
-            continue
-        assert runtime.host_home is not None
-        user_home = runtime.host_home
-        known_worktree_roots: set[str] = set()
-        for task in store.list_tasks(project.id):
-            try:
-                workspace = TaskWorkspace.from_json(task.execution_json)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if workspace.mode == "shared_workspace":
-                if reconcile_running_task(task, project.id):
-                    reconciled += 1
-                continue
-            if workspace.mode != "git_worktree" or not workspace.worktree_root:
-                continue
-            known_worktree_roots.add(workspace.worktree_root)
-            registered = await asyncio.to_thread(
-                task_workspace_is_registered,
-                workspace,
-                user_home=user_home,
-            )
-            session = (
-                engine.session_manager.index.get(task.session_id)
-                if task.session_id
-                else None
-            )
-            session_is_active = bool(
-                session
-                and session.status.value
-                in {"created", "running", "streaming", "waiting_for_input"}
-            )
-            if (
-                task.status == AgentBoardTaskStatus.RUNNING
-                and task.session_id
-                and session_is_active
-                and registered
-            ):
-                await _run_task_headless(
-                    project_id=project.id,
-                    task=task,
-                    message=(
-                        "服务刚刚恢复。请从当前任务历史和工作目录继续未完成的工作，"
-                        "完成验证与 Git 提交后调用 submit_result。"
-                    ),
-                    session_id=task.session_id,
-                    prepared_workspace=workspace,
-                )
-                resumed += 1
-                continue
-            if registered and task.status == AgentBoardTaskStatus.REVIEW:
-                continue
-            if (
-                registered
-                and task.status == AgentBoardTaskStatus.RUNNING
-                and session is not None
-                and not session_is_active
-            ):
-                store.update_task(
-                    task.id,
-                    project.id,
-                    status=AgentBoardTaskStatus.REVIEW,
-                )
-                continue
-            await asyncio.to_thread(
-                cleanup_task_workspace,
-                workspace,
-                user_home=user_home,
-            )
-            cleaned += 1
-        cleaned += await asyncio.to_thread(
-            cleanup_orphan_task_worktrees,
-            user_home=user_home,
-            project_id=project.id,
-            known_worktree_roots=known_worktree_roots,
-        )
-    return {
-        "resumed": resumed,
-        "cleaned": cleaned,
-        "reconciled": reconciled,
-    }
-
-
-def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | None]:
-    solution_id = (task.solution_id or "").strip() or None
-    if solution_id is None:
-        return None, None
-    return solution_id, (task.biz_role_id or "").strip() or None
+async def _proxy_to_session_owner(request: Request, session_id: str):
+    route_proxy = getattr(request.app.state, "session_route_proxy", None)
+    if route_proxy is None:
+        return None
+    return await route_proxy.proxy_if_remote(request, session_id)
 
 
 def _agent_config_solution(
-    config: object | None, assignee_name: str
+    config: object | None,
+    assignee_name: str,
 ) -> tuple[str, str]:
     if config is None:
+        if assignee_name == APP_DEV_DEFAULT_ROLE_ID:
+            return APP_DEV_SOLUTION_ID, APP_DEV_DEFAULT_ROLE_ID
         return "", ""
     solution_id = (getattr(config, "solution_id", "") or "").strip()
     biz_role_id = (getattr(config, "biz_role_id", "") or "").strip()
@@ -2019,78 +1676,6 @@ def _agent_config_solution(
     if solution_id and not biz_role_id:
         biz_role_id = assignee_name or APP_DEV_DEFAULT_ROLE_ID
     return solution_id, biz_role_id
-
-
-async def _maybe_auto_run_task(
-    project_id: int, task: AgentBoardTask, user_id: str
-) -> None:
-    logger.info(
-        "[agent-board] _maybe_auto_run_task called: task=%d status=%s assignee=%s",
-        task.id,
-        task.status,
-        task.assignee_type,
-    )
-    if (
-        task.status not in _AUTO_RUN_STATUSES
-        or task.assignee_type != "agent"
-        or task.session_id
-    ):
-        return
-    store = get_agent_board_store()
-    project = store.get_for_user(project_id, user_id)
-    if not project:
-        logger.warning("[agent-board] project not found for user %s", user_id)
-        return
-    engine = get_engine()
-    solution_id, biz_role_id = _task_execution_solution(task)
-    runtime = project_runtime(project_id, user_id)
-
-    def _bind_runtime(session_id: str, _workspace: Path) -> None:
-        bind_session_runtime_record(session_id, runtime)
-
-    session_id = engine.create_session(
-        intent=f"看板任务 - {task.title}",
-        user_id=user_id,
-        solution_id=solution_id,
-        biz_role_id=biz_role_id,
-        model=resolve_bootstrap_model(user_id),
-        is_headless=True,
-        pre_init_hook=_ensure_user_sandbox_ports,
-        pre_workspace_hook=_bind_runtime,
-        workspace_path=project.workspace_path,
-        materialize_workspace=runtime.runtime_type != "daemon",
-        defer_solution_init=True,
-    )
-    logger.info("[agent-board] auto-run: task=%d session=%s", task.id, session_id)
-    store.update_task(
-        task.id,
-        project_id,
-        status=AgentBoardTaskStatus.RUNNING,
-        session_id=session_id,
-        solution_id=solution_id or "",
-        biz_role_id=biz_role_id or "",
-    )
-    updated_task = store.get_task(task.id, project_id)
-    if updated_task is not None:
-        await emit_board_task_changed(project_id, updated_task, "updated")
-        task = updated_task
-    store.add_session(
-        project_id=project_id,
-        session_id=session_id,
-        session_type="agent_board_task",
-        label=task.title,
-        solution_id=solution_id or "",
-        biz_role_id=biz_role_id or "",
-    )
-    engine.session_manager.clear_standalone_workspace_path(session_id)
-    await _run_task_headless(
-        project_id=project_id,
-        task=task,
-        message=build_headless_message(project, task),
-        session_id=session_id,
-        reset_on_prepare_failure=True,
-        initialize_solution=True,
-    )
 
 
 # ── board tasks ────────────────────────────────────────────────────────────
@@ -2108,11 +1693,22 @@ async def list_board_task_events(
     if not task:
         raise HTTPException(404, "任务不存在")
     sync_task_runtime_events(task)
-    return [asdict(event) for event in store.list_task_events(project_id, task_id)]
+    return [
+        asdict(event)
+        for event in store.list_task_events(
+            project_id,
+            task_id,
+            run_id=task.active_run_id,
+        )
+    ]
 
 
 class AddBoardTaskCommentRequest(BaseModel):
     message: str
+
+
+class StopBoardTaskRequest(BaseModel):
+    requester_session_id: str
 
 
 def _is_session_running(session_id: str) -> bool:
@@ -2150,6 +1746,7 @@ async def add_board_task_comment(
     store.add_task_event(
         project_id=project_id,
         task_id=task.id,
+        run_id=task.active_run_id,
         session_id=task.session_id or "board",
         source_id=f"review-comment:{now}",
         kind="review_comment",
@@ -2161,88 +1758,111 @@ async def add_board_task_comment(
     return _task_payload(task)
 
 
+@router.post("/projects/{project_id}/board-tasks/{task_id}/stop")
+async def stop_board_task(
+    project_id: int,
+    task_id: int,
+    req: StopBoardTaskRequest,
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    requester_session_id = req.requester_session_id.strip()
+    if not requester_session_id:
+        raise HTTPException(400, "requester_session_id 不能为空")
+    _require_project_session(requester_session_id, project_id, user_id)
+    store = get_agent_board_store()
+    task = store.get_task(task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if not task.origin_session_id or task.origin_session_id != requester_session_id:
+        raise HTTPException(403, "只能停止当前会话自己派发的任务")
+    if task.assignee_type != "agent":
+        raise HTTPException(409, "只有智能体任务可以停止")
+    if task.status in {
+        AgentBoardTaskStatus.REVIEW,
+        AgentBoardTaskStatus.DONE,
+        AgentBoardTaskStatus.ARCHIVE,
+    }:
+        return _task_payload(task)
+    if task.status not in {
+        AgentBoardTaskStatus.TODO,
+        AgentBoardTaskStatus.RUNNING,
+    }:
+        raise HTTPException(409, "任务当前状态不能停止")
+
+    route_session_id = task_run_route_session(task) or task.origin_session_id
+    if route_session_id:
+        proxied = await _proxy_to_session_owner(request, route_session_id)
+        if proxied is not None:
+            return proxied
+    try:
+        stopped_task = await stop_task_run(
+            task,
+            requester_session_id=requester_session_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _task_payload(stopped_task)
+
+
 @router.post("/projects/{project_id}/board-tasks/{task_id}/rework")
 async def request_board_task_rework(
     project_id: int,
     task_id: int,
     req: AddBoardTaskCommentRequest,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
+    _get_project_or_404(project_id, user_id)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
     store = get_agent_board_store()
     task = store.get_task(task_id, project_id)
-    if not task or not task.session_id:
-        raise HTTPException(400, "这个卡片还没有关联任务会话")
-    if _is_session_running(task.session_id):
-        raise HTTPException(409, "任务会话正在运行，不能发起返工")
-    prepared_workspace: TaskWorkspace | None = None
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    if (
+        task.assignee_type != "agent"
+        or task.status != AgentBoardTaskStatus.REVIEW
+    ):
+        raise HTTPException(409, "只有待确认的智能体任务可以发起返工")
+    if task.origin_session_id:
+        proxied = await _proxy_to_session_owner(
+            request,
+            task.origin_session_id,
+        )
+        if proxied is not None:
+            return proxied
     try:
-        candidate = TaskWorkspace.from_json(task.execution_json)
-        user_home = _get_user_home_or_raise(project.user_id)
-        if candidate.mode == "shared_workspace":
-            prepared_workspace = candidate
-        elif await asyncio.to_thread(
-            task_workspace_is_registered,
-            candidate,
-            user_home=user_home,
-        ):
-            prepared_workspace = candidate
-        elif candidate.mode == "git_worktree":
-            prepared_workspace = await asyncio.to_thread(
-                reopen_task_workspace,
-                candidate,
-                user_home=user_home,
-            )
-    except (TypeError, ValueError, json.JSONDecodeError):
-        prepared_workspace = None
+        updated_task, run = enqueue_task_run(
+            task,
+            instruction=comment,
+            reuse_execution=True,
+        )
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
-
-    now = datetime.now(timezone.utc).isoformat()
     store.add_task_event(
         project_id=project_id,
         task_id=task.id,
-        session_id=task.session_id,
-        source_id=f"rework-requested:{now}",
+        run_id=run.id,
+        session_id="board",
+        source_id=f"rework-requested:{run.id}",
         kind="rework_requested",
         description=comment,
         payload_json=json.dumps({"message": comment}, ensure_ascii=False),
         actor="user",
-        created_at=now,
     )
-    updated_task = store.update_task(
-        task.id,
-        project_id,
-        status=AgentBoardTaskStatus.RUNNING,
-        assignee_type="agent",
-        assignee_name=task.assignee_name or "default",
-        solution_id=task.solution_id or "",
-        biz_role_id=task.biz_role_id or "",
-    )
-    if not updated_task:
-        raise HTTPException(404, "任务不存在")
     await emit_board_task_changed(project_id, updated_task, "updated")
-    await _run_task_headless(
-        project_id=project_id,
-        task=updated_task,
-        message=build_headless_message(project, updated_task, comment=comment),
-        session_id=task.session_id,
-        prepared_workspace=prepared_workspace,
-    )
     return _task_payload(updated_task)
 
 
 class CreateBoardTaskRequest(BaseModel):
     title: str
     description: str = ""
-    status: AgentBoardTaskStatus = AgentBoardTaskStatus.TODO
     assignee_type: str = "user"
     assignee_name: str = ""
     agent_config_id: int | None = None
-    session_id: str | None = None
     solution_id: str | None = None
     biz_role_id: str | None = None
     origin_session_id: str | None = None
@@ -2256,8 +1876,6 @@ class UpdateBoardTaskRequest(BaseModel):
     assignee_name: str | None = None
     agent_config_id: int | None = None
     clear_agent_config_id: bool = False
-    session_id: str | None = None
-    clear_session_id: bool = False
     solution_id: str | None = None
     clear_solution_id: bool = False
     biz_role_id: str | None = None
@@ -2292,6 +1910,7 @@ async def get_board_task(
 async def create_board_task(
     project_id: int,
     req: CreateBoardTaskRequest,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
     _get_project_or_404(project_id, user_id)
@@ -2300,7 +1919,15 @@ async def create_board_task(
         raise HTTPException(400, "任务标题不能为空")
     if req.assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
-    status = AgentBoardTaskStatus.TODO if req.assignee_type == "user" else req.status
+    origin_session_id: str | None = None
+    raw_origin = (req.origin_session_id or "").strip()
+    if raw_origin:
+        _require_project_session(raw_origin, project_id, user_id)
+        origin_session_id = raw_origin
+        if req.assignee_type == "agent":
+            proxied = await _proxy_to_session_owner(request, raw_origin)
+            if proxied is not None:
+                return proxied
     store = get_agent_board_store()
     assignee_name = req.assignee_name.strip()
     agent_config_id = None
@@ -2327,34 +1954,27 @@ async def create_board_task(
         biz_role_id = (
             req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
         )
-    if req.session_id:
-        _require_project_session(req.session_id, project_id, user_id)
-
-    origin_session_id: str | None = None
-    raw_origin = (req.origin_session_id or "").strip()
-    if raw_origin:
-        _require_project_session(raw_origin, project_id, user_id)
-        origin_session_id = raw_origin
-
     task = store.create_task(
         project_id,
         title=title,
         description=req.description.strip(),
-        status=status,
+        status=AgentBoardTaskStatus.TODO,
         assignee_type=req.assignee_type,
         assignee_name=assignee_name,
         agent_config_id=agent_config_id,
-        session_id=req.session_id,
+        session_id=None,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
         origin_session_id=origin_session_id,
+        queue_run=req.assignee_type == "agent",
     )
+    if task.assignee_type == "agent":
+        try:
+            task, _run = schedule_queued_task_run(task)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "created")
-    try:
-        await _maybe_auto_run_task(project_id, task, user_id)
-    except SandboxPortPoolExhausted as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return _task_payload(store.get_task(task.id, project_id) or task)
+    return _task_payload(task)
 
 
 @router.patch("/projects/{project_id}/board-tasks/{task_id}")
@@ -2362,6 +1982,7 @@ async def update_board_task(
     project_id: int,
     task_id: int,
     req: UpdateBoardTaskRequest,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
     _get_project_or_404(project_id, user_id)
@@ -2376,37 +1997,142 @@ async def update_board_task(
     if assignee_type is not None and assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
 
-    if assignee_type == "user":
+    requested_assignee_name = (
+        (req.assignee_name or "").strip()
+        if "assignee_name" in payload
+        else current_task.assignee_name
+    )
+    if assignee_type == "agent":
+        if (
+            "assignee_name" not in payload
+            and current_task.assignee_type != "agent"
+        ):
+            requested_assignee_name = "default"
+        requested_assignee_name = requested_assignee_name or "default"
+    target_assignee_type = assignee_type or current_task.assignee_type
+    assignment_fields_present = any(
+        field in payload
+        for field in (
+            "assignee_type",
+            "assignee_name",
+            "agent_config_id",
+            "clear_agent_config_id",
+            "solution_id",
+            "clear_solution_id",
+            "biz_role_id",
+            "clear_biz_role_id",
+        )
+    )
+    target_agent_config_id = (
+        None
+        if req.clear_agent_config_id
+        else (
+            req.agent_config_id
+            if "agent_config_id" in payload
+            else current_task.agent_config_id
+        )
+    )
+    target_solution_id = (
+        None
+        if req.clear_solution_id
+        else (
+            req.solution_id
+            if "solution_id" in payload
+            else current_task.solution_id
+        )
+    )
+    target_biz_role_id = (
+        None
+        if req.clear_biz_role_id
+        else (
+            req.biz_role_id
+            if "biz_role_id" in payload
+            else current_task.biz_role_id
+        )
+    )
+    assignment_changed = assignment_fields_present and (
+        target_assignee_type != current_task.assignee_type
+        or requested_assignee_name != current_task.assignee_name
+        or target_agent_config_id != current_task.agent_config_id
+        or target_solution_id != current_task.solution_id
+        or target_biz_role_id != current_task.biz_role_id
+    )
+    if (
+        assignment_changed
+        and current_task.assignee_type == "agent"
+        and current_task.status
+        in {AgentBoardTaskStatus.TODO, AgentBoardTaskStatus.RUNNING}
+    ):
+        raise HTTPException(409, "智能体任务正在准备或执行，请先停止后再修改执行配置")
+    if (
+        assignment_changed
+        and current_task.assignee_type == "agent"
+        and current_task.status
+        in {
+            AgentBoardTaskStatus.REVIEW,
+            AgentBoardTaskStatus.DONE,
+            AgentBoardTaskStatus.ARCHIVE,
+        }
+        and target_assignee_type == "agent"
+    ):
+        raise HTTPException(409, "已结束本轮的智能体任务请通过返工重新执行")
+
+    if (
+        current_task.assignee_type == "agent"
+        and "status" in payload
+        and not assignment_changed
+    ):
+        if status == AgentBoardTaskStatus.DONE:
+            if current_task.status != AgentBoardTaskStatus.REVIEW:
+                raise HTTPException(409, "只有待确认的智能体任务可以标记完成")
+        elif status != current_task.status:
+            raise HTTPException(409, "智能体任务的执行状态由平台维护")
+
+    if assignment_changed:
         status = AgentBoardTaskStatus.TODO
+
+    raw_origin = (
+        (req.origin_session_id or "").strip()
+        if "origin_session_id" in payload
+        else (current_task.origin_session_id or "")
+    )
+    if raw_origin:
+        _require_project_session(raw_origin, project_id, user_id)
+        if (
+            "origin_session_id" in payload
+            and not assignment_changed
+            and raw_origin != (current_task.origin_session_id or "")
+        ):
+            raise HTTPException(409, "只有重新分配任务时才能变更派发来源")
+        if assignment_changed and target_assignee_type == "agent":
+            proxied = await _proxy_to_session_owner(request, raw_origin)
+            if proxied is not None:
+                return proxied
 
     updates: dict[str, object] = {}
     if "title" in payload:
         updates["title"] = (req.title or "").strip()
     if "description" in payload:
         updates["description"] = (req.description or "").strip()
-    if "status" in payload or assignee_type == "user":
+    if "status" in payload or assignment_changed:
         updates["status"] = status
-    if req.clear_session_id:
-        updates["session_id"] = None
-    elif "session_id" in payload:
-        if req.session_id:
-            _require_project_session(req.session_id, project_id, user_id)
-        updates["session_id"] = req.session_id
     if "origin_session_id" in payload:
-        origin_session_id = (req.origin_session_id or "").strip()
+        origin_session_id = raw_origin
         if origin_session_id:
-            _require_project_session(origin_session_id, project_id, user_id)
             updates["origin_session_id"] = origin_session_id
 
     if assignee_type == "user":
         updates["assignee_type"] = "user"
-        updates["assignee_name"] = (req.assignee_name or "").strip()
+        updates["assignee_name"] = requested_assignee_name
         updates["agent_config_id"] = None
+        updates["session_id"] = None
+        updates["origin_session_id"] = None
+        updates["active_run_id"] = None
         updates["solution_id"] = ""
         updates["biz_role_id"] = ""
     elif assignee_type == "agent":
-        assignee_name = (req.assignee_name or "").strip() or "default"
-        agent_config_id = req.agent_config_id
+        assignee_name = requested_assignee_name
+        agent_config_id = target_agent_config_id
         config = (
             store.get_agent_config(agent_config_id, project_id)
             if agent_config_id is not None
@@ -2414,25 +2140,54 @@ async def update_board_task(
         )
         if agent_config_id is not None and config is None:
             raise HTTPException(404, "智能体配置不存在")
-        if config is not None:
-            assignee_name = (req.assignee_name or "").strip() or config.agent_key
+        new_agent_assignment = current_task.assignee_type != "agent"
+        if (
+            config is not None
+            and new_agent_assignment
+            and "assignee_name" not in payload
+        ):
+            assignee_name = config.agent_key
         updates["assignee_type"] = "agent"
         updates["assignee_name"] = assignee_name
         updates["agent_config_id"] = agent_config_id
+        if new_agent_assignment:
+            updates["session_id"] = None
+            updates["execution_json"] = "{}"
+            updates["active_run_id"] = None
         config_solution_id, config_biz_role_id = _agent_config_solution(
             config, assignee_name
         )
-        solution_id = (
-            req.solution_id if req.solution_id is not None else config_solution_id
-        )
-        biz_role_id = (
-            req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
-        )
+        if new_agent_assignment:
+            solution_id = (
+                None
+                if req.clear_solution_id
+                else (
+                    req.solution_id
+                    if "solution_id" in payload
+                    else config_solution_id
+                )
+            )
+            biz_role_id = (
+                None
+                if req.clear_biz_role_id
+                else (
+                    req.biz_role_id
+                    if "biz_role_id" in payload
+                    else config_biz_role_id
+                )
+            )
+        else:
+            solution_id = target_solution_id
+            biz_role_id = target_biz_role_id
         updates["solution_id"] = solution_id
         updates["biz_role_id"] = biz_role_id
     else:
         if "assignee_name" in payload:
             updates["assignee_name"] = (req.assignee_name or "").strip()
+        if req.clear_agent_config_id:
+            updates["agent_config_id"] = None
+        elif "agent_config_id" in payload:
+            updates["agent_config_id"] = req.agent_config_id
         if req.clear_solution_id:
             updates["solution_id"] = None
         elif "solution_id" in payload:
@@ -2441,14 +2196,20 @@ async def update_board_task(
             updates["biz_role_id"] = None
         elif "biz_role_id" in payload:
             updates["biz_role_id"] = req.biz_role_id
-    task = store.update_task(task_id, project_id, **updates)
+    task = store.update_task(
+        task_id,
+        project_id,
+        queue_run=assignment_changed and target_assignee_type == "agent",
+        **updates,
+    )
     if not task:
         raise HTTPException(404, "任务不存在")
+    if assignment_changed and task.assignee_type == "agent":
+        try:
+            task, _run = schedule_queued_task_run(task)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "updated")
-    try:
-        await _maybe_auto_run_task(project_id, task, user_id)
-    except SandboxPortPoolExhausted as exc:
-        raise HTTPException(409, str(exc)) from exc
     return _task_payload(task)
 
 

@@ -128,6 +128,17 @@ async def _async_result(value):
     return value
 
 
+@pytest.fixture(autouse=True)
+def _no_agent_board_task_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        socketio_handlers,
+        "request_task_session_stop",
+        lambda _session_id: False,
+    )
+
+
 def test_extract_whatif_user_text_from_canonical_prompt() -> None:
     text = "\n".join(
         [
@@ -2062,6 +2073,7 @@ async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
     stop_calls: list[str] = []
+    board_stop_calls: list[str] = []
 
     async def slow_cleanup_task() -> None:
         try:
@@ -2099,6 +2111,11 @@ async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
         lambda _session_id: (True, None),
     )
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow_owner)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "request_task_session_stop",
+        lambda session_id: board_stop_calls.append(session_id) or True,
+    )
     socketio_handlers._active_socket_bridges.pop("session01", None)
 
     try:
@@ -2122,6 +2139,7 @@ async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
         )
         assert repeated == result
         assert stop_calls == ["session01"]
+        assert board_stop_calls == ["session01"]
         assert task.cancelling() == 1
         await asyncio.wait_for(cleanup_started.wait(), timeout=0.25)
         assert not task.done()

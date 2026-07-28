@@ -71,6 +71,43 @@ async def test_session_route_proxy_is_disabled_when_service_url_unset(
     assert response is not None
 
 
+@pytest.mark.asyncio
+async def test_session_route_proxy_can_route_project_scoped_session_action(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:  # noqa: ANN001
+    monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    store.bind("task-session", "http://ba-2:8020")
+    proxy = SessionRouteProxy(store)
+    proxied_requests: list[tuple[str, str]] = []
+
+    async def fake_proxy(
+        request: Request, service_url: str, session_id: str
+    ) -> object:
+        proxied_requests.append((service_url, session_id))
+        return object()
+
+    monkeypatch.setattr(proxy, "_proxy", fake_proxy)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/agent-board/projects/7/board-tasks/4/stop",
+        "query_string": b"",
+        "headers": [],
+        "server": ("testserver", 80),
+        "scheme": "http",
+        "client": ("127.0.0.1", 1234),
+    }
+    request = Request(scope, receive=lambda: {"type": "http.request", "body": b""})
+
+    response = await proxy.proxy_if_remote(request, "task-session")
+    await proxy.close()
+
+    assert response is not None
+    assert proxied_requests == [("http://ba-2:8020", "task-session")]
+
+
 def test_session_service_route_store_upserts(tmp_path: Path) -> None:
     store = SessionServiceRouteStore(tmp_path / ".sessions.db")
 

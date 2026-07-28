@@ -76,6 +76,10 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "blade kanban project current" in agent_board
     assert "blade kanban create" in agent_board
     assert "blade kanban update" in agent_board
+    assert "blade kanban stop" in agent_board
+    assert "--agent default" in agent_board
+    assert '--human "<负责人>"' in agent_board
+    assert "--status todo" not in agent_board
     assert "blade task" not in agent_board
     assert "不要调用 `blade kanban start`" in agent_board
     assert "保存项目" in agent_board

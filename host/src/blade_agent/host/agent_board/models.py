@@ -26,6 +26,24 @@ class AgentBoardTaskStatus(StrEnum):
         return _LEGACY.get(value) or cls(value)
 
 
+class AgentBoardTaskRunState(StrEnum):
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in {
+            self.SUCCEEDED,
+            self.FAILED,
+            self.STOPPED,
+        }
+
+
 @dataclass
 class AgentBoardProject:
     id: int
@@ -86,6 +104,25 @@ class AgentBoardTaskEvent:
     actor: str
     payload_json: str
     created_at: str
+    run_id: int | None = None
+
+
+@dataclass
+class AgentBoardTaskRun:
+    id: int
+    project_id: int
+    task_id: int
+    generation: int
+    state: AgentBoardTaskRunState
+    instruction: str
+    session_id: str | None
+    solution_id: str
+    biz_role_id: str
+    origin_session_id: str | None
+    execution_json: str
+    error: str
+    created_at: str
+    updated_at: str
 
 
 @dataclass
@@ -105,3 +142,4 @@ class AgentBoardTask:
     created_at: str
     updated_at: str
     execution_json: str = "{}"
+    active_run_id: int | None = None

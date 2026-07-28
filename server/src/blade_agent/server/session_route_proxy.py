@@ -66,6 +66,19 @@ class SessionRouteProxy:
         session_id = extract_session_id_from_path(request.url.path)
         if session_id is None or self._store is None or self._current_service_url is None:
             return await call_next(request)
+        proxied = await self.proxy_if_remote(request, session_id)
+        if proxied is not None:
+            return proxied
+        return await call_next(request)
+
+    async def proxy_if_remote(
+        self,
+        request: Request,
+        session_id: str,
+    ) -> Response | None:
+        """Proxy a request when the given Session belongs to another service."""
+        if not self.enabled or self._store is None or self._current_service_url is None:
+            return None
         target = self._store.target_for_session(session_id)
         if target is None or _same_service(target.service_url, self._current_service_url):
             logger.info(
@@ -76,7 +89,7 @@ class SessionRouteProxy:
                 request.method,
                 request.url.path,
             )
-            return await call_next(request)
+            return None
         logger.info(
             "session route first_hop=%s owner=%s action=proxy session=%s method=%s path=%s",
             self._current_service_url,

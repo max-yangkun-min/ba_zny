@@ -20,10 +20,18 @@ from ._agent_board_runtime import task_runtime_summary
 logger = logging.getLogger(__name__)
 
 
+def _latest_task_cycle_events(task: AgentBoardTask) -> list[Any]:
+    if task.active_run_id is None:
+        return []
+    return get_agent_board_store().list_task_events(
+        task.project_id,
+        task.id,
+        run_id=task.active_run_id,
+    )
+
+
 def _extract_submit_summary(task: AgentBoardTask) -> str:
-    store = get_agent_board_store()
-    events = store.list_task_events(task.project_id, task.id)
-    for event in reversed(events):
+    for event in reversed(_latest_task_cycle_events(task)):
         if event.kind != "submit_result" or not event.payload_json:
             continue
         try:
@@ -35,10 +43,18 @@ def _extract_submit_summary(task: AgentBoardTask) -> str:
     return ""
 
 
+def _task_was_stopped(task: AgentBoardTask) -> bool:
+    return any(
+        event.kind == "stopped"
+        for event in reversed(_latest_task_cycle_events(task))
+    )
+
+
 def build_task_notification_message(
     task: AgentBoardTask,
     runtime_summary: dict[str, Any],
     session_failed: bool = False,
+    stopped: bool = False,
 ) -> str:
     summary = _extract_submit_summary(task) or runtime_summary.get(
         "runtime_description", ""
@@ -47,10 +63,16 @@ def build_task_notification_message(
     outputs = runtime_summary.get("outputs", [])
     status_label = "失败" if err_msg or session_failed else "待审核"
 
-    parts = [
-        f"看板任务「{task.title}」(#{task.id}) 已完成执行，"
-        f"状态已更新为「{status_label}」。",
-    ]
+    if stopped:
+        parts = [
+            f"看板任务「{task.title}」(#{task.id}) 已停止执行，"
+            "状态已更新为「待审核」。可能保留了部分修改，请检查现场后决定后续处理。",
+        ]
+    else:
+        parts = [
+            f"看板任务「{task.title}」(#{task.id}) 已完成执行，"
+            f"状态已更新为「{status_label}」。",
+        ]
     if summary:
         parts.append(f"结果摘要：{summary}")
     for output in outputs if isinstance(outputs, list) else []:
@@ -78,18 +100,32 @@ def build_task_notification_message(
                 f"- 变更统计：{execution.get('diffstat', '') or '无文件变更'}",
             ]
         )
-        if execution.get("target_head_sha"):
+        if stopped:
+            retained_path = (
+                execution.get("worktree_root")
+                or execution.get("workspace_path")
+                or "未知"
+            )
+            parts.extend(
+                [
+                    f"- 停止时保留的 worktree：{retained_path}",
+                    "- 其中可能包含未提交的部分修改，平台未自动合并或清理。",
+                    "请先检查该 worktree，再决定继续修改、提交或手动清理。",
+                ]
+            )
+        elif execution.get("target_head_sha"):
             parts.append(f"- 目标分支当前提交：{execution['target_head_sha']}")
-        if execution.get("target_branch_changed"):
+        if not stopped and execution.get("target_branch_changed"):
             parts.append(
                 "警告：目标分支在任务执行期间已发生变化，请核对主工作目录与任务分支后再决定如何整合。"
             )
-        else:
+        elif not stopped:
             parts.append("- 修改已在主工作目录：否")
-        parts.append(
-            "临时 worktree 已由平台清理，任务分支仍保留在项目仓库中。"
-            "请自行检查提交并决定如何合并。"
-        )
+        if not stopped:
+            parts.append(
+                "临时 worktree 已由平台清理，任务分支仍保留在项目仓库中。"
+                "请自行检查提交并决定如何合并。"
+            )
     elif execution.get("mode") == "shared_workspace":
         parts.extend(
             [
@@ -147,7 +183,10 @@ async def notify_origin_session(
 
     runtime_summary = task_runtime_summary(task)
     message = build_task_notification_message(
-        task, runtime_summary, session_failed=session_failed
+        task,
+        runtime_summary,
+        session_failed=session_failed,
+        stopped=_task_was_stopped(task),
     )
 
     if engine._has_running_chat(target_sid):

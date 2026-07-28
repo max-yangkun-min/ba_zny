@@ -138,6 +138,7 @@ def sync_task_runtime_events(task: Any) -> None:
             store.add_task_event(
                 project_id=task.project_id,
                 task_id=task.id,
+                run_id=task.active_run_id,
                 session_id=task.session_id,
                 source_id=f"{entry_id}:{index}",
                 kind="submit_result" if name == "submit_result" else "tool_description",
@@ -160,7 +161,7 @@ def session_display_fields(session_id: str | None) -> dict[str, str]:
         if session is not None:
             session_status = session.status.value
             session_intent = (session.intent or "").strip()
-            # 创建任务会话时写入的占位意图（见 _maybe_auto_run_task），
+            # 创建任务会话时写入的占位意图（见 _dispatch_agent_task），
             # 对卡片展示没有信息量，置空让前端回退到任务标题
             if session_intent.startswith("看板任务 - "):
                 session_intent = ""
@@ -170,19 +171,50 @@ def session_display_fields(session_id: str | None) -> dict[str, str]:
 def task_runtime_summary(task: Any) -> dict[str, Any]:
     from ..deps import get_agent_board_store
 
+    if task.assignee_type != "agent" or task.active_run_id is None:
+        return {}
     sync_task_runtime_events(task)
-    events = get_agent_board_store().list_task_events(task.project_id, task.id)
+    events = get_agent_board_store().list_task_events(
+        task.project_id,
+        task.id,
+        run_id=task.active_run_id,
+    )
     if not events:
         return {}
     submit_event = next(
         (event for event in reversed(events) if event.kind == "submit_result"), None
     )
-    event = submit_event or events[-1]
+    latest_event = events[-1]
+    event = (
+        latest_event
+        if latest_event.kind
+        in {
+            "stopped",
+            "interrupted",
+            "launch_failed",
+            "execution_failed",
+            "run_failed",
+            "run_succeeded",
+        }
+        else (submit_event or latest_event)
+    )
+    if event.kind in {"stopped", "interrupted"}:
+        runtime_state = "interrupted"
+    elif event.kind in {"run_queued", "rework_requested"}:
+        runtime_state = "queued"
+    elif event.err_msg or event.kind in {
+        "launch_failed",
+        "execution_failed",
+        "run_failed",
+    }:
+        runtime_state = "error"
+    elif event.kind in {"submit_result", "run_succeeded"}:
+        runtime_state = "success"
+    else:
+        runtime_state = "running"
     summary: dict[str, Any] = {
         "runtime_description": event.description,
-        "runtime_state": "error"
-        if event.err_msg
-        else ("success" if event.kind == "submit_result" else "running"),
+        "runtime_state": runtime_state,
         "runtime_err_msg": event.err_msg,
     }
     if submit_event is not None:

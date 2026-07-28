@@ -30,7 +30,7 @@ from blade_agent.host.agent_board.models import (
 )
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
 from blade_agent.host.engine import Engine
-from blade_agent.host.sessions import SessionIndex, SessionManager, SessionStatus
+from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import (
@@ -1189,296 +1189,6 @@ def test_headless_task_message_keeps_agent_in_prepared_workspace() -> None:
     assert "相对路径" in message
 
 
-@pytest.mark.asyncio
-async def test_rework_workspace_failure_keeps_task_in_review(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    handoff = TaskWorkspace(
-        mode="git_worktree",
-        workspace_path="/root/.blade/worktrees/7/missing",
-        serial_reason="",
-        branch="blade/task/9-missing",
-        head_sha="missing",
-    )
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="返工任务",
-        description="",
-        status=AgentBoardTaskStatus.REVIEW,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json=handoff.to_json(),
-    )
-    mutations: list[str] = []
-
-    class FakeStore:
-        @staticmethod
-        def get_task(_task_id: int, _project_id: int) -> AgentBoardTask:
-            return task
-
-        @staticmethod
-        def add_task_event(**_kwargs: object) -> None:
-            mutations.append("event")
-
-        @staticmethod
-        def update_task(*_args: object, **_kwargs: object) -> AgentBoardTask:
-            mutations.append("status")
-            return task
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "_get_project_or_404",
-        lambda *_args: SimpleNamespace(id=7, user_id="u1", name="Portal"),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_agent_board_store",
-        lambda: FakeStore(),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "_is_session_running",
-        lambda _session_id: False,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "_get_user_home_or_raise",
-        lambda _user_id: tmp_path,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "task_workspace_is_registered",
-        lambda *_args, **_kwargs: False,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "reopen_task_workspace",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("任务分支不存在")
-        ),
-    )
-
-    with pytest.raises(HTTPException, match="任务分支不存在"):
-        await agent_board_routes.request_board_task_rework(
-            7,
-            9,
-            agent_board_routes.AddBoardTaskCommentRequest(message="请修正"),
-            "u1",
-        )
-
-    assert mutations == []
-    assert task.status == AgentBoardTaskStatus.REVIEW
-
-
-@pytest.mark.asyncio
-async def test_startup_reconciles_offline_daemon_and_continues_sandbox_recovery(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    daemon_project = SimpleNamespace(id=7, user_id="u1")
-    sandbox_project = SimpleNamespace(id=8, user_id="u1")
-    task = AgentBoardTask(
-        id=9,
-        project_id=7,
-        title="中断任务",
-        description="",
-        status=AgentBoardTaskStatus.RUNNING,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="daemon-task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json="",
-    )
-    task_updates: list[dict[str, object]] = []
-    session_updates: list[tuple[str, SessionStatus]] = []
-    runtime_calls: list[int] = []
-
-    class FakeStore:
-        @staticmethod
-        def list_all_projects() -> list[object]:
-            return [daemon_project, sandbox_project]
-
-        @staticmethod
-        def get_runtime(project_id: int) -> object:
-            return SimpleNamespace(
-                runtime_type="daemon" if project_id == 7 else "sandbox"
-            )
-
-        @staticmethod
-        def list_tasks(project_id: int) -> list[AgentBoardTask]:
-            return [task] if project_id == 7 else []
-
-        @staticmethod
-        def update_task(
-            _task_id: int,
-            _project_id: int,
-            **changes: object,
-        ) -> AgentBoardTask:
-            task_updates.append(changes)
-            return task
-
-    class FakeIndex:
-        @staticmethod
-        def get(_session_id: str) -> object:
-            return SimpleNamespace(status=SessionStatus.RUNNING)
-
-        @staticmethod
-        def update_status(session_id: str, status: SessionStatus) -> None:
-            session_updates.append((session_id, status))
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_agent_board_store",
-        lambda: FakeStore(),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_engine",
-        lambda: SimpleNamespace(session_manager=SimpleNamespace(index=FakeIndex())),
-    )
-
-    def fake_project_runtime(
-        project_id: int,
-        _user_id: str,
-    ) -> ProjectRuntime:
-        runtime_calls.append(project_id)
-        return ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
-        )
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "project_runtime",
-        fake_project_runtime,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "cleanup_orphan_task_worktrees",
-        lambda **_kwargs: 0,
-    )
-
-    result = await agent_board_routes.recover_agent_board_task_workspaces()
-
-    assert runtime_calls == [8]
-    assert task_updates == [{"status": AgentBoardTaskStatus.REVIEW}]
-    assert session_updates == [
-        ("daemon-task-session", SessionStatus.INTERRUPTED)
-    ]
-    assert result == {"resumed": 0, "cleaned": 0, "reconciled": 1}
-
-
-@pytest.mark.asyncio
-async def test_startup_reconciles_running_shared_workspace_task(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = SimpleNamespace(id=8, user_id="u1")
-    workspace = TaskWorkspace(
-        mode="shared_workspace",
-        workspace_path="/root/projects/app",
-        serial_reason="not_git",
-        project_workspace_path="/root/projects/app",
-    )
-    task = AgentBoardTask(
-        id=10,
-        project_id=8,
-        title="共享目录任务",
-        description="",
-        status=AgentBoardTaskStatus.RUNNING,
-        assignee_type="agent",
-        assignee_name="开发智能体",
-        agent_config_id=None,
-        session_id="shared-task-session",
-        solution_id="app-dev",
-        biz_role_id="default",
-        origin_session_id="parent-session",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:01:00+00:00",
-        execution_json=workspace.to_json(),
-    )
-    task_updates: list[dict[str, object]] = []
-    session_updates: list[tuple[str, SessionStatus]] = []
-
-    class FakeStore:
-        @staticmethod
-        def list_all_projects() -> list[object]:
-            return [project]
-
-        @staticmethod
-        def get_runtime(_project_id: int) -> object:
-            return SimpleNamespace(runtime_type="sandbox")
-
-        @staticmethod
-        def list_tasks(_project_id: int) -> list[AgentBoardTask]:
-            return [task]
-
-        @staticmethod
-        def update_task(
-            _task_id: int,
-            _project_id: int,
-            **changes: object,
-        ) -> AgentBoardTask:
-            task_updates.append(changes)
-            return task
-
-    class FakeIndex:
-        @staticmethod
-        def get(_session_id: str) -> object:
-            return SimpleNamespace(status=SessionStatus.RUNNING)
-
-        @staticmethod
-        def update_status(session_id: str, status: SessionStatus) -> None:
-            session_updates.append((session_id, status))
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_agent_board_store",
-        lambda: FakeStore(),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_engine",
-        lambda: SimpleNamespace(session_manager=SimpleNamespace(index=FakeIndex())),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "project_runtime",
-        lambda *_args: ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
-        ),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "cleanup_orphan_task_worktrees",
-        lambda **_kwargs: 0,
-    )
-
-    result = await agent_board_routes.recover_agent_board_task_workspaces()
-
-    assert task_updates == [{"status": AgentBoardTaskStatus.REVIEW}]
-    assert session_updates == [
-        ("shared-task-session", SessionStatus.INTERRUPTED)
-    ]
-    assert result == {"resumed": 0, "cleaned": 0, "reconciled": 1}
-
 
 def test_task_notification_gives_parent_agent_complete_git_handoff(
     monkeypatch: pytest.MonkeyPatch,
@@ -1582,6 +1292,128 @@ def test_task_notification_warns_when_target_branch_changed(
     assert "目标分支当前提交：target789" in message
     assert "目标分支在任务执行期间已发生变化" in message
     assert "修改已在主工作目录：否" not in message
+
+
+def test_stopped_task_notification_does_not_claim_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = AgentBoardTask(
+        id=9,
+        project_id=7,
+        title="实现登录页",
+        description="",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="开发智能体",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="parent-session",
+        created_at="2026-07-23T00:00:00+00:00",
+        updated_at="2026-07-23T00:01:00+00:00",
+    )
+    monkeypatch.setattr(board_notify, "_extract_submit_summary", lambda _task: "")
+
+    message = board_notify.build_task_notification_message(
+        task,
+        {},
+        stopped=True,
+    )
+
+    assert "已停止执行" in message
+    assert "可能保留了部分修改" in message
+    assert "已完成执行" not in message
+
+
+def test_stopped_task_notification_reports_retained_worktree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = TaskWorkspace(
+        mode="git_worktree",
+        workspace_path="/root/.blade/worktrees/7/partial",
+        serial_reason="",
+        project_workspace_path="/root/projects/app",
+        repo_root="/home/user/projects/app",
+        worktree_root="/home/user/.blade/worktrees/7/partial",
+        branch="blade/task/9-partial",
+        target_branch="main",
+        changes_already_applied=False,
+    )
+    task = AgentBoardTask(
+        id=9,
+        project_id=7,
+        title="实现登录页",
+        description="",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="开发智能体",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="parent-session",
+        created_at="2026-07-23T00:00:00+00:00",
+        updated_at="2026-07-23T00:01:00+00:00",
+        execution_json=workspace.to_json(),
+    )
+    monkeypatch.setattr(board_notify, "_extract_submit_summary", lambda _task: "")
+
+    message = board_notify.build_task_notification_message(
+        task,
+        {},
+        stopped=True,
+    )
+
+    assert "/home/user/.blade/worktrees/7/partial" in message
+    assert "可能包含未提交的部分修改" in message
+    assert "worktree 已由平台清理" not in message
+
+
+def test_task_notification_uses_only_active_execution_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = AgentBoardTask(
+        id=9,
+        project_id=7,
+        title="实现登录页",
+        description="",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="开发智能体",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="parent-session",
+        created_at="2026-07-23T00:00:00+00:00",
+        updated_at="2026-07-23T00:01:00+00:00",
+        active_run_id=2,
+    )
+    active_events = [
+        SimpleNamespace(
+            kind="submit_result",
+            payload_json='{"summary":"返工结果"}',
+        ),
+    ]
+
+    def list_task_events(
+        _project_id: int,
+        _task_id: int,
+        *,
+        run_id: int,
+    ) -> list[SimpleNamespace]:
+        assert run_id == 2
+        return active_events
+
+    monkeypatch.setattr(
+        board_notify,
+        "get_agent_board_store",
+        lambda: SimpleNamespace(list_task_events=list_task_events),
+    )
+
+    assert board_notify._task_was_stopped(task) is False
+    assert board_notify._extract_submit_summary(task) == "返工结果"
 
 
 def test_agent_created_project_copies_files_and_switches_same_session(

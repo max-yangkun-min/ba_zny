@@ -57,6 +57,9 @@ from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.sdk_version import check_socket_auth
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.observability import observe_stage
+from blade_agent.server.routes._agent_board_task_runs import (
+    request_task_session_stop,
+)
 from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
 from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
@@ -1170,6 +1173,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "status": "stopping",
                 "message": "Stop request accepted but cleanup is still running",
             }
+        request_task_session_stop(session_id)
         engine = get_engine()
         engine.stop(session_id)
         active_bridge = _active_socket_bridges.get(session_id)
