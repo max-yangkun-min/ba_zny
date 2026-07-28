@@ -26,7 +26,11 @@ function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
   }
 }
 
-function fakeClient(fetchTurns: () => Promise<TurnProjection[]>): BladeClient {
+function fakeClient(
+  fetchTurns: () => Promise<TurnProjection[]>,
+  isRunning = false,
+  onTimedEmit?: (event: string, payload: unknown) => void,
+): BladeClient {
   const handlers = new Map<string, (...args: unknown[]) => void>()
   const socket = {
     active: false,
@@ -42,10 +46,13 @@ function fakeClient(fetchTurns: () => Promise<TurnProjection[]>): BladeClient {
     connect: vi.fn(),
     timeout: vi.fn(() => ({
       emit: (
-        _event: string,
-        _payload: unknown,
+        event: string,
+        payload: unknown,
         callback: (error: Error | null, response: unknown) => void,
-      ) => callback(null, { ok: true, is_running: false }),
+      ) => {
+        onTimedEmit?.(event, payload)
+        callback(null, { ok: true, is_running: isRunning })
+      },
     })),
   }
   return {
@@ -72,6 +79,59 @@ describe("AgentSocket reconnect recovery", () => {
       expect(
         useChatStore.getState().turns[sessionId]?.[0]?.tool_calls[0]?.status,
       ).toBe("awaiting_answer")
+    })
+  })
+})
+
+describe("AgentSocket running state recovery", () => {
+  it("服务端确认空闲后清理残留的流式状态", async () => {
+    const sessionId = "session-stale-streaming"
+    const fetchTurns = vi.fn(async () => [])
+    useChatStore.getState().setStreaming(sessionId, true)
+
+    const agentSocket = new AgentSocket(fakeClient(fetchTurns))
+    await expect(agentSocket.refreshRunningState(sessionId)).resolves.toBe(false)
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+    await vi.waitFor(() => expect(fetchTurns).toHaveBeenCalledWith(sessionId))
+  })
+
+  it("服务端确认仍在运行时保留流式状态", async () => {
+    const sessionId = "session-real-streaming"
+    const fetchTurns = vi.fn(async () => [])
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    const agentSocket = new AgentSocket(fakeClient(fetchTurns, true))
+    await expect(agentSocket.refreshRunningState(sessionId)).resolves.toBe(true)
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(true)
+    expect(fetchTurns).not.toHaveBeenCalled()
+  })
+})
+
+describe("AgentSocket session room switching", () => {
+  it("离开会话后再次进入会重新加入完整事件房间", async () => {
+    const timedEmits = vi.fn()
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false, timedEmits))
+
+    agentSocket.subscribe("session-a")
+    agentSocket.subscribe("session-b")
+    agentSocket.subscribe("session-a")
+
+    await vi.waitFor(() => {
+      const sessionASubscriptions = timedEmits.mock.calls.filter(
+        ([event, payload]) =>
+          event === "session:subscribe" &&
+          (payload as { session_id?: string }).session_id === "session-a",
+      )
+      expect(sessionASubscriptions).toHaveLength(2)
+      expect(
+        sessionASubscriptions.every(
+          ([, payload]) =>
+            (payload as { event_format?: string; mode?: string }).event_format === "raw" &&
+            (payload as { event_format?: string; mode?: string }).mode === undefined,
+        ),
+      ).toBe(true)
     })
   })
 })

@@ -1357,6 +1357,12 @@ export class AgentSocket {
     if (previousSessionId && !isSameSession) {
       this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
       useUiBridgeStore.getState().clearSession(previousSessionId)
+      // The server has removed this socket from the full session room. Forget
+      // the local join state too, so returning to the session performs a full
+      // subscribe instead of mistaking a status-only refresh for a rejoin.
+      this.requestedJoins.delete(previousSessionId)
+      this.joinedSessions.delete(previousSessionId)
+      this.pendingJoins.delete(previousSessionId)
     }
     this.subscribedSession = sessionId
     if (!isSameSession) {
@@ -1368,7 +1374,7 @@ export class AgentSocket {
       this.projectionBuilder.reset()
     }
     if (this.joinedSessions.has(sessionId)) {
-      this._refreshRunningState(sessionId)
+      void this.refreshRunningState(sessionId).catch(() => undefined)
     }
     void this._ensureJoined(sessionId)
   }
@@ -1515,23 +1521,37 @@ export class AgentSocket {
     return join
   }
 
-  private _refreshRunningState(sessionId: string) {
-    this.socket.timeout(5_000).emit(
-      "session:subscribe",
-      { session_id: sessionId, event_format: "raw" },
-      (err: Error | null, response?: { ok?: boolean; is_running?: boolean }) => {
-        if (err || !response) return
-        if (response.is_running) {
-          useSessionStore.getState().updateSessionStatus(sessionId, "running")
-          useChatStore.getState().setStreaming(sessionId, true)
-        } else {
-          if (useChatStore.getState().isStreaming[sessionId]) {
-            useChatStore.getState().setStreaming(sessionId, false)
+  refreshRunningState(sessionId: string): Promise<boolean> {
+    this._ensureConnected()
+    return new Promise((resolve, reject) => {
+      this.socket.timeout(5_000).emit(
+        "session:subscribe",
+        { session_id: sessionId, mode: "status" },
+        (
+          err: Error | null,
+          response?: { ok?: boolean; message?: string; is_running?: boolean },
+        ) => {
+          if (err) {
+            reject(err)
+            return
           }
-          void this._syncSessionTurnsFromHistory(sessionId)
-        }
-      },
-    )
+          if (!response || response.ok === false || typeof response.is_running !== "boolean") {
+            reject(new Error(response?.message || "Session running state unavailable"))
+            return
+          }
+          if (response.is_running) {
+            useSessionStore.getState().updateSessionStatus(sessionId, "running")
+            useChatStore.getState().setStreaming(sessionId, true)
+          } else {
+            if (useChatStore.getState().isStreaming[sessionId]) {
+              useChatStore.getState().setStreaming(sessionId, false)
+            }
+            void this._syncSessionTurnsFromHistory(sessionId)
+          }
+          resolve(response.is_running)
+        },
+      )
+    })
   }
 
   private _shouldWaitForJoinBeforeSend(sessionId: string): boolean {

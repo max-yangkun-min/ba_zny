@@ -1,4 +1,4 @@
-import { sessionsApi, useChatStore, useSessionStore } from "@/agent"
+import { agentSocket, sessionsApi, useChatStore, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -99,6 +99,10 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
         )
         await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
       }
+      // A rewind can finish after a delayed/missed chat:end left this tab's
+      // streaming flag stale. Ask the server for the current run state instead
+      // of blindly clearing it, so a real run started from another tab stays locked.
+      await agentSocket?.refreshRunningState(sessionId).catch(() => undefined)
       onClose()
     } finally {
       setBusy(false)
