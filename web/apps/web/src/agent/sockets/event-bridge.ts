@@ -1357,6 +1357,12 @@ export class AgentSocket {
     if (previousSessionId && !isSameSession) {
       this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
       useUiBridgeStore.getState().clearSession(previousSessionId)
+      // The server has removed this socket from the full session room. Forget
+      // the local join state too, so returning to the session performs a full
+      // subscribe instead of mistaking a status-only refresh for a rejoin.
+      this.requestedJoins.delete(previousSessionId)
+      this.joinedSessions.delete(previousSessionId)
+      this.pendingJoins.delete(previousSessionId)
     }
     this.subscribedSession = sessionId
     if (!isSameSession) {
