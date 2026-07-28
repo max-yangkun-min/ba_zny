@@ -172,7 +172,7 @@ export function AskUserQuestionBlock({
   return (
     <div
       className={cn(
-        "ml-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+        "ask-user-question ml-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
         answered
           ? "max-w-2xl space-y-3 p-3 text-xs text-[hsl(var(--muted-foreground))] opacity-80"
           : "max-w-lg space-y-5 p-4 text-sm",

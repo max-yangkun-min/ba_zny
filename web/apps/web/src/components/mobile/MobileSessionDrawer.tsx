@@ -1,6 +1,6 @@
 import { sessionsApi, useAuthStore } from "@/agent"
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { MessageSquarePlus, X } from "lucide-react"
+import { Code2, MessageSquarePlus, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Dialog as DialogPrimitive } from "radix-ui"
@@ -88,6 +88,15 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           >
             <MessageSquarePlus size={14} />
             新建对话
+          </button>
+
+          <button
+            type="button"
+            onClick={() => go("/projects")}
+            className="mx-3 mt-2 flex min-h-10 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+          >
+            <Code2 size={14} />
+            软件工厂
           </button>
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">

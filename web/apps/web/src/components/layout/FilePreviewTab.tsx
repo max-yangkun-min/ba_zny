@@ -32,7 +32,7 @@ export function FilePreviewTab({
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
-  const [treePinned, setTreePinned] = useState(true)
+  const [treePinned, setTreePinned] = useState(!compactLayout)
   const [browseLocation, setBrowseLocation] = useState<BrowseLocation>("workspace")
   const [workspaceExpandedDirs, setWorkspaceExpandedDirs] = useState<Set<string>>(() => new Set(["."]))
   const [homeExpandedDirs, setHomeExpandedDirs] = useState<Set<string>>(() => new Set(["/root"]))
@@ -103,6 +103,7 @@ export function FilePreviewTab({
             artifacts={artifacts}
             activeIndex={activeIndex}
             modeControlledByTabBar={modeControlledByTabBar}
+            compactLayout={compactLayout}
           />
         </Suspense>
       ) : (
@@ -116,7 +117,7 @@ export function FilePreviewTab({
   const fileTreePane = (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
       <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border-light,var(--border)))] px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
+        <div className="file-location-tabs flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
           <button
             type="button"
             onClick={() => setBrowseLocation("workspace")}
@@ -127,7 +128,7 @@ export function FilePreviewTab({
             }`}
           >
             <FolderTree size={12} />
-            工作空间
+            <span>工作空间</span>
           </button>
           <button
             type="button"
@@ -139,7 +140,7 @@ export function FilePreviewTab({
             }`}
           >
             <Monitor size={12} />
-            我的文件
+            <span>我的文件</span>
           </button>
         </div>
         {/* 图钉表达"固定"语义：固定中高亮实心，未固定灰色描边。 */}
@@ -170,7 +171,7 @@ export function FilePreviewTab({
         sessionId={sessionId}
         className="min-h-0 flex-1 px-1 py-1"
         treeContainerClassName="min-h-0 flex-1 overflow-y-auto text-[12.5px] [&_.size-5]:size-4 [&_.size-4]:size-3.5"
-        title={currentTitle}
+        title={compactLayout ? "" : currentTitle}
         rootPath={currentRootPath}
         expandedDirs={currentExpandedDirs}
         onExpandedDirsChange={setCurrentExpandedDirs}
@@ -208,18 +209,27 @@ export function FilePreviewTab({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{previewPane}</div>
 
       <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
-        <div className="pointer-events-none absolute bottom-0 right-0 top-0 z-[4] flex w-8 items-start justify-center bg-transparent">
+        <div
+          className={`pointer-events-none absolute right-0 top-0 z-[4] flex items-start justify-center bg-transparent ${
+            compactLayout ? "h-10 w-10 p-1" : "bottom-0 w-8"
+          }`}
+        >
           <PopoverTrigger asChild>
             <button
               type="button"
-              onPointerEnter={openTree}
-              onPointerLeave={scheduleCloseTree}
-              onFocus={openTree}
-              className="pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
-              style={{ writingMode: "vertical-rl", letterSpacing: "0.08em" }}
-              title="文件"
+              onPointerEnter={compactLayout ? undefined : openTree}
+              onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
+              onFocus={compactLayout ? undefined : openTree}
+              className={
+                compactLayout
+                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:text-[hsl(var(--foreground))]"
+                  : "pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
+              }
+              style={compactLayout ? undefined : { writingMode: "vertical-rl", letterSpacing: "0.08em" }}
+              title={compactLayout ? "打开文件列表" : "文件"}
+              aria-label={compactLayout ? "打开文件列表" : undefined}
             >
-              文件
+              {compactLayout ? <FolderTree size={14} /> : "文件"}
             </button>
           </PopoverTrigger>
         </div>
@@ -228,8 +238,8 @@ export function FilePreviewTab({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          onPointerEnter={openTree}
-          onPointerLeave={scheduleCloseTree}
+          onPointerEnter={compactLayout ? undefined : openTree}
+          onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
           className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"

@@ -29,6 +29,7 @@ interface TextArtifactViewProps {
   onStateChange: (nextState: TextArtifactDraftState) => void
   /** 预览/代码切换由文件区顶栏接管（普通聊天）；其余场景保留编辑器内置切换器。 */
   modeControlledByTabBar?: boolean
+  compactLayout?: boolean
 }
 
 function isAbsoluteAssetUrl(rawSrc: string): boolean {
@@ -118,10 +119,12 @@ function CodeArtifactPreview({
   content,
   filePath,
   placeholder,
+  compact = false,
 }: {
   content: string
   filePath: string
   placeholder: string
+  compact?: boolean
 }) {
   // 代码预览用 Monaco（VSCode 同款内核）：行号、缩进竖线、括号对、折叠都由它原生提供。
   return (
@@ -132,7 +135,12 @@ function CodeArtifactPreview({
         </div>
       }
     >
-      <MonacoCodeView content={content} filePath={filePath} placeholder={placeholder} />
+      <MonacoCodeView
+        content={content}
+        filePath={filePath}
+        placeholder={placeholder}
+        compact={compact}
+      />
     </Suspense>
   )
 }
@@ -142,6 +150,7 @@ export function TextArtifactView({
   state,
   onStateChange,
   modeControlledByTabBar = false,
+  compactLayout = false,
 }: TextArtifactViewProps) {
   const activeSessionId = useSessionStore((sessionState) => sessionState.activeSessionId)
   const addPendingContext = useUiBridgeStore((bridgeState) => bridgeState.addPendingContext)
@@ -425,7 +434,7 @@ export function TextArtifactView({
         resolvePreviewAssetUrl={(assetUrl, previewFilePath) =>
           resolveMarkdownAssetUrl(assetUrl, previewFilePath, activeSessionId)
         }
-        renderCodePreview={(input) => <CodeArtifactPreview {...input} />}
+        renderCodePreview={(input) => <CodeArtifactPreview {...input} compact={compactLayout} />}
         onQuote={handleQuoteSelection}
         onBaselineNormalized={handleBaselineNormalized}
         headerStatus={headerStatus}

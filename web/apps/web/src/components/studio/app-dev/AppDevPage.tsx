@@ -16,6 +16,12 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
+import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
+import {
+  MobileFactoryNavigationLoading,
+  startMobileFactoryNavigation,
+} from "@/components/mobile/factory/MobileFactoryNavigationLoading"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
   ArrowUpRight,
@@ -31,6 +37,7 @@ import {
   Loader2,
   MessageSquare,
   MoreHorizontal,
+  PanelLeft,
   Pencil,
   Plus,
   Search,
@@ -1580,6 +1587,7 @@ function SoftwareFactoryTemplateCenter({
 }) {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
+  const isMobile = useMediaQuery("(max-width: 1024px)")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const [workspaceImportMode, setWorkspaceImportMode] = useState<"local" | "git" | null>(null)
   const preparedTargetRef = useRef<{
@@ -1675,21 +1683,24 @@ function SoftwareFactoryTemplateCenter({
   }
 
   return (
-    <section id="factory-hero-section" className="mx-auto max-w-[1280px] scroll-mt-4 px-4 pb-[90px] pt-[72px]">
+    <section
+      id="factory-hero-section"
+      className="mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-16 sm:px-4 sm:pb-[90px] sm:pt-[72px]"
+    >
       <div className="text-center">
-          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-[#eaf1ff] px-3 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]">
+          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-[#eaf1ff] px-3 py-1 text-[11px] font-semibold text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff] sm:text-xs">
             <span className="h-1.5 w-1.5 rounded-full bg-[#2f6df6]" />
             由智能体驱动 · 描述即生成
           </div>
-          <h1 className="mt-5 text-[40px] font-bold leading-[1.15] tracking-[-0.02em] text-foreground">
+          <h1 className="mt-4 text-[30px] font-bold leading-[1.15] tracking-[-0.02em] text-foreground sm:mt-5 sm:text-[40px]">
             你想搭建什么？
           </h1>
-          <p className="mt-4 text-base text-muted-foreground">
+          <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
             用一句话描述目标，也可以从现有文件夹或 Git 地址继续开发。
           </p>
         </div>
 
-        <div className="mx-auto mt-8 max-w-[760px] rounded-[22px] text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)]">
+        <div className="mx-auto mt-6 max-w-[760px] rounded-[18px] text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)] sm:mt-8 sm:rounded-[22px]">
           <ChatInput
             onSend={handleComposerSend}
             onStop={stopFactorySend}
@@ -1706,14 +1717,14 @@ function SoftwareFactoryTemplateCenter({
           />
         </div>
 
-        <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2.5">
+        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
           <button
             type="button"
             onClick={() => {
               trackEvent("factory_work_started", { source: "folder" })
               setWorkspaceImportMode("local")
             }}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-3 text-[13px] font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff] sm:px-4 sm:text-sm"
           >
             <FolderOpen size={15} />
             从文件夹创建
@@ -1724,7 +1735,7 @@ function SoftwareFactoryTemplateCenter({
               trackEvent("factory_work_started", { source: "git" })
               setWorkspaceImportMode("git")
             }}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-4 text-sm font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff]"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-3 text-[13px] font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff] sm:px-4 sm:text-sm"
           >
             <GitBranch size={15} />
             从 Git 地址创建
@@ -1736,7 +1747,7 @@ function SoftwareFactoryTemplateCenter({
                 key={chip}
                 type="button"
                 onClick={() => onPromptChip(chip)}
-                className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-card px-3 pr-4 text-sm font-medium text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:text-[#2f6df6] hover:shadow-md"
+                className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-card px-3 text-[13px] font-medium text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:text-[#2f6df6] hover:shadow-md sm:pr-4 sm:text-sm"
               >
                 <span className="grid h-6 w-6 place-items-center rounded-md bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]">
                   <SceneIcon size={14} />
@@ -1750,6 +1761,7 @@ function SoftwareFactoryTemplateCenter({
         {workspaceImportMode ? (
           <WorkspaceImportDialog
             initialMode={workspaceImportMode}
+            compact={isMobile}
             onClose={() => setWorkspaceImportMode(null)}
             onImported={async (project) => {
               setWorkspaceImportMode(null)
@@ -2280,12 +2292,15 @@ function SoftwareFactoryLayout({
   onRemoveSession: (projectId: number, sessionId: string) => Promise<void>
   children: ReactNode
 }) {
+  const [location] = useLocation()
+  const isMobile = useMediaQuery("(max-width: 1024px)")
   const recentProjects = projects.slice(0, 2)
   const favoriteCount = favoriteProjects.length
   const [sidebarVisible, setSidebarVisible] = useState(
     () => typeof window === "undefined" || !window.matchMedia("(max-width: 900px)").matches,
   )
   const [sidebarSearch, setSidebarSearch] = useState("")
+  const [mobileSessionLoading, setMobileSessionLoading] = useState(false)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(() => new Set())
   const sidebarKeyword = sidebarSearch.trim().toLowerCase()
   const matchedProjects = sidebarKeyword
@@ -2296,28 +2311,106 @@ function SoftwareFactoryLayout({
     : []
   const showLegacySidebar = false
 
+  useEffect(() => {
+    if (isMobile && location) setSidebarVisible(false)
+  }, [isMobile, location])
+
+  const factorySidebar = (
+    <FactoryWorkspaceSidebar
+      currentProject={null}
+      currentSessions={[]}
+      drafts={drafts.map((draft) => ({
+        session_id: draft.id,
+        session_type: "draft",
+        label: draft.title,
+        biz_role_id: "default",
+        created_at: draft.createdAt,
+      }))}
+      activeSessionId={null}
+      collapsed={false}
+      creatingConversation={false}
+      onToggle={() => setSidebarVisible((visible) => !visible)}
+      onCreateConversation={async (projectId, workspaceMode) => {
+        await onCreateConversation(projectId, workspaceMode)
+        if (isMobile) setSidebarVisible(false)
+      }}
+      onSelectDraft={(sessionId) => {
+        if (!isMobile) {
+          onOpenDraft(sessionId)
+          return
+        }
+        startMobileFactoryNavigation(
+          () => {
+            setSidebarVisible(false)
+            setMobileSessionLoading(true)
+          },
+          () => onOpenDraft(sessionId),
+        )
+      }}
+      onSelectSession={(projectId, sessionId) => {
+        if (!isMobile) {
+          onOpenSession(projectId, sessionId)
+          return
+        }
+        startMobileFactoryNavigation(
+          () => {
+            setSidebarVisible(false)
+            setMobileSessionLoading(true)
+          },
+          () => onOpenSession(projectId, sessionId),
+        )
+      }}
+      onRenameSession={onRenameSession}
+      onRemoveSession={(projectId, sessionId) => void onRemoveSession(projectId, sessionId)}
+    />
+  )
+
   return (
     <div className="relative flex h-full min-h-0">
-      <FactoryWorkspaceSidebar
-        currentProject={null}
-        currentSessions={[]}
-        drafts={drafts.map((draft) => ({
-          session_id: draft.id,
-          session_type: "draft",
-          label: draft.title,
-          biz_role_id: "default",
-          created_at: draft.createdAt,
-        }))}
-        activeSessionId={null}
-        collapsed={!sidebarVisible}
-        creatingConversation={false}
-        onToggle={() => setSidebarVisible((visible) => !visible)}
-        onCreateConversation={onCreateConversation}
-        onSelectDraft={onOpenDraft}
-        onSelectSession={onOpenSession}
-        onRenameSession={onRenameSession}
-        onRemoveSession={(projectId, sessionId) => void onRemoveSession(projectId, sessionId)}
-      />
+      {isMobile && mobileSessionLoading ? <MobileFactoryNavigationLoading /> : null}
+      {isMobile ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setSidebarVisible(true)}
+            title="展开项目侧栏"
+            aria-label="展开项目侧栏"
+            className="absolute left-2 top-2 z-40 grid h-10 w-10 place-items-center rounded-xl border border-border bg-card/95 text-foreground shadow-sm backdrop-blur"
+          >
+            <PanelLeft size={18} />
+          </button>
+          <MobileFactoryPanelDrawer
+            open={sidebarVisible}
+            onOpenChange={setSidebarVisible}
+            side="left"
+            title="软件工厂"
+            showHeader={false}
+          >
+            {factorySidebar}
+          </MobileFactoryPanelDrawer>
+        </>
+      ) : (
+        <FactoryWorkspaceSidebar
+          currentProject={null}
+          currentSessions={[]}
+          drafts={drafts.map((draft) => ({
+            session_id: draft.id,
+            session_type: "draft",
+            label: draft.title,
+            biz_role_id: "default",
+            created_at: draft.createdAt,
+          }))}
+          activeSessionId={null}
+          collapsed={!sidebarVisible}
+          creatingConversation={false}
+          onToggle={() => setSidebarVisible((visible) => !visible)}
+          onCreateConversation={onCreateConversation}
+          onSelectDraft={onOpenDraft}
+          onSelectSession={onOpenSession}
+          onRenameSession={onRenameSession}
+          onRemoveSession={(projectId, sessionId) => void onRemoveSession(projectId, sessionId)}
+        />
+      )}
       {showLegacySidebar && sidebarVisible ? (
       <aside className="hidden h-full w-[264px] shrink-0 overflow-hidden border-r border-border bg-card px-3 py-4 lg:flex lg:flex-col">
         <div className="relative">

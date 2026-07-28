@@ -88,10 +88,12 @@ export function resolveBrowseRoot(browseRoots: string[], currentRoot: string): s
 
 export function WorkspaceImportDialog({
   initialMode = "local",
+  compact = false,
   onClose,
   onImported,
 }: {
   initialMode?: "local" | "git"
+  compact?: boolean
   onClose: () => void
   onImported: (project: ImportedWorkspaceProject) => void | Promise<void>
 }) {
@@ -155,14 +157,18 @@ export function WorkspaceImportDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+    <div
+      className={`factory-import-dialog fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 ${
+        compact ? "factory-import-dialog-compact" : ""
+      }`}
+    >
       <button
         type="button"
         aria-label="关闭"
         className="absolute inset-0"
         onClick={submitting ? undefined : onClose}
       />
-      <div className="relative w-full max-w-[620px] rounded-2xl border border-border bg-card p-6 shadow-2xl">
+      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-2xl border border-border bg-card p-6 shadow-2xl">
         <button
           type="button"
           aria-label="关闭"

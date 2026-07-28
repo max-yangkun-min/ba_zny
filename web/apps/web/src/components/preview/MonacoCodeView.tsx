@@ -43,10 +43,12 @@ export function MonacoCodeView({
   content,
   filePath,
   placeholder,
+  compact = false,
 }: {
   content: string
   filePath: string
   placeholder: string
+  compact?: boolean
 }) {
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
@@ -65,8 +67,17 @@ export function MonacoCodeView({
         path={filePath}
         value={content}
         theme={effectiveTheme === "dark" ? "blade-dark" : "blade-light"}
-        // biome-ignore lint/suspicious/noExplicitAny: monaco 的 options 类型比字面量常量更宽
-        options={OPTIONS as any}
+        options={
+          compact
+            ? {
+                ...OPTIONS,
+                fontSize: 11,
+                lineHeight: 17,
+                lineNumbersMinChars: 2,
+                padding: { top: 9, bottom: 9 },
+              }
+            : OPTIONS
+        }
         loading={
           <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
             加载中...

@@ -6,6 +6,7 @@ import {
   type MessageContent,
 } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
+import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
@@ -22,6 +23,7 @@ interface CenterPanelProps {
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
   emptyState?: ReactNode
+  chatClassNames?: ChatViewClassNames
 }
 
 export function CenterPanel({
@@ -35,6 +37,7 @@ export function CenterPanel({
   scrollToStartKey,
   scrollToEntryKey,
   emptyState,
+  chatClassNames,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -101,6 +104,7 @@ export function CenterPanel({
         composerBanner={composerBanner}
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
+        classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}

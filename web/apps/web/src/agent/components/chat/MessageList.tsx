@@ -586,7 +586,11 @@ export function MessageList({
         targetScrollTop={shouldAnchorEntry ? getAnchorTargetScrollTop : undefined}
       >
         {/* 原型：正文左右留白 40px、顶部 40px；窄屏收窄到 20px 保证可读宽度。 */}
-        <StickToBottom.Content className="px-5 pb-7 pt-8 sm:px-10 sm:pt-10">
+        <StickToBottom.Content
+          className={`px-5 pb-7 pt-8 sm:px-10 sm:pt-10 ${
+            customization?.classNames?.messageListViewport ?? ""
+          }`}
+        >
           <MessageListContent
             askAnswers={askAnswers}
             hasInterruptedTurn={hasInterruptedTurn}

@@ -968,3 +968,300 @@ select:not(:disabled) {
   width: 16px;
   height: 16px;
 }
+
+.ba-mobile-home-input .home-input-card {
+  gap: 8px;
+  padding: 8px 12px;
+}
+.ba-mobile-home-input .ProseMirror {
+  min-height: 30px;
+}
+
+@media (max-width: 1024px) {
+  /* 首页模式提示在窄屏只保留模式图标和关闭按钮，避免操作行换成两层。 */
+  .home-input-mode-chip {
+    gap: 2px;
+    padding: 5px 6px;
+  }
+  .home-input-mode-chip .home-input-mode-label {
+    display: none;
+  }
+  .home-input-mode-chip button {
+    margin-left: 0;
+  }
+
+  /* AskUserQuestion 有独立字号，需单独与聊天正文保持一致。 */
+  .chat-compact .ask-user-question {
+    margin-left: 0;
+    max-width: 100%;
+    padding: 12px;
+    font-size: 13px;
+  }
+  .chat-compact .ask-user-question .prose,
+  .chat-compact .ask-user-question input {
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .chat-compact .ask-user-question button {
+    font-size: 12px;
+  }
+
+  .factory-import-dialog-compact {
+    padding: 8px;
+  }
+  .factory-import-dialog-compact .factory-import-dialog-card {
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    padding: 16px;
+    font-size: 12px;
+  }
+  .factory-import-dialog-compact h2 {
+    padding-right: 32px;
+    font-size: 16px;
+    line-height: 1.35;
+  }
+  .factory-import-dialog-compact p,
+  .factory-import-dialog-compact label,
+  .factory-import-dialog-compact button,
+  .factory-import-dialog-compact input,
+  .factory-import-dialog-compact select {
+    font-size: 12px;
+  }
+  .factory-import-dialog-compact input {
+    padding-block: 7px;
+  }
+  .factory-import-dialog-compact .mt-5 {
+    margin-top: 12px;
+  }
+  .factory-import-dialog-compact .mt-6 {
+    margin-top: 14px;
+  }
+  .factory-import-dialog-compact .h-\[210px\] {
+    height: min(180px, 28dvh);
+  }
+
+  .factory-chat-compact .chat-prose {
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .factory-chat-compact .chat-prose h1 {
+    font-size: 1.18em;
+  }
+  .factory-chat-compact .chat-prose h2 {
+    font-size: 1.1em;
+  }
+  .factory-chat-compact .chat-prose h3,
+  .factory-chat-compact .chat-prose h4 {
+    font-size: 1.04em;
+  }
+  .factory-chat-compact .chat-prose table {
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .factory-chat-compact .chat-prose th,
+  .factory-chat-compact .chat-prose td {
+    padding: 7px 8px;
+  }
+  .factory-chat-compact .chat-prose code {
+    font-size: 0.9em;
+  }
+  .factory-chat-compact .file-delivery-card > button {
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+    gap: 8px;
+    padding: 9px 10px;
+  }
+  .factory-chat-compact .file-delivery-card > button > span:first-child {
+    width: 34px;
+    height: 34px;
+  }
+  .factory-chat-compact .file-delivery-card > button > span:last-child > span:first-child {
+    font-size: 13px;
+  }
+  .factory-chat-compact .file-delivery-card > button > span:last-child > span:last-child {
+    font-size: 12px;
+  }
+
+  /* 软件工厂右侧抽屉复用桌面功能，但控件密度按手机重新收紧。 */
+  .factory-mobile-panel {
+    font-size: 12px;
+  }
+  .factory-mobile-panel .workspace-tab-bar {
+    height: 44px;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .factory-mobile-panel .workspace-tab-button {
+    width: 30px;
+    height: 30px;
+    padding-inline: 0;
+  }
+  .factory-mobile-panel .workspace-tab-button:has(.workspace-tab-label) {
+    width: auto;
+    padding-inline: 8px;
+  }
+  .factory-mobile-panel .right-panel-auto-jump > span:last-child,
+  .factory-mobile-panel .right-panel-publish-label,
+  .factory-mobile-panel .app-dev-preview-selection-label {
+    display: none;
+  }
+  .factory-mobile-panel .workspace-tab-button svg,
+  .factory-mobile-panel .right-panel-actions svg {
+    width: 13px;
+    height: 13px;
+  }
+  .factory-mobile-panel .right-panel-actions {
+    gap: 4px;
+  }
+  .factory-mobile-panel .right-panel-auto-jump {
+    gap: 0;
+  }
+  .factory-mobile-panel .right-panel-publish {
+    width: 30px;
+    height: 30px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .factory-mobile-panel .file-location-tabs {
+    flex: 1;
+  }
+  .factory-mobile-panel .file-location-tabs button {
+    width: auto;
+    flex: 1;
+    padding-inline: 6px;
+  }
+  .factory-mobile-panel .app-dev-preview-toolbar {
+    gap: 4px;
+    padding: 5px 6px;
+  }
+  .factory-mobile-panel .app-dev-preview-toolbar button,
+  .factory-mobile-panel .app-dev-preview-toolbar a {
+    padding: 4px;
+  }
+  .factory-mobile-panel .app-dev-preview-toolbar svg {
+    width: 12px;
+    height: 12px;
+  }
+  .factory-mobile-panel .app-dev-preview-toolbar input {
+    font-size: 11px;
+  }
+  .factory-mobile-panel [role="tab"] {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+  .factory-mobile-panel .prose {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .factory-mobile-panel pre,
+  .factory-mobile-panel pre code {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .factory-mobile-panel .agent-board-compact > div:first-child {
+    padding: 10px;
+  }
+  .factory-mobile-panel .agent-board-compact > div:last-child {
+    padding: 10px;
+  }
+  .factory-mobile-panel .agent-board-compact .space-y-2 > button {
+    padding: 10px;
+  }
+  .factory-mobile-panel .agent-board-task-dialog-overlay {
+    padding: 0;
+  }
+  .factory-mobile-panel .agent-board-task-dialog {
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .factory-mobile-panel .agent-board-task-dialog-header {
+    padding-inline: 12px;
+  }
+  .factory-mobile-panel .agent-board-task-dialog-body {
+    flex-direction: column;
+  }
+  .factory-mobile-panel .agent-board-task-main {
+    padding: 16px 12px;
+  }
+  .factory-mobile-panel .agent-board-task-title {
+    min-height: 0;
+    font-size: 17px;
+    line-height: 1.35;
+  }
+  .factory-mobile-panel .agent-board-task-comment {
+    padding: 8px 12px;
+  }
+  .factory-mobile-panel .agent-board-task-aside {
+    width: 100%;
+    max-height: 38dvh;
+    gap: 12px;
+    border-top: 1px solid hsl(var(--border));
+    border-left: 0;
+    padding: 12px;
+  }
+  .factory-mobile-panel .agent-board-task-error {
+    padding-inline: 12px;
+  }
+  .factory-mobile-panel .agent-board-task-footer {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .factory-mobile-panel .factory-git-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(260px, 1fr) minmax(190px, 40dvh);
+    gap: 8px;
+  }
+  .factory-mobile-panel .factory-git-changes,
+  .factory-mobile-panel .factory-git-commit {
+    border-radius: 8px;
+  }
+  .factory-mobile-panel .git-change-row {
+    grid-template-columns: 64px minmax(0, 1fr) 30px 24px;
+    gap: 6px;
+    padding: 8px;
+    font-size: 11px;
+  }
+  .factory-mobile-panel .factory-git-commit textarea {
+    min-height: 64px;
+    font-size: 12px;
+  }
+  .factory-mobile-panel .browser-mirror-tab-row {
+    gap: 4px !important;
+    padding: 4px 6px 0 !important;
+  }
+  .factory-mobile-panel .browser-mirror-status {
+    gap: 2px !important;
+  }
+  .factory-mobile-panel .browser-mirror-status > span:not(:first-child) {
+    display: none;
+  }
+  .factory-mobile-panel .browser-mirror-address-row {
+    flex-wrap: wrap;
+    gap: 3px !important;
+    padding: 4px 6px !important;
+  }
+  .factory-mobile-panel .browser-mirror-address-row input {
+    min-width: 0 !important;
+    height: 24px !important;
+    flex: 1 1 145px !important;
+    font-size: 11px !important;
+  }
+  .factory-mobile-panel .browser-mirror-address-row button {
+    min-width: 24px;
+    height: 24px !important;
+    padding-inline: 5px !important;
+    font-size: 11px !important;
+  }
+  .factory-mobile-panel .browser-mirror-quality-label {
+    font-size: 0;
+  }
+  .factory-mobile-panel .browser-mirror-quality-label::after {
+    content: attr(data-short-label);
+    font-size: 11px;
+  }
+}

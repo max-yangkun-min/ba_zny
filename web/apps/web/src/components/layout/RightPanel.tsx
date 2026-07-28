@@ -184,7 +184,7 @@ function WorkspaceTabBar({
   actions?: ReactNode
 }) {
   return (
-    <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
+    <div className="workspace-tab-bar flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map(([id, label]) => {
           const Icon = WORKSPACE_TAB_ICONS[id] ?? FileText
@@ -194,7 +194,7 @@ function WorkspaceTabBar({
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-all ${
+              className={`workspace-tab-button relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-all ${
                 active
                   ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 font-medium text-[hsl(var(--foreground))] shadow-sm"
                   : "w-9 border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -203,7 +203,7 @@ function WorkspaceTabBar({
               aria-label={label}
             >
               <Icon size={16} />
-              {active ? <span>{label}</span> : null}
+              {active ? <span className="workspace-tab-label">{label}</span> : null}
               {unreadTabs?.includes(id) ? (
                 <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-violet-500" />
               ) : null}
@@ -567,8 +567,8 @@ export function RightPanel({
   }, [rightTabActivationId])
 
   const actions = (
-    <div className="flex items-center gap-2">
-      <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+    <div className="right-panel-actions flex items-center gap-2">
+      <label className="right-panel-auto-jump flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
         <input
           type="checkbox"
           checked={rightPanelAutoJump}
@@ -590,7 +590,7 @@ export function RightPanel({
             }
           />
         </span>
-        自动跳转
+        <span>自动跳转</span>
       </label>
       {isAppDev && activeSessionId ? (
         <button
@@ -603,7 +603,7 @@ export function RightPanel({
             }
             getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
           }}
-          className={`my-1.5 flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`right-panel-publish my-1.5 flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
             isAppDevPublished
               ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
               : workspaceMode
@@ -612,7 +612,9 @@ export function RightPanel({
           }`}
         >
           {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
-          {isAppDevPublished ? "下线" : "发布"}
+          <span className="right-panel-publish-label">
+            {isAppDevPublished ? "下线" : "发布"}
+          </span>
         </button>
       ) : null}
     </div>
@@ -664,7 +666,11 @@ export function RightPanel({
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+            <PreviewPanel
+              artifacts={artifacts}
+              activeIndex={activeIndex}
+              compactLayout={compactLayout}
+            />
           </Suspense>
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>

@@ -34,7 +34,7 @@ export function MobileHomePage() {
       </div>
       {/* 与网页版一致：使用桌面 HomeInput（语音、加号菜单上传、选模型、规划/思考、技能引用）。
           创建失败时 HomeInput 内部会 toast 并保留草稿。 */}
-      <div className="mobile-input-compact border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+8px)]">
+      <div className="ba-mobile-home-input mobile-input-compact border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+6px)]">
         <HomeInput
           value={draft}
           onValueChange={setDraft}

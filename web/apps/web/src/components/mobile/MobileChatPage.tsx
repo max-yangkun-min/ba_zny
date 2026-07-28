@@ -57,7 +57,8 @@ export function MobileChatPage() {
           // chat-compact：移动端整体收紧字号（见 app.css）
           root: "flex-1 chat-compact",
           // 收窄两侧留白、拉近气泡间距，手机窄屏下更充分利用宽度
-          messageListContent: "px-1",
+          messageListViewport: "px-2!",
+          messageListContent: "px-0",
           messageListInner: "gap-6",
           // mobile-input-compact：输入框字号/图标调小（见 app.css）
           // pb-safe：补足底部安全区，避免发送/停止按钮落到 iPhone home indicator 下方

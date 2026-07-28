@@ -352,8 +352,8 @@ function PreviewBrowser({
           src={iframeSrc}
           title="页面预览"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
-          className="h-full border-0 transition-all"
-          style={{ width: viewport === "mobile" ? "390px" : "100%" }}
+          className="app-dev-preview-frame h-full border-0 transition-all"
+          style={{ width: viewport === "mobile" ? "min(390px, 100%)" : "100%" }}
         />
       </div>
     </div>
@@ -396,7 +396,7 @@ function NavBar({
   setFullscreen,
 }: NavBarProps) {
   return (
-    <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+    <div className="app-dev-preview-toolbar flex items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
       {/* 视口切换 */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] p-0.5">
         <button
@@ -482,7 +482,7 @@ function NavBar({
           className="flex shrink-0 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Crosshair size={12} />
-          选择界面内容
+          <span className="app-dev-preview-selection-label">选择界面内容</span>
         </button>
       )}
 

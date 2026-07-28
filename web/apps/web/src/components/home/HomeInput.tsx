@@ -579,7 +579,7 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
+          className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
               : "border-[hsl(var(--border))]"
@@ -734,9 +734,9 @@ export function HomeInput({
             </details>
 
             {isPlanningMode && (
-              <div className="flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 py-[5px] text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
+              <div className="home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 py-[5px] text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
                 <Lightbulb size={13} aria-hidden="true" />
-                <span>规划模式</span>
+                <span className="home-input-mode-label">规划模式</span>
                 <button
                   type="button"
                   onClick={() => setIsPlanningMode(false)}
@@ -750,9 +750,9 @@ export function HomeInput({
             )}
 
             {thinkingAvailable && thinkingEnabled && (
-              <div className="flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
+              <div className="home-input-mode-chip flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
                 <Brain size={13} aria-hidden="true" />
-                <span>深度思考</span>
+                <span className="home-input-mode-label">深度思考</span>
                 <button
                   type="button"
                   onClick={() => setThinkingEnabled(false)}

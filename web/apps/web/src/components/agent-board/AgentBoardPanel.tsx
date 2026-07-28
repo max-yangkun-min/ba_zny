@@ -1009,7 +1009,7 @@ export function AgentBoardPanel({
           </div>
         ) : null
       ) : variant === "compact" ? (
-        <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+        <div className="agent-board-compact flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
           <div className="shrink-0 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
             <div>
               <div className="text-sm font-bold">任务进度</div>
@@ -1453,20 +1453,21 @@ export function AgentBoardPanel({
 
       {dialogState ? (
         <div
+          data-mobile-panel="task-dialog"
           className={
             isRouteTaskDetail
               ? "flex h-full min-h-0 bg-[hsl(var(--card))]"
-              : "fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-6 py-8"
+              : "agent-board-task-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-6 py-8"
           }
         >
           <div
             className={
               isRouteTaskDetail
                 ? "flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[hsl(var(--card))]"
-                : "flex h-[min(780px,calc(100vh-64px))] w-full max-w-[1240px] flex-col overflow-hidden rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[0_24px_80px_rgba(0,0,0,0.18)]"
+                : "agent-board-task-dialog flex h-[min(780px,calc(100vh-64px))] w-full max-w-[1240px] flex-col overflow-hidden rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[0_24px_80px_rgba(0,0,0,0.18)]"
             }
           >
-            <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-7">
+            <div className="agent-board-task-dialog-header flex h-12 shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-7">
               {isRouteTaskDetail ? (
                 <button
                   type="button"
@@ -1498,9 +1499,9 @@ export function AgentBoardPanel({
               ) : null}
             </div>
 
-            <div className="flex min-h-0 flex-1">
+            <div className="agent-board-task-dialog-body flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
-                <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7">
+                <div className="agent-board-task-main min-h-0 flex-1 overflow-y-auto px-8 py-7">
                   <div className="flex items-center gap-2">
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium ${PROGRESS_STATUS_PILL_CLASS[activeStatus]}`}
@@ -1522,10 +1523,10 @@ export function AgentBoardPanel({
                       onChange={(event) => setTitleInput(event.target.value)}
                       placeholder="任务标题"
                       rows={2}
-                      className="mt-4 min-h-[58px] w-full resize-none border-0 bg-transparent px-0 py-0 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+                      className="agent-board-task-title mt-4 min-h-[58px] w-full resize-none border-0 bg-transparent px-0 py-0 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
                     />
                   ) : (
-                    <div className="mt-4 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))]">
+                    <div className="agent-board-task-title mt-4 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))]">
                       {titleInput}
                     </div>
                   )}
@@ -1661,7 +1662,7 @@ export function AgentBoardPanel({
                 </div>
 
                 {dialogState.mode === "edit" ? (
-                  <div className="shrink-0 border-t border-[hsl(var(--border))] px-8 py-3">
+                  <div className="agent-board-task-comment shrink-0 border-t border-[hsl(var(--border))] px-8 py-3">
                     <div className="rounded-[11px] border border-[hsl(var(--border))] bg-white px-3 py-2">
                       <textarea
                         value={commentInput}
@@ -1690,7 +1691,7 @@ export function AgentBoardPanel({
                 ) : null}
               </div>
 
-              <aside className="flex w-[296px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-[hsl(var(--border))] bg-[#fbfbfc] px-5 py-6">
+              <aside className="agent-board-task-aside flex w-[296px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-[hsl(var(--border))] bg-[#fbfbfc] px-5 py-6">
                 <div>
                   <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--muted-foreground))]">状态</div>
                   {dialogState.mode === "create" ? (
@@ -1836,11 +1837,11 @@ export function AgentBoardPanel({
             </div>
 
             {actionError ? (
-              <div className="border-t border-[hsl(var(--border))] px-7 py-2 text-xs text-red-500">{actionError}</div>
+              <div className="agent-board-task-error border-t border-[hsl(var(--border))] px-7 py-2 text-xs text-red-500">{actionError}</div>
             ) : null}
 
             {dialogState.mode === "create" ? (
-              <div className="flex shrink-0 items-center justify-between border-t border-[hsl(var(--border))] px-7 py-4">
+              <div className="agent-board-task-footer flex shrink-0 items-center justify-between border-t border-[hsl(var(--border))] px-7 py-4">
                 <span />
                 <div className="flex items-center gap-2">
                   <button

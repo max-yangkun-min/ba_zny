@@ -1,8 +1,14 @@
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "@/components/layout/CenterPanel"
+import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
+import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
+import {
+  MobileFactoryNavigationLoading,
+  startMobileFactoryNavigation,
+} from "@/components/mobile/factory/MobileFactoryNavigationLoading"
 import { deleteProjectSession } from "@/lib/project-conversation"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { toast } from "sonner"
@@ -37,12 +43,14 @@ import {
   Check,
   ChevronRight,
   Code2,
+  Files,
   GitBranch,
   RefreshCw,
   LayoutGrid,
   Loader2,
   MessageSquare,
   MonitorDot,
+  PanelLeft,
   PanelRight,
   Pencil,
   Plus,
@@ -657,25 +665,27 @@ function ChatPanel({
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
+  const [mobileOpeningSessionId, setMobileOpeningSessionId] = useState<string | null>(null)
   const activeSessionItemRef = useRef<HTMLDivElement | null>(null)
+  const isMobile = useMediaQuery("(max-width: 1024px)")
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const isNarrowScreen = useMediaQuery("(max-width: 1440px)")
-  const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen
-  const effectiveShowRightPanel = showRightPanel && !isCompactScreen
-  const compactShowingRightPanel = isCompactScreen && showRightPanel
+  const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen && !isMobile
+  const effectiveShowRightPanel = showRightPanel && !isCompactScreen && !isMobile
+  const compactShowingRightPanel = isCompactScreen && !isMobile && showRightPanel
   useEffect(() => {
     if (urlSessionId) {
       setActiveSessionIdRaw(urlSessionId)
     }
   }, [urlSessionId])
   useEffect(() => {
-    if (isCompactScreen) {
+    if (isCompactScreen || isMobile) {
       setShowLeftPanel(false)
       setShowRightPanel(false)
       return
     }
     setShowLeftPanel(true)
-  }, [isCompactScreen])
+  }, [isCompactScreen, isMobile])
   const setRightPanelOpen = useCallback(
     (open: boolean) => {
       setShowRightPanel(open)
@@ -775,6 +785,11 @@ function ChatPanel({
     return [linkedWorkerSession, ...managerSessions]
   }, [sessionsQuery.data, urlSessionId])
   const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
+  useEffect(() => {
+    if (mobileOpeningSessionId && activeSession?.session_id === mobileOpeningSessionId) {
+      setMobileOpeningSessionId(null)
+    }
+  }, [activeSession?.session_id, mobileOpeningSessionId])
   const previewSessionQuery = useQuery({
     queryKey: ["app-dev-preview-session", activeSession?.session_id],
     queryFn: ({ signal }) => sessionsApi.getSession(activeSession!.session_id, { signal }),
@@ -801,12 +816,12 @@ function ChatPanel({
     if (previewDecisionSessionRef.current === sessionId) return
     previewDecisionSessionRef.current = sessionId
     const hasPreview = Boolean(previewSessionQuery.data.preview_url?.trim())
-    setRightPanelOpen(!isCompactScreen)
+    setRightPanelOpen(!isMobile)
     setWorkspaceTabRequest((current) => ({
       tab: hasPreview ? "vibe-preview" : "files",
       activationId: current.activationId + 1,
     }))
-  }, [activeSession?.session_id, previewSessionQuery.data, isCompactScreen, previewSessionQuery.isFetching, setRightPanelOpen, workspaceInitialTab])
+  }, [activeSession?.session_id, previewSessionQuery.data, isMobile, previewSessionQuery.isFetching, setRightPanelOpen, workspaceInitialTab])
   useEffect(() => {
     if (!activeSession) return
     setActiveSession(activeSession.session_id)
@@ -957,7 +972,7 @@ function ChatPanel({
     if (project) {
       tabs.push({
         id: "git",
-        label: "Git",
+        label: "文件变更",
         render: () => <GitPanel project={project} />,
       })
     }
@@ -982,7 +997,44 @@ function ChatPanel({
     </button>
   ) : null
 
-  const layoutControls = isCompactScreen ? null : (
+  const mobileChatClassNames: ChatViewClassNames | undefined = isMobile
+    ? {
+        root: "chat-compact factory-chat-compact",
+        messageListViewport: "px-2!",
+        messageListContent: "px-0",
+        messageListInner: "gap-6",
+        chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
+      }
+    : undefined
+
+  const leadingLayoutControls = isMobile ? (
+    <button
+      type="button"
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
+      onClick={() => {
+        setShowRightPanel(false)
+        setShowLeftPanel(true)
+      }}
+      title="展开项目侧栏"
+      aria-label="展开项目侧栏"
+    >
+      <PanelLeft size={17} />
+    </button>
+  ) : null
+
+  const layoutControls = isMobile ? (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
+        onClick={() => setRightPanelOpen(true)}
+        title="展开项目内容"
+        aria-label="展开项目内容"
+      >
+        <Files size={16} />
+      </button>
+    </div>
+  ) : isCompactScreen ? null : (
     <div className="flex items-center">
       <button
         type="button"
@@ -995,48 +1047,105 @@ function ChatPanel({
     </div>
   )
 
+  const factorySidebar = (
+    <FactoryWorkspaceSidebar
+      currentProject={project}
+      currentSessions={sessions}
+      activeSessionId={activeSession?.session_id ?? null}
+      collapsed={isMobile ? false : !showLeftPanel}
+      creatingConversation={Boolean(creatingType)}
+      onToggle={() => setShowLeftPanel((value) => !value)}
+      onCreateConversation={async (targetProjectId, workspaceMode) => {
+        await createConversation(String(targetProjectId), workspaceMode)
+        if (isMobile) setShowLeftPanel(false)
+      }}
+      onSelectDraft={(draftSessionId) => {
+        if (!isMobile) {
+          navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${draftSessionId}`)
+          return
+        }
+        startMobileFactoryNavigation(
+          () => {
+            setShowLeftPanel(false)
+            setMobileOpeningSessionId(draftSessionId)
+          },
+          () => navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${draftSessionId}`),
+        )
+      }}
+      onSelectSession={(targetProjectId, sessionId) => {
+        const openSession = () => {
+          if (targetProjectId === Number(projectId)) {
+            setActiveSessionId(sessionId, { focus: "start" })
+          } else {
+            navigate(`/p/${targetProjectId}/chat/${sessionId}?focus=start`)
+          }
+        }
+        if (!isMobile) {
+          openSession()
+          return
+        }
+        startMobileFactoryNavigation(
+          () => {
+            setShowLeftPanel(false)
+            setMobileOpeningSessionId(sessionId)
+          },
+          openSession,
+        )
+      }}
+      onRenameSession={async (targetProjectId, sessionId, title) => {
+        const updated = await sessionsApi.updateSession(sessionId, { intent: title })
+        patchSession(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
+        queryClient.setQueryData<AgentBoardSession[]>(
+          ["agent-board", "sessions", String(targetProjectId)],
+          (sessions) =>
+            sessions?.map((session) =>
+              session.session_id === sessionId ? { ...session, label: title } : session,
+            ),
+        )
+      }}
+      onRemoveSession={(targetProjectId, sessionId) => {
+        void removeSession(String(targetProjectId), sessionId)
+      }}
+    />
+  )
+
   return (
-    <div className="flex h-full min-w-0 overflow-hidden">
-      {!isCompactScreen ? (
-        <FactoryWorkspaceSidebar
-          currentProject={project}
-          currentSessions={sessions}
-          activeSessionId={activeSession?.session_id ?? null}
-          collapsed={!showLeftPanel}
-          creatingConversation={Boolean(creatingType)}
-          onToggle={() => setShowLeftPanel((value) => !value)}
-          onCreateConversation={(targetProjectId, workspaceMode) => {
-            return createConversation(String(targetProjectId), workspaceMode)
-          }}
-          onSelectDraft={(draftSessionId) => {
-            navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${draftSessionId}`)
-          }}
-          onSelectSession={(targetProjectId, sessionId) => {
-            if (targetProjectId === Number(projectId)) {
-              setActiveSessionId(sessionId, { focus: "start" })
-            } else {
-              navigate(`/p/${targetProjectId}/chat/${sessionId}?focus=start`)
-            }
-          }}
-          onRenameSession={async (targetProjectId, sessionId, title) => {
-            const updated = await sessionsApi.updateSession(sessionId, { intent: title })
-            patchSession(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
-            queryClient.setQueryData<AgentBoardSession[]>(
-              ["agent-board", "sessions", String(targetProjectId)],
-              (sessions) =>
-                sessions?.map((session) =>
-                  session.session_id === sessionId ? { ...session, label: title } : session,
-                ),
-            )
-          }}
-          onRemoveSession={(targetProjectId, sessionId) => {
-            void removeSession(String(targetProjectId), sessionId)
-          }}
-        />
+    <div className="relative flex h-full min-w-0 overflow-hidden">
+      {isMobile && mobileOpeningSessionId ? <MobileFactoryNavigationLoading /> : null}
+      {!isCompactScreen && !isMobile ? factorySidebar : null}
+
+      {isMobile ? (
+        <>
+          <MobileFactoryPanelDrawer
+            open={showLeftPanel}
+            onOpenChange={setShowLeftPanel}
+            side="left"
+            title="软件工厂"
+            showHeader={false}
+          >
+            {factorySidebar}
+          </MobileFactoryPanelDrawer>
+          <MobileFactoryPanelDrawer
+            open={showRightPanel}
+            onOpenChange={setShowRightPanel}
+            side="right"
+            title="项目内容"
+          >
+            <RightPanel
+              extraTabs={factoryExtraTabs}
+              showAppDevBoard={false}
+              sessionId={activeSession?.session_id ?? null}
+              compactLayout
+              workspaceMode
+              workspaceInitialTab={workspaceTabRequest.tab}
+              workspaceTabActivationId={workspaceTabRequest.activationId}
+            />
+          </MobileFactoryPanelDrawer>
+        </>
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {isCompactScreen ? (
+        {isCompactScreen && !isMobile ? (
           <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
             <select
               value={activeSession?.session_id ?? ""}
@@ -1108,10 +1217,13 @@ function ChatPanel({
                   void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
                 }}
                 surface="embedded"
+                leadingControls={leadingLayoutControls}
                 layoutControls={layoutControls}
+                chatClassNames={mobileChatClassNames}
               />
             ) : (
               <div className="relative grid h-full place-items-center border-r border-[hsl(var(--border))] text-sm text-[hsl(var(--muted-foreground))]">
+                <div className="absolute left-3 top-3">{leadingLayoutControls}</div>
                 <div className="absolute right-3 top-3">{layoutControls}</div>
                 选择或创建一个对话
               </div>
@@ -1151,7 +1263,9 @@ function SessionPreview({
   onTaskTitleChange,
   onTaskDescriptionChange,
   surface = "card",
+  leadingControls,
   layoutControls,
+  chatClassNames,
   scrollToStartKey,
   scrollToEntryKey,
 }: {
@@ -1164,7 +1278,9 @@ function SessionPreview({
   onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
   onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
   surface?: "card" | "embedded"
+  leadingControls?: React.ReactNode
   layoutControls?: React.ReactNode
+  chatClassNames?: ChatViewClassNames
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
 }) {
@@ -1266,6 +1382,7 @@ function SessionPreview({
     >
       {/* Header */}
       <div className="flex h-14 items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4">
+        {leadingControls}
         <div className="min-w-0 flex-1">
           {editingProjectName ? (
             <div className="flex items-center gap-1">
@@ -1339,6 +1456,7 @@ function SessionPreview({
             scrollToEntryKey={scrollToEntryKey}
             emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
             composerBanner={taskProgressBanner}
+            chatClassNames={chatClassNames}
           />
         )}
       </div>
@@ -2031,8 +2149,8 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_320px] gap-3">
-      <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+    <div className="factory-git-panel grid h-full min-h-0 grid-cols-[minmax(0,1fr)_320px] gap-3">
+      <div className="factory-git-changes flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
           <h3 className="text-[13px] font-extrabold">变更集</h3>
           <button
@@ -2099,7 +2217,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
                       return (
                         <div
                           key={`${change.index_status}${change.worktree_status}:${change.path}`}
-                          className={`grid cursor-pointer grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border px-3 py-2.5 font-mono text-xs transition-colors ${
+                          className={`git-change-row grid cursor-pointer grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border px-3 py-2.5 font-mono text-xs transition-colors ${
                             isSelected
                               ? "border-[hsl(var(--primary))]/40 bg-[hsl(var(--primary))]/5"
                               : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]"
@@ -2165,7 +2283,7 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
         </div>
       </div>
 
-      <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      <aside className="factory-git-commit flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
         <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
           提交
         </h3>

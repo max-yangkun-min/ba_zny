@@ -689,9 +689,15 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div
+      className="browser-mirror"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
       {/* 标签栏 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 0", flex: "0 0 auto" }}>
+      <div
+        className="browser-mirror-tab-row"
+        style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 0", flex: "0 0 auto" }}
+      >
         {/* Chrome 式：标签随数量收窄；缩到下限仍放不下时滚动兜底 */}
         <div style={{ display: "flex", gap: 4, overflowX: "auto", scrollbarWidth: "thin", flex: 1, minWidth: 0 }}>
           {tabs.map((tab) => (
@@ -763,6 +769,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           </button>
         ) : null}
         <div
+          className="browser-mirror-status"
           style={{
             display: "flex",
             alignItems: "center",
@@ -799,7 +806,10 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         </div>
       </div>
       {/* 地址栏 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px", flex: "0 0 auto" }}>
+      <div
+        className="browser-mirror-address-row"
+        style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px", flex: "0 0 auto" }}
+      >
         <button type="button" onClick={() => act("back")} title="后退" style={toolBtn}>
           ←
         </button>
@@ -865,7 +875,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
                   ...(on ? { background: "#1f6feb", borderColor: "#1f6feb", color: "#fff", fontWeight: 700 } : {}),
                 }}
               >
-                {o.label}
+                <span className="browser-mirror-quality-label" data-short-label={o.label.slice(0, 1)}>
+                  {o.label}
+                </span>
               </button>
             )
           })}

@@ -83,11 +83,13 @@ function PreviewContent({
   textState,
   onTextStateChange,
   modeControlledByTabBar,
+  compactLayout,
 }: {
   target: PreviewTarget
   textState?: TextArtifactDraftState
   onTextStateChange: (target: PreviewTarget, nextState: TextArtifactDraftState) => void
   modeControlledByTabBar?: boolean
+  compactLayout?: boolean
 }) {
   const artifactId = getArtifactId(target)
   const filePreviewMode = useUiStore((s) => s.filePreviewMode)
@@ -104,6 +106,7 @@ function PreviewContent({
           state={resolveTextArtifactState(target, textState)}
           onStateChange={(nextState) => onTextStateChange(target, nextState)}
           modeControlledByTabBar={modeControlledByTabBar}
+          compactLayout={compactLayout}
         />
       )
     }
@@ -188,9 +191,10 @@ interface Props {
   modeControlledByTabBar?: boolean
   /** 隐藏顶部标签栏（移动端全屏预览已有自己的标题栏，避免重复头部）。默认 false。 */
   hideTabBar?: boolean
+  compactLayout?: boolean
 }
 
-export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar }: Props) {
+export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const setRightPanelAutoJump = useUiStore((s) => s.setRightPanelAutoJump)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
@@ -345,6 +349,7 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
               textState={activeTextState}
               onTextStateChange={handleTextStateChange}
               modeControlledByTabBar={modeControlledByTabBar}
+              compactLayout={compactLayout}
             />
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">

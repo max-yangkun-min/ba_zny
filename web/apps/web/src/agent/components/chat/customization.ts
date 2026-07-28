@@ -9,6 +9,7 @@ export type ChatViewClassNames = Partial<{
   root: string
   viewerBanner: string
   messageListRoot: string
+  messageListViewport: string
   messageListContent: string
   messageListInner: string
   emptyState: string
