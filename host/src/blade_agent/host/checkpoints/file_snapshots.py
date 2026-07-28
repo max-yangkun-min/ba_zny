@@ -34,6 +34,7 @@ _READ_CHUNK = 1 << 16
 _PARALLEL_INGEST_MIN_FILES = 32
 _MAX_INGEST_WORKERS = 16
 _STAGED_BLOB_BATCH_SIZE = 128
+_RACY_STAT_WINDOW_NS = 1_000_000_000
 
 # Build/dependency artifacts that should never be snapshotted (auto-regenerated).
 # These names are pruned from os.walk *before* descent; merely filtering the
@@ -107,6 +108,22 @@ def _stat_signature(stat_result: os.stat_result) -> list[int]:
         int(stat_result.st_mtime_ns),
         int(stat_result.st_ctime_ns),
     ]
+
+
+def _stat_signature_is_reusable(
+    signature: list[int], manifest_mtime_ns: int | None
+) -> bool:
+    """Reject metadata captured too close to its manifest ("racy stat").
+
+    Some Linux/overlay filesystems can report the same mtime and ctime for two
+    same-sized writes in one clock tick. A recently captured signature is
+    therefore only a cache hint: hash it once more and refresh the manifest.
+    """
+
+    if manifest_mtime_ns is None or len(signature) != 3:
+        return False
+    newest_file_change_ns = max(signature[1], signature[2])
+    return newest_file_change_ns + _RACY_STAT_WINDOW_NS < manifest_mtime_ns
 
 
 def _lock_for(root: Path) -> threading.RLock:
@@ -243,6 +260,7 @@ class FileSnapshotStore:
 
         base_manifest: dict | None = None
         base_path: Path | None = None
+        base_manifest_mtime_ns: int | None = None
         seen_keys: set[str] = set()
         for candidate in (key, *base_keys):
             if candidate in seen_keys:
@@ -252,6 +270,10 @@ class FileSnapshotStore:
             if candidate_manifest is not None:
                 base_manifest = candidate_manifest
                 base_path = self._manifest_path(candidate)
+                try:
+                    base_manifest_mtime_ns = base_path.stat().st_mtime_ns
+                except OSError:
+                    base_manifest_mtime_ns = None
                 break
         base_files: dict[str, str] = (
             base_manifest["files"] if base_manifest is not None else {}
@@ -265,6 +287,7 @@ class FileSnapshotStore:
         modes: dict[str, int] = {}
         stats: dict[str, list[int]] = {}
         pending_files: list[tuple[str, Path]] = []
+        verified_racy_stats = False
         if source_dir.is_dir():
             for root, dir_names, file_names in os.walk(
                 source_dir, topdown=True, followlinks=False
@@ -296,14 +319,23 @@ class FileSnapshotStore:
                     ):
                         continue
                     signature = _stat_signature(stat_result)
-                    if (
-                        base_stats.get(rel) == signature
-                        and rel in base_files
+                    stat_matches = base_stats.get(rel) == signature
+                    reusable_blob = (
+                        rel in base_files
                         and (self._blobs / base_files[rel]).is_file()
+                    )
+                    if (
+                        stat_matches
+                        and reusable_blob
+                        and _stat_signature_is_reusable(
+                            signature, base_manifest_mtime_ns
+                        )
                     ):
                         sha = base_files[rel]
                         file_mode = stat_result.st_mode & 0o777
                     else:
+                        if stat_matches and reusable_blob:
+                            verified_racy_stats = True
                         pending_files.append((rel, path))
                         continue
                     self._record_file(files, stats, modes, rel, sha, signature, file_mode)
@@ -324,12 +356,17 @@ class FileSnapshotStore:
             "modes": modes,
             "stats": stats,
         }
-        if (
-            base_manifest is not None
-            and state == base_manifest
-            and base_path is not None
-        ):
+        state_matches_base = base_manifest is not None and all(
+            state[field] == base_manifest[field]
+            for field in ("files", "dirs", "modes", "stats")
+        )
+        if state_matches_base and base_path is not None:
             manifest_path = self._manifest_path(key)
+            if verified_racy_stats:
+                # Do not hard-link the old manifest: a fresh mtime marks these
+                # reverified signatures safe for the next incremental snapshot.
+                self._write_manifest(key, files, dirs, modes, stats)
+                return True
             if manifest_path == base_path:
                 return False
             self._reuse_manifest(base_path, manifest_path)

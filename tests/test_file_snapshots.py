@@ -254,7 +254,13 @@ def test_ancestor_stats_skip_hashing_and_reuse_manifest_storage(
         return real_ingest(path)
 
     monkeypatch.setattr(store, "_ingest_blob", counting_ingest)
-    assert store.snapshot(src, "k1", base_keys=["k0"]) is True
+    # This test isolates the known-stable fast path. Racy signatures are covered
+    # separately below.
+    with monkeypatch.context() as stable_stats:
+        stable_stats.setattr(
+            file_snapshots, "_stat_signature_is_reusable", lambda *_args: True
+        )
+        assert store.snapshot(src, "k1", base_keys=["k0"]) is True
     assert ingested == []
     k0 = root / "manifests" / "k0.json"
     k1 = root / "manifests" / "k1.json"
@@ -262,7 +268,36 @@ def test_ancestor_stats_skip_hashing_and_reuse_manifest_storage(
 
     (src / "SKILL.md").write_text("v2", encoding="utf-8")
     assert store.snapshot(src, "k2", base_keys=["k1"]) is True
-    assert ingested == [src / "SKILL.md"]
+    assert src / "SKILL.md" in ingested
+
+
+def test_racy_same_stat_signature_is_rehashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, _root, store = _make(tmp_path)
+    store.snapshot(src, "k0")
+    base = store._load_manifest("k0")
+    assert base is not None
+    skill_signature = base["stats"]["SKILL.md"]
+    racy_ns = max(skill_signature[1], skill_signature[2])
+    manifest_path = store._manifest_path("k0")
+    os.utime(manifest_path, ns=(racy_ns, racy_ns))
+
+    (src / "SKILL.md").write_text("v2", encoding="utf-8")
+    real_signature = file_snapshots._stat_signature
+
+    def collide_skill_signature(stat_result):
+        signature = real_signature(stat_result)
+        if signature[0] == len("v2"):
+            return skill_signature
+        return signature
+
+    monkeypatch.setattr(file_snapshots, "_stat_signature", collide_skill_signature)
+    assert store.snapshot(src, "k1", base_keys=["k0"]) is True
+
+    (src / "SKILL.md").write_text("scratch", encoding="utf-8")
+    assert store.restore(src, ["k1"]) is True
+    assert (src / "SKILL.md").read_text(encoding="utf-8") == "v2"
 
 
 def test_many_changed_files_are_ingested_in_parallel(

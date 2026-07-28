@@ -28,13 +28,6 @@ from blade_agent.core.runtime.types import (
 )
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
-from .._async_io import run_sync_cancellation_safe
-from ..checkpoints import (
-    ROOT_SNAPSHOT_KEY,
-    SKILL_EDITOR_SOLUTION_ID,
-    FileSnapshotStore,
-    is_file_checkpoints_enabled,
-)
 from .._engine_compaction import resolve_compaction_ratio
 from ..execution.workspace_lease import MovableWorkspaceLease, WorkspaceLeaseRegistry
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
@@ -73,6 +66,7 @@ from .chat_compaction import (
     maybe_run_auto_compaction,
     run_manual_compaction,
 )
+from .chat_checkpoints import maybe_snapshot_skill_files
 from .chat_history import (
     _emit_and_persist_tool_bridge,
     _emit_and_persist_tool_ui,
@@ -1431,49 +1425,14 @@ class ChatOrchestrator:
         *,
         history_store: Any = None,
     ) -> None:
-        """Best-effort snapshot of skill_data/ for skill_editor sessions.
-
-        No-op unless the global flag is on AND this is a skill_editor session.
-        ``key`` is the conversation tip the files sit on (the prev tip when a
-        user message arrives, or the current tip at end of turn). Failures are
-        logged, never raised — checkpointing must never break a chat turn.
-
-        Overwrites only when ``key`` is a true leaf (no forward children): then
-        re-capturing the actual on-disk files records manual edits made between
-        turns. If the tip still has forward children — e.g. after a non-linear
-        branch-graph rewind — it is a historical checkpoint shared by other
-        branches, so we keep write-once and never rewrite its manifest.
-        """
-        if not is_file_checkpoints_enabled():
-            return
-        if getattr(session_info, "solution_id", None) != SKILL_EDITOR_SOLUTION_ID:
-            return
-        try:
-            if history_store is None:
-                history_store = self._session_manager.history_store(session_id)
-            store = FileSnapshotStore(
-                self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
-            )
-            snapshot_key = key or ROOT_SNAPSHOT_KEY
-
-            def _snapshot() -> None:
-                store.snapshot(
-                    user_workspace / "skill_data",
-                    snapshot_key,
-                    overwrite=not history_store.has_children(key),
-                    base_keys=[
-                        *history_store.ancestor_chain_ids(key),
-                        ROOT_SNAPSHOT_KEY,
-                    ],
-                )
-
-            await run_sync_cancellation_safe(_snapshot)
-        except Exception:
-            logger.warning(
-                "skill file snapshot failed (non-fatal) session=%s",
-                session_id,
-                exc_info=True,
-            )
+        await maybe_snapshot_skill_files(
+            session_manager=self._session_manager,
+            session_id=session_id,
+            session_info=session_info,
+            user_workspace=user_workspace,
+            key=key,
+            history_store=history_store,
+        )
 
     def _maybe_build_workspace_tree(
         self, session_id: str, session_dir: Any
