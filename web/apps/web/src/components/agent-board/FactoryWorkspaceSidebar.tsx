@@ -379,7 +379,9 @@ export function FactoryWorkspaceSidebar({
 
         {!collapsed ? (
           <div className="mb-1 flex h-8 items-center justify-between px-2 text-[11px] font-semibold text-[hsl(var(--muted-foreground))]">
-            <span>{favoritesOnly ? "收藏项目" : "项目"}</span>
+            <span id="factory-sidebar-projects-heading">
+              {favoritesOnly ? "收藏项目" : "项目"}
+            </span>
             <button
               type="button"
               onClick={() => navigate("/projects")}
@@ -391,45 +393,11 @@ export function FactoryWorkspaceSidebar({
           </div>
         ) : null}
 
-        {!collapsed && visibleDrafts.length > 0 ? (
-          <div className="mb-3">
-            <button
-              type="button"
-              onClick={() => setDraftsExpanded((expanded) => !expanded)}
-              className="flex h-8 w-full items-center gap-1 px-2 text-left text-[11px] font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-              title={draftsExpanded ? "收起草稿" : "展开草稿"}
-            >
-              {draftsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <span>草稿</span>
-              <span className="ml-auto tabular-nums">{visibleDrafts.length}</span>
-            </button>
-            {draftsExpanded ? (
-              <div className="ml-[14px] max-h-48 overflow-y-auto border-l border-sidebar-border pl-3">
-                {visibleDrafts.map((draft) => {
-                  const active = draft.session_id === activeSessionId
-                  return (
-                    <button
-                      key={draft.session_id}
-                      type="button"
-                      onClick={() => onSelectDraft?.(draft.session_id)}
-                      className={`flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] ${
-                        active
-                          ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
-                          : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-                      }`}
-                      title={getSessionTitle(draft)}
-                    >
-                      <MessageSquare size={12} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        <div className="space-y-1">
+        <section
+          aria-label={collapsed ? "项目" : undefined}
+          aria-labelledby={collapsed ? undefined : "factory-sidebar-projects-heading"}
+          className="space-y-1"
+        >
           {visibleProjects.map((project, projectIndex) => {
             const expanded = expandedProjectIds.has(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
@@ -576,7 +544,51 @@ export function FactoryWorkspaceSidebar({
               </div>
             )
           })}
-        </div>
+        </section>
+
+        {!collapsed && visibleDrafts.length > 0 ? (
+          <section aria-labelledby="factory-sidebar-drafts-heading" className="mb-3">
+            <button
+              type="button"
+              onClick={() => setDraftsExpanded((expanded) => !expanded)}
+              className="flex h-8 w-full items-center px-2 text-left text-[11px] font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              title={draftsExpanded ? "收起草稿" : "展开草稿"}
+              aria-expanded={draftsExpanded}
+            >
+              <span id="factory-sidebar-drafts-heading">草稿</span>
+              <span className="ml-auto tabular-nums">{visibleDrafts.length}</span>
+              {draftsExpanded ? (
+                <ChevronDown size={13} className="ml-1" />
+              ) : (
+                <ChevronRight size={13} className="ml-1" />
+              )}
+            </button>
+            {draftsExpanded ? (
+              <div className="ml-[14px] max-h-48 overflow-y-auto border-l border-sidebar-border pl-3">
+                {visibleDrafts.map((draft) => {
+                  const active = draft.session_id === activeSessionId
+                  return (
+                    <button
+                      key={draft.session_id}
+                      type="button"
+                      onClick={() => onSelectDraft?.(draft.session_id)}
+                      className={`flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] ${
+                        active
+                          ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
+                          : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                      }`}
+                      title={getSessionTitle(draft)}
+                    >
+                      <MessageSquare size={12} className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
       </div>
 
       <div className={`shrink-0 border-t border-sidebar-border p-2 ${collapsed ? "flex justify-center" : ""}`}>
