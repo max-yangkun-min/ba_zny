@@ -293,7 +293,11 @@ class DockerContainerCreateMixin:
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
-        await install_agent_home(container)
+        await install_agent_home(
+            container,
+            user_id=self._user_id,
+            user_name=self._git_user_name,
+        )
         await self._ensure_daemon_started(container)
         await self._ensure_browserd(container, sandbox_type)
 

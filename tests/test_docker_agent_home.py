@@ -1,8 +1,17 @@
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
-from blade_agent.host.sandbox._docker_agent_home import install_agent_home
+from blade_agent.host.sandbox._docker_agent_home import (
+    GIT_IDENTITY_SETUP_COMMAND,
+    build_anonymous_git_email,
+    install_agent_home,
+    normalize_git_user_name,
+)
 
 
 class _FakeExecResult:
@@ -20,12 +29,224 @@ class _FakeContainer:
 
 
 @pytest.mark.asyncio
-async def test_install_agent_home_only_copies_agents_md() -> None:
+async def test_install_agent_home_copies_agents_md_and_fills_git_identity() -> None:
     container = _FakeContainer()
 
-    await install_agent_home(container)
+    await install_agent_home(
+        container,
+        user_id="internal-user-42",
+        user_name=" 张三\n'$(touch /tmp/not-run)' ",
+    )
 
     assert len(container.exec_calls) == 1
-    command = container.exec_calls[0][-1]
+    exec_args = container.exec_calls[0]
+    command = exec_args[2]
     assert "/opt/blade/sandbox-meta/AGENTS.md" in command
     assert "/root/.agents/AGENTS.md" in command
+    assert "git config --global --includes --get user.name" in command
+    assert "git config --global --includes --get user.email" in command
+    assert exec_args[4] == "张三 '$(touch /tmp/not-run)'"
+    assert exec_args[5] == build_anonymous_git_email("internal-user-42")
+    assert "internal-user-42@" not in exec_args[5]
+
+
+def test_git_identity_is_stable_private_and_user_specific() -> None:
+    first = build_anonymous_git_email("internal-user-42")
+
+    assert first == build_anonymous_git_email("internal-user-42")
+    assert first != build_anonymous_git_email("internal-user-43")
+    assert first.startswith("user-")
+    assert first.endswith("@users.noreply.blade.local")
+    assert "internal-user-42" not in first
+
+
+def test_git_user_name_normalization_preserves_unicode_and_removes_controls() -> None:
+    assert normalize_git_user_name("  张三\n\t产品经理  ") == "张三 产品经理"
+    assert normalize_git_user_name("\0张\x1b\u200b\u202e\ud800三") == "张三"
+    assert normalize_git_user_name(" \n\t ") == "Blade User"
+    assert normalize_git_user_name("private@example.com") == "Blade User"
+
+
+def test_git_identity_command_is_safe_and_preserves_existing_values(
+    tmp_path: Path,
+) -> None:
+    env = {**os.environ, "HOME": str(tmp_path)}
+    marker = tmp_path / "must-not-run"
+    initial_name = f"张三; touch {marker}"
+    initial_email = build_anonymous_git_email("internal-user-42")
+
+    subprocess.run(
+        [
+            "sh",
+            "-c",
+            GIT_IDENTITY_SETUP_COMMAND,
+            "blade-agent-home",
+            initial_name,
+            initial_email,
+        ],
+        check=True,
+        env=env,
+    )
+    assert not marker.exists()
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--get", "user.name"],
+            env=env,
+            text=True,
+        ).strip()
+        == initial_name
+    )
+
+    subprocess.run(
+        ["git", "config", "--global", "user.name", "用户自定义姓名"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "config", "--global", "user.email", "custom@example.test"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        [
+            "sh",
+            "-c",
+            GIT_IDENTITY_SETUP_COMMAND,
+            "blade-agent-home",
+            "其他姓名",
+            "other@users.noreply.blade.local",
+        ],
+        check=True,
+        env=env,
+    )
+
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--get", "user.name"],
+            env=env,
+            text=True,
+        ).strip()
+        == "用户自定义姓名"
+    )
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--get", "user.email"],
+            env=env,
+            text=True,
+        ).strip()
+        == "custom@example.test"
+    )
+
+
+def test_git_identity_command_honors_included_global_identity(
+    tmp_path: Path,
+) -> None:
+    env = {**os.environ, "HOME": str(tmp_path)}
+    included_config = tmp_path / "identity.gitconfig"
+    subprocess.run(
+        ["git", "config", "--file", str(included_config), "user.name", "包含文件姓名"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        [
+            "git",
+            "config",
+            "--file",
+            str(included_config),
+            "user.email",
+            "included@example.test",
+        ],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "config", "--global", "include.path", str(included_config)],
+        check=True,
+        env=env,
+    )
+
+    subprocess.run(
+        [
+            "sh",
+            "-c",
+            GIT_IDENTITY_SETUP_COMMAND,
+            "blade-agent-home",
+            "默认姓名",
+            "default@users.noreply.blade.local",
+        ],
+        check=True,
+        env=env,
+    )
+
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--includes", "--get", "user.name"],
+            env=env,
+            text=True,
+        ).strip()
+        == "包含文件姓名"
+    )
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--includes", "--get", "user.email"],
+            env=env,
+            text=True,
+        ).strip()
+        == "included@example.test"
+    )
+    assert (
+        subprocess.run(
+            ["git", "config", "--global", "--get", "user.name"],
+            check=False,
+            env=env,
+            capture_output=True,
+        ).returncode
+        == 1
+    )
+
+
+def test_git_identity_command_replaces_blank_configured_values(
+    tmp_path: Path,
+) -> None:
+    env = {**os.environ, "HOME": str(tmp_path)}
+    subprocess.run(
+        ["git", "config", "--global", "user.name", "   "],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "config", "--global", "user.email", "\t"],
+        check=True,
+        env=env,
+    )
+
+    subprocess.run(
+        [
+            "sh",
+            "-c",
+            GIT_IDENTITY_SETUP_COMMAND,
+            "blade-agent-home",
+            "Blade User",
+            "default@users.noreply.blade.local",
+        ],
+        check=True,
+        env=env,
+    )
+
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--get", "user.name"],
+            env=env,
+            text=True,
+        ).strip()
+        == "Blade User"
+    )
+    assert (
+        subprocess.check_output(
+            ["git", "config", "--global", "--get", "user.email"],
+            env=env,
+            text=True,
+        ).strip()
+        == "default@users.noreply.blade.local"
+    )

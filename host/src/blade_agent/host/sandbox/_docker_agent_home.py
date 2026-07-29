@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import re
+import unicodedata
 
 import docker.models.containers
 
@@ -13,18 +16,60 @@ GLOBAL_AGENTS_DIR = "/root/.agents"
 GLOBAL_SKILLS_DIR = "/root/.agents/skills"
 GLOBAL_AGENTS_MD = "/root/.agents/AGENTS.md"
 BAKED_AGENTS_MD_SOURCE = "/opt/blade/sandbox-meta/AGENTS.md"
+DEFAULT_GIT_USER_NAME = "Blade User"
+GIT_EMAIL_DOMAIN = "users.noreply.blade.local"
+GIT_IDENTITY_SETUP_COMMAND = (
+    "(git config --global --includes --get user.name 2>/dev/null "
+    "| grep -q '[^[:space:]]' || "
+    'git config --global user.name "$1") && '
+    "(git config --global --includes --get user.email 2>/dev/null "
+    "| grep -q '[^[:space:]]' || "
+    'git config --global user.email "$2")'
+)
 
 
-async def install_agent_home(container: docker.models.containers.Container) -> None:
-    """Copy the global AGENTS.md; builtin skills are already mounted read-only."""
+def normalize_git_user_name(user_name: str | None) -> str:
+    """Return one safe Git author name while preserving Unicode display names."""
+    safe_name = "".join(
+        " " if char.isspace() else char
+        for char in (user_name or "")
+        if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}
+    )
+    normalized = " ".join(safe_name.split())
+    if re.fullmatch(r"[^@\s]+@[^@\s]+", normalized):
+        return DEFAULT_GIT_USER_NAME
+    return normalized[:128] or DEFAULT_GIT_USER_NAME
+
+
+def build_anonymous_git_email(user_id: str) -> str:
+    """Derive one stable non-deliverable address without exposing the user ID."""
+    digest = hashlib.sha256(
+        f"blade-git-identity:{user_id}".encode("utf-8")
+    ).hexdigest()[:12]
+    return f"user-{digest}@{GIT_EMAIL_DOMAIN}"
+
+
+async def install_agent_home(
+    container: docker.models.containers.Container,
+    *,
+    user_id: str,
+    user_name: str | None,
+) -> None:
+    """Install global agent files and missing Git identity in the mounted HOME."""
+    git_user_name = normalize_git_user_name(user_name)
+    git_user_email = build_anonymous_git_email(user_id)
     command = (
         f"mkdir -p {GLOBAL_AGENTS_DIR} && "
-        f"cp {BAKED_AGENTS_MD_SOURCE} {GLOBAL_AGENTS_MD}"
+        f"cp {BAKED_AGENTS_MD_SOURCE} {GLOBAL_AGENTS_MD} && "
+        f"{GIT_IDENTITY_SETUP_COMMAND}"
     )
     try:
-        result = await asyncio.to_thread(container.exec_run, ["sh", "-c", command])
+        result = await asyncio.to_thread(
+            container.exec_run,
+            ["sh", "-c", command, "blade-agent-home", git_user_name, git_user_email],
+        )
     except Exception:
-        logger.warning("铺设 ~/.agents/AGENTS.md 失败", exc_info=True)
+        logger.warning("初始化沙盒用户 Home 失败", exc_info=True)
         return
     if getattr(result, "exit_code", 0) not in (0, None):
-        logger.warning("铺设 ~/.agents/AGENTS.md 返回非零: %s", result.output)
+        logger.warning("初始化沙盒用户 Home 返回非零: %s", result.output)

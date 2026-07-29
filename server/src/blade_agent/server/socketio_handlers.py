@@ -519,6 +519,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:
             return False
+        claims: Any | None = None
         # sk-blade-v3-* 是 blade-oauth 签发的 PAT，可被下游 Skill Registry 识别；
         # 旧 sk-blade-* 是 BA 本地 legacy key，只能在本服务内查表，不能透传。
         if token.startswith(API_KEY_V3_PREFIX):
@@ -554,6 +555,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
+        engine = get_engine()
+        engine.remember_git_user_name(user_id, getattr(claims, "name", None))
         # 整机 license 门：证书无效拒绝建立 socket（与 HTTP 请求同一策略，
         # invalid → 拒，bo 不可达 → fail-open 放行）。
         try:
@@ -595,7 +598,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         get_sandbox_port_pool().ensure_user_block, user_id
                     )
                 with observe_stage("sandbox_warmup_total"):
-                    await get_engine().warmup_user_sandbox(
+                    await engine.warmup_user_sandbox(
                         user_id, source="connect", port_bindings=bindings
                     )
             except Exception:

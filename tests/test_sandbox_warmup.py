@@ -40,12 +40,13 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
+    provider_kwargs: dict[str, object] = {}
     started = asyncio.Event()
     release = asyncio.Event()
 
     class _Provider:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
+        def __init__(self, *_args, **kwargs) -> None:
+            provider_kwargs.update(kwargs)
 
         async def _ensure_container(self, sandbox_type: str) -> None:
             nonlocal calls
@@ -60,6 +61,7 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
     monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
     monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
     engine = _WarmupEngine(tmp_path)
+    engine.remember_git_user_name("u1", "张三")
 
     first = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
     await started.wait()
@@ -71,6 +73,23 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
 
     await engine.warmup_user_sandbox("u1", source="connect")
     assert calls == 1
+    assert provider_kwargs["git_user_name"] == "张三"
+
+
+def test_git_user_name_requires_explicit_authenticated_display_name(
+    tmp_path: Path,
+) -> None:
+    engine = _WarmupEngine(tmp_path)
+
+    assert engine._resolve_git_user_name("on_opaque_provider_id") is None
+    engine.remember_git_user_name("u1", None)
+    engine.remember_git_user_name("u1", " ")
+    assert engine._resolve_git_user_name("u1") is None
+
+    engine.remember_git_user_name("u1", " 张三 ")
+    assert engine._resolve_git_user_name("u1") == "张三"
+    engine.remember_git_user_name("u1", None)
+    assert engine._resolve_git_user_name("u1") == "张三"
 
 
 @pytest.mark.asyncio

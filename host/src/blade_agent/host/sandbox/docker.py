@@ -230,6 +230,7 @@ class DockerSandboxProvider(
         max_output_bytes: int = 100 * 1024,
         config: SandboxConfig | None = None,
         user_id: str | None = None,
+        git_user_name: str | None = None,
         is_persistent: bool = True,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
         user_home_host_path: Path | None = None,
@@ -264,6 +265,7 @@ class DockerSandboxProvider(
         # low-level fallback for isolated provider tests and embedders that
         # construct the provider directly.
         self._user_id = user_id or f"session-{self._session_id}"
+        self._git_user_name = git_user_name
         # ``is_persistent`` is retained as a temporary internal compatibility
         # attribute while callers migrate; all containers now use one durable
         # per-user lifecycle.
@@ -584,7 +586,11 @@ class DockerSandboxProvider(
                 await self._install_blade_cli_binary(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
-                await install_agent_home(container)
+                await install_agent_home(
+                    container,
+                    user_id=self._user_id,
+                    user_name=self._git_user_name,
+                )
                 await self._ensure_daemon_started(container)
                 # 持久沙盒跨会话/跨后端重启复用：browserd 进程会随容器重启/OOM 丢失，
                 # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面

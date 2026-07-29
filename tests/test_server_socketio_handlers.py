@@ -1540,7 +1540,31 @@ async def test_connect_accepts_casdoor_token(
         username="alice",
         avatar_url="https://example.com/avatar.png",
     )
-    fake_claims = SimpleNamespace(sub="casdoor-user-1")
+    fake_claims = SimpleNamespace(sub="casdoor-user-1", name="Alice Zhang")
+    remembered_names: list[tuple[str, str | None]] = []
+    warmup_done = asyncio.Event()
+
+    class _ConnectionEngine:
+        def remember_git_user_name(
+            self, user_id: str, user_name: str | None
+        ) -> None:
+            remembered_names.append((user_id, user_name))
+
+        async def warmup_user_sandbox(self, user_id: str, **kwargs: Any) -> None:
+            assert user_id == "casdoor-user-1"
+            assert kwargs["source"] == "connect"
+            warmup_done.set()
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_engine",
+        lambda: _ConnectionEngine(),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_sandbox_port_pool",
+        lambda: SimpleNamespace(ensure_user_block=lambda _user_id: []),
+    )
 
     monkeypatch.setattr(
         socketio_handlers,
@@ -1575,8 +1599,10 @@ async def test_connect_accepts_casdoor_token(
         {},
         _socket_auth("casdoor-token"),
     )
+    await asyncio.wait_for(warmup_done.wait(), timeout=1)
 
     assert connected is None
+    assert remembered_names == [("casdoor-user-1", "Alice Zhang")]
     assert len(saved_sessions) == 1
     sid, session_data = saved_sessions[0]
     assert sid == "sid-casdoor"

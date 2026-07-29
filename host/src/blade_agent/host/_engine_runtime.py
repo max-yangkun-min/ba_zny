@@ -7,10 +7,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Sequence
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
-from collections.abc import Sequence
 
 from blade_agent.core.events import EventHandler
 from blade_agent.core.protocols.execution import CommandRunner, FileSystem, SkillRunner
@@ -146,6 +146,19 @@ class EngineRuntimeMixin:
             "urls": list(dict.fromkeys(urls)),
         }
 
+    def remember_git_user_name(self, user_id: str, user_name: str | None) -> None:
+        """Cache only a display name explicitly confirmed by authentication claims."""
+        if not user_id or not isinstance(user_name, str) or not user_name.strip():
+            return
+        names = getattr(self, "_git_user_names", None)
+        if names is None:
+            names = self._git_user_names = {}
+        names[user_id] = user_name.strip()
+
+    def _resolve_git_user_name(self, user_id: str) -> str | None:
+        names = getattr(self, "_git_user_names", None)
+        return names.get(user_id) if isinstance(names, dict) else None
+
     async def warmup_user_sandbox(
         self,
         user_id: str,
@@ -207,6 +220,7 @@ class EngineRuntimeMixin:
                         network_env=self._network_monitor.current,
                     ),
                     user_id=user_id,
+                    git_user_name=self._resolve_git_user_name(user_id),
                     user_home_host_path=user_home,
                     port_bindings=port_bindings,
                 )
@@ -398,6 +412,11 @@ class EngineRuntimeMixin:
                 self._config, network_env=self._network_monitor.current
             ),
             user_id=session.user_id if session is not None else None,
+            git_user_name=(
+                self._resolve_git_user_name(session.user_id)
+                if session is not None and session.user_id
+                else None
+            ),
             is_persistent=True,
             port_bindings=sandbox_ports,
             user_home_host_path=user_home_host_path,
