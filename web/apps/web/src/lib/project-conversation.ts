@@ -12,7 +12,6 @@ function projectPromptTitle(prompt: string) {
 export async function createProjectConversation(
   projectId: number,
   prompt: string,
-  workspaceMode: "shared_workspace" | "git_worktree" = "shared_workspace",
 ): Promise<string> {
   const solutionId = APP_DEV_SOLUTION_ID
   const bizRoleId = "default"
@@ -37,7 +36,6 @@ export async function createProjectConversation(
       label: title,
       solution_id: solutionId,
       biz_role_id: bizRoleId,
-      workspace_mode: workspaceMode,
     }),
   })
   if (!registerResp.ok) {

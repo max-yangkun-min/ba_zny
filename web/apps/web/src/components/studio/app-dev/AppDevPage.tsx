@@ -1155,9 +1155,9 @@ export function AppDevPage() {
             onOpenHome={openFactoryHome}
             onOpenProjects={openProjectsPage}
             onOpenTemplates={openTemplatesPage}
-            onCreateConversation={async (projectId, workspaceMode = "shared_workspace") => {
+            onCreateConversation={async (projectId) => {
               try {
-                const sessionId = await createProjectConversation(projectId, "", workspaceMode)
+                const sessionId = await createProjectConversation(projectId, "")
                 const now = new Date().toISOString()
                 useSessionStore.getState().registerCreatedSession(
                   {
@@ -2275,10 +2275,7 @@ function SoftwareFactoryLayout({
   onOpenHome: () => void
   onOpenProjects: () => void
   onOpenTemplates: () => void
-  onCreateConversation: (
-    projectId: number,
-    workspaceMode?: "shared_workspace" | "git_worktree",
-  ) => void | Promise<void>
+  onCreateConversation: (projectId: number) => void | Promise<void>
   onOpenSession: (projectId: number, sessionId: string) => void
   onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
   onRemoveSession: (projectId: number, sessionId: string) => Promise<void>
@@ -2322,8 +2319,8 @@ function SoftwareFactoryLayout({
       collapsed={false}
       creatingConversation={false}
       onToggle={() => setSidebarVisible((visible) => !visible)}
-      onCreateConversation={async (projectId, workspaceMode) => {
-        await onCreateConversation(projectId, workspaceMode)
+      onCreateConversation={async (projectId) => {
+        await onCreateConversation(projectId)
         if (isMobile) setSidebarVisible(false)
       }}
       onSelectDraft={(sessionId) => {

@@ -78,8 +78,8 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
       collapsed={isMobile ? false : !showLeftPanel}
       creatingConversation={false}
       onToggle={() => setShowLeftPanel((visible) => !visible)}
-      onCreateConversation={async (targetProjectId, workspaceMode) => {
-        const targetSessionId = await createProjectConversation(targetProjectId, "", workspaceMode)
+      onCreateConversation={async (targetProjectId) => {
+        const targetSessionId = await createProjectConversation(targetProjectId, "")
         if (isMobile) setShowLeftPanel(false)
         navigate(`/p/${targetProjectId}/chat/${targetSessionId}?focus=start`)
       }}

@@ -328,8 +328,6 @@ async def get_project_git_status(
         )
         return {
             "is_git": True,
-            # daemon 运行环境不支持为会话创建独立 Git Worktree
-            "supports_worktree": False,
             "has_project_repo": has_project_repo,
             "project_repo": display_remote_url,
             "branch": branch or "HEAD",
@@ -377,7 +375,6 @@ async def get_project_git_status(
     display_remote_url = display_git_url(remote_url)
     return {
         "is_git": True,
-        "supports_worktree": True,
         "has_project_repo": has_project_repo,
         "project_repo": display_remote_url,
         "branch": branch or "HEAD",

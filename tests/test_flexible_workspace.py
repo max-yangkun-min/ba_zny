@@ -904,138 +904,6 @@ async def test_workspace_lease_moves_to_changed_workspace(tmp_path: Path) -> Non
     await asyncio.gather(original_waiter, changed_waiter)
 
 
-def test_foreground_session_worktree_uses_matching_project_subdirectory(
-    tmp_path: Path,
-) -> None:
-    from blade_agent.host.agent_board.task_workspace import (
-        cleanup_session_worktree,
-        prepare_session_worktree,
-    )
-
-    user_home = tmp_path / "home"
-    repo = user_home / "repository"
-    project = repo / "packages" / "portal"
-    project.mkdir(parents=True)
-    _git(repo, "init")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    (project / "app.txt").write_text("one", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "initial")
-
-    workspace = prepare_session_worktree(
-        user_home=user_home,
-        project_workspace=project,
-        visible_project_workspace="/root/repository/packages/portal",
-        project_id=7,
-        session_id="session-one",
-    )
-
-    assert workspace.mode == "git_worktree"
-    assert workspace.workspace_path.startswith(
-        "/root/.blade/worktrees/7/sessions/"
-    )
-    assert workspace.workspace_path.endswith("/packages/portal")
-    worktree = user_home / workspace.worktree_root.removeprefix("/root/")
-    assert (worktree / "packages" / "portal" / "app.txt").read_text() == "one"
-    assert workspace.branch.startswith("blade/session/session-one-")
-
-    assert cleanup_session_worktree(
-        workspace.workspace_path,
-        project_id=7,
-        project_workspace=project,
-        user_home=user_home,
-    )
-    assert not worktree.exists()
-    assert workspace.branch in _git(repo, "branch", "--list", workspace.branch)
-
-
-def test_cleanup_session_worktree_keeps_uncommitted_changes_on_branch(
-    tmp_path: Path,
-) -> None:
-    from blade_agent.host.agent_board.task_workspace import (
-        cleanup_session_worktree,
-        prepare_session_worktree,
-    )
-
-    user_home = tmp_path / "home"
-    project = user_home / "app"
-    project.mkdir(parents=True)
-    _git(project, "init")
-    _git(project, "config", "user.email", "test@example.com")
-    _git(project, "config", "user.name", "Test")
-    (project / "app.txt").write_text("one", encoding="utf-8")
-    _git(project, "add", ".")
-    _git(project, "commit", "-m", "initial")
-
-    workspace = prepare_session_worktree(
-        user_home=user_home,
-        project_workspace=project,
-        visible_project_workspace="/root/app",
-        project_id=3,
-        session_id="dirty-session",
-    )
-    worktree = user_home / workspace.worktree_root.removeprefix("/root/")
-    (worktree / "app.txt").write_text("edited", encoding="utf-8")
-    (worktree / "new.txt").write_text("draft", encoding="utf-8")
-
-    assert cleanup_session_worktree(
-        workspace.workspace_path,
-        project_id=3,
-        project_workspace=project,
-        user_home=user_home,
-    )
-    assert not worktree.exists()
-    assert _git(project, "show", f"{workspace.branch}:app.txt") == "edited"
-    assert _git(project, "show", f"{workspace.branch}:new.txt") == "draft"
-
-
-def test_cleanup_session_worktree_keeps_files_when_snapshot_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blade_agent.host.agent_board import task_workspace as task_workspace_module
-    from blade_agent.host.agent_board.task_workspace import (
-        cleanup_session_worktree,
-        prepare_session_worktree,
-    )
-
-    user_home = tmp_path / "home"
-    project = user_home / "app"
-    project.mkdir(parents=True)
-    _git(project, "init")
-    _git(project, "config", "user.email", "test@example.com")
-    _git(project, "config", "user.name", "Test")
-    (project / "app.txt").write_text("one", encoding="utf-8")
-    _git(project, "add", ".")
-    _git(project, "commit", "-m", "initial")
-
-    workspace = prepare_session_worktree(
-        user_home=user_home,
-        project_workspace=project,
-        visible_project_workspace="/root/app",
-        project_id=5,
-        session_id="unsavable-session",
-    )
-    worktree = user_home / workspace.worktree_root.removeprefix("/root/")
-    (worktree / "app.txt").write_text("edited", encoding="utf-8")
-
-    monkeypatch.setattr(
-        task_workspace_module,
-        "_snapshot_dirty_worktree",
-        lambda _worktree_root: False,
-    )
-
-    with pytest.raises(task_workspace_module.WorktreeChangesAtRisk):
-        cleanup_session_worktree(
-            workspace.workspace_path,
-            project_id=5,
-            project_workspace=project,
-            user_home=user_home,
-        )
-    assert (worktree / "app.txt").read_text(encoding="utf-8") == "edited"
-
-
 def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     tmp_path: Path,
 ) -> None:
@@ -2409,10 +2277,10 @@ def test_local_and_git_import_create_project_with_first_session(
     assert bootstrap_calls[2]["git_url"] == ssh_url
 
 
-def test_orphan_task_cleanup_keeps_session_worktrees(tmp_path: Path) -> None:
+def test_orphan_task_cleanup_keeps_legacy_session_worktrees(tmp_path: Path) -> None:
+    """历史版本的前台会话工作区（sessions/）可能有未合并修改，绝不能当孤儿删掉。"""
     from blade_agent.host.agent_board.task_workspace import (
         cleanup_orphan_task_worktrees,
-        prepare_session_worktree,
     )
 
     user_home = tmp_path / "home"
@@ -2425,14 +2293,9 @@ def test_orphan_task_cleanup_keeps_session_worktrees(tmp_path: Path) -> None:
     _git(project, "add", ".")
     _git(project, "commit", "-m", "initial")
 
-    workspace = prepare_session_worktree(
-        user_home=user_home,
-        project_workspace=project,
-        visible_project_workspace="/root/app",
-        project_id=11,
-        session_id="kept-session",
-    )
-    worktree = user_home / workspace.worktree_root.removeprefix("/root/")
+    worktree = user_home / ".blade" / "worktrees" / "11" / "sessions" / "abcd1234"
+    worktree.parent.mkdir(parents=True)
+    _git(project, "worktree", "add", "-b", "blade/session/legacy", str(worktree))
     (worktree / "draft.txt").write_text("work in progress", encoding="utf-8")
 
     cleaned = cleanup_orphan_task_worktrees(

@@ -147,7 +147,6 @@ interface AgentBoardGitChange {
 
 interface AgentBoardGitStatus {
   is_git: boolean
-  supports_worktree?: boolean
   has_project_repo: boolean
   project_repo: string
   branch: string
@@ -217,7 +216,6 @@ async function registerSession(
     label: string
     solution_id: string
     biz_role_id: string
-    workspace_mode?: "shared_workspace" | "git_worktree"
   },
 ): Promise<AgentBoardSession> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
@@ -887,10 +885,7 @@ function ChatPanel({
   )
 
   const createConversation = useCallback(
-    async (
-      targetProjectId = projectId,
-      workspaceMode: "shared_workspace" | "git_worktree" = "shared_workspace",
-    ) => {
+    async (targetProjectId = projectId) => {
       const solutionId = "app-dev"
       const bizRoleId = "default"
       setCreatingType(bizRoleId)
@@ -924,7 +919,6 @@ function ChatPanel({
             label: "新对话",
             solution_id: solutionId,
             biz_role_id: bizRoleId,
-            workspace_mode: workspaceMode,
           })
         } catch (error) {
           // 关联项目失败时删掉刚建的空会话，否则每次重试都会留下一个孤立草稿。
@@ -1083,8 +1077,8 @@ function ChatPanel({
       collapsed={isMobile ? false : !showLeftPanel}
       creatingConversation={Boolean(creatingType)}
       onToggle={() => setShowLeftPanel((value) => !value)}
-      onCreateConversation={async (targetProjectId, workspaceMode) => {
-        await createConversation(String(targetProjectId), workspaceMode)
+      onCreateConversation={async (targetProjectId) => {
+        await createConversation(String(targetProjectId))
         if (isMobile) setShowLeftPanel(false)
       }}
       onSelectDraft={(draftSessionId) => {
@@ -1191,7 +1185,7 @@ function ChatPanel({
           gitStatusLoading={gitStatusLoading}
           gitStatusError={gitStatusError}
           creatingConversation={Boolean(creatingType)}
-          onCreateConversation={(workspaceMode) => createConversation(projectId, workspaceMode)}
+          onCreateConversation={() => createConversation(projectId)}
           onOpenSidebar={() => setShowLeftPanel(true)}
         />
       ) : (
@@ -1337,13 +1331,10 @@ function ProjectOverview({
   gitStatusLoading: boolean
   gitStatusError: boolean
   creatingConversation: boolean
-  onCreateConversation: (
-    workspaceMode: "shared_workspace" | "git_worktree",
-  ) => Promise<void>
+  onCreateConversation: () => Promise<void>
   onOpenSidebar: () => void
 }) {
   const [, navigate] = useLocation()
-  const [showWorkspaceChoice, setShowWorkspaceChoice] = useState(false)
   const stats = buildProjectHomeStats({
     sessions,
     tasks,
@@ -1360,28 +1351,14 @@ function ProjectOverview({
     (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
   )[0]
 
-  const startConversation = async (
-    workspaceMode: "shared_workspace" | "git_worktree",
-  ) => {
-    try {
-      await onCreateConversation(workspaceMode)
-      setShowWorkspaceChoice(false)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "创建对话失败，请重试")
-    }
-  }
-
   const requestConversation = () => {
-    if (gitStatusLoading) return
-    if (gitStatusError) {
-      toast.error("项目状态暂时无法读取，请稍后重试")
-      return
-    }
-    if (gitStatus?.is_git && gitStatus.supports_worktree !== false) {
-      setShowWorkspaceChoice(true)
-      return
-    }
-    void startConversation("shared_workspace")
+    void (async () => {
+      try {
+        await onCreateConversation()
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "创建对话失败，请重试")
+      }
+    })()
   }
 
   const openLatestConversation = () => {
@@ -1443,11 +1420,11 @@ function ProjectOverview({
               </div>
               <button
                 type="button"
-                disabled={creatingConversation || gitStatusLoading}
+                disabled={creatingConversation}
                 onClick={requestConversation}
                 className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
               >
-                {creatingConversation || gitStatusLoading ? (
+                {creatingConversation ? (
                   <Loader2 size={17} className="animate-spin" />
                 ) : (
                   <Plus size={18} />
@@ -1613,48 +1590,6 @@ function ProjectOverview({
         </section>
       </div>
 
-      {showWorkspaceChoice ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/45 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
-            <h2 className="text-base font-bold">这次对话怎样修改项目文件？</h2>
-            <p className="mt-1 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
-              使用独立分支便于检查后再合并；直接修改适合个人连续开发。
-            </p>
-            <div className="mt-4 space-y-3">
-              <button
-                type="button"
-                disabled={creatingConversation}
-                onClick={() => void startConversation("git_worktree")}
-                className="w-full rounded-xl border border-blue-500/35 bg-blue-500/5 p-4 text-left hover:bg-blue-500/10 disabled:cursor-wait disabled:opacity-60"
-              >
-                <span className="font-semibold">使用 Git 独立分支</span>
-                <span className="mt-1 block text-sm text-[hsl(var(--muted-foreground))]">
-                  在独立工作区完成修改，之后通过合并申请并入项目。
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={creatingConversation}
-                onClick={() => void startConversation("shared_workspace")}
-                className="w-full rounded-xl border border-[hsl(var(--border))] p-4 text-left hover:bg-[hsl(var(--muted))] disabled:cursor-wait disabled:opacity-60"
-              >
-                <span className="font-semibold">直接修改当前项目文件夹</span>
-                <span className="mt-1 block text-sm text-[hsl(var(--muted-foreground))]">
-                  不创建独立分支，所有对话共同使用当前项目文件。
-                </span>
-              </button>
-            </div>
-            <button
-              type="button"
-              disabled={creatingConversation}
-              onClick={() => setShowWorkspaceChoice(false)}
-              className="mt-4 w-full rounded-lg px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      ) : null}
     </main>
   )
 }
