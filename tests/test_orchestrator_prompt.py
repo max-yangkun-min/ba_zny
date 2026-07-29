@@ -9,7 +9,7 @@ from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
-from blade_agent.host.solutions import Solution, compile_template
+from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 
@@ -65,9 +65,6 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
             ]
         ),
         PromptBuilder.build_skills_prompt([skill]),
-        "## 用户交互规则\n\n"
-        "**询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，"
-        "都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。",
         "memory",
         PromptBuilder.build_runtime_context(network_env=NetworkEnv.OFFLINE),
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
@@ -176,6 +173,41 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
 
     assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
     assert "21000" in result.system_prompt
+
+
+def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
+    """solution-app 进度面板协议要求写 `.ui/state.json`，
+    只应注入给执行模式的根智能体。"""
+    builder = PromptBuilder()
+    solution = SolutionRegistry.scan_builtin().get("smart_bid")
+
+    executing = builder.build_prompt(
+        solution=solution,
+        biz_role_id="default",
+        mode=MODES[ModeId.EXECUTING],
+        user_workspace=Path("/tmp/session-1/workspace"),
+    )
+    planning = builder.build_prompt(
+        solution=solution,
+        biz_role_id="default",
+        mode=MODES[ModeId.PLANNING],
+        user_workspace=Path("/tmp/session-1/workspace"),
+    )
+    child = builder.build_prompt(
+        solution=solution,
+        biz_role_id="default",
+        mode=MODES[ModeId.EXECUTING],
+        user_workspace=Path("/tmp/session-1/workspace"),
+        is_child_agent=True,
+    )
+
+    assert "`.ui/state.json`" in executing.system_prompt
+    assert "进度面板协议" in executing.system_prompt
+    assert "## 进度面板配置" in executing.system_prompt
+    assert "`.ui/state.json`" not in planning.system_prompt
+    assert "## 进度面板配置" not in planning.system_prompt
+    assert "`.ui/state.json`" not in child.system_prompt
+    assert "## 进度面板配置" not in child.system_prompt
 
 
 def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:

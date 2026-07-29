@@ -29,6 +29,15 @@ def _read(skill_id: str) -> dict[str, Any]:
     return _response("Read", f"read-{skill_id}", file_path=str(path))
 
 
+def _read_reference(skill_id: str, filename: str) -> dict[str, Any]:
+    path = (APP_DEV / "skills" / skill_id / "references" / filename).resolve()
+    return _response(
+        "Read",
+        f"read-{skill_id}-{Path(filename).stem}",
+        file_path=str(path),
+    )
+
+
 def _ask(tool_call_id: str, question: str, *labels: str) -> dict[str, Any]:
     return _response(
         "AskUserQuestion",
@@ -174,6 +183,87 @@ def _index(
 async def test_new_app_reaches_scope_implementation_and_browser_retest(
     tmp_path: Path,
 ) -> None:
+    initial_requirements = """# 图书管理需求文档
+
+状态：草案
+一句话摘要：帮助待确认的业务角色管理图书借阅。
+
+## 目标与成功信号
+- 已知：用户希望制作图书管理系统。
+- 待决定：主要使用者、首版核心流程、无库存处理方式。
+
+## 核心业务流程
+待本轮讨论后补充。
+
+## 最近变更
+- 根据用户原始目标建立第一版需求草案。
+"""
+    scoped_requirements = """# 图书管理需求文档
+
+状态：待确认
+
+## 首版范围
+- 必做：登记、借出、归还。
+- 明确不做：跨馆调拨。
+
+## 用户故事
+US-01｜作为图书管理员，我想登记新书，以便馆藏记录保持准确。
+US-02｜作为图书管理员，我想借出和归还图书，以便库存状态保持准确。
+
+## 验收标准与追踪
+AC-01-01｜当管理员填写有效书名时，那么系统应保存新书并在列表显示。
+AC-02-01｜当馆藏可借时，如果管理员办理借出，那么系统应显示已借出。
+AC-02-02｜当馆藏为零时，如果管理员尝试借出，那么系统应阻止并给出提示。
+
+## 开工准入检查
+- [x] 首版必做故事均有可观察验收标准
+
+## 验收准出要求
+- 全部首版必做故事通过，核心正常路径和关键异常路径有真实页面证据。
+"""
+    initial_visual = """<!doctype html>
+<html><head><style>
+body{font:18px sans-serif;color:#172033;background:#f4f7fb}
+main{max-width:1280px;margin:auto;padding:40px}
+.status{color:#8a4b08}.card{background:white;padding:24px;margin:16px 0}
+</style></head><body><main>
+<p class="status">需求草案</p><h1>图书管理系统</h1>
+<section class="card"><h2>当前理解</h2><p>先确认使用者与核心流程。</p></section>
+<svg viewBox="0 0 600 120" role="img" aria-label="需求讨论流程">
+<rect x="10" y="25" width="160" height="60" fill="#dbeafe"/>
+<rect x="220" y="25" width="160" height="60" fill="#dcfce7"/>
+<rect x="430" y="25" width="160" height="60" fill="#fef3c7"/>
+<text x="45" y="60">理解目标</text><text x="255" y="60">确认范围</text>
+<text x="465" y="60">定义验收</text></svg>
+</main></body></html>"""
+    scoped_visual = """<!doctype html>
+<html><head><style>
+body{font:18px sans-serif;color:#172033;background:#f4f7fb}
+main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24px}
+</style></head><body><main>
+<p>需求草案 · 待确认</p><h1>图书管理系统</h1>
+<svg viewBox="0 0 760 120" role="img" aria-label="借阅业务流程">
+<text x="10" y="60">登记 → 借出 → 归还 → 库存恢复</text></svg>
+<section class="card"><h2>用户故事</h2><p>US-01 登记新书</p><p>US-02 借出与归还</p>
+<h2>验收标准</h2><p>AC-02-02 无库存时阻止借出并提示</p>
+<h2>验收准出</h2><p>全部必做故事取得真实页面证据后才可准出。</p></section>
+</main></body></html>"""
+    confirmed_requirements = scoped_requirements.replace(
+        "状态：待确认", "状态：已确认"
+    )
+    confirmed_visual = scoped_visual.replace("需求草案 · 待确认", "已确认需求")
+    acceptance_report = """# 图书管理应用验收报告
+
+整体结论：准出
+
+| 故事 | 验收标准 | 结果 | 业务证据 |
+| --- | --- | --- | --- |
+| US-01 | AC-01-01 | 通过 | 登记后列表显示新书 |
+| US-02 | AC-02-01 | 通过 | 借出和归还后库存状态正确变化 |
+| US-02 | AC-02-02 | 通过 | 无库存时页面阻止借出并显示提示 |
+
+核心正常路径与关键异常路径均已通过修复后回归。
+"""
     harness = JourneyHarness(
         tmp_path,
         "帮我写一个图书管理系统",
@@ -181,6 +271,24 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
             _read("start-app"),
             _ask("start-choice", "你希望怎样开始？", "快速看效果", "先梳理需求"),
             _read("product-design"),
+            _read_reference("product-design", "visual-requirements.md"),
+            _response(
+                "Write",
+                "initial-requirements",
+                file_path="docs/需求文档.md",
+                content=initial_requirements,
+            ),
+            _response(
+                "Write",
+                "initial-requirements-visual",
+                file_path="docs/需求文档.html",
+                content=initial_visual,
+            ),
+            _response(
+                "Bash",
+                "show-initial-requirements",
+                command="blade ui --html docs/需求文档.html --preview",
+            ),
             _ask_many(
                 "business-context",
                 [
@@ -189,17 +297,35 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
                     ("没有库存时怎样处理？", ("阻止借出并提示",)),
                 ],
             ),
-            _ask("scope-confirmation", "按以上范围开发首版，可以吗？", "确认"),
             _response(
                 "Write",
-                "requirements",
-                file_path="requirements.html",
-                content="<h1>图书管理需求</h1>",
+                "scoped-requirements",
+                file_path="docs/需求文档.md",
+                content=scoped_requirements,
+            ),
+            _response(
+                "Write",
+                "scoped-requirements-visual",
+                file_path="docs/需求文档.html",
+                content=scoped_visual,
             ),
             _response(
                 "Bash",
-                "show-requirements",
-                command="blade ui --html requirements.html --preview",
+                "show-scoped-requirements",
+                command="blade ui --html docs/需求文档.html --preview",
+            ),
+            _ask("scope-confirmation", "按以上范围开发首版，可以吗？", "确认"),
+            _response(
+                "Write",
+                "confirm-requirements",
+                file_path="docs/需求文档.md",
+                content=confirmed_requirements,
+            ),
+            _response(
+                "Write",
+                "confirm-requirements-visual",
+                file_path="docs/需求文档.html",
+                content=confirmed_visual,
             ),
             _response(
                 "Write",
@@ -224,6 +350,12 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
             ),
             _response("Browser", "retest", scenario="invalid-after-fix"),
             _response("Browser", "regression", scenario="normal-regression"),
+            _response(
+                "Write",
+                "acceptance-report",
+                file_path="docs/验收报告.md",
+                content=acceptance_report,
+            ),
             _ask("save", "应用已通过验收，要保存为长期项目吗？", "保存", "先不保存"),
             _read("project-management"),
             _response("Bash", "prepare-project-parent", command="mkdir -p /root/projects"),
@@ -249,15 +381,40 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
 
     business = await harness.run()
     assert len(business.pause_tool["arguments"]["questions"]) == 3
+    writes_before_business = [
+        str(arguments["file_path"])
+        for name, arguments, _ in harness.calls
+        if name == "Write"
+    ]
+    assert writes_before_business == ["docs/需求文档.md", "docs/需求文档.html"]
     assert not any(
-        name in {"Write", "Bash", "Project", "Task"} for name, _, _ in harness.calls
+        name in {"Project", "Task", "Browser"} for name, _, _ in harness.calls
+    )
+    assert all(
+        "docs/需求文档.html" in str(arguments.get("command", ""))
+        for name, arguments, _ in harness.calls
+        if name == "Bash"
+    )
+    assert "待决定" in (harness.workspace / "docs/需求文档.md").read_text(
+        encoding="utf-8"
+    )
+    assert "<svg" in (harness.workspace / "docs/需求文档.html").read_text(
+        encoding="utf-8"
     )
     harness.answer(business, "管理员使用，首版做借还书")
 
     confirmation = await harness.run()
+    requirements_before_confirmation = (
+        harness.workspace / "docs/需求文档.md"
+    ).read_text(encoding="utf-8")
+    assert "US-01" in requirements_before_confirmation
+    assert "AC-02-02" in requirements_before_confirmation
+    assert "开工准入检查" in requirements_before_confirmation
+    assert "验收准出要求" in requirements_before_confirmation
     assert not any(
-        name in {"Write", "Bash", "Project", "Task"} for name, _, _ in harness.calls
+        name in {"Project", "Task", "Browser"} for name, _, _ in harness.calls
     )
+    assert not (harness.workspace / "app.html").exists()
     harness.answer(confirmation, "确认")
 
     save = await harness.run()
@@ -269,9 +426,25 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
     assert completed.output == "图书管理应用已保存。"
 
     calls = harness.calls
-    requirements = _index(calls, "Write", "file_path", "requirements.html")
-    show_requirements = _index(
-        calls, "Bash", "command", "blade ui --html requirements.html --preview"
+    product_design = _index(calls, "Read", "file_path", "/product-design/SKILL.md")
+    visual_reference = _index(
+        calls, "Read", "file_path", "/product-design/references/visual-requirements.md"
+    )
+    initial_requirements_write = _index(
+        calls, "Write", "content", "根据用户原始目标建立第一版需求草案"
+    )
+    initial_requirements_visual = _index(
+        calls, "Write", "content", "需求讨论流程"
+    )
+    show_initial_requirements = _index(
+        calls, "Bash", "command", "blade ui --html docs/需求文档.html --preview"
+    )
+    scoped_requirements_write = _index(calls, "Write", "content", "AC-02-02")
+    scope_confirmation = _index(
+        calls, "AskUserQuestion", "questions", "按以上范围开发首版"
+    )
+    confirmed_requirements_write = _index(
+        calls, "Write", "content", "状态：已确认"
     )
     app = _index(calls, "Write", "file_path", "app.html")
     show_app = _index(calls, "Bash", "command", "blade ui --html app.html --preview")
@@ -280,15 +453,21 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
     failed = _index(calls, "Browser", "scenario", "invalid-before-fix")
     fixed = _index(calls, "Browser", "scenario", "invalid-after-fix")
     regression = _index(calls, "Browser", "scenario", "regression")
+    acceptance = _index(calls, "Write", "file_path", "docs/验收报告.md")
     project_management = _index(
         calls, "Read", "file_path", "/project-management/"
     )
     prepare_project_parent = _index(calls, "Bash", "command", "mkdir -p /root/projects")
     save_project = _index(calls, "Bash", "command", "blade project create")
-    assert requirements < show_requirements < app < show_app < functional
+    assert product_design < visual_reference < initial_requirements_write
+    assert initial_requirements_write < initial_requirements_visual
+    assert initial_requirements_visual < show_initial_requirements
+    assert show_initial_requirements < scoped_requirements_write < scope_confirmation
+    assert scope_confirmation < confirmed_requirements_write < app
+    assert app < show_app < functional
     assert functional < browser < failed < fixed
-    assert fixed < regression
-    assert regression < project_management < prepare_project_parent < save_project
+    assert fixed < regression < acceptance
+    assert acceptance < project_management < prepare_project_parent < save_project
     assert (
         calls[save_project][1]["command"]
         == "blade project create /root/projects/library-management"
@@ -300,6 +479,12 @@ async def test_new_app_reaches_scope_implementation_and_browser_retest(
     assert "书名不能为空" in (harness.workspace / "app.html").read_text(
         encoding="utf-8"
     )
+    assert "状态：已确认" in (harness.workspace / "docs/需求文档.md").read_text(
+        encoding="utf-8"
+    )
+    report = (harness.workspace / "docs/验收报告.md").read_text(encoding="utf-8")
+    assert "整体结论：准出" in report
+    assert all(item in report for item in ("US-01", "AC-01-01", "US-02", "AC-02-02"))
 
 
 @pytest.mark.asyncio

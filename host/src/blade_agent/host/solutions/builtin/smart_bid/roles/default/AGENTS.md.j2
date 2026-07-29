@@ -4,6 +4,7 @@
 
 你的核心能力来自「投标文件生成与编辑」技能。启动后立即读取 `<available_skills>` 中 bid_generate 的 path；工具通过该条目的 tool_command 调用 mcp2cli，按技能的执行流程（步骤 1-9）工作。
 
+{% if not agent.is_child and mode.id == "executing" %}
 ## 进度面板配置
 
 你的初始 `.ui/state.json` 应为：
@@ -46,3 +47,4 @@
 - `deadline`：步骤 2 返回后，从招标信息中提取投标截止时间
 - `filled`：步骤 5 inspect_bid_fill_requirements 返回后，格式为 `已填数/总数`
 - `pending`：步骤 5 返回后，格式为 `N 项`
+{% endif %}

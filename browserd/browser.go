@@ -8,14 +8,17 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +98,173 @@ type target struct {
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 }
 
+var (
+	browserAuthPath        = "/root/.blade/browser-auth.json"
+	browserAuthOriginsPath = "/root/.blade/browser-auth-origins.json"
+)
+
+type browserAuthConfig struct {
+	Token      string   `json:"token"`
+	StorageKey string   `json:"storage_key"`
+	URLs       []string `json:"urls"`
+}
+
+var (
+	browserAuthMu          sync.Mutex
+	browserAuthFingerprint [sha256.Size]byte
+	browserAuthSynced      bool
+)
+
+func resetBrowserAuthSync() {
+	browserAuthMu.Lock()
+	browserAuthSynced = false
+	browserAuthMu.Unlock()
+}
+
+// syncBrowserAuth 把 provider 写入的当前用户认证状态同步到 API Origin 专属存储。
+// Origin 包含端口，不会像 Cookie 一样被同主机的预览服务收到；Token 为空表示清除。
+func syncBrowserAuth() error {
+	browserAuthMu.Lock()
+	defer browserAuthMu.Unlock()
+
+	raw, err := os.ReadFile(browserAuthPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fingerprint := sha256.Sum256(raw)
+	if browserAuthSynced && fingerprint == browserAuthFingerprint {
+		return nil
+	}
+
+	var config browserAuthConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return fmt.Errorf("解析浏览器认证配置失败: %w", err)
+	}
+	config.Token = strings.TrimSpace(config.Token)
+	config.StorageKey = strings.TrimSpace(config.StorageKey)
+	if config.StorageKey == "" {
+		config.StorageKey = "blade-sandbox-auth-token"
+	}
+
+	currentOrigins := make(map[string]struct{})
+	for _, rawURL := range config.URLs {
+		targetURL, err := normalizeBrowserAuthURL(rawURL)
+		if err != nil {
+			continue
+		}
+		currentOrigins[targetURL.Scheme+"://"+targetURL.Host] = struct{}{}
+	}
+	if len(currentOrigins) == 0 {
+		return fmt.Errorf("浏览器认证配置没有有效 HTTP(S) 地址")
+	}
+
+	previousOrigins, err := loadBrowserAuthOrigins()
+	if err != nil {
+		return err
+	}
+	for origin := range previousOrigins {
+		if _, exists := currentOrigins[origin]; exists {
+			continue
+		}
+		if err := updateBrowserAuthStorage(origin, config.StorageKey, ""); err != nil {
+			return err
+		}
+	}
+	for origin := range currentOrigins {
+		if err := updateBrowserAuthStorage(origin, config.StorageKey, config.Token); err != nil {
+			return err
+		}
+	}
+	if err := saveBrowserAuthOrigins(currentOrigins); err != nil {
+		return err
+	}
+	browserAuthFingerprint = fingerprint
+	browserAuthSynced = true
+	return nil
+}
+
+func updateBrowserAuthStorage(origin, key, token string) error {
+	return withTab("", func(conn *cdp) error {
+		storageID := map[string]any{
+			"securityOrigin": origin,
+			"isLocalStorage": true,
+		}
+		if token == "" {
+			_, err := conn.call("DOMStorage.removeDOMStorageItem", map[string]any{
+				"storageId": storageID,
+				"key":       key,
+			})
+			return err
+		}
+		_, err := conn.call("DOMStorage.setDOMStorageItem", map[string]any{
+			"storageId": storageID,
+			"key":       key,
+			"value":     token,
+		})
+		return err
+	})
+}
+
+func loadBrowserAuthOrigins() (map[string]struct{}, error) {
+	origins := make(map[string]struct{})
+	raw, err := os.ReadFile(browserAuthOriginsPath)
+	if os.IsNotExist(err) {
+		return origins, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, fmt.Errorf("解析浏览器认证 Origin 记录失败: %w", err)
+	}
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			origins[value] = struct{}{}
+		}
+	}
+	return origins, nil
+}
+
+func saveBrowserAuthOrigins(origins map[string]struct{}) error {
+	values := make([]string, 0, len(origins))
+	for origin := range origins {
+		values = append(values, origin)
+	}
+	sort.Strings(values)
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(browserAuthOriginsPath, raw, 0o600)
+}
+
+func syncBrowserAuthBestEffort() error {
+	if err := syncBrowserAuth(); err != nil {
+		log.Printf("同步 Blade Agent 浏览器登录态失败: %v", err)
+	}
+	return nil
+}
+
+func normalizeBrowserAuthURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return nil, fmt.Errorf("unsupported browser auth URL")
+	}
+	parsed.User = nil
+	parsed.Path = "/"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed, nil
+}
+
 // launchArgs 组装启动参数：M0 实测定稿的裁剪集（见仓库 docs 浏览器接入方案 §2.1）。
 // profile 由调用方经 preparedProfileDir 整备（TTL 判定 + 清 Singleton 锁，见 profile.go）。
 func launchArgs(exe, profile string) []string {
@@ -138,12 +308,12 @@ func launchArgs(exe, profile string) []string {
 // （详细动机见 ttmux 原注释：并发/轮询期间重复拉起会导致多实例互踢）。
 func ensureChrome() error {
 	if alive() {
-		return nil
+		return syncBrowserAuthBestEffort()
 	}
 	launchMu.Lock()
 	defer launchMu.Unlock()
 	if alive() { // 双检：等锁期间可能已被别的请求拉起
-		return nil
+		return syncBrowserAuthBestEffort()
 	}
 	procMu.Lock()
 	running := chrome != nil && chrome.Process != nil
@@ -151,7 +321,7 @@ func ensureChrome() error {
 	if running || time.Since(lastLaunch) < 12*time.Second {
 		for i := 0; i < 30; i++ {
 			if alive() {
-				return nil
+				return syncBrowserAuthBestEffort()
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -180,12 +350,13 @@ func ensureChrome() error {
 		return err
 	}
 	setLastErr("")
-	return nil
+	return syncBrowserAuthBestEffort()
 }
 
 // launchChrome 拉起一个 Chrome 并等调试端口就绪。exited 报告失败时进程是否已退出
 // （随即退出多半是 profile/seccomp/参数问题，调用方据此决定是否换 profile 重试）。
 func launchChrome(exe, profile string) (exited bool, err error) {
+	resetBrowserAuthSync()
 	cmd := exec.Command(exe, launchArgs(exe, profile)...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -233,6 +404,7 @@ func Shutdown() {
 	if chrome == nil || chrome.Process == nil {
 		return
 	}
+	resetBrowserAuthSync()
 	if pgid, err := syscall.Getpgid(chrome.Process.Pid); err == nil {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	} else {

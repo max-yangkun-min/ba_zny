@@ -68,11 +68,15 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
                 placeholder="文件为空"
               />
             ) : active.type === "html" ? (
-              // 直接用 HtmlPreview 并传入 filePath：让引用 ./style.css、images/x.png 等同级资源的
-              // 会话 HTML 通过 /serve/ 路径解析（ReadOnlyPreview 的 html 分支不传 filePath，会退化成
-              // srcDoc、同级资源解析到 Blade 页面而失效）。移动端本就带活跃会话，filePath 即会话文件路径。
+              // 只有带显式 servePath 的会话 HTML 才通过 /serve/ 解析同级资源；
+              // 流式项目预览没有落盘路径，继续使用 srcDoc 中的内存内容。
               <div className="h-full overflow-auto">
-                <HtmlPreview content={active.content} filePath={active.key} title={active.title} />
+                <HtmlPreview
+                  content={active.content}
+                  filePath={active.servePath}
+                  fileKey={active.key}
+                  title={active.title}
+                />
               </div>
             ) : (
               <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />

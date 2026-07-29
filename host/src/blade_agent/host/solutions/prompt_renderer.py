@@ -42,6 +42,7 @@ class SolutionRenderContext:
     mode_id: str = ""
     mode_name: str = ""
     sandbox_ports: tuple[PortMapping, ...] = ()
+    is_child_agent: bool = False
 
     def as_mapping(self) -> dict[str, Any]:
         first_port = self.sandbox_ports[0] if self.sandbox_ports else None
@@ -56,6 +57,7 @@ class SolutionRenderContext:
                 "version": self.solution_version,
             },
             "mode": {"id": self.mode_id, "name": self.mode_name},
+            "agent": {"is_child": self.is_child_agent},
             "sandbox": {
                 "access_scheme": first_port.access_scheme if first_port else "",
                 "hostname": first_port.access_host if first_port else "",

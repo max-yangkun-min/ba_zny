@@ -22,6 +22,7 @@ import {
   startMobileFactoryNavigation,
 } from "@/components/mobile/factory/MobileFactoryNavigationLoading"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
   ArrowUpRight,
@@ -937,7 +938,7 @@ export function AppDevPage() {
       navigate(
         project.initialization_session_id
           ? `/p/${project.id}/chat/${project.initialization_session_id}`
-          : `/p/${project.id}/chat`,
+          : factoryProjectPath(project.id),
       )
     },
     onError: (error) => {
@@ -971,7 +972,11 @@ export function AppDevPage() {
       setImportZipFile(null)
       setImportProjectName("")
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
-      navigate(project.initialization_session_id ? `/p/${project.id}/chat/${project.initialization_session_id}` : `/p/${project.id}/chat`)
+      navigate(
+        project.initialization_session_id
+          ? `/p/${project.id}/chat/${project.initialization_session_id}`
+          : factoryProjectPath(project.id),
+      )
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : "导入失败")
@@ -1049,7 +1054,11 @@ export function AppDevPage() {
       }
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
       toast.success("已基于模板创建项目")
-      navigate(project.initialization_session_id ? `/p/${project.id}/chat/${project.initialization_session_id}` : `/p/${project.id}/chat`)
+      navigate(
+        project.initialization_session_id
+          ? `/p/${project.id}/chat/${project.initialization_session_id}`
+          : factoryProjectPath(project.id),
+      )
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : "模板创建失败")
@@ -1122,26 +1131,9 @@ export function AppDevPage() {
     }, 0)
   }, [navigate])
 
-  const openProjectDefaultConversation = useCallback(
-    async (projectId: number) => {
-      const latestItem = historyItemsByProjectId.get(projectId)?.[0]
-      if (latestItem) {
-        navigate(
-          `/p/${projectId}/chat/${latestItem.session_id}${latestItem.anchor_turn_id ? `?turn=${encodeURIComponent(latestItem.anchor_turn_id)}` : "?focus=start"}`,
-        )
-        return
-      }
-      const sessions = await fetchProjectSessions(projectId)
-      const latestSession = sessions
-        .filter((session) => session.session_type !== "agent_board_task")
-        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
-      navigate(
-        latestSession
-          ? `/p/${projectId}/chat/${latestSession.session_id}?focus=start`
-          : `/p/${projectId}/chat`,
-      )
-    },
-    [historyItemsByProjectId, navigate],
+  const openProjectHome = useCallback(
+    (projectId: number) => navigate(factoryProjectPath(projectId)),
+    [navigate],
   )
 
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
@@ -1157,7 +1149,7 @@ export function AppDevPage() {
             drafts={drafts}
             projectHistoryItems={historyItemsByProjectId}
             favoriteProjects={favoriteProjects}
-            onOpenProject={openProjectDefaultConversation}
+            onOpenProject={openProjectHome}
             onOpenDraft={(sessionId) => navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)}
             onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
             onOpenHome={openFactoryHome}
@@ -1289,7 +1281,7 @@ export function AppDevPage() {
                 })
               }}
               tasksByProjectId={tasksByProjectId}
-              onOpenProject={openProjectDefaultConversation}
+              onOpenProject={openProjectHome}
               onOpenProjects={openProjectsPage}
               onSelectTemplate={setSelectedTemplateId}
               onOpenTemplateDetail={(template) => {
@@ -1396,7 +1388,7 @@ export function AppDevPage() {
                     tasks={tasksByProjectId.get(project.id)}
                     accentClass={CARD_ACCENTS[index % CARD_ACCENTS.length]}
                     menuOpen={openMenuProjectId === project.id}
-                    onOpen={() => openProjectDefaultConversation(project.id)}
+                    onOpen={() => openProjectHome(project.id)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
                     onExportGit={async () => {
@@ -1538,7 +1530,7 @@ export function AppDevPage() {
           onImported={async (projectId) => {
             setImportOpen(false)
             await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
-            navigate(`/p/${projectId}/chat`)
+            navigate(factoryProjectPath(projectId))
           }}
         />
       ) : null}

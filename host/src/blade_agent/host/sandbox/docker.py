@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
@@ -233,6 +233,7 @@ class DockerSandboxProvider(
         is_persistent: bool = True,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
         user_home_host_path: Path | None = None,
+        browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
@@ -268,6 +269,7 @@ class DockerSandboxProvider(
         # per-user lifecycle.
         self._is_persistent = True
         self._port_bindings = normalize_port_bindings(port_bindings)
+        self._browser_auth_resolver = browser_auth_resolver
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 容器池

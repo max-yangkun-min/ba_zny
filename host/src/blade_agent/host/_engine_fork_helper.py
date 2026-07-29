@@ -272,6 +272,7 @@ async def spawn_fork_agent(
         path_namespace=request.context.path_namespace,
         user_workspace=user_workspace,
         sandbox_ports=sandbox_ports,
+        is_child_agent=True,
     )
     system_prompt = prompt.system_prompt
     if skill_layer:

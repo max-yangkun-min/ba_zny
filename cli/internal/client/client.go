@@ -54,6 +54,10 @@ func NewAuthError(format string, args ...any) *Error {
 	return newError(ErrAuth, format, args...)
 }
 
+func NewConfigError(format string, args ...any) *Error {
+	return newError(ErrConfig, format, args...)
+}
+
 func NewServerError(format string, args ...any) *Error {
 	return newError(ErrServer, format, args...)
 }

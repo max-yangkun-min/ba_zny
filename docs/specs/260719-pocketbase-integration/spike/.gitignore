@@ -1,0 +1,6 @@
+# spike 运行产物：实例数据、备份、口令、日志——不提交
+instance/
+out/.spike_su_pass
+out/*.log
+out/receipt.txt
+# 保留证据：spike-report.md, scripts/, proxy/, out/perm_matrix.out

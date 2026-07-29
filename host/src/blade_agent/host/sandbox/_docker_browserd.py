@@ -7,10 +7,12 @@ browserd 监听容器内 :9223（不映射宿主、不占端口池），由后�
 from __future__ import annotations
 
 import io
+import json
 import logging
 import re
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,9 +34,12 @@ BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
 CHROME_CLI_CONTAINER_PATH = "/usr/local/bin/chrome"
 #: browserd 鉴权 token 在沙盒内的落盘路径（与 browserd/auth.go 的默认值一致）。
 BROWSERD_TOKEN_CONTAINER_PATH = "/tmp/blade-browserd.token"
+#: 当前用户的 Blade Agent 浏览器登录配置。/root 来自用户持久 Home，容器重建后仍在。
+BROWSERD_AUTH_CONTAINER_PATH = "/root/.blade/browser-auth.json"
 #: 缓存命中快路径上 browserd 存活探测的结果缓存时长（秒）。探测本身只是一次
 #: 容器内 curl，但快路径每个请求都会走，不加 TTL 会把它变成高频 exec。
 BROWSERD_ALIVE_TTL_SEC = 60.0
+_browser_auth_payloads: dict[str, bytes] = {}
 
 
 def browserd_port_file(session_id: str) -> Path:
@@ -141,6 +146,7 @@ class DockerBrowserdMixin:
             await self._publish_browserd_host_port(container, to_thread)
             await self._inject_browserd_binary(container, source, to_thread)
             await self._inject_chrome_cli(container, to_thread)
+            await self._refresh_browser_auth_best_effort(container, to_thread)
             await self._start_browserd_process(container, to_thread)
             await self._publish_browserd_token(container, to_thread)
         except Exception:
@@ -167,6 +173,7 @@ class DockerBrowserdMixin:
         import asyncio
         import time
 
+        await self._refresh_browser_auth_best_effort(container, asyncio.to_thread)
         cache: dict[str, float] | None = getattr(self, "_browserd_alive_until", None)
         if cache is None:
             cache = {}
@@ -196,6 +203,69 @@ class DockerBrowserdMixin:
             logger.info("browserd 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_browserd(container, sandbox_type)
         cache[key] = now + BROWSERD_ALIVE_TTL_SEC
+
+    async def _refresh_browser_auth_best_effort(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> None:
+        """刷新认证配置失败时只降级浏览器登录态，不影响普通沙箱能力。"""
+        try:
+            await self._write_browser_auth(container, to_thread)
+        except Exception:
+            logger.warning("刷新沙箱浏览器登录态失败", exc_info=True)
+
+    async def _write_browser_auth(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> None:
+        """把当前用户认证状态写入 browserd 私有配置，不经过命令参数或应用环境。"""
+        resolver = getattr(self, "_browser_auth_resolver", None)
+        if not callable(resolver):
+            return
+        raw = resolver()
+        if not isinstance(raw, Mapping):
+            return
+        token = str(raw.get("token") or "").strip()
+        urls = [
+            str(value).strip()
+            for value in raw.get("urls", [])
+            if isinstance(value, str) and value.strip()
+        ]
+        if not urls:
+            return
+        payload = json.dumps(
+            {
+                "token": token,
+                "storage_key": str(
+                    raw.get("storage_key") or "blade-sandbox-auth-token"
+                ),
+                "urls": urls,
+            },
+            ensure_ascii=False,
+        ).encode()
+        cache_key = (
+            str(getattr(container, "id", "") or "")
+            or str(getattr(container, "short_id", "") or "")
+            or f"object:{id(container)}"
+        )
+        if payload == _browser_auth_payloads.get(cache_key):
+            return
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            directory = tarfile.TarInfo(".blade")
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o700
+            tar.addfile(directory)
+            info = tarfile.TarInfo(".blade/browser-auth.json")
+            info.size = len(payload)
+            info.mode = 0o600
+            tar.addfile(info, io.BytesIO(payload))
+        archive.seek(0)
+        with docker_operation_source("containers.put_archive", "write_browser_auth"):
+            await to_thread(container.put_archive, "/root", archive.getvalue())
+        _browser_auth_payloads[cache_key] = payload
 
     async def _publish_browserd_host_port(
         self,

@@ -216,9 +216,7 @@ function MainApp() {
         {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
       </Route>
       <Route path="/p/:projectId/publish" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId">
-        {(params) => <Redirect to={`/p/${params.projectId}/chat`} />}
-      </Route>
+      <Route path="/p/:projectId" component={AgentBoardProjectPage} />
       <Route path="/agent-board/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
       <Route path="/agent-board/:projectId/:tab" component={AgentBoardProjectPage} />
       <Route path="/agent-board/:projectId" component={AgentBoardProjectPage} />

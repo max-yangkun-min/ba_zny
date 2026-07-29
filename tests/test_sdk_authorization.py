@@ -59,8 +59,11 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     assert CLIENT_ORIGIN in authorize.text
     assert "SDK User" in authorize.text
     assert "frame-ancestors 'none'" in authorize.headers["content-security-policy"]
+    assert "connect-src 'self'" in authorize.headers["content-security-policy"]
     assert '<form method="post">' in authorize.text
     assert '<form method="post" action=' not in authorize.text
+    assert "blade-sandbox-auth-token" in authorize.text
+    assert "new FormData(form)" in authorize.text
 
     confirmation_token = _confirmation_token(authorize.text)
     approved = sdk_client.post(
@@ -91,6 +94,30 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     )
     assert repeated.status_code == 400
     assert repeated.json() == {"detail": "invalid_or_expired_authorization"}
+
+    # 沙箱内置浏览器把 PAT 放在 API Origin 存储中，授权页用 Bearer 自举；
+    # 不依赖 host 级 Cookie，避免同 hostname 的其它预览端口收到凭据。
+    sdk_client.cookies.clear()
+    bearer_headers = {"Authorization": f"Bearer {payload['access_token']}"}
+    bearer_authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
+        headers=bearer_headers,
+    )
+    assert bearer_authorize.status_code == 200
+    assert "SDK User" in bearer_authorize.text
+    bearer_approved = sdk_client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            "confirmation_token": _confirmation_token(bearer_authorize.text),
+            "client_origin": CLIENT_ORIGIN,
+            "state": STATE,
+            "decision": "allow",
+        },
+        headers=bearer_headers,
+    )
+    assert bearer_approved.status_code == 200
+    assert '"status": "success"' in bearer_approved.text
 
 
 def test_sdk_authorization_rejects_bad_origin_and_supports_denial(
@@ -191,6 +218,9 @@ def test_sdk_authorization_login_navigation_preserves_proxy_prefix(
     assert response.status_code == 200
     assert 'new URL("../login", window.location.href)' in response.text
     assert 'loginUrl.searchParams.set("next", window.location.href)' in response.text
+    assert "blade-sandbox-auth-token" in response.text
+    assert 'Authorization: `Bearer ${sandboxToken}`' in response.text
+    assert 'credentials: "omit"' in response.text
 
 
 def test_sdk_authorization_store_consumes_once_across_threads(tmp_path: Path) -> None:

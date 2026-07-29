@@ -154,10 +154,12 @@ export async function resolveSessionFilePreviewTarget(
 
   const content = await res.text()
 
+  const type = resolveTextPreviewType(resolvedFileName)
   return {
-    type: resolveTextPreviewType(resolvedFileName),
+    type,
     content,
     title: resolvedFileName,
     key: filePath,
+    servePath: type === "html" ? filePath : undefined,
   }
 }

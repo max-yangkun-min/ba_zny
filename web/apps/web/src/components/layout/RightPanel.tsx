@@ -4,8 +4,6 @@ import {
   buildMessageContent,
   getSocket,
   publishedAppsApi,
-  type PreviewTarget,
-  resolveTextPreviewType,
   useChatStore,
   useCheckSkillFile,
   useSessionStore,
@@ -32,6 +30,7 @@ import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
 } from "./app-dev-board-project"
+import { buildProjectFileArtifact } from "./project-file-artifact"
 
 export interface ExtraTab {
   id: string
@@ -59,31 +58,6 @@ type AgentBoardProjectFileResponse = {
   path: string
   name: string
   content: string
-}
-
-function getFileNameFromPath(path: string) {
-  return path.split("/").filter(Boolean).at(-1) || path || "文件"
-}
-
-function buildProjectFileArtifactKey(projectId: number, filePath: string) {
-  return `agent-board-project:${projectId}:${filePath}`
-}
-
-function buildProjectFileArtifact(
-  projectId: number,
-  filePath: string,
-  content: string,
-  revision: number,
-  type?: PreviewTarget["type"],
-): PreviewTarget {
-  const title = getFileNameFromPath(filePath)
-  return {
-    type: type ?? resolveTextPreviewType(title),
-    content,
-    title,
-    key: buildProjectFileArtifactKey(projectId, filePath),
-    revision,
-  }
 }
 
 async function fetchAgentBoardProjectFileContent(projectId: number, filePath: string) {
@@ -374,7 +348,7 @@ export function RightPanel({
     const filePath = event.file_path?.trim()
     if (!projectId || !filePath) return
 
-    const artifactKey = buildProjectFileArtifactKey(projectId, filePath)
+    const artifactKey = filePath
     const opKey = [
       event.session_id,
       event.tool_call_id ?? "",
@@ -405,7 +379,7 @@ export function RightPanel({
       event.is_final !== false || event.action === "Write"
         ? undefined
         : "file"
-    const target = buildProjectFileArtifact(projectId, filePath, nextContent, Date.now(), previewType)
+    const target = buildProjectFileArtifact(filePath, nextContent, Date.now(), previewType)
     const uiStore = useUiStore.getState()
     if (uiStore.rightPanelAutoJump) {
       uiStore.clearRightPanelTabUnread("files")

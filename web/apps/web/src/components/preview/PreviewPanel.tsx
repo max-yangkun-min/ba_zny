@@ -43,6 +43,10 @@ function getArtifactId(target: PreviewTarget) {
   return target.key ?? target.title ?? target.type
 }
 
+export function getHtmlServePath(target: PreviewTarget) {
+  return target.servePath
+}
+
 function getDefaultTextArtifactState(target: PreviewTarget): TextArtifactDraftState {
   return {
     draftContent: target.content,
@@ -115,7 +119,8 @@ function PreviewContent({
         return (
           <HtmlPreview
             content={target.content}
-            filePath={target.key}
+            filePath={getHtmlServePath(target)}
+            fileKey={target.key}
             title={target.title}
           />
         )

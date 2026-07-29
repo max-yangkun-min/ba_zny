@@ -315,6 +315,51 @@ RUN mkdir -p /opt/blade/dotnet-home \
  && chmod -R a+rX /opt/blade/nuget /opt/blade/dotnet-home \
  && minimax-docx --help >/dev/null
 
+# ---- PocketBase 单文件后端（供 app-dev solution 给生成应用加后端能力）----------
+# 数据表 / 账号登录 / 文件存储 / 实时订阅 / admin 后台，一个可执行文件。
+# 烘焙进镜像（离线环境不允许运行期下载）；智能体按 app-dev 的 pocketbase skill 使用。
+# 多架构 + 固定 SHA256 校验；下载源可用 --build-arg 覆盖为内网镜像。
+ARG TARGETARCH
+ARG POCKETBASE_VERSION=0.39.7
+ARG POCKETBASE_DOWNLOAD_BASE=https://github.com/pocketbase/pocketbase/releases/download
+ARG POCKETBASE_SDK_VERSION=0.27.0
+ARG POCKETBASE_SDK_SHA256=de8a2656810af9cb95a9a73314a8222f6723dea2845b2c85beb0df638c7f86be
+# 各架构 zip 的 SHA256（v0.39.7），构建时校验，防投毒/损坏
+ARG POCKETBASE_SHA256_AMD64=0fe09a4e1a8f6e5b53d206c2e6b94a5812febcb43082d66d69bc8ba4d8e8429c
+ARG POCKETBASE_SHA256_ARM64=ff6296e90bb5545592c5696e9d591fa4570fbdf31aaec58b51c70ce7d15f581d
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: pocketbase $(date -Is)"; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in \
+        amd64) expected="${POCKETBASE_SHA256_AMD64}" ;; \
+        arm64) expected="${POCKETBASE_SHA256_ARM64}" ;; \
+        *) echo "unsupported arch for pocketbase: $arch" >&2; exit 1 ;; \
+    esac; \
+    url="${POCKETBASE_DOWNLOAD_BASE}/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_${arch}.zip"; \
+    curl -fsSL "$url" -o /tmp/pocketbase.zip; \
+    echo "${expected}  /tmp/pocketbase.zip" | sha256sum -c -; \
+    unzip -q -o /tmp/pocketbase.zip pocketbase -d /usr/local/bin; \
+    chmod +x /usr/local/bin/pocketbase; \
+    rm -f /tmp/pocketbase.zip; \
+    pocketbase --version; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: pocketbase $(date -Is) elapsed=$((step_end - step_start))s"
+
+# PocketBase 前端 SDK 固定版本烘焙为本地 npm tarball；应用只从这个制品安装，
+# 运行期无需访问 npm registry，也不会因 latest 漂移。
+RUN set -e; \
+    sdk_dir=/opt/blade/offline-npm; \
+    sdk_file="${sdk_dir}/pocketbase-${POCKETBASE_SDK_VERSION}.tgz"; \
+    mkdir -p "$sdk_dir" /usr/local/share/licenses/pocketbase-sdk; \
+    curl -fsSL \
+        "${NPM_CONFIG_REGISTRY%/}/pocketbase/-/pocketbase-${POCKETBASE_SDK_VERSION}.tgz" \
+        -o "$sdk_file"; \
+    echo "${POCKETBASE_SDK_SHA256}  ${sdk_file}" | sha256sum -c -; \
+    tar -xOf "$sdk_file" package/LICENSE.md \
+        > /usr/local/share/licenses/pocketbase-sdk/LICENSE.md; \
+    chmod -R a+rX "$sdk_dir" /usr/local/share/licenses/pocketbase-sdk
+
 WORKDIR /root
 
 CMD ["sleep", "infinity"]

@@ -11,7 +11,10 @@ import { BRIDGE_SCRIPT_BODY, injectHtmlSelectionBridge } from "./html-selection-
 
 interface Props {
   content: string
+  /** Real workspace path eligible for loading through the active session's /serve endpoint. */
   filePath?: string
+  /** Stable file identity used by element-selection context even when content is only in memory. */
+  fileKey?: string
   title?: string
 }
 
@@ -65,7 +68,7 @@ function injectBridgeViaContentWindow(
   }
 }
 
-export function HtmlPreview({ content, filePath, title }: Props) {
+export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title }: Props) {
   const [showSource, setShowSource] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [iframeReady, setIframeReady] = useState(false)
@@ -73,7 +76,7 @@ export function HtmlPreview({ content, filePath, title }: Props) {
   const requestIdRef = useRef<string | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
-  const fileKey = getFileKey(filePath, title)
+  const fileKey = getFileKey(explicitFileKey ?? filePath, title)
 
   const contentRevision = useMemo(() => content.length, [content])
 
