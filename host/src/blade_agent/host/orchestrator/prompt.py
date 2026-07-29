@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
-from blade_agent.host.sessions.modes import ModeSpec
+from blade_agent.host.sessions.modes import ModeId, ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import (
     GENERAL_CHAT_SOLUTION_ID,
@@ -128,12 +128,6 @@ Today's date is {date}.
 
 IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.
 </system-reminder>"""
-
-_ASK_USER_QUESTION_HINT = """\
-## 用户交互规则
-
-**询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，\
-都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。"""
 
 _COMPACTION_ARCHIVE_HINT = """\
 ## 历史压缩归档
@@ -281,6 +275,7 @@ class PromptBuilder:
         sandbox_ports: Sequence[PortMapping | dict[str, Any]] = (),
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        is_child_agent: bool = False,
     ) -> PromptBuildResult:
         role = (
             solution.role(biz_role_id) if solution is not None and biz_role_id else None
@@ -324,6 +319,7 @@ class PromptBuilder:
                     mode_id=mode.id.value,
                     mode_name=mode.title,
                     sandbox_ports=self._normalize_sandbox_ports(sandbox_ports),
+                    is_child_agent=is_child_agent,
                 ),
             )
             if has_solution_prompt
@@ -350,7 +346,8 @@ class PromptBuilder:
                 session_skill_root=session_skill_root,
                 session_skill_display_root=session_skill_display_root,
             ),
-            _ASK_USER_QUESTION_HINT if not headless else None,
+            # 询问用户必须用 AskUserQuestion 的约束已在 base_prompt 内声明，
+            # 不再单独重复一段（root 走 DEFAULT_BASE_PROMPT，child 走 child base）。
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(
@@ -370,7 +367,11 @@ class PromptBuilder:
             self._build_env_keys_hint(available_env_keys),
             self._build_headless_constraint(output_schema) if headless else None,
             self._build_date_reminder(today),
-            _build_solution_app_ui_protocol(solution),
+            (
+                _build_solution_app_ui_protocol(solution, mode)
+                if not is_child_agent
+                else None
+            ),
         )
         user_message_injections = tuple(
             part
@@ -1010,11 +1011,11 @@ _SOLUTION_APP_UI_PROTOCOL = """\
 ## `.ui/state.json` — 进度面板协议（必须遵守）
 
 你的工作界面上方有一个**进度面板**（pipeline）和**关键信息面板**（meta），它们的数据来源是你写入的 `.ui/state.json` 文件。\
-**你必须通过 write_file 工具维护这个文件，否则用户看不到任何进度。**
+**你必须通过 `Write` 工具维护这个文件，否则用户看不到任何进度。**
 
 ### 何时写入
 
-1. **首次写入**：收到用户消息后、开始任何工作之前，**立刻**用 write_file 写入初始状态（全部 pending）
+1. **首次写入**：收到用户消息后、开始任何工作之前，**立刻**用 `Write` 写入初始状态（全部 pending）
 2. **每一步开始时**：把当前步骤标为 `active`
 3. **每一步完成时**：把当前步骤标为 `done`
 4. **获得关键信息时**：立刻更新 `meta`（如解析出关键数据后马上写入）
@@ -1022,7 +1023,7 @@ _SOLUTION_APP_UI_PROTOCOL = """\
 
 ### 文件路径与写入方式
 
-用 write_file 写入路径 `.ui/state.json`（相对于 workspace 根目录）。
+用 `Write` 写入路径 `.ui/state.json`（相对于 workspace 根目录）。
 
 ### 文件结构
 
@@ -1048,9 +1049,16 @@ _SOLUTION_APP_UI_PROTOCOL = """\
 - 这是你与用户界面之间的唯一通信渠道，比对话消息更直观"""
 
 
-def _build_solution_app_ui_protocol(solution: Solution | None) -> str | None:
+def _build_solution_app_ui_protocol(
+    solution: Solution | None, mode: ModeSpec
+) -> str | None:
     if solution is None:
         return None
     if solution.layout_type != "solution-app":
+        return None
+    # 该协议要求用 Write 写入 `.ui/state.json`，但规划模式只允许写 PLAN.yaml
+    # （见 file_ops.validate_planning_write_path），注入后规划回合必然产生被拒的写调用。
+    # 因此仅在执行模式注入。
+    if mode.id != ModeId.EXECUTING:
         return None
     return _SOLUTION_APP_UI_PROTOCOL

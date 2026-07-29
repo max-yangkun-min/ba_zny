@@ -11,7 +11,7 @@ def test_render_injects_expected_context() -> None:
         (
             "{{ workspace_dir }}|{{ current_date }}|{{ user.email }}|{{ user.name }}|"
             "{{ session.id }}|{{ solution.id }}|{{ solution.name }}|"
-            "{{ solution.version }}|{{ mode.id }}|{{ mode.name }}"
+            "{{ solution.version }}|{{ mode.id }}|{{ mode.name }}|{{ agent.is_child }}"
         ),
         name="test-template",
     )
@@ -34,7 +34,7 @@ def test_render_injects_expected_context() -> None:
 
     assert result == (
         "/tmp/work|2026-05-06|user@example.com|User|sess-1|"
-        "default|Default|0.1.0|executing|Executing"
+        "default|Default|0.1.0|executing|Executing|False"
     )
 
 

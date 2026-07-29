@@ -480,15 +480,8 @@ class FileToolProvider:
                     "PDF（.pdf）、Word（.docx/.doc）、PowerPoint（.pptx/.ppt）和 Excel（.xlsx/.xls/.xlsb）。"
                     "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
                     "文档类型（PDF/Word/PowerPoint/Excel）为只读，不可通过 Edit 修改。"
-                    "较大的文本或结构化文件不会直接返回正文；Read 会返回有限样例，"
-                    "并引导使用 rg、jq 或 DuckDB 按需查询，"
-                    "不要通过 offset/limit 反复分页搬运全文。"
-                    "较大的 Word/PowerPoint/Excel 会返回 OfficeCLI 结构概览和查询指引；"
-                    "扫描 PDF 默认返回概览，只有指定 pages 时才按页返回有限图片。"
-                    "对 PDF/Word/PowerPoint/Excel 等文档类文件，limit 无效（内部自动截断）；"
-                    "PDF 使用 pages；小型 Office 文档直接返回完整内容；"
-                    "大型或复杂 Office 文档优先返回 OfficeCLI 指引，"
-                    "需要 SQL 聚合或跨数据源关联时再使用 DuckDB。"
+                    # 大文件的分页/OfficeCLI/DuckDB 处理方式由系统提示的 <tool-guidance> 与
+                    # offset/limit/pages 参数说明统一承载，此处不再重复。
                 ),
                 parameters={
                     "type": "object",
