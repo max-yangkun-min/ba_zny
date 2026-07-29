@@ -152,6 +152,8 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **Headless 干活模式**是 `chat:send` 的请求级选项（`headless=true` + 可选 `output_schema`），正交于 mode/solution、复用 executing：host 在 `_run_chat` 统一装配——注入 per-request `submit_result` 工具（入参 = `output_schema` 合并强制的 `err_msg`，无 schema 时为 `result`+`err_msg`）、裁剪 `builtin:AskUserQuestion`/`fork:Agent`、自动审批、清空 `pause_on_tools`、追加提示词约束；智能体调用 `submit_result` 即终止（core 的 `terminal_tools`），最终结构化结果经 `chat:end.result` 下发。两端 SDK 用 `client.headless.run(prompt, schema?)`。注意：headless 会自动审批 Bash/File 等工具，只应对可信会话开放。
 - **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
+- **PR 规模：目标 ≤ 8 个变更文件**，超过 20 个先考虑拆分。文件数是 review 意见数最强的预测变量（1–2 文件 1.60 条 → 20–49 文件 7.59 条 → 50+ 文件 12.97 条）。**按可交付的用户价值拆，不要按架构层拆** —— 按层拆会制造"另一层没跟上"的问题
+- **PR 描述里写明"本 PR 不做什么"**：未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"
 
 ### Git 操作与提交信息
 
@@ -206,6 +208,10 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 ## 需求与设计工作流
 
 实现新功能时，遵循以下结构化工作流：
+
+### 0. 改动前的覆盖面自查
+
+**做任何 feature 改动前，先阅读 `.claude/skills/coverage-scan/SKILL.md`。**
 
 ### 1. 需求分析
 收到新需求时，先澄清问题和需求，再进行实现。

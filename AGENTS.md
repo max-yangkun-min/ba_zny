@@ -2,6 +2,8 @@
 
 This file provides guidance to AI coding agents when working with code in this repository.
 
+> `CLAUDE.md` 是项目约定的唯一来源，本文件与它保持一致；冲突时以 `CLAUDE.md` 为准。
+
 ## 项目状态
 
 本项目已经发布，但不要默认要求设计与实现支持向前兼容。任何向前兼容需求（包括历史数据、历史会话、旧接口、旧配置和旧行为）都必须先与用户明确确认是否需要支持；未经确认时，不要为可能无人使用的历史场景保留兼容逻辑或引入冗余代码。用户确认需要兼容后，尽量避免通过新增环境变量来实现功能或控制行为，因为这会增加部署成本，且部分既有部署无法人工调整配置；优先采用只需升级最终镜像版本即可生效的方案。
@@ -24,9 +26,9 @@ SDK 与 Server 的兼容性只保留 `1.1.1` 这一次破坏性变更规则：Se
 - 新增跨层机制前，先确认它解决的是平台必须保证的不变量，而不是试图保证某一种智能体工作方式或业务结果。
 - 如果一项选择会显著影响架构、产品边界、安全或数据语义，且无法从现有需求可靠判断，应先与用户讨论并确认边界，不要直接堆叠代码或补丁；普通实现细节应自行作出合理判断并继续推进。
 
-### 当前优先级（2026-04-08 周）
+### 当前优先级
 
-- **Mode + SessionTemplate 架构重构收尾**是本周最重要的功能：完成测试修复、CI 行数检查、`template_id`/`mode_change` 事件链路和相关文档更新
+以 `CLAUDE.md` 的「当前优先级」为准。
 
 ## 常用命令
 
@@ -94,7 +96,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `execution/`: `LocalExecutionRuntime` 实现 CommandRunner + FileSystem + SkillRunner，含 SandboxProvider、BackgroundManager
 - `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）; 历史存储 + 上下文构建 + `SessionTemplate` + `ModeSpec`
 - `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
-- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）
+- `skills/`: `SkillRegistry`（本地 Catalog + Blade Hub 搜索/下载）、`SkillUseService`
 - `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
 - `orchestrator/`: `ChatOrchestrator`（聊天编排）、`PromptBuilder`（固定顺序提示词构建）
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
@@ -130,7 +132,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `configs/` 目录未纳入 git（仅 `configs/oauth_config.yaml` 被 gitignore，但整个目录从未 track）；在 git worktree 中需手动 symlink：`ln -s <主仓库>/configs <worktree>/configs`
 - Hatchling 作为 Python build backend
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
-- **`SessionTemplate` 已废弃**：仅保留现有 `vibe_coding` / `ship_attack` 两个条目用于兼容历史会话；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
+- **`SessionTemplate` 已废弃**：仅保留 `ship_attack` 条目（历史 `vibe_coding` 会话不再受支持）；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **前端（web/ 全部代码）禁止使用原生 `fetch` 调用后端 API**：必须使用 `@blade-hq/agent-kit/react` 的 `apiFetch` / `apiFetchResponse`，它会自动携带 bearer token。原生 `fetch` 只靠浏览器 cookie，当 token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，导致 403/404（线上曾因此出现项目创建、导出、删除接连失败，删除失败还导致用户反复新建同名项目）。唯一例外是非 blade-agent 的外部请求（如 `probePort` 探测服务端口）
@@ -141,7 +143,12 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **PyArmor 加密源码单文件不超过 1500 行（pre-commit 强制检查）**：Release 构建只加密 `core/src/`、`host/src/`，试用版无法处理大文件。测试与其他不加密目录不受此限制；加密源码超过时需拆分到辅助模块
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
 - **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。
+- **`host/tool_host/` 下禁止直接 IO/进程调用**：路径解析走 `host/paths.py` 的 `resolve_tool_path()`，文件读写走 `ctx.runtime.file_system`，命令执行走 `ctx.runtime.command_runner`
+- **React 前端禁止滥用 `useEffect` 和 `useRef`**：派生状态用 `useMemo`，数据获取用 `useQuery`，状态管理用 Zustand
+- **Zustand selector 禁止在组件中返回新对象/数组**：拆成多个原子 selector 或用 `useShallow`
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
+- **PR 规模：目标 ≤ 8 个变更文件**，超过 20 个先考虑拆分。文件数是 review 意见数最强的预测变量（1–2 文件 1.60 条 → 20–49 文件 7.59 条 → 50+ 文件 12.97 条）。**按可交付的用户价值拆，不要按架构层拆** —— 按层拆会制造"另一层没跟上"的问题
+- **PR 描述里写明"本 PR 不做什么"**：未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"
 
 ### Git 操作与提交信息
 
@@ -155,8 +162,8 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 
 **Git 操作策略：**
 - **无需许可**: 只读操作如 `git status`, `git diff`, `git log`, `git show` 等
-- **需要用户明确指示**: 写操作如 `git add`, `git commit`, `git push`, `git merge`, `git rebase` 等
-- 不要自动执行任何 git 写操作
+- **可自行执行**: `git add` / `git commit`——完成一个阶段性、已验证的改动后自行提交；提交前确认不在 main 分支
+- **需要用户明确指示**: `git push`、`git merge`、`git rebase`、`git reset --hard`、打 tag 等一切影响远端或改写历史的操作
 - GitHub PR 描述使用 `gh pr create/edit --body-file`（或 heredoc）而非 `--body "...\n..."`，避免换行符转义问题
 - 如果 PR 对应某个 issue，在 PR 描述开头加 `Closes #<issue号>`，PR 合并时 GitHub 会自动关闭该 issue
 - 开发过程中发现 bug 或问题但不便立刻修复时，通过 `gh issue create` 提 issue 记录，不要忽略
@@ -166,7 +173,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **提交信息主体采用中文**，前缀保持英文
 - **PR 标题和描述同样使用中文**
 - 首字母小写
-- **完成功能/任务时，自动生成提交信息（仅生成文本，不要执行 git commit 命令）**
+- **完成功能/任务时，按上述 Git 操作策略自行 commit（但不 push）**
 - **提交描述规则：**
   - 小改动不写描述，避免描述变更细节
   - 仅当摘要行不足以传达完整上下文时才添加描述
@@ -195,6 +202,10 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 ## 需求与设计工作流
 
 实现新功能时，遵循以下结构化工作流：
+
+### 0. 改动前的覆盖面自查
+
+**做任何 feature 改动前，先阅读 `.claude/skills/coverage-scan/SKILL.md`。**
 
 ### 1. 需求分析
 收到新需求时，先澄清问题和需求，再进行实现。
