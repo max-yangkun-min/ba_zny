@@ -453,35 +453,45 @@ async def _start_run_background(
                     room=status_room(session_id),
                 )
         finally:
-            if workspace_lock is not None:
-                workspace_lock.release()
-            get_background_sessions().pop(session_id, None)
-            current = get_agent_board_store().get_task_run(run.id)
-            if current is None:
-                return
-            if interrupted and current.state != AgentBoardTaskRunState.STOPPING:
-                return
-            if current.state == AgentBoardTaskRunState.STOPPING:
+            try:
+                get_background_sessions().pop(session_id, None)
+                current = get_agent_board_store().get_task_run(run.id)
+                if current is None:
+                    return
+                if (
+                    interrupted
+                    and current.state != AgentBoardTaskRunState.STOPPING
+                ):
+                    return
+                if current.state == AgentBoardTaskRunState.STOPPING:
+                    await _settle_run(
+                        current,
+                        AgentBoardTaskRunState.STOPPED,
+                        description="智能体任务已停止，可能保留部分修改",
+                    )
+                    return
+                if handoff_ready:
+                    await _settle_successful_run(
+                        current,
+                        workspace=task_workspace,
+                        runtime=runtime,
+                        engine=engine,
+                    )
+                    return
                 await _settle_run(
                     current,
-                    AgentBoardTaskRunState.STOPPED,
-                    description="智能体任务已停止，可能保留部分修改",
+                    AgentBoardTaskRunState.FAILED,
+                    description="智能体任务执行失败",
+                    error=str(failure or "智能体任务执行失败"),
                 )
-                return
-            if handoff_ready:
-                await _settle_successful_run(
-                    current,
-                    workspace=task_workspace,
-                    runtime=runtime,
-                    engine=engine,
-                )
-                return
-            await _settle_run(
-                current,
-                AgentBoardTaskRunState.FAILED,
-                description="智能体任务执行失败",
-                error=str(failure or "智能体任务执行失败"),
-            )
+            finally:
+                if workspace_lock is not None:
+                    # 释放前先停掉本会话残留的后台进程：成功路径的 settle
+                    # 会停，但失败/停止路径不会（停止路径在 _run 结束后才停），
+                    # 不拦住的话下一个任务拿到锁时旧进程可能还在写共享目录。
+                    with suppress(Exception):
+                        await engine.stop_all_background_tasks(session_id)
+                    workspace_lock.release()
 
     background = asyncio.create_task(
         _run(),

@@ -915,7 +915,7 @@ async def test_shared_workspace_runs_are_serialized(
 
     active = 0
     max_active = 0
-    chat_count = 0
+    events: list[str] = []
 
     class FakeEngine:
         @staticmethod
@@ -923,10 +923,12 @@ async def test_shared_workspace_runs_are_serialized(
             return None
 
         @staticmethod
-        async def chat(*_args: object, **_kwargs: object) -> SimpleNamespace:
-            nonlocal active, max_active, chat_count
+        async def chat(
+            session_id: str, *_args: object, **_kwargs: object
+        ) -> SimpleNamespace:
+            nonlocal active, max_active
             active += 1
-            chat_count += 1
+            events.append(f"chat:{session_id}")
             max_active = max(max_active, active)
             await asyncio.sleep(0.01)
             active -= 1
@@ -935,6 +937,10 @@ async def test_shared_workspace_runs_are_serialized(
                 finish_reason="terminal_tool",
                 status="completed",
             )
+
+        @staticmethod
+        async def stop_all_background_tasks(session_id: str) -> None:
+            events.append(f"bg_stop:{session_id}")
 
     async def fake_load_run_workspace(*_args: object, **_kwargs: object):
         return TaskWorkspace(
@@ -992,5 +998,11 @@ async def test_shared_workspace_runs_are_serialized(
 
     await asyncio.gather(*background_sessions.values())
 
-    assert chat_count == 2
     assert max_active == 1
+    # 串行且释放锁前先停后台进程：前一个任务 bg_stop 必须先于下一个 chat。
+    assert events == [
+        "chat:serial-session-0",
+        "bg_stop:serial-session-0",
+        "chat:serial-session-1",
+        "bg_stop:serial-session-1",
+    ]
