@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { useLocation } from "wouter"
+import { factoryProjectPath } from "@/lib/factory-project-navigation"
 
 const API = "/api/agent-board"
 
@@ -576,7 +577,7 @@ export function AgentBoardPage() {
                     key={project.id}
                     type="button"
                     className="group flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
-                    onClick={() => navigate(`/p/${project.id}/chat`)}
+                    onClick={() => navigate(factoryProjectPath(project.id))}
                   >
                     <div className="mb-4 flex w-full items-center justify-between">
                       <span className={`grid h-10 w-10 place-items-center rounded-full text-sm font-extrabold ${color}`}>

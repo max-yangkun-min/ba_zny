@@ -17,6 +17,7 @@ import {
   FactoryWorkspaceSidebar,
 } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { factoryProjectSessionPath } from "@/lib/factory-project-navigation"
 import {
   apiFetchResponse,
   getSocket,
@@ -40,10 +41,13 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Bot,
+  CalendarDays,
   Check,
   ChevronRight,
   Code2,
+  Copy,
   Files,
+  FolderGit2,
   GitBranch,
   RefreshCw,
   LayoutGrid,
@@ -74,6 +78,11 @@ import {
   type AgentBoardDirEntry,
 } from "./agent-board-api"
 import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
+import {
+  buildProjectHomeStats,
+  getRepositoryState,
+  requireProjectHomeResponse,
+} from "./project-home-model"
 
 // ── Types & API ────────────────────────────────────────────────────────────
 
@@ -137,6 +146,7 @@ interface AgentBoardGitChange {
 
 interface AgentBoardGitStatus {
   is_git: boolean
+  supports_worktree?: boolean
   has_project_repo: boolean
   project_repo: string
   branch: string
@@ -160,7 +170,7 @@ async function fetchProject(id: string): Promise<AgentBoardProject> {
 
 async function fetchProjectSessions(projectId: string): Promise<AgentBoardSession[]> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
-  if (!resp.ok) return []
+  requireProjectHomeResponse(resp.ok, "项目对话加载失败")
   return resp.json()
 }
 
@@ -175,7 +185,7 @@ async function updateProjectName(project: AgentBoardProject, name: string): Prom
 
 async function fetchBoardTasks(projectId: string): Promise<AgentBoardBoardTask[]> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
-  if (!resp.ok) return []
+  requireProjectHomeResponse(resp.ok, "项目任务加载失败")
   return resp.json()
 }
 
@@ -193,7 +203,7 @@ async function updateBoardTask(projectId: string, taskId: number, payload: Recor
 
 async function fetchProjectPublishedApps(projectId: string): Promise<PublishedApp[]> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/published-apps`)
-  if (!resp.ok) return []
+  requireProjectHomeResponse(resp.ok, "项目发布状态加载失败")
   const data: { items: PublishedApp[] } = await resp.json()
   return data.items
 }
@@ -349,6 +359,7 @@ export function AgentBoardProjectPage() {
   const [, paramsProjectGit] = useRoute("/p/:projectId/git")
   const [, paramsProjectFiles] = useRoute("/p/:projectId/files")
   const [, paramsProjectPublish] = useRoute("/p/:projectId/publish")
+  const [, paramsProjectHome] = useRoute("/p/:projectId")
   const [, paramsWithSession] = useRoute("/agent-board/:projectId/chat/:sessionId")
   const [, paramsWithTab] = useRoute("/agent-board/:projectId/:tab")
   const [, paramsBase] = useRoute("/agent-board/:projectId")
@@ -363,6 +374,7 @@ export function AgentBoardProjectPage() {
     paramsProjectGit?.projectId ??
     paramsProjectFiles?.projectId ??
     paramsProjectPublish?.projectId ??
+    paramsProjectHome?.projectId ??
     paramsWithSession?.projectId ??
     paramsWithTab?.projectId ??
     paramsBase?.projectId ??
@@ -389,6 +401,7 @@ export function AgentBoardProjectPage() {
   const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
   const chatFocus = searchParams.get("focus") === "start" ? "start" : null
   const chatTurnId = searchParams.get("turn") || null
+  const isProjectHome = Boolean(paramsProjectHome)
   const isCanonicalProjectRoute = Boolean(
     paramsProjectTask ||
       paramsProjectTasks ||
@@ -396,7 +409,8 @@ export function AgentBoardProjectPage() {
       paramsProjectChat ||
       paramsProjectGit ||
       paramsProjectFiles ||
-      paramsProjectPublish,
+      paramsProjectPublish ||
+      paramsProjectHome,
   )
 
   const projectQuery = useQuery({
@@ -487,6 +501,10 @@ export function AgentBoardProjectPage() {
           workspaceInitialTab={workspaceInitialTab}
           initialTaskId={routeTaskId}
           initialBoardView={initialBoardView}
+          projectHome={isProjectHome}
+          gitStatus={headerGit}
+          gitStatusLoading={headerGitQuery.isLoading}
+          gitStatusError={headerGitQuery.isError}
           onProjectNameChange={handleProjectNameChange}
           onSessionChange={(sid, options) =>
             navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
@@ -645,6 +663,10 @@ function ChatPanel({
   workspaceInitialTab,
   initialTaskId,
   initialBoardView,
+  projectHome = false,
+  gitStatus,
+  gitStatusLoading = false,
+  gitStatusError = false,
   onProjectNameChange,
   onSessionChange,
 }: {
@@ -656,6 +678,10 @@ function ChatPanel({
   workspaceInitialTab?: string
   initialTaskId?: number | null
   initialBoardView?: "board" | "list"
+  projectHome?: boolean
+  gitStatus?: AgentBoardGitStatus
+  gitStatusLoading?: boolean
+  gitStatusError?: boolean
   onProjectNameChange?: (name: string) => Promise<void>
   onSessionChange: (sessionId: string, options?: { focus?: "start" }) => void
 }) {
@@ -674,10 +700,12 @@ function ChatPanel({
   const effectiveShowRightPanel = showRightPanel && !isCompactScreen && !isMobile
   const compactShowingRightPanel = isCompactScreen && !isMobile && showRightPanel
   useEffect(() => {
-    if (urlSessionId) {
+    if (projectHome) {
+      setActiveSessionIdRaw(null)
+    } else if (urlSessionId) {
       setActiveSessionIdRaw(urlSessionId)
     }
-  }, [urlSessionId])
+  }, [projectHome, urlSessionId])
   useEffect(() => {
     if (isCompactScreen || isMobile) {
       setShowLeftPanel(false)
@@ -722,6 +750,11 @@ function ChatPanel({
     queryFn: () => fetchBoardTasks(projectId),
     enabled: !!projectId,
     refetchInterval: 10_000,
+  })
+  const publishedAppsQuery = useQuery({
+    queryKey: ["agent-board", "published-apps", projectId],
+    queryFn: () => fetchProjectPublishedApps(projectId),
+    enabled: projectHome && !!projectId,
   })
 
   useEffect(() => {
@@ -784,7 +817,9 @@ function ChatPanel({
     if (!linkedWorkerSession) return managerSessions
     return [linkedWorkerSession, ...managerSessions]
   }, [sessionsQuery.data, urlSessionId])
-  const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
+  const activeSession = projectHome
+    ? null
+    : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
   useEffect(() => {
     if (mobileOpeningSessionId && activeSession?.session_id === mobileOpeningSessionId) {
       setMobileOpeningSessionId(null)
@@ -1125,26 +1160,48 @@ function ChatPanel({
           >
             {factorySidebar}
           </MobileFactoryPanelDrawer>
-          <MobileFactoryPanelDrawer
-            open={showRightPanel}
-            onOpenChange={setShowRightPanel}
-            side="right"
-            title="项目内容"
-          >
-            <RightPanel
-              extraTabs={factoryExtraTabs}
-              showAppDevBoard={false}
-              sessionId={activeSession?.session_id ?? null}
-              compactLayout
-              workspaceMode
-              workspaceInitialTab={workspaceTabRequest.tab}
-              workspaceTabActivationId={workspaceTabRequest.activationId}
-            />
-          </MobileFactoryPanelDrawer>
+          {!projectHome ? (
+            <MobileFactoryPanelDrawer
+              open={showRightPanel}
+              onOpenChange={setShowRightPanel}
+              side="right"
+              title="项目内容"
+            >
+              <RightPanel
+                extraTabs={factoryExtraTabs}
+                showAppDevBoard={false}
+                sessionId={activeSession?.session_id ?? null}
+                compactLayout
+                workspaceMode
+                workspaceInitialTab={workspaceTabRequest.tab}
+                workspaceTabActivationId={workspaceTabRequest.activationId}
+              />
+            </MobileFactoryPanelDrawer>
+          ) : null}
         </>
       ) : null}
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      {projectHome && project ? (
+        <ProjectOverview
+          project={project}
+          sessions={sessions}
+          sessionsLoading={sessionsQuery.isLoading}
+          sessionsError={sessionsQuery.isError}
+          tasks={boardTasks}
+          tasksLoading={boardTasksQuery.isLoading}
+          tasksError={boardTasksQuery.isError}
+          publishedApps={publishedAppsQuery.data ?? []}
+          publishedAppsLoading={publishedAppsQuery.isLoading}
+          publishedAppsError={publishedAppsQuery.isError}
+          gitStatus={gitStatus}
+          gitStatusLoading={gitStatusLoading}
+          gitStatusError={gitStatusError}
+          creatingConversation={Boolean(creatingType)}
+          onCreateConversation={(workspaceMode) => createConversation(projectId, workspaceMode)}
+          onOpenSidebar={() => setShowLeftPanel(true)}
+        />
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {isCompactScreen && !isMobile ? (
           <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
             <select
@@ -1246,8 +1303,407 @@ function ChatPanel({
             </>
           ) : null}
         </PanelGroup>
-      </div>
+        </div>
+      )}
     </div>
+  )
+}
+
+function ProjectOverview({
+  project,
+  sessions,
+  sessionsLoading,
+  sessionsError,
+  tasks,
+  tasksLoading,
+  tasksError,
+  publishedApps,
+  publishedAppsLoading,
+  publishedAppsError,
+  gitStatus,
+  gitStatusLoading,
+  gitStatusError,
+  creatingConversation,
+  onCreateConversation,
+  onOpenSidebar,
+}: {
+  project: AgentBoardProject
+  sessions: AgentBoardSession[]
+  sessionsLoading: boolean
+  sessionsError: boolean
+  tasks: AgentBoardBoardTask[]
+  tasksLoading: boolean
+  tasksError: boolean
+  publishedApps: PublishedApp[]
+  publishedAppsLoading: boolean
+  publishedAppsError: boolean
+  gitStatus?: AgentBoardGitStatus
+  gitStatusLoading: boolean
+  gitStatusError: boolean
+  creatingConversation: boolean
+  onCreateConversation: (
+    workspaceMode: "shared_workspace" | "git_worktree",
+  ) => Promise<void>
+  onOpenSidebar: () => void
+}) {
+  const [, navigate] = useLocation()
+  const [showWorkspaceChoice, setShowWorkspaceChoice] = useState(false)
+  const stats = buildProjectHomeStats({
+    sessions,
+    tasks,
+    publishedApps,
+    gitChanges: gitStatus?.changes ?? [],
+  })
+  const repositoryState = getRepositoryState({
+    loading: gitStatusLoading,
+    error: gitStatusError,
+    isGit: gitStatus?.is_git,
+    hasRemote: gitStatus?.has_project_repo,
+  })
+  const latestSession = [...sessions].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+  )[0]
+
+  const startConversation = async (
+    workspaceMode: "shared_workspace" | "git_worktree",
+  ) => {
+    try {
+      await onCreateConversation(workspaceMode)
+      setShowWorkspaceChoice(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "创建对话失败，请重试")
+    }
+  }
+
+  const requestConversation = () => {
+    if (gitStatusLoading) return
+    if (gitStatusError) {
+      toast.error("项目状态暂时无法读取，请稍后重试")
+      return
+    }
+    if (gitStatus?.is_git && gitStatus.supports_worktree !== false) {
+      setShowWorkspaceChoice(true)
+      return
+    }
+    void startConversation("shared_workspace")
+  }
+
+  const openLatestConversation = () => {
+    if (sessionsLoading || sessionsError) return
+    if (!latestSession) {
+      requestConversation()
+      return
+    }
+    navigate(
+      factoryProjectSessionPath(project.id, latestSession.session_id, {
+        focus: "start",
+      }),
+    )
+  }
+
+  const copyRepositoryUrl = async () => {
+    const url = gitStatus?.remote_url?.trim()
+    if (!url) return
+    try {
+      await navigator.clipboard.writeText(url)
+      toast.success("Git 地址已复制")
+    } catch {
+      toast.error("复制失败，请手动选择地址")
+    }
+  }
+
+  return (
+    <main className="min-w-0 flex-1 overflow-y-auto bg-[hsl(var(--background))]">
+      <div className="mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
+        <section className="relative overflow-hidden rounded-3xl border border-blue-200/70 bg-gradient-to-br from-blue-50 via-white to-violet-50 p-6 shadow-sm dark:border-blue-900/60 dark:from-blue-950/45 dark:via-[hsl(var(--card))] dark:to-violet-950/35 sm:p-8">
+          <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-blue-300/20 blur-3xl" />
+          <div className="relative">
+            <div className="mb-5 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={onOpenSidebar}
+                className="grid h-10 w-10 place-items-center rounded-xl border border-blue-200/70 bg-white/80 text-blue-700 shadow-sm min-[1025px]:hidden dark:border-blue-800 dark:bg-blue-950/70 dark:text-blue-200"
+                aria-label="打开项目列表"
+                title="打开项目列表"
+              >
+                <PanelLeft size={18} />
+              </button>
+              <span className="rounded-full border border-blue-200/70 bg-white/70 px-3 py-1 text-xs font-semibold text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+                项目首页
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+              <div className="min-w-0">
+                <div className="mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-blue-600 text-2xl font-bold text-white shadow-lg shadow-blue-600/20">
+                  {Array.from(project.name.trim())[0] ?? "项"}
+                </div>
+                <h1 className="break-words text-3xl font-bold tracking-tight text-[hsl(var(--foreground))] sm:text-4xl">
+                  {project.name}
+                </h1>
+                <p className="mt-3 max-w-3xl text-base leading-7 text-[hsl(var(--muted-foreground))]">
+                  {project.description || "还没有项目说明，可以在后续对话中逐步完善项目目标和范围。"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={creatingConversation || gitStatusLoading}
+                onClick={requestConversation}
+                className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
+              >
+                {creatingConversation || gitStatusLoading ? (
+                  <Loader2 size={17} className="animate-spin" />
+                ) : (
+                  <Plus size={18} />
+                )}
+                {creatingConversation ? "正在创建对话" : "新建对话"}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <ProjectMetricCard
+            icon={MessageSquare}
+            label="项目对话"
+            value={sessionsLoading ? "…" : sessionsError ? "—" : stats.conversationCount}
+            description={
+              sessionsLoading
+                ? "正在读取项目对话"
+                : sessionsError
+                ? "项目对话暂时无法读取"
+                : stats.conversationCount > 0
+                  ? "继续最近一次对话"
+                  : "开始第一次对话"
+            }
+            tone="blue"
+            onClick={openLatestConversation}
+            disabled={sessionsLoading || sessionsError}
+          />
+          <ProjectMetricCard
+            icon={LayoutGrid}
+            label="项目任务"
+            value={tasksLoading ? "…" : tasksError ? "—" : stats.taskCount}
+            description={
+              tasksError
+                ? "项目任务暂时无法读取"
+                : stats.runningTaskCount > 0
+                ? `${stats.runningTaskCount} 个任务进行中`
+                : "查看项目任务安排"
+            }
+            tone="violet"
+            onClick={() => navigate(`/p/${project.id}/tasks`)}
+          />
+          <ProjectMetricCard
+            icon={Rocket}
+            label="运行中的应用"
+            value={
+              publishedAppsLoading ? "…" : publishedAppsError ? "—" : stats.runningAppCount
+            }
+            description={publishedAppsError ? "发布状态暂时无法读取" : "查看预览与发布"}
+            tone="emerald"
+            onClick={() => navigate(`/p/${project.id}/publish`)}
+          />
+          <ProjectMetricCard
+            icon={GitBranch}
+            label="待确认文件"
+            value={gitStatusLoading ? "…" : gitStatusError ? "—" : stats.gitChangeCount}
+            description={gitStatusError ? "Git 状态暂时无法读取" : "查看项目文件变更"}
+            tone="amber"
+            onClick={() => navigate(`/p/${project.id}/git`)}
+          />
+        </section>
+
+        <section className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+          <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+            <div className="flex items-center gap-3">
+              <span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                <FolderGit2 size={20} />
+              </span>
+              <div>
+                <h2 className="text-base font-semibold">Git 仓库</h2>
+                <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                  项目代码的版本来源
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 p-4">
+              {repositoryState === "loading" ? (
+                <span className="inline-flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={15} className="animate-spin" />
+                  正在读取 Git 信息…
+                </span>
+              ) : null}
+              {repositoryState === "error" ? (
+                <p className="text-sm text-red-600 dark:text-red-400">
+                  Git 信息暂时无法读取，请稍后重试。
+                </p>
+              ) : null}
+              {repositoryState === "not_git" ? (
+                <div>
+                  <p className="font-medium">当前项目尚未启用 Git</p>
+                  <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                    仍然可以继续对话和编辑项目文件。
+                  </p>
+                </div>
+              ) : null}
+              {repositoryState === "local" ? (
+                <div>
+                  <p className="font-medium">本地 Git 仓库</p>
+                  <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                    尚未关联远端 Git 地址。
+                  </p>
+                </div>
+              ) : null}
+              {repositoryState === "remote" ? (
+                <div>
+                  <div className="flex items-start gap-3">
+                    <code className="min-w-0 flex-1 break-all text-sm leading-6 text-blue-700 dark:text-blue-300">
+                      {gitStatus?.remote_url}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void copyRepositoryUrl()}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                      title="复制 Git 地址"
+                      aria-label="复制 Git 地址"
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {gitStatus?.is_git ? (
+              <div className="mt-4 flex flex-wrap gap-2 text-sm">
+                <span className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5">
+                  当前分支：<strong>{gitStatus.branch || "HEAD"}</strong>
+                </span>
+                <span className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5">
+                  待确认文件：<strong>{gitStatus.changes.length}</strong>
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+            <h2 className="text-base font-semibold">项目资料</h2>
+            <dl className="mt-5 space-y-5">
+              <div>
+                <dt className="flex items-center gap-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                  <Files size={14} />
+                  工作目录
+                </dt>
+                <dd className="mt-2 break-all rounded-lg bg-[hsl(var(--muted))]/45 px-3 py-2 font-mono text-sm">
+                  {project.workspace_path}
+                </dd>
+              </div>
+              <div>
+                <dt className="flex items-center gap-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                  <CalendarDays size={14} />
+                  创建时间
+                </dt>
+                <dd className="mt-2 text-sm font-medium">
+                  {new Intl.DateTimeFormat("zh-CN", {
+                    dateStyle: "long",
+                    timeStyle: "short",
+                  }).format(new Date(project.created_at))}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+      </div>
+
+      {showWorkspaceChoice ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/45 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
+            <h2 className="text-base font-bold">这次对话怎样修改项目文件？</h2>
+            <p className="mt-1 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+              使用独立分支便于检查后再合并；直接修改适合个人连续开发。
+            </p>
+            <div className="mt-4 space-y-3">
+              <button
+                type="button"
+                disabled={creatingConversation}
+                onClick={() => void startConversation("git_worktree")}
+                className="w-full rounded-xl border border-blue-500/35 bg-blue-500/5 p-4 text-left hover:bg-blue-500/10 disabled:cursor-wait disabled:opacity-60"
+              >
+                <span className="font-semibold">使用 Git 独立分支</span>
+                <span className="mt-1 block text-sm text-[hsl(var(--muted-foreground))]">
+                  在独立工作区完成修改，之后通过合并申请并入项目。
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={creatingConversation}
+                onClick={() => void startConversation("shared_workspace")}
+                className="w-full rounded-xl border border-[hsl(var(--border))] p-4 text-left hover:bg-[hsl(var(--muted))] disabled:cursor-wait disabled:opacity-60"
+              >
+                <span className="font-semibold">直接修改当前项目文件夹</span>
+                <span className="mt-1 block text-sm text-[hsl(var(--muted-foreground))]">
+                  不创建独立分支，所有对话共同使用当前项目文件。
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={creatingConversation}
+              onClick={() => setShowWorkspaceChoice(false)}
+              className="mt-4 w-full rounded-lg px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </main>
+  )
+}
+
+function ProjectMetricCard({
+  icon: Icon,
+  label,
+  value,
+  description,
+  tone,
+  onClick,
+  disabled = false,
+}: {
+  icon: typeof MessageSquare
+  label: string
+  value: string | number
+  description: string
+  tone: "blue" | "violet" | "emerald" | "amber"
+  onClick: () => void
+  disabled?: boolean
+}) {
+  const toneClass = {
+    blue: "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
+    violet: "bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300",
+    emerald: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300",
+    amber: "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
+  }[tone]
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="group rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left shadow-sm transition enabled:hover:-translate-y-0.5 enabled:hover:border-blue-300 enabled:hover:shadow-md disabled:cursor-not-allowed disabled:opacity-70 dark:enabled:hover:border-blue-800"
+    >
+      <span className={`grid h-10 w-10 place-items-center rounded-xl ${toneClass}`}>
+        <Icon size={19} />
+      </span>
+      <span className="mt-4 block text-3xl font-bold tabular-nums">{value}</span>
+      <span className="mt-1 block text-sm font-semibold">{label}</span>
+      <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-blue-600 dark:group-hover:text-blue-400">
+        {description}
+        <ChevronRight size={13} />
+      </span>
+    </button>
   )
 }
 

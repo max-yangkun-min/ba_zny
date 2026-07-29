@@ -1,5 +1,6 @@
 import { apiFetchResponse, appDevTemplatesApi, useSessionStore } from "@/agent"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
+import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -287,22 +288,6 @@ export function FactoryWorkspaceSidebar({
     }
   }
 
-  const openLatestConversation = async (projectId: number) => {
-    try {
-      const cachedSessions = sessionsByProjectId.get(projectId) ?? []
-      const sessions = cachedSessions.length > 0
-        ? cachedSessions
-        : (await fetchProjectSessions(projectId))
-          .filter(sessionIsVisible)
-          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-      const latestSession = sessions[0]
-      if (latestSession) onSelectSession(projectId, latestSession.session_id)
-      else navigate(`/p/${projectId}/chat`)
-    } catch {
-      navigate(`/p/${projectId}/chat`)
-    }
-  }
-
   return (
     <aside
       className={`relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground transition-[width] duration-200 ${
@@ -475,7 +460,7 @@ export function FactoryWorkspaceSidebar({
                         onToggle()
                         return
                       }
-                      void openLatestConversation(project.id)
+                      navigate(factoryProjectPath(project.id))
                     }}
                     className={`flex h-9 min-w-0 flex-1 items-center text-left ${collapsed ? "justify-center" : "gap-2 pr-2"}`}
                     title={project.name}
@@ -714,7 +699,7 @@ export function FactoryWorkspaceSidebar({
                       type="button"
                       onClick={() => {
                         setSearchOpen(false)
-                        void openLatestConversation(project.id)
+                        navigate(factoryProjectPath(project.id))
                       }}
                       className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >
