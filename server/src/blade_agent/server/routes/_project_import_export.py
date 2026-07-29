@@ -28,7 +28,13 @@ from blade_agent.host.agent_board.models import (
 
 logger = logging.getLogger(__name__)
 
-_EXPORT_IGNORED_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
+PROJECT_RUNTIME_IGNORED_NAMES = frozenset({".pb", "pb_data"})
+_EXPORT_IGNORED_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "__pycache__",
+} | PROJECT_RUNTIME_IGNORED_NAMES
 _MANIFEST_VERSION = 1
 _LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
     {
@@ -45,6 +51,10 @@ _LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
 _TOKEN_TTL_SECONDS = 300  # 5 minutes
 _token_store: dict[str, tuple[Path, str, float]] = {}  # token -> (path, filename, created_at)
 _token_lock = threading.Lock()
+
+
+def _casefolded_names(names: set[str] | frozenset[str]) -> frozenset[str]:
+    return frozenset(name.casefold() for name in names)
 
 
 def _register_download(tmp_path: Path, filename: str) -> str:
@@ -85,10 +95,16 @@ def _count_files(directory: Path) -> int:
     if not directory.is_dir():
         return 0
     count = 0
+    ignored_dir_names = _casefolded_names(_EXPORT_IGNORED_DIRS)
+    runtime_names = _casefolded_names(PROJECT_RUNTIME_IGNORED_NAMES)
     for root, dirnames, filenames in os.walk(directory):
         # 在下钻前剪掉忽略目录（node_modules 等），避免遍历巨大依赖树
-        dirnames[:] = [d for d in dirnames if d not in _EXPORT_IGNORED_DIRS]
+        dirnames[:] = [
+            d for d in dirnames if d.casefold() not in ignored_dir_names
+        ]
         for name in filenames:
+            if name.casefold() in runtime_names:
+                continue
             try:
                 if (Path(root) / name).is_file():
                     count += 1
@@ -132,20 +148,22 @@ def _add_dir_to_tar(
 ) -> _DirAddResult:
     """Add directory contents to tar.
 
-    忽略目录（node_modules/.venv/__pycache__）在遍历阶段剪枝，永不进入；无法被宿主
-    访问的文件（如容器创建的 Linux 符号链接，原生 Windows Python 跟不动 → WinError 1920）
-    跳过但记录到 skipped，而非中断整个导出。
+    依赖目录和 PocketBase 运行态目录在遍历阶段剪枝，永不进入；无法被宿主访问的文件
+    （如容器创建的 Linux 符号链接，原生 Windows Python 跟不动 → WinError 1920）跳过但
+    记录到 skipped，而非中断整个导出。
     """
     if not source_dir.is_dir():
         return _DirAddResult(0, [], [])
     count = 0
     skipped: list[dict[str, Any]] = []
     pruned: list[str] = []
+    ignored_dir_names = _casefolded_names(_EXPORT_IGNORED_DIRS)
+    runtime_names = _casefolded_names(PROJECT_RUNTIME_IGNORED_NAMES)
     for root, dirnames, filenames in os.walk(source_dir):
         root_path = Path(root)
         kept: list[str] = []
         for d in dirnames:
-            if d in _EXPORT_IGNORED_DIRS:
+            if d.casefold() in ignored_dir_names:
                 rel_dir = (root_path / d).relative_to(source_dir)
                 pruned.append(f"{arcname_prefix}/{rel_dir.as_posix()}")
             else:
@@ -154,6 +172,9 @@ def _add_dir_to_tar(
         for name in sorted(filenames):
             file_path = root_path / name
             rel = file_path.relative_to(source_dir)
+            if name.casefold() in runtime_names:
+                pruned.append(f"{arcname_prefix}/{rel.as_posix()}")
+                continue
             arcname = f"{arcname_prefix}/{rel.as_posix()}"
             try:
                 if not file_path.is_file():
@@ -295,7 +316,8 @@ def _export_in_thread(
                     "skipped_files": all_skipped,
                     "pruned_dirs": sorted(set(all_pruned)),
                     "note": "skipped_files：因无法访问被跳过的文件（常见于容器创建的 Linux 符号链接，"
-                            "宿主 Windows Python 无法跟随）；pruned_dirs：按规则忽略的目录，可重新安装依赖还原。",
+                            "宿主 Windows Python 无法跟随）；pruned_dirs：按规则忽略的目录。"
+                            "依赖目录可重新安装，PocketBase 运行态须由迁移和安全 seed 重建。",
                 }, f"{root_name}/export_report.json")
 
             if all_skipped:

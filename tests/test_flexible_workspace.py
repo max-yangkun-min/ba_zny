@@ -1303,6 +1303,16 @@ def test_agent_created_project_copies_files_and_switches_same_session(
     source = user_home / "智能助手工作空间" / "s1"
     source.mkdir(parents=True)
     (source / "draft.md").write_text("draft", encoding="utf-8")
+    (source / ".PB").mkdir()
+    (source / ".PB" / "superuser.json").write_text("secret", encoding="utf-8")
+    (source / "PB_DATA").mkdir()
+    (source / "PB_DATA" / "data.db").write_text(
+        "private records", encoding="utf-8"
+    )
+    (source / "pb_migrations").mkdir()
+    (source / "pb_migrations" / "schema.js").write_text(
+        "// schema", encoding="utf-8"
+    )
     engine.session_manager.index.create(
         session_id="s1",
         intent="可读项目",
@@ -1321,7 +1331,12 @@ def test_agent_created_project_copies_files_and_switches_same_session(
     assert response.status_code == 200, response.text
     project = response.json()
     assert project["workspace_path"] == "/root/projects/readable-project"
-    assert (user_home / "projects" / "readable-project" / "draft.md").exists()
+    saved = user_home / "projects" / "readable-project"
+    assert (saved / "draft.md").exists()
+    assert (saved / "pb_migrations" / "schema.js").exists()
+    assert not (saved / ".PB").exists()
+    assert not (saved / "PB_DATA").exists()
+    assert project["files_copied"] == 2
     assert engine.session_manager.index.get("s1").workspace_path is None  # type: ignore[union-attr]
     assert (
         engine.session_manager.workspace_display_path("s1")
@@ -1332,6 +1347,43 @@ def test_agent_created_project_copies_files_and_switches_same_session(
         for entry in engine.session_manager.history_store("s1").entries()
     )
     assert "_copy_workspace_tree" in threaded_calls
+
+
+def test_agent_created_project_rejects_same_local_path(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    source = user_home / "智能助手工作空间" / "s1"
+    (source / ".pb").mkdir(parents=True)
+    (source / ".pb" / "superuser.json").write_text(
+        "secret",
+        encoding="utf-8",
+    )
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="不可原地保存",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="app-dev",
+        workspace_path="/root/智能助手工作空间/s1",
+    )
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={
+            "session_id": "s1",
+            "path": "/root/智能助手工作空间/s1",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "不能原地保存" in response.text
+    assert (source / ".pb" / "superuser.json").read_text(encoding="utf-8") == "secret"
+    assert get_agent_board_store().get_by_session("s1") is None
 
 
 def test_agent_created_project_uses_daemon_native_path(
@@ -1374,6 +1426,8 @@ def test_agent_created_project_uses_daemon_native_path(
             }
         if method == "copy_directory":
             return {"files_copied": 2}
+        if method == "remove_directory":
+            return {"removed": True}
         raise AssertionError(method)
 
     monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
@@ -1391,7 +1445,16 @@ def test_agent_created_project_uses_daemon_native_path(
     assert engine.session_manager.workspace_display_path("s1") == target
     assert calls == [
         ("path_info", {"path": r"C:\Users\ly\projects"}),
-        ("copy_directory", {"source": source, "target": target}),
+        (
+            "copy_directory",
+            {
+                "source": source,
+                "target": target,
+                "ignore_names": [".pb", "pb_data"],
+            },
+        ),
+        ("remove_directory", {"path": rf"{target}\.pb"}),
+        ("remove_directory", {"path": rf"{target}\pb_data"}),
     ]
     project_id = int(response.json()["id"])
     binding = get_agent_board_store().get_runtime(project_id)
@@ -1406,6 +1469,121 @@ def test_agent_created_project_uses_daemon_native_path(
         lambda _user_id, _daemon_id: runtime,
     )
     assert runtime_binding_routes.project_runtime(project_id, "u1") is runtime
+
+
+def test_agent_created_project_rejects_same_daemon_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    source = r"C:\Users\ly\智能助手工作空间\s1"
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="不可原地保存",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="app-dev",
+        workspace_path=source,
+    )
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path=r"C:\Users\ly",
+        daemon_id="dmi-1",
+        daemon_os="windows",
+    )
+
+    async def unexpected_daemon_request(
+        _runtime: ProjectRuntime,
+        method: str,
+        _params: dict[str, object],
+        **_kwargs: object,
+    ) -> object:
+        raise AssertionError(f"不应调用 daemon：{method}")
+
+    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "daemon_request",
+        unexpected_daemon_request,
+    )
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={"session_id": "s1", "path": source},
+    )
+
+    assert response.status_code == 422
+    assert "不能原地保存" in response.text
+    assert get_agent_board_store().get_by_session("s1") is None
+    assert engine.session_manager.workspace_display_path("s1") == source
+
+
+def test_agent_created_project_prunes_runtime_data_with_legacy_daemon_response(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    source = r"C:\Users\ly\智能助手工作空间\s1"
+    target = r"C:\Users\ly\projects\safe-project"
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="安全项目",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="app-dev",
+        workspace_path=source,
+    )
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path=r"C:\Users\ly",
+        daemon_id="dmi-1",
+        daemon_os="windows",
+    )
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def fake_daemon_request(
+        _runtime: ProjectRuntime,
+        method: str,
+        params: dict[str, object],
+        **_kwargs: object,
+    ) -> object:
+        calls.append((method, params))
+        if method == "path_info":
+            return {
+                "exists": True,
+                "is_dir": True,
+                "canonical_path": r"C:\Users\ly\projects",
+            }
+        if method == "copy_directory":
+            return {"files_copied": 4}
+        if method == "remove_directory":
+            return {"removed": True}
+        raise AssertionError(method)
+
+    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={"session_id": "s1", "path": target},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["workspace_path"] == target
+    assert (
+        "remove_directory",
+        {"path": rf"{target}\.pb"},
+    ) in calls
+    assert (
+        "remove_directory",
+        {"path": rf"{target}\pb_data"},
+    ) in calls
 
 
 def test_daemon_project_creation_rejects_platform_state_symlink_parent(

@@ -96,8 +96,9 @@ type initSessionParams struct {
 }
 
 type copyDirectoryParams struct {
-	Source string `json:"source"`
-	Target string `json:"target"`
+	Source      string   `json:"source"`
+	Target      string   `json:"target"`
+	IgnoreNames []string `json:"ignore_names,omitempty"`
 }
 
 type pathOperationParams struct {
@@ -353,7 +354,7 @@ func (s *Server) dispatch(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		count, err := s.copyDirectory(params.Source, params.Target)
+		count, err := s.copyDirectory(params.Source, params.Target, params.IgnoreNames...)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -448,7 +449,11 @@ func (s *Server) initSession(params initSessionParams) (map[string]string, error
 	return map[string]string{"workspace_path": absPath}, nil
 }
 
-func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
+func runtimeNameKey(name string) string {
+	return strings.ToLower(name)
+}
+
+func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...string) (int, error) {
 	source, err := s.resolvePath(sourcePath, false)
 	if err != nil {
 		return 0, err
@@ -475,6 +480,14 @@ func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
 		}
 		return 0, err
 	}
+	ignored := make(map[string]struct{}, len(ignoreNames))
+	for _, name := range ignoreNames {
+		if name == "" || name == "." || filepath.Base(name) != name {
+			_ = os.RemoveAll(target)
+			return 0, fmt.Errorf("invalid ignored name: %q", name)
+		}
+		ignored[runtimeNameKey(name)] = struct{}{}
+	}
 	count := 0
 	err = filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -483,6 +496,15 @@ func (s *Server) copyDirectory(sourcePath, targetPath string) (int, error) {
 		relative, err := filepath.Rel(source, path)
 		if err != nil {
 			return err
+		}
+		if relative != "." {
+			nameKey := runtimeNameKey(entry.Name())
+			if _, skip := ignored[nameKey]; skip {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 		}
 		destination := filepath.Join(target, relative)
 		if entry.IsDir() {

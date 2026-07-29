@@ -27,7 +27,7 @@ def _clean_src(tmp_path: Path) -> Path:
 
 
 def test_prunes_ignored_dirs(tmp_path: Path) -> None:
-    """node_modules 等忽略目录不被打包，且记入 pruned_dirs。"""
+    """依赖和 PocketBase 运行态目录不被打包，且记入 pruned_dirs。"""
     src = _clean_src(tmp_path)
     (src / "main.py").write_text("print('hi')", encoding="utf-8")
     nm = src / "frontend" / "node_modules" / "pkg"
@@ -36,6 +36,18 @@ def test_prunes_ignored_dirs(tmp_path: Path) -> None:
     git_objects = src / ".git" / "objects"
     git_objects.mkdir(parents=True)
     (git_objects / "private-object").write_text("git data", encoding="utf-8")
+    pocketbase = src / "app" / ".pb"
+    pocketbase.mkdir(parents=True)
+    (pocketbase / "superuser.json").write_text("secret", encoding="utf-8")
+    pb_data = src / "app" / "pb_data"
+    pb_data.mkdir(parents=True)
+    (pb_data / "data.db").write_text("private records", encoding="utf-8")
+    migrations = src / "app" / "pb_migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "schema.js").write_text("// schema", encoding="utf-8")
+    stray = src / "stray"
+    stray.mkdir()
+    (stray / "pb_data").write_text("private records", encoding="utf-8")
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -46,8 +58,35 @@ def test_prunes_ignored_dirs(tmp_path: Path) -> None:
     # node_modules 下任何文件都不应进入包
     assert not any("node_modules" in n for n in names)
     assert not any("/.git/" in n for n in names)
-    assert res.file_count == 1
+    assert not any("/.pb/" in n for n in names)
+    assert not any("/pb_data/" in n for n in names)
+    assert "root/project_files/stray/pb_data" not in names
+    assert "root/project_files/app/pb_migrations/schema.js" in names
+    assert res.file_count == 2
     assert any("node_modules" in p for p in res.pruned_dirs)
+    assert any("/.pb" in p for p in res.pruned_dirs)
+    assert any("/pb_data" in p for p in res.pruned_dirs)
+    assert "root/project_files/stray/pb_data" in res.pruned_dirs
+
+
+def test_prunes_runtime_names_case_insensitively(
+    tmp_path: Path,
+) -> None:
+    src = _clean_src(tmp_path)
+    (src / ".PB").mkdir()
+    (src / ".PB" / "superuser.json").write_text("secret", encoding="utf-8")
+    (src / "PB_DATA").mkdir()
+    (src / "PB_DATA" / "data.db").write_text("private", encoding="utf-8")
+    (src / "main.py").write_text("print('ok')", encoding="utf-8")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        result = _add_dir_to_tar(tf, src, "root/project_files")
+
+    names = _names(buf.getvalue())
+    assert names == {"root/project_files/main.py"}
+    assert ie._count_files(src) == 1
+    assert "root/project_files/.PB" in result.pruned_dirs
+    assert "root/project_files/PB_DATA" in result.pruned_dirs
 
 
 def test_unreadable_file_is_skipped_with_record(
@@ -118,4 +157,11 @@ def test_missing_dir_returns_empty(tmp_path: Path) -> None:
 
 
 def test_ignored_dirs_constant_unchanged() -> None:
-    assert {".git", "node_modules", ".venv", "__pycache__"} <= ie._EXPORT_IGNORED_DIRS
+    assert {
+        ".git",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        ".pb",
+        "pb_data",
+    } <= ie._EXPORT_IGNORED_DIRS

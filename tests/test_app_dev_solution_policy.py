@@ -135,6 +135,10 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "Session ID" in project_management
     assert "缺失时只创建父目录" in project_management
     assert "从新 Workspace 重启并复验" in project_management
+    assert "平台保存时会排除" in project_management
+    assert "`.pb` 和 `pb_data`" in project_management
+    assert "`pb_migrations`" in project_management
+    assert "不复用原 Workspace 的管理员凭据" in project_management
     assert "原地登记当前成果" not in start_app
     assert "Kanban CLI" in project_management
     assert "不调用" in project_management

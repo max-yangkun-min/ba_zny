@@ -75,6 +75,7 @@ from ._session_daemon_files import (
 )
 from ._git_url import git_repo_folder_name
 from ._project_import_export import (
+    PROJECT_RUNTIME_IGNORED_NAMES,
     _resolve_project_dir,
     build_download_response,
     export_project_sse,
@@ -918,7 +919,17 @@ def _workspace_change_entry(
 
 def _copy_workspace_tree(source: Path, target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, target, symlinks=True)
+
+    def ignore_runtime_names(_directory: str, names: list[str]) -> list[str]:
+        ignored = {name.casefold() for name in PROJECT_RUNTIME_IGNORED_NAMES}
+        return [name for name in names if name.casefold() in ignored]
+
+    shutil.copytree(
+        source,
+        target,
+        symlinks=True,
+        ignore=ignore_runtime_names,
+    )
     return sum(1 for item in target.rglob("*") if item.is_file())
 
 
@@ -1016,15 +1027,27 @@ async def create_project_from_session(
     try:
         if runtime.runtime_type == "daemon":
             if same_path:
-                await daemon_request(runtime, "list_dir", {"path": normalized_target})
-                files_copied = 0
+                raise HTTPException(
+                    422,
+                    "当前工作目录不能原地保存为项目，请选择新的项目文件夹",
+                )
             else:
                 copied = await daemon_request(
                     runtime,
                     "copy_directory",
-                    {"source": from_path, "target": normalized_target},
+                    {
+                        "source": from_path,
+                        "target": normalized_target,
+                        "ignore_names": sorted(PROJECT_RUNTIME_IGNORED_NAMES),
+                    },
                 )
                 created_target = True
+                for name in sorted(PROJECT_RUNTIME_IGNORED_NAMES):
+                    await daemon_request(
+                        runtime,
+                        "remove_directory",
+                        {"path": _join_runtime_path(runtime, normalized_target, name)},
+                    )
                 files_copied = (
                     int(copied.get("files_copied") or 0)
                     if isinstance(copied, dict)
@@ -1035,6 +1058,10 @@ async def create_project_from_session(
             if same_path:
                 if not target_root.is_dir():
                     raise HTTPException(404, "当前工作目录不存在")
+                raise HTTPException(
+                    422,
+                    "当前工作目录不能原地保存为项目，请选择新的项目文件夹",
+                )
             else:
                 if target_root.is_relative_to(current_root):
                     raise HTTPException(
@@ -1049,8 +1076,6 @@ async def create_project_from_session(
                     current_root,
                     target_root,
                 )
-            if same_path:
-                files_copied = 0
         project = store.create(
             user_id=user_id,
             name=project_name or session.intent or "新建项目",

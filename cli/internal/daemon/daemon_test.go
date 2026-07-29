@@ -545,6 +545,63 @@ func TestListDirIncludesOnlyAuthorizedDirectorySymlinks(t *testing.T) {
 	}
 }
 
+func TestCopyDirectoryIgnoresPocketBaseRuntimeState(t *testing.T) {
+	workspace := t.TempDir()
+	server := &Server{workspace: workspace, home: workspace}
+	source := filepath.Join(workspace, "source")
+	target := filepath.Join(workspace, "target")
+	for _, dir := range []string{
+		filepath.Join(source, ".pb"),
+		filepath.Join(source, "pb_data"),
+		filepath.Join(source, "pb_migrations"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(source, ".pb", "superuser.json"):      "secret",
+		filepath.Join(source, "pb_data", "data.db"):         "private records",
+		filepath.Join(source, "pb_migrations", "schema.js"): "// schema",
+		filepath.Join(source, "main.js"):                    "// app",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	count, err := server.copyDirectory(source, target, ".pb", "pb_data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 source files, got %d", count)
+	}
+	for _, ignored := range []string{
+		filepath.Join(target, ".pb"),
+		filepath.Join(target, "pb_data"),
+	} {
+		if _, err := os.Stat(ignored); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("runtime state was copied: %s (%v)", ignored, err)
+		}
+	}
+	for _, kept := range []string{
+		filepath.Join(target, "pb_migrations", "schema.js"),
+		filepath.Join(target, "main.js"),
+	} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("source artifact missing: %s (%v)", kept, err)
+		}
+	}
+}
+
+func TestRuntimeNameKeyIsCaseInsensitive(t *testing.T) {
+	if got := runtimeNameKey("PB_DATA"); got != "pb_data" {
+		t.Fatalf("runtime name key mismatch: %q", got)
+	}
+}
+
 func TestCopyDirectoryRejectsTargetInsideSource(t *testing.T) {
 	workspace := t.TempDir()
 	source := filepath.Join(workspace, "source")

@@ -18,14 +18,17 @@ metadata:
    目录名禁止使用 Session ID、UUID 或其他内部标识。
 2. 禁止原地保存：当前 Workspace 不能作为目标项目路径。
 3. 调用保存命令前确认新项目目录的父目录存在；缺失时只创建父目录，不要预先创建目标目录。
-4. 保存前停止从当前 Workspace 运行的成果服务；保存成功后从新 Workspace 重启并复验，失败时
-   从原 Workspace 恢复。
-5. 使用 `blade project create <新项目目录的绝对路径>` 保存成果并关联当前 Session、
+4. 保存前停止从当前 Workspace 运行的成果服务。PocketBase 应用要先确认 `pb_migrations`
+   可以重建数据结构；需要保留的可重复示例数据写入不含凭据的 seed 脚本。平台保存时会排除
+   `.pb` 和 `pb_data`，不得把管理员凭据、运行记录或上传文件复制进项目源码。
+5. 保存成功后从新 Workspace 重启并复验，失败时从原 Workspace 恢复。PocketBase 应用在新
+   Workspace 重新启动实例、应用迁移和安全 seed，不复用原 Workspace 的管理员凭据。
+6. 使用 `blade project create <新项目目录的绝对路径>` 保存成果并关联当前 Session、
    Workspace 和 Project；不要传当前 Workspace、`.` 或相对路径。
-6. 平台提示当前会话已经属于项目时，不重复创建。
-7. 只有版本管理对当前成果确实有价值且尚未初始化时，才初始化 Git。
-8. 项目根 `AGENTS.md` 只记录稳定的业务边界、启动和测试方式，保持短小；不要写临时进度。
-9. 用业务名称说明保存结果，不把 Project ID、Session ID、目录操作或 Git 细节当作用户交付物。
+7. 平台提示当前会话已经属于项目时，不重复创建。
+8. 只有版本管理对当前成果确实有价值且尚未初始化时，才初始化 Git。
+9. 项目根 `AGENTS.md` 只记录稳定的业务边界、启动和测试方式，保持短小；不要写临时进度。
+10. 用业务名称说明保存结果，不把 Project ID、Session ID、目录操作或 Git 细节当作用户交付物。
 
 ## 项目维护
 
