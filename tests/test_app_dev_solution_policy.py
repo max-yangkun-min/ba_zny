@@ -8,6 +8,7 @@ import yaml
 APP_DEV = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
 APP_DEV_PAGE = Path("web/apps/web/src/components/studio/app-dev/AppDevPage.tsx")
 CLI_COMMANDS = Path("cli/internal/cmd")
+SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
 
 
 def test_app_dev_role_registers_skill_driven_application_flow() -> None:
@@ -22,6 +23,7 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
         "product-design",
         "functional-test",
         "deploy",
+        "pocketbase",
     ]
     assert role["imported_skills"] == []
 
@@ -36,7 +38,42 @@ def test_app_dev_has_no_unreferenced_local_skills() -> None:
         "product-design",
         "functional-test",
         "deploy",
+        "pocketbase",
     }
+
+
+def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> None:
+    content = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(encoding="utf-8")
+
+    assert "禁止使用 `pocketbase serve --http=0.0.0.0:<port>`" in content
+    assert "PocketBase 应只监听 `127.0.0.1:<内部端口>`" in content
+    assert "代理必须默认拒绝" in content
+    assert "禁止整段转发 `/api`" in content
+    assert "`_superusers`" in content
+    assert "`/api/backups`" in content
+    assert "在平台提供反向代理 + 多进程 supervisor 的正式发布模板前" in content
+    assert "- pb_data/**" in content
+    assert "- .pb/**" in content
+    assert "`volumes` 只负责运行时持久化，不会自动把目录移出发布快照" in content
+    assert "全新实例不会自动创建 `users`" in content
+    assert "新实例会自动建一张 `users`" not in content
+    assert "pocketbase-0.27.0.tgz" in content
+    assert "npm install pocketbase" not in content
+    assert "不会解释任意自定义 rule" in content
+    assert "普通用户 A" in content
+    assert "普通用户 B" in content
+    assert "伪造 owner 创建、转移 owner" in content
+    assert "`200 + 空集`" in content
+    assert "完整权限矩阵都通过，才可交付或发布" in content
+
+    dockerfile = SANDBOX_DOCKERFILE.read_text(encoding="utf-8")
+    assert "ARG POCKETBASE_SDK_VERSION=0.27.0" in dockerfile
+    assert (
+        "ARG POCKETBASE_SDK_SHA256="
+        "de8a2656810af9cb95a9a73314a8222f6723dea2845b2c85beb0df638c7f86be"
+        in dockerfile
+    )
+    assert "/opt/blade/offline-npm" in dockerfile
 
 
 def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:

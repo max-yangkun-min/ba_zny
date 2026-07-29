@@ -1,0 +1,27 @@
+===== setup: auth collection 'appusers' with manageRule =====
+appusers
+admin=w48pnlxgjvgleb4 A=5xjklavvkxzoph1 B=sp6uiahpqgztoci
+tokens: A=223 B=223 admin=223
+===== setup: business collection 'notes' with owner rules (candidate expressions) =====
+notes
+===== MATRIX =====
+PASS: A create own note (got 200)
+PASS: A create note owner=B (forge) -> denied (got 400)
+PASS: unauth create -> denied (got 400)
+PASS: B cannot list A's notes (got 0)
+PASS: unauth list returns empty result (got 0)
+PASS: B view A's note -> denied (got 404)
+PASS: B update A's note -> denied (got 404)
+PASS: A change own note owner->B -> denied (got 404)
+PASS: B delete A's note -> denied (got 404)
+===== manageRule and createRule account-management boundary =====
+PASS: manageRule alone cannot create user (got 403)
+appusers
+PASS: app-admin via createRule creates user (got 200)
+PASS: normal user cannot create account (got 400)
+===== null vs "" rule semantics =====
+pubform
+PASS: createRule="" allows anon create (public) (got 200)
+PASS: listRule=null locks (only superuser) -> anon denied (got 403)
+PASS: listRule=null -> authed user also denied (got 403)
+===== DONE =====

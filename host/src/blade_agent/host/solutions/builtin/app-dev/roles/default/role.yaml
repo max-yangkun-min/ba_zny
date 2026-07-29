@@ -11,4 +11,5 @@ local_skills:
   - product-design
   - functional-test
   - deploy
+  - pocketbase
 imported_skills: []
