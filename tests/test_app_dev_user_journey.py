@@ -488,59 +488,63 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
 
 
 @pytest.mark.asyncio
-async def test_explicit_quick_feedback_skips_start_choice(tmp_path: Path) -> None:
+async def test_quick_feedback_choice_uses_pocketbase(tmp_path: Path) -> None:
     harness = JourneyHarness(
         tmp_path,
-        "快速做个客户跟进工具，先让我看看",
+        "帮我做一个客户跟进工具",
         [
             _read("start-app"),
-            _response("Bash", "template", command="blade hub template list"),
+            _ask("start-choice", "你希望怎样开始？", "快速看效果", "先梳理需求"),
+            _read("pocketbase"),
             _response(
-                "Write",
-                "prototype",
-                file_path="prototype.html",
-                content="<button>新增跟进</button>",
+                "Bash", "start-pocketbase", command="blade pocketbase start"
             ),
             _response(
-                "Bash", "show", command="blade ui --html prototype.html --preview"
+                "Write", "app", file_path="src/App.tsx",
+                content='pb.collection("follow_ups").create({ customer: "客户" })',
+            ),
+            _response(
+                "Bash", "show-app",
+                command="blade ui --url http://app.test:5173 --preview",
             ),
             _ask("direction", "这个业务方向符合预期吗？", "符合"),
-            _response(
-                "Write",
-                "app",
-                file_path="app.html",
-                content="<button>新增跟进</button><p>已保存</p>",
-            ),
-            _response(
-                "Bash", "show-app", command="blade ui --html app.html --preview"
-            ),
             _read("functional-test"),
             lambda _messages: _response(
                 "Read", "browser", file_path=str(harness.browser_skill)
             ),
             _response("Browser", "normal", scenario="create-follow-up"),
+            _response("Browser", "persistence", scenario="refresh-follow-up"),
             {"role": "assistant", "content": "正式应用已完成浏览器验收。"},
         ],
     )
 
+    choice = await harness.run()
+    harness.answer(choice, "快速看效果")
     direction = await harness.run()
-    assert (
-        "怎样开始" not in direction.pause_tool["arguments"]["questions"][0]["question"]
-    )
-    assert (
-        sum(
-            "template list" in str(arguments.get("command"))
-            for name, arguments, _ in harness.calls
-            if name == "Bash"
-        )
-        == 1
-    )
     harness.answer(direction, "符合")
     completed = await harness.run()
     assert completed.output == "正式应用已完成浏览器验收。"
-    assert _index(harness.calls, "Write", "file_path", "app.html") < _index(
-        harness.calls, "Browser"
+
+    calls = harness.calls
+    start_choice = _index(calls, "AskUserQuestion")
+    direction_choice = _index(
+        calls, "AskUserQuestion", "questions", "这个业务方向符合预期吗？"
     )
+    show_app = _index(calls, "Bash", "command", "blade ui --url")
+    functional_test = _index(calls, "Read", "file_path", "/functional-test/")
+    assert start_choice < _index(
+        calls, "Read", "file_path", "/pocketbase/SKILL.md"
+    )
+    assert _index(calls, "Read", "file_path", "/pocketbase/SKILL.md") < _index(
+        calls, "Bash", "command", "blade pocketbase start"
+    )
+    assert _index(calls, "Bash", "command", "blade pocketbase start") < _index(
+        calls, "Write", "file_path", "src/App.tsx"
+    )
+    assert _index(calls, "Write", "file_path", "src/App.tsx") < _index(
+        calls, "Browser", "scenario", "refresh-follow-up"
+    )
+    assert show_app < direction_choice < functional_test
 
 
 @pytest.mark.asyncio

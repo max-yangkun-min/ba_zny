@@ -123,11 +123,21 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "没有表达上述偏好" in start_app
     assert "交互契约" in start_app
     assert "选择只描述业务体验" in start_app
+    assert "快速路径一律使用" in start_app
+    assert "读取 `pocketbase` 的完整说明" in start_app
+    assert "不得退回纯 HTML、内存数组或 `localStorage`" in start_app
+    assert "刷新或重新读取后仍然存在" in start_app
     assert "product-design" in start_app
     assert "functional-test" in start_app
     assert "project-management" in start_app
     assert "agent_board" in start_app
     assert "blade task" not in start_app
+
+    pocketbase = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "软件工厂“快速看效果”路径" in pocketbase
+    assert "快速路径必须从第一份可操作成果开始接入 PocketBase" in pocketbase
 
     assert "blade project create" in project_management
     assert "禁止原地保存" in project_management
