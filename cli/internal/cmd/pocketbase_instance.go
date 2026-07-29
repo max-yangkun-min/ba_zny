@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -93,42 +92,6 @@ func writePBSuperuser(projectDir string, s *pbSuperuserCreds) error {
 	return os.WriteFile(filepath.Join(pbStateDir(projectDir), "superuser.json"), data, 0o600)
 }
 
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	return syscall.Kill(pid, 0) == nil
-}
-
-// pbProcIsOurs 校验 pid 确实是本项目的 pocketbase 进程（防 pid 复用误判/误杀）：
-// 进程命令行须含 pocketbase 且监听记录的端口（端口每项目唯一，近乎铁证），
-// 且工作目录就是本项目目录。容器重启后 .pb/instance.json 陈旧、pid 被别的进程占用时，
-// 这里会返回 false，从而正确判定"未在跑"。
-func pbProcIsOurs(pid, port int, projectDir string) bool {
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return false
-	}
-	cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
-	if !strings.Contains(cmdline, "pocketbase") ||
-		!strings.Contains(cmdline, fmt.Sprintf("--http=127.0.0.1:%d", port)) {
-		return false
-	}
-	cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
-	if err != nil {
-		return false
-	}
-	cwdInfo, err := os.Stat(cwd)
-	if err != nil {
-		return false
-	}
-	projectInfo, err := os.Stat(projectDir)
-	if err != nil || !os.SameFile(cwdInfo, projectInfo) {
-		return false
-	}
-	return true
-}
-
 // instanceRunning 读本项目实例状态，并确认它确实还在跑（经 pid + 进程校验）。
 // 返回 (实例状态, 是否真在跑)。陈旧记录返回 (inst, false)。
 func instanceRunning(projectDir string) (*pbInstanceState, bool) {
@@ -160,7 +123,7 @@ func randomHex(n int) string {
 func newPBServeCommand(projectDir string, port int) *exec.Cmd {
 	cmd := exec.Command("sh", "-c", pbServeScript, "blade-pocketbase", strconv.Itoa(port))
 	cmd.Dir = projectDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configurePBServeCommand(cmd)
 	return cmd
 }
 
@@ -217,7 +180,7 @@ func acquirePBRegistryLock() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := acquirePBFileLock(lock); err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
@@ -228,7 +191,7 @@ func releasePBRegistryLock(lock *os.File) {
 	if lock == nil {
 		return
 	}
-	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	releasePBFileLock(lock)
 	_ = lock.Close()
 }
 
@@ -298,7 +261,7 @@ func acquirePBInstanceLock(projectDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := acquirePBFileLock(lock); err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
@@ -309,7 +272,7 @@ func releasePBInstanceLock(lock *os.File) {
 	if lock == nil {
 		return
 	}
-	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	releasePBFileLock(lock)
 	_ = lock.Close()
 }
 
@@ -437,18 +400,14 @@ func terminatePBProcess(inst *pbInstanceState, projectDir string) error {
 	if !pidAlive(inst.PID) || !pbProcIsOurs(inst.PID, inst.Port, projectDir) {
 		return nil
 	}
-	if syscall.Kill(-inst.PID, syscall.SIGTERM) != nil {
-		_ = syscall.Kill(inst.PID, syscall.SIGTERM)
-	}
+	signalPBProcess(inst.PID, false)
 	if waitPBProcessExit(inst, projectDir, 6*time.Second) {
 		return nil
 	}
 
 	// 生命周期命令必须守住单进程不变量；优雅退出超时后终止已确认属于本项目的进程。
 	if pbProcIsOurs(inst.PID, inst.Port, projectDir) {
-		if syscall.Kill(-inst.PID, syscall.SIGKILL) != nil {
-			_ = syscall.Kill(inst.PID, syscall.SIGKILL)
-		}
+		signalPBProcess(inst.PID, true)
 	}
 	if waitPBProcessExit(inst, projectDir, time.Second) {
 		return nil

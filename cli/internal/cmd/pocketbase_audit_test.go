@@ -264,7 +264,7 @@ func TestLoadCollectionsRejectsStaleLocalInstance(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 	t.Setenv(pbclient.EnvURL, "")
 	t.Setenv("POCKETBASE_SUPERUSER_EMAIL", "")
 	t.Setenv("POCKETBASE_SUPERUSER_PASSWORD", "")
@@ -290,7 +290,7 @@ func TestLoadCollectionsDoesNotSendLocalCredsToExplicitURL(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 	t.Setenv("POCKETBASE_SUPERUSER_EMAIL", "")
 	t.Setenv("POCKETBASE_SUPERUSER_PASSWORD", "")
 
@@ -333,7 +333,7 @@ func TestLoadCollectionsPrefersEnvURLOverRunningLocalInstance(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir)
+	chdirForTest(t, dir)
 
 	var leakedLocalCreds atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
