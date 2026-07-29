@@ -54,6 +54,8 @@ export interface PreviewTarget {
   title?: string
   /** Stable identity key for tab deduplication (e.g. file_path). Falls back to title. */
   key?: string
+  /** Workspace-relative path that may be loaded through the active session's /serve endpoint. */
+  servePath?: string
   /** For diff type: the old content before edit */
   oldContent?: string
   /** Optional bridge session binding for resource iframes. */

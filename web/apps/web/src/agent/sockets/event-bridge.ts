@@ -949,6 +949,7 @@ export class AgentSocket {
         sourceUrl: type === "ppt" ? fileUrl : undefined,
         title: data.title,
         key: data.file_path,
+        servePath: type === "html" ? data.file_path : undefined,
         revision: Date.now(),
       } as const
       const uiStore = useUiStore.getState()
