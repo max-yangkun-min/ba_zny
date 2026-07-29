@@ -5,6 +5,7 @@ from starlette.requests import Request
 from blade_agent.server.routes._session_preview_proxy import (
     build_preview_proxy_target,
     inject_preview_selection_bridge,
+    preview_requires_proxy,
 )
 
 
@@ -49,3 +50,24 @@ def test_preview_proxy_does_not_inject_bridge_twice() -> None:
     reinjected = inject_preview_selection_bridge(html)
 
     assert reinjected == html
+
+
+def test_preview_probe_requires_proxy_when_embedding_is_denied() -> None:
+    assert preview_requires_proxy(
+        {"x-frame-options": "DENY"},
+        parent_origin="https://blade.example.com",
+        target_origin="https://blade.example.com:21075",
+    )
+    assert preview_requires_proxy(
+        {"content-security-policy": "default-src 'self'; frame-ancestors 'none'"},
+        parent_origin="https://blade.example.com",
+        target_origin="https://blade.example.com:21075",
+    )
+
+
+def test_preview_probe_allows_the_declared_parent_origin() -> None:
+    assert not preview_requires_proxy(
+        {"content-security-policy": "frame-ancestors https://blade.example.com"},
+        parent_origin="https://blade.example.com",
+        target_origin="https://blade.example.com:21075",
+    )

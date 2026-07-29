@@ -44,6 +44,7 @@ from blade_agent.server.routes._session_import_export import (
     _resolve_import_target as _session_import_target,
 )
 from blade_agent.server.routes._session_preview_proxy import (
+    preview_requires_proxy,
     session_preview_proxy_response,
 )
 from blade_agent.server.routes.sessions_helpers import (
@@ -1028,7 +1029,10 @@ async def stop_background_task(
 
 @router.get("/{session_id}/probe-url")
 def probe_session_url(
-    session_id: str, url: str, user_id: str = Depends(get_current_user_id)
+    session_id: str,
+    url: str,
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
 ):
     """Probe one of this session's mapped preview URLs from the server side."""
     engine = get_engine()
@@ -1043,13 +1047,25 @@ def probe_session_url(
     if parsed.query:
         path = f"{path}?{parsed.query}"
     target = f"{parsed.scheme}://127.0.0.1:{parsed.port}{path}"
+    requires_proxy = False
     try:
         req = urllib.request.Request(target, method="HEAD")
         with urllib.request.urlopen(req, timeout=3) as resp:
             reachable = resp.status < 500
+            parent_origin = request.headers.get("origin")
+            if not parent_origin and (referer := request.headers.get("referer")):
+                parent = urlparse(referer)
+                if parent.scheme in {"http", "https"} and parent.netloc:
+                    parent_origin = f"{parent.scheme}://{parent.netloc}"
+            target_origin = f"{parsed.scheme}://{parsed.netloc}"
+            requires_proxy = preview_requires_proxy(
+                resp.headers,
+                parent_origin=parent_origin,
+                target_origin=target_origin,
+            )
     except Exception:
         reachable = False
-    return {"reachable": reachable}
+    return {"reachable": reachable, "requires_proxy": requires_proxy}
 
 
 def _proxy_session_preview(

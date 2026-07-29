@@ -513,7 +513,10 @@ export class SessionsResource {
   }
 
 
-  probeSessionUrl(sessionId: string, url: string): Promise<{ reachable: boolean }> {
+  probeSessionUrl(
+    sessionId: string,
+    url: string,
+  ): Promise<{ reachable: boolean; requires_proxy: boolean }> {
     return this.client.json(
       "GET",
       `/api/sessions/${sessionId}/probe-url?url=${encodeURIComponent(url)}`,

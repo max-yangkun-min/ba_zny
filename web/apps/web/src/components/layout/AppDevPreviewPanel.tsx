@@ -122,6 +122,53 @@ function previewPath(url: string): string {
   return `${parsed.pathname}${parsed.search}`
 }
 
+export function shouldFallbackToPreviewProxy({
+  reachable,
+  browserReachable,
+  iframeLoaded,
+  requiresProxy,
+  selectionBridgeReady,
+  useProxyPreview,
+}: {
+  reachable: boolean
+  browserReachable: boolean | undefined
+  iframeLoaded: boolean
+  requiresProxy: boolean
+  selectionBridgeReady: boolean
+  useProxyPreview: boolean
+}): boolean {
+  return (
+    reachable
+    && !selectionBridgeReady
+    && !useProxyPreview
+    && (requiresProxy || browserReachable === false || !iframeLoaded)
+  )
+}
+
+async function probePreviewFromBrowser(url: string, signal: AbortSignal): Promise<boolean> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) controller.abort()
+  else signal.addEventListener("abort", abort, { once: true })
+  const timeout = window.setTimeout(abort, 3_000)
+
+  try {
+    await fetch(url, {
+      method: "GET",
+      mode: "no-cors",
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+    return true
+  } catch {
+    return false
+  } finally {
+    window.clearTimeout(timeout)
+    signal.removeEventListener("abort", abort)
+  }
+}
+
 export function AppDevPreviewPanel({
   sessionId,
   projectContext,
@@ -299,7 +346,8 @@ function PreviewBrowser({
   const [refreshKey, setRefreshKey] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
   const [selecting, setSelecting] = useState(false)
-  const [iframeReady, setIframeReady] = useState(false)
+  const [iframeLoaded, setIframeLoaded] = useState(false)
+  const [selectionBridgeReady, setSelectionBridgeReady] = useState(false)
   const [useProxyPreview, setUseProxyPreview] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const requestIdRef = useRef<string | null>(null)
@@ -328,8 +376,14 @@ function PreviewBrowser({
     const requestId = buildRequestId()
     requestIdRef.current = requestId
     setSelecting(true)
+    if (!selectionBridgeReady && !useProxyPreview) {
+      setIframeLoaded(false)
+      setUseProxyPreview(true)
+      setRefreshKey((key) => key + 1)
+      return
+    }
     postToIframe("blade:startPageElementSelection", requestId)
-  }, [postToIframe])
+  }, [postToIframe, selectionBridgeReady, useProxyPreview])
 
   useEffect(() => {
     const listener = (event: MessageEvent) => {
@@ -339,7 +393,7 @@ function PreviewBrowser({
       const requestId = typeof payload?.requestId === "string" ? payload.requestId : ""
 
       if (action === "blade:pageElementSelectionReady") {
-        setIframeReady(true)
+        setSelectionBridgeReady(true)
         if (!requestId && selecting && requestIdRef.current) {
           postToIframe("blade:startPageElementSelection", requestIdRef.current)
         }
@@ -398,16 +452,38 @@ function PreviewBrowser({
     retry: false,
   })
   const reachable = probeResult?.reachable
+  const requiresProxy = probeResult?.requires_proxy ?? false
+  const { data: browserReachable } = useQuery({
+    queryKey: ["app-dev-preview-browser-probe", sessionId, probeUrl],
+    queryFn: ({ signal }) => probePreviewFromBrowser(probeUrl, signal),
+    refetchInterval: 5_000,
+    retry: false,
+    enabled: Boolean(reachable) && !requiresProxy,
+  })
   const iframeSrc = useProxyPreview ? buildPreviewProxyUrl(sessionId, iframeUrl) : iframeUrl
 
   useEffect(() => {
-    if (!reachable || iframeReady || useProxyPreview) return
+    if (!shouldFallbackToPreviewProxy({
+      reachable: Boolean(reachable),
+      browserReachable,
+      iframeLoaded,
+      requiresProxy,
+      selectionBridgeReady,
+      useProxyPreview,
+    })) return
     const timer = window.setTimeout(() => {
       setUseProxyPreview(true)
       setRefreshKey((k) => k + 1)
     }, 1000)
     return () => window.clearTimeout(timer)
-  }, [iframeReady, reachable, useProxyPreview])
+  }, [
+    browserReachable,
+    iframeLoaded,
+    reachable,
+    requiresProxy,
+    selectionBridgeReady,
+    useProxyPreview,
+  ])
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
@@ -415,7 +491,8 @@ function PreviewBrowser({
     cancelSelection()
     setIframeUrl(target)
     setInputPath(normalizedPath)
-    setIframeReady(false)
+    setIframeLoaded(false)
+    setSelectionBridgeReady(false)
     setUseProxyPreview(false)
     setRefreshKey((k) => k + 1)
   }
@@ -426,7 +503,8 @@ function PreviewBrowser({
 
   function handleRefresh() {
     cancelSelection()
-    setIframeReady(false)
+    setIframeLoaded(false)
+    setSelectionBridgeReady(false)
     setUseProxyPreview(false)
     setRefreshKey((k) => k + 1)
   }
@@ -449,7 +527,7 @@ function PreviewBrowser({
           onStartSelection={startSelection}
           onCancelSelection={cancelSelection}
           selecting={selecting}
-          selectionReady={iframeReady}
+          selectionReady={iframeLoaded || selectionBridgeReady}
           iframeUrl={iframeUrl}
           fullscreen={fullscreen}
           setFullscreen={setFullscreen}
@@ -476,7 +554,7 @@ function PreviewBrowser({
           onStartSelection={startSelection}
           onCancelSelection={cancelSelection}
           selecting={selecting}
-          selectionReady={iframeReady}
+          selectionReady={iframeLoaded || selectionBridgeReady}
           iframeUrl={iframeUrl}
           fullscreen={fullscreen}
           setFullscreen={setFullscreen}
@@ -499,7 +577,7 @@ function PreviewBrowser({
         onStartSelection={startSelection}
         onCancelSelection={cancelSelection}
         selecting={selecting}
-        selectionReady={iframeReady}
+        selectionReady={iframeLoaded || selectionBridgeReady}
         iframeUrl={iframeUrl}
         fullscreen={fullscreen}
         setFullscreen={setFullscreen}
@@ -513,6 +591,7 @@ function PreviewBrowser({
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
           className="app-dev-preview-frame h-full border-0 transition-all"
           style={{ width: viewport === "mobile" ? "min(390px, 100%)" : "100%" }}
+          onLoad={() => setIframeLoaded(true)}
         />
       </div>
     </div>
