@@ -1301,6 +1301,19 @@ export class AgentSocket {
     }
   }
 
+  private async _syncIdleSessionStatus(sessionId: string) {
+    try {
+      const session = await this.client.sessions.getSession(sessionId)
+      if (useChatStore.getState().isStreaming[sessionId]) return
+      useSessionStore.getState().patchSession(sessionId, {
+        status: session.status,
+        updated_at: session.updated_at,
+      })
+    } catch {
+      // Best-effort status repair for sessions that finished while disconnected.
+    }
+  }
+
   private _applySystemNotification(
     sessionId: string,
     loopId: string,
@@ -1510,6 +1523,7 @@ export class AgentSocket {
             // AskUserQuestion 暂停态在断线前 isStreaming 已经是 false，但内存里的
             // 工具/会话状态仍可能过期，不能以 isStreaming 作为是否补数的条件。
             void this._syncSessionTurnsFromHistory(sessionId)
+            void this._syncIdleSessionStatus(sessionId)
           }
           resolve()
         },
@@ -1548,6 +1562,7 @@ export class AgentSocket {
               useChatStore.getState().setStreaming(sessionId, false)
             }
             void this._syncSessionTurnsFromHistory(sessionId)
+            void this._syncIdleSessionStatus(sessionId)
           }
           resolve(response.is_running)
         },

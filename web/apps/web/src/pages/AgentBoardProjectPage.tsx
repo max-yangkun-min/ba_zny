@@ -77,6 +77,7 @@ import {
   saveSessionFile,
   type AgentBoardDirEntry,
 } from "./agent-board-api"
+import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
 import {
   buildProjectHomeStats,
@@ -1032,15 +1033,7 @@ function ChatPanel({
     </button>
   ) : null
 
-  const mobileChatClassNames: ChatViewClassNames | undefined = isMobile
-    ? {
-        root: "chat-compact factory-chat-compact",
-        messageListViewport: "px-2!",
-        messageListContent: "px-0",
-        messageListInner: "gap-6",
-        chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
-      }
-    : undefined
+  const factoryChatLayoutClassNames = factoryChatClassNames(isMobile)
 
   const leadingLayoutControls = isMobile ? (
     <button
@@ -1175,6 +1168,7 @@ function ChatPanel({
                 workspaceMode
                 workspaceInitialTab={workspaceTabRequest.tab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
+                projectMessageContext={project}
               />
             </MobileFactoryPanelDrawer>
           ) : null}
@@ -1254,6 +1248,7 @@ function ChatPanel({
                 workspaceMode
                 workspaceInitialTab={workspaceTabRequest.tab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
+                projectMessageContext={project}
               />
             ) : activeSession ? (
               <SessionPreview
@@ -1276,7 +1271,7 @@ function ChatPanel({
                 surface="embedded"
                 leadingControls={leadingLayoutControls}
                 layoutControls={layoutControls}
-                chatClassNames={mobileChatClassNames}
+                chatClassNames={factoryChatLayoutClassNames}
               />
             ) : (
               <div className="relative grid h-full place-items-center border-r border-[hsl(var(--border))] text-sm text-[hsl(var(--muted-foreground))]">
@@ -1298,6 +1293,7 @@ function ChatPanel({
                   workspaceMode
                   workspaceInitialTab={workspaceTabRequest.tab}
                   workspaceTabActivationId={workspaceTabRequest.activationId}
+                  projectMessageContext={project}
                 />
               </Panel>
             </>
@@ -1902,8 +1898,8 @@ function SessionPreview({
         </div>
       </div>
 
-      {/* Chat — override max-w-3xl in MessageList to use full width */}
-      <div className="min-h-0 flex-1 overflow-hidden [&_.mx-auto.max-w-3xl]:max-w-6xl">
+      {/* Chat */}
+      <div className="min-h-0 flex-1 overflow-hidden">
         {!ready ? (
           <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
             加载中...

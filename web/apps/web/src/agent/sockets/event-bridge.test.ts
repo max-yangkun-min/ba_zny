@@ -2,6 +2,7 @@ import type { BladeClient } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
 import { useChatStore } from "../stores/chat-store"
+import { useSessionStore } from "../stores/session-store"
 import { AgentSocket } from "./event-bridge"
 
 function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
@@ -59,6 +60,14 @@ function fakeClient(
     options: { token: "test-token" },
     socket: () => socket,
     sessions: {
+      getSession: async (sessionId: string) => ({
+        id: sessionId,
+        intent: "",
+        status: "completed",
+        created_at: "2026-07-29T00:00:00Z",
+        updated_at: "2026-07-29T00:01:00Z",
+        viewer_role: "owner",
+      }),
       getSessionTurns: fetchTurns,
     },
   } as unknown as BladeClient
@@ -94,6 +103,31 @@ describe("AgentSocket running state recovery", () => {
 
     expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
     await vi.waitFor(() => expect(fetchTurns).toHaveBeenCalledWith(sessionId))
+  })
+
+  it("服务端确认空闲后修复残留的运行状态并保留本地只读角色", async () => {
+    const sessionId = "session-stale-running"
+    useSessionStore.getState().upsertSession({
+      id: sessionId,
+      intent: "",
+      status: "running",
+      created_at: "2026-07-29T00:00:00Z",
+      updated_at: "2026-07-29T00:00:00Z",
+      viewer_role: "viewer",
+    })
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    const agentSocket = new AgentSocket(fakeClient(async () => []))
+    await expect(agentSocket.refreshRunningState(sessionId)).resolves.toBe(false)
+
+    await vi.waitFor(() => {
+      const session = useSessionStore
+        .getState()
+        .sessions.find((item) => item.id === sessionId)
+      expect(session?.status).toBe("completed")
+      expect(session?.updated_at).toBe("2026-07-29T00:01:00Z")
+      expect(session?.viewer_role).toBe("viewer")
+    })
   })
 
   it("服务端确认仍在运行时保留流式状态", async () => {

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react"
 import { cn } from "../../../lib/utils"
 import { extractToolFilePath, formatToolName } from "../display-utils"
 import type { ToolRendererProps } from "./registry"
@@ -8,6 +9,10 @@ import {
   isPlainObject,
   parseJsonValue,
 } from "./shared"
+import {
+  scrollWritePreviewToLatest,
+  shouldFollowWritePreview,
+} from "./write-preview-scroll"
 
 interface DiffLine {
   type: "added" | "removed" | "unchanged"
@@ -237,6 +242,7 @@ function readJsonString(raw: string, start: number): { value: string; closed: bo
 }
 
 export function FileEditRenderer({ toolCall }: ToolRendererProps) {
+  const previewRef = useRef<HTMLPreElement | null>(null)
   const rawArguments = toolCall.arguments ?? ""
   const argsValue = parseJsonValue(toolCall.arguments)
   const args = isPlainObject(argsValue) ? argsValue : null
@@ -259,6 +265,13 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
       : buildEditPreview(args, rawArguments)
   const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
   const summaryText = resultStr?.trim() && !errorMessage ? resultStr.trim() : null
+  const followLatest = shouldFollowWritePreview(normalizedName, toolCall.status)
+
+  useLayoutEffect(() => {
+    const preview = previewRef.current
+    if (!preview || !followLatest || writeContent.length === 0) return
+    scrollWritePreviewToLatest(preview)
+  }, [followLatest, writeContent])
 
   return (
     <div className="space-y-3">
@@ -294,7 +307,10 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
         <div className="border-b border-[hsl(var(--border))] px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
           {normalizedName === "Write" ? "内容预览" : "变更预览"}
         </div>
-        <pre className="max-h-[320px] overflow-auto p-0 font-mono text-[11px] leading-5">
+        <pre
+          ref={previewRef}
+          className="max-h-[320px] overflow-auto p-0 font-mono text-[11px] leading-5"
+        >
           {diffLines.length > 0 ? (
             diffLines.map((line, index) => {
               const prefix =

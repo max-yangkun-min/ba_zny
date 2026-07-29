@@ -31,6 +31,7 @@ import {
   fetchAppDevBoardProject,
 } from "./app-dev-board-project"
 import { buildProjectFileArtifact } from "./project-file-artifact"
+import type { ProjectMessageContext } from "@/lib/project-message-context"
 
 export interface ExtraTab {
   id: string
@@ -198,6 +199,7 @@ export function RightPanel({
   workspaceMode = false,
   workspaceInitialTab,
   workspaceTabActivationId = 0,
+  projectMessageContext,
 }: {
   extraTabs?: ExtraTab[]
   showAppDevBoard?: boolean
@@ -206,6 +208,7 @@ export function RightPanel({
   workspaceMode?: boolean
   workspaceInitialTab?: string
   workspaceTabActivationId?: number
+  projectMessageContext?: ProjectMessageContext | null
 } = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
@@ -648,7 +651,10 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            <AppDevPreviewPanel sessionId={activeSessionId} />
+            <AppDevPreviewPanel
+              sessionId={activeSessionId}
+              projectContext={projectMessageContext}
+            />
           </Suspense>
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>

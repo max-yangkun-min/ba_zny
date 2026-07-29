@@ -1,6 +1,7 @@
 import { getSocket, sessionsApi, useSessionStore, type SessionInfo } from "@/agent"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { CenterPanel } from "@/components/layout/CenterPanel"
+import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { RightPanel } from "@/components/layout/RightPanel"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
@@ -229,20 +230,10 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
             defaultSize={showRightPanel && !isMobile ? 45 : 100}
             minSize={isMobile ? 100 : 35}
           >
-            <div className="h-full min-h-0 [&_.mx-auto.max-w-3xl]:max-w-6xl">
+            <div className="h-full min-h-0">
               <CenterPanel
                 sessionId={sessionId}
-                chatClassNames={
-                  isMobile
-                    ? {
-                        root: "chat-compact factory-chat-compact",
-                        messageListViewport: "px-2!",
-                        messageListContent: "px-0",
-                        messageListInner: "gap-6",
-                        chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
-                      }
-                    : undefined
-                }
+                chatClassNames={factoryChatClassNames(isMobile)}
               />
             </div>
           </Panel>
