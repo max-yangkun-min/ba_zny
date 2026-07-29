@@ -55,3 +55,34 @@ The complete README entry example is `examples/python/scripts/quickstart.py`.
 For long-running chats, `BladeAgentClient(..., reconnect_grace_seconds=30)` controls
 how long an active subscription waits for Socket.IO reconnection before surfacing a
 disconnect error. It is independent of the REST `timeout` argument.
+
+## Application context and business CLI
+
+Install the application's own Python or Linux executable CLI under its business
+command name, then pass a fresh context snapshot with each message:
+
+```python
+async with BladeAgentClient(base_url, token=token) as client:
+    session = await client.create_session(intent="Library assistant")
+    await client.attach_app_cli(
+        session.id,
+        command="library",
+        runtime="python",
+        source="library_cli.py",
+    )
+
+    async for event in client.chat(
+        session.id,
+        "Do I have any overdue books?",
+        app_context={
+            "route": "/books",
+            "selectedBookId": selected_book_id,
+        },
+    ):
+        print(event.kind, event.raw)
+```
+
+The agent calls `library` directly through Bash; it is not a `blade` subcommand.
+Use `runtime="executable"` for a Linux executable such as a Go build. Python
+applications pass `app_context` explicitly to `chat`, or through
+`RunOptions(app_context=...)` for `run`; the SDK does not track Python variables.

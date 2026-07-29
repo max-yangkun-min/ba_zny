@@ -29,6 +29,17 @@
       const id = created.sessionId
       created.dispose()
       session = await showSession(id)
+      await session.attachApp({
+        cli: {
+          command: "library",
+          runtime: "python",
+          source: new URL("./agent/library_cli.py", location.href),
+        },
+        getContext: () => ({
+          route: location.pathname,
+          selectedBookId: selectedBookId,
+        }),
+      })
     } catch (error) {
       showError(error)
     }
@@ -36,7 +47,7 @@
 </script>
 ```
 
-脚本放在元素之后。`solutionFiles`、`skillFiles` 和 `selectedModel` 按 [通用能力](operations.md) 定义。Context、文件计数和下载只使用 `showSession()` 返回的 `session`。只有普通无 Solution 对话才可直接静态写 `<blade-chat base-url="...">`；声明式会话必须创建成功后再挂载准确的 `session-id`。
+脚本放在元素之后。`solutionFiles`、`skillFiles`、`selectedModel`、业务 CLI 和 `getContext` 按 [通用能力](operations.md) 定义。Context、文件计数和下载只使用 `showSession()` 返回的 `session`。只有普通无 Solution 对话才可直接静态写 `<blade-chat base-url="...">`；声明式会话必须创建成功后再挂载准确的 `session-id`。
 
 错误和 loading 节点放在始终可见的页面外壳中，不能放进尚未显示的聊天容器。求职目标使用独立输入框和“添加 Context”按钮调用 `session.attach(...)`；不要在 `start` 中弹窗并强制用户先填 Context。模型切换后以新 `showSession()` 返回值覆盖 `session`。
 

@@ -28,6 +28,7 @@ class ChatSendPayload(TypedDict):
     whatif: NotRequired[WhatIfPayload]
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
     runtime_env: NotRequired[dict[str, str]]
+    app_context: NotRequired[dict[str, Any]]
 
 
 class CreateSessionPayload(TypedDict, total=False):

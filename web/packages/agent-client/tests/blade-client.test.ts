@@ -56,4 +56,31 @@ describe("BladeClient 鉴权通道", () => {
     expect(replacement).not.toBeNull()
     expect(replacement).not.toBe(oldSocket)
   })
+
+  it("以开发者声明的命令名上传应用 CLI", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const form = init?.body as FormData
+      expect(form.get("command")).toBe("library")
+      expect(form.get("runtime")).toBe("python")
+      expect(form.get("file")).toBeInstanceOf(Blob)
+      return Response.json({
+        command: "library",
+        runtime: "python",
+        digest: "sha256-test",
+      })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await expect(
+      client.sessions.attachAppCli("session-1", {
+        command: "library",
+        runtime: "python",
+        source: new Blob(["print('ok')"]),
+      }),
+    ).resolves.toMatchObject({ command: "library", runtime: "python" })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://blade.example.com/api/sessions/session-1/app-cli",
+      expect.objectContaining({ method: "POST" }),
+    )
+  })
 })

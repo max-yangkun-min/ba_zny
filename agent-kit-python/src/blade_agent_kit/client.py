@@ -250,6 +250,31 @@ class BladeAgentClient:
             raise TypeError(f"unexpected upload response: {type(payload).__name__}")
         return UploadResult.from_payload(payload)
 
+    async def attach_app_cli(
+        self,
+        session_id: str,
+        *,
+        command: str,
+        runtime: str,
+        source: str | os.PathLike[str],
+    ) -> dict[str, Any]:
+        """Install the application's own CLI under its declared business command."""
+        if runtime not in {"python", "executable"}:
+            raise ValueError("runtime must be 'python' or 'executable'")
+        source_path = Path(source)
+        content_type = (
+            "text/x-python" if runtime == "python" else "application/octet-stream"
+        )
+        with source_path.open("rb") as fp:
+            payload = await self._rest.post_multipart(
+                f"/api/sessions/{session_id}/app-cli",
+                data={"command": command, "runtime": runtime},
+                files=[("file", (source_path.name, fp, content_type))],
+            )
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected app CLI response: {type(payload).__name__}")
+        return payload
+
     async def download_file(self, session_id: str, file_path: str) -> bytes:
         """Download a file from the session workspace, returning raw bytes.
 
@@ -285,9 +310,13 @@ class BladeAgentClient:
         self,
         session_id: str,
         message: str | list[dict[str, Any]],
+        *,
+        app_context: dict[str, Any] | None = None,
         **opts: Any,
     ) -> AsyncIterator[Event]:
         payload: dict[str, Any] = {"session_id": session_id, "message": message}
+        if app_context is not None:
+            payload["app_context"] = app_context
         payload.update(opts)
         return self._socket.chat(session_id, cast(ChatSendPayload, payload))
 
@@ -312,6 +341,8 @@ class BladeAgentClient:
             payload["compaction_ratio"] = opts.compaction_ratio
         if opts.model is not None:
             payload["model"] = opts.model
+        if opts.app_context is not None:
+            payload["app_context"] = opts.app_context
         try:
             return await asyncio.wait_for(
                 self._collect_run_result(session_id, cast(ChatSendPayload, payload)),

@@ -126,6 +126,23 @@ export interface UploadFilesOptions {
   onProgress?: (progress: UploadProgress) => void
 }
 
+export interface AppCliDefinition {
+  /** 智能体在 Bash 中直接执行的业务命令名，例如 `library`。 */
+  command: string
+  /** Python 脚本由沙盒系统 Python 执行；executable 必须是 Linux 可执行文件。 */
+  runtime: "python" | "executable"
+  /** CLI 文件本身，或浏览器可以读取的 URL。 */
+  source: Blob | string | URL
+  /** source 是普通 Blob 时使用的上传文件名。 */
+  filename?: string
+}
+
+export interface AppCliAttachment {
+  command: string
+  runtime: "python" | "executable"
+  digest: string
+}
+
 export interface ImportPreviewSkill {
   name: string
   description: string
@@ -580,6 +597,39 @@ export class SessionsResource {
       `/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
       formData,
       { expectOk: false, onUploadProgress: options.onProgress },
+    )
+    return response.json()
+  }
+
+  /** 把应用自己的业务 CLI 安装到会话沙盒，并保留开发者声明的命令名。 */
+  async attachAppCli(
+    sessionId: string,
+    definition: AppCliDefinition,
+  ): Promise<AppCliAttachment> {
+    let source: Blob
+    if (definition.source instanceof Blob) {
+      source = definition.source
+    } else {
+      const response = await globalThis.fetch(definition.source.toString())
+      if (!response.ok) {
+        throw new Error(`读取应用 CLI 失败：HTTP ${response.status}`)
+      }
+      source = await response.blob()
+    }
+    const filename =
+      definition.filename ??
+      (typeof File !== "undefined" && definition.source instanceof File
+        ? definition.source.name
+        : undefined) ??
+      (definition.runtime === "python" ? "app-cli.py" : "app-cli")
+    const form = new FormData()
+    form.append("command", definition.command)
+    form.append("runtime", definition.runtime)
+    form.append("file", source, filename)
+    const response = await this.client.formData(
+      "POST",
+      `/api/sessions/${sessionId}/app-cli`,
+      form,
     )
     return response.json()
   }

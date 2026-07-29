@@ -43,6 +43,37 @@ def test_daemon_workspace_change_does_not_start_server_watcher() -> None:
 
 
 @pytest.mark.asyncio
+async def test_socket_bridge_tracks_background_task_lifecycle() -> None:
+    started: list[str] = []
+    completed: list[set[str]] = []
+    bridge = SocketBridge(
+        _FakeSocketServer(),
+        "session-1",
+        on_background_started=started.append,
+        on_background_completed=completed.append,
+    )
+
+    bridge.on_event(
+        Event(
+            type="bg:started",
+            session_id="session-1",
+            payload={"task_id": "bg-1"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="bg:tasks_completed",
+            session_id="session-1",
+            payload={"task_ids": ["bg-1", "bg-2"]},
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert started == ["bg-1"]
+    assert completed == [{"bg-1", "bg-2"}]
+
+
+@pytest.mark.asyncio
 async def test_socket_bridge_emits_only_raw_turn_events() -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")

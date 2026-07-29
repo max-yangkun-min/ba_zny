@@ -193,6 +193,23 @@ class SessionExecutionRuntime(ExecutionRuntime):
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
 
+    def has_running_backgrounds(self, session_id: str) -> bool:
+        runtime = self._runtimes.get(session_id)
+        if runtime is None:
+            return False
+        has_running = getattr(runtime.background_manager, "has_running", None)
+        if not callable(has_running):
+            return False
+        try:
+            return bool(has_running())
+        except Exception:
+            logger.warning(
+                "background running check failed for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return True
+
     async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
         # 用 runtime_for_session 惰性创建（而非只读缓存的 get），否则新会话/后端重启
         # 后的第一轮 prompt（最重要的一轮）会因 runtime 尚未创建而拿不到 AGENTS.md。

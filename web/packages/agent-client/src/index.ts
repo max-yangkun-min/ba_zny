@@ -9,7 +9,7 @@ export { SDK_NAME, SDK_VERSION } from "./version"
 
 // ============================== 实时会话 ==============================
 export { AgentSession } from "./session/agent-session"
-export type { SendOptions } from "./session/agent-session"
+export type { AttachAppOptions, SendOptions } from "./session/agent-session"
 export { SessionHub } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export { SessionSetupError } from "./session/definition"
@@ -48,6 +48,8 @@ export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
 export type {
   CreateSessionRequest,
+  AppCliAttachment,
+  AppCliDefinition,
   FileEntry,
   PaginatedSessionsResult,
   SessionContextStats,

@@ -82,6 +82,7 @@ from .routes import (
     agent_board_favorites,
     agent_board_file_ops,
     agent_board_git,
+    app_cli,
     app_dev_templates,
     scenarios,
     sdk_auth,
@@ -801,6 +802,7 @@ def create_app(
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
     app.include_router(sessions_files.router)
+    app.include_router(app_cli.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
     app.include_router(session_extra_info.router)

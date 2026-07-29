@@ -1,4 +1,4 @@
 interface:
   display_name: "连接 Blade Agent 前端"
-  short_description: "构建自动装载应用资产的 BA 浏览器应用"
-  default_prompt: "使用 $connect-blade-agent-frontend 构建一个连接 BA 的业务前端，把 Skill 和 Solution 作为开发资产自动装载，不向最终用户暴露平台概念。"
+  short_description: "为业务应用增加 AI 与智能体能力"
+  default_prompt: "使用 $connect-blade-agent-frontend 为业务前端增加 AI 助手或智能体能力，连接 Blade Agent，并把页面上下文、业务 CLI、Skill 和 Solution 作为开发资产自动装载，不向最终用户暴露平台概念。"

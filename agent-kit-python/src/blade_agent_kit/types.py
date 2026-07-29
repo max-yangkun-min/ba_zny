@@ -38,6 +38,7 @@ class RunOptions:
     trace: bool = False
     compaction_ratio: float | None = None
     model: str | None = None
+    app_context: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

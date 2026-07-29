@@ -4,7 +4,11 @@ import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/pro
 import type { SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
-import type { FileEntry } from "../resources/sessions"
+import type {
+  AppCliAttachment,
+  AppCliDefinition,
+  FileEntry,
+} from "../resources/sessions"
 import {
   addErrorMessage,
   addUserMessage,
@@ -33,7 +37,15 @@ export interface SessionRuntime {
   listDir(sessionId: string, dirPath: string): Promise<FileEntry[]>
   countFiles(sessionId: string, dirPath?: string): Promise<number>
   downloadFile(sessionId: string, filePath: string, downloadName?: string): Promise<void>
+  attachAppCli(sessionId: string, definition: AppCliDefinition): Promise<AppCliAttachment>
   onDispose(session: AgentSession): void
+}
+
+export interface AttachAppOptions {
+  /** 可选；只需要页面上下文时无需提供 CLI。 */
+  cli?: AppCliDefinition
+  /** 每次发送前执行一次；返回当前页面状态的 JSON 对象快照。 */
+  getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 }
 
 export interface SendOptions {
@@ -162,6 +174,8 @@ export class AgentSession {
   private pendingReplayMode: string | undefined
   private recentChatEndAt = 0
   private disposed = false
+  private getAppContext: AttachAppOptions["getContext"] | null = null
+  private sendPending = false
 
   private readonly deliveredCommandKeys = new Set<string>()
   private readonly deliveredToolPreviews = new Map<string, string>()
@@ -191,6 +205,7 @@ export class AgentSession {
         listDir: async () => readonlyError(),
         countFiles: async () => readonlyError(),
         downloadFile: async () => readonlyError(),
+        attachAppCli: async () => readonlyError(),
         onDispose: () => undefined,
       },
       "connected",
@@ -262,17 +277,64 @@ export class AgentSession {
 
   // ---------------------------------------------------------------- 动作
 
+  /**
+   * 声明当前应用提供的页面上下文和业务 CLI。
+   *
+   * CLI 安装成功后才保存 getContext；之后每次 send 前恰好读取一次。
+   */
+  async attachApp(options: AttachAppOptions): Promise<AppCliAttachment | null> {
+    const attachment = options.cli
+      ? await this.runtime.attachAppCli(this.sessionId, options.cli)
+      : null
+    this.getAppContext = options.getContext
+    return attachment
+  }
+
   /** 发送一条消息。字符串或多模态内容均可。 */
   async send(content: MessageContent, options: SendOptions = {}): Promise<void> {
     this.runtime.ensureConnected()
-    if (this.state.isStreaming) {
+    if (this.state.isStreaming || this.sendPending) {
       this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
       return
     }
+    this.sendPending = true
+    try {
+      await this.sendUnlocked(content, options)
+    } finally {
+      this.sendPending = false
+    }
+  }
+
+  private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<void> {
     await this.ensureIdleBeforeSend()
     if (this.state.isStreaming) {
       this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
       return
+    }
+    let appContext: Record<string, unknown> | undefined
+    if (this.getAppContext) {
+      try {
+        const rawContext = await this.getAppContext()
+        if (!isRecord(rawContext)) {
+          throw new Error("getContext 必须返回 JSON 对象")
+        }
+        const serialized = JSON.stringify(rawContext)
+        if (serialized === undefined) {
+          throw new Error("getContext 必须返回可序列化的 JSON 对象")
+        }
+        const normalized = JSON.parse(serialized)
+        if (!isRecord(normalized)) {
+          throw new Error("getContext 必须返回 JSON 对象")
+        }
+        appContext = normalized
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? `读取应用上下文失败：${error.message}`
+            : "读取应用上下文失败，消息未发送"
+        this.update((s) => addErrorMessage(s, message))
+        return
+      }
     }
     const askUserAnswer = options.askUserAnswer
     if (!(askUserAnswer && typeof askUserAnswer.tool_call_id === "string")) {
@@ -299,6 +361,7 @@ export class AgentSession {
       thinking_override: options.thinkingOverride,
       whatif: options.whatif,
       replay_decision: options.replayDecision,
+      app_context: appContext,
     }
     try {
       await this.ensureJoined()

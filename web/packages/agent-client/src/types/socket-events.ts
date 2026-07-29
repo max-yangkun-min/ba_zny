@@ -33,6 +33,9 @@ export namespace ChatSendPayloadSchema {
   export type RuntimeEnv = ({
   [k: string]: string
   } | null)
+  export type AppContext = ({
+  [k: string]: unknown
+  } | null)
   export type CompactionRatio = (number | null)
 
   export interface ChatSendPayload {
@@ -48,6 +51,7 @@ export namespace ChatSendPayloadSchema {
   whatif?: (WhatIfPayload | null)
   replay_decision?: ReplayDecision
   runtime_env?: RuntimeEnv
+  app_context?: AppContext
   compaction_ratio?: CompactionRatio
   [k: string]: unknown
   }

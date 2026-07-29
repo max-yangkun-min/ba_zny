@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -12,12 +13,20 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.deps import (
+    get_background_sessions,
+    get_engine,
+    get_user_db,
+)
 from blade_agent.server.routes import _session_file_helpers
 from blade_agent.server.routes import _session_daemon_files
 from blade_agent.server.routes import sessions as session_routes
+from blade_agent.server.routes import app_cli as app_cli_routes
 from blade_agent.server.routes import sessions_files as session_file_routes
-from blade_agent.server.routes._session_file_helpers import _deduplicate_filename, _normalize_upload_relative_path
+from blade_agent.server.routes._session_file_helpers import (
+    _deduplicate_filename,
+    _normalize_upload_relative_path,
+)
 from blade_agent.host.file_tags import read_file_tags
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
@@ -53,6 +62,618 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     session_id = engine.create_session("file-route-test", user_id=user_id)
     sandbox = engine.get_session_sandbox(session_id)
     return session_id, sandbox
+
+
+@pytest.fixture
+def allow_app_cli_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def allow(_engine: object, _session_id: str, _command: str) -> None:
+        return None
+
+    monkeypatch.setattr(app_cli_routes, "_ensure_command_available", allow)
+
+
+def test_app_cli_route_installs_python_under_business_command(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library_cli.py", b"print('ok')\n", "text/x-python")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["command"] == "library"
+    manifest = json.loads((app_state / "attachment.json").read_text())
+    generation = manifest["generation"]
+    launcher = app_state / "generations" / generation / "bin" / "library"
+    assert launcher.stat().st_mode & 0o111
+    assert "/usr/local/bin/python3" in launcher.read_text(encoding="utf-8")
+    assert manifest["runtime"] == "python"
+    runtime = app_cli_routes.get_app_cli_runtime(
+        engine,
+        session_id,
+        context_snapshot_id="a" * 64,
+    )
+    assert runtime["command"] == "library"
+    assert app_cli_routes.take_app_cli_generation(runtime) == generation
+    assert runtime["BLADE_INTERNAL_APP_BIN"].endswith(f"/app-cli/generations/{generation}/bin")
+    assert "PATH" not in runtime
+    assert runtime["BLADE_APP_CONTEXT_FILE"].endswith(
+        "/.blade/runtime/" + session_id + f"/app-cli/contexts/{'a' * 64}.json"
+    )
+
+    updated = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "executable"},
+        files={"file": ("library", b"ELF-test", "application/octet-stream")},
+    )
+    assert updated.status_code == 200
+    updated_manifest = json.loads((app_state / "attachment.json").read_text())
+    updated_generation = updated_manifest["generation"]
+    updated_launcher = app_state / "generations" / updated_generation / "bin" / "library"
+    assert "/usr/local/bin/python3" not in updated_launcher.read_text(encoding="utf-8")
+    executable = app_state / "generations" / updated_generation / "asset" / "main"
+    assert executable.stat().st_mode & 0o111
+    assert launcher.is_file()
+
+
+def test_app_cli_route_rejects_filename_that_cannot_fit_manifest(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={
+            "file": (
+                "文" * (app_cli_routes.MAX_APP_SOURCE_NAME_BYTES + 1),
+                b"print('ok')\n",
+                "text/x-python",
+            )
+        },
+    )
+
+    assert response.status_code == 422
+    assert "filename" in response.json()["detail"]
+
+
+def test_app_cli_keeps_previous_generation_when_manifest_commit_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+
+    installed = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print('old')\n", "text/x-python")},
+    )
+    assert installed.status_code == 200
+    old_manifest = json.loads((app_state / "attachment.json").read_text())
+    old_runtime = app_cli_routes.get_app_cli_runtime(engine, session_id)
+    original_write = app_cli_routes._atomic_write_at
+
+    def fail_manifest_commit(
+        parent_fd: int,
+        name: str,
+        content: bytes,
+        mode: int,
+    ) -> None:
+        if name == "attachment.json":
+            raise OSError("disk full")
+        original_write(parent_fd, name, content, mode)
+
+    monkeypatch.setattr(app_cli_routes, "_atomic_write_at", fail_manifest_commit)
+    updated = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "executable"},
+        files={"file": ("library", b"new-binary", "application/octet-stream")},
+    )
+
+    assert updated.status_code == 409
+    assert json.loads((app_state / "attachment.json").read_text()) == old_manifest
+    assert app_cli_routes.get_app_cli_runtime(engine, session_id) == old_runtime
+    old_launcher = app_state / "generations" / old_manifest["generation"] / "bin" / "library"
+    assert "/usr/local/bin/python3" in old_launcher.read_text(encoding="utf-8")
+
+
+def test_app_cli_rejects_symlinked_runtime_state(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    state_dir = get_engine().session_manager.runtime_state_dir(session_id)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (state_dir / "app-cli").symlink_to(outside, target_is_directory=True)
+
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print('no')\n", "text/x-python")},
+    )
+
+    assert response.status_code == 409
+    assert list(outside.iterdir()) == []
+
+
+def test_app_cli_manifest_reader_rejects_fifo_without_blocking(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+    installed = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print('ok')\n", "text/x-python")},
+    )
+    assert installed.status_code == 200
+    (app_state / "attachment.json").unlink()
+    os.mkfifo(app_state / "attachment.json")
+
+    started = time.monotonic()
+    runtime = app_cli_routes.get_app_cli_runtime(engine, session_id)
+
+    assert runtime == {}
+    assert time.monotonic() - started < 1
+
+
+def test_app_cli_manifest_reader_rejects_excessive_nesting(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+    installed = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print('ok')\n", "text/x-python")},
+    )
+    assert installed.status_code == 200
+    nesting = 2000
+    (app_state / "attachment.json").write_text(
+        "[" * nesting + "]" * nesting,
+        encoding="utf-8",
+    )
+
+    assert app_cli_routes.get_app_cli_runtime(engine, session_id) == {}
+
+
+def test_app_cli_prunes_obsolete_generations(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+
+    for version in range(5):
+        response = client.post(
+            f"/api/sessions/{session_id}/app-cli",
+            headers=_auth(),
+            data={"command": "library", "runtime": "python"},
+            files={
+                "file": (
+                    "library.py",
+                    f"print({version})\n".encode(),
+                    "text/x-python",
+                )
+            },
+        )
+        assert response.status_code == 200
+
+    manifest = json.loads((app_state / "attachment.json").read_text())
+    retained = manifest["retained_generations"]
+    stored = {entry.name for entry in (app_state / "generations").iterdir() if entry.is_dir()}
+    assert len(retained) == app_cli_routes.MAX_RETAINED_APP_CLI_GENERATIONS
+    assert stored == set(retained)
+    assert manifest["generation"] == retained[0]
+    runtime = app_cli_routes.get_app_cli_runtime(engine, session_id)
+    assert runtime["BLADE_INTERNAL_APP_BIN"].endswith(f"/generations/{retained[0]}/bin")
+
+
+def test_app_cli_pruning_tolerates_malformed_obsolete_generation(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+
+    for version in range(3):
+        response = client.post(
+            f"/api/sessions/{session_id}/app-cli",
+            headers=_auth(),
+            data={"command": "library", "runtime": "python"},
+            files={"file": ("library.py", f"print({version})\n".encode())},
+        )
+        assert response.status_code == 200
+    manifest = json.loads((app_state / "attachment.json").read_text())
+    obsolete = manifest["retained_generations"][-1]
+    (app_state / "generations" / obsolete / "unexpected" / "nested" / "directory").mkdir(
+        parents=True
+    )
+
+    updated = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print(3)\n")},
+    )
+
+    assert updated.status_code == 200
+    current = json.loads((app_state / "attachment.json").read_text())["generation"]
+    assert app_cli_routes.get_app_cli_runtime(engine, session_id)[
+        "BLADE_INTERNAL_APP_BIN"
+    ].endswith(f"/generations/{current}/bin")
+
+
+def test_app_cli_update_rejects_active_chat(
+    tmp_path: Path,
+    allow_app_cli_command: None,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    active = SimpleNamespace(done=lambda: False)
+    get_background_sessions()[session_id] = active  # type: ignore[assignment]
+    try:
+        response = client.post(
+            f"/api/sessions/{session_id}/app-cli",
+            headers=_auth(),
+            data={"command": "library", "runtime": "python"},
+            files={"file": ("library.py", b"print('no')\n")},
+        )
+    finally:
+        get_background_sessions().pop(session_id, None)
+
+    assert response.status_code == 409
+    assert "active chat" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_app_cli_update_rejects_running_background_command() -> None:
+    get_background_sessions().pop("session", None)
+    engine = SimpleNamespace(
+        _execution_runtime=SimpleNamespace(has_running_backgrounds=lambda _session_id: True)
+    )
+
+    with pytest.raises(HTTPException, match="background commands") as caught:
+        await app_cli_routes._ensure_cli_update_is_idle(engine, "session")
+
+    assert caught.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_app_cli_update_rejects_engine_chat_outside_socket_handler() -> None:
+    get_background_sessions().pop("session", None)
+    engine = SimpleNamespace(
+        _has_running_chat=lambda _session_id: True,
+        _execution_runtime=SimpleNamespace(has_running_backgrounds=lambda _session_id: False),
+    )
+
+    with pytest.raises(HTTPException, match="active chat") as caught:
+        await app_cli_routes._ensure_cli_update_is_idle(engine, "session")
+
+    assert caught.value.status_code == 409
+
+
+def test_app_cli_route_rejects_platform_command(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "blade", "runtime": "python"},
+        files={"file": ("cli.py", b"print('no')\n", "text/x-python")},
+    )
+
+    assert response.status_code == 422
+    assert "reserved" in response.json()["detail"]
+
+
+def test_app_cli_rejects_command_installed_in_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+
+    async def reject(_engine: object, _session_id: str, command: str) -> None:
+        raise HTTPException(
+            422,
+            f"command '{command}' conflicts with a command installed in the sandbox",
+        )
+
+    monkeypatch.setattr(app_cli_routes, "_ensure_command_available", reject)
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "git", "runtime": "python"},
+        files={"file": ("git.py", b"print('no')\n", "text/x-python")},
+    )
+
+    assert response.status_code == 422
+    assert "conflicts" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_app_cli_command_lookup_uses_configured_path_without_app_bin() -> None:
+    calls: list[dict[str, object]] = []
+    generation = "a" * 64
+    app_bin = f"/root/.blade/runtime/session/app-cli/generations/{generation}/bin"
+
+    class _Runner:
+        async def run_command(self, command: str, **kwargs: object) -> SimpleNamespace:
+            calls.append({"command": command, **kwargs})
+            return SimpleNamespace(exit_code=0, timed_out=False)
+
+    runner = _Runner()
+    engine = SimpleNamespace(
+        _resolve_tool_env=lambda _session_id, _skill_id: {
+            "PATH": f"/custom/bin:{app_bin}:/usr/bin"
+        },
+        session_manager=SimpleNamespace(
+            runtime_state_display_path=lambda _session_id: Path("/root/.blade/runtime/session")
+        ),
+        _execution_runtime=SimpleNamespace(runtime_for_session=lambda _session_id: runner),
+    )
+
+    with pytest.raises(HTTPException, match="conflicts") as caught:
+        await app_cli_routes._ensure_command_available(engine, "session", "git")
+
+    assert caught.value.status_code == 422
+    assert calls == [
+        {
+            "command": "command -v git >/dev/null 2>&1",
+            "cwd": ".",
+            "timeout": 10,
+            "env": {"PATH": "/custom/bin:/usr/bin"},
+        }
+    ]
+
+
+def test_app_cli_rejects_native_daemon_workspace(tmp_path: Path) -> None:
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(assert_modern_layout=lambda _session_id: None),
+        _workspace_context_for_session=lambda _session_id: SimpleNamespace(
+            path_namespace="native",
+            host_path=tmp_path,
+            tool_cwd="/Users/alice/project",
+        ),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        app_cli_routes._session_paths(engine, "daemon-session")
+
+    assert caught.value.status_code == 422
+    assert "Linux sandbox" in caught.value.detail
+
+
+def test_app_cli_state_is_disabled_on_hosts_without_secure_dir_fd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(assert_modern_layout=lambda _session_id: None),
+        _workspace_context_for_session=lambda _session_id: SimpleNamespace(
+            path_namespace="sandbox"
+        ),
+    )
+    monkeypatch.setattr(
+        app_cli_routes,
+        "_HOST_SUPPORTS_SECURE_DIR_FD",
+        False,
+    )
+
+    assert (
+        app_cli_routes.get_app_cli_runtime(
+            engine,
+            "session",
+            context_snapshot_id="a" * 64,
+        )
+        == {}
+    )
+    with pytest.raises(HTTPException) as caught:
+        app_cli_routes._session_paths(engine, "session")
+    assert caught.value.status_code == 501
+
+
+def test_app_context_runtime_does_not_require_a_cli(tmp_path: Path) -> None:
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            assert_modern_layout=lambda _session_id: None,
+            runtime_state_dir=lambda session_id: tmp_path / ".blade" / "runtime" / session_id,
+            runtime_state_display_path=lambda session_id: Path(
+                f"/root/.blade/runtime/{session_id}"
+            ),
+        ),
+        _workspace_context_for_session=lambda _session_id: SimpleNamespace(
+            path_namespace="sandbox",
+            host_path=tmp_path,
+            tool_cwd="/root/workspace/session",
+        ),
+    )
+
+    runtime = app_cli_routes.get_app_cli_runtime(
+        engine,
+        "session",
+        context_snapshot_id="a" * 64,
+    )
+
+    assert runtime == {
+        "BLADE_APP_CONTEXT_FILE": (f"/root/.blade/runtime/session/app-cli/contexts/{'a' * 64}.json")
+    }
+    with pytest.raises(ValueError, match="JSON serializable"):
+        app_cli_routes.serialize_app_context({"value": float("nan")})
+    with pytest.raises(ValueError, match="JSON serializable"):
+        app_cli_routes.serialize_app_context({"value": "\ud800"})
+
+
+def test_app_context_snapshots_remain_stable_for_background_commands(
+    tmp_path: Path,
+) -> None:
+    _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    contexts_dir = engine.session_manager.runtime_state_dir(session_id) / "app-cli" / "contexts"
+    first = app_cli_routes.serialize_app_context({"route": "/books"})
+    first_id = app_cli_routes.app_context_snapshot_id(first)
+    app_cli_routes.write_app_context(engine, session_id, first_id, first)
+    first_file = contexts_dir / f"{first_id}.json"
+
+    assert first_file.read_text(encoding="utf-8") == '{"route":"/books"}\n'
+    assert "BLADE_APP_CONTEXT_FILE" not in app_cli_routes.get_app_cli_runtime(
+        engine,
+        session_id,
+    )
+
+    app_cli_routes.register_app_background(
+        engine,
+        session_id,
+        "bg-1",
+        context_snapshot_id=first_id,
+        cli_generation=None,
+    )
+    app_cli_routes._APP_BACKGROUND_REFS.pop(session_id, None)
+    assert app_cli_routes.referenced_app_context_snapshots(
+        engine,
+        session_id,
+    ) == {first_id}
+    second = app_cli_routes.serialize_app_context({"route": "/authors"})
+    second_id = app_cli_routes.app_context_snapshot_id(second)
+    app_cli_routes.write_app_context(
+        engine,
+        session_id,
+        second_id,
+        second,
+        app_cli_routes.referenced_app_context_snapshots(engine, session_id),
+    )
+    second_file = contexts_dir / f"{second_id}.json"
+
+    assert first_file.read_text(encoding="utf-8") == '{"route":"/books"}\n'
+    assert second_file.read_text(encoding="utf-8") == '{"route":"/authors"}\n'
+    assert app_cli_routes.get_app_cli_runtime(
+        engine,
+        session_id,
+        context_snapshot_id=second_id,
+    )["BLADE_APP_CONTEXT_FILE"].endswith(f"/contexts/{second_id}.json")
+
+    third = app_cli_routes.serialize_app_context({"route": "/loans"})
+    third_id = app_cli_routes.app_context_snapshot_id(third)
+    app_cli_routes.write_app_context(
+        engine,
+        session_id,
+        third_id,
+        third,
+        app_cli_routes.referenced_app_context_snapshots(engine, session_id),
+    )
+    third_file = contexts_dir / f"{third_id}.json"
+
+    assert first_file.exists()
+    assert not second_file.exists()
+    assert third_file.exists()
+
+    app_cli_routes.clear_app_context(
+        engine,
+        session_id,
+        app_cli_routes.referenced_app_context_snapshots(engine, session_id),
+    )
+    assert first_file.exists()
+    assert not third_file.exists()
+
+    app_cli_routes.release_app_backgrounds(engine, session_id, {"bg-1"})
+    app_cli_routes.clear_app_context(
+        engine,
+        session_id,
+        app_cli_routes.referenced_app_context_snapshots(engine, session_id),
+    )
+    assert not first_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_restored_background_refs_track_live_cli_generation_and_expire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    engine = get_engine()
+    app_state = engine.session_manager.runtime_state_dir(session_id) / "app-cli"
+    app_state.mkdir(parents=True)
+    generation = "b" * 64
+    snapshot_id = "a" * 64
+    app_cli_routes.register_app_background(
+        engine,
+        session_id,
+        "bg-live",
+        context_snapshot_id=snapshot_id,
+        cli_generation=generation,
+    )
+
+    app_cli_routes._APP_BACKGROUND_REFS.pop(session_id, None)
+    app_cli_routes._RESTORED_APP_BACKGROUND_REF_SESSIONS.discard(session_id)
+    commands: list[str] = []
+    outputs = iter(["bg-live\n", "bg-live\n", ""])
+
+    class _Runtime:
+        async def run_command(self, command: str, **_kwargs: object) -> object:
+            commands.append(command)
+            return SimpleNamespace(
+                output=next(outputs),
+                exit_code=0,
+                timed_out=False,
+            )
+
+    monkeypatch.setattr(
+        engine._execution_runtime,
+        "runtime_for_session",
+        lambda _session_id: _Runtime(),
+    )
+
+    await app_cli_routes.reconcile_app_background_refs(engine, session_id)
+    assert app_cli_routes.referenced_app_context_snapshots(engine, session_id) == {snapshot_id}
+    assert app_cli_routes.referenced_app_cli_generations(engine, session_id) == {generation}
+    assert "exitcode" in commands[0]
+    assert 'kill -0 -- "-$pgid"' in commands[0]
+    with pytest.raises(HTTPException, match="background commands") as caught:
+        await app_cli_routes._ensure_cli_update_is_idle(engine, session_id)
+    assert caught.value.status_code == 409
+
+    await app_cli_routes.reconcile_app_background_refs(engine, session_id)
+    assert app_cli_routes.referenced_app_context_snapshots(engine, session_id) == set()
+    assert app_cli_routes.referenced_app_cli_generations(engine, session_id) == set()
+    assert not (app_state / "background-contexts.json").exists()
 
 
 class _FakeDaemonSessionFiles:
@@ -153,9 +774,7 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
         json={"content": "saved remotely"},
     )
     assert written.status_code == 200
-    assert daemon_files.files[
-        "/Users/alice/project/docs/new.txt"
-    ] == b"saved remotely"
+    assert daemon_files.files["/Users/alice/project/docs/new.txt"] == b"saved remotely"
 
     uploaded = client.post(
         "/api/sessions/desktop-session/upload/.",
@@ -164,9 +783,7 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
     )
     assert uploaded.status_code == 200
     assert uploaded.json() == {"uploaded": ["upload.txt"], "failed": []}
-    assert daemon_files.files[
-        "/Users/alice/project/upload.txt"
-    ] == b"uploaded remotely"
+    assert daemon_files.files["/Users/alice/project/upload.txt"] == b"uploaded remotely"
     assert not (tmp_path / "workspace" / "desktop-session").exists()
 
 
@@ -288,7 +905,9 @@ def test_daemon_session_rename_copy_and_delete_use_daemon(
     ]
 
 
-def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(tmp_path: Path) -> None:
+def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "README.md").write_text("base", encoding="utf-8")
     (tmp_path / "README_1.md").write_text("dup", encoding="utf-8")
     (tmp_path / "document.tar.gz").write_text("archive", encoding="utf-8")
@@ -298,7 +917,9 @@ def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(tmp_pat
     assert _deduplicate_filename(tmp_path, "document.tar.gz").name == "document_1.tar.gz"
 
 
-def test_deduplicate_filename_has_attempt_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deduplicate_filename_has_attempt_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(_session_file_helpers, "MAX_PATH_SUFFIX_ATTEMPTS", 1)
     (tmp_path / "report.txt").write_text("base", encoding="utf-8")
     (tmp_path / "report_1.txt").write_text("conflict", encoding="utf-8")
@@ -321,7 +942,9 @@ def test_normalize_upload_relative_path_rejects_traversal_and_absolute_paths() -
     assert _normalize_upload_relative_path("C:/absolute/file.txt") is None
 
 
-def test_upload_deduplicates_existing_filename_and_returns_actual_name(tmp_path: Path) -> None:
+def test_upload_deduplicates_existing_filename_and_returns_actual_name(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
     (sandbox / "note.txt").write_text("original", encoding="utf-8")
@@ -347,7 +970,9 @@ def test_upload_deduplicates_existing_filename_and_returns_actual_name(tmp_path:
     assert uploaded_entry["tags"] == ["用户上传"]
 
 
-def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_path: Path) -> None:
+def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
 
@@ -362,8 +987,13 @@ def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_pa
     )
 
     assert response.status_code == 200
-    assert response.json() == {"uploaded": ["team/report.txt"], "failed": ["../escape.txt"]}
-    assert (sandbox / "docs" / "team" / "report.txt").read_text(encoding="utf-8") == "quarterly report"
+    assert response.json() == {
+        "uploaded": ["team/report.txt"],
+        "failed": ["../escape.txt"],
+    }
+    assert (sandbox / "docs" / "team" / "report.txt").read_text(
+        encoding="utf-8"
+    ) == "quarterly report"
     assert not (sandbox / "escape.txt").exists()
 
 
@@ -385,7 +1015,9 @@ def test_upload_allows_user_home_root(tmp_path: Path) -> None:
     assert (user_home / "home-note.txt").read_text(encoding="utf-8") == "hello"
 
 
-def test_root_uses_session_home_fallback_without_registered_user_home(tmp_path: Path) -> None:
+def test_root_uses_session_home_fallback_without_registered_user_home(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
 
@@ -520,7 +1152,9 @@ def test_ls_root_lists_user_home_with_root_paths(tmp_path: Path) -> None:
     assert entries["other-session"]["path"] == "/root/智能助手工作空间/other-session"
 
 
-def test_absolute_session_workspace_path_round_trips_for_file_routes(tmp_path: Path) -> None:
+def test_absolute_session_workspace_path_round_trips_for_file_routes(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
     (sandbox / "report.txt").write_text("report", encoding="utf-8")
@@ -534,7 +1168,9 @@ def test_absolute_session_workspace_path_round_trips_for_file_routes(tmp_path: P
     assert response.json()[0]["path"] == "report.txt"
 
 
-def test_home_file_paths_keep_root_prefix_when_listing_nested_dirs(tmp_path: Path) -> None:
+def test_home_file_paths_keep_root_prefix_when_listing_nested_dirs(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     session_id, _sandbox = _create_session()
     user_home = tmp_path / "user-home"
@@ -550,7 +1186,6 @@ def test_home_file_paths_keep_root_prefix_when_listing_nested_dirs(tmp_path: Pat
 
     assert response.status_code == 200
     assert response.json()[0]["path"] == "/root/Documents/home-note.txt"
-
 
 
 def test_ls_rejects_private_viewer_access(tmp_path: Path) -> None:
@@ -693,7 +1328,15 @@ def test_download_dir_skips_dependency_and_build_dirs(tmp_path: Path) -> None:
     target_dir.mkdir()
     (target_dir / "src").mkdir()
     (target_dir / "src" / "main.ts").write_text("console.log('ok')", encoding="utf-8")
-    for ignored_name in ["node_modules", ".venv", ".git", ".next", "dist", "build", "__pycache__"]:
+    for ignored_name in [
+        "node_modules",
+        ".venv",
+        ".git",
+        ".next",
+        "dist",
+        "build",
+        "__pycache__",
+    ]:
         ignored_dir = target_dir / ignored_name
         ignored_dir.mkdir()
         (ignored_dir / "ignored.txt").write_text("ignored", encoding="utf-8")

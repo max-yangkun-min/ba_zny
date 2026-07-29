@@ -191,6 +191,27 @@ def test_env_resolver_runtime_env_overrides_session_env(tmp_path: Path) -> None:
     assert scope["RUNTIME_ONLY"] == "r"
 
 
+def test_env_resolver_prepends_app_bin_to_configured_path(tmp_path: Path) -> None:
+    db = _user_db(tmp_path)
+    store = RuntimeEnvStore()
+    app_bin = "/root/.blade/runtime/s1/app-cli/generations/abc/bin"
+    store.set("s1", {"BLADE_INTERNAL_APP_BIN": app_bin})
+
+    class _Engine:
+        def _resolve_session_user_id(self, session_id: str) -> None:
+            return None
+
+        def get_session(self, session_id: str) -> SimpleNamespace:
+            return SimpleNamespace(session_env={"PATH": "/custom/bin:/usr/bin"})
+
+    from blade_agent.server.deps import _make_env_resolver
+
+    scope = _make_env_resolver(db, store, _Engine())("s1", None)
+
+    assert scope["PATH"] == f"{app_bin}:/custom/bin:/usr/bin"
+    assert "BLADE_INTERNAL_APP_BIN" not in scope
+
+
 def test_env_resolver_platform_bucket_applies_to_unknown_user(tmp_path: Path) -> None:
     """会话无 user_id（如未登录场景）时，平台桶仍生效。"""
     db = _user_db(tmp_path)
@@ -280,6 +301,28 @@ async def test_bash_provider_injects_resolved_env(tmp_path: Path) -> None:
     assert env is not None
     assert env["DB_HOST"] == "h"
     assert env["SEAT_IP"] == "ip"
+
+
+@pytest.mark.asyncio
+async def test_bgbash_provider_inherits_resolved_app_context(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    context_file = "/root/.blade/runtime/s1/app-cli/contexts/snapshot.json"
+    provider = BashToolProvider(
+        runner,
+        env_resolver=lambda session_id, skill_id: {
+            "BLADE_APP_CONTEXT_FILE": context_file,
+        },
+    )
+
+    await provider.call_tool(
+        "BgBash",
+        {"command": "sleep 1", "description": "demo"},
+        context=_context(tmp_path),
+    )
+
+    env = runner.bg_calls[-1][4]
+    assert env is not None
+    assert env["BLADE_APP_CONTEXT_FILE"] == context_file
 
 
 @pytest.mark.asyncio

@@ -372,19 +372,21 @@ class BashToolProvider:
         if _has_mkdir_path_with_space(command):
             return _json_error(_MKDIR_SPACE_ERROR)
 
+        # 前后台命令继承同一份会话环境；后台进程启动后持有当轮快照。
+        session_env = (
+            self._env_resolver(context.session_id, None)
+            if self._env_resolver is not None
+            else {}
+        )
+        merged_env: dict[str, str] = {
+            **session_env,
+            **_tool_description_env(description),
+            **dict(env or {}),
+        }
+
         if local_name == "Bash":
             # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
             # LLM 通过 env 参数传入的值在上覆盖。宿主 os.environ 由 sandbox 层兜底。
-            session_env = (
-                self._env_resolver(context.session_id, None)
-                if self._env_resolver is not None
-                else {}
-            )
-            merged_env: dict[str, str] = {
-                **session_env,
-                **_tool_description_env(description),
-                **dict(env or {}),
-            }
             try:
                 with activation_scope(self._command_runner, context.session_id):
                     timeout = _coerce_timeout_ms(arguments.get("timeout"))
@@ -476,7 +478,7 @@ class BashToolProvider:
                         cwd=cwd.as_display(),
                         task_id=None,
                         description=description,
-                        env=_tool_description_env(description),
+                        env=merged_env or None,
                         on_complete=_emit_completed,
                     )
             except Exception as exc:

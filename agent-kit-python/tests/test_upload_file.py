@@ -74,3 +74,39 @@ async def test_upload_file_defaults_remote_path_to_local_filename(
     assert captured["data"] == {}
     assert captured["files"][0][1][0] == "sample.txt"
     assert result.raw == {"uploaded": ["sample.txt"], "failed": []}
+
+
+@pytest.mark.asyncio
+async def test_attach_app_cli_posts_the_developers_own_command(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "library_cli.py"
+    source.write_text("print('ok')", encoding="utf-8")
+    client = BladeAgentClient("http://test", token="sk-blade-test")
+    captured = {}
+
+    async def fake_post_multipart(path: str, *, data: dict, files: list) -> dict:
+        captured["path"] = path
+        captured["data"] = data
+        captured["files"] = files
+        return {
+            "command": "library",
+            "runtime": "python",
+            "digest": "sha256-test",
+        }
+
+    monkeypatch.setattr(client._rest, "post_multipart", fake_post_multipart)
+
+    result = await client.attach_app_cli(
+        "session01",
+        command="library",
+        runtime="python",
+        source=source,
+    )
+
+    assert captured["path"] == "/api/sessions/session01/app-cli"
+    assert captured["data"] == {"command": "library", "runtime": "python"}
+    assert captured["files"][0][0] == "file"
+    assert captured["files"][0][1][0] == "library_cli.py"
+    assert result["command"] == "library"

@@ -74,6 +74,22 @@ def test_frontend_skill_uses_the_public_file_count_api() -> None:
     assert ".files.list()" not in docs
 
 
+def test_frontend_skill_routes_ai_intents_to_app_context_and_business_cli() -> None:
+    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    operations = (skill_root / "references" / "operations.md").read_text(
+        encoding="utf-8"
+    )
+
+    for intent in ("AI 功能", "AI 助手", "智能问答", "智能体能力"):
+        assert intent in skill
+    assert "session.attachApp({ cli, getContext })" in skill
+    assert "getContext: () =>" in operations
+    assert 'command: "library"' in operations
+    assert "blade library" in operations
+    assert "BLADE_APP_CONTEXT_FILE" in operations
+
+
 def test_frontend_skill_keeps_framework_start_paths_retryable() -> None:
     references = (
         REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend" / "references"

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 125 个公开声明。
+共 128 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -37,6 +37,7 @@ toolCallId: string
 ```ts
 append: (text: string) => void
 attach: (label: string, data: unknown) => void
+attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
 compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
 dispose: () => void
@@ -84,6 +85,23 @@ toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; }
 workspaceChanged: { filePath?: string; }
 ```
 
+## `AppCliAttachment` (interface)
+
+```ts
+command: string
+digest: string
+runtime: "python" | "executable"
+```
+
+## `AppCliDefinition` (interface)
+
+```ts
+command: string
+filename: string | undefined
+runtime: "python" | "executable"
+source: string | Blob | URL
+```
+
 ## `ArchivedFileInfo` (interface)
 
 ```ts
@@ -117,6 +135,13 @@ export type AsrAudioPayload =
   | ArrayBuffer
   | Uint8Array
   | { pcm: ArrayBuffer | Uint8Array; request_id?: string }
+```
+
+## `AttachAppOptions` (interface)
+
+```ts
+cli: AppCliDefinition | undefined
+getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 ```
 
 ## `AuthResource` (class)
@@ -927,6 +952,7 @@ export type SessionSetupStage = "solution" | "session" | "skill" | "connection"
 ## `SessionsResource` (class)
 
 ```ts
+attachAppCli: (sessionId: string, definition: AppCliDefinition) => Promise<AppCliAttachment>
 checkoutSession: (sessionId: string, checkpointId: string, position: "before" | "turn_end", mode?: "both" | "conversation" | "code", linear?: boolean) => Promise<{ id: string; content: string; position: string; mode?: string; files_restored?: boolean; linear?: boolean; }>
 connect: (sessionId: string) => Promise<AgentSession>
 copyFile: (sessionId: string, filePath: string) => Promise<{ path: string; }>

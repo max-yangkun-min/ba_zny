@@ -155,6 +155,8 @@ class SocketBridge(EventHandler):
         display_name_resolver: Callable[[str], str] | None = None,
         workspace_path_resolver: Callable[[str], Any] | None = None,
         workspace_watchable_resolver: Callable[[str], bool] | None = None,
+        on_background_started: Callable[[str], None] | None = None,
+        on_background_completed: Callable[[set[str]], None] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
@@ -167,6 +169,8 @@ class SocketBridge(EventHandler):
         self._workspace_watchable_resolver = (
             workspace_watchable_resolver or (lambda _session_id: True)
         )
+        self._on_background_started = on_background_started
+        self._on_background_completed = on_background_completed
         self.chat_started = False
         self.chat_ended = False
         self.last_chat_end_payload: dict[str, Any] | None = None
@@ -217,6 +221,22 @@ class SocketBridge(EventHandler):
             }
         elif event.type == "workspace:changed":
             self._schedule_workspace_watcher_rebind(session_id)
+        elif event.type == "bg:started" and self._on_background_started is not None:
+            task_id = str(event.payload.get("task_id") or "").strip()
+            if task_id:
+                self._on_background_started(task_id)
+        elif event.type == "bg:tasks_completed" and self._on_background_completed is not None:
+            raw_ids = event.payload.get("task_ids")
+            task_ids = (
+                {str(value).strip() for value in raw_ids if str(value).strip()}
+                if isinstance(raw_ids, list)
+                else set()
+            )
+            fallback_id = str(event.payload.get("task_id") or "").strip()
+            if fallback_id:
+                task_ids.add(fallback_id)
+            if task_ids:
+                self._on_background_completed(task_ids)
 
         self._maybe_emit_agent_board_file_op(event)
 

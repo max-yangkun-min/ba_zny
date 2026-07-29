@@ -92,6 +92,11 @@ function makeClient(
       listDir: vi.fn(async () => [{ name: "简历.md", path: "输出/简历.md", is_dir: false }]),
       countFiles: vi.fn(async () => 1),
       downloadFile: vi.fn(async () => undefined),
+      attachAppCli: vi.fn(async (_sessionId, definition) => ({
+        command: definition.command,
+        runtime: definition.runtime,
+        digest: "sha256-test",
+      })),
     },
   } as unknown as BladeClient
 }
@@ -530,6 +535,88 @@ describe("AgentSession + SessionHub", () => {
       session_id: "s1",
       message: "你好",
       mode: "executing",
+    })
+  })
+
+  it("attachApp 在每次发送前读取一次最新页面上下文", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-app")
+    const getContext = vi.fn(() => ({ route: "/books", selectedBookId: "book-42" }))
+
+    await session.attachApp({
+      cli: {
+        command: "library",
+        runtime: "python",
+        source: new Blob(["print('ok')"]),
+      },
+      getContext,
+    })
+    await session.send("这本书借出了吗？")
+
+    expect(client.sessions.attachAppCli).toHaveBeenCalledWith(
+      "s-app",
+      expect.objectContaining({ command: "library", runtime: "python" }),
+    )
+    expect(getContext).toHaveBeenCalledTimes(1)
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
+      message: "这本书借出了吗？",
+      app_context: { route: "/books", selectedBookId: "book-42" },
+    })
+  })
+
+  it("getContext 未完成时拒绝第二次发送", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-app-pending")
+    let resolveContext!: (context: Record<string, unknown>) => void
+    const pendingContext = new Promise<Record<string, unknown>>((resolve) => {
+      resolveContext = resolve
+    })
+    const getContext = vi.fn(() => pendingContext)
+
+    await session.attachApp({ getContext })
+    const firstSend = session.send("第一条")
+    await vi.waitFor(() => expect(getContext).toHaveBeenCalledTimes(1))
+    await session.send("第二条")
+    resolveContext({ route: "/books" })
+    await firstSend
+
+    expect(getContext).toHaveBeenCalledTimes(1)
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({ message: "第一条" })
+    expect(
+      session
+        .getState()
+        .messages.filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(["第一条"])
+  })
+
+  it("getContext 不可序列化时阻止发送且不留下用户消息", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-app-error")
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+
+    await session.attachApp({
+      getContext: () => circular,
+    })
+    await session.send("不会发出")
+
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "error",
+    })
+    expect(session.getState().messages.at(-1)?.content).toContain("读取应用上下文失败")
+
+    await session.attachApp({ getContext: () => ({ route: "/recovered" }) })
+    await session.send("恢复后发出")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
+      message: "恢复后发出",
+      app_context: { route: "/recovered" },
     })
   })
 

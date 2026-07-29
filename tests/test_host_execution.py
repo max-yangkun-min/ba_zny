@@ -942,6 +942,9 @@ async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> No
     )
     local_runtime = runtime.runtime_for_session("session-a")
     local_runtime.background_manager.has_completed = lambda: True  # type: ignore[method-assign]
+    assert runtime.has_running_backgrounds("session-a") is False
+    local_runtime.background_manager.has_running = lambda: True  # type: ignore[method-assign]
+    assert runtime.has_running_backgrounds("session-a") is True
 
     released = await runtime.release_idle_runtime_async("session-a")
 

@@ -143,6 +143,13 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
         if session is not None:
             merged.update(session.session_env or {})
         merged.update(runtime_store.get(session_id))
+        app_bin = merged.pop("BLADE_INTERNAL_APP_BIN", None)
+        if app_bin:
+            effective_path = merged.get(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
+            merged["PATH"] = f"{app_bin}:{effective_path}"
         if user_id:
             blade_cli_env.update(compose_blade_cli_env(user_id, session_id=session_id))
         merged.update(blade_cli_env)

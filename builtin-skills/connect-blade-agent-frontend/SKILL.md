@@ -1,11 +1,13 @@
 ---
 name: connect-blade-agent-frontend
-description: 使用 Agent SDK 构建连接 Blade Agent 的 React、Vue 或原生 HTML 应用，支持对话、自定义 Skill/Solution、模型、文件计数、Context 和文件下载。
+description: 当 React、Vue 或原生 HTML 应用需要 AI 功能、AI 助手、智能问答、智能体能力，或明确要求连接 Blade Agent 时使用。通过 Agent SDK 接入对话、页面上下文、开发者自有业务 CLI、Skill/Solution 和文件能力。
 metadata:
   blade_builtin: true
 ---
 
 # 连接 Blade Agent 前端
+
+用户不需要先知道 Blade Agent。当用户说“增加 AI 功能”“加一个 AI 助手”“做智能问答”或“增加智能体能力”时，就使用本 Skill 把应用连接到 Blade Agent；不要等用户明确说出 BA，也不要在前端另接一套模型 API 重做智能体运行时。
 
 **弱模型执行约束：** 不要使用会污染路径的 read/write 工具；先 `cd` 到项目目录，再用 shell heredoc 写字面量相对路径并读回核对。
 
@@ -24,8 +26,9 @@ metadata:
 3. Solution 和 Skill 都用 `{ path, content }[]` 声明并随应用交付；不要制作 ZIP，也不要给最终用户显示“上传 Skill/Solution”。
 4. 登录必须由用户点击触发。会话创建完成后再显示聊天输入框。
 5. 模型填 Server 模型目录中的 ID；不要把 LLM 地址或密钥放进浏览器。
-6. Context 必须来自输入框并由用户点击后用 `session.attach()` 添加；禁止在会话就绪时自动添加空值或示例值。递归统计文件；显示加载态和错误。
-7. 本任务只使用 `client.hasToken`、`client.auth.login`、`client.models.list`、`client.sessions.create`、`BladeAgent.getChat` 以及 `session.attach/listDir/countFiles/downloadFile/dispose`；不要编造 `readFile`、`detach`、`recreate` 等方法。
-8. Vue/HTML 必须把 `BladeAgent.getChat(<blade-chat>)` 返回值作为可见 `session`；否则 `attach()` 不会进入输入框。
-9. 只在用户点击下载按钮时调用 `downloadFile()`，不要轮询并反复自动下载。
-10. 完成前运行类型检查或构建，确认没有占位函数。
+6. 持续变化的页面状态用 `session.attachApp({ cli, getContext })` 声明；SDK 在每次发送前执行一次 `getContext`，不要做响应式依赖追踪。用户主动添加到输入框的临时附件仍使用 `session.attach()`，不要混用两种 Context。
+7. 业务后端能力优先由开发者提供自己的 Python 或 Linux 可执行 CLI，并使用业务命令名；智能体直接通过 Bash 调用，不得包装为 `blade <业务命令>`。
+8. 本任务只使用 `client.hasToken`、`client.auth.login`、`client.models.list`、`client.sessions.create`、`BladeAgent.getChat` 以及 `session.attachApp/attach/listDir/countFiles/downloadFile/dispose`；不要编造 `readFile`、`detach`、`recreate` 等方法。
+9. Vue/HTML 必须把 `BladeAgent.getChat(<blade-chat>)` 返回值作为可见 `session`；否则 `attach()` 不会进入输入框，`getContext` 也不会绑定到实际发送消息的会话实例。
+10. 只在用户点击下载按钮时调用 `downloadFile()`，不要轮询并反复自动下载。
+11. 完成前运行类型检查或构建，确认没有占位函数。

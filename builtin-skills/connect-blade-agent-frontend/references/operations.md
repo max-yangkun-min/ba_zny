@@ -69,7 +69,51 @@ async function switchModel(model: string) {
 
 `showSession(id)` 在 React 中等待 `ChatView.onSessionReady`，在 Vue/HTML 中挂载 `<blade-chat>` 后返回 `BladeAgent.getChat(element)`；其返回值才是后续 Context 与文件操作使用的可见 `session`。Vue/HTML 必须按上例先保存 ID、再 `created.dispose()`，避免准备连接和 Web Component 连接同时常驻；React 与 `ChatView` 共用客户端，不要 dispose。不要编造 `session.recreate()`，也不要 PATCH 会话模型。自建输入框若要保留当前会话，可在发送时写 `session.send(text, { model })`。不要在页面加载时调用登录或模型列表；先等待用户点击，再依次登录、读取模型、创建会话。
 
-## Context
+## 页面上下文与业务 CLI
+
+应用内智能体通常既要知道用户当前看到什么，也要访问完整业务数据。用一次声明同时提供这两种能力：
+
+```ts
+await session.attachApp({
+  cli: {
+    command: "library",
+    runtime: "python",
+    source: new URL("./agent/library_cli.py", location.href),
+  },
+  getContext: () => ({
+    route: location.pathname,
+    selectedBookId: bookStore.getState().selectedBookId,
+  }),
+})
+```
+
+`getContext` 在每次 `session.send()` 或内置聊天框发送前执行一次。它读取当前状态快照，不订阅变量，也不要求 Vue/React 的依赖追踪。只返回回答当前问题真正有用、可 JSON 序列化的页面状态；完整书目等大量业务数据由 CLI 查询。
+
+`command` 是开发者自己的业务命令。智能体在沙盒 Bash 中直接执行 `library --help`、`library books list --json`，不要写成 `blade library ...`。`runtime: "python"` 上传单个 Python 脚本，由沙盒 `/usr/local/bin/python3` 执行；`runtime: "executable"` 上传能在 Linux 沙盒运行的可执行文件，例如 Go 编译产物。首版不支持 daemon 会话，也不负责转换 CPU 架构。
+
+CLI 应提供稳定的 `--help`、非交互式子命令、机器可读的 `--json` 输出、明确退出码和 stderr 错误。运行时环境变量 `BLADE_APP_CONTEXT_FILE` 指向本次页面上下文 JSON，CLI 需要时可自行读取。认证、API 地址等业务配置应由 CLI 自己处理或通过会话环境提供，不要把密钥放进浏览器源码。CLI 文件随应用静态资源交付时，`source` 使用同源 URL；也可以直接传 `File` 或 `Blob`。
+
+Vue/HTML 必须在 `showSession(id)` 返回可见 `session` 后调用 `attachApp`。React 应在 `onSessionReady` 得到的同一个实例上调用。CLI 安装成功后再显示可发送状态；组件卸载后 `dispose()`。
+
+Python SDK 使用相同协议，但每次显式传快照：
+
+```python
+await client.attach_app_cli(
+    session.id,
+    command="library",
+    runtime="python",
+    source="library_cli.py",
+)
+
+async for event in client.chat(
+    session.id,
+    "我有哪些书？",
+    app_context={"route": "/books", "selectedBookId": selected_book_id},
+):
+    ...
+```
+
+## 用户主动添加的 Context
 
 ```ts
 const role = jobTargetInput.value.trim()
@@ -77,7 +121,7 @@ if (role) await session.attach("求职目标", { role })
 ```
 
 内置 `ChatView` / `<blade-chat>` 会把 Context 显示在输入框，并随下一条消息发送。
-Context 必须来自页面输入框并由用户点击添加；会话创建或就绪时不要自动添加示例值、空值。
+这类 Context 是用户明确添加到下一条消息输入框的临时附件，必须来自页面输入框并由用户点击添加；会话创建或就绪时不要自动添加示例值、空值。持续页面状态改用上一节的 `getContext`。
 SDK 没有 `detach()`；不需要给 Context 添加额外的清除按钮。
 
 ## 文件数和下载

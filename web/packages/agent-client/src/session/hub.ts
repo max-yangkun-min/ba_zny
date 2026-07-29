@@ -141,6 +141,8 @@ export class SessionHub {
       countFiles: (sessionId, dirPath) => this.client.sessions.countFiles(sessionId, dirPath),
       downloadFile: (sessionId, filePath, downloadName) =>
         this.client.sessions.downloadFile(sessionId, filePath, downloadName),
+      attachAppCli: (sessionId, definition) =>
+        this.client.sessions.attachAppCli(sessionId, definition),
       onDispose: (session) => {
         if (this.sessions.get(session.sessionId) === session) {
           this.sessions.delete(session.sessionId)
