@@ -33,6 +33,7 @@ _MESSAGE_VERSION = 1
 _MAX_ORIGIN_LENGTH = 2048
 _MIN_STATE_LENGTH = 16
 _MAX_STATE_LENGTH = 512
+_SANDBOX_AUTH_STORAGE_KEY = "blade-sandbox-auth-token"
 
 
 class SdkTokenRequest(BaseModel):
@@ -138,13 +139,15 @@ def _html_response(content: str, *, nonce: str) -> HTMLResponse:
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
         "default-src 'none'; style-src 'unsafe-inline'; "
-        f"script-src 'nonce-{nonce}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        f"script-src 'nonce-{nonce}'; connect-src 'self'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
     )
     return response
 
 
 def _login_redirect_page() -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
+    storage_key_json = json.dumps(_SANDBOX_AUTH_STORAGE_KEY)
     return _html_response(
         f"""<!doctype html>
 <html lang="zh-CN">
@@ -153,10 +156,38 @@ def _login_redirect_page() -> HTMLResponse:
   <p>正在前往 Blade Agent 登录页面…</p>
   <a id="continue-login" href="../login">继续登录</a>
   <script nonce="{nonce}">
-    const loginUrl = new URL("../login", window.location.href);
-    loginUrl.searchParams.set("next", window.location.href);
-    document.getElementById("continue-login").href = loginUrl.toString();
-    window.location.replace(loginUrl.toString());
+    const pageNonce = document.currentScript.nonce;
+    const continueToLogin = () => {{
+      const loginUrl = new URL("../login", window.location.href);
+      loginUrl.searchParams.set("next", window.location.href);
+      document.getElementById("continue-login").href = loginUrl.toString();
+      window.location.replace(loginUrl.toString());
+    }};
+    const replaceDocument = (html) => {{
+      const rewritten = html.replace(/nonce="[^"]*"/g, `nonce="${{pageNonce}}"`);
+      document.open();
+      document.write(rewritten);
+      document.close();
+    }};
+    let sandboxToken = "";
+    try {{ sandboxToken = window.localStorage.getItem({storage_key_json}) || ""; }} catch {{}}
+    if (!sandboxToken) {{
+      continueToLogin();
+    }} else {{
+      fetch(window.location.href, {{
+        credentials: "omit",
+        headers: {{ Authorization: `Bearer ${{sandboxToken}}` }},
+      }})
+        .then((response) => {{
+          if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
+          return response.text();
+        }})
+        .then(replaceDocument)
+        .catch(() => {{
+          try {{ window.localStorage.removeItem({storage_key_json}); }} catch {{}}
+          continueToLogin();
+        }});
+    }}
   </script>
 </body>
 </html>""",
@@ -172,6 +203,7 @@ def _authorization_page(
     user_label: str,
 ) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
+    storage_key_json = json.dumps(_SANDBOX_AUTH_STORAGE_KEY)
     return _html_response(
         f"""<!doctype html>
 <html lang="zh-CN">
@@ -223,7 +255,42 @@ def _authorization_page(
       </div>
     </form>
   </main>
-  <script nonce="{nonce}">document.querySelector(".primary").focus()</script>
+  <script nonce="{nonce}">
+    const pageNonce = document.currentScript.nonce;
+    document.querySelector(".primary").focus();
+    let sandboxToken = "";
+    try {{ sandboxToken = window.localStorage.getItem({storage_key_json}) || ""; }} catch {{}}
+    if (sandboxToken) {{
+      document.querySelector("form").addEventListener("submit", async (event) => {{
+        event.preventDefault();
+        const form = event.currentTarget;
+        const body = new FormData(form);
+        const submitter = event.submitter;
+        if (submitter && submitter.name) body.set(submitter.name, submitter.value);
+        try {{
+          const response = await fetch(form.action || window.location.href, {{
+            method: "POST",
+            credentials: "omit",
+            headers: {{ Authorization: `Bearer ${{sandboxToken}}` }},
+            body,
+          }});
+          if (!response.ok) {{
+            if (response.status === 401) {{
+              try {{ window.localStorage.removeItem({storage_key_json}); }} catch {{}}
+            }}
+            throw new Error(`HTTP ${{response.status}}`);
+          }}
+          const html = await response.text();
+          const rewritten = html.replace(/nonce="[^"]*"/g, `nonce="${{pageNonce}}"`);
+          document.open();
+          document.write(rewritten);
+          document.close();
+        }} catch {{
+          window.location.reload();
+        }}
+      }});
+    }}
+  </script>
 </body>
 </html>""",
         nonce=nonce,

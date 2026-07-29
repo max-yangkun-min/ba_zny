@@ -123,6 +123,29 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+    def _browser_auth_for_session(self, session_id: str) -> dict[str, Any]:
+        """组装沙箱内置浏览器使用的当前用户认证配置。"""
+        if not session_id:
+            return {}
+        env = self._resolve_tool_env(session_id, None)
+        token = str(env.get("BLADE_API_TOKEN") or "").strip()
+
+        urls: list[str] = []
+        api_url = str(env.get("BLADE_API_URL") or "").strip()
+        if api_url:
+            urls.append(api_url)
+        access_host = self._resolve_session_access_host(session_id)
+        scheme = str(getattr(access_host, "scheme", "") or "")
+        host = str(getattr(access_host, "host", "") or "")
+        if scheme in {"http", "https"} and host:
+            urls.append(f"{scheme}://{host}:8020")
+
+        return {
+            "token": token,
+            "storage_key": "blade-sandbox-auth-token",
+            "urls": list(dict.fromkeys(urls)),
+        }
+
     async def warmup_user_sandbox(
         self,
         user_id: str,
@@ -378,6 +401,7 @@ class EngineRuntimeMixin:
             is_persistent=True,
             port_bindings=sandbox_ports,
             user_home_host_path=user_home_host_path,
+            browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
         )
 
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:
