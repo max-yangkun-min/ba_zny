@@ -90,6 +90,18 @@ def _record_run_event(
     )
 
 
+# 同项目共享工作目录任务的串行锁。
+# ponytail: 每个项目常驻一个 Lock 不回收；条目极小且项目数有限，够用。
+_shared_workspace_locks: dict[int, asyncio.Lock] = {}
+
+
+def _shared_workspace_lock(project_id: int) -> asyncio.Lock:
+    lock = _shared_workspace_locks.get(project_id)
+    if lock is None:
+        lock = _shared_workspace_locks[project_id] = asyncio.Lock()
+    return lock
+
+
 def enqueue_task_run(
     task: AgentBoardTask,
     *,
@@ -295,6 +307,7 @@ async def _start_run_background(
 
     async def _run() -> None:
         task_workspace: TaskWorkspace | None = None
+        workspace_lock: asyncio.Lock | None = None
         handoff_ready = False
         failure: Exception | None = None
         interrupted = False
@@ -333,6 +346,20 @@ async def _start_run_background(
                 )
                 if updated_run is None:
                     raise asyncio.CancelledError
+
+            if task_workspace.mode == "shared_workspace":
+                # 共享项目目录的任务没有 worktree 隔离，必须同项目串行，
+                # 否则多个任务会并发写同一批文件（#1413）。
+                lock = _shared_workspace_lock(run.project_id)
+                if lock.locked():
+                    logger.info(
+                        "[agent-board] run=%d waiting for shared workspace of "
+                        "project=%d",
+                        run.id,
+                        run.project_id,
+                    )
+                await lock.acquire()
+                workspace_lock = lock
 
             engine.rebind_session_workspace(session_id)
             if initialize_solution:
@@ -426,6 +453,8 @@ async def _start_run_background(
                     room=status_room(session_id),
                 )
         finally:
+            if workspace_lock is not None:
+                workspace_lock.release()
             get_background_sessions().pop(session_id, None)
             current = get_agent_board_store().get_task_run(run.id)
             if current is None:
