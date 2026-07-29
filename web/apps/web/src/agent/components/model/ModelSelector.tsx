@@ -1,7 +1,11 @@
 import { Loader2, Sparkles } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ModelOption } from "../../api/resources/models"
 import { useModelConfig } from "../../hooks/use-model-preferences"
+import {
+  type ModelDropdownPlacement,
+  resolveModelDropdownLayout,
+} from "./model-selector-layout"
 
 type ModelSelectorProps = {
   value: string
@@ -51,6 +55,13 @@ export function ModelSelector({
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const [dropdownLayout, setDropdownLayout] = useState<{
+    placement: ModelDropdownPlacement
+    listMaxHeight: number
+  }>({
+    placement,
+    listMaxHeight: 220,
+  })
 
   useEffect(() => {
     if (!isOpen) return
@@ -62,6 +73,31 @@ export function ModelSelector({
     window.addEventListener("pointerdown", closeOnPointerDown)
     return () => window.removeEventListener("pointerdown", closeOnPointerDown)
   }, [isOpen])
+
+  useLayoutEffect(() => {
+    if (!isOpen) return
+
+    const updateDropdownLayout = () => {
+      const trigger = rootRef.current?.getBoundingClientRect()
+      if (!trigger) return
+
+      const nextLayout = resolveModelDropdownLayout(trigger, window.innerHeight, placement)
+      setDropdownLayout((current) =>
+        current.placement === nextLayout.placement &&
+        current.listMaxHeight === nextLayout.listMaxHeight
+          ? current
+          : nextLayout,
+      )
+    }
+
+    updateDropdownLayout()
+    window.addEventListener("resize", updateDropdownLayout)
+    window.addEventListener("scroll", updateDropdownLayout, true)
+    return () => {
+      window.removeEventListener("resize", updateDropdownLayout)
+      window.removeEventListener("scroll", updateDropdownLayout, true)
+    }
+  }, [isOpen, placement])
 
   const filteredModels = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -95,7 +131,9 @@ export function ModelSelector({
       ? `${label}，支持输入：${activeInputLabel}`
       : label
   const dropdownPosition =
-    placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
+    dropdownLayout.placement === "top"
+      ? "bottom-[calc(100%+8px)]"
+      : "top-[calc(100%+8px)]"
 
   if (!canSelect) {
     return (
@@ -171,7 +209,7 @@ export function ModelSelector({
               className="h-8 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-xs text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))]"
             />
           </div>
-          <div className="max-h-[220px] overflow-y-auto p-1">
+          <div className="overflow-y-auto p-1" style={{ maxHeight: dropdownLayout.listMaxHeight }}>
             {isFetching ? (
               <output
                 className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-[hsl(var(--muted-foreground))]"
