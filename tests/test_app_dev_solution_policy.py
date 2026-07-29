@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from fnmatch import fnmatch
 from pathlib import Path
 
 import yaml
@@ -74,6 +75,36 @@ def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> 
         in dockerfile
     )
     assert "/opt/blade/offline-npm" in dockerfile
+
+
+def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() -> None:
+    start_app = (APP_DEV / "skills/start-app/SKILL.md").read_text(encoding="utf-8")
+    gitignore = (APP_DEV / "skills/start-app/assets/gitignore").read_text(
+        encoding="utf-8"
+    )
+
+    assert "assets/gitignore" in start_app
+    assert "git rm -r --cached" in start_app
+
+    ignored = {
+        line.strip()
+        for line in gitignore.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    # 依赖、构建产物、运行数据和密钥是最容易误入库的四类。
+    assert {"node_modules/", "dist/", ".venv/", "__pycache__/"} <= ignored
+    assert {"pb_data/", ".pb/", ".env"} <= ignored
+    # pb_migrations 是表结构唯一来源，vendor 存离线安装包，两者都必须保持可提交。
+    assert not {entry for entry in ignored if entry.startswith(("pb_migrations", "vendor"))}
+
+    # SQLite 开 WAL 后主库文件旁边还有附属文件，漏掉任意一个都会把运行数据带进代码库。
+    sqlite_files = [
+        f"app.{suffix}{sidecar}"
+        for suffix in ("db", "sqlite", "sqlite3")
+        for sidecar in ("", "-journal", "-wal", "-shm")
+    ]
+    for name in sqlite_files:
+        assert any(fnmatch(name, pattern) for pattern in ignored), name
 
 
 def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:

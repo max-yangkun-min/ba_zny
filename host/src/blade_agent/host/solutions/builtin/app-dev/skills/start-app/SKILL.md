@@ -72,6 +72,17 @@ Agent 对话时，先读取 `connect-blade-agent-frontend` 的完整说明。
 时沿用现场约定，不要重新初始化或覆盖；除非用户明确要求，不要 push。Git 是你的工作习惯，不是
 用户的交付物，不要向用户汇报分支、提交号等细节。
 
+仓库根目录还没有 `.gitignore` 时，先把本技能目录（`<available_skills>` 中 `start-app` 的
+path 所在目录）下的 `assets/gitignore` 复制过去，再做第一次提交：
+
+```bash
+cp <本技能目录>/assets/gitignore .gitignore
+```
+
+已有 `.gitignore` 就保留原文件，只补缺失条目，不要覆盖。提交前确认 `git status --short` 的
+待提交文件数量合理；出现成百上千个文件说明依赖、构建产物或运行数据没被忽略，先补好忽略规则
+（已经被跟踪的用 `git rm -r --cached <路径>` 移出）再提交。
+
 实现中出现新的范围或业务规则时，先或同步更新权威需求文档及其视觉版本，再修改应用。不要让
 聊天里的新决定和文件里的旧承诺长期并存。
 
