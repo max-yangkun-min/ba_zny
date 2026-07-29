@@ -100,11 +100,13 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     }
 
     const handleDebugShortcut = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "d") {
+      if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.code !== "KeyD") {
         return
       }
       event.preventDefault()
-      window.open(`/debug/${activeSessionId}`, "_blank", "noopener")
+      if (!event.repeat) {
+        window.open(`/debug/${activeSessionId}`, "_blank", "noopener")
+      }
     }
 
     window.addEventListener("keydown", handleDebugShortcut)

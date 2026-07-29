@@ -1770,8 +1770,11 @@ function SessionPreview({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "d") {
-        e.preventDefault()
+      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== "KeyD") {
+        return
+      }
+      e.preventDefault()
+      if (!e.repeat) {
         window.open(`/debug/${sessionId}`, "_blank", "noopener,noreferrer")
       }
     }
