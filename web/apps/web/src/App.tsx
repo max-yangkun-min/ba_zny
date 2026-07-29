@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, Route, Switch, useParams, useSearch } from "wouter"
+import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 
 const params = new URLSearchParams(location.search)
@@ -132,19 +133,23 @@ export function App() {
     }
   }, [configInitialized, hydrateFromCookie])
 
-  if (!bootstrapped) {
-    return <AppLoading />
-  }
-
   return (
-    <Suspense fallback={<AppLoading />}>
-      <Switch>
-        <Route path="/share/:token" component={ShareRoute} />
-        <Route path="/plan-dev" component={PlanDevPage} />
-        <Route path="/chat-dev" component={ChatDevPage} />
-        <Route>{() => <MainApp />}</Route>
-      </Switch>
-    </Suspense>
+    <>
+      {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
+      <WeChatBrowserGuide />
+      {bootstrapped ? (
+        <Suspense fallback={<AppLoading />}>
+          <Switch>
+            <Route path="/share/:token" component={ShareRoute} />
+            <Route path="/plan-dev" component={PlanDevPage} />
+            <Route path="/chat-dev" component={ChatDevPage} />
+            <Route>{() => <MainApp />}</Route>
+          </Switch>
+        </Suspense>
+      ) : (
+        <AppLoading />
+      )}
+    </>
   )
 }
 
