@@ -90,6 +90,18 @@ def _record_run_event(
     )
 
 
+# 同项目共享工作目录任务的串行锁。
+# ponytail: 每个项目常驻一个 Lock 不回收；条目极小且项目数有限，够用。
+_shared_workspace_locks: dict[int, asyncio.Lock] = {}
+
+
+def _shared_workspace_lock(project_id: int) -> asyncio.Lock:
+    lock = _shared_workspace_locks.get(project_id)
+    if lock is None:
+        lock = _shared_workspace_locks[project_id] = asyncio.Lock()
+    return lock
+
+
 def enqueue_task_run(
     task: AgentBoardTask,
     *,
@@ -295,6 +307,7 @@ async def _start_run_background(
 
     async def _run() -> None:
         task_workspace: TaskWorkspace | None = None
+        workspace_lock: asyncio.Lock | None = None
         handoff_ready = False
         failure: Exception | None = None
         interrupted = False
@@ -333,6 +346,20 @@ async def _start_run_background(
                 )
                 if updated_run is None:
                     raise asyncio.CancelledError
+
+            if task_workspace.mode == "shared_workspace":
+                # 共享项目目录的任务没有 worktree 隔离，必须同项目串行，
+                # 否则多个任务会并发写同一批文件（#1413）。
+                lock = _shared_workspace_lock(run.project_id)
+                if lock.locked():
+                    logger.info(
+                        "[agent-board] run=%d waiting for shared workspace of "
+                        "project=%d",
+                        run.id,
+                        run.project_id,
+                    )
+                await lock.acquire()
+                workspace_lock = lock
 
             engine.rebind_session_workspace(session_id)
             if initialize_solution:
@@ -426,33 +453,45 @@ async def _start_run_background(
                     room=status_room(session_id),
                 )
         finally:
-            get_background_sessions().pop(session_id, None)
-            current = get_agent_board_store().get_task_run(run.id)
-            if current is None:
-                return
-            if interrupted and current.state != AgentBoardTaskRunState.STOPPING:
-                return
-            if current.state == AgentBoardTaskRunState.STOPPING:
+            try:
+                get_background_sessions().pop(session_id, None)
+                current = get_agent_board_store().get_task_run(run.id)
+                if current is None:
+                    return
+                if (
+                    interrupted
+                    and current.state != AgentBoardTaskRunState.STOPPING
+                ):
+                    return
+                if current.state == AgentBoardTaskRunState.STOPPING:
+                    await _settle_run(
+                        current,
+                        AgentBoardTaskRunState.STOPPED,
+                        description="智能体任务已停止，可能保留部分修改",
+                    )
+                    return
+                if handoff_ready:
+                    await _settle_successful_run(
+                        current,
+                        workspace=task_workspace,
+                        runtime=runtime,
+                        engine=engine,
+                    )
+                    return
                 await _settle_run(
                     current,
-                    AgentBoardTaskRunState.STOPPED,
-                    description="智能体任务已停止，可能保留部分修改",
+                    AgentBoardTaskRunState.FAILED,
+                    description="智能体任务执行失败",
+                    error=str(failure or "智能体任务执行失败"),
                 )
-                return
-            if handoff_ready:
-                await _settle_successful_run(
-                    current,
-                    workspace=task_workspace,
-                    runtime=runtime,
-                    engine=engine,
-                )
-                return
-            await _settle_run(
-                current,
-                AgentBoardTaskRunState.FAILED,
-                description="智能体任务执行失败",
-                error=str(failure or "智能体任务执行失败"),
-            )
+            finally:
+                if workspace_lock is not None:
+                    # 释放前先停掉本会话残留的后台进程：成功路径的 settle
+                    # 会停，但失败/停止路径不会（停止路径在 _run 结束后才停），
+                    # 不拦住的话下一个任务拿到锁时旧进程可能还在写共享目录。
+                    with suppress(Exception):
+                        await engine.stop_all_background_tasks(session_id)
+                    workspace_lock.release()
 
     background = asyncio.create_task(
         _run(),

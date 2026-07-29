@@ -888,3 +888,121 @@ async def test_each_execution_generation_gets_a_fresh_session(
 
     assert created_sessions == ["task-session-1", "task-session-2"]
     assert started_sessions == ["task-session-1", "task-session-2"]
+
+
+@pytest.mark.asyncio
+async def test_shared_workspace_runs_are_serialized(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同项目的共享工作目录任务不得并发执行（#1413）。"""
+    store, project_id, task_id = _task_store(tmp_path)
+    second_task = store.create_task(
+        project_id,
+        title="实现列表页",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id="origin-session",
+    )
+    runtime = ProjectRuntime(
+        runtime_type="local",
+        home_path=str(tmp_path),
+        host_home=tmp_path,
+    )
+
+    active = 0
+    max_active = 0
+    events: list[str] = []
+
+    class FakeEngine:
+        @staticmethod
+        def rebind_session_workspace(_session_id: str) -> None:
+            return None
+
+        @staticmethod
+        async def chat(
+            session_id: str, *_args: object, **_kwargs: object
+        ) -> SimpleNamespace:
+            nonlocal active, max_active
+            active += 1
+            events.append(f"chat:{session_id}")
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return SimpleNamespace(
+                structured_result={},
+                finish_reason="terminal_tool",
+                status="completed",
+            )
+
+        @staticmethod
+        async def stop_all_background_tasks(session_id: str) -> None:
+            events.append(f"bg_stop:{session_id}")
+
+    async def fake_load_run_workspace(*_args: object, **_kwargs: object):
+        return TaskWorkspace(
+            "shared_workspace",
+            "/root/task-runs",
+            "non_git",
+            "/root/task-runs",
+        )
+
+    async def async_no_op(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: FakeEngine)
+    monkeypatch.setattr(
+        task_run_routes,
+        "get_socketio_server",
+        lambda: SimpleNamespace(emit=async_no_op),
+    )
+    monkeypatch.setattr(
+        task_run_routes,
+        "create_socket_bridge",
+        lambda _sio, _engine, _session_id: SimpleNamespace(chat_ended=True),
+    )
+    background_sessions: dict[str, asyncio.Task] = {}
+    monkeypatch.setattr(
+        task_run_routes,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        task_run_routes, "_load_run_workspace", fake_load_run_workspace
+    )
+    monkeypatch.setattr(task_run_routes, "_settle_run", async_no_op)
+    monkeypatch.setattr(task_run_routes, "_settle_successful_run", async_no_op)
+
+    runs = []
+    for index, current_task_id in enumerate([task_id, second_task.id]):
+        run = store.create_task_run(current_task_id, project_id)
+        assert run is not None
+        assert store.claim_task_run(run.id) is not None
+        run = store.bind_task_run_session(
+            run.id, session_id=f"serial-session-{index}"
+        )
+        assert run is not None
+        current_task = store.get_task(current_task_id, project_id)
+        assert current_task is not None
+        await task_run_routes._start_run_background(
+            task=current_task,
+            run=run,
+            runtime=runtime,
+            initialize_solution=False,
+        )
+        runs.append(run)
+
+    await asyncio.gather(*background_sessions.values())
+
+    assert max_active == 1
+    # 串行且释放锁前先停后台进程：前一个任务 bg_stop 必须先于下一个 chat。
+    assert events == [
+        "chat:serial-session-0",
+        "bg_stop:serial-session-0",
+        "chat:serial-session-1",
+        "bg_stop:serial-session-1",
+    ]
