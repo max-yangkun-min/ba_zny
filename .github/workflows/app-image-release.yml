@@ -45,6 +45,7 @@ jobs:
       package_version: ${{ steps.meta.outputs.package_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       npm_dist_tag: ${{ steps.meta.outputs.npm_dist_tag }}
+      is_hotfix: ${{ steps.meta.outputs.is_hotfix }}
     steps:
       - name: Prepare image metadata
         id: meta
@@ -57,16 +58,19 @@ jobs:
           ghcr_image="${GHCR_REGISTRY}/${GHCR_NAMESPACE}/${IMAGE_NAME}"
           release_tag="${EVENT_RELEASE_TAG:-${INPUT_RELEASE_TAG:-${GITHUB_REF_NAME}}}"
 
-          # beta 序号不允许前导零:01 不是合法 SemVer prerelease 标识符,
-          # 放过去会一路走到 npm publish 才失败,那时镜像已经推上公开仓库了。
-          if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.](0|[1-9][0-9]*))?$ ]]; then
-            echo "::error::Release tag must use v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-beta.<n>, got '${release_tag}'."
+          # beta/hotfix 序号不允许前导零:01 不是合法 SemVer prerelease 标识符。
+          # hotfix 基于旧 tag 构建,只发布镜像,不发布 SDK 包。
+          is_hotfix=false
+          if [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-hotfix[.](0|[1-9][0-9]*)$ ]]; then
+            is_hotfix=true
+          elif ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.](0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::Release tag must use v<major>.<minor>.<patch>, v<major>.<minor>.<patch>-beta.<n>, or v<major>.<minor>.<patch>-hotfix.<n>; got '${release_tag}'."
             exit 1
           fi
           package_version="${release_tag#v}"
           # 断点判断只看 major.minor.patch,-beta.N 后缀不参与比较。
           IFS=. read -r major minor patch <<< "${package_version%%-*}"
-          if (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
+          if [ "${is_hotfix}" != "true" ] && (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
             echo "::error::Releases containing the breaking SDK change must use v1.1.1 or newer."
             exit 1
           fi
@@ -85,6 +89,7 @@ jobs:
             echo "package_version=${package_version}"
             echo "ghcr_image=${ghcr_image}"
             echo "npm_dist_tag=${npm_dist_tag}"
+            echo "is_hotfix=${is_hotfix}"
           } >> "${GITHUB_OUTPUT}"
 
   # web dist 是纯前端静态产物,与目标 CPU 架构无关,所以独立构建一次,
@@ -105,7 +110,22 @@ jobs:
         with:
           package_json_file: web/package.json
 
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web dist for hotfix
+        if: needs.prepare.outputs.is_hotfix == 'true'
+        working-directory: web
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          VITE_APP_VERSION: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          pnpm --filter @agent/web build
+          pnpm --filter @blade/browser-extension build
+
       - name: Build web dist
+        if: needs.prepare.outputs.is_hotfix != 'true'
         env:
           BLADE_SDK_VERSION: ${{ needs.prepare.outputs.package_version }}
           NODE_OPTIONS: --max-old-space-size=6144
@@ -113,7 +133,6 @@ jobs:
           VITE_APP_VERSION: ${{ needs.prepare.outputs.release_tag }}
         run: |
           cd web
-          pnpm install --frozen-lockfile
           pnpm --filter @blade-hq/agent-client build
           pnpm --filter @blade-hq/agent-react build
           cd ..
@@ -325,7 +344,7 @@ jobs:
     needs:
       - prepare
       - publish-manifest
-    if: github.event_name == 'release' || inputs.publish_packages
+    if: (github.event_name == 'release' || inputs.publish_packages) && needs.prepare.outputs.is_hotfix != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -413,7 +432,7 @@ jobs:
   # 版本、打 sandbox-v* tag 并触发 sandbox-image workflow 跟随发布新沙盒镜像。
   # 不 needs 主镜像构建:沙盒跟发独立判断,不受主镜像成败牵连。
   sandbox-followup:
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-hotfix.')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -479,7 +498,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-          ref: ${{ needs.prepare.outputs.release_tag }}
+          # 旧版 hotfix tag 没有当前通知脚本,通知阶段使用 main 的脚本读取 hotfix tag。
+          ref: ${{ needs.prepare.outputs.is_hotfix == 'true' && github.event.repository.default_branch || needs.prepare.outputs.release_tag }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -537,6 +557,7 @@ jobs:
           BUILD_STATUS: ${{ needs.build-and-push.result }}
           MANIFEST_STATUS: ${{ needs.publish-manifest.result }}
           PACKAGE_STATUS: ${{ needs.publish-packages.result }}
+          IS_HOTFIX: ${{ needs.prepare.outputs.is_hotfix }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           LAYER_REUSE: ${{ steps.layer_reuse.outputs.summary }}
@@ -545,6 +566,16 @@ jobs:
           raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
+          if [ "${IS_HOTFIX}" = "true" ]; then
+            package_details="- 未发布（旧版 hotfix 仅发布镜像）"
+          else
+            package_details="$(cat <<EOF
+          - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
+          - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
+          - PyPI: blade-agent-kit==${RELEASE_TAG#v}
+          EOF
+          )"
+          fi
 
           if [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then
             event_key="release_succeeded"
@@ -578,9 +609,7 @@ jobs:
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}
 
           发布包：
-          - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
-          - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
-          - PyPI: blade-agent-kit==${RELEASE_TAG#v}
+          ${package_details}
 
           镜像层复用：
           ${LAYER_REUSE}

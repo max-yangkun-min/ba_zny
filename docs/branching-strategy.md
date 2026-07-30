@@ -124,6 +124,7 @@ SemVer 规定 `1.3.0-beta.1 < 1.3.0`，所以版本号排序、npm 范围解析�
 |---|---|---|---|
 | `vX.Y.Z` | **production ready 正式版**，已过完整回归 | `Latest` | ✅ 可以 |
 | `vX.Y.Z-beta.N` | **beta**，改动已合入但未过完整回归 | `Pre-release` | ❌ 只给内部和试用 |
+| `vX.Y.Z-hotfix.N` | **旧版本 hotfix**，从对应 `vX.Y.Z` tag 拉分支，只补必要修复 | `Pre-release` | ✅ 仅发布镜像，不发布 SDK 包 |
 
 ## Hotfix 流程（按需启用）
 
@@ -136,7 +137,10 @@ git checkout -b release/1.2 v1.2.3
 # → 验证通过发正式版 → GitHub Release v1.2.4 → ACR + NPM
 ```
 
-hotfix 走 PATCH 位即可（`v1.2.4`），不会和主线的 MINOR（`v1.3.0`）撞车。
+仍处于当前发布线时，hotfix 走 PATCH 位即可（`v1.2.4`），不会和主线的
+MINOR（`v1.3.0`）撞车。若主线已前进、需要修复旧版本，则从旧 tag 拉
+`hotfix/*` 分支，并以 `vX.Y.Z-hotfix.N` 发布 Pre-release；该版本只发布
+应用镜像，不发布 NPM/PyPI SDK 包，也不触发沙盒镜像跟发。
 
 ## 一句话总结
 

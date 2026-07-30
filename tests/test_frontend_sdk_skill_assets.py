@@ -65,6 +65,20 @@ def test_only_release_builds_offline_sdk_packages() -> None:
     assert "PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}" in release_workflow
 
 
+def test_old_version_hotfix_release_only_builds_images() -> None:
+    release_workflow = (
+        REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
+    ).read_text(encoding="utf-8")
+
+    assert "-hotfix[.](0|[1-9][0-9]*)" in release_workflow
+    assert "Build web dist for hotfix" in release_workflow
+    assert (
+        "needs.prepare.outputs.is_hotfix != 'true'\n"
+        "    runs-on: ubuntu-latest"
+    ) in release_workflow
+    assert "!contains(github.event.release.tag_name, '-hotfix.')" in release_workflow
+
+
 def test_frontend_skill_uses_the_public_file_count_api() -> None:
     skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
     docs = "\n".join(
