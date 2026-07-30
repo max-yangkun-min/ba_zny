@@ -30,8 +30,6 @@ export function isHiddenProjectHistoryTurn(turn: HistoryTurn) {
 export function isSystemGeneratedPrompt(text: string) {
   const normalized = text.trim()
   return (
-    normalized.startsWith("本项目刚刚创建。当前会话已使用 app-dev/default 角色启动") ||
-    normalized.startsWith("本项目刚刚创建，已进入应用开发工作台") ||
     normalized.startsWith("<system-notification>") ||
     normalized.startsWith("[system-notification]")
   )

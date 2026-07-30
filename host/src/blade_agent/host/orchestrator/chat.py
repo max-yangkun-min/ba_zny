@@ -801,16 +801,12 @@ class ChatOrchestrator:
             )
             current_branch_tip = current_turn_start_entry_id
             if not request.headless:
-                from blade_agent.host.projections._history_dispatch import (
-                    _project_bootstrap_display_content,
-                )
-
                 emit(
                     handler,
                     "user:message",
                     request.session_id,
                     entry_id=current_turn_start_entry_id,
-                    display_content=_project_bootstrap_display_content(display_content),
+                    display_content=display_content,
                 )
         # Persist memory injection for history rebuild (task 19)
         if memory_refs:

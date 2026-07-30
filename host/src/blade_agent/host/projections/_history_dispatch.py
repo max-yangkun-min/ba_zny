@@ -26,63 +26,6 @@ from .types import ContentBlock, MemoryRef, TurnProjection
 
 logger = logging.getLogger(__name__)
 
-_BOOTSTRAP_INTERNAL_MARKERS = (
-    "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动",
-    "项目仓库初始化必须使用一条命令完成：",
-)
-
-
-def _bootstrap_field_value(line: str) -> str:
-    for separator in ("：", ":"):
-        if separator in line:
-            return line.split(separator, 1)[1].strip()
-    return ""
-
-
-def _project_bootstrap_display_content(content: Any) -> Any:
-    if not isinstance(content, str):
-        return content
-    is_internal = all(marker in content for marker in _BOOTSTRAP_INTERNAL_MARKERS)
-    is_legacy_display = content.strip().startswith(
-        "本项目刚刚创建，已进入应用开发工作台"
-    )
-    if not is_internal and not is_legacy_display:
-        return content
-
-    lines = content.splitlines()
-    description: list[str] = []
-    uploaded_files: list[str] = []
-    project_name = ""
-    collecting_description = False
-    for raw_line in lines:
-        line = raw_line.strip()
-        if line.startswith("- ./"):
-            uploaded_files.append(line)
-        if line.startswith(("- 项目名称：", "- 项目名称:")):
-            project_name = _bootstrap_field_value(line)
-            continue
-        if line.startswith(("- 项目描述：", "- 项目描述:")):
-            collecting_description = True
-            first_line = _bootstrap_field_value(line)
-            if first_line:
-                description.append(first_line)
-            continue
-        if collecting_description and line.startswith(
-            ("- 本地代码源:", "- 代码源：", "- 代码仓库：")
-        ):
-            collecting_description = False
-            continue
-        if collecting_description and line:
-            description.append(line)
-
-    user_input = "\n".join(description).strip()
-    parts = [project_name if not user_input or user_input == "未填写" else user_input]
-    if uploaded_files:
-        parts.append("已上传资料：\n" + "\n".join(uploaded_files))
-    if "用户导入了项目文件" in content or "- 已导入项目文件" in content:
-        parts.append("已导入项目文件")
-    return "\n\n".join(part for part in parts if part)
-
 
 def bootstrap_builder_state(
     builder: Any,
@@ -404,9 +347,7 @@ def build_turns_from_history(
         if role == "user":
             last_assistant_by_loop.pop(loop_id, None)
             pending_memory_inject.pop(loop_id, None)
-            display_content = _project_bootstrap_display_content(
-                message.get("_display_content", message.get("content", ""))
-            )
+            display_content = message.get("_display_content", message.get("content", ""))
             projections.append(
                 TurnProjection(
                     id=entry_id,

@@ -16,11 +16,8 @@ from ..deps import (
     get_engine,
     get_socketio_server,
 )
-from ._agent_board_messages import (
-    ProjectBootstrapOrigin,
-    build_project_bootstrap_display_message,
-    build_project_bootstrap_message,
-)
+from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,14 +89,7 @@ async def start_project_bootstrap(
     except Exception:
         await engine.delete_session_async(session_id)
         raise
-    message = build_project_bootstrap_message(
-        project,
-        uploaded_files=copied_uploads,
-        has_include=has_include,
-        origin=origin,
-        git_url=git_url,
-    )
-    display_message = build_project_bootstrap_display_message(
+    message = build_project_initial_message(
         project,
         uploaded_files=copied_uploads,
         has_include=has_include,
@@ -113,7 +103,6 @@ async def start_project_bootstrap(
             await engine.chat(
                 session_id,
                 message,
-                display_message=display_message,
                 headless=False,
                 event_handler=bridge,
             )

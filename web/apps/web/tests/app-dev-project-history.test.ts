@@ -12,14 +12,6 @@ describe("isSystemGeneratedPrompt", () => {
     expect(isSystemGeneratedPrompt("首页需要展示任务卡片列表")).toBe(false)
   })
 
-  it("recognizes the current and legacy project bootstrap messages", () => {
-    expect(
-      isSystemGeneratedPrompt("本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，请开始工作。"),
-    ).toBe(true)
-    expect(isSystemGeneratedPrompt("本项目刚刚创建，已进入应用开发工作台。\n\n请开始工作。"))
-      .toBe(true)
-  })
-
   it("recognizes system notification envelopes", () => {
     expect(isSystemGeneratedPrompt("<system-notification>后台任务已完成</system-notification>"))
       .toBe(true)

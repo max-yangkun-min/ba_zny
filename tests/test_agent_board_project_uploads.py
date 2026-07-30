@@ -571,6 +571,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
 
         async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
             assert (project_root / "docs" / "需求说明.md").read_text() == "# 需求\n"
+            assert "display_message" not in _kwargs
             chat_messages.append(message)
 
         def take_pending_session_title(self, session_id: str) -> dict[str, str]:

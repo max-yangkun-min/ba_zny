@@ -206,6 +206,7 @@ def test_app_dev_role_routes_existing_apps_without_restarting_new_app_flow() -> 
     prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
 
     assert "现有应用" in prompt
+    assert "先检查并启动现有成果" not in prompt
     assert "不重新" in prompt
     assert "start-app" in prompt
     assert "functional-test" in prompt
