@@ -2,9 +2,56 @@ package main
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestChromeExecutableFindsPlaywrightChromiumLayouts(t *testing.T) {
+	t.Setenv("CHROME_BIN", "")
+	t.Setenv("PATH", "")
+
+	tests := []struct {
+		name     string
+		relative string
+	}{
+		{
+			name:     "arm64 headless shell",
+			relative: "chromium_headless_shell-1228/chrome-linux/headless_shell",
+		},
+		{
+			name:     "amd64 headless shell",
+			relative: "chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell",
+		},
+		{
+			name:     "arm64 chromium",
+			relative: "chromium-1228/chrome-linux/chrome",
+		},
+		{
+			name:     "amd64 chromium",
+			relative: "chromium-1228/chrome-linux64/chrome",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
+			want := filepath.Join(root, filepath.FromSlash(tt.relative))
+			if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(want, []byte("browser"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := chromeExecutable(); got != want {
+				t.Fatalf("chromeExecutable() = %q, want %q", got, want)
+			}
+		})
+	}
+}
 
 func TestNewTabURLEscapesFragment(t *testing.T) {
 	// 回归测试：直接拼接 rawURL（不转义）会让 Go 把 # 之后的部分当成本次

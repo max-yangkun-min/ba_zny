@@ -74,9 +74,12 @@ func chromeExecutable() string {
 			return v
 		}
 	}
+	playwrightRoot := envOr("PLAYWRIGHT_BROWSERS_PATH", "/opt/blade/playwright")
 	for _, pattern := range []string{
-		"/opt/blade/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-		"/opt/blade/playwright/chromium-*/chrome-linux64/chrome",
+		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "chrome-linux", "headless_shell"),
+		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "chrome-headless-shell-linux64", "chrome-headless-shell"),
+		filepath.Join(playwrightRoot, "chromium-*", "chrome-linux", "chrome"),
+		filepath.Join(playwrightRoot, "chromium-*", "chrome-linux64", "chrome"),
 	} {
 		if m, _ := filepath.Glob(pattern); len(m) > 0 {
 			return m[len(m)-1] // 多版本取最新
