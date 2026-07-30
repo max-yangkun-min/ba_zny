@@ -37,6 +37,12 @@ def build_multimodal_policy(
         return MultimodalPolicy(model=model, supports_image_input=False, source="config")
     if model and is_model_marked_text_only(api_base, model):
         return MultimodalPolicy(model=model, supports_image_input=False, source="runtime")
+    if profile.model_capabilities_resolved:
+        return MultimodalPolicy(
+            model=model,
+            supports_image_input=True,
+            source="profile",
+        )
 
     capabilities = fetch_model_capabilities(base_url=api_base, api_key=api_key)
     if capabilities is not None and capabilities.resolve_model_id(model) is not None:

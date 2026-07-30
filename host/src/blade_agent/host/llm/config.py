@@ -215,6 +215,7 @@ class LLMProfile:
     context_window: int = 0
     context_window_source: str = ""
     supports_vision: bool = True
+    model_capabilities_resolved: bool = False
     tool_result_image_mode: str = "user_message"
     request_timeout_seconds: float = 300.0
 
@@ -225,8 +226,10 @@ class LLMProfile:
         if config.extra_headers:
             headers.update(config.extra_headers)
         backend = self.backend
+        model_capabilities_resolved = self.model_capabilities_resolved
         if config.model and config.model != self.model:
             backend = ""
+            model_capabilities_resolved = False
         return replace(
             self,
             model=config.model or self.model,
@@ -237,6 +240,7 @@ class LLMProfile:
             ),
             extra_headers=headers,
             backend=backend,
+            model_capabilities_resolved=model_capabilities_resolved,
             api_key=config.api_key or self.api_key,
         )
 

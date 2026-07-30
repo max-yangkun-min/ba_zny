@@ -18,6 +18,7 @@ from blade_agent.host.llm.client import (
     _capture_provider_http_response,
     _chat_completion_stream,
     _prepare_messages_for_request,
+    _profile_supports_image_input,
 )
 from blade_agent.host.llm.compat import (
     OpenAICompat,
@@ -645,6 +646,37 @@ def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.M
     prepared = client.prepare_history(messages)
 
     assert prepared == messages
+
+
+def test_resolved_profile_vision_override_skips_gateway_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "blade_agent.host.llm.client.fetch_model_capabilities",
+        lambda **kwargs: pytest.fail("resolved profile must be authoritative"),
+    )
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="BladeAI/blade-max",
+            api_base="https://api.example.com/v1",
+            supports_vision=True,
+            model_capabilities_resolved=True,
+        )
+    )
+
+    assert _profile_supports_image_input(client._resolve_profile(None)) is True
+
+
+def test_request_model_change_resets_resolved_capabilities() -> None:
+    profile = LLMProfile(
+        model="resolved-model",
+        model_capabilities_resolved=True,
+    )
+
+    changed = profile.with_request(LLMRequestConfig(model="other-model"))
+
+    assert changed.model == "other-model"
+    assert changed.model_capabilities_resolved is False
 
 
 def test_build_request_kwargs_maps_provider_specific_thinking() -> None:

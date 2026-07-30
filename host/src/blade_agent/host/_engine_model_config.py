@@ -36,7 +36,12 @@ class EngineModelConfigMixin:
             if discovered is not None:
                 return discovered
             if requested:
-                return replace(self._profile, model=requested, backend="")
+                return replace(
+                    self._profile,
+                    model=requested,
+                    backend="",
+                    model_capabilities_resolved=False,
+                )
             return self._profile
 
     def apply_discovered_model_capabilities(self, models: ExtractedModels) -> None:
@@ -51,6 +56,7 @@ class EngineModelConfigMixin:
                         "discovered" if models.context_window(model) is not None else ""
                     ),
                     supports_vision=models.supports_image(model),
+                    model_capabilities_resolved=True,
                 )
                 for model, profile in self._model_profiles.items()
                 if model in models.ids
@@ -66,6 +72,7 @@ class EngineModelConfigMixin:
                         "discovered" if models.context_window(model) is not None else ""
                     ),
                     supports_vision=models.supports_image(model),
+                    model_capabilities_resolved=True,
                 )
                 for model in models.ids
                 if model not in self._model_profiles

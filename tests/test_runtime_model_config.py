@@ -723,6 +723,7 @@ def test_gateway_model_edit_keeps_capability_override_sparse(
     user_db.grant_admin("admin")
     startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
     store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
     monkeypatch.setattr(
         "blade_agent.server.model_catalog.fetch_model_capabilities",
         lambda **_kwargs: ExtractedModels(
@@ -737,7 +738,7 @@ def test_gateway_model_edit_keeps_capability_override_sparse(
 
     with _client(
         user_db=user_db,
-        engine=_engine(startup),
+        engine=engine,
         store=store,
         catalog_service=ModelCatalogService(refresh_seconds=0),
         startup=startup,
@@ -773,6 +774,7 @@ def test_gateway_model_edit_keeps_capability_override_sparse(
     assert overrides["gateway/a"].supports_vision is True
     assert overrides["gateway/unknown-window"].context_window is None
     assert overrides["gateway/unknown-window"].supports_vision is True
+    assert engine.discovered[-1].supports_image("gateway/a") is True
 
 
 def test_new_session_refresh_applies_catalog_to_engine(user_db: UserDB) -> None:
@@ -1119,7 +1121,12 @@ def test_engine_refreshes_default_model_capabilities(
     assert refreshed.context_window == 128000
     assert refreshed.context_window_source == "discovered"
     assert refreshed.supports_vision is True
+    assert refreshed.model_capabilities_resolved is True
     assert engine._profile is refreshed
+    assert (
+        engine.resolve_model_profile("unknown-model").model_capabilities_resolved
+        is False
+    )
 
 
 @pytest.mark.parametrize("api_key", ["", "sk-blade-v3-stale"])

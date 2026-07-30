@@ -5,6 +5,7 @@ import asyncio
 import httpx
 
 from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.host.llm.config import LLMProfile
 from blade_agent.host.llm import model_capabilities
 from blade_agent.host.orchestrator import multimodal_policy
 from blade_agent.host.orchestrator.multimodal_policy import (
@@ -106,6 +107,37 @@ def test_multimodal_policy_honors_runtime_text_only_override(monkeypatch) -> Non
 
     assert policy.supports_image_input is False
     assert policy.source == "runtime"
+
+
+def test_multimodal_policy_honors_resolved_profile_over_gateway_metadata(
+    monkeypatch,
+) -> None:
+    model_capabilities.clear_model_capability_overrides()
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "BladeAI/blade-max", "input_modalities": ["text"]},
+                ]
+            },
+        ),
+    )
+
+    policy = build_multimodal_policy(
+        profile=LLMProfile(
+            model="BladeAI/blade-max",
+            api_base="http://model.test/v1",
+            supports_vision=True,
+            model_capabilities_resolved=True,
+        ),
+        llm_config=LLMRequestConfig(model="BladeAI/blade-max"),
+    )
+
+    assert policy.supports_image_input is True
+    assert policy.source == "profile"
 
 
 def test_multimodal_policy_async_offloads_sync_capability_fetch(monkeypatch) -> None:

@@ -500,6 +500,8 @@ def _prepare_messages_for_request(
 def _profile_supports_image_input(profile: LLMProfile) -> bool:
     if not _profile_supports_image_input_fast(profile):
         return False
+    if profile.model_capabilities_resolved:
+        return True
     capabilities = fetch_model_capabilities(
         base_url=profile.api_base,
         api_key=profile.api_key,
@@ -697,6 +699,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 context_window=profile.context_window,
                 context_window_source=profile.context_window_source,
                 supports_vision=profile.supports_vision,
+                model_capabilities_resolved=profile.model_capabilities_resolved,
                 tool_result_image_mode=profile.tool_result_image_mode,
                 request_timeout_seconds=profile.request_timeout_seconds,
             )
