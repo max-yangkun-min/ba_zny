@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import yaml
+from fastapi import HTTPException, UploadFile
+from starlette.datastructures import Headers
 
 from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
+from blade_agent.server.routes.market_publish import upload_market_screenshot
 from blade_agent.services.app_publish import (
     AppManifest,
     PublishError,
@@ -464,7 +469,10 @@ async def test_blade_os_client_maps_auth_unreachable_and_filters_registry(
             open_in="newTab",
         )
 
-    assert result.reason == "鉴权失败"
+    # 401/403 也带上响应体原文——不止"service token 本身无效"这一种情况(市场
+    # 发布/下架这类接口同样用 403 表达业务权限拒绝,比如"不是条目归属人"),调用方
+    # 需要看到服务端给出的具体原因,不能都塞成一句不带任何细节的"鉴权失败"。
+    assert result.reason == "鉴权/权限失败（HTTP 401）: no"
     assert "service authentication failed" in caplog.text
 
     unreachable_client = BladeOsClient(
@@ -497,10 +505,23 @@ class _FakeBladeOsClient:
         self.registry: set[str] = set()
         # ---- services/managed(blade-os compose 部署)——deploy skill 用 ----
         self.uploaded: list[tuple[bytes, str, str, str | None]] = []  # (archive, name, title, username)
+        self.upload_icons: list[tuple[str | None, str | None]] = []  # (icon_name, icon_background)
         self.upload_ok = True
         self.upload_service_url: str | None = None  # 测试可覆盖,模拟上传即拿到 service_url 的情况
         self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
         self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
+        self.action_usernames: list[str | None] = []  # stop/delete 各自收到的 username,跟 deployment_actions 顺序对齐
+        self.icon_changes: list[tuple[str, str, str]] = []  # (id, icon_name, icon_background)
+        self.change_icon_ok = True
+        # ---- market(应用市场发布/下架)----
+        self.market_categories_ok = True
+        self.market_categories_data: dict = {"categories": ["业务系统", "开发工具"]}
+        self.market_publishes: list[dict] = []  # publish_to_market() 收到的完整入参
+        self.market_publish_ok = True
+        self.market_unpublishes: list[tuple[str, str | None, str | None]] = []  # (listing_id, username, reason)
+        self.market_unpublish_ok = True
+        self.market_screenshots: list[tuple[str, bytes, str, str, str | None]] = []  # (listing_id, image, filename, mime, username)
+        self.market_screenshot_ok = True
 
     def is_configured(self) -> bool:
         return self.configured
@@ -520,8 +541,18 @@ class _FakeBladeOsClient:
     async def list_blade_app_ids(self):
         return set(self.registry)
 
-    async def upload_deployment(self, *, archive: bytes, name: str, title: str, username: str | None = None):
+    async def upload_deployment(
+        self,
+        *,
+        archive: bytes,
+        name: str,
+        title: str,
+        username: str | None = None,
+        icon_name: str | None = None,
+        icon_background: str | None = None,
+    ):
         self.uploaded.append((archive, name, title, username))
+        self.upload_icons.append((icon_name, icon_background))
         if not self.upload_ok:
             return BladeOsResult(ok=False, reason="上传失败", state="client_error")
         row = {"id": f"svc-{name}", "status": "pending", "service_url": self.upload_service_url, "name": name}
@@ -538,8 +569,9 @@ class _FakeBladeOsClient:
         del tail
         return BladeOsResult(ok=True, data={"id": deployment_id, "containers": []})
 
-    async def stop_deployment(self, deployment_id: str):
+    async def stop_deployment(self, deployment_id: str, *, username: str | None = None):
         self.deployment_actions.append((deployment_id, "stop"))
+        self.action_usernames.append(username)
         return BladeOsResult(ok=True, data={"id": deployment_id, "status": "stopped"})
 
     async def start_deployment(self, deployment_id: str):
@@ -550,9 +582,66 @@ class _FakeBladeOsClient:
         self.deployment_actions.append((deployment_id, "retry"))
         return BladeOsResult(ok=True, data={"id": deployment_id, "status": "pending"})
 
-    async def delete_deployment(self, deployment_id: str):
+    async def delete_deployment(self, deployment_id: str, *, username: str | None = None):
         self.deployment_actions.append((deployment_id, "delete"))
+        self.action_usernames.append(username)
         return BladeOsResult(ok=True, data={"id": deployment_id, "status": "removed"})
+
+    async def change_icon(self, deployment_id: str, *, icon_name: str, icon_background: str):
+        self.icon_changes.append((deployment_id, icon_name, icon_background))
+        if not self.change_icon_ok:
+            return BladeOsResult(ok=False, reason="换图标失败", state="client_error")
+        return BladeOsResult(
+            ok=True,
+            data={"icon": {"type": "tabler", "name": icon_name, "background": icon_background, "variant": 0}},
+        )
+
+    async def get_market_categories(self):
+        if not self.market_categories_ok:
+            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+        return BladeOsResult(ok=True, data=self.market_categories_data)
+
+    async def publish_to_market(
+        self,
+        *,
+        service_id: str,
+        summary: str,
+        description: str,
+        category: str,
+        tags: list[str] | None = None,
+        name: str | None = None,
+        username: str | None = None,
+    ):
+        call = {
+            "service_id": service_id,
+            "summary": summary,
+            "description": description,
+            "category": category,
+            "tags": tags,
+            "name": name,
+            "username": username,
+        }
+        self.market_publishes.append(call)
+        if not self.market_publish_ok:
+            return BladeOsResult(ok=False, reason="发布失败", state="client_error")
+        return BladeOsResult(
+            ok=True,
+            data={"id": f"listing-{service_id}", "status": "published", "owner": username},
+        )
+
+    async def unpublish_from_market(self, listing_id: str, *, username: str | None = None, reason: str | None = None):
+        self.market_unpublishes.append((listing_id, username, reason))
+        if not self.market_unpublish_ok:
+            return BladeOsResult(ok=False, reason="下架失败", state="client_error")
+        return BladeOsResult(ok=True, data={"id": listing_id, "status": "unpublished"})
+
+    async def upload_market_screenshot(
+        self, listing_id: str, *, image: bytes, filename: str, mime: str, username: str | None = None,
+    ):
+        self.market_screenshots.append((listing_id, image, filename, mime, username))
+        if not self.market_screenshot_ok:
+            return BladeOsResult(ok=False, reason="上传失败", state="client_error")
+        return BladeOsResult(ok=True, data={"id": "shot-1", "seq": len(self.market_screenshots)})
 
 
 @pytest.mark.asyncio
@@ -1312,6 +1401,412 @@ async def test_blade_os_deploy_action_dispatches_to_client(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(tmp_path: Path) -> None:
+    """stop/delete 会触发 blade-os 的市场安装门禁(有其他用户装了就拦截),之前
+    这里完全不传 username,blade-os 把"没带真人身份的 service token 调用"当成
+    admin 级别直接放行——门禁对所有走软件工厂的停用/拆除形同虚设,跟直接用
+    网页操作是两套标准(实测复现过)。这里验证 username 确实透传给了
+    stop_deployment/delete_deployment;start/retry 不触发这道门禁,不需要。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    for action in ("stop", "start", "retry", "delete"):
+        await service.blade_os_deploy_action(
+            session_id="s1", user_id="u1", app_name="x", action=action, username="tester",
+        )
+    assert blade_os.action_usernames == ["tester", "tester"]  # 只有 stop/delete 记录了 username
+
+
+@pytest.mark.asyncio
+async def test_change_blade_os_icon_dispatches_to_client(tmp_path: Path) -> None:
+    """事后单独换图标——不需要重新走一遍 deploy_to_blade_os（up），跟
+    blade_os_deploy_action 一样先按 (session_id, app_name) 查到 blade-os 的
+    deployment id，再调对应方法。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.change_blade_os_icon(
+        session_id="s1", user_id="u1", app_name="x",
+        icon_name="radar", icon_background="crimson",
+    )
+    assert result["icon"]["name"] == "radar"
+    assert result["icon"]["background"] == "crimson"
+    assert blade_os.icon_changes == [("svc-1", "radar", "crimson")]
+
+    blade_os.change_icon_ok = False
+    with pytest.raises(PublishError):
+        await service.change_blade_os_icon(
+            session_id="s1", user_id="u1", app_name="x",
+            icon_name="ship", icon_background="ocean",
+        )
+
+
+@pytest.mark.asyncio
+async def test_change_blade_os_icon_rejects_other_users_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+    with pytest.raises(PublishError):
+        await service.change_blade_os_icon(
+            session_id="s1", user_id="intruder", app_name="x",
+            icon_name="radar", icon_background="crimson",
+        )
+    assert blade_os.icon_changes == []
+
+
+# ---------------------------------------------------------------------------
+# 应用市场(market)——软件工厂对话式发布(spec 260723 v4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_market_categories_dispatches_to_client(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.market_categories_data = {"categories": ["军事/国防"]}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.get_market_categories()
+
+    assert result == {"categories": ["军事/国防"]}
+
+
+@pytest.mark.asyncio
+async def test_get_market_categories_raises_on_failure(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.market_categories_ok = False
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="获取市场分类失败"):
+        await service.get_market_categories()
+
+
+@pytest.mark.asyncio
+async def test_publish_to_market_dispatches_using_deployed_service_id(tmp_path: Path) -> None:
+    """跟 change_blade_os_icon 一样先按 (session_id, app_name) 查到 blade-os 的
+    服务记录,拿它的 id 当 publish_to_market 的 service_id——不是拿 app_name 本身。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.publish_to_market(
+        session_id="s1", user_id="u1", app_name="x",
+        summary="卡片介绍", description="详细介绍", category="业务系统",
+        tags=["办公"], username="tester",
+    )
+
+    assert result["id"] == "listing-svc-1"
+    assert blade_os.market_publishes == [{
+        "service_id": "svc-1", "summary": "卡片介绍", "description": "详细介绍",
+        "category": "业务系统", "tags": ["办公"], "name": None, "username": "tester",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_publish_to_market_requires_existing_deployment(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="尚未部署"):
+        await service.publish_to_market(
+            session_id="s1", user_id="u1", app_name="x",
+            summary="s", description="d", category="业务系统",
+        )
+
+
+@pytest.mark.asyncio
+async def test_publish_to_market_rejects_other_users_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="无权"):
+        await service.publish_to_market(
+            session_id="s1", user_id="intruder", app_name="x",
+            summary="s", description="d", category="业务系统",
+        )
+    assert blade_os.market_publishes == []
+
+
+@pytest.mark.asyncio
+async def test_publish_to_market_raises_on_failure(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    blade_os.market_publish_ok = False
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="发布到应用市场失败"):
+        await service.publish_to_market(
+            session_id="s1", user_id="u1", app_name="x",
+            summary="s", description="d", category="业务系统",
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_market_status_projects_fields_from_deploy_record(tmp_path: Path) -> None:
+    """market 关联字段(listing_id/market_status 等)本来就在 find_deployment 返回
+    的服务记录里——直接投影,不需要额外调一个市场专属状态接口。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name,
+        "listing_id": "listing-1", "market_status": "published",
+        "market_installs": 3, "market_removed_reason": None,
+    }
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.get_market_status(session_id="s1", user_id="u1", app_name="x")
+
+    assert result == {
+        "listing_id": "listing-1", "market_status": "published",
+        "market_installs": 3, "market_removed_reason": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_unpublish_from_market_dispatches_using_listing_id(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.unpublish_from_market(
+        session_id="s1", user_id="u1", app_name="x", username="tester", reason="不再维护",
+    )
+
+    assert result["status"] == "unpublished"
+    assert blade_os.market_unpublishes == [("listing-1", "tester", "不再维护")]
+
+
+@pytest.mark.asyncio
+async def test_unpublish_from_market_requires_prior_publish(tmp_path: Path) -> None:
+    """服务记录存在(已经上线),但 listing_id 是空——从没发布过市场,没有可下架的条目。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": None}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="尚未发布到应用市场"):
+        await service.unpublish_from_market(session_id="s1", user_id="u1", app_name="x")
+    assert blade_os.market_unpublishes == []
+
+
+@pytest.mark.asyncio
+async def test_unpublish_from_market_rejects_other_users_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="无权"):
+        await service.unpublish_from_market(session_id="s1", user_id="intruder", app_name="x")
+    assert blade_os.market_unpublishes == []
+
+
+@pytest.mark.asyncio
+async def test_upload_market_screenshot_dispatches_using_listing_id(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.upload_market_screenshot(
+        session_id="s1", user_id="u1", app_name="x",
+        image=b"fake-png-bytes", filename="shot.png", mime="image/png", username="tester",
+    )
+
+    assert result["seq"] == 1
+    assert blade_os.market_screenshots == [
+        ("listing-1", b"fake-png-bytes", "shot.png", "image/png", "tester"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_upload_market_screenshot_requires_prior_publish(tmp_path: Path) -> None:
+    """服务记录存在(已经上线),但 listing_id 是空——从没发布过市场,没有条目
+    可挂截图。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": None}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="尚未发布到应用市场"):
+        await service.upload_market_screenshot(
+            session_id="s1", user_id="u1", app_name="x",
+            image=b"fake-png-bytes", filename="shot.png", mime="image/png",
+        )
+    assert blade_os.market_screenshots == []
+
+
+@pytest.mark.asyncio
+async def test_upload_market_screenshot_rejects_other_users_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="无权"):
+        await service.upload_market_screenshot(
+            session_id="s1", user_id="intruder", app_name="x",
+            image=b"fake-png-bytes", filename="shot.png", mime="image/png",
+        )
+    assert blade_os.market_screenshots == []
+
+
+@pytest.mark.asyncio
+async def test_market_screenshot_route_rejects_over_5mb_before_service() -> None:
+    """路由只读取 5MB 加一个字节；超出时不能把文件转发到 Blade OS。"""
+    class _RouteService:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def upload_market_screenshot(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            return {"seq": 1}
+
+    service = _RouteService()
+    file = UploadFile(
+        file=io.BytesIO(b"x" * (5 * 1024 * 1024 + 1)),
+        filename="too-large.png",
+        headers=Headers({"content-type": "image/png"}),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await upload_market_screenshot(
+            session_id="s1",
+            app_name="x",
+            file=file,
+            auth=SimpleNamespace(user_id="u1", username="tester"),
+            service=service,  # type: ignore[arg-type]
+        )
+
+    assert exc_info.value.status_code == 413
+    assert service.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_upload_market_screenshot_raises_on_failure(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    blade_os.market_screenshot_ok = False
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="上传截图失败"):
+        await service.upload_market_screenshot(
+            session_id="s1", user_id="u1", app_name="x",
+            image=b"fake-png-bytes", filename="shot.png", mime="image/png",
+        )
+
+
+@pytest.mark.asyncio
 async def test_blade_os_client_upload_and_lifecycle_http(caplog: pytest.LogCaptureFixture) -> None:
     requests: list[httpx.Request] = []
 
@@ -1327,6 +1822,11 @@ async def test_blade_os_client_upload_and_lifecycle_http(caplog: pytest.LogCaptu
             return httpx.Response(202, json={"id": "svc-1", "status": "stopped"})
         if request.url.path == "/api/v1/services/managed/svc-1" and request.method == "DELETE":
             return httpx.Response(202, json={"id": "svc-1", "status": "removed"})
+        if request.url.path == "/api/v1/services/managed/svc-1/icon" and request.method == "PATCH":
+            return httpx.Response(
+                200,
+                json={"icon": {"type": "tabler", "name": "radar", "background": "crimson", "variant": 0}},
+            )
         raise AssertionError(f"unexpected request: {request.method} {request.url}")
 
     client = BladeOsClient(
@@ -1351,8 +1851,78 @@ async def test_blade_os_client_upload_and_lifecycle_http(caplog: pytest.LogCaptu
     logs = await client.get_deployment_logs("svc-1")
     assert logs.ok and logs.data["id"] == "svc-1"
 
-    stopped = await client.stop_deployment("svc-1")
+    stopped = await client.stop_deployment("svc-1", username="tester")
     assert stopped.ok and stopped.data["status"] == "stopped"
+    stop_req = next(r for r in requests if r.url.path == "/api/v1/services/managed/svc-1/stop")
+    assert stop_req.url.params["username"] == "tester"
 
-    deleted = await client.delete_deployment("svc-1")
+    deleted = await client.delete_deployment("svc-1", username="tester")
     assert deleted.ok and deleted.data["status"] == "removed"
+    delete_req = next(
+        r for r in requests
+        if r.url.path == "/api/v1/services/managed/svc-1" and r.method == "DELETE"
+    )
+    assert delete_req.url.params["username"] == "tester"
+
+    changed = await client.change_icon("svc-1", icon_name="radar", icon_background="crimson")
+    assert changed.ok and changed.data["icon"]["name"] == "radar"
+    icon_req = next(r for r in requests if r.url.path == "/api/v1/services/managed/svc-1/icon")
+    assert icon_req.method == "PATCH"
+    sent = json.loads(icon_req.content)
+    assert sent == {
+        "icon": {"type": "tabler", "name": "radar", "background": "crimson", "variant": 0}
+    }
+
+
+@pytest.mark.asyncio
+async def test_blade_os_client_market_publish_lifecycle_http() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/v1/market/categories":
+            return httpx.Response(200, json={"categories": ["业务系统"]})
+        if request.url.path == "/api/v1/market/listings" and request.method == "POST":
+            return httpx.Response(201, json={"id": "listing-1", "status": "published", "owner": "tester"})
+        if request.url.path == "/api/v1/market/listings/listing-1/unpublish":
+            return httpx.Response(200, json={"id": "listing-1", "status": "unpublished"})
+        if request.url.path == "/api/v1/market/listings/listing-1/screenshots":
+            return httpx.Response(201, json={"id": "shot-1", "seq": 1})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    client = BladeOsClient(
+        base_url="http://blade-os.test",
+        service_token="tok",
+        transport=httpx.MockTransport(handler),
+    )
+
+    categories = await client.get_market_categories()
+    assert categories.ok and categories.data["categories"] == ["业务系统"]
+
+    published = await client.publish_to_market(
+        service_id="svc-1", summary="卡片介绍", description="详细介绍",
+        category="业务系统", tags=["办公"], username="tester",
+    )
+    assert published.ok and published.data["id"] == "listing-1"
+    publish_req = next(r for r in requests if r.url.path == "/api/v1/market/listings")
+    assert publish_req.method == "POST"
+    assert publish_req.headers["authorization"] == "Bearer tok"
+    sent = json.loads(publish_req.content)
+    assert sent == {
+        "service_id": "svc-1", "summary": "卡片介绍", "description": "详细介绍",
+        "category": "业务系统", "tags": ["办公"], "username": "tester",
+    }
+
+    unpublished = await client.unpublish_from_market("listing-1", username="tester", reason="不再维护")
+    assert unpublished.ok and unpublished.data["status"] == "unpublished"
+    unpublish_req = next(r for r in requests if r.url.path == "/api/v1/market/listings/listing-1/unpublish")
+    assert json.loads(unpublish_req.content) == {"username": "tester", "reason": "不再维护"}
+
+    screenshot = await client.upload_market_screenshot(
+        "listing-1", image=b"fake-png-bytes", filename="shot.png", mime="image/png", username="tester",
+    )
+    assert screenshot.ok and screenshot.data["seq"] == 1
+    screenshot_req = next(r for r in requests if r.url.path == "/api/v1/market/listings/listing-1/screenshots")
+    assert screenshot_req.method == "POST"
+    assert b"fake-png-bytes" in screenshot_req.content  # multipart body 里带上了图片字节
+    assert b"tester" in screenshot_req.content  # 表单字段里带上了 username

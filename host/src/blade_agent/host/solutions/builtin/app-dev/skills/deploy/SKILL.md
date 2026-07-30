@@ -3,7 +3,8 @@ name: deploy
 description: >-
   当用户明确要求把应用正式上线、长期运行、通过固定地址访问或分享给他人时使用；
   生成独立可构建的 Dockerfile 和 docker-compose 部署清单，交给 Blade OS 完成部署与后续管理。
-  只是本地预览、临时调试，或用户还没要求正式上线时不要触发。
+  只是本地预览、临时调试，或用户还没要求正式上线时不要触发。用户明确提到"应用市场"/
+  "应用商店"/"上架"/"让别人也能装这个应用"时，那是 publish skill 的范畴，不是这个。
 ---
 
 # 部署上线
@@ -17,6 +18,12 @@ description: >-
 用户明确说"发布""上线""部署""长期访问""分享给别人用"这类诉求时使用。仅仅是想临时
 预览一下页面效果、还在来回改需求、或用户没提出上线诉求时不要触发——继续用 `blade ui`
 展示即可。
+
+**"发布"两个字本身有歧义，跟 publish skill 区分**：用户提到"应用市场"/"应用商店"/
+"上架"/"让其他用户也能发现、安装这个应用"时，这是把已上线的应用列到 Blade OS 应用
+市场供别人安装（`publish` skill 的范畴），不是这里的"上线"（让应用本身能被访问）——
+两者是前后两个独立动作，不要因为出现"发布"就默认当成上线来处理，先看清楚用户到底
+是要"让应用能被访问"还是"让应用出现在市场里给别人装"。
 
 ## 前置条件
 
@@ -187,10 +194,46 @@ health_check:
 `target` 必须是完整 URL(直接传给探活逻辑发请求),通常跟 `service_url` 一致;只写一个
 路径(比如 `/`或 `/healthz`)会探活失败,报错里能看到具体原因。
 
-### 5. 触发部署
+### 5. 挑一个图标
+
+应用上线时要从 Blade OS 受控的图标库里挑一个语义贴切的图标，展示在用户桌面和
+应用市场——这是标准步骤，不是可有可无的装饰，**即使前面几步遇到报错、重试折腾了
+几轮，也不要因为想尽快跑通部署就把这一步漏掉**。只有图标名/背景色确实被服务端
+拒绝（422，多半是这份列表过期了）这种选不出来的情况，才跳过继续部署——这时
+Blade OS 会按应用名自动生成一个兜底图标（不报错，只是不一定精确贴题），是兜底
+手段，不是默认路径。
+
+事后想换一个更贴切的图标，**不需要重新走 `deploy.sh up`**（那样等于为了换个图标
+白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
+矛盾）——用 `deploy.sh change-icon --app-name "<应用名>" --icon-name "<图标名>"
+--icon-background "<背景色>"` 单独换，不影响服务运行状态，立即生效，桌面和应用
+市场同步更新。
+
+从下面的图标库里，根据应用的实际用途选一个语义上最贴切的 `<图标名>`，再配一个
+`<背景色>`（纯装饰，不影响识别，随便挑一个看着协调的即可）：
+
+**背景色**：`ocean`、`sunset`、`violet`、`forest`、`rose`、`amber`、`slate`、
+`teal`、`indigo`、`crimson`
+
+**图标库**（按类目分组，选其中一个 `<图标名>`）：
+
+- 办公效率：calendar, clipboard-check, file-text, mail, users, plane, clock, calendar-event, checklist, notebook, printer, phone, video, presentation, bell, bookmark, archive, inbox, send, certificate, alarm, calendar-month, calendar-time, id-badge, signature, paperclip, mailbox, note, notes, timeline, speakerphone, coffee, desk, contract, address-book, clipboard-list, clipboard-text, headset, device-desktop, qrcode, file-check, layout-kanban, layout-list, adjustments, volume, folder-open, clipboard-data
+- 业务系统：briefcase, building, shopping-cart, wallet, package, receipt, credit-card, coin, cash, file-invoice, truck, building-store, building-bank, users-group, scale, target, report-money, shopping-bag, basket, building-warehouse, building-factory, building-skyscraper, buildings, cash-banknote, cash-register, discount, currency-dollar, percentage, award, trophy, gift, businessplan, moneybag, coins, tax, building-community, building-estate, premium-rights, gift-card, stairs, license, umbrella
+- 数据看板：chart-bar, chart-pie, database, table, trending-up, chart-line, chart-dots, chart-area, chart-histogram, report, list-numbers, filter, gauge, chart-candle, sum, chart-donut, activity, analyze, chart-arcs, chart-bubble, chart-scatter, chart-radar, chart-funnel, chart-treemap, chart-sankey, chart-infographic, report-analytics, presentation-analytics, chart-column, trending-down, chart-cohort, chart-circles, database-export, database-import, affiliate, table-export
+- 智能体应用：robot, sparkles, message-circle, network, brain, bulb, wand, ghost, message-chatbot, atom, cpu, eye, microphone, messages, rocket, bolt, fingerprint, face-id, language, scan, scan-eye, augmented-reality, vocabulary, robot-face, message-dots, aperture, hexagon-3d, chess, chess-knight, wave-sine, flask, test-pipe, microscope, planet, math-function, calculator, function, abacus, variable, vector-triangle, math-symbols
+- 开发工具：code, terminal, git-branch, server, cloud, settings, bug, git-commit, git-merge, git-pull-request, api, webhook, key, lock, binary, tool, terminal-2, sql, json, html, brackets, regex, command, container, cloud-computing, source-code, versions, server-bolt, server-cog, world-www, topology-star, device-laptop, template, sitemap, git-fork, file-diff, router, stack, file-code, database-cog, git-compare
+- 军事/国防：ship, submarine, tank, radar, radar-2, drone, anchor, binoculars, crosshair, satellite, helicopter, parachute, military-award, military-rank, target-arrow, antenna, bomb, shield-checkered, flag-2, building-fortress, building-castle, fence, barrier-block, map-shield, antenna-bars-5, shield-lock, helicopter-landing, route-scan, focus-2, device-cctv, alert-triangle, world-pin
+- 其他：apps, grid-dots, folder, search, shield, puzzle, home, flag, map, compass, camera, palette, music, book, world, layout-grid, cube, share, link, wifi, bluetooth, battery, plug, barcode, radio, rss, location, gps, route, device-mobile, device-tablet, photo, movie, brush, device-tv, browser, typography, recycle, leaf, droplet, sun, moon, temperature
+
+这份目录跟 Blade OS 那边保持同步维护——如果发现某次调用因为图标名/背景色不合法
+被拒绝（`deploy.sh up` 报 422），大概率是这份列表过期了，跳过这一步（不传
+`--icon-name`/`--icon-background`）继续部署即可，不影响上线本身。
+
+### 6. 触发部署
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title "<展示名>"
+bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title "<展示名>" \
+  --icon-name "<图标名>" --icon-background "<背景色>"
 ```
 
 - `--app-name` 是这次部署的身份标识：字符串，同一个应用重新部署时必须用同一个值（保留
@@ -201,7 +244,7 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
   `$BLADE_API_URL`/`$BLADE_API_TOKEN`，跟 `blade` 命令行同一套凭证），不会、也不能直接
   连 Blade OS——转发和鉴权都在 server 端完成，脚本和沙盒都碰不到 Blade OS 的密钥。
 
-### 6. 回执用户
+### 7. 回执用户
 
 命令成功会返回 JSON，包含 `service_url`（可能暂时为空，Blade OS 还在异步构建/启动）、
 `verify_url`、`status` 和 `archive_path`。把 `service_url` 告诉用户；`archive_path`（形如
@@ -215,12 +258,14 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
 探活已经通过了，直接把 `service_url` 回执给用户就完事，不需要、也不应该再自己
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
 
-如果确实想在当前沙盒里自己 `curl` 看一眼效果（不是必须步骤），**用返回 JSON 里的
-`verify_url`，不要用 `service_url`**：`service_url`（比如 `http://127.0.0.1:<port>/`）是
-给宿主机浏览器用的，当前沙盒是另一个独立容器，`127.0.0.1` 在它自己的网络命名空间里指的
-是它自己，不是宿主机，会直接 connection refused；`verify_url` 是同一个地址换算成
-`host.docker.internal` 之后的版本，专门给沙盒自己用的，两个字段都在同一个响应里，不用
-自己拼。
+如果确实想在当前沙盒里确认一下能不能连通（不是必须步骤），**用
+`deploy.sh verify --app-name "<应用名>"`，不要自己拿响应里的 `service_url` 手动
+`curl`**：`service_url`（比如 `http://127.0.0.1:<port>/`）是给宿主机浏览器用的，
+当前沙盒是另一个独立容器，`127.0.0.1` 在它自己的网络命名空间里指的是它自己，不是
+宿主机，自己拿这个地址 curl 必然 connection refused，跟部署是否成功毫无关系
+（`verify_url` 才是同一个地址换算成 `host.docker.internal` 之后、沙盒自己能连到
+的版本——`deploy.sh verify` 内部已经自动用了这个字段，不需要你自己从响应里挑
+该用哪个字段去连）。
 
 **不要用 `blade ui --url <地址> --preview` 展示已部署应用的效果，会直接 403**：
 `--preview` 走的是 `/api/sessions/{id}/preview-url`，服务端只认"当前沙盒自己转发出来
@@ -234,12 +279,13 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
 
 **`status` 不是 `running`（比如还在 `pending`/`creating`/`probing`）时该做的是等，不是
 重来**：这些是正常的异步转场中间态，隔几秒再 `deploy.sh status` 查一下就行；只有状态
-落到 `error` 才需要 `deploy.sh retry`。`curl verify_url` 连不上但 `status` 已经是
-`running`，同样不是失败信号（很可能只是刚起来、健康检查还没轮到，或者你自己 curl 的
-时机比探活窗口早/晚），不要因为这一个信号就断定部署失败去 `down`+`up` 重新构建——这是
-破坏性操作，会整个重新拉镜像、重新构建、丢正在跑的容器，比多等几秒昂贵得多（实测踩过：
-`status` 早就显示 `running` 且服务实际正常，仅仅因为沙盒自己 curl 用错了地址连不上，
-就被判定"没部署成功"，接连做了好几轮 `retry`/`stop`+`up`/`down`+`up`，白白重新构建了
+落到 `error` 才需要 `deploy.sh retry`。`deploy.sh verify` 返回 `reachable: false`
+但 `status` 已经是 `running`，同样不是失败信号（很可能只是刚起来、健康检查还没
+轮到，或者验证的时机比探活窗口早/晚），不要因为这一个信号就断定部署失败去
+`down`+`up` 重新构建——这是破坏性操作，会整个重新拉镜像、重新构建、丢正在跑的
+容器，比多等几秒昂贵得多（实测踩过：`status` 早就显示 `running` 且服务实际正常，
+仅仅因为沙盒自己拿错地址 curl 连不上，就被判定"没部署成功"，接连做了好几轮
+`retry`/`stop`+`up`/`down`+`up`，白白重新构建了
 好几次镜像，用户看到的是"一直在重新上线、重新启动"）。
 
 ## 后续管理
@@ -252,6 +298,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
 - "重新上线/重启" → `deploy.sh start --app-name "<应用名>"`；如果之前状态是异常/失败，
   用 `deploy.sh retry --app-name "<应用名>"`
 - "下线/删掉" → `deploy.sh down --app-name "<应用名>"`（彻底删除容器、卷、访问地址）
+- "换个图标"/"图标不太贴切，换一个" → `deploy.sh change-icon --app-name "<应用名>"
+  --icon-name "<图标名>" --icon-background "<背景色>"`（见上面第 5 步的图标目录挑；
+  不需要重新 `up`，不影响服务运行状态）
 
 ## 常见问题
 
@@ -265,7 +314,14 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
   之间被别的进程抢先占用了,重试一次就好）。
 - **`BLADE_API_URL`/`BLADE_API_TOKEN`/`BLADE_SESSION_ID` 未设置**：说明当前不在正常的
   Blade Agent 会话沙盒里执行，不要尝试手动设置这些变量绕过检查。
-- **`deploy.sh status` 已经是 `running`，但自己在沙盒里 `curl service_url` 一直
-  connection refused**：不是部署失败，是验证地址用错了——用响应里的 `verify_url`，别用
-  `service_url`，见上面「回执用户」那节。`status` 已经是 `running` 就是成功，不要因为
-  这一个 curl 信号去 `retry`/`stop`+`up`/`down`+`up`。
+- **`deploy.sh status` 已经是 `running`，但自己在沙盒里拿 `service_url` 手动 `curl`
+  一直 connection refused**：不是部署失败，是自己挑错了字段去连——不要自己从响应
+  里挑 `service_url` 还是 `verify_url`，直接用 `deploy.sh verify --app-name "<应用
+  名>"`，它内部已经用对的那个字段连了，见上面「回执用户」那节。`status` 已经是
+  `running` 就是成功，`deploy.sh verify` 返回 `reachable: false` 也不是失败信号，
+  不要因为这个去 `retry`/`stop`+`up`/`down`+`up`。
+- **`deploy.sh change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报
+  422**：图标名/背景色不在当前受控图标库里，大概率是 SKILL.md 这份列表过期了——
+  跳过图标这一步（`up` 不传这两个参数，或者放弃这次 `change-icon`）即可，不影响
+  服务本身；不要因为这个失败去 `retry`/`stop`+`up`/`down`+`up`，图标只是装饰，
+  不是部署是否成功的信号。

@@ -119,19 +119,37 @@ class BladeOsClient:
     # ------------------------------------------------------------------
 
     async def upload_deployment(
-        self, *, archive: bytes, name: str, title: str, username: str | None = None,
+        self,
+        *,
+        archive: bytes,
+        name: str,
+        title: str,
+        username: str | None = None,
+        icon_name: str | None = None,
+        icon_background: str | None = None,
     ) -> BladeOsResult:
         """把打包好的部署归档(deploy/ + 源码)直传给 blade-os 的 upload 接口。
 
         ``username``:blade-os 那边靠它把这次部署归到具体某个用户名下(私有桌面
         图标),不填就落成系统级——跟老版 ``blade deploy`` CLI 传 username 是同一
         套约定(见 blade_os_client.install())。
+
+        ``icon_name``/``icon_background``:上线这一刻从 blade-os 受控图标库里挑的
+        图标(docs/specs/260728-market-auto-icons 的图标选择扩展)——只在服务
+        「上线」这一刻可选,之后不能再改这次调用没传就是不指定,blade-os 那边会
+        按服务名自动生成一个语义上大致贴切的兜底图标,不是报错也不是留空。不传
+        ``icon_variant``:blade-os 那边这个字段缺省就是 0,没必要让调用方操心
+        这个装饰细节。
         """
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
         data = {"kind": "deployment", "name": name, "title": title}
         if username:
             data["username"] = username
+        if icon_name:
+            data["icon_name"] = icon_name
+        if icon_background:
+            data["icon_background"] = icon_background
         return await self._request(
             "POST",
             "/api/v1/services/managed/upload",
@@ -161,8 +179,8 @@ class BladeOsClient:
             "GET", f"/api/v1/services/managed/{deployment_id}/logs", params={"tail": tail},
         )
 
-    async def stop_deployment(self, deployment_id: str) -> BladeOsResult:
-        return await self._deployment_action(deployment_id, "stop")
+    async def stop_deployment(self, deployment_id: str, *, username: str | None = None) -> BladeOsResult:
+        return await self._deployment_action(deployment_id, "stop", username=username)
 
     async def start_deployment(self, deployment_id: str) -> BladeOsResult:
         return await self._deployment_action(deployment_id, "start")
@@ -170,15 +188,127 @@ class BladeOsClient:
     async def retry_deployment(self, deployment_id: str) -> BladeOsResult:
         return await self._deployment_action(deployment_id, "retry")
 
-    async def delete_deployment(self, deployment_id: str) -> BladeOsResult:
+    async def delete_deployment(self, deployment_id: str, *, username: str | None = None) -> BladeOsResult:
+        """``username``:软件工厂代表某个真人发起拆除时代理到的目标用户——blade-os
+        那边的停用/拆除市场门禁(有其他用户经市场安装时拦截)按这个身份判定权限,
+        不传就解析不出身份、按系统级调用放行(docs/specs/260723 v4.1 门禁 +
+        service-token 身份代理修复:之前不传时门禁对所有走 agent 的拆除形同虚设,
+        不管有没有别人装,跟直接用网页操作是两套标准)。"""
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        return await self._request("DELETE", f"/api/v1/services/managed/{deployment_id}")
+        params = {"username": username} if username else None
+        return await self._request(
+            "DELETE", f"/api/v1/services/managed/{deployment_id}", params=params,
+        )
 
-    async def _deployment_action(self, deployment_id: str, action: str) -> BladeOsResult:
+    async def change_icon(
+        self, deployment_id: str, *, icon_name: str, icon_background: str,
+    ) -> BladeOsResult:
+        """事后单独换图标(docs/specs/260728-market-auto-icons 的图标选择/上传扩展
+        新增能力)——不需要重新部署整个服务。装饰变体固定传 0,跟 upload_deployment
+        一样不让调用方操心这个次要细节。"""
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        return await self._request("POST", f"/api/v1/services/managed/{deployment_id}/{action}")
+        return await self._request(
+            "PATCH",
+            f"/api/v1/services/managed/{deployment_id}/icon",
+            json={
+                "icon": {
+                    "type": "tabler",
+                    "name": icon_name,
+                    "background": icon_background,
+                    "variant": 0,
+                }
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # 应用市场(market)——软件工厂对话式发布(spec 260723 v4)。跟上面
+    # services/managed 那组是两回事:那组管的是"服务本身是否上线/可访问",
+    # 这里管的是"已经上线的服务要不要在市场里给其他用户发现/安装"。
+    # ------------------------------------------------------------------
+
+    async def get_market_categories(self) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request("GET", "/api/v1/market/categories")
+
+    async def publish_to_market(
+        self,
+        *,
+        service_id: str,
+        summary: str,
+        description: str,
+        category: str,
+        tags: list[str] | None = None,
+        name: str | None = None,
+        username: str | None = None,
+    ) -> BladeOsResult:
+        """把已上线的服务发布成市场条目。``username``:service token 代发时代理到
+        的目标用户(跟 ``install()``/``upload_deployment()`` 同一套约定)——市场
+        条目必须有真实归属人,不填就落 403,不能发布成"系统"名下的条目。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        payload: dict[str, Any] = {
+            "service_id": service_id,
+            "summary": summary,
+            "description": description,
+            "category": category,
+            "tags": tags or [],
+        }
+        if name:
+            payload["name"] = name
+        if username:
+            payload["username"] = username
+        return await self._request("POST", "/api/v1/market/listings", json=payload)
+
+    async def unpublish_from_market(
+        self, listing_id: str, *, username: str | None = None, reason: str | None = None,
+    ) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        payload: dict[str, Any] = {}
+        if username:
+            payload["username"] = username
+        if reason:
+            payload["reason"] = reason
+        return await self._request(
+            "POST", f"/api/v1/market/listings/{listing_id}/unpublish", json=payload,
+        )
+
+    async def upload_market_screenshot(
+        self,
+        listing_id: str,
+        *,
+        image: bytes,
+        filename: str,
+        mime: str,
+        username: str | None = None,
+    ) -> BladeOsResult:
+        """给市场条目传一张截图(docs/specs/260723-hub-app-listing v4)。软件工厂
+        这条路径下,截图是沙盒里的 chrome-cli 对着 ``verify_url`` 现拍的,不是
+        真人手动挑图上传——跟 publish_to_market 同一套 username 代理约定。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        data: dict[str, Any] = {}
+        if username:
+            data["username"] = username
+        return await self._request(
+            "POST",
+            f"/api/v1/market/listings/{listing_id}/screenshots",
+            files={"file": (filename, image, mime)},
+            form_data=data,
+        )
+
+    async def _deployment_action(
+        self, deployment_id: str, action: str, *, username: str | None = None,
+    ) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        params = {"username": username} if username else None
+        return await self._request(
+            "POST", f"/api/v1/services/managed/{deployment_id}/{action}", params=params,
+        )
 
     async def _request(
         self,
@@ -206,14 +336,23 @@ class BladeOsClient:
             return BladeOsResult(ok=False, reason="不可达", state="unreachable")
 
         if response.status_code in {401, 403}:
+            body_text = response.text[:300]
             logger.error(
                 "Blade OS service authentication failed: method=%s path=%s status=%s body=%s",
                 method,
                 path,
                 response.status_code,
-                response.text[:300],
+                body_text,
             )
-            return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
+            # 401/403 不只有"service token 本身无效"这一种情况——像市场发布/下架这类
+            # 带业务归属校验的接口,同样用 403 表达"鉴权通过了但这个操作不允许"(比如
+            # 不是条目归属人)。这两种情况调用方需要的下一步动作完全不同,不能都塞成
+            # 一句不带任何细节的"鉴权失败"——那样出问题时,不管是运维查 service token
+            # 配置,还是排查业务权限,都得回头翻服务端日志才能知道具体是哪一种,跟其余
+            # 分支(404/422/其它 4xx)一样把响应体原样带上,让调用方(agent/日志)直接
+            # 看到服务端给出的具体原因。
+            reason = f"鉴权/权限失败（HTTP {response.status_code}）: {body_text}" if body_text.strip() else "鉴权失败"
+            return BladeOsResult(ok=False, reason=reason, state="auth_failed")
         if response.status_code >= 400:
             body_text = response.text[:300]
             logger.warning(

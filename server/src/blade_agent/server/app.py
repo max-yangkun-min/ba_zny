@@ -67,6 +67,7 @@ from .routes import (
     frontend_config,
     gis,
     health,
+    market_publish,
     memories,
     observability,
     payload_logs,
@@ -829,6 +830,7 @@ def create_app(
     app.include_router(observability.router)
     app.include_router(published_apps.router)
     app.include_router(blade_os_deploy.router)
+    app.include_router(market_publish.router)
     app.include_router(prod_solution.router)
     app.include_router(prod_agents.router)
     app.include_router(prod_users.router)

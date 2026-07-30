@@ -32,6 +32,15 @@ class DeployToOSRequest(BaseModel):
     app_dir: str | None = None
     working_dir: str | None = None
     title: str | None = None
+    # 上线时从 blade-os 受控图标库里挑的图标(docs/specs/260728-market-auto-icons
+    # 的图标选择扩展)——都不传就是不指定,blade-os 那边自动生成兜底图标。
+    icon_name: str | None = None
+    icon_background: str | None = None
+
+
+class ChangeIconRequest(BaseModel):
+    icon_name: str
+    icon_background: str
 
 
 def _http_error(exc: PublishError) -> HTTPException:
@@ -63,6 +72,8 @@ async def deploy_to_os(
             working_dir=body.working_dir,
             title=body.title,
             username=auth.username,
+            icon_name=body.icon_name,
+            icon_background=body.icon_background,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc
@@ -164,11 +175,38 @@ async def deploy_to_os_action(
     try:
         return await service.blade_os_deploy_action(
             session_id=session_id, user_id=auth.user_id, app_name=app_name, action=action,
+            username=auth.username,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
         raise _unexpected_error(f"{action} Blade OS 部署", exc) from exc
+
+
+@router.patch("/{session_id}/icon")
+async def change_deploy_to_os_icon(
+    session_id: str,
+    app_name: str,
+    body: ChangeIconRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    """事后单独换图标(docs/specs/260728-market-auto-icons 的图标选择/上传扩展
+    新增能力)——不需要重新走一遍 ``deploy.sh up`` 整个重新部署。跟下面
+    ``/{session_id}/{action}``(POST)是不同的 HTTP method,不存在路由匹配顺序
+    冲突问题。"""
+    try:
+        return await service.change_blade_os_icon(
+            session_id=session_id,
+            user_id=auth.user_id,
+            app_name=app_name,
+            icon_name=body.icon_name,
+            icon_background=body.icon_background,
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("更换图标", exc) from exc
 
 
 @router.delete("/{session_id}")
@@ -181,6 +219,7 @@ async def delete_deploy_to_os(
     try:
         return await service.blade_os_deploy_action(
             session_id=session_id, user_id=auth.user_id, app_name=app_name, action="delete",
+            username=auth.username,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc

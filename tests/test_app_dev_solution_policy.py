@@ -24,6 +24,7 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
         "product-design",
         "functional-test",
         "deploy",
+        "publish",
         "pocketbase",
     ]
     assert role["imported_skills"] == []
@@ -39,6 +40,7 @@ def test_app_dev_has_no_unreferenced_local_skills() -> None:
         "product-design",
         "functional-test",
         "deploy",
+        "publish",
         "pocketbase",
     }
 

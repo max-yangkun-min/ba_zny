@@ -3,7 +3,6 @@ import {
   apiFetch,
   buildMessageContent,
   getSocket,
-  publishedAppsApi,
   useChatStore,
   useCheckSkillFile,
   useSessionStore,
@@ -21,7 +20,6 @@ import {
   Monitor,
   PanelRightOpen,
   Upload,
-  Trash2,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -275,22 +273,12 @@ export function RightPanel({
     : extraTabs?.some((item) => item.id === "board")
       ? "board"
       : null
-  const { data: publishedApps } = useQuery({
-    queryKey: ["published-apps"],
-    queryFn: () => publishedAppsApi.listPublishedApps(),
-    enabled: Boolean(isAppDev && activeSessionId),
-    refetchInterval: isAppDev ? 30_000 : false,
-  })
   const { data: appDevBoardProject } = useQuery({
     queryKey: appDevBoardProjectQueryKey(activeSessionId ?? ""),
     queryFn: () => fetchAppDevBoardProject(activeSessionId!),
     enabled: Boolean(activeSessionId && isAppDev && appDevBoardTabId),
     staleTime: 60_000,
   })
-  const isAppDevPublished = useMemo(
-    () => Boolean(publishedApps?.some((app) => app.session_id === activeSessionId)),
-    [activeSessionId, publishedApps],
-  )
 
   // 浏览器镜像是否对本会话可用：探测 /browser/health。功能开关关闭时后端返回 404 → 不显示「浏览器」标签。
   const { data: hasBrowserMirror = false } = useQuery({
@@ -574,24 +562,23 @@ export function RightPanel({
           type="button"
           disabled={isStreaming}
           onClick={() => {
-            const text = isAppDevPublished ? "下线此应用" : "发布此应用"
-            if (isAppDevPublished && !window.confirm("确认下线此应用？")) {
-              return
-            }
-            getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
+            // 明确带"应用市场"字样,不要再用"发布此应用"这类容易被当成"上线"的
+            // 措辞——deploy skill 的触发词里也有"发布",两个 skill 靠这几个字
+            // 区分意图,消息本身必须消歧,不能指望模型每次都猜对。
+            getSocket().send(
+              activeSessionId,
+              buildMessageContent("把当前这个应用发布到应用市场，让其他用户也能发现和安装", []),
+              "executing",
+            )
           }}
           className={`right-panel-publish my-1.5 flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
-            isAppDevPublished
-              ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
-              : workspaceMode
-                ? "bg-[#18181b] text-white hover:bg-black"
-                : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
+            workspaceMode
+              ? "bg-[#18181b] text-white hover:bg-black"
+              : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
           }`}
         >
-          {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
-          <span className="right-panel-publish-label">
-            {isAppDevPublished ? "下线" : "发布"}
-          </span>
+          <Upload size={13} />
+          <span className="right-panel-publish-label">发布到应用市场</span>
         </button>
       ) : null}
     </div>

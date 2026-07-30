@@ -803,6 +803,8 @@ class PublishService:
         working_dir: str | None = None,
         title: str | None = None,
         username: str | None = None,
+        icon_name: str | None = None,
+        icon_background: str | None = None,
     ) -> BladeOsDeployResult:
         self._require_owned_session(session_id, user_id)
         if not self._blade_os_client.is_configured():
@@ -814,7 +816,12 @@ class PublishService:
         archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
         archive_rel_path = await self._persist_deploy_archive(source_dir, app_name, archive)
         result = await self._blade_os_client.upload_deployment(
-            archive=archive, name=name, title=title or app_name, username=username,
+            archive=archive,
+            name=name,
+            title=title or app_name,
+            username=username,
+            icon_name=icon_name,
+            icon_background=icon_background,
         )
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
@@ -859,20 +866,148 @@ class PublishService:
         return result.data if isinstance(result.data, dict) else {}
 
     async def blade_os_deploy_action(
-        self, *, session_id: str, user_id: str, app_name: str, action: str,
+        self, *, session_id: str, user_id: str, app_name: str, action: str, username: str | None = None,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id, app_name)
-        method = {
-            "stop": self._blade_os_client.stop_deployment,
-            "start": self._blade_os_client.start_deployment,
-            "retry": self._blade_os_client.retry_deployment,
-            "delete": self._blade_os_client.delete_deployment,
-        }[action]
-        result = await method(row["id"])
+        # stop/delete 会触发 blade-os 的市场安装门禁(有其他用户经市场安装时拦截,
+        # spec 260723 v4.1)——之前这里不带 username,blade-os 那边把"没带真人身份
+        # 的 service token 调用"当成 admin 级别直接放行,等于门禁对所有走软件工厂
+        # 的停用/拆除形同虚设,不管有没有别人装(实测复现过:demo 部署的应用被
+        # superadmin 装了,agent 一样能把它停用成功)。start/retry 不触发这道门禁,
+        # 不需要身份。
+        if action in ("stop", "delete"):
+            method = {
+                "stop": self._blade_os_client.stop_deployment,
+                "delete": self._blade_os_client.delete_deployment,
+            }[action]
+            result = await method(row["id"], username=username)
+        else:
+            method = {
+                "start": self._blade_os_client.start_deployment,
+                "retry": self._blade_os_client.retry_deployment,
+            }[action]
+            result = await method(row["id"])
         if not result.ok:
             raise PublishError(f"{action} 失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {"ok": True}
+
+    async def change_blade_os_icon(
+        self, *, session_id: str, user_id: str, app_name: str, icon_name: str, icon_background: str,
+    ) -> dict[str, Any]:
+        """事后单独换图标——不需要重新部署（`deploy.sh up`）整个服务。之前只能
+        靠重新走一遍 up 才能换图标，那样等于为了换个图标白白重建一次容器，跟
+        SKILL.md「不要为了不确定的问题就 down+up 重新构建」的既有原则矛盾。"""
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        result = await self._blade_os_client.change_icon(
+            row["id"], icon_name=icon_name, icon_background=icon_background,
+        )
+        if not result.ok:
+            raise PublishError(f"换图标失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {"ok": True}
+
+    # ------------------------------------------------------------------
+    # 应用市场(market)——软件工厂对话式发布(spec 260723 v4)。跟上面
+    # deploy_to_blade_os(把服务"上线",有一个可访问的地址)是两个不同的动作:
+    # 这里管的是把已经上线的服务额外发布到市场,让其他用户能发现、安装它——
+    # 必须先上线成功才有服务记录可供发布,市场条目挂在这条服务记录上。
+    # ------------------------------------------------------------------
+
+    async def get_market_categories(self) -> dict[str, Any]:
+        result = await self._blade_os_client.get_market_categories()
+        if not result.ok:
+            raise PublishError(f"获取市场分类失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {"categories": []}
+
+    async def publish_to_market(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        app_name: str,
+        summary: str,
+        description: str,
+        category: str,
+        tags: list[str] | None = None,
+        name: str | None = None,
+        username: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        result = await self._blade_os_client.publish_to_market(
+            service_id=row["id"],
+            summary=summary,
+            description=description,
+            category=category,
+            tags=tags,
+            name=name,
+            username=username,
+        )
+        if not result.ok:
+            raise PublishError(f"发布到应用市场失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {}
+
+    async def get_market_status(
+        self, *, session_id: str, user_id: str, app_name: str,
+    ) -> dict[str, Any]:
+        """从服务记录里直接投影市场关联字段——``find_deployment`` 返回的
+        ``ManagedServiceOut`` 本来就带 ``listing_id``/``market_status`` 等,不需要
+        额外调一个市场专属的状态接口。"""
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        return {
+            "listing_id": row.get("listing_id"),
+            "market_status": row.get("market_status"),
+            "market_installs": row.get("market_installs"),
+            "market_removed_reason": row.get("market_removed_reason"),
+        }
+
+    async def unpublish_from_market(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        app_name: str,
+        username: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        listing_id = row.get("listing_id")
+        if not listing_id:
+            raise PublishError("应用尚未发布到应用市场")
+        result = await self._blade_os_client.unpublish_from_market(
+            listing_id, username=username, reason=reason,
+        )
+        if not result.ok:
+            raise PublishError(f"从应用市场下架失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {}
+
+    async def upload_market_screenshot(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        app_name: str,
+        image: bytes,
+        filename: str,
+        mime: str,
+        username: str | None = None,
+    ) -> dict[str, Any]:
+        """给已发布的市场条目传一张截图——必须先发布(有 listing_id)才有截图
+        可挂,跟 unpublish_from_market 同一个前置条件。"""
+        self._require_owned_session(session_id, user_id)
+        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        listing_id = row.get("listing_id")
+        if not listing_id:
+            raise PublishError("应用尚未发布到应用市场")
+        result = await self._blade_os_client.upload_market_screenshot(
+            listing_id, image=image, filename=filename, mime=mime, username=username,
+        )
+        if not result.ok:
+            raise PublishError(f"上传截图失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {}
 
     def _blade_os_deploy_name(self, session_id: str, app_name: str) -> str:
         # ComposeDriver.validate_spec 要求 solution_id 形如 "org/name"(必须带 "/"),
