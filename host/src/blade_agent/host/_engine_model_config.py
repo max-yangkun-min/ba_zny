@@ -9,7 +9,10 @@ from typing import Any
 
 from ._engine_compaction import build_compactor_factory
 from .llm import EngineConfig, RuntimeLLMClient
-from .llm.model_capabilities import ExtractedModels
+from .llm.model_capabilities import (
+    ExtractedModels,
+    clear_model_text_only_override,
+)
 
 
 class EngineModelConfigMixin:
@@ -60,6 +63,27 @@ class EngineModelConfigMixin:
         """Replace routable profiles derived from the current service catalog."""
         with self._model_config_lock:
             default_profile = self._profile
+            positive_transitions = [
+                (profile.api_base, model)
+                for model, profile in self._model_profiles.items()
+                if model in models.ids
+                and models.supports_image(model)
+                and (
+                    not profile.model_capabilities_resolved
+                    or not profile.supports_vision
+                )
+            ]
+            positive_transitions.extend(
+                (self._profile.api_base, model)
+                for model in models.ids
+                if model not in self._model_profiles
+                and models.supports_image(model)
+                and (
+                    (previous := self._discovered_model_profiles.get(model)) is None
+                    or not previous.model_capabilities_resolved
+                    or not previous.supports_vision
+                )
+            )
             refreshed_profiles = {
                 model: replace(
                     profile,
@@ -102,6 +126,8 @@ class EngineModelConfigMixin:
                 for model in models.ids
                 if model not in self._model_profiles
             }
+            for api_base, model in positive_transitions:
+                clear_model_text_only_override(api_base, model)
 
     def resolve_model_config(self, model: str | None) -> EngineConfig:
         """Return the provider credentials configured for a model."""

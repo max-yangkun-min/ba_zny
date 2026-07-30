@@ -648,6 +648,33 @@ def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.M
     assert prepared == messages
 
 
+def test_fresh_runtime_override_beats_resolved_profile_vision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_capabilities.clear_model_capability_overrides()
+    model_capabilities.mark_model_text_only(
+        "https://api.example.com/v1",
+        "BladeAI/blade-max",
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.llm.client.fetch_model_capabilities",
+        lambda **kwargs: pytest.fail("runtime override must skip metadata"),
+    )
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="BladeAI/blade-max",
+            api_base="https://api.example.com/v1",
+            supports_vision=True,
+            model_capabilities_resolved=True,
+        )
+    )
+
+    try:
+        assert _profile_supports_image_input(client._resolve_profile(None)) is False
+    finally:
+        model_capabilities.clear_model_capability_overrides()
+
+
 def test_resolved_profile_vision_override_skips_gateway_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

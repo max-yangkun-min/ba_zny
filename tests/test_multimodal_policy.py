@@ -187,7 +187,7 @@ def test_multimodal_policy_resolved_text_only_stays_disabled() -> None:
 
 
 def test_multimodal_policy_runtime_marker_beats_resolved_profile() -> None:
-    """运行期学到的"该模型拒收图片"优先于已解析的能力声明。"""
+    """新鲜的运行期拒绝结果优先于已解析的能力声明。"""
     model_capabilities.clear_model_capability_overrides()
     model_capabilities.mark_model_text_only("http://model.test/v1", "gpt-vision")
     try:

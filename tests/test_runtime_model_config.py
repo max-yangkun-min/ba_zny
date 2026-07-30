@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from blade_agent.host import Engine
 from blade_agent.host.llm.client import OpenAICompatLLMClient, RuntimeLLMClient
 from blade_agent.host.llm.config import EngineConfig, LLMProfile
+from blade_agent.host.llm import model_capabilities
 from blade_agent.host.llm.model_capabilities import ExtractedModels
 from blade_agent.host.llm.session_client import SessionScopedLLMClient
 from blade_agent.server import deps
@@ -1127,6 +1128,61 @@ def test_engine_refreshes_default_model_capabilities(
         engine.resolve_model_profile("unknown-model").model_capabilities_resolved
         is False
     )
+
+
+def test_engine_clears_text_only_override_only_on_positive_capability_transition(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        supports_vision=False,
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default"),
+        download_cache_path=skills,
+    )
+    text_only = ExtractedModels(
+        ids=["startup-default"],
+        input_modalities_by_id={"startup-default": ["text"]},
+    )
+    vision = ExtractedModels(
+        ids=["startup-default"],
+        input_modalities_by_id={"startup-default": ["text", "image"]},
+    )
+    api_base = "https://gateway.example/v1"
+
+    model_capabilities.clear_model_capability_overrides()
+    try:
+        model_capabilities.mark_model_text_only(api_base, "startup-default")
+        engine.apply_discovered_model_capabilities(vision)
+        assert not model_capabilities.is_model_marked_text_only(
+            api_base,
+            "startup-default",
+        )
+
+        model_capabilities.mark_model_text_only(api_base, "startup-default")
+        engine.apply_discovered_model_capabilities(vision)
+        assert model_capabilities.is_model_marked_text_only(
+            api_base,
+            "startup-default",
+        )
+
+        engine.apply_discovered_model_capabilities(text_only)
+        engine.apply_discovered_model_capabilities(vision)
+        assert not model_capabilities.is_model_marked_text_only(
+            api_base,
+            "startup-default",
+        )
+    finally:
+        model_capabilities.clear_model_capability_overrides()
 
 
 @pytest.mark.parametrize("api_key", ["", "sk-blade-v3-stale"])
