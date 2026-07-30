@@ -18,7 +18,7 @@ from ..db_models import LlmCallMetric, LlmPayload
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
 from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
-from . import _index_serialization
+from . import _index_serialization, _index_title
 from ._index_migrations import (
     ensure_sqlite_legacy_columns,
     migrate_legacy_session_top_levels,
@@ -312,6 +312,9 @@ class SessionIndex:
                 .values(intent=intent, updated_at=_now().isoformat())
             )
             s.commit()
+
+    def set_intent_if_empty(self, session_id: str, intent: str) -> bool:
+        return _index_title.set_if_empty(self, session_id, intent)
 
     def update_model(self, session_id: str, model: str) -> None:
         with self._lock, self._sessionmaker() as s:

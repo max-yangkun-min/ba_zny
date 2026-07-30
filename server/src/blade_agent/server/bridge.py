@@ -41,7 +41,9 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
         "task:synced",
     }
 )
-_VIEWER_CONTROL_EVENTS = frozenset({"chat:start", "chat:end", "session:rewind"})
+_VIEWER_CONTROL_EVENTS = frozenset(
+    {"chat:start", "chat:end", "session:rewind", "session:updated"}
+)
 _STATUS_ROOM_EVENTS = frozenset(
     {"chat:start", "chat:end", "session:updated", "task:updated", "task:synced", "system:error"}
 )
@@ -83,6 +85,7 @@ _RAW_FORWARDED_EVENTS = frozenset(
         "bg:started",
         "bg:tasks_completed",
         "user:message",
+        "session:post_chat_followup",
         "loop:tool_ui",
         "loop:tool_bridge",
     }

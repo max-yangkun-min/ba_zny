@@ -1622,7 +1622,14 @@ export function ChatInput({
       return
     }
 
-    const text = appends.map((append) => append.text).join("")
+    let hasText = editor.getText().trim().length > 0
+    const text = appends
+      .map((append) => {
+        const value = append.separate && hasText ? `\n${append.text}` : append.text
+        if (append.text) hasText = true
+        return value
+      })
+      .join("")
     if (!text) {
       return
     }

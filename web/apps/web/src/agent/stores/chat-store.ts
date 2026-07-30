@@ -3,7 +3,12 @@ import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
 import { normalizeMessageContent } from "../lib/chat"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
-import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type {
+  ContentBlock,
+  PatchEnvelope,
+  PostChatFollowup,
+  TurnProjection,
+} from "../schemas/projection"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 import { useUiStore } from "./ui-store"
 
@@ -90,6 +95,23 @@ function inferLoopStatusFromTurns(turns: TurnProjection[], messages: ChatMessage
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function latestPostChatFollowup(turns: TurnProjection[]): PostChatFollowup | null {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index]
+    if (
+      turn.loop_id === "root" &&
+      (turn.role === "user" || turn.role === "assistant") &&
+      (turn.kind ?? "message") === "message" &&
+      !turn.blocks.some((block) =>
+        ["mode_change", "plan_status", "ask_user_answer"].includes(block.type),
+      )
+    ) {
+      return turn.role === "assistant" ? (turn.post_chat_followup ?? null) : null
+    }
+  }
+  return null
 }
 
 function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {

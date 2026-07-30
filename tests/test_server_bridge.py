@@ -207,7 +207,17 @@ async def test_socket_bridge_keeps_owner_only_events_out_of_shared_viewer_room()
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room() -> None:
+@pytest.mark.parametrize(
+    ("event_type", "payload"),
+    [
+        ("chat:end", {"status": "completed"}),
+        ("session:updated", {"intent": "自动标题"}),
+    ],
+)
+async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
+    event_type: str,
+    payload: dict[str, str],
+) -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(
         sio,
@@ -217,17 +227,18 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
 
     bridge.on_event(
         Event(
-            type="chat:end",
+            type=event_type,
             session_id="session-1",
-            payload={"status": "completed"},
+            payload=payload,
         )
     )
     await asyncio.sleep(0)
 
-    assert ("chat:end", {"status": "completed", "session_id": "session-1"}, "session-1") in sio.emitted
+    expected_payload = {**payload, "session_id": "session-1"}
+    assert (event_type, expected_payload, "session-1") in sio.emitted
     assert (
-        "chat:end",
-        {"status": "completed", "session_id": "session-1"},
+        event_type,
+        expected_payload,
         shared_viewer_room("session-1"),
     ) in sio.emitted
 

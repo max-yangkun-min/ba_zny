@@ -22,6 +22,16 @@ export interface RawHistoryEntry {
   [key: string]: unknown
 }
 
+interface PostChatFollowup {
+  assistant_entry_id: string
+  recaption: string
+  suggestions: string[]
+}
+
+type FollowupTurn = TurnProjection & {
+  post_chat_followup?: PostChatFollowup | null
+}
+
 /** Rebuild completed UI turns from raw persisted history entries. */
 export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
   const turns: TurnProjection[] = []
@@ -31,12 +41,31 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     string,
     { childLoopId: string; parentLoopId: string; parentToolCallId: string }
   >()
+  let latestRootMessage: FollowupTurn | null = null
   let sequence = 0
 
   for (const entry of entries) {
     const kind = String(entry.kind ?? "")
     const loopId = String(entry.loop_name ?? "root")
     const id = String(entry.id ?? `history-${sequence + 1}`)
+    if (kind === "post_chat_followup" && isRecord(entry.data)) {
+      const assistantEntryId = String(entry.data.assistant_entry_id ?? "")
+      const suggestions = entry.data.suggestions
+      if (
+        latestRootMessage?.role === "assistant" &&
+        latestRootMessage.turn_id === assistantEntryId &&
+        Array.isArray(suggestions) &&
+        suggestions.length === 3 &&
+        suggestions.every((value) => typeof value === "string")
+      ) {
+        latestRootMessage.post_chat_followup = {
+          assistant_entry_id: assistantEntryId,
+          recaption: String(entry.data.recaption ?? ""),
+          suggestions,
+        }
+      }
+      continue
+    }
     if (kind === "message" && isRecord(entry.message)) {
       const message = entry.message
       const role = String(message.role ?? "")
@@ -61,7 +90,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
 
       const toolCalls = role === "assistant" ? buildToolCalls(message.tool_calls) : []
       const blocks = buildBlocks(message, toolCalls)
-      const turn: TurnProjection = {
+      const turn: FollowupTurn = {
         id,
         sequence: ++sequence,
         turn_id: id,
@@ -75,6 +104,12 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         usage: isRecord(message._usage) ? { ...message._usage } : null,
         duration_ms: numberOrZero(message._duration_ms),
         started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
+      }
+      if (
+        loopId === "root" &&
+        (role === "user" || role === "assistant")
+      ) {
+        latestRootMessage = turn
       }
       turns.push(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)

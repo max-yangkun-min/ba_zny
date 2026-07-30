@@ -175,6 +175,34 @@ def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(tmp_path
     assert [item["id"] for item in checkpoints] == [root, branch_a, branch_b]
 
 
+def test_post_chat_followup_is_a_detached_jsonl_annotation(tmp_path: Path) -> None:
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    user = _append_message(store, "user", "question")
+    assistant = _append_message(store, "assistant", "answer")
+
+    store.append_annotation(
+        {
+            "kind": "post_chat_followup",
+            "data": {
+                "assistant_entry_id": assistant,
+                "recaption": "done",
+                "suggestions": ["a", "b", "c"],
+            },
+        }
+    )
+
+    assert store.active_branch == assistant
+    assert store.branches == [assistant]
+    assert [node["id"] for node in store.list_history()["nodes"]] == [
+        user,
+        assistant,
+    ]
+    followup = JsonlHistoryStore(session_root).annotations()[-1]
+    assert followup["kind"] == "post_chat_followup"
+    assert "parent_id" not in followup
+
+
 def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     store.append({"kind": "planning_enter"})

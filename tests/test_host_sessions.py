@@ -160,6 +160,17 @@ def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
     assert reopened.next_sequence("session-1") > 2
 
 
+def test_set_intent_if_empty_does_not_overwrite_title(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+    index.create("session-1", "")
+    assert index.set_intent_if_empty("session-1", "自动标题") is True
+    assert index.get("session-1").intent == "自动标题"
+    assert index.set_intent_if_empty("session-1", "覆盖标题") is False
+    assert index.get("session-1").intent == "自动标题"
+
+
 def test_session_index_sequence_reserves_blocks(tmp_path: Path) -> None:
     """区间预留：区间内序号密集分发，DB 只在预留时写一次。"""
     workspace = tmp_path / "workspace"

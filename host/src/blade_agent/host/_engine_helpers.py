@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shutil
 import string
 import uuid
@@ -42,61 +41,49 @@ from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
 
-_SESSION_TITLE_SYSTEM_PROMPT = (
-    "你是一个会话标题生成器。"
-    "请根据第一次用户输入和第一次助手输出，生成一个简短的中文标题。"
-    "标题的生成要更多地考虑用户输入的内容和意图，而不是助手输出的细节。"
-    "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
-    "标题尽量控制在 25 个中文字符以内。"
-)
-
-_SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
-    "你是一个会话标题生成器。"
-    "请根据下方前几轮用户与助手的对话摘录，概括用户的主要意图，生成一个简短的中文标题。"
-    "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
-    "标题尽量控制在 25 个中文字符以内。"
-)
-
-# 第 N 条用户消息后首次生成标题；之后每 REFRESH_EVERY 轮刷新一次
-AUTO_TITLE_AFTER_USER_MESSAGES = 1
-AUTO_TITLE_REFRESH_EVERY = 3
-
-_SYSTEM_REMINDER_MESSAGE_RE = re.compile(
-    r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
-    re.IGNORECASE,
-)
+_POST_CHAT_FOLLOWUP_TOOL_NAME = "submit_conversation_followup"
 
 
 def _is_internal_user_message(message: dict[str, Any]) -> bool:
     if message.get("role") != "user":
         return False
-    return bool(
-        _SYSTEM_REMINDER_MESSAGE_RE.match(
-            extract_message_text(message.get("content", ""))
-        )
+    text = extract_message_text(message.get("content", "")).strip().lower()
+    return any(
+        text.startswith(f"<{tag}>") and text.endswith(f"</{tag}>")
+        for tag in ("system-reminder", "system-notification")
     )
 
 
-def _title_message_text(message: dict[str, Any]) -> str:
-    display_content = message.get("_display_content")
-    if message.get("role") == "user" and display_content is not None:
-        return extract_message_text(display_content)
-    return extract_message_text(message.get("content", ""))
-
-
-def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
-    n = 0
+def _latest_root_exchange_ids(
+    entries: list[dict[str, Any]],
+) -> tuple[str, str]:
+    user_entry_id = ""
+    assistant_entry_id = ""
     for entry in entries:
-        if entry.get("kind") != "message":
-            continue
-        msg = entry.get("message")
         if (
-            isinstance(msg, dict)
-            and msg.get("role") == "user"
-            and not _is_internal_user_message(msg)
+            entry.get("kind") != "message"
+            or str(entry.get("loop_name") or "root") != "root"
         ):
-            n += 1
-    return n
+            continue
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "user" and not _is_internal_user_message(message):
+            user_entry_id = str(entry.get("id") or "")
+            assistant_entry_id = ""
+        elif role == "assistant":
+            assistant_entry_id = str(entry.get("id") or "")
+    return user_entry_id, assistant_entry_id
+
+
+def _title_generation_locked(entries: Iterable[dict[str, Any]]) -> bool:
+    return any(
+        entry.get("kind") == "post_chat_followup"
+        and isinstance(entry.get("data"), dict)
+        and entry["data"].get("auto_title_generated") is True
+        for entry in entries
+    )
 
 
 def _apply_session_setup_snapshot(
@@ -206,54 +193,6 @@ def _with_parent_fork_tool_call_id(
     enriched_message["_parent_fork_tool_call_id"] = parent_id
     enriched["message"] = enriched_message
     return enriched
-
-
-def build_auto_title_conversation_excerpt(
-    entries: list[dict[str, Any]],
-    *,
-    max_rounds: int = 3,
-    max_chars_per_turn: int = 450,
-    recent: bool = False,
-) -> str:
-    """从 history entries 抽取 user/assistant 文本，供自动标题 LLM 使用。
-
-    recent=True 时取最近 max_rounds 轮（用于 refresh），否则取最前 max_rounds 轮。
-    """
-    message_entries: list[dict[str, Any]] = [
-        e
-        for e in entries
-        if e.get("kind") == "message"
-        and isinstance(e.get("message"), dict)
-        and not _is_internal_user_message(e["message"])
-    ]
-
-    pairs: list[tuple[str, str]] = []
-    i = 0
-    while i < len(message_entries):
-        msg = message_entries[i]["message"]
-        if msg.get("role") != "user":
-            i += 1
-            continue
-        utext = _title_message_text(msg)[:max_chars_per_turn]
-        atext = ""
-        i += 1
-        while i < len(message_entries):
-            am = message_entries[i]["message"]
-            if am.get("role") == "assistant":
-                atext = extract_message_text(am.get("content", ""))[:max_chars_per_turn]
-                i += 1
-                break
-            if am.get("role") == "user":
-                break
-            i += 1
-        pairs.append((utext, atext))
-
-    selected = pairs[-max_rounds:] if recent else pairs[:max_rounds]
-    parts: list[str] = []
-    for utext, atext in selected:
-        parts.append(f"用户：{utext or '（空）'}")
-        parts.append(f"助手：{atext or '（空）'}")
-    return "\n".join(parts)
 
 
 _CHILD_AGENT_ASKUSER_INSTRUCTION = (
@@ -472,43 +411,78 @@ def build_loop_turn_id_factory(loop_name: str) -> Callable[[int], str]:
     return _factory
 
 
-def fallback_session_title(first_user_input: str) -> str | None:
-    title = re.sub(r"\s+", " ", first_user_input).strip()
-    title = title[:80].strip()
-    return title or None
-
-
-async def maybe_generate_session_title(
+async def generate_conversation_followup(
     llm: LLMClientProtocol,
-    profile: Any,
-    first_user_input: str,
-    first_assistant_output: str,
+    conversation: list[dict[str, Any]],
     *,
-    conversation_excerpt: str = "",
+    needs_title: bool,
+    llm_config: LLMRequestConfig,
     trace_context: dict[str, str] | None = None,
-) -> str | None:
-    excerpt = conversation_excerpt.strip()
-    fallback_title = fallback_session_title(first_user_input)
-    if excerpt:
-        system_prompt = _SESSION_TITLE_SYSTEM_PROMPT_MULTI
-        user_content = f"对话摘录：\n{excerpt}\n\n请生成标题。"
-    else:
-        system_prompt = _SESSION_TITLE_SYSTEM_PROMPT
-        user_content = (
-            "第一次用户输入：\n"
-            f"{first_user_input.strip() or '(空)'}\n\n"
-            "第一次助手输出：\n"
-            f"{first_assistant_output.strip() or '(空)'}\n\n"
-            "请生成标题。"
-        )
+) -> dict[str, Any]:
+    """Generate transient follow-up metadata from the real conversation context."""
+    properties: dict[str, Any] = {
+        "recaption": {
+            "type": "string",
+            "description": "一句直接说明用户本轮真正得到的结果；原回答已很短时传空字符串",
+            "maxLength": 240,
+        },
+        "suggestions": {
+            "type": "array",
+            "description": "三个可直接作为用户下一条输入的简短、不重复请求",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+    }
+    required = ["recaption", "suggestions"]
+    if needs_title:
+        properties["title"] = {
+            "type": "string",
+            "description": "概括用户主要意图的简短会话标题",
+            "minLength": 1,
+            "maxLength": 28,
+        }
+        required.append("title")
+    tool = {
+        "type": "function",
+        "function": {
+            "name": _POST_CHAT_FOLLOWUP_TOOL_NAME,
+            "description": "提交本轮回答后的简要结果和下一步输入建议",
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+    title_instruction = (
+        "同时提交一个概括用户主要意图的简短会话标题。"
+        if needs_title
+        else "不要提交或修改会话标题。"
+    )
+    instruction = {
+        "role": "user",
+        "content": (
+            "请整理刚刚完成的这一轮对话，并且必须调用 "
+            f"{_POST_CHAT_FOLLOWUP_TOOL_NAME} 工具提交结果。"
+            "recaption 只用一句自然、直接的话说明用户真正得到了什么，"
+            "可以是完成状态、核心答案、关键发现、交付物入口、根因、当前共识或关键阻塞；"
+            "不要复述过程、清单、多个方案、注意事项或待决策项。"
+            "如果助手原回答已经足够短且直接，recaption 传空字符串。"
+            "suggestions 必须恰好三条，彼此不同，并且每条都能直接作为用户的下一条请求。"
+            "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"
+            f"{title_instruction}"
+        ),
+    }
 
-    config = LLMRequestConfig(model=profile.model)
+    config = llm_config
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
         build_trace_headers(
             trace_session_id,
             chat_run_id,
-            "meta:title",
+            "meta:followup",
             source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
         )
         if trace_session_id and chat_run_id
@@ -522,42 +496,80 @@ async def maybe_generate_session_title(
             trace_session_id,
             agent_id=ROOT_AGENT_ID,
             agent_kind="main",
-            call_role="meta:title",
+            call_role="meta:followup",
         )
     )
 
     try:
         response = await llm.complete(
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
+            [*conversation, instruction],
+            tools=[tool],
             config=config,
         )
     except Exception:
         logger.warning(
-            "session title request failed; using fallback title (session_id=%s, model=%s)",
+            "conversation follow-up request failed (session_id=%s, model=%s)",
             trace_session_id or "unknown",
-            profile.model,
+            config.model or "unknown",
             exc_info=True,
         )
-        return fallback_title
+        return {}
 
-    title = extract_message_text(response.get("content", "")).strip()
-    if not title:
+    tool_calls = response.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        tool_calls = []
+    arguments = ""
+    for tool_call in tool_calls:
+        function = tool_call.get("function") if isinstance(tool_call, dict) else None
+        if (
+            isinstance(function, dict)
+            and function.get("name") == _POST_CHAT_FOLLOWUP_TOOL_NAME
+        ):
+            arguments = str(function.get("arguments") or "")
+            break
+    if not arguments:
         logger.warning(
-            "session title response was empty; using fallback title "
+            "conversation follow-up omitted the submit tool "
             "(session_id=%s, model=%s)",
             trace_session_id or "unknown",
-            profile.model,
+            config.model or "unknown",
         )
-        return fallback_title
-    title = title.splitlines()[0].strip()
-    title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)
-    title = title.strip("\"'`''「」『』[]()（）【】<>《》")
-    title = re.sub(r"\s+", " ", title).strip().rstrip("。．.!！？?：:;,，；")
-    title = title[:28].strip()
-    return title or fallback_title
+        return {}
+    try:
+        submitted = json.loads(arguments)
+    except json.JSONDecodeError:
+        logger.warning("conversation follow-up returned invalid tool arguments")
+        return {}
+    if not isinstance(submitted, dict):
+        return {}
+
+    result: dict[str, Any] = {}
+    raw_title = submitted.get("title")
+    if needs_title and isinstance(raw_title, str):
+        title = " ".join(raw_title.split())[:28].strip()
+        if title:
+            result["title"] = title
+    raw_recaption = submitted.get("recaption")
+    result["recaption"] = (
+        " ".join(raw_recaption.split())[:240].strip()
+        if isinstance(raw_recaption, str)
+        else ""
+    )
+    raw_suggestions = submitted.get("suggestions")
+    suggestions = (
+        [" ".join(value.split())[:120].strip() for value in raw_suggestions]
+        if isinstance(raw_suggestions, list)
+        and len(raw_suggestions) == 3
+        and all(isinstance(value, str) for value in raw_suggestions)
+        else []
+    )
+    if (
+        len(suggestions) == 3
+        and all(suggestions)
+        and len(set(suggestions)) == len(suggestions)
+    ):
+        result["suggestions"] = suggestions
+    return result
 
 
 class EngineHelperMixin(CheckpointHelperMixin):
@@ -575,7 +587,8 @@ class EngineHelperMixin(CheckpointHelperMixin):
         return self._session_manager.index.set_example(session_id, is_example)
 
     def rename_session(self, session_id: str, intent: str):
-        return self._session_manager.index.set_intent(session_id, intent)
+        self._session_manager.update_intent(session_id, intent)
+        return self.get_session(session_id)
 
     def get_messages(
         self,
@@ -585,7 +598,10 @@ class EngineHelperMixin(CheckpointHelperMixin):
     ) -> list[dict[str, Any]]:
         self._get_existing_modern_session(session_id)
         store = self._session_manager.history_store(session_id)
-        return store.entries(branch_tip=branch_tip)
+        return [
+            *store.entries(branch_tip=branch_tip),
+            *store.annotations(),
+        ]
 
     def get_context_stats(
         self,
@@ -736,10 +752,11 @@ class EngineHelperMixin(CheckpointHelperMixin):
         *,
         message: Any,
         interaction_start: int,
-        should_generate_title: bool,
-        is_title_refresh: bool = False,
+        generate_followup: bool,
         interaction_messages: tuple[dict[str, Any], ...] | None = None,
         trace_context: dict[str, str] | None = None,
+        llm_config: LLMRequestConfig | None = None,
+        event_handler: EventHandler | None = None,
     ) -> None:
         history = await asyncio.to_thread(
             self._session_manager.history_store, session_id
@@ -755,40 +772,25 @@ class EngineHelperMixin(CheckpointHelperMixin):
                 _memory_visible_message(message) for message in interaction_messages
             ]
 
-        if should_generate_title:
-            first_assistant_output = next(
-                (
-                    extract_message_text(entry.get("content", ""))
-                    for entry in interaction_messages_list
-                    if entry.get("role") == "assistant"
-                ),
-                "",
+        if generate_followup:
+            active_entries = history.entries()
+            user_entry_id, assistant_entry_id = _latest_root_exchange_ids(
+                active_entries
             )
-            all_entries = history.entries()
-            excerpt = build_auto_title_conversation_excerpt(
-                all_entries, recent=is_title_refresh
-            )
-            first_user_for_fallback = ""
-            for entry in all_entries:
-                if entry.get("kind") != "message":
-                    continue
-                msg = entry.get("message")
-                if (
-                    isinstance(msg, dict)
-                    and msg.get("role") == "user"
-                    and not _is_internal_user_message(msg)
-                ):
-                    first_user_for_fallback = _title_message_text(msg)
-                    break
-            if not first_user_for_fallback.strip():
-                first_user_for_fallback = extract_message_text(message)
-            self._pending_session_titles[session_id] = {
-                "first_user_input": first_user_for_fallback,
-                "first_assistant_output": first_assistant_output,
-                "conversation_excerpt": excerpt,
-                "trace_context": dict(trace_context or {}),
-                "is_refresh": is_title_refresh,
-            }
+            session = self.get_session(session_id)
+            if user_entry_id and assistant_entry_id and session is not None:
+                self._pending_session_titles[session_id] = {
+                    "conversation": self._session_manager.context_builder(
+                        session_id
+                    ).build_llm_context(),
+                    "needs_title": not bool((session.intent or "").strip())
+                    and not _title_generation_locked(history.all_entries()),
+                    "user_entry_id": user_entry_id,
+                    "assistant_entry_id": assistant_entry_id,
+                    "event_handler": event_handler,
+                    "trace_context": dict(trace_context or {}),
+                    "llm_config": llm_config,
+                }
 
         if self._memory_store is None:
             return

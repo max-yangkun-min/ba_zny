@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.tool_host import ToolApproval
-from blade_agent.core.runtime.types import PathNamespace
+from blade_agent.core.runtime.types import LLMRequestConfig, PathNamespace
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,4 +53,5 @@ class ChatResult:
     user_message_injections: tuple[str, ...] = ()
     interaction_messages: tuple[dict[str, Any], ...] = ()
     trace_context: dict[str, str] | None = None
+    llm_config: LLMRequestConfig | None = None
     structured_result: dict[str, Any] | None = None

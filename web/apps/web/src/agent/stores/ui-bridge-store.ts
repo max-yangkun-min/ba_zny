@@ -31,6 +31,7 @@ export interface PendingContextSignal {
 export interface DraftAppendSignal {
   id: string
   text: string
+  separate?: boolean
 }
 
 export interface SendRequestSignal {
@@ -47,7 +48,7 @@ interface UiBridgeState extends ClientAwareState {
   consumePendingContexts: (sessionId: string) => PendingContextSignal[]
   clearPendingContexts: (sessionId: string) => void
 
-  addDraftAppend: (sessionId: string, text: string) => void
+  addDraftAppend: (sessionId: string, text: string, separate?: boolean) => void
   consumeDraftAppends: (sessionId: string) => DraftAppendSignal[]
   clearDraftAppends: (sessionId: string) => void
 
@@ -114,7 +115,7 @@ export const useUiBridgeStore = create<UiBridgeState>()((set, get) => ({
       pendingContexts: clearSignalRecord(state.pendingContexts, sessionId),
     })),
 
-  addDraftAppend: (sessionId, text) =>
+  addDraftAppend: (sessionId, text, separate) =>
     set((state) => ({
       draftAppends: {
         ...state.draftAppends,
@@ -123,6 +124,7 @@ export const useUiBridgeStore = create<UiBridgeState>()((set, get) => ({
           {
             id: buildSignalId(),
             text,
+            separate,
           },
         ],
       },

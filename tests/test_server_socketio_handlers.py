@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -918,7 +917,7 @@ async def test_chat_stop_ignores_delayed_rollback_after_replacement_invalidates_
 
 
 @pytest.mark.asyncio
-async def test_chat_task_stays_registered_through_finalizers(
+async def test_slow_followup_does_not_block_next_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -987,93 +986,26 @@ async def test_chat_task_stays_registered_through_finalizers(
     )
     await asyncio.wait_for(finalizer_started.wait(), timeout=1)
 
-    task = background_sessions["session01"]
-    assert not task.done()
-    stop_result = await sio.handlers["/"]["chat:stop"](
+    assert background_sessions == {}
+
+    await sio.handlers["/"]["chat:send"](
         "sid-finalizer",
-        {"session_id": "session01"},
+        {"session_id": "session01", "message": "next"},
     )
-    assert stop_result == {
-        "status": "stopping",
-        "message": "Stop request accepted but cleanup is still running",
-    }
-    assert task.cancelling() == 0
-    assert not task.done()
-
-    validation_started = threading.Event()
-    release_validation = threading.Event()
-
-    def slow_model_validation(model: str) -> str:
-        validation_started.set()
-        release_validation.wait(timeout=1)
-        return model
-
-    monkeypatch.setattr(
-        socketio_chat_handlers,
-        "validate_model_selection",
-        slow_model_validation,
-    )
-    cancelled_send = asyncio.create_task(
-        sio.handlers["/"]["chat:send"](
-            "sid-finalizer",
-            {
-                "session_id": "session01",
-                "message": "cancel me",
-                "model": "new-model",
-            },
-        )
-    )
-    assert await asyncio.to_thread(validation_started.wait, 1)
-    assert not cancelled_send.done()
-    cancel_result = await sio.handlers["/"]["chat:stop"](
-        "sid-finalizer",
-        {"session_id": "session01"},
-    )
-    assert cancel_result["status"] == "stopping"
-    release_validation.set()
-    with pytest.raises(asyncio.CancelledError):
-        await cancelled_send
-    assert [call["message"] for call in engine.chat_calls] == ["run"]
-    assert (
-        "chat:end",
-        {
-            "session_id": "session01",
-            "status": "interrupted",
-            "queued": True,
-        },
-    ) in emitted
-
-    queued_sends = [
-        asyncio.create_task(
-            sio.handlers["/"]["chat:send"](
-                "sid-finalizer",
-                {"session_id": "session01", "message": message},
-            )
-        )
-        for message in ("next-1", "next-2")
-    ]
-    await asyncio.sleep(0)
-    assert all(not queued_send.done() for queued_send in queued_sends)
-    assert [call["message"] for call in engine.chat_calls] == ["run"]
-
-    release_finalizer.set()
-    await task
-    await asyncio.gather(*queued_sends)
     next_task = background_sessions.get("session01")
     if next_task is not None:
-        assert next_task is not task
         await next_task
+    release_finalizer.set()
+    await asyncio.sleep(0)
+
     assert background_sessions == {}
-    assert len(engine.chat_calls) == 2
-    assert engine.chat_calls[1]["message"] in {"next-1", "next-2"}
-    assert [
-        data["message"] for event, data in emitted if event == "system:error"
-    ] == ["Session already has an active chat"]
+    assert [call["message"] for call in engine.chat_calls] == ["run", "next"]
+    assert not [data for event, data in emitted if event == "system:error"]
     assert socketio_handlers._queued_chat_send_tasks == {}
 
 
 @pytest.mark.asyncio
-async def test_chat_finalizer_cancellation_still_releases_runtime(
+async def test_detached_followup_cancellation_does_not_block_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -1128,8 +1060,8 @@ async def test_chat_finalizer_cancellation_still_releases_runtime(
         {"session_id": "session01", "message": "run"},
     )
     task = background_sessions["session01"]
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    await task
+    await asyncio.sleep(0)
 
     assert memory_finalized is True
     assert runtime_released is True

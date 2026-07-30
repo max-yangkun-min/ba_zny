@@ -33,6 +33,29 @@ export type ProjectionUpdate =
       workspacePath?: string
     }
 
+interface PostChatFollowup {
+  assistant_entry_id: string
+  recaption: string
+  suggestions: string[]
+}
+
+type FollowupTurn = TurnProjection & {
+  post_chat_followup?: PostChatFollowup | null
+}
+
+function isConversationTurn(turn: TurnProjection): boolean {
+  return (
+    (turn.role === "user" || turn.role === "assistant") &&
+    (turn.kind ?? "message") === "message" &&
+    !turn.blocks.some(
+      (block) =>
+        block.type === "mode_change" ||
+        block.type === "plan_status" ||
+        block.type === "ask_user_answer",
+    )
+  )
+}
+
 export class ClientProjectionBuilder {
   private activeTurns = new Map<string, TurnState>()
   private lastTurnIds = new Map<string, string>()
@@ -93,6 +116,8 @@ export class ClientProjectionBuilder {
         return this.onAskUserAnswer(loopId, payload)
       case "user:message":
         return this.onUserMessage(loopId, payload)
+      case "session:post_chat_followup":
+        return this.onPostChatFollowup(payload)
     }
 
     if (event.type.startsWith("compaction:"))
@@ -154,6 +179,19 @@ export class ClientProjectionBuilder {
     if (maxSeq > this.seq) {
       this.seq = maxSeq
     }
+  }
+
+  _seedTurns(turns: TurnProjection[]): void {
+    const latestTurns = new Map<string, TurnProjection>()
+    for (const turn of turns) {
+      this.seedSequence(turn.sequence)
+      if (!isConversationTurn(turn)) continue
+      const current = latestTurns.get(turn.loop_id)
+      if (!current || turn.sequence >= current.sequence) {
+        latestTurns.set(turn.loop_id, turn)
+      }
+    }
+    this.latestTurns = latestTurns
   }
 
   // --- Event handlers ---
@@ -406,6 +444,40 @@ export class ClientProjectionBuilder {
       usage: null,
       duration_ms: 0,
     }
+    this.latestTurns.set("root", turn)
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onPostChatFollowup(
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const assistantEntryId = String(payload.assistant_entry_id ?? "")
+    const latest = this.latestTurns.get("root") as FollowupTurn | undefined
+    if (
+      !latest ||
+      latest.role !== "assistant" ||
+      latest.turn_id !== assistantEntryId
+    ) {
+      return null
+    }
+
+    const suggestions = payload.suggestions
+    const postChatFollowup =
+      Array.isArray(suggestions) &&
+      suggestions.length === 3 &&
+      suggestions.every((value) => typeof value === "string")
+        ? {
+            assistant_entry_id: assistantEntryId,
+            recaption: String(payload.recaption ?? ""),
+            suggestions,
+          }
+        : null
+    if (!postChatFollowup) return null
+    const turn: FollowupTurn = {
+      ...latest,
+      post_chat_followup: postChatFollowup,
+    }
+    this.latestTurns.set("root", turn)
     return [{ kind: "upsert", turn }]
   }
 

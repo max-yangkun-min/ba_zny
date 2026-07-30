@@ -1,7 +1,10 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
-import { useChatStore } from "../stores/chat-store"
+import {
+  latestPostChatFollowup,
+  useChatStore,
+} from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
 import { AgentSocket } from "./event-bridge"
 
@@ -31,8 +34,8 @@ function fakeClient(
   fetchTurns: () => Promise<TurnProjection[]>,
   isRunning = false,
   onTimedEmit?: (event: string, payload: unknown) => void,
+  handlers = new Map<string, (...args: unknown[]) => void>(),
 ): BladeClient {
-  const handlers = new Map<string, (...args: unknown[]) => void>()
   const socket = {
     active: false,
     connected: true,
@@ -167,5 +170,28 @@ describe("AgentSocket session room switching", () => {
         ),
       ).toBe(true)
     })
+  })
+
+  it("新用户消息进入列表后不再显示回答整理", () => {
+    const assistant = {
+      ...askTurn("cancelled"),
+      post_chat_followup: {
+        assistant_entry_id: "assistant-1",
+        recaption: "已经完成",
+        suggestions: ["继续一", "继续二", "继续三"],
+      },
+    }
+    const user: TurnProjection = {
+      ...askTurn("cancelled"),
+      id: "user-1",
+      turn_id: "user-1",
+      sequence: 2,
+      role: "user",
+    }
+
+    expect(latestPostChatFollowup([assistant])).toEqual(
+      assistant.post_chat_followup,
+    )
+    expect(latestPostChatFollowup([assistant, user])).toBeNull()
   })
 })

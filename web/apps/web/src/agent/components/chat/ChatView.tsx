@@ -4,6 +4,11 @@ import { useCallback, useMemo, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
+import {
+  latestPostChatFollowup,
+  useChatStore,
+} from "../../stores/chat-store"
+import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
@@ -60,6 +65,11 @@ export function ChatView({
   )
   const sessionStatus = session?.status
   const isViewer = session?.viewer_role === "viewer"
+  const turns = useChatStore((s) => s.turns[sessionId])
+  const postChatFollowup = useMemo(
+    () => latestPostChatFollowup(turns ?? []),
+    [turns],
+  )
   const onConfirmPlan = useCallback(
     (action: "execute" | "revise", text?: string) => {
       if (action === "execute") {
@@ -101,7 +111,10 @@ export function ChatView({
           isViewer
             ? undefined
             : (msg, toolCallId, answerData) =>
-                send(msg, mode, { tool_call_id: toolCallId, ...answerData })
+                send(msg, mode, {
+                  tool_call_id: toolCallId,
+                  ...answerData,
+                })
         }
         sessionStatus={sessionStatus}
         onConfirmPlan={isViewer ? undefined : onConfirmPlan}
@@ -109,6 +122,34 @@ export function ChatView({
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
       />
+      {postChatFollowup && (
+        <div className="border-t border-[hsl(var(--border)/0.6)] px-4 py-3">
+          <div className="mx-auto flex max-w-[748px] flex-col gap-2">
+            {postChatFollowup.recaption && (
+              <p className="text-sm leading-6 text-[hsl(var(--foreground))]">
+                {postChatFollowup.recaption}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {postChatFollowup.suggestions.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  disabled={isViewer}
+                  onClick={() =>
+                    useUiBridgeStore
+                      .getState()
+                      .addDraftAppend(sessionId, suggestion, true)
+                  }
+                  className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))] disabled:cursor-default disabled:opacity-70"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {!isViewer && (
         <Composer
           onSend={(msg, options) =>

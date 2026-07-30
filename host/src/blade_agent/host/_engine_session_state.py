@@ -320,7 +320,6 @@ class EngineSessionStateMixin:
         self._release_chat_transient_state(session_id)
         self._active_registry_tokens.pop(session_id, None)
         self._session_local_solutions.pop(session_id, None)
-        self._last_auto_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
         if wakeup_task is not None and not wakeup_task.done():

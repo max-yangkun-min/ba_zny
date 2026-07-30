@@ -645,15 +645,20 @@ export class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
-      if (!terminalChatEndStatus && !useChatStore.getState().isStreaming[sessionId]) {
+      const followupOnly = data.events.every(
+        (event) => event.type === "session:post_chat_followup",
+      )
+      if (
+        !terminalChatEndStatus &&
+        !followupOnly &&
+        !useChatStore.getState().isStreaming[sessionId]
+      ) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
         useChatStore.getState().setStreaming(sessionId, true)
       }
       const existingTurns = useChatStore.getState().turns[sessionId]
       if (existingTurns?.length) {
-        this.projectionBuilder.seedSequence(
-          Math.max(...existingTurns.map((t) => t.sequence)),
-        )
+        this.projectionBuilder._seedTurns(existingTurns)
       }
       const applyStartedAt = performance.now()
       const updates = this.projectionBuilder.processBatch(data.events)

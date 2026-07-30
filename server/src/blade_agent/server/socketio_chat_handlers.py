@@ -79,6 +79,34 @@ def _escape_app_context_for_prompt(serialized: str) -> str:
     return serialized.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+async def _finalize_post_chat_followup(
+    sio: socketio.AsyncServer,
+    engine: Any,
+    session_id: str,
+    pending: dict[str, Any] | None,
+) -> None:
+    try:
+        new_intent = await engine.finalize_pending_session_title(session_id, pending)
+        if not isinstance(new_intent, str) or not new_intent.strip():
+            return
+        intent_payload = {"session_id": session_id, "intent": new_intent}
+        await sio.emit("session:updated", intent_payload, room=session_id)
+        await sio.emit(
+            "session:updated",
+            intent_payload,
+            room=status_room(session_id),
+        )
+        current = engine.get_session(session_id)
+        if current is not None and current.shared:
+            await sio.emit(
+                "session:updated",
+                intent_payload,
+                room=shared_viewer_room(session_id),
+            )
+    except Exception:
+        log.exception("session follow-up generation failed for session %s", session_id)
+
+
 def _track_pending_chat_send(session_id: str) -> asyncio.Task[Any] | None:
     task = asyncio.current_task()
     if task is None:
@@ -839,34 +867,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         remember_raw_terminal_event(session_id, terminal_payload)
                     if _active_socket_bridges.get(session_id) is bridge:
                         _active_socket_bridges.pop(session_id, None)
-                    try:
-                        new_intent = await engine.finalize_pending_session_title(
-                            session_id, pending_title
-                        )
-                        if isinstance(new_intent, str) and new_intent.strip():
-                            intent_payload = {
-                                "session_id": session_id,
-                                "intent": new_intent,
-                            }
-                            await sio.emit("session:updated", intent_payload, room=session_id)
-                            # 看板等 status 订阅者也需要收到意图更新（卡片标题实时刷新）
-                            await sio.emit(
-                                "session:updated",
-                                intent_payload,
-                                room=status_room(session_id),
-                            )
-                            current = engine.get_session(session_id)
-                            if current is not None and current.shared:
-                                await sio.emit(
-                                    "session:updated",
-                                    intent_payload,
-                                    room=shared_viewer_room(session_id),
-                                )
-                    except Exception:
-                        log.exception(
-                            "session title generation failed for session %s",
+                    asyncio.create_task(
+                        _finalize_post_chat_followup(
+                            sio,
+                            engine,
                             session_id,
-                        )
+                            pending_title,
+                        ),
+                        name=f"post-chat-followup:{session_id}",
+                    )
                 finally:
                     try:
                         try:

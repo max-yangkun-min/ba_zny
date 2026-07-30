@@ -501,11 +501,14 @@ export class AgentSession {
   _handleTurnEvents(events: RawEvent[]): void {
     if (!events.length) return
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
-    if (!terminalChatEndStatus) {
+    const followupOnly = events.every(
+      (event) => event.type === "session:post_chat_followup",
+    )
+    if (!terminalChatEndStatus && !followupOnly) {
       this.markRunningIfIdle()
     }
     if (this.state.turns.length) {
-      this.projectionBuilder.seedSequence(Math.max(...this.state.turns.map((t) => t.sequence)))
+      this.projectionBuilder._seedTurns(this.state.turns)
     }
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
@@ -865,8 +868,6 @@ export class AgentSession {
         const mergeBaseline = preserveChangesSince ?? turnsAtRequestStart
         if (state.turns === mergeBaseline) return withTurns(state, turns)
 
-        // REST 补数与刚恢复的实时事件可能并发。历史响应只覆盖补数流程开始前的
-        // 快照；期间新到或 sequence 更新的 turn 必须保留，不能被旧响应抹掉。
         const historyById = new Map(turns.map((turn) => [turn.turn_id, turn]))
         let merged = withTurns(state, turns)
         for (const current of state.turns) {

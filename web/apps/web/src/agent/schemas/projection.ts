@@ -44,6 +44,12 @@ export interface MemoryRef {
   skill_name?: string | null
 }
 
+export interface PostChatFollowup {
+  assistant_entry_id: string
+  recaption?: string
+  suggestions: string[]
+}
+
 export interface TurnProjection {
   id: string
   sequence: number
@@ -60,6 +66,7 @@ export interface TurnProjection {
   started_at?: string | null
   context_window?: number
   memory_refs?: MemoryRef[] | null
+  post_chat_followup?: PostChatFollowup | null
   parent_fork_tool_call_id?: string | null
   compaction_id?: string | null
   summary_preview?: string | null

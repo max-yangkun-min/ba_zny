@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.host._engine_helpers import maybe_generate_session_title
+from blade_agent.host._engine_helpers import generate_conversation_followup
 from blade_agent.host.llm.session_client import SessionScopedLLMClient
 from blade_agent.host.memory.manager import MemoryManagerAgent, MemoryManagerContext
 from blade_agent.host.sessions.compaction.summarizer import Summarizer
@@ -35,11 +35,14 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
             extra_headers={"x-user-id": "stale-user", "X-Trace-ID": "trace-1"}
         ),
     )
-    await maybe_generate_session_title(
+    await generate_conversation_followup(
         llm,
-        SimpleNamespace(model="gateway/model"),
-        "用户问题",
-        "助手回答",
+        [
+            {"role": "user", "content": "用户问题"},
+            {"role": "assistant", "content": "助手回答"},
+        ],
+        needs_title=True,
+        llm_config=LLMRequestConfig(model="gateway/model"),
     )
     await Summarizer(
         llm,

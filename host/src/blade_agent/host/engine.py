@@ -18,6 +18,7 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tool_host import ToolApproval
+from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TracingLLMClient
 
 from ._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
@@ -26,8 +27,10 @@ from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
 from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
+    _latest_root_exchange_ids,
+    _title_generation_locked,
     EngineHelperMixin,
-    maybe_generate_session_title,
+    generate_conversation_followup,
     prepare_builtin_skill_mount,
     prepare_sandbox_skill_mount,
 )
@@ -309,7 +312,6 @@ class Engine(
             Callable[[str], Callable[[], list[str]]] | None
         ) = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
-        self._last_auto_titles: dict[str, str] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._memory_review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._memory_review_sleep = asyncio.sleep
@@ -961,29 +963,70 @@ class Engine(
         session = self.get_session(session_id)
         if session is None:
             return None
-        # refresh 时，对比当前 intent 和上次自动生成的标题——不一致说明用户手动改过，跳过
-        if pending.get("is_refresh"):
-            last_auto = self._last_auto_titles.get(session_id, "")
-            if session.intent and session.intent != last_auto:
-                return None
-
-        intent_before = session.intent or ""
-        generated_title = await maybe_generate_session_title(
-            self._get_session_llm(session_id),
-            self.resolve_model_profile(
-                self._session_manager.get_session_config(session_id).model
-            ),
-            pending.get("first_user_input", ""),
-            pending.get("first_assistant_output", ""),
-            conversation_excerpt=str(pending.get("conversation_excerpt") or ""),
+        llm_config = pending.get("llm_config")
+        if not isinstance(llm_config, LLMRequestConfig):
+            llm_config = LLMRequestConfig(
+                model=self._session_manager.get_session_config(session_id).model
+            )
+        result = await generate_conversation_followup(
+            self._get_session_llm(session_id, llm_config.model),
+            list(pending.get("conversation") or []),
+            needs_title=bool(pending.get("needs_title")),
+            llm_config=llm_config,
             trace_context=pending.get("trace_context"),
         )
-        if generated_title:
-            # 生成期间用户可能通过 PATCH 改了标题，重读确认
-            fresh = self.get_session(session_id)
-            if fresh is not None and (fresh.intent or "") != intent_before:
-                return None
-            self._session_manager.index.update_intent(session_id, generated_title)
-            self._last_auto_titles[session_id] = generated_title
-            return generated_title
-        return None
+        if self.get_session(session_id) is None:
+            return None
+        generated_title = result.get("title")
+        title_updated: str | None = None
+        history_store = self._session_manager.history_store(session_id)
+        if (
+            pending.get("needs_title")
+            and isinstance(generated_title, str)
+            and generated_title
+            and not _title_generation_locked(history_store.all_entries())
+            and self._session_manager.index.set_intent_if_empty(
+                session_id, generated_title
+            )
+        ):
+            title_updated = generated_title
+
+        suggestions = result.get("suggestions")
+        valid_followup = isinstance(suggestions, list) and len(suggestions) == 3
+        entries = history_store.entries()
+        latest_user_id, latest_assistant_id = _latest_root_exchange_ids(entries)
+        user_entry_id = str(pending.get("user_entry_id") or "")
+        assistant_entry_id = str(pending.get("assistant_entry_id") or "")
+        followup_is_current = (
+            valid_followup
+            and latest_user_id == user_entry_id
+            and latest_assistant_id == assistant_entry_id
+        )
+        event_data: dict[str, Any] = {}
+        if followup_is_current:
+            event_data.update(
+                assistant_entry_id=assistant_entry_id,
+                recaption=str(result.get("recaption") or ""),
+                suggestions=list(suggestions),
+            )
+        if title_updated:
+            event_data["auto_title_generated"] = True
+        if not event_data:
+            return title_updated
+
+        history_store.append_annotation(
+            {
+                "kind": "post_chat_followup",
+                "loop_name": "root",
+                "data": event_data,
+            }
+        )
+        if followup_is_current:
+            emit(
+                pending.get("event_handler")
+                or self._event_handler_for_session(session_id),
+                "session:post_chat_followup",
+                session_id,
+                **event_data,
+            )
+        return title_updated

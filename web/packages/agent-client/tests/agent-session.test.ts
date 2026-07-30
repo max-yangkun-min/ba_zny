@@ -429,6 +429,53 @@ describe("AgentSession + SessionHub", () => {
     expect(chatEnd).toHaveBeenCalledWith({ status: "completed" })
   })
 
+  it("回答后整理事件不会把已完成会话重新标成运行中", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+        {
+          type: "llm:content:delta",
+          payload: { loop_name: "root", content: "完整回答" },
+        },
+        { type: "chat:end", payload: { loop_name: "root", status: "completed" } },
+      ],
+    })
+    expect(session.getState().isStreaming).toBe(false)
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "a1",
+            recaption: "工作已经完成并验证",
+            suggestions: ["查看结果", "继续优化", "准备发布"],
+          },
+        },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(false)
+    const turn = session.getState().turns.at(-1) as
+      | (TurnProjection & {
+          post_chat_followup?: {
+            assistant_entry_id: string
+            recaption: string
+          }
+        })
+      | undefined
+    expect(turn?.post_chat_followup).toMatchObject({
+      assistant_entry_id: "a1",
+      recaption: "工作已经完成并验证",
+    })
+
+  })
+
   it("chat:end status=interrupted 时把 streaming turn 收尾为 interrupted", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)

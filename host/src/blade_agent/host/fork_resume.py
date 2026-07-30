@@ -14,10 +14,8 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import ToolCallContext
 
 from ._engine_helpers import (
-    AUTO_TITLE_AFTER_USER_MESSAGES,
-    AUTO_TITLE_REFRESH_EVERY,
+    _is_internal_user_message,
     build_loop_turn_id_factory,
-    count_user_message_entries,
     extract_message_text,
 )
 from .fork_pause import ChildPauseState, build_child_pause_entry
@@ -65,7 +63,7 @@ class ForkResumeMixin:
         compaction_ratio: float | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
-        session = self._get_existing_modern_session(session_id)
+        self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
         pending_history_pause = self._history_pending_fork_pause(
             session_id,
@@ -85,6 +83,13 @@ class ForkResumeMixin:
             self._build_askuser_answer_payload(message, askuser_answer)
             if askuser_answer is not None
             else None
+        )
+        visible_user_request = bool(
+            message is not None
+            and not headless
+            and not _is_internal_user_message(
+                {"role": "user", "content": message}
+            )
         )
         pending_pause_state = self._pending_fork_pause_state(session_id)
         if pending_history_pause is not None:
@@ -112,7 +117,11 @@ class ForkResumeMixin:
                     else None
                 )
                 if pause_state is not None and pause_state.session_id == session_id:
-                    return await self._resume_child_fork(
+                    pre_chat_history = await asyncio.to_thread(
+                        self._session_manager.history_store, session_id
+                    )
+                    interaction_start = len(pre_chat_history.entries())
+                    result = await self._resume_child_fork(
                         session_id=session_id,
                         message=message,
                         display_message=display_message,
@@ -127,6 +136,19 @@ class ForkResumeMixin:
                         output_schema=output_schema,
                         compaction_ratio=compaction_ratio,
                     )
+                    await self._queue_post_chat_tasks(
+                        session_id,
+                        message=message,
+                        interaction_start=interaction_start,
+                        generate_followup=(
+                            visible_user_request and result.status == "completed"
+                        ),
+                        interaction_messages=result.interaction_messages,
+                        trace_context=result.trace_context,
+                        llm_config=result.llm_config,
+                        event_handler=event_handler,
+                    )
+                    return result
                 pre_chat_history = await asyncio.to_thread(
                     self._session_manager.history_store, session_id
                 )
@@ -159,20 +181,6 @@ class ForkResumeMixin:
                 branch_tip=next_branch_tip
             )
             interaction_start = len(pre_history_entries)
-            user_msgs_before = count_user_message_entries(pre_history_entries)
-            session_title = (session.intent if session is not None else "").strip()
-            extra_info = self._session_manager.index.get_extra_info(session_id)
-            extra = extra_info.extra if extra_info is not None and isinstance(extra_info.extra, dict) else {}
-            auto_title_threshold_value = extra.get("auto_title_after_user_messages")
-            auto_title_threshold = (
-                int(auto_title_threshold_value)
-                if isinstance(auto_title_threshold_value, int) and auto_title_threshold_value > 0
-                else AUTO_TITLE_AFTER_USER_MESSAGES
-            )
-            msg_count = user_msgs_before + 1
-            is_first_title = msg_count == auto_title_threshold and not session_title
-            is_title_refresh = msg_count > auto_title_threshold and (msg_count - auto_title_threshold) % AUTO_TITLE_REFRESH_EVERY == 0
-            should_generate_title = message is not None and (is_first_title or is_title_refresh)
             result = await self._chat_orchestrator.chat(
                 ChatRequest(
                     session_id=session_id,
@@ -195,10 +203,13 @@ class ForkResumeMixin:
                     session_id,
                     message=message,
                     interaction_start=interaction_start,
-                    should_generate_title=should_generate_title,
-                    is_title_refresh=is_title_refresh,
+                    generate_followup=(
+                        visible_user_request and result.status == "completed"
+                    ),
                     interaction_messages=result.interaction_messages,
                     trace_context=result.trace_context,
+                    llm_config=result.llm_config,
+                    event_handler=event_handler,
                 )
             return result
 

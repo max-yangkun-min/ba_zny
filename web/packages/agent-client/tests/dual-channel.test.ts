@@ -354,3 +354,104 @@ describe("平台注入消息的展示内容", () => {
     expect(streamed.turn.status).toBe(historical?.status)
   })
 })
+
+describe("回答后整理实时与历史一致性", () => {
+  it("JSONL 和实时事件只附加到当前助手回答", async () => {
+    const followup = {
+      assistant_entry_id: "a1",
+      recaption: "分析已经完成，主要问题是续费率下降",
+      suggestions: ["查看分群数据", "继续分析原因", "导出完整报告"],
+    }
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: "u1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "分析数据" },
+      },
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "完整分析" },
+      },
+      {
+        id: "post-chat-followup:a1",
+        kind: "post_chat_followup",
+        loop_name: "root",
+        data: followup,
+      },
+    ] as never)
+
+    type FollowupTurn = TurnProjection & { post_chat_followup?: typeof followup }
+    const historicalAssistant = historical.find(
+      (turn) => turn.turn_id === "a1",
+    ) as FollowupTurn | undefined
+    const builder = new ClientProjectionBuilder()
+    builder._seedTurns(
+      historical.map((turn) => ({ ...turn, post_chat_followup: undefined })),
+    )
+    const streamed = builder.processBatch([
+      {
+        type: "session:post_chat_followup",
+        payload: followup,
+      },
+    ])
+    const update = streamed.find((item) => item.kind === "upsert")
+    if (!update || update.kind !== "upsert") {
+      throw new Error("missing follow-up projection")
+    }
+
+    expect((update.turn as FollowupTurn).post_chat_followup).toEqual(
+      historicalAssistant?.post_chat_followup,
+    )
+  })
+
+  it("后续用户消息会清除历史结果并拒绝迟到事件", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    type FollowupTurn = TurnProjection & {
+      post_chat_followup?: unknown
+    }
+    const turns = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "完整回答" },
+      },
+      {
+        id: "u2",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "继续" },
+      },
+      {
+        id: "f1",
+        kind: "post_chat_followup",
+        loop_name: "root",
+        data: {
+          assistant_entry_id: "a1",
+          recaption: "旧结果",
+          suggestions: ["一", "二", "三"],
+        },
+      },
+    ])
+    expect((turns[0] as FollowupTurn).post_chat_followup).toBeUndefined()
+
+    const builder = new ClientProjectionBuilder()
+    builder._seedTurns(turns)
+    expect(
+      builder.processBatch([
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "a1",
+            recaption: "迟到结果",
+            suggestions: ["一", "二", "三"],
+          },
+        },
+      ]),
+    ).toEqual([])
+  })
+})

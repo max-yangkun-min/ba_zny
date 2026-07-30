@@ -1294,6 +1294,7 @@ class ChatOrchestrator:
             user_message_injections=prompt.user_message_injections,
             interaction_messages=tuple(interaction_messages),
             trace_context=dict(tracing_headers) if tracing_headers else None,
+            llm_config=llm_config,
             structured_result=structured_result,
         )
 

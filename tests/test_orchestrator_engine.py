@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 from pathlib import Path
@@ -15,7 +16,12 @@ import blade_agent.host._engine_fork_helper as fork_helper_module
 import blade_agent.host._engine_memory as engine_memory_module
 import blade_agent.host._engine_runtime as engine_runtime_module
 import blade_agent.host.engine as engine_module
-from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext, ToolResult
+from blade_agent.core.runtime.types import (
+    AgentLoopResult,
+    LLMRequestConfig,
+    ToolCallContext,
+    ToolResult,
+)
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
@@ -522,7 +528,7 @@ async def test_engine_persists_askuser_answer_before_chat(
 
 
 @pytest.mark.asyncio
-async def test_engine_queues_and_finalizes_title_and_memory(
+async def test_engine_queues_and_finalizes_followup_and_memory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -537,20 +543,27 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     )
     monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
 
-    async def fake_maybe_title(
+    async def fake_followup(
         llm: Any,
-        profile: Any,
-        first_user_input: str,
-        first_assistant_output: str,
+        conversation: list[dict[str, Any]],
         *,
-        conversation_excerpt: str = "",
+        needs_title: bool,
+        llm_config: LLMRequestConfig | None = None,
         trace_context: dict[str, str] | None = None,
-    ) -> str:
-        captured["title_trace_context"] = trace_context
-        captured["conversation_excerpt"] = conversation_excerpt
-        return "生成标题"
+    ) -> dict[str, Any]:
+        captured["followup_trace_context"] = trace_context
+        captured["followup_llm_config"] = llm_config
+        captured["conversation"] = conversation
+        captured["needs_title"] = needs_title
+        return {
+            **({"title": "生成标题"} if needs_title else {}),
+            "recaption": "本轮工作已经完成",
+            "suggestions": ["继续验证", "查看结果", "开始下一项"],
+        }
 
-    monkeypatch.setattr(engine_module, "maybe_generate_session_title", fake_maybe_title)
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", fake_followup
+    )
 
     async def fake_memory_manager_run(self, context):
         captured["memory_manager_llm"] = self._llm
@@ -579,12 +592,15 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     )
     session_id = engine.create_session("")
 
-    # 第 1 条消息即触发首次标题生成
     await engine.chat(session_id, "hello")
     pending_title = engine.take_pending_session_title(session_id)
     assert pending_title is not None
-    assert pending_title["first_user_input"] == "hello"
-    assert pending_title["first_assistant_output"] == "assistant-output"
+    assert pending_title["conversation"][-2:] == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "assistant-output"},
+    ]
+    assert pending_title["needs_title"] is True
+    assert pending_title["llm_config"].model == "engine-model"
     assert set(pending_title["trace_context"]) == {
         "X-Session-ID",
         "X-Trace-Chat-Run-Id",
@@ -597,25 +613,20 @@ async def test_engine_queues_and_finalizes_title_and_memory(
 
     await engine.finalize_pending_session_title(session_id, pending_title)
     assert engine.get_session(session_id).intent == "生成标题"
+    assert captured["followup_llm_config"] is pending_title["llm_config"]
+    projected_history = engine.get_messages(session_id)
+    assert projected_history[-1]["kind"] == "post_chat_followup"
+    assert projected_history[-1]["data"]["recaption"] == "本轮工作已经完成"
+    assert projected_history[-1]["data"]["auto_title_generated"] is True
 
-    # 第 2、3 条消息不触发
     await engine.chat(session_id, "second")
-    assert engine.take_pending_session_title(session_id) is None
-    await engine.chat(session_id, "third")
-    assert engine.take_pending_session_title(session_id) is None
-
-    # 第 4 条消息触发 refresh（1 + 3 = 4）
-    await engine.chat(session_id, "fourth")
     pending_refresh = engine.take_pending_session_title(session_id)
     engine._pending_memory_extractions[session_id]["last_user_message_at"] = (
         "2000-01-01T00:00:00+00:00"
     )
     pending_memory = engine.take_pending_memory_extraction(session_id)
     assert pending_refresh is not None
-    assert "conversation_excerpt" in pending_refresh
-    assert "用户：fourth" in pending_refresh["conversation_excerpt"]
-    assert pending_refresh.get("is_refresh") is True
-
+    assert pending_refresh["needs_title"] is False
     assert pending_memory is not None
     assert pending_memory["user_id"] == "-1"
     assert pending_memory["skill_name"] is None
@@ -624,8 +635,8 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     await engine.finalize_pending_memory_extraction(session_id, pending_memory)
 
     assert engine.get_session(session_id).intent == "生成标题"
-    assert captured["title_trace_context"] == pending_refresh["trace_context"]
-    assert captured["conversation_excerpt"] == pending_refresh["conversation_excerpt"]
+    assert captured["followup_trace_context"] == pending_refresh["trace_context"]
+    assert captured["needs_title"] is False
     assert captured["memory_manager_llm"] is engine._llm
     assert captured["memory_manager_config"].extra_headers["X-Session-ID"] == session_id
     manager_context = captured["memory_manager_context"]
@@ -637,56 +648,182 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert engine._memory_store is not None
 
 
-def test_auto_title_user_count_and_excerpt_helpers() -> None:
-    from blade_agent.host._engine_helpers import (
-        AUTO_TITLE_AFTER_USER_MESSAGES,
-        build_auto_title_conversation_excerpt,
-        count_user_message_entries,
-    )
-
-    entries: list[dict[str, Any]] = [
-        {
-            "kind": "message",
-            "message": {
-                "role": "user",
-                "content": "<system-reminder>internal only</system-reminder>",
-            },
-        },
-        {
-            "kind": "message",
-            "message": {
-                "role": "user",
-                "content": "internal bootstrap prompt",
-                "_display_content": "hi",
-            },
-        },
-        {"kind": "message", "message": {"role": "assistant", "content": "hey"}},
-        {"kind": "message", "message": {"role": "user", "content": "real task"}},
-    ]
-    assert AUTO_TITLE_AFTER_USER_MESSAGES == 1
-    assert count_user_message_entries(entries) == 2
-    full_turn = entries + [
-        {"kind": "message", "message": {"role": "assistant", "content": "done"}},
-    ]
-    excerpt = build_auto_title_conversation_excerpt(full_turn)
-    assert "internal only" not in excerpt
-    assert "internal bootstrap prompt" not in excerpt
-    assert "用户：hi" in excerpt
-    assert "用户：real task" in excerpt
-
-
 @pytest.mark.asyncio
-async def test_auto_title_uses_session_model_profile(
+async def test_manual_title_during_followup_prevents_auto_title(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    captured: dict[str, str] = {}
+    started = asyncio.Event()
+    release = asyncio.Event()
 
-    async def fake_title(llm, profile, *args, **kwargs):
-        captured["model"] = profile.model
-        return "会话模型标题"
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "完成"})
+        return AgentLoopResult(output="完成", turns_used=1)
 
-    monkeypatch.setattr(engine_module, "maybe_generate_session_title", fake_title)
+    async def slow_followup(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        started.set()
+        await release.wait()
+        return {
+            "title": "不应写入的标题",
+            "recaption": "本轮已经完成",
+            "suggestions": ["继续一", "继续二", "继续三"],
+        }
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", slow_followup
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+    await engine.chat(session_id, "开始")
+    pending = engine.take_pending_session_title(session_id)
+
+    finalizing = asyncio.create_task(
+        engine.finalize_pending_session_title(session_id, pending)
+    )
+    await started.wait()
+    engine.rename_session(session_id, "手动标题")
+    release.set()
+
+    assert await finalizing is None
+    assert engine.get_session(session_id).intent == "手动标题"
+
+
+@pytest.mark.asyncio
+async def test_followup_skips_internal_and_headless_runs_and_title_stays_locked_across_branches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "完成"})
+        return AgentLoopResult(output="完成", turns_used=1)
+
+    async def fake_followup(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "title": "自动标题",
+            "recaption": "已经完成",
+            "suggestions": ["继续一", "继续二", "继续三"],
+        }
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", fake_followup
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    await engine.chat(
+        session_id,
+        "<system-notification>后台任务完成</system-notification>",
+    )
+    assert engine.take_pending_session_title(session_id) is None
+
+    await engine.chat(session_id, "隐藏运行", headless=True)
+    assert engine.take_pending_session_title(session_id) is None
+
+    await engine.chat(session_id, "可见请求")
+    pending = engine.take_pending_session_title(session_id)
+    assert pending is not None
+    assert pending["needs_title"] is True
+    await engine.finalize_pending_session_title(session_id, pending)
+    history = engine.session_manager.history_store(session_id)
+    history.checkout(pending["user_entry_id"], "before")
+    engine.session_manager.index.set_intent(session_id, "")
+
+    await engine.chat(session_id, "再次请求")
+    pending = engine.take_pending_session_title(session_id)
+    assert pending is not None
+    assert pending["needs_title"] is False
+
+
+def test_internal_user_message_detection() -> None:
+    assert helpers_module._is_internal_user_message(
+        {
+            "role": "user",
+            "content": "<system-reminder>internal only</system-reminder>",
+        }
+    )
+    assert helpers_module._is_internal_user_message(
+        {
+            "role": "user",
+            "content": "<system-notification>background done</system-notification>",
+        }
+    )
+    assert not helpers_module._is_internal_user_message(
+        {"role": "user", "content": "real task"}
+    )
+    assert helpers_module._latest_root_exchange_ids(
+        [
+            {
+                "id": "u1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "user", "content": "real task"},
+            },
+            {
+                "id": "a1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "assistant", "content": "done"},
+            },
+            {
+                "id": "internal",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "user",
+                    "content": "<system-notification>background</system-notification>",
+                },
+            },
+            {
+                "id": "a2",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "assistant", "content": "background result"},
+            },
+        ]
+    ) == ("u1", "a2")
+
+
+@pytest.mark.asyncio
+async def test_followup_reuses_completed_turn_llm_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_followup(llm, *args, **kwargs):
+        captured["llm_config"] = kwargs["llm_config"]
+        return {
+            "title": "会话模型标题",
+            "recaption": "",
+            "suggestions": ["继续一", "继续二", "继续三"],
+        }
+
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", fake_followup
+    )
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "好的"})
+        return AgentLoopResult(output="好的", turns_used=1)
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
@@ -694,44 +831,82 @@ async def test_auto_title_uses_session_model_profile(
         llm_client=_StubLLM(),
     )
     engine.apply_model_configs(
-        [EngineConfig(model="default-model"), EngineConfig(model="session-model")],
+        [
+            EngineConfig(model="default-model"),
+            EngineConfig(model="session-model"),
+            EngineConfig(model="turn-model"),
+        ],
         default_model="default-model",
     )
     session_id = engine.create_session("", model="session-model")
 
-    await engine.finalize_pending_session_title(
+    await engine.chat(
         session_id,
-        {"first_user_input": "测试选择的模型", "first_assistant_output": "好的"},
+        "测试本轮实际配置",
+        model_override="turn-model",
+        thinking_override=False,
     )
+    pending = engine.take_pending_session_title(session_id)
+    await engine.finalize_pending_session_title(session_id, pending)
 
-    assert captured["model"] == "session-model"
+    assert captured["llm_config"].model == "turn-model"
+    assert captured["llm_config"].enable_thinking is False
     assert engine.get_session(session_id).intent == "会话模型标题"
 
 
 @pytest.mark.asyncio
-async def test_auto_title_uses_model_default_thinking() -> None:
+async def test_followup_reuses_llm_config_and_structured_tool() -> None:
     captured: dict[str, Any] = {}
 
     class RecordingLLM:
         async def complete(self, messages, *, config=None, **kwargs):
-            del messages, kwargs
+            captured["messages"] = messages
+            captured["tools"] = kwargs["tools"]
             captured["config"] = config
-            return {"role": "assistant", "content": "Paseo 项目开发"}
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_conversation_followup",
+                            "arguments": json.dumps(
+                                {
+                                    "title": "Paseo 项目开发",
+                                    "recaption": "项目已经开发完成",
+                                    "suggestions": ["继续验证", "查看代码", "准备发布"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
+                    }
+                ],
+            }
 
-    title = await helpers_module.maybe_generate_session_title(
+    result = await helpers_module.generate_conversation_followup(
         RecordingLLM(),
-        SimpleNamespace(model="qwen3.5-122b-int4"),
-        "Git 项目已克隆完成",
-        "我来查看项目情况",
+        [
+            {"role": "user", "content": "开发项目"},
+            {"role": "assistant", "content": "已经完成"},
+        ],
+        needs_title=True,
+        llm_config=LLMRequestConfig(
+            model="turn-model",
+            enable_thinking=False,
+        ),
     )
 
-    assert title == "Paseo 项目开发"
-    assert captured["config"].model == "qwen3.5-122b-int4"
-    assert captured["config"].enable_thinking is None
+    assert result["title"] == "Paseo 项目开发"
+    assert result["recaption"] == "项目已经开发完成"
+    assert result["suggestions"] == ["继续验证", "查看代码", "准备发布"]
+    assert captured["messages"][-1]["role"] == "user"
+    assert captured["tools"][0]["function"]["name"] == "submit_conversation_followup"
+    assert captured["config"].model == "turn-model"
+    assert captured["config"].enable_thinking is False
 
 
 @pytest.mark.asyncio
-async def test_auto_title_empty_response_logs_and_uses_fallback(
+async def test_followup_missing_tool_is_ignored_without_title_fallback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class EmptyLLM:
@@ -739,25 +914,25 @@ async def test_auto_title_empty_response_logs_and_uses_fallback(
             return {"role": "assistant", "content": ""}
 
     with caplog.at_level(logging.WARNING, logger="blade_agent.host._engine_helpers"):
-        title = await helpers_module.maybe_generate_session_title(
+        result = await helpers_module.generate_conversation_followup(
             EmptyLLM(),
-            SimpleNamespace(model="empty-model"),
-            "请生成一份季度经营分析报告",
-            "我来处理",
+            [{"role": "user", "content": "请生成一份季度经营分析报告"}],
+            needs_title=True,
+            llm_config=LLMRequestConfig(model="empty-model"),
             trace_context={
                 "X-Trace-Session-Id": "session-title-empty",
                 "X-Trace-Chat-Run-Id": "title-run",
             },
         )
 
-    assert title == "请生成一份季度经营分析报告"
-    assert "session title response was empty" in caplog.text
+    assert result == {}
+    assert "conversation follow-up omitted the submit tool" in caplog.text
     assert "session-title-empty" in caplog.text
     assert "empty-model" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_auto_title_failure_logs_and_uses_fallback(
+async def test_followup_failure_is_isolated(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class FailingLLM:
@@ -765,19 +940,19 @@ async def test_auto_title_failure_logs_and_uses_fallback(
             raise TimeoutError("title request timed out")
 
     with caplog.at_level(logging.WARNING, logger="blade_agent.host._engine_helpers"):
-        title = await helpers_module.maybe_generate_session_title(
+        result = await helpers_module.generate_conversation_followup(
             FailingLLM(),
-            SimpleNamespace(model="slow-model"),
-            "请生成一份季度经营分析报告",
-            "我来处理",
+            [{"role": "user", "content": "请生成一份季度经营分析报告"}],
+            needs_title=True,
+            llm_config=LLMRequestConfig(model="slow-model"),
             trace_context={
                 "X-Trace-Session-Id": "session-title-timeout",
                 "X-Trace-Chat-Run-Id": "title-run",
             },
         )
 
-    assert title == "请生成一份季度经营分析报告"
-    assert "session title request failed" in caplog.text
+    assert result == {}
+    assert "conversation follow-up request failed" in caplog.text
     assert "session-title-timeout" in caplog.text
     assert "slow-model" in caplog.text
 

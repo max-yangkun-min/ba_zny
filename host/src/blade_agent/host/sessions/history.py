@@ -86,6 +86,7 @@ class JsonlHistoryStore(HistoryStore):
         self._tool_results_dir = self._history_dir / "tool-results"
         self._session_file = self._history_dir / "session.jsonl"
         self._raw_entries: list[dict[str, Any]] = []
+        self._annotations: list[dict[str, Any]] = []
         self._by_id: dict[str, dict[str, Any]] = {}
         self._ordered_ids: list[str] = []
         self._active_branch: str | None = None
@@ -152,6 +153,7 @@ class JsonlHistoryStore(HistoryStore):
             if not self._session_file.exists():
                 return False
             self._raw_entries = []
+            self._annotations = []
             self._by_id = {}
             self._ordered_ids = []
             self._active_branch = None
@@ -184,6 +186,24 @@ class JsonlHistoryStore(HistoryStore):
         self._apply_loaded_entry(raw)
         return str(raw.get("id", ""))
 
+    def append_annotation(self, entry: Entry) -> str:
+        """Persist metadata without adding a node to the conversation tree."""
+        raw = dict(entry)
+        existing_ids = set(self._by_id)
+        existing_ids.update(
+            str(item["id"])
+            for item in self._annotations
+            if isinstance(item.get("id"), str)
+        )
+        raw["id"] = _generate_id(existing_ids)
+        raw.setdefault("timestamp", _now_iso())
+        raw.setdefault("loop_name", "root")
+        raw.pop("parent_id", None)
+        self._persist_raw(raw)
+        self._raw_entries.append(raw)
+        self._annotations.append(raw)
+        return str(raw["id"])
+
     def entries(self, *, branch_tip: str | None = None) -> list[Entry]:
         chain: list[dict[str, Any]] = []
         visited: set[str] = set()
@@ -199,18 +219,19 @@ class JsonlHistoryStore(HistoryStore):
         chain.reverse()
         return chain
 
+    def annotations(self) -> list[Entry]:
+        return [dict(entry) for entry in self._annotations]
+
     def all_entries(self) -> list[Entry]:
-        return [self._materialize_entry(self._by_id[entry_id]) for entry_id in self._ordered_ids]
+        entries = [
+            self._materialize_entry(self._by_id[entry_id])
+            for entry_id in self._ordered_ids
+        ]
+        return entries + [dict(entry) for entry in self._annotations]
 
     def list_history(self) -> dict[str, Any]:
         """Return all nodes with token usage and diff for history visualization."""
         nodes: list[dict[str, Any]] = []
-        # Build children map to detect branch tips
-        children: set[str] = set()
-        for entry in self._by_id.values():
-            pid = entry.get("parent_id")
-            if isinstance(pid, str) and pid:
-                children.add(pid)
 
         prev_total: int = 0
         for entry_id in self._ordered_ids:
@@ -380,7 +401,9 @@ class JsonlHistoryStore(HistoryStore):
         self._raw_entries.append(marker)
         return {
             "id": checkpoint_id,
-            "content": _extract_text(materialized_entry.get("message", {}).get("content", ""))
+            "content": _extract_text(
+                materialized_entry.get("message", {}).get("content", "")
+            )
             if position == "before"
             else "",
             "position": position,
@@ -394,8 +417,8 @@ class JsonlHistoryStore(HistoryStore):
         This is the destructive alternative to ``checkout`` for callers that
         want a single linear timeline with no branches (the skill editor's
         rewind). Returns the dropped entry ids so the caller can prune their
-        file snapshots. The session header is always kept; rewind markers are
-        dropped. ``active_branch`` is set to ``target``.
+        file snapshots. The session header and detached annotations are kept;
+        rewind markers are dropped. ``active_branch`` is set to ``target``.
         """
         # append() persists to disk but does not maintain _raw_entries, so
         # reload from the file to get the full raw set before filtering.
@@ -406,6 +429,9 @@ class JsonlHistoryStore(HistoryStore):
         for raw in self._raw_entries:
             kind = raw.get("kind")
             if kind == "session_header":
+                new_raw.append(raw)
+                continue
+            if kind == "post_chat_followup":
                 new_raw.append(raw)
                 continue
             if kind == "rewind_marker":
@@ -624,6 +650,9 @@ class JsonlHistoryStore(HistoryStore):
 
     def _apply_loaded_entry(self, raw: dict[str, Any]) -> None:
         kind = raw.get("kind")
+        if kind == "post_chat_followup":
+            self._annotations.append(raw)
+            return
         if kind == "rewind_marker":
             target = raw.get("target_id")
             self._active_branch = target if isinstance(target, str) else None
@@ -665,7 +694,8 @@ class JsonlHistoryStore(HistoryStore):
             return
         self._by_id[entry_id] = raw
         self._ordered_ids.append(entry_id)
-        self._active_branch = entry_id
+        if raw.get("activate_branch") is not False:
+            self._active_branch = entry_id
 
     def _materialize_entry(self, raw: dict[str, Any]) -> dict[str, Any]:
         entry = dict(raw)
@@ -705,6 +735,8 @@ class JsonlHistoryStore(HistoryStore):
         entry: dict[str, Any],
         granularity: CheckpointGranularity,
     ) -> bool:
+        if entry.get("kind") == "post_chat_followup":
+            return False
         if granularity is CheckpointGranularity.ANY:
             return True
         if entry.get("kind") != "message":
