@@ -167,3 +167,40 @@ def test_multimodal_policy_async_offloads_sync_capability_fetch(monkeypatch) -> 
             {"profile": None, "llm_config": LLMRequestConfig(model="vision-model")},
         )
     ]
+
+
+def test_multimodal_policy_resolved_text_only_stays_disabled() -> None:
+    """已解析 profile 声明不支持图片时，仍按配置直接拒绝。"""
+    model_capabilities.clear_model_capability_overrides()
+    policy = build_multimodal_policy(
+        profile=LLMProfile(
+            model="text-model",
+            api_base="http://model.test/v1",
+            supports_vision=False,
+            model_capabilities_resolved=True,
+        ),
+        llm_config=LLMRequestConfig(model="text-model"),
+    )
+
+    assert policy.supports_image_input is False
+    assert policy.source == "config"
+
+
+def test_multimodal_policy_runtime_marker_beats_resolved_profile() -> None:
+    """运行期学到的"该模型拒收图片"优先于已解析的能力声明。"""
+    model_capabilities.clear_model_capability_overrides()
+    model_capabilities.mark_model_text_only("http://model.test/v1", "gpt-vision")
+    try:
+        policy = build_multimodal_policy(
+            profile=LLMProfile(
+                model="gpt-vision",
+                api_base="http://model.test/v1",
+                supports_vision=True,
+                model_capabilities_resolved=True,
+            ),
+            llm_config=LLMRequestConfig(model="gpt-vision"),
+        )
+        assert policy.supports_image_input is False
+        assert policy.source == "runtime"
+    finally:
+        model_capabilities.clear_model_capability_overrides()

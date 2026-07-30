@@ -419,6 +419,15 @@ class EngineConfig(BaseSettings):
         description="模型是否支持图片输入。默认 true。",
         validation_alias=AliasChoices("SUPPORTS_VISION", "supports_vision"),
     )
+    vision_baseline: bool | None = Field(
+        default=None,
+        description=(
+            "服务级图片能力默认值，供目录之外的未知模型回退。"
+            "server 启动会把默认模型的目录结论合进 supports_vision，"
+            "该字段保留合并前的服务级默认；None 表示直接沿用 supports_vision。"
+        ),
+        validation_alias=AliasChoices("vision_baseline"),
+    )
     tool_result_image_mode: ToolResultImageMode = Field(
         default=ToolResultImageMode.USER_MESSAGE,
         description=(

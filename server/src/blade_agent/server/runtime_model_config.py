@@ -24,6 +24,7 @@ MODEL_DETAILS_FIELDS = (
     "model",
     "context_window",
     "supports_vision",
+    "vision_baseline",
 )
 RUNTIME_MODEL_FIELDS = (*MODEL_SERVICE_FIELDS, *MODEL_DETAILS_FIELDS)
 ModelAuthMode = Literal["current_user", "fixed_key", "none"]

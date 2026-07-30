@@ -1256,3 +1256,165 @@ async def test_session_gateway_request_includes_authenticated_user_id() -> None:
 
     assert inner.config.api_key == "current-user-pat"
     assert inner.config.extra_headers == {"X-User-ID": "user-123"}
+
+
+def test_engine_clears_resolved_flag_for_models_removed_from_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """模型从有效目录消失后，不能继续带着过期的能力结论。"""
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default"),
+        download_cache_path=skills,
+    )
+
+    engine.apply_discovered_model_capabilities(
+        ExtractedModels(
+            ids=["startup-default"],
+            input_modalities_by_id={"startup-default": ["text", "image"]},
+            context_window_by_id={},
+        )
+    )
+    assert engine.resolve_model_profile("startup-default").model_capabilities_resolved is True
+
+    engine.apply_discovered_model_capabilities(
+        ExtractedModels(ids=["other-model"], input_modalities_by_id={}, context_window_by_id={})
+    )
+
+    stale = engine.resolve_model_profile("startup-default")
+    assert stale.model_capabilities_resolved is False
+    assert stale.supports_vision is True   # 回到环境级默认，旧结论不再一票否决
+
+
+def test_engine_unknown_model_fallback_uses_env_vision_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """默认模型的 supports_vision 结论不得随回退 profile 泄漏给未知模型。"""
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        supports_vision=True,
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default"),
+        download_cache_path=skills,
+    )
+
+    # 目录声明默认模型为纯文本
+    engine.apply_discovered_model_capabilities(
+        ExtractedModels(
+            ids=["startup-default"],
+            input_modalities_by_id={"startup-default": ["text"]},
+            context_window_by_id={},
+        )
+    )
+    assert engine.resolve_model_profile("startup-default").supports_vision is False
+
+    fallback = engine.resolve_model_profile("unknown-model")
+    assert fallback.supports_vision is True   # 回到环境级默认，而非默认模型的结论
+    assert fallback.model_capabilities_resolved is False
+
+
+def test_engine_baseline_ignores_startup_model_conclusion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """启动 config 已被合入默认模型的目录结论时，回退基线取服务级默认。"""
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        supports_vision=False,   # 模拟 deps 把 text-only 默认模型的结论合进了 config
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        # deps 会把合并前的服务级默认放进 vision_baseline
+        config=EngineConfig(model="startup-default", vision_baseline=True),
+        download_cache_path=skills,
+    )
+
+    fallback = engine.resolve_model_profile("unknown-model")
+    assert fallback.supports_vision is True
+    assert fallback.model_capabilities_resolved is False
+
+
+def test_engine_baseline_respects_explicit_embedder_disable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """嵌入方显式构造 supports_vision=False（未设 baseline）时，回退保持禁用。"""
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        supports_vision=False,
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default", supports_vision=False),
+        download_cache_path=skills,
+    )
+
+    fallback = engine.resolve_model_profile("unknown-model")
+    assert fallback.supports_vision is False
+
+
+def test_engine_baseline_refreshes_on_apply_model_configs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """运行期换配置后，未知模型回退基线随之刷新，不停留在构造时的值。"""
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        supports_vision=True,
+    )
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    monkeypatch.setattr(
+        EngineConfig,
+        "create_profile",
+        lambda _self: LLMProfile(
+            model=_self.model or "startup-default",
+            api_base="https://gateway.example/v1",
+            supports_vision=_self.supports_vision,
+        ),
+    )
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default", supports_vision=True),
+        download_cache_path=skills,
+    )
+    assert engine.resolve_model_profile("unknown-model").supports_vision is True
+
+    engine.apply_model_config(
+        EngineConfig(model="startup-default", supports_vision=False)
+    )
+    assert engine.resolve_model_profile("unknown-model").supports_vision is False

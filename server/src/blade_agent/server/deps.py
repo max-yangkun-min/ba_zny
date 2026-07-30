@@ -255,6 +255,9 @@ def init_deps(
                 if default_catalog_item is not None
                 else model_settings.service_config.supports_vision
             ),
+            # 合并前的服务级默认：供引擎给目录之外的未知模型回退，
+            # 不能让默认模型的目录结论顶替它
+            "vision_baseline": model_settings.service_config.supports_vision,
         },
     )
     mark_stage("load_runtime_model_config")

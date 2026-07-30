@@ -20,7 +20,18 @@ class EngineModelConfigMixin:
         self._model_configs = {profile.model: config}
         self._model_profiles = {profile.model: profile}
         self._discovered_model_profiles: dict[str, Any] = {}
+        # 服务级默认，供目录之外的未知模型回退。server 会把默认模型的
+        # 目录结论合进 supports_vision（见 server/deps.py），合并前的服务级
+        # 默认由 vision_baseline 保留；嵌入方直接构造 Engine 时未设该字段，
+        # 沿用其显式传入的 supports_vision
+        self._env_supports_vision = self._vision_baseline_of(config, profile)
         return profile
+
+    @staticmethod
+    def _vision_baseline_of(config: EngineConfig, profile: Any) -> bool:
+        if config.vision_baseline is not None:
+            return config.vision_baseline
+        return bool(profile.supports_vision)
 
     def _build_runtime_llm(self) -> RuntimeLLMClient:
         return RuntimeLLMClient(lambda: self._profile, self.resolve_model_profile)
@@ -40,6 +51,7 @@ class EngineModelConfigMixin:
                     self._profile,
                     model=requested,
                     backend="",
+                    supports_vision=self._env_supports_vision,
                     model_capabilities_resolved=False,
                 )
             return self._profile
@@ -61,6 +73,19 @@ class EngineModelConfigMixin:
                 for model, profile in self._model_profiles.items()
                 if model in models.ids
             }
+            # 已从有效目录消失的模型不能继续带着过期的能力结论：
+            # supports_vision 一并回到环境级默认，否则旧的 text-only 结论
+            # 会在策略第一步继续按配置拒绝，远端探测永无机会
+            stale_profiles = {
+                model: replace(
+                    profile,
+                    supports_vision=self._env_supports_vision,
+                    model_capabilities_resolved=False,
+                )
+                for model, profile in self._model_profiles.items()
+                if model not in models.ids and profile.model_capabilities_resolved
+            }
+            self._model_profiles.update(stale_profiles)
             self._model_profiles.update(refreshed_profiles)
             self._profile = self._model_profiles.get(default_profile.model, default_profile)
             self._discovered_model_profiles = {
@@ -112,6 +137,9 @@ class EngineModelConfigMixin:
             self._model_configs = configs_by_model
             self._model_profiles = profiles_by_model
             self._discovered_model_profiles = {}
+            # 运行期换配置（管理员保存 / 嵌入方 apply）后基线同步刷新，
+            # 不能永远停留在构造时的值
+            self._env_supports_vision = self._vision_baseline_of(config, profile)
             self._session_manager.set_default_model(profile.model)
             self._chat_orchestrator.apply_model_config(
                 profile=profile,

@@ -384,6 +384,9 @@ def _save_and_apply(
                 "model": item.model_id,
                 "context_window": catalog_item.context_window,
                 "supports_vision": catalog_item.supports_vision,
+                # 所有 per-model 配置携带同一个服务级基线：默认模型自身有
+                # 覆盖时走本分支，基线不能落回该模型的覆盖结论
+                "vision_baseline": settings.service_config.supports_vision,
             },
         )
     default_item = catalog.get(default_model)
@@ -403,6 +406,8 @@ def _save_and_apply(
                     if default_item is not None
                     else settings.service_config.supports_vision
                 ),
+                # 合并前的服务级默认，供引擎回退基线随配置一起刷新
+                "vision_baseline": settings.service_config.supports_vision,
             },
         ),
     )
