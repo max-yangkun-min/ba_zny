@@ -3,27 +3,6 @@
 # --- Python: ruff lint ---
 PYTHON_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
 if [ -n "$PYTHON_STAGED" ]; then
-  MAX_PYTHON_LINES=1500
-  TOO_LONG=0
-  for f in $PYTHON_STAGED; do
-    case "$f" in
-      core/src/*.py|host/src/*.py) ;;
-      *) continue ;;
-    esac
-    case "$f" in
-      */tests/*.py|*/test_*.py) continue ;;
-    esac
-    LINES=$(wc -l < "$f")
-    if [ "$LINES" -gt "$MAX_PYTHON_LINES" ]; then
-      echo "[pre-commit] ERROR: PyArmor source $f has $LINES lines (max $MAX_PYTHON_LINES)"
-      TOO_LONG=1
-    fi
-  done
-  if [ "$TOO_LONG" -eq 1 ]; then
-    echo "[pre-commit] Commit blocked: split oversized PyArmor source files before committing."
-    exit 1
-  fi
-
   echo "[pre-commit] Linting Python files with ruff..."
   uv run ruff check --fix $PYTHON_STAGED
   git add $PYTHON_STAGED
@@ -32,8 +11,8 @@ if [ -n "$PYTHON_STAGED" ]; then
   uv run ruff check $PYTHON_STAGED || exit 1
 fi
 
-# --- Python: PyArmor encryption ---
-bash scripts/check_pyarmor.sh --staged || exit 1
+# --- Python: native extension compatibility ---
+bash scripts/check_native_extensions.sh --staged || exit 1
 
 # --- TypeScript: tsc ---
 TS_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- 'web/*.ts' 'web/*.tsx')

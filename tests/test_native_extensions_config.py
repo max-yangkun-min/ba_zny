@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUILD_SCRIPT = REPO_ROOT / "scripts/build_native_extensions.py"
+
+
+def _load_build_module():
+    spec = importlib.util.spec_from_file_location(
+        "build_native_extensions", BUILD_SCRIPT
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+native_build = _load_build_module()
+
+
+@pytest.mark.parametrize(
+    ("path", "reason_fragment"),
+    (
+        ("core/src/blade_agent/core/__init__.py", "package bootstrap"),
+        (
+            "host/src/blade_agent/host/execution/langchain_runner.py",
+            "sandbox runner",
+        ),
+        (
+            "host/src/blade_agent/host/skills/legacy_mcp_adapter.py",
+            "legacy MCP adapter",
+        ),
+        (
+            "host/src/blade_agent/host/solutions/builtin/smart_bid/"
+            "skills/bid_generate/tools.py",
+            "builtin Skill",
+        ),
+        (
+            "host/src/blade_agent/host/tokenize/data/deepseek-v4/"
+            "encoding/encoding_dsv4.py",
+            "tokenizer",
+        ),
+        (
+            "server/src/blade_agent/server/scripts/gen_socket_types.py",
+            "python -m",
+        ),
+        ("server/src/blade_agent/server/tests/test_app.py", "test source"),
+    ),
+)
+def test_runtime_source_exclusions_are_explicit(
+    path: str, reason_fragment: str
+) -> None:
+    reason = native_build.source_exclusion_reason(Path(path))
+
+    assert reason is not None
+    assert reason_fragment in reason
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "core/src/blade_agent/core/runtime/loop.py",
+        "host/src/blade_agent/host/engine.py",
+        "server/src/blade_agent/server/app.py",
+        "server/src/blade_agent/services/license_client.py",
+    ),
+)
+def test_core_host_and_server_modules_are_protected(path: str) -> None:
+    assert native_build.source_exclusion_reason(Path(path)) is None
+
+
+def test_discovery_covers_all_three_source_roots() -> None:
+    modules, _ = native_build.discover_modules(REPO_ROOT)
+    protected_paths = {module.repo_relative.as_posix() for module in modules}
+
+    assert "core/src/blade_agent/core/runtime/loop.py" in protected_paths
+    assert "host/src/blade_agent/host/engine.py" in protected_paths
+    assert "server/src/blade_agent/server/app.py" in protected_paths
+    assert "server/src/blade_agent/services/license_client.py" in protected_paths
+
+
+def test_host_initializer_does_not_require_core_for_tokenizer_stage(
+    tmp_path: Path,
+) -> None:
+    isolated_host = tmp_path / "blade_agent" / "host"
+    isolated_host.mkdir(parents=True)
+    shutil.copy2(
+        REPO_ROOT / "host/src/blade_agent/host/__init__.py",
+        isolated_host / "__init__.py",
+    )
+    isolated_tokenize = isolated_host / "tokenize"
+    isolated_tokenize.mkdir()
+    shutil.copy2(
+        REPO_ROOT / "host/src/blade_agent/host/tokenize/client.py",
+        isolated_tokenize / "client.py",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "repo = Path(os.environ['BLADE_TEST_REPO_ROOT']).resolve()\n"
+                "workspace_paths = {\n"
+                "    str((repo / component / 'src').resolve())\n"
+                "    for component in ('core', 'host', 'server')\n"
+                "}\n"
+                "sys.path[:] = [\n"
+                "    item for item in sys.path\n"
+                "    if not item or str(Path(item).resolve()) not in workspace_paths\n"
+                "]\n"
+                "from blade_agent.host.tokenize.client import TokenizerClientConfig\n"
+                "assert TokenizerClientConfig().model == 'qwen3.5'\n"
+            ),
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "BLADE_TEST_REPO_ROOT": str(REPO_ROOT),
+            "PYTHONPATH": str(tmp_path),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "dockerfile",
+    (Path("cicd/Dockerfile"), Path("cicd/Dockerfile.release")),
+)
+def test_docker_builds_native_modules_without_pyarmor(dockerfile: Path) -> None:
+    content = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
+
+    assert "python scripts/build_native_extensions.py" in content
+    assert "--from cython==3.2.9" in content
+    assert "--with setuptools==80.9.0" in content
+    assert "pyarmor" not in content.lower()
+
+
+@pytest.mark.parametrize(
+    "caller_path",
+    (
+        Path(".githooks/pre-commit"),
+        Path(".github/workflows/ci.yml"),
+        Path("local_check.sh"),
+    ),
+)
+def test_native_extension_callers_use_shared_check(caller_path: Path) -> None:
+    content = (REPO_ROOT / caller_path).read_text(encoding="utf-8")
+
+    assert "bash scripts/check_native_extensions.sh" in content
+    assert "check_pyarmor.sh" not in content
+
+
+def test_native_build_config_changes_trigger_python_ci() -> None:
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+    assert "- 'cicd/Dockerfile'" in workflow
+    assert "- 'cicd/Dockerfile.release'" in workflow
+    assert "- 'local_check.sh'" in workflow
+    assert "- 'scripts/build_native_extensions.py'" in workflow
+    assert "- 'scripts/check_native_extensions.sh'" in workflow
+    assert "- '.githooks/pre-commit'" in workflow
+
+
+def test_no_pyarmor_line_limit_remains_in_active_checks() -> None:
+    paths = (
+        REPO_ROOT / ".githooks/pre-commit",
+        REPO_ROOT / "local_check.sh",
+        REPO_ROOT / "scripts/check_native_extensions.sh",
+    )
+
+    for path in paths:
+        content = path.read_text(encoding="utf-8")
+        assert "1500" not in content
+        assert "pyarmor" not in content.lower()

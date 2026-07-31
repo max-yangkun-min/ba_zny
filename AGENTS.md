@@ -140,7 +140,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **术语边界**: `rewind` 指历史回溯/检查点恢复，`replay` 指按历史会话回放，两者不是同一个功能。
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
 - `entry_type` 已废弃，统一改用 `template_id`
-- **PyArmor 加密源码单文件不超过 1500 行（pre-commit 强制检查）**：Release 构建只加密 `core/src/`、`host/src/`，试用版无法处理大文件。测试与其他不加密目录不受此限制；加密源码超过时需拆分到辅助模块
+- **Python 正式镜像源码保护**：Release 构建将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为目标架构 CPython 原生扩展。依赖源码路径、AST 或子进程复制的文件由 `scripts/build_native_extensions.py` 显式保留；不得在这些保留文件中放置核心算法或秘密
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
 - **Beta 版本默认只能递增末位序号**：当用户只要求发布“新的 beta”而未明确给出或允许修改完整版本号时，必须沿用最近一个有效、且未被用户判定为错误的 beta 序列之 `X.Y.Z`，只将末尾 `beta.N` 递增 1（例如有效序列最新为 `v1.1.12-beta.4` 时，只能发布 `v1.1.12-beta.5`）。用户已经明确指出为误发的 Release/Tag 不得作为后续版本基准。禁止根据改动类型或 SemVer 规则自行升级 major、minor、patch，也禁止自行改发新的 `beta.1` 序列。只有用户明确指定或明确允许新的 `X.Y.Z` 时，才能修改版本主体；如果不存在可延续的 beta 或现有序列有歧义，发布前必须先询问用户。
 - **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。

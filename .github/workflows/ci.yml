@@ -37,7 +37,8 @@ jobs:
               - 'cicd/Dockerfile.release'
               - 'host/**'
               - 'local_check.sh'
-              - 'scripts/check_pyarmor.sh'
+              - 'scripts/build_native_extensions.py'
+              - 'scripts/check_native_extensions.sh'
               - 'server/**'
               - 'tests/**'
               - 'pyproject.toml'
@@ -134,8 +135,8 @@ jobs:
       - name: Ruff lint
         run: uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/
 
-      - name: Check PyArmor encryption
-        run: bash scripts/check_pyarmor.sh
+      - name: Check native extension compilation
+        run: bash scripts/check_native_extensions.sh --smoke
 
       - name: Pyright type check
         run: uv run --no-sync pyright core/src/ server/src/

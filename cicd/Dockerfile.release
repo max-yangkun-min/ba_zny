@@ -116,6 +116,7 @@ COPY core ./core
 COPY host ./host
 COPY server ./server
 COPY builtin-skills ./builtin-skills
+COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底（见最后自校验 RUN）。
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
@@ -126,35 +127,22 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     uv sync --frozen --no-dev
 
 
-# ── 可选加密阶段：PyArmor 混淆 core + host ──
-FROM python-build AS python-pyarmor-base
-
-RUN pip install pyarmor-cli -q
-
-
-FROM python-pyarmor-base AS python-final
+# ── 可选源码保护阶段：把 core + host + server 编译为目标架构 CPython 扩展 ──
+FROM python-build AS python-final
 
 ARG ENCRYPT=false
 
-# 加密只改源码目录(core/host)，PyArmor runtime 单独固化到 /pyarmor-runtime（不写进 .venv）。
-# 这样运行镜像可从未加密的 python-build 拷干净 .venv（大且稳定），runtime 单独成小层。
-# ENCRYPT=false 时 /pyarmor-runtime 为空目录，运行镜像照常拷贝（无内容）。
-RUN mkdir -p /pyarmor-runtime && \
-    if [ "$ENCRYPT" = "true" ]; then \
-    pyarmor gen -r \
-      --exclude '**/langchain_runner.py' \
-      --exclude '**/legacy_mcp_adapter.py' \
-      --exclude '**/tests/**' \
-      --exclude '**/test_*.py' \
-      --exclude '**/_templates' \
-      --exclude '**/solutions/builtin/*/skills/**' \
-      --exclude '**/tokenize/data/**' \
-      core/src/blade_agent/core host/src/blade_agent/host && \
-    cp -rf dist/core/* core/src/blade_agent/core/ && \
-    cp -rf dist/host/* host/src/blade_agent/host/ && \
-    cp -r dist/pyarmor_runtime_* /pyarmor-runtime/ && \
-    rm -rf dist && pip uninstall -y pyarmor-cli pyarmor.cli.core; \
-    fi
+# 构建器只在临时目录生成 C/目标文件，交付目录仅保留 strip 后的 .so。
+# Cython/setuptools 由 uv tool 隔离，不写入运行时 .venv。
+RUN if [ "$ENCRYPT" = "true" ]; then \
+    uv tool run \
+      --python /usr/local/bin/python \
+      --from cython==3.2.9 \
+      --with setuptools==80.9.0 \
+      python scripts/build_native_extensions.py; \
+    fi && \
+    rm -f scripts/build_native_extensions.py && \
+    find core host server -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 
 # 从 python-final 中剥离 tokenizer data（60MB），使其在 runtime 中成为独立稳定层
@@ -237,7 +225,6 @@ RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(
 
 # ── 易变层（每次发版都会变） ──
 # host 取自 python-final-slim（已剥离 tokenizer data），避免 60MB 数据重复进入易变层
-COPY --from=python-final /pyarmor-runtime/ /app/.venv/lib/python3.12/site-packages/
 COPY --from=python-final /app/coding_templates /app/coding_templates
 COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core

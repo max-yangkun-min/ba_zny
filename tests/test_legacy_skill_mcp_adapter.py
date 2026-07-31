@@ -59,8 +59,11 @@ async def test_adapter_exposes_legacy_skill_as_standard_mcp() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _BladeAPIHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    source_root = Path(
+        os.environ.get("BLADE_TEST_SOURCE_ROOT", Path(__file__).parents[1])
+    )
     script = (
-        Path(__file__).parents[1]
+        source_root
         / "host/src/blade_agent/host/skills/legacy_mcp_adapter.py"
     )
     params = StdioServerParameters(

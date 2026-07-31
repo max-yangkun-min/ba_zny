@@ -18,8 +18,11 @@ from pathlib import Path
 import pytest
 
 
+SOURCE_ROOT = Path(
+    os.environ.get("BLADE_TEST_SOURCE_ROOT", Path(__file__).resolve().parents[1])
+)
 RUNNER_PATH = (
-    Path(__file__).resolve().parents[1]
+    SOURCE_ROOT
     / "host"
     / "src"
     / "blade_agent"

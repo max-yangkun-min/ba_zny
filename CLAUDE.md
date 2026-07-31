@@ -146,7 +146,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
 - `entry_type` 已废弃，统一改用 `template_id`
 - **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
-- **PyArmor 加密源码单文件不超过 1500 行（pre-commit 强制检查）**：Release 构建只加密 `core/src/`、`host/src/`，试用版无法处理大文件。测试与其他不加密目录不受此限制；加密源码超过时需拆分到辅助模块
+- **Python 正式镜像源码保护**：Release 构建将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为目标架构 CPython 原生扩展。依赖源码路径、AST 或子进程复制的文件由 `scripts/build_native_extensions.py` 显式保留；不得在这些保留文件中放置核心算法或秘密
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
 - **Beta 版本默认只能递增末位序号**：当用户只要求发布“新的 beta”而未明确给出或允许修改完整版本号时，必须沿用最近一个有效、且未被用户判定为错误的 beta 序列之 `X.Y.Z`，只将末尾 `beta.N` 递增 1（例如有效序列最新为 `v1.1.12-beta.4` 时，只能发布 `v1.1.12-beta.5`）。用户已经明确指出为误发的 Release/Tag 不得作为后续版本基准。禁止根据改动类型或 SemVer 规则自行升级 major、minor、patch，也禁止自行改发新的 `beta.1` 序列。只有用户明确指定或明确允许新的 `X.Y.Z` 时，才能修改版本主体；如果不存在可延续的 beta 或现有序列有歧义，发布前必须先询问用户。
 - **`host/tool_host/` 下禁止直接 IO/进程调用**：禁止 `import subprocess`、调用内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*` 等。路径解析必须通过 `host/paths.py` 的 `resolve_tool_path()`（返回 `ResolvedWorkspacePath`），文件读写通过 `ctx.runtime.file_system`，命令执行通过 `ctx.runtime.command_runner`。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外，后续应迁移到 `command_runner`

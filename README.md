@@ -189,8 +189,7 @@ cd web && pnpm typecheck
 项目配置了 `.githooks/pre-commit`，对暂存文件自动执行：
 
 - Python: ruff check --fix（自动修复可修复的 lint 问题）
-- Python: PyArmor 加密源码行数检查（`core/src/`、`host/src/` 超过 1500 行会禁止提交）
-- Python: PyArmor 加密兼容性检查（仅当暂存改动涉及实际加密的源码或校验配置时运行）
+- Python: 原生扩展编译兼容性检查（仅当暂存改动涉及正式镜像保护的源码或构建配置时运行）
 - TypeScript: tsc 类型检查
 
 首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：
@@ -207,7 +206,7 @@ git config core.hooksPath .githooks
 - **SessionTemplate / ModeSpec**: session 创建后持久化 `template_id`，mode 切换统一写入 `mode_change` 历史事件
 - **历史兼容**: 旧 `planning_enter/planning_exit` 与旧 SQLite `entry_type` 数据会在读取/迁移时兼容处理
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
-- **Python 文件行数**: PyArmor 加密的 `core/src/`、`host/src/` 单文件不超过 1500 行；测试与其他不加密目录不受此限制
+- **Python 发布保护**: 正式镜像将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为原生扩展；按源码路径动态加载的资源由共享构建规则显式保留
 - **Git 工作流**: 禁止直接推送 main，必须通过 PR
 
 ## 环境变量

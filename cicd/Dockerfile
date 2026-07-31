@@ -115,6 +115,7 @@ COPY core ./core
 COPY host ./host
 COPY server ./server
 COPY builtin-skills ./builtin-skills
+COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底。
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
@@ -135,27 +136,19 @@ for model in models:
 PY
 
 
-# ── 可选加密阶段：PyArmor 混淆 core + host ──
+# ── 可选源码保护阶段：把 core + host + server 编译为目标架构 CPython 扩展 ──
 FROM python-build AS python-final
 
 ARG ENCRYPT=false
 
 RUN if [ "$ENCRYPT" = "true" ]; then \
-    pip install pyarmor-cli -q && \
-    SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
-    pyarmor gen -r \
-      --exclude '**/langchain_runner.py' \
-      --exclude '**/legacy_mcp_adapter.py' \
-      --exclude '**/tests/**' \
-      --exclude '**/test_*.py' \
-      --exclude '**/solutions/builtin/*/skills/**' \
-      --exclude '**/tokenize/data/**' \
-      core/src/blade_agent/core host/src/blade_agent/host && \
-    cp -rf dist/core/* core/src/blade_agent/core/ && \
-    cp -rf dist/host/* host/src/blade_agent/host/ && \
-    cp -r dist/pyarmor_runtime_*/ "${SITE_PKG}/" && \
-    rm -rf dist && pip uninstall -y pyarmor-cli pyarmor.cli.core; \
-    fi
+    uv tool run \
+      --python /usr/local/bin/python \
+      --from cython==3.2.9 \
+      --with setuptools==80.9.0 \
+      python scripts/build_native_extensions.py; \
+    fi && \
+    rm -f scripts/build_native_extensions.py
 
 
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli

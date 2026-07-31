@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.util import find_spec
+
+# The release tokenizer-data stage intentionally copies only host/tokenize and
+# imports this package before core is available.  Full runtime images include
+# core, where the compiled hook registers Cython's function type with Pydantic.
+if find_spec("blade_agent.core") is not None:
+    import_module(
+        "blade_agent.core._native_compat"
+    ).configure_pydantic_for_native_functions()
 
 _EXPORTS = {
     "ChatOrchestrator": (".orchestrator", "ChatOrchestrator"),
