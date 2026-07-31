@@ -35,6 +35,7 @@ jobs:
               - 'core/**'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
+              - 'cicd/Dockerfile.release.dockerignore'
               - 'host/**'
               - 'local_check.sh'
               - 'scripts/build_native_extensions.py'

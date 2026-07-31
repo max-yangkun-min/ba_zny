@@ -26,6 +26,7 @@ BUILD_CONFIG_PATHS = frozenset(
         ".githooks/pre-commit",
         "cicd/Dockerfile",
         "cicd/Dockerfile.release",
+        "cicd/Dockerfile.release.dockerignore",
         "local_check.sh",
         "scripts/build_native_extensions.py",
         "scripts/check_native_extensions.sh",

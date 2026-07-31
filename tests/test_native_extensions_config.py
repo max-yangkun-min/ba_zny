@@ -152,6 +152,18 @@ def test_docker_builds_native_modules_without_pyarmor(dockerfile: Path) -> None:
     assert "pyarmor" not in content.lower()
 
 
+def test_release_docker_context_keeps_native_build_script() -> None:
+    dockerignore = (
+        (REPO_ROOT / "cicd/Dockerfile.release.dockerignore")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+
+    script_dir_rule = dockerignore.index("!scripts/")
+    script_rule = dockerignore.index("!scripts/build_native_extensions.py")
+    assert script_dir_rule < script_rule
+
+
 @pytest.mark.parametrize(
     "caller_path",
     (
@@ -172,10 +184,12 @@ def test_native_build_config_changes_trigger_python_ci() -> None:
 
     assert "- 'cicd/Dockerfile'" in workflow
     assert "- 'cicd/Dockerfile.release'" in workflow
+    assert "- 'cicd/Dockerfile.release.dockerignore'" in workflow
     assert "- 'local_check.sh'" in workflow
     assert "- 'scripts/build_native_extensions.py'" in workflow
     assert "- 'scripts/check_native_extensions.sh'" in workflow
     assert "- '.githooks/pre-commit'" in workflow
+    assert "cicd/Dockerfile.release.dockerignore" in native_build.BUILD_CONFIG_PATHS
 
 
 def test_no_pyarmor_line_limit_remains_in_active_checks() -> None:

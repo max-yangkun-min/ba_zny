@@ -3,6 +3,9 @@
 !pyproject.toml
 !uv.lock
 
+!scripts/
+!scripts/build_native_extensions.py
+
 !coding_templates/
 !coding_templates/**
 !core/
