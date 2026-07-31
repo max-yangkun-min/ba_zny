@@ -11,6 +11,16 @@ const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
 const embedSessionId = params.get("session_id")
 
+const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
+  chat: "chat",
+  board: "tasks",
+  code: "files",
+  git: "git",
+  publish: "publish",
+  service: "publish",
+  services: "publish",
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
 function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
   loader: () => Promise<TModule>,
@@ -222,9 +232,24 @@ function MainApp() {
       </Route>
       <Route path="/p/:projectId/publish" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId" component={AgentBoardProjectPage} />
-      <Route path="/agent-board/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
-      <Route path="/agent-board/:projectId/:tab" component={AgentBoardProjectPage} />
-      <Route path="/agent-board/:projectId" component={AgentBoardProjectPage} />
+      {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
+      <Route path="/agent-board/:projectId/chat/:sessionId">
+        {(params) => (
+          <Redirect
+            to={`/p/${params.projectId}/chat/${params.sessionId}${window.location.search}`}
+          />
+        )}
+      </Route>
+      <Route path="/agent-board/:projectId/:tab">
+        {(params) => (
+          <Redirect
+            to={`/p/${params.projectId}/${LEGACY_PROJECT_TAB_PATHS[params.tab ?? ""] ?? "chat"}${window.location.search}`}
+          />
+        )}
+      </Route>
+      <Route path="/agent-board/:projectId">
+        {(params) => <Redirect to={`/p/${params.projectId}/chat${window.location.search}`} />}
+      </Route>
       <Route path="/agent-board" component={AgentBoardPage} />
       <Route path="/history">
         <Redirect to="/chat" />

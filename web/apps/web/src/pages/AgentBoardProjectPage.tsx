@@ -2,8 +2,6 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
-import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
-import { HeaderActions } from "@/components/layout/HeaderActions"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
   MobileFactoryNavigationLoading,
@@ -13,6 +11,8 @@ import { deleteProjectSession } from "@/lib/project-conversation"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { toast } from "sonner"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
+import { DiffView } from "@/components/agent-board/git-graph/DiffView"
+import { GitGraphSection } from "@/components/agent-board/git-graph/GitGraphSection"
 import {
   FactoryWorkspaceSidebar,
 } from "@/components/agent-board/FactoryWorkspaceSidebar"
@@ -22,7 +22,6 @@ import {
   apiFetchResponse,
   getSocket,
   sessionsApi,
-  useAuthStore,
   useChatStore,
   useConnectionStore,
   useSessionStore,
@@ -35,12 +34,9 @@ import {
 } from "@/agent"
 import type { PublishedApp } from "@/agent"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
-import { AgentConfigModal } from "@/components/agent-board/AgentConfigModal"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
-  ArrowLeft,
   ArrowUpRight,
-  Bot,
   CalendarDays,
   Check,
   ChevronRight,
@@ -53,7 +49,6 @@ import {
   LayoutGrid,
   Loader2,
   MessageSquare,
-  MonitorDot,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -285,7 +280,7 @@ async function commitAndPushProject(projectId: string, message: string): Promise
   if (!resp.ok) throw new Error(await resp.text())
 }
 
-async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string }> {
+async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string; truncated?: boolean }> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
   if (!resp.ok) throw new Error(await resp.text())
   return resp.json()
@@ -311,27 +306,7 @@ async function fetchAgentConfigs(projectId: string): Promise<AgentBoardAgentConf
   return resp.json()
 }
 
-// ── Tab definitions ────────────────────────────────────────────────────────
-
 type TabKey = "chat" | "board" | "code" | "git" | "publish"
-
-const TAB_KEYS = new Set<string>(["chat", "board", "code", "git", "publish"])
-
-const TABS: { key: TabKey; label: string; icon: typeof Bot }[] = [
-  { key: "chat", label: "对话", icon: Bot },
-  { key: "board", label: "看板", icon: LayoutGrid },
-  { key: "code", label: "代码", icon: Code2 },
-  { key: "git", label: "Git", icon: GitBranch },
-  { key: "publish", label: "发布", icon: Rocket },
-]
-
-function getProjectTabPath(projectId: string, tab: TabKey) {
-  if (tab === "chat") return `/p/${projectId}/chat`
-  if (tab === "board") return `/p/${projectId}/tasks`
-  if (tab === "code") return `/p/${projectId}/files`
-  if (tab === "git") return `/p/${projectId}/git`
-  return `/p/${projectId}/publish`
-}
 
 function getProjectDisplayName(project: AgentBoardProject | null | undefined) {
   const rawName = project?.name?.trim()
@@ -359,9 +334,6 @@ export function AgentBoardProjectPage() {
   const [, paramsProjectFiles] = useRoute("/p/:projectId/files")
   const [, paramsProjectPublish] = useRoute("/p/:projectId/publish")
   const [, paramsProjectHome] = useRoute("/p/:projectId")
-  const [, paramsWithSession] = useRoute("/agent-board/:projectId/chat/:sessionId")
-  const [, paramsWithTab] = useRoute("/agent-board/:projectId/:tab")
-  const [, paramsBase] = useRoute("/agent-board/:projectId")
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const search = useSearch()
@@ -374,43 +346,23 @@ export function AgentBoardProjectPage() {
     paramsProjectFiles?.projectId ??
     paramsProjectPublish?.projectId ??
     paramsProjectHome?.projectId ??
-    paramsWithSession?.projectId ??
-    paramsWithTab?.projectId ??
-    paramsBase?.projectId ??
     ""
-  const rawTab = paramsProjectTask || paramsProjectTasks
+  const activeTab: TabKey = paramsProjectTask || paramsProjectTasks
     ? "board"
-    : paramsProjectChatSession || paramsProjectChat
-      ? "chat"
-      : paramsProjectGit
-        ? "git"
-        : paramsProjectFiles
-          ? "code"
-          : paramsProjectPublish
-            ? "publish"
-            : paramsWithSession
-              ? "chat"
-              : paramsWithTab?.tab === "service" || paramsWithTab?.tab === "services"
-                ? "publish"
-                : (paramsWithTab?.tab ?? "")
-  const activeTab: TabKey = TAB_KEYS.has(rawTab) ? (rawTab as TabKey) : "chat"
-  const urlSessionId = paramsProjectChatSession?.sessionId ?? paramsWithSession?.sessionId ?? null
+    : paramsProjectGit
+      ? "git"
+      : paramsProjectFiles
+        ? "code"
+        : paramsProjectPublish
+          ? "publish"
+          : "chat"
+  const urlSessionId = paramsProjectChatSession?.sessionId ?? null
   const routeTaskId = paramsProjectTask?.taskId ? Number(paramsProjectTask.taskId) : null
   const searchParams = new URLSearchParams(search)
   const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
   const chatFocus = searchParams.get("focus") === "start" ? "start" : null
   const chatTurnId = searchParams.get("turn") || null
   const isProjectHome = Boolean(paramsProjectHome)
-  const isCanonicalProjectRoute = Boolean(
-    paramsProjectTask ||
-      paramsProjectTasks ||
-      paramsProjectChatSession ||
-      paramsProjectChat ||
-      paramsProjectGit ||
-      paramsProjectFiles ||
-      paramsProjectPublish ||
-      paramsProjectHome,
-  )
 
   const projectQuery = useQuery({
     queryKey: ["agent-board", "project", projectId],
@@ -456,9 +408,6 @@ export function AgentBoardProjectPage() {
     staleTime: 30_000,
   })
   const headerGit = headerGitQuery.data
-  const [showAgentSettings, setShowAgentSettings] = useState(false)
-  const user = useAuthStore((s) => s.user)
-  const logout = useAuthStore((s) => s.logout)
   const handleProjectNameChange = useCallback(
     async (name: string) => {
       const trimmed = name.trim()
@@ -479,152 +428,35 @@ export function AgentBoardProjectPage() {
     )
   }
 
-  if (isCanonicalProjectRoute) {
-    const workspaceInitialTab = activeTab === "board"
-      ? "board"
-      : activeTab === "git"
-        ? "git"
-        : activeTab === "code"
-          ? "files"
-          : activeTab === "publish"
-            ? "vibe-preview"
-            : undefined
-    return (
-      <div className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
-        <ChatPanel
-          projectId={projectId}
-          project={project ?? null}
-          urlSessionId={urlSessionId}
-          focus={chatFocus}
-          targetTurnId={chatTurnId}
-          workspaceInitialTab={workspaceInitialTab}
-          initialTaskId={routeTaskId}
-          initialBoardView={initialBoardView}
-          projectHome={isProjectHome}
-          gitStatus={headerGit}
-          gitStatusLoading={headerGitQuery.isLoading}
-          gitStatusError={headerGitQuery.isError}
-          onProjectNameChange={handleProjectNameChange}
-          onSessionChange={(sid, options) =>
-            navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
-          }
-        />
-        {showAgentSettings ? (
-          <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
-        ) : null}
-      </div>
-    )
-  }
-
+  const workspaceInitialTab = activeTab === "board"
+    ? "board"
+    : activeTab === "git"
+      ? "git"
+      : activeTab === "code"
+        ? "files"
+        : activeTab === "publish"
+          ? "vibe-preview"
+          : undefined
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <AgentBoardHeader />
-
-      {/* Context bar */}
-      <div className="flex items-center justify-between gap-4 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            onClick={() => navigate("/projects")}
-            title="返回项目列表"
-          >
-            <ArrowLeft size={14} />
-          </button>
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[hsl(var(--primary))] text-xs font-extrabold text-[hsl(var(--primary-foreground))]">
-            {project ? project.name.charAt(0).toUpperCase() : "?"}
-          </span>
-          <div className="min-w-0">
-            <h2 className="truncate text-sm font-bold">
-              {project?.name ?? "加载中..."}
-            </h2>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {project?.workspace_path ? (
-            <span className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400" title={project.workspace_path}>
-              {project.workspace_path}
-            </span>
-          ) : null}
-          {headerGit?.has_project_repo ? (
-            <span
-              className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400"
-              title={headerGit.project_repo}
-            >
-              本地 Git 已就绪
-            </span>
-          ) : null}
-          <a
-            href={`/p/${projectId}/agent_monitor`}
-            target="_blank"
-            rel="noreferrer"
-            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            title="文件写入监控"
-          >
-            <MonitorDot size={14} />
-          </a>
-          <HeaderActions
-            avatarUrl={user?.avatar_url}
-            displayName={user?.display_name || user?.username}
-            onLogout={logout}
-          />
-        </div>
-      </div>
-
-      {/* Tab nav */}
-      <nav className="flex items-center gap-1.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
-        {TABS.map((tab) => {
-          const Icon = tab.icon
-          const isActive = activeTab === tab.key
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              className={`flex min-h-[30px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-bold transition-all ${
-                isActive
-                  ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--background))] text-[hsl(var(--primary))] shadow-sm"
-                  : "border-transparent bg-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              }`}
-              onClick={() => navigate(getProjectTabPath(projectId, tab.key))}
-            >
-              <Icon size={15} />
-              {tab.label}
-            </button>
-          )
-        })}
-      </nav>
-
-      {/* Tab content */}
-      <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
-        {activeTab === "chat" ? (
-          <ChatPanel
-            projectId={projectId}
-            project={project ?? null}
-            urlSessionId={urlSessionId}
-            focus={chatFocus}
-            targetTurnId={chatTurnId}
-            onSessionChange={(sid, options) =>
-              navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
-            }
-          />
-        ) : null}
-        {activeTab === "board" ? (
-          <AgentBoardPanel
-            projectId={projectId}
-            project={project ?? null}
-            initialTaskId={routeTaskId}
-            initialView={initialBoardView}
-            routeBase={`/p/${projectId}/tasks`}
-          />
-        ) : null}
-        {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
-        {activeTab === "git" ? <GitPanel project={project ?? null} /> : null}
-        {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
-      </div>
-
-      {showAgentSettings ? (
-        <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
-      ) : null}
+    <div className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
+      <ChatPanel
+        projectId={projectId}
+        project={project ?? null}
+        urlSessionId={urlSessionId}
+        focus={chatFocus}
+        targetTurnId={chatTurnId}
+        workspaceInitialTab={workspaceInitialTab}
+        initialTaskId={routeTaskId}
+        initialBoardView={initialBoardView}
+        projectHome={isProjectHome}
+        gitStatus={headerGit}
+        gitStatusLoading={headerGitQuery.isLoading}
+        gitStatusError={headerGitQuery.isError}
+        onProjectNameChange={handleProjectNameChange}
+        onSessionChange={(sid, options) =>
+          navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
+        }
+      />
     </div>
   )
 }
@@ -1003,11 +835,34 @@ function ChatPanel({
       tabs.push({
         id: "git",
         label: "文件变更",
-        render: () => <GitPanel project={project} />,
+        render: () => (
+          <GitChangesPanel
+            project={project}
+            sessionId={activeSession?.session_id ?? null}
+            runningWorkerCount={runningAgentTaskCount}
+          />
+        ),
+      })
+      tabs.push({
+        id: "git-history",
+        label: "版本记录",
+        render: () => (
+          <GitHistoryPanel
+            project={project}
+            sessionId={activeSession?.session_id ?? null}
+            runningWorkerCount={runningAgentTaskCount}
+            restoreSession={
+              // 看板任务的后台会话是只读围观视图，不能作为恢复指令的目标
+              activeSession && !isWorkerTaskSession(activeSession)
+                ? { id: activeSession.session_id }
+                : null
+            }
+          />
+        ),
       })
     }
     return tabs
-  }, [boardTasks.length, initialBoardView, initialTaskId, projectId, project, workspaceInitialTab])
+  }, [activeSession, boardTasks.length, initialBoardView, initialTaskId, projectId, project, runningAgentTaskCount, workspaceInitialTab])
 
   const taskProgressBanner = runningAgentTaskCount > 0 ? (
     <button
@@ -2405,57 +2260,55 @@ function gitChangeLabel(change: AgentBoardGitChange) {
   return { label: "Modified", className: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]" }
 }
 
-function DiffView({ type, content }: { type: "new" | "diff"; content: string }) {
-  if (type === "new") {
-    return (
-      <pre className="h-full overflow-auto font-mono text-xs leading-5">
-        {content.split("\n").map((line, i) => (
-          <div key={i} className="flex">
-            <span className="inline-block w-10 shrink-0 select-none pr-2 text-right text-emerald-600/60">{i + 1}</span>
-            <span className="flex-1 whitespace-pre bg-emerald-500/10 px-2 text-emerald-800 dark:text-emerald-300">{line}</span>
-          </div>
-        ))}
-      </pre>
-    )
-  }
 
-  const lines = content.split("\n")
-  return (
-    <pre className="h-full overflow-auto font-mono text-xs leading-5">
-      {lines.map((line, i) => {
-        let bg = ""
-        let fg = "text-[hsl(var(--foreground))]"
-        let numColor = "text-[hsl(var(--muted-foreground))]/50"
-        if (line.startsWith("+++") || line.startsWith("---")) {
-          bg = "bg-[hsl(var(--muted))]/70"
-          fg = "text-[hsl(var(--foreground))] font-semibold"
-        } else if (line.startsWith("@@")) {
-          bg = "bg-blue-500/10"
-          fg = "text-blue-700 dark:text-blue-400"
-          numColor = "text-blue-500/50"
-        } else if (line.startsWith("+")) {
-          bg = "bg-emerald-500/15"
-          fg = "text-emerald-800 dark:text-emerald-300"
-          numColor = "text-emerald-600/60"
-        } else if (line.startsWith("-")) {
-          bg = "bg-red-500/15"
-          fg = "text-red-800 dark:text-red-300"
-          numColor = "text-red-600/60"
-        }
-        return (
-          <div key={i} className={`flex ${bg}`}>
-            <span className={`inline-block w-10 shrink-0 select-none pr-2 text-right ${numColor}`}>{i + 1}</span>
-            <span className={`flex-1 whitespace-pre px-2 ${fg}`}>{line}</span>
-          </div>
-        )
-      })}
-    </pre>
-  )
+// 前台会话一律运行在项目共享目录（#1425 移除了独立 worktree 会话），恢复只需知道会话 ID
+export interface GitPanelRestoreSession {
+  id: string
 }
 
-export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | "workspace_path"> | null }) {
+/** 智能体一轮对话结束（可能提交/恢复了版本）后，自动刷新 git 状态与版本记录。
+ *
+ * 两个信号都要听：当前查看会话的流式下降沿，以及项目里运行中的看板任务数下降
+ * ——用户停留在主会话时，后台任务提交的版本否则永远不会出现在面板里。
+ */
+function useRefreshGitOnTurnEnd(
+  projectId: string,
+  sessionId: string | null,
+  runningWorkerCount = 0,
+) {
+  const queryClient = useQueryClient()
+  const streaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
+  // 需要检测外部 store 状态的下降沿（true→false），ref+effect 是标准做法
+  const prevStreaming = useRef(streaming)
+  const prevWorkerCount = useRef(runningWorkerCount)
+  useEffect(() => {
+    const turnEnded = prevStreaming.current && !streaming
+    const workerFinished = runningWorkerCount < prevWorkerCount.current
+    if ((turnEnded || workerFinished) && projectId) {
+      void queryClient.invalidateQueries({ queryKey: ["agent-board", "git-status", projectId] })
+      // 版本记录必须 reset 而非 invalidate：后续页带着旧 head 快照参数，直接重拉会混出两代历史
+      void queryClient.resetQueries({ queryKey: ["agent-board", "git-log", projectId] })
+    }
+    prevStreaming.current = streaming
+    prevWorkerCount.current = runningWorkerCount
+  }, [projectId, queryClient, streaming, runningWorkerCount])
+}
+
+/** 文件变更：左侧文件列表 + 提交，右侧点开文件后显示 diff。平面布局，无卡片。 */
+export function GitChangesPanel({
+  project,
+  sessionId = null,
+  runningWorkerCount = 0,
+}: {
+  project: Pick<AgentBoardProject, "id" | "workspace_path"> | null
+  /** 当前打开的会话，用于在智能体一轮对话结束后自动刷新 */
+  sessionId?: string | null
+  /** 项目里运行中的看板任务数，任一任务结束也触发刷新 */
+  runningWorkerCount?: number
+}) {
   const queryClient = useQueryClient()
   const projectId = project?.id ? String(project.id) : ""
+  useRefreshGitOnTurnEnd(projectId, sessionId, runningWorkerCount)
   const [message, setMessage] = useState("chore: 更新项目文件")
   const [actionError, setActionError] = useState("")
   const [actionStatus, setActionStatus] = useState("")
@@ -2482,6 +2335,8 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
 
   const refreshGit = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["agent-board", "git-status", projectId] })
+    // reset 而非 invalidate：后续页带着旧 head 快照参数，直接重拉会混出两代历史
+    void queryClient.resetQueries({ queryKey: ["agent-board", "git-log", projectId] })
   }, [projectId, queryClient])
 
   const runAction = useCallback(
@@ -2532,204 +2387,252 @@ export function GitPanel({ project }: { project: Pick<AgentBoardProject, "id" | 
 
   if (!project) {
     return (
-      <div className="grid h-full place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="grid h-full place-items-center text-sm text-[hsl(var(--muted-foreground))]">
         项目加载中...
       </div>
     )
   }
 
   return (
-    <div className="factory-git-panel grid h-full min-h-0 grid-cols-[minmax(0,1fr)_320px] gap-3">
-      <div className="factory-git-changes flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
-          <h3 className="text-[13px] font-extrabold">变更集</h3>
+    <div className="flex h-full min-h-0 overflow-hidden bg-[hsl(var(--card))]">
+      {/* 左：提交表单 + 文件列表 */}
+      <div className="flex w-72 min-w-0 shrink-0 flex-col border-r border-[hsl(var(--border))]">
+        <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
+          {gitStatus?.is_git ? (
+            <>
+              <span className="min-w-0 truncate font-mono text-xs text-[hsl(var(--muted-foreground))]" title={gitStatus.project_repo || undefined}>
+                {gitStatus.branch}
+              </span>
+              <span className={`shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold ${
+                gitStatus.has_project_repo
+                  ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                  : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              }`}
+              >
+                {gitStatus.has_project_repo ? "有远端地址" : "本地仓库"}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs font-semibold">变更</span>
+          )}
           <button
             type="button"
-            className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            className="ml-auto grid h-6 w-6 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
             title="刷新"
             onClick={refreshGit}
           >
             <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {gitQuery.isLoading ? (
-            <div className="flex items-center gap-2 p-3.5 text-sm text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={14} className="animate-spin" />
-              加载中...
-            </div>
-          ) : !gitStatus?.is_git ? (
-            <div className="grid gap-3 p-4">
-              <strong className="text-sm">当前项目没有被 Git 管理</strong>
-              <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                初始化后可以查看变更并添加到提交中。
-              </p>
-              <button
-                type="button"
-                className="w-fit rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm font-bold text-[hsl(var(--primary-foreground))] disabled:opacity-60"
-                disabled={runningAction === "init"}
-                onClick={() => void runAction("init")}
-              >
-                {runningAction === "init" ? "初始化中..." : "初始化 Git"}
-              </button>
-            </div>
-          ) : (
-            <>
-              {/* File list */}
-              <div className={`shrink-0 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5 ${selectedDiffPath ? "max-h-[40%]" : "min-h-0 flex-1"}`}>
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-                  <div className="min-w-0">
-                    <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
-                    <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-                      {gitStatus.project_repo || "未绑定项目仓库"}
-                    </span>
-                  </div>
-                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                    gitStatus.has_project_repo
-                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                      : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                  }`}
-                  >
-              {gitStatus.has_project_repo ? "有远端地址" : "本地仓库"}
-                  </span>
-                </div>
 
-                {changes.length === 0 ? (
-                  <p className="mt-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                    没有未提交的变更
-                  </p>
-                ) : (
-                  <div className="mt-2 grid gap-2">
-                    {changes.map((change) => {
-                      const label = gitChangeLabel(change)
-                      const canStage = change.status === "modified" || change.status === "untracked"
-                      const isSelected = selectedDiffPath === change.path
-                      return (
-                        <div
-                          key={`${change.index_status}${change.worktree_status}:${change.path}`}
-                          className={`git-change-row grid cursor-pointer grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border px-3 py-2.5 font-mono text-xs transition-colors ${
-                            isSelected
-                              ? "border-[hsl(var(--primary))]/40 bg-[hsl(var(--primary))]/5"
-                              : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]"
-                          }`}
-                          onClick={() => setSelectedDiffPath(isSelected ? null : change.path)}
-                          onKeyDown={(e) => { if (e.key === "Enter") setSelectedDiffPath(isSelected ? null : change.path) }}
-                        >
-                          <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
-                            {label.label}
-                          </span>
-                          <span className="truncate">{change.path}</span>
-                          <span className="text-right text-[hsl(var(--muted-foreground))]">
-                            {change.index_status}{change.worktree_status}
-                          </span>
-                          {canStage ? (
-                            <button
-                              type="button"
-                              className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-                              title="添加到已暂存"
-                              disabled={stagingPath === change.path || runningAction !== null}
-                              onClick={(e) => { e.stopPropagation(); void stageOneChange(change.path) }}
-                            >
-                              {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                            </button>
-                          ) : (
-                            <span />
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
+        {gitQuery.isLoading ? (
+          <div className="flex items-center gap-2 p-3 text-sm text-[hsl(var(--muted-foreground))]">
+            <Loader2 size={14} className="animate-spin" />
+            加载中...
+          </div>
+        ) : !gitStatus?.is_git ? (
+          <div className="grid gap-3 p-4">
+            <strong className="text-sm">当前项目没有被 Git 管理</strong>
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+              初始化后可以查看变更并添加到提交中。
+            </p>
+            <button
+              type="button"
+              className="w-fit bg-[hsl(var(--primary))] px-3 py-2 text-sm font-bold text-[hsl(var(--primary-foreground))] disabled:opacity-60"
+              disabled={runningAction === "init"}
+              onClick={() => void runAction("init")}
+            >
+              {runningAction === "init" ? "初始化中..." : "初始化 Git"}
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="grid shrink-0 gap-2 border-b border-[hsl(var(--border))] p-3">
+              <textarea
+                className="min-h-14 resize-none border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                rows={2}
+                placeholder="提交说明"
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="flex-1 border border-[hsl(var(--primary))]/30 px-2 py-1.5 text-xs font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={changes.length === 0 || runningAction !== null}
+                  onClick={() => void runAction("stage")}
+                >
+                  {runningAction === "stage" ? "添加中..." : "添加全部变更"}
+                </button>
+                <button
+                  type="button"
+                  className="flex-1 bg-[hsl(var(--primary))] px-2 py-1.5 text-xs font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={!canCommit || runningAction !== null}
+                  title={stagedCount === 0 ? "请先添加变更，再提交" : undefined}
+                  onClick={() => void runAction("push")}
+                >
+                  {runningAction === "push" ? "提交中..." : "提交"}
+                </button>
               </div>
-
-              {/* Diff preview */}
-              {selectedDiffPath ? (
-                <div className="min-h-0 flex-1 border-t border-[hsl(var(--border))]">
-                  <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3.5 py-2">
-                    <span className="truncate font-mono text-xs font-semibold">{selectedDiffPath}</span>
-                    <button
-                      type="button"
-                      className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                      onClick={() => setSelectedDiffPath(null)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-auto" style={{ height: "calc(100% - 33px)" }}>
-                    {diffQuery.isLoading ? (
-                      <div className="flex items-center gap-2 p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
-                        <Loader2 size={12} className="animate-spin" /> 加载中...
-                      </div>
-                    ) : diffQuery.isError ? (
-                      <p className="p-3.5 text-xs text-red-500">加载失败</p>
-                    ) : (
-                      <DiffView type={diffQuery.data?.type ?? "diff"} content={diffQuery.data?.content ?? ""} />
-                    )}
-                  </div>
-                </div>
+              {actionError ? (
+                <p className="border border-red-500/25 bg-red-500/10 px-2 py-1 text-xs text-red-700 dark:text-red-400">
+                  {actionError}
+                </p>
               ) : null}
-            </>
-          )}
-        </div>
+              {actionStatus ? (
+                <p className="border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-xs text-emerald-700 dark:text-emerald-400">
+                  {actionStatus}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {changes.length === 0 ? (
+                <p className="py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                  没有未提交的变更
+                </p>
+              ) : (
+                changes.map((change) => {
+                  const label = gitChangeLabel(change)
+                  const canStage = change.status === "modified" || change.status === "untracked"
+                  const isSelected = selectedDiffPath === change.path
+                  return (
+                    <div
+                      key={`${change.index_status}${change.worktree_status}:${change.path}`}
+                      className={`git-change-row grid cursor-pointer grid-cols-[1fr_auto_24px] items-center gap-2 border-b border-[hsl(var(--border))]/60 px-3 py-2 font-mono text-xs transition-colors ${
+                        isSelected
+                          ? "bg-[hsl(var(--primary))]/10"
+                          : "hover:bg-[hsl(var(--muted))]"
+                      }`}
+                      onClick={() => setSelectedDiffPath(isSelected ? null : change.path)}
+                      onKeyDown={(e) => { if (e.key === "Enter") setSelectedDiffPath(isSelected ? null : change.path) }}
+                    >
+                      <span className="truncate" title={change.path}>{change.path}</span>
+                      <span className={`border px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold ${label.className}`}>
+                        {label.label}
+                      </span>
+                      {canStage ? (
+                        <button
+                          type="button"
+                          className="grid h-6 w-6 place-items-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                          title="添加到已暂存"
+                          disabled={stagingPath === change.path || runningAction !== null}
+                          onClick={(e) => { e.stopPropagation(); void stageOneChange(change.path) }}
+                        >
+                          {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </>
+        )}
       </div>
 
-      <aside className="factory-git-commit flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          提交
-        </h3>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5">
-          <div className="grid gap-3 [align-content:start]">
-          <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-            <span className="block text-xs font-bold text-[hsl(var(--muted-foreground))]">当前目录</span>
-            <span className="mt-1 block truncate font-mono text-xs">{project.workspace_path}</span>
+      {/* 右：diff 详情 */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {selectedDiffPath ? (
+          <>
+            <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3 py-2">
+              <span className="truncate font-mono text-xs font-semibold">{selectedDiffPath}</span>
+              <button
+                type="button"
+                className="grid h-5 w-5 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                onClick={() => setSelectedDiffPath(null)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto">
+              {diffQuery.isLoading ? (
+                <div className="flex items-center gap-2 p-3 text-xs text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={12} className="animate-spin" /> 加载中...
+                </div>
+              ) : diffQuery.isError ? (
+                <p className="p-3 text-xs text-red-500">加载失败</p>
+              ) : (
+                <DiffView type={diffQuery.data?.type ?? "diff"} content={diffQuery.data?.content ?? ""} truncated={diffQuery.data?.truncated} />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="grid h-full place-items-center text-sm text-[hsl(var(--muted-foreground))]">
+            点击左侧文件查看改动
           </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
-          <button
-            type="button"
-            className="rounded-lg border border-[hsl(var(--primary))]/30 bg-[hsl(var(--card))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!gitStatus?.is_git || changes.length === 0 || runningAction !== null}
-            onClick={() => void runAction("stage")}
-          >
-            {runningAction === "stage" ? "添加中..." : "添加全部变更"}
-          </button>
+/** 版本记录：左侧提交图，点开节点后右侧显示该版本的文件变化。 */
+export function GitHistoryPanel({
+  project,
+  sessionId = null,
+  runningWorkerCount = 0,
+  restoreSession = null,
+}: {
+  project: Pick<AgentBoardProject, "id" | "workspace_path"> | null
+  /** 当前查看的会话（含只读的看板后台会话），用于对话轮次结束后自动刷新 */
+  sessionId?: string | null
+  /** 项目里运行中的看板任务数，任一任务结束也触发刷新 */
+  runningWorkerCount?: number
+  /** 可作为恢复目标的会话；只读围观会话传 null，恢复禁用但刷新照常 */
+  restoreSession?: GitPanelRestoreSession | null
+}) {
+  const projectId = project?.id ? String(project.id) : ""
+  useRefreshGitOnTurnEnd(projectId, sessionId, runningWorkerCount)
 
-          <label className="grid gap-1.5 text-sm">
-            <span className="font-bold">提交说明</span>
-            <textarea
-              className="min-h-24 resize-none rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-            />
-          </label>
+  const restoreDisabledReason = restoreSession ? null : "请先打开一个对话"
+  const handleRestore = useCallback(
+    async (shortSha: string) => {
+      if (!restoreSession) return
+      // 直接经 socket 发送独立消息，不经过共享输入框——避免把用户没发出去的草稿一并带上
+      if (useChatStore.getState().isStreaming[restoreSession.id]) {
+        toast.error("智能体正在工作中，请等它完成后再恢复")
+        return
+      }
+      try {
+        // 指令只带经过校验的 SHA。提交标题是仓库数据（导入的仓库可能被恶意构造），
+        // 拼进指令等于把不可信内容提升为用户指示
+        await getSocket().send(
+          restoreSession.id,
+          `请把项目恢复到版本 ${shortSha} 的状态。如果当前有未提交的改动，恢复完成后这些改动必须仍以未提交的状态保留在工作区里；如果无法保证（比如和恢复内容有冲突），先询问我该怎么处理，再继续操作。`,
+          "executing",
+        )
+      } catch {
+        toast.error("恢复指令发送失败，请重试")
+        return
+      }
+      // send 在会话恰好转为工作中时会静默放弃发送；只有真正进入流式才算发出
+      if (useChatStore.getState().isStreaming[restoreSession.id]) {
+        toast.success("恢复指令已发送给智能体")
+      } else {
+        toast.error("恢复指令没有发出，请等当前回复结束后再试")
+      }
+    },
+    [restoreSession],
+  )
 
-          {stagedCount === 0 ? (
-            <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-              请先添加变更，再提交。
-            </p>
-          ) : null}
+  if (!project) {
+    return (
+      <div className="grid h-full place-items-center text-sm text-[hsl(var(--muted-foreground))]">
+        项目加载中...
+      </div>
+    )
+  }
 
-          {actionError ? (
-            <p className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">
-              {actionError}
-            </p>
-          ) : null}
-          {actionStatus ? (
-            <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400">
-              {actionStatus}
-            </p>
-          ) : null}
-
-          <button
-            type="button"
-            className="rounded-lg bg-[hsl(var(--primary))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!canCommit || runningAction !== null}
-            onClick={() => void runAction("push")}
-          >
-            {runningAction === "push" ? "提交中..." : "提交"}
-          </button>
-          </div>
-        </div>
-      </aside>
+  return (
+    <div className="h-full min-h-0 bg-[hsl(var(--card))]">
+      <GitGraphSection
+        projectId={projectId}
+        onRestore={handleRestore}
+        restoreDisabledReason={restoreDisabledReason}
+      />
     </div>
   )
 }

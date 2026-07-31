@@ -15,6 +15,7 @@ import {
   Clock3,
   FileText,
   GitPullRequest,
+  History,
   Globe,
   Link2,
   Monitor,
@@ -140,6 +141,7 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   board: Clock3,
   "vibe-access": Link2,
   git: GitPullRequest,
+  "git-history": History,
   browser: Globe,
 }
 
@@ -439,7 +441,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "files", "board", "git", "browser"]
+    return ["vibe-preview", "files", "board", "git", "git-history", "browser"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, workspaceMode])

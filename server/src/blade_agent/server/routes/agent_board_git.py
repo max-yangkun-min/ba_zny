@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import re
 import shlex
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Awaitable, Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -105,6 +108,450 @@ def _daemon_project(project_id: int, user_id: str):
     project = _get_project_or_404(project_id, user_id)
     runtime = project_runtime(project_id, user_id)
     return project, runtime
+
+
+# ── 提交历史（只读） ──────────────────────────────────────────────────────────
+
+# 单文件 diff 的截断闸：二进制早退 + 字符/行数上限，防止大文件拖崩前端。
+_DIFF_MAX_CHARS = 200_000
+_DIFF_MAX_LINES = 5_000
+# blob 尺寸预检：单行超大文件（如 minified 产物）行数极少但字节巨大，
+# 必须在物化 diff 之前拒绝，否则完整输出会先占满子进程与服务内存
+_DIFF_MAX_BLOB_BYTES = 5_000_000
+_COMMIT_FILES_LIMIT = 500
+_LOG_BODY_MAX_CHARS = 1_000
+_LOG_SUBJECT_MAX_CHARS = 500
+_AUTHOR_MAX_CHARS = 200
+# 恶意构造的八爪合并可带数千个父提交，拖垮前端泳道布局与 SVG 宽度
+_PARENTS_MAX = 32
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+# 字段用 NUL（%x00）分隔、记录用 NUL+\x1e 哨兵分隔：提交对象的任何字段
+# （author、subject、body、ref 名）都无法包含 NUL，这两个分隔符都不可伪造。
+# 早期版本字段用 \x01，author/subject 里的 \x01 会挤歪同记录的其他字段。
+# 列表不取 %b：完整 body 会被整块收集进内存，恶意仓库可用超大提交说明放大 N 倍；
+# body 只在单个 commit 的详情接口返回，且先经提交对象尺寸预检。
+_LOG_FORMAT = "%H%x00%P%x00%an%x00%at%x00%D%x00%s%x00%x1e"
+_LOG_RECORD_SEPARATOR = "\x00\x1e"
+_COMMIT_META_FORMAT = "%H%x00%P%x00%an%x00%at%x00%s%x00%b"
+# 提交对象超限时的兜底格式：subject/author 与 body 同属这个对象、同样不受控，
+# 一律不再展开，只保留定长的 sha/parents/时间戳
+_COMMIT_META_MINIMAL_FORMAT = "%H%x00%P%x00%at"
+# 提交对象（含完整提交说明）超过此尺寸时不再读取 body
+_COMMIT_OBJECT_MAX_BYTES = 100_000
+
+# 仓库自带的 external diff / textconv 是任意命令，绝不能在服务进程里执行
+_DIFF_SAFETY_ARGS = ("--no-ext-diff", "--no-textconv")
+
+GitRunner = Callable[..., Awaitable[tuple[int, str]]]
+
+# 单条 git 命令允许收集的最大输出：所有历史/diff 接口的硬预算。
+# 正常路径远小于此值（diff 已有 blob 预检 + 截断闸）；恶意仓库构造的
+# 超大 subject/numstat/diff 在这里被掐断，而不是先整块进内存。
+_GIT_OUTPUT_MAX_BYTES = 10_000_000
+
+
+async def _run_git_bounded(
+    project_root: Path,
+    *args: str,
+    timeout: float = 10,
+    max_bytes: int | None = None,
+) -> tuple[int, str]:
+    """Run git collecting at most ``max_bytes`` of stdout, killing the rest."""
+    limit = _GIT_OUTPUT_MAX_BYTES if max_bytes is None else max_bytes
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            *args,
+            cwd=project_root,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(500, "系统未安装 git 命令") from exc
+    assert proc.stdout is not None
+    chunks: list[bytes] = []
+    collected = 0
+    try:
+        async with asyncio.timeout(timeout):
+            while True:
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
+                    break
+                collected += len(chunk)
+                if collected > limit:
+                    proc.kill()
+                    await proc.wait()
+                    raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
+                chunks.append(chunk)
+        code = await proc.wait()
+    except TimeoutError as exc:
+        proc.kill()
+        await proc.wait()
+        raise HTTPException(504, "Git 操作超时") from exc
+    output = b"".join(chunks).decode("utf-8", errors="replace").rstrip("\r\n")
+    return code, output
+
+
+def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
+    """Resolve the project once and return a bounded git runner for its runtime."""
+    project, runtime = _daemon_project(project_id, user_id)
+    if runtime.runtime_type == "daemon":
+
+        async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
+            code, output = await _daemon_git(
+                runtime, project.workspace_path, *args, timeout=timeout, check=check
+            )
+            # daemon 进程在用户自己的机器上，其内存不是多租户边界；
+            # 这里保证回传内容进入服务进程前有同一道预算
+            if len(output) > _GIT_OUTPUT_MAX_BYTES:
+                raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
+            return code, output
+
+        return run_daemon
+    _, _, project_root = _resolve_project_root(project_id, user_id)
+
+    async def run_local(*args: str, timeout: float = 10, check: bool = True):
+        code, output = await _run_git_bounded(
+            project_root, *args, timeout=timeout
+        )
+        if check and code != 0:
+            raise HTTPException(400, f"Git 命令失败: {code}")
+        return code, output
+
+    return run_local
+
+
+def _validate_commit_sha(sha: str) -> str:
+    value = sha.strip().lower()
+    if not _SHA_RE.fullmatch(value):
+        raise HTTPException(422, "无效的版本标识")
+    return value
+
+
+def _validate_repo_relative_path(path: str) -> str:
+    # 不做 strip：首尾空白是合法文件名字符，修剪后 pathspec 会查不到文件
+    value = path
+    pure = PurePosixPath(value)
+    # 拒绝 ":" 开头（git pathspec magic 可穿透子目录范围限制）与 "."（空 parts，
+    # 会匹配整个目录树，绕过单文件防护）
+    if (
+        not value
+        or not pure.parts
+        or value.startswith(":")
+        or pure.is_absolute()
+        or ".." in pure.parts
+    ):
+        raise HTTPException(403, "路径越界")
+    return value
+
+
+async def _object_type(run: GitRunner, rev_path: str) -> str:
+    """某个 rev:path 的对象类型（blob/tree/...）；不存在时返回空串。"""
+    code, output = await run("cat-file", "-t", rev_path, check=False, timeout=5)
+    return output.strip() if code == 0 else ""
+
+
+def _literal_pathspec(path: str) -> str:
+    """按字面量传给 git 的 pathspec：禁用 magic 前缀与通配符匹配。"""
+    return f":(literal){path}"
+
+
+def _looks_binary(raw: bytes) -> bool:
+    """与 git 一致的二进制启发式：开头 8000 字节内出现 NUL。"""
+    return b"\0" in raw[:8000]
+
+
+def _numstat_reports_binary(numstat_output: str) -> bool:
+    for line in numstat_output.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[0] == "-":
+            return True
+    return False
+
+
+async def _blob_size(run: GitRunner, rev_path: str) -> int:
+    """某个 rev:path 的 blob 字节数；不存在或非法时返回 0。"""
+    code, output = await run("cat-file", "-s", rev_path, check=False, timeout=5)
+    output = output.strip()
+    return int(output) if code == 0 and output.isdigit() else 0
+
+
+def _truncate_diff(content: str) -> tuple[str, bool]:
+    truncated = False
+    if len(content) > _DIFF_MAX_CHARS:
+        content = content[:_DIFF_MAX_CHARS]
+        truncated = True
+    lines = content.split("\n")
+    if len(lines) > _DIFF_MAX_LINES:
+        content = "\n".join(lines[:_DIFF_MAX_LINES])
+        truncated = True
+    return content, truncated
+
+
+def _parse_decorations(decorations: str) -> list[str]:
+    refs: list[str] = []
+    for part in decorations.split(","):
+        item = part.strip()
+        if not item or item == "HEAD":
+            continue
+        item = item.removeprefix("HEAD -> ").removeprefix("tag: ")
+        refs.append(item)
+    return refs
+
+
+def _parse_log_records(output: str) -> list[dict]:
+    commits: list[dict] = []
+    for record in output.split(_LOG_RECORD_SEPARATOR):
+        # sha 校验兜底 daemon 把 stderr/警告混进输出的情况
+        fields = record.strip("\r\n").split("\x00", 5)
+        if len(fields) != 6 or not _SHA_RE.fullmatch(fields[0]):
+            continue
+        sha, parents, author, date, decorations, subject = fields
+        commits.append(
+            {
+                "sha": sha,
+                "parents": parents.split()[:_PARENTS_MAX],
+                "author": author[:_AUTHOR_MAX_CHARS],
+                "date": int(date) if date.isdigit() else 0,
+                "refs": _parse_decorations(decorations),
+                "subject": subject[:_LOG_SUBJECT_MAX_CHARS],
+            }
+        )
+    return commits
+
+
+def _parse_numstat(output: str) -> tuple[list[dict], int]:
+    """解析 `--numstat -z` 的 NUL 分隔输出。
+
+    必须用 `-z`：普通输出对含制表符/换行/引号的文件名给出带引号的展示形式，
+    拿它当 pathspec 查 diff 会查不到文件。`--no-renames` 已保证每条记录都是
+    `add\\tdel\\tpath` 单段形态。
+    """
+    files: list[dict] = []
+    total = 0
+    for record in output.split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        additions, deletions, path = parts
+        total += 1
+        if len(files) >= _COMMIT_FILES_LIMIT:
+            continue
+        binary = additions == "-"
+        files.append(
+            {
+                "path": path,
+                "additions": 0 if binary else int(additions or 0),
+                "deletions": 0 if binary else int(deletions or 0),
+                "binary": binary,
+            }
+        )
+    return files, max(0, total - len(files))
+
+
+@router.get("/projects/{project_id}/git/log")
+async def get_project_git_log(
+    project_id: int,
+    cursor: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
+    head: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Paginated topo-ordered history of the current branch.
+
+    首页解析当前 HEAD 并随响应返回；后续页把它作为 `head` 传回来，
+    保证浏览期间智能体继续提交不会让 skip 游标漏掉或重排提交。
+    """
+    run = _project_git_runner(project_id, user_id)
+    if head is not None:
+        head = _validate_commit_sha(head)
+    else:
+        code, resolved = await run(
+            "rev-parse", "--verify", "HEAD", check=False, timeout=5
+        )
+        resolved = resolved.strip().lower()
+        if code != 0 or not _SHA_RE.fullmatch(resolved):
+            # 非 git 目录或空仓库（HEAD 未诞生）按空历史返回
+            return {"commits": [], "next_cursor": None, "head": None}
+        head = resolved
+    # 项目位于仓库子目录时，只展示动过本项目文件的提交（--parents 重写父指针）。
+    # 不用 --full-history：它会保留只动过邻居目录的 merge 节点，默认简化才是干净的项目视角
+    _, prefix = await run("rev-parse", "--show-prefix", check=False, timeout=5)
+    scope_args = ("--parents",) if prefix.strip() else ()
+    path_args = ("--", ".") if prefix.strip() else ("--",)
+    _, output = await run(
+        "log",
+        "--topo-order",
+        f"--skip={cursor}",
+        f"--max-count={limit + 1}",
+        "--decorate-refs-exclude=refs/blade/*",
+        f"--format={_LOG_FORMAT}",
+        *scope_args,
+        head,
+        *path_args,
+        timeout=15,
+    )
+    commits = _parse_log_records(output)
+    has_more = len(commits) > limit
+    return {
+        "commits": commits[:limit],
+        "next_cursor": cursor + limit if has_more else None,
+        "head": head,
+    }
+
+
+@router.get("/projects/{project_id}/git/commits/{sha}")
+async def get_project_git_commit(
+    project_id: int,
+    sha: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Commit metadata plus its numstat file list (no diff content)."""
+    sha = _validate_commit_sha(sha)
+    run = _project_git_runner(project_id, user_id)
+    # 先看提交对象尺寸（含完整提交说明）再决定展开哪些字段：
+    # 恶意仓库可以塞进超大提交说明，%s/%b 都会让完整内容先被收集进内存
+    include_text = (
+        0 < await _blob_size(run, sha) <= _COMMIT_OBJECT_MAX_BYTES
+    )
+    meta_format = (
+        _COMMIT_META_FORMAT if include_text else _COMMIT_META_MINIMAL_FORMAT
+    )
+    code, meta_output = await run(
+        "show", "-s", f"--format={meta_format}", sha, "--", check=False
+    )
+    if include_text:
+        fields = meta_output.split("\x00", 5)
+    else:
+        omitted = "(提交说明过长，已省略)"
+        head_fields = meta_output.split("\x00", 2)
+        fields = (
+            [head_fields[0], head_fields[1], omitted, head_fields[2], omitted, omitted]
+            if len(head_fields) == 3
+            else []
+        )
+    if code != 0 or len(fields) != 6 or not _SHA_RE.fullmatch(fields[0]):
+        raise HTTPException(404, "找不到这个版本")
+    full_sha, parents_raw, author, date, subject, body = fields
+    parents = parents_raw.split()[:_PARENTS_MAX]
+    # --relative + 「-- .」把文件清单限定并归一到项目目录（项目在仓库子目录时生效）；
+    # --no-renames 让重命名显示为删除+新增两条真实路径，避免 numstat 输出「old => new」展示值
+    if len(parents) > 1:
+        # merge commit：numstat 对比第一父，即“这次合并带来了什么”
+        numstat_args = (
+            "diff", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
+            "--relative", f"{sha}^1", sha, "--", ".",
+        )
+    else:
+        numstat_args = (
+            "show", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
+            "--format=", "--relative", sha, "--", ".",
+        )
+    _, numstat_output = await run(
+        "-c", "core.quotepath=false", *numstat_args, check=False, timeout=15
+    )
+    files, truncated_files = _parse_numstat(numstat_output)
+    return {
+        "sha": full_sha,
+        "parents": parents,
+        "author": author[:_AUTHOR_MAX_CHARS],
+        "date": int(date) if date.isdigit() else 0,
+        "subject": subject,
+        "body": body.strip()[:_LOG_BODY_MAX_CHARS],
+        "files": files,
+        "truncated_files": truncated_files,
+    }
+
+
+@router.get("/projects/{project_id}/git/commits/{sha}/diff")
+async def get_project_git_commit_diff(
+    project_id: int,
+    sha: str,
+    path: str = Query(...),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Diff of a single file within one commit, with truncation guards."""
+    sha = _validate_commit_sha(sha)
+    path = _validate_repo_relative_path(path)
+    run = _project_git_runner(project_id, user_id)
+    code, parents_output = await run(
+        "show", "-s", "--format=%P", sha, "--", check=False
+    )
+    if code != 0:
+        raise HTTPException(404, "找不到这个版本")
+    is_merge = len(parents_output.split()) > 1
+    # blob 尺寸预检：任一侧版本超限就拒绝物化 diff（行数预算挡不住单行超大文件）
+    _, prefix = await run("rev-parse", "--show-prefix", check=False, timeout=5)
+    repo_path = f"{prefix.strip()}{path}"
+    base_rev = f"{sha}^1" if is_merge else f"{sha}^"
+    # 只允许单个文件：目录（tree）的 :(literal) pathspec 会递归匹配整棵子树，
+    # 让"单文件 diff"物化出整个项目的改动，绕过所有输出预算
+    side_types = {
+        await _object_type(run, f"{sha}:{repo_path}"),
+        await _object_type(run, f"{base_rev}:{repo_path}"),
+    }
+    if "tree" in side_types:
+        raise HTTPException(422, "只能查看单个文件的改动")
+    if not (side_types - {""}):
+        raise HTTPException(404, "这个版本里没有这个文件")
+    largest = max(
+        await _blob_size(run, f"{sha}:{repo_path}"),
+        await _blob_size(run, f"{base_rev}:{repo_path}"),
+    )
+    if largest > _DIFF_MAX_BLOB_BYTES:
+        return {
+            "type": "diff",
+            "content": f"(这个文件约 {largest // 1_000_000}MB，超出可展示范围)",
+            "truncated": True,
+        }
+    # --no-renames 与文件清单保持一致：重命名按删除+新增处理，路径可直接作为 pathspec
+    if is_merge:
+        numstat_args = (
+            "diff", *_DIFF_SAFETY_ARGS, "--numstat", "--no-renames",
+            "--relative", f"{sha}^1", sha,
+        )
+        diff_args = (
+            "diff", *_DIFF_SAFETY_ARGS, "--no-renames", "--relative", f"{sha}^1", sha,
+        )
+    else:
+        numstat_args = (
+            "show", *_DIFF_SAFETY_ARGS, "--numstat", "--no-renames",
+            "--format=", "--relative", sha,
+        )
+        diff_args = (
+            "show", *_DIFF_SAFETY_ARGS, "--no-renames", "--format=", "--relative", sha,
+        )
+    # numstat 预检：服务端自行拦下二进制与超大改动，不依赖前端调用顺序。
+    # ponytail: 行数预算挡不住单行超长文件（如 minified JS），残余部分由截断闸兜底
+    _, numstat_output = await run(
+        "-c", "core.quotepath=false", *numstat_args, "--", _literal_pathspec(path),
+        check=False, timeout=15,
+    )
+    for line in numstat_output.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        if parts[0] == "-":
+            return {"type": "binary", "content": "", "truncated": False}
+        changed = int(parts[0] or 0) + int(parts[1] or 0)
+        if changed > _DIFF_MAX_LINES:
+            return {
+                "type": "diff",
+                "content": f"(这个文件改动了 {changed} 行，超出可展示范围)",
+                "truncated": True,
+            }
+    code, output = await run(
+        "-c", "core.quotepath=false", *diff_args, "--", _literal_pathspec(path),
+        check=False, timeout=15,
+    )
+    if code != 0:
+        raise HTTPException(400, "读取这个版本的改动失败")
+    content, truncated = _truncate_diff(output)
+    return {
+        "type": "diff",
+        "content": content or "(没有差异)",
+        "truncated": truncated,
+    }
 
 
 @router.get("/projects/{project_id}/dirs/{dir_path:path}")
@@ -456,6 +903,7 @@ async def get_project_git_diff(
     user_id: str = Depends(get_current_user_id),
 ):
     """Return diff for a single file. For untracked files, return the full content."""
+    path = _validate_repo_relative_path(path)
     project, runtime = _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         remote_file, _ = _remote_path(runtime, project.workspace_path, path)
@@ -465,7 +913,7 @@ async def get_project_git_diff(
             "status",
             "--porcelain=v1",
             "--",
-            path,
+            _literal_pathspec(path),
             check=False,
             timeout=5,
         )
@@ -475,15 +923,79 @@ async def get_project_git_diff(
                 root=project.workspace_path,
                 path=remote_file,
             )
-            content = raw_content.decode("utf-8", errors="replace")[:200_000]
-            return {"type": "new", "content": content}
+            if _looks_binary(raw_content):
+                return {"type": "binary", "content": "", "truncated": False}
+            content, truncated = _truncate_diff(
+                raw_content.decode("utf-8", errors="replace")
+            )
+            return {"type": "new", "content": content, "truncated": truncated}
+
+        # 尺寸预检：与本地分支同一道闸。daemon 会把完整命令输出收进内存再
+        # 回传，超大单行文件必须在物化 diff 之前拦下（numstat 行数挡不住）。
+        async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
+            return await _daemon_git(
+                runtime, project.workspace_path, *args, timeout=timeout, check=check
+            )
+
+        _, daemon_prefix = await run_daemon(
+            "rev-parse", "--show-prefix", check=False, timeout=5
+        )
+        daemon_repo_path = f"{daemon_prefix.strip()}{path}"
+        daemon_head_type = await _object_type(
+            run_daemon, f"HEAD:{daemon_repo_path}"
+        )
+        if daemon_head_type == "tree":
+            raise HTTPException(422, "只能查看单个文件的改动")
+        # 尺寸探测失败必须拒绝而不是当 0：HEAD/暂存区都小、工作区被换成超大
+        # 文件时，当 0 恰好放行了这道闸要拦的场景
+        info = await daemon_request(
+            runtime,
+            "path_info",
+            {"path": remote_file, "root": project.workspace_path},
+        )
+        if not isinstance(info, dict):
+            raise HTTPException(502, "无法读取文件大小，请稍后重试")
+        # HEAD 里是 blob（含符号链接）时不按目录拒绝：path_info 会跟随符号链接
+        if info.get("is_dir") and daemon_head_type != "blob":
+            raise HTTPException(422, "只能查看单个文件的改动")
+        try:
+            worktree_size = int(info.get("size") or 0) if info.get("exists") else 0
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(502, "无法读取文件大小，请稍后重试") from exc
+        largest = max(
+            await _blob_size(run_daemon, f"HEAD:{daemon_repo_path}"),
+            await _blob_size(run_daemon, f":0:{daemon_repo_path}"),
+            worktree_size,
+        )
+        if largest > _DIFF_MAX_BLOB_BYTES:
+            return {
+                "type": "diff",
+                "content": f"(这个文件约 {largest // 1_000_000}MB，超出可展示范围)",
+                "truncated": True,
+            }
+
+        _, numstat_output = await _daemon_git(
+            runtime,
+            project.workspace_path,
+            "diff",
+            *_DIFF_SAFETY_ARGS,
+            "HEAD",
+            "--numstat",
+            "--",
+            _literal_pathspec(path),
+            check=False,
+            timeout=10,
+        )
+        if _numstat_reports_binary(numstat_output):
+            return {"type": "binary", "content": "", "truncated": False}
         _, diff_output = await _daemon_git(
             runtime,
             project.workspace_path,
             "diff",
+            *_DIFF_SAFETY_ARGS,
             "HEAD",
             "--",
-            path,
+            _literal_pathspec(path),
             check=False,
             timeout=10,
         )
@@ -492,13 +1004,19 @@ async def get_project_git_diff(
                 runtime,
                 project.workspace_path,
                 "diff",
+                *_DIFF_SAFETY_ARGS,
                 "--cached",
                 "--",
-                path,
+                _literal_pathspec(path),
                 check=False,
                 timeout=10,
             )
-        return {"type": "diff", "content": diff_output or "(没有差异)"}
+        content, truncated = _truncate_diff(diff_output)
+        return {
+            "type": "diff",
+            "content": content or "(没有差异)",
+            "truncated": truncated,
+        }
     _, _, project_root = _resolve_project_root(project_id, user_id)
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -509,7 +1027,7 @@ async def get_project_git_diff(
         "status",
         "--porcelain=v1",
         "--",
-        path,
+        _literal_pathspec(path),
         check=False,
         timeout=5,
     )
@@ -518,18 +1036,75 @@ async def get_project_git_diff(
     if is_untracked:
         if not file_path.is_file():
             raise HTTPException(404, "文件不存在")
+        # 先看尺寸再读取，避免超大生成物整块进内存（daemon 分支由 RPC 尺寸边界兜底）
+        file_size = file_path.stat().st_size
+        if file_size > _DIFF_MAX_BLOB_BYTES:
+            return {
+                "type": "new",
+                "content": f"(这个文件约 {file_size // 1_000_000}MB，超出可展示范围)",
+                "truncated": True,
+            }
         try:
-            content = file_path.read_text(errors="replace")[:200_000]
+            raw_bytes = file_path.read_bytes()
         except Exception:
-            content = "(无法读取文件内容)"
-        return {"type": "new", "content": content}
+            raw_bytes = "(无法读取文件内容)".encode()
+        if _looks_binary(raw_bytes):
+            return {"type": "binary", "content": "", "truncated": False}
+        content, truncated = _truncate_diff(raw_bytes.decode(errors="replace"))
+        return {"type": "new", "content": content, "truncated": truncated}
 
+    # 尺寸预检：文件被换成超大单行内容时 numstat 只报 1 行改动，挡不住完整
+    # diff 先整块进内存。HEAD/暂存区/工作区三侧任一超限就拒绝物化 diff，
+    # 与历史版本 diff、未跟踪文件保持同一道闸。
+    async def run_local(*args: str, timeout: float = 10, check: bool = True):
+        code, stdout, _ = await _run_git(
+            project_root, *args, timeout=timeout, check=check
+        )
+        return code, stdout
+
+    _, prefix, _ = await _run_git(
+        project_root, "rev-parse", "--show-prefix", check=False, timeout=5
+    )
+    repo_path = f"{prefix.strip()}{path}"
+    # 符号链接在 git 里是单个 blob（内容为目标路径），即使指向目录也允许查看；
+    # is_dir() 会跟随符号链接，必须排除
+    if (
+        (file_path.is_dir() and not file_path.is_symlink())
+        or await _object_type(run_local, f"HEAD:{repo_path}") == "tree"
+    ):
+        raise HTTPException(422, "只能查看单个文件的改动")
+    largest = max(
+        await _blob_size(run_local, f"HEAD:{repo_path}"),
+        await _blob_size(run_local, f":0:{repo_path}"),
+        file_path.stat().st_size if file_path.is_file() else 0,
+    )
+    if largest > _DIFF_MAX_BLOB_BYTES:
+        return {
+            "type": "diff",
+            "content": f"(这个文件约 {largest // 1_000_000}MB，超出可展示范围)",
+            "truncated": True,
+        }
+
+    _, numstat_output, _ = await _run_git(
+        project_root,
+        "diff",
+        *_DIFF_SAFETY_ARGS,
+        "HEAD",
+        "--numstat",
+        "--",
+        _literal_pathspec(path),
+        check=False,
+        timeout=10,
+    )
+    if _numstat_reports_binary(numstat_output):
+        return {"type": "binary", "content": "", "truncated": False}
     _, diff_output, _ = await _run_git(
         project_root,
         "diff",
+        *_DIFF_SAFETY_ARGS,
         "HEAD",
         "--",
-        path,
+        _literal_pathspec(path),
         check=False,
         timeout=10,
     )
@@ -537,13 +1112,19 @@ async def get_project_git_diff(
         _, diff_output, _ = await _run_git(
             project_root,
             "diff",
+            *_DIFF_SAFETY_ARGS,
             "--cached",
             "--",
-            path,
+            _literal_pathspec(path),
             check=False,
             timeout=10,
         )
-    return {"type": "diff", "content": diff_output or "(没有差异)"}
+    content, truncated = _truncate_diff(diff_output)
+    return {
+        "type": "diff",
+        "content": content or "(没有差异)",
+        "truncated": truncated,
+    }
 
 
 @router.post("/projects/{project_id}/git/commit-push")
