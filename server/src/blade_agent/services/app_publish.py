@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import asyncio
 import hashlib
@@ -589,68 +590,77 @@ def _iter_archive_entries(
             stack.pop()
             continue
         rel = f"{current_prefix}/{entry.name}" if current_prefix else entry.name
-        if entry.is_symlink() and not entry.exists():
-            # 悬空符号链接（比如切 hoisted 之后 pnpm 没能正确清理旧链接，目标已经不
-            # 在了——workspace 项目实测踩过）：is_dir() 对悬空链接恒为 False，不会走
-            # 进下面 is_dir() 那支，必须单独先判掉，不然会原样落到"当文件处理"、
-            # zf.write() 对着一个不存在的路径 stat 报 FileNotFoundError 崩掉。
-            if "node_modules" in entry.parts:
-                raise PublishError(f"{rel} 是指向不存在路径的符号链接，归档不完整")
-            continue  # node_modules 之外的悬空链接：忽略，原来 rglob 也拿不到内容
-        if entry.is_symlink():
-            target = entry.resolve()
-            escapes_root = target != root and root not in target.parents
-            if target.is_dir():
-                if "node_modules" not in entry.parts:
-                    # node_modules 之外的目录符号链接：维持原来 rglob 的行为不跟进
-                    # （不跟进本身就是安全的，不需要额外校验；避免误跟进带来循环
-                    # 引用风险，这次修复范围只在 node_modules）。
+        try:
+            if entry.is_symlink() and not entry.exists():
+                # 悬空符号链接（比如切 hoisted 之后 pnpm 没能正确清理旧链接，目标已经不
+                # 在了——workspace 项目实测踩过）：is_dir() 对悬空链接恒为 False，不会走
+                # 进下面 is_dir() 那支，必须单独先判掉，不然会原样落到"当文件处理"、
+                # zf.write() 对着一个不存在的路径 stat 报 FileNotFoundError 崩掉。
+                if "node_modules" in entry.parts:
+                    raise PublishError(f"{rel} 是指向不存在路径的符号链接，归档不完整")
+                continue  # node_modules 之外的悬空链接：忽略，原来 rglob 也拿不到内容
+            if entry.is_symlink():
+                target = entry.resolve()
+                escapes_root = target != root and root not in target.parents
+                if target.is_dir():
+                    if "node_modules" not in entry.parts:
+                        # node_modules 之外的目录符号链接：维持原来 rglob 的行为不跟进
+                        # （不跟进本身就是安全的，不需要额外校验；避免误跟进带来循环
+                        # 引用风险，这次修复范围只在 node_modules）。
+                        continue
+                    if escapes_root:
+                        raise PublishError(
+                            f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包"
+                        )
+                    if target in visiting_here:
+                        raise PublishError(
+                            f"{rel} 是指向自己上级目录的循环符号链接（{target}），拒绝打包"
+                        )
+                    new_visiting = visiting_here | {target}
+                    if len(new_visiting) > _MAX_ARCHIVE_DEPTH:
+                        raise PublishError(f"{rel} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
+                    stack.append((iter(sorted(target.iterdir())), rel, new_visiting))
                     continue
+                # 文件符号链接：不管在不在 node_modules 下都要校验——下面会落到普通
+                # 文件分支用 zf.write() 打包，zf.write() 对符号链接是自动解引用取
+                # 目标文件的真实内容，越界的话就是把项目目录之外的文件（比如
+                # /etc/passwd）内容冒充成"项目自己的文件"打进归档，是跟目录符号
+                # 链接同一类的服务端任意文件读取风险，不能只挡目录不挡文件。
                 if escapes_root:
-                    raise PublishError(
-                        f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包"
-                    )
-                if target in visiting_here:
-                    raise PublishError(
-                        f"{rel} 是指向自己上级目录的循环符号链接（{target}），拒绝打包"
-                    )
-                new_visiting = visiting_here | {target}
+                    raise PublishError(f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包")
+                if entry.parent.name == ".bin" and "node_modules" in entry.parts:
+                    # npm/yarn 的 .bin/<工具> 惯例：抄字节内容会让脚本内部按自己相对位置
+                    # 找同包其他文件的 import/require 全部指错（见 _bin_shim 文档字符串，
+                    # 实测复现过）。目标文件本身仍然会通过正常的目录递归各自打进归档，
+                    # 这里只是不能让 .bin/<工具> 这个位置也变成一份错位的字节拷贝。
+                    yield _bin_shim(os.readlink(entry)), rel
+                    continue
+                # yield target（真实文件）不是 entry（符号链接自己）：调用方靠
+                # path.relative_to(root) 算真实路径去过排除名单（.git/.home 这类）——
+                # 传 entry 的话算出来的还是符号链接自己的位置，目标即使是 .home/token
+                # 这类本该排除的文件也会被放过（实测踩过：这条修复之前，跟"目录符号
+                # 链接跟着套壳绕过排除名单"是同一类问题，只是文件符号链接这边直接漏
+                # 检了）。zf.write() 对 target 和 entry 读到的字节内容完全一样，换成
+                # target 不影响归档内容，只是让排除名单查得到真实位置。
+                yield target, rel
+                continue
+            if entry.is_dir():
+                if entry.name == ".pnpm" and entry.parent.name == "node_modules":
+                    continue
+                new_visiting = visiting_here | {entry}
                 if len(new_visiting) > _MAX_ARCHIVE_DEPTH:
                     raise PublishError(f"{rel} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
-                stack.append((iter(sorted(target.iterdir())), rel, new_visiting))
+                stack.append((iter(sorted(entry.iterdir())), rel, new_visiting))
                 continue
-            # 文件符号链接：不管在不在 node_modules 下都要校验——下面会落到普通
-            # 文件分支用 zf.write() 打包，zf.write() 对符号链接是自动解引用取
-            # 目标文件的真实内容，越界的话就是把项目目录之外的文件（比如
-            # /etc/passwd）内容冒充成"项目自己的文件"打进归档，是跟目录符号
-            # 链接同一类的服务端任意文件读取风险，不能只挡目录不挡文件。
-            if escapes_root:
-                raise PublishError(f"{rel} 是指向项目目录之外的符号链接（{target}），拒绝打包")
-            if entry.parent.name == ".bin" and "node_modules" in entry.parts:
-                # npm/yarn 的 .bin/<工具> 惯例：抄字节内容会让脚本内部按自己相对位置
-                # 找同包其他文件的 import/require 全部指错（见 _bin_shim 文档字符串，
-                # 实测复现过）。目标文件本身仍然会通过正常的目录递归各自打进归档，
-                # 这里只是不能让 .bin/<工具> 这个位置也变成一份错位的字节拷贝。
-                yield _bin_shim(os.readlink(entry)), rel
-                continue
-            # yield target（真实文件）不是 entry（符号链接自己）：调用方靠
-            # path.relative_to(root) 算真实路径去过排除名单（.git/.home 这类）——
-            # 传 entry 的话算出来的还是符号链接自己的位置，目标即使是 .home/token
-            # 这类本该排除的文件也会被放过（实测踩过：这条修复之前，跟"目录符号
-            # 链接跟着套壳绕过排除名单"是同一类问题，只是文件符号链接这边直接漏
-            # 检了）。zf.write() 对 target 和 entry 读到的字节内容完全一样，换成
-            # target 不影响归档内容，只是让排除名单查得到真实位置。
-            yield target, rel
-            continue
-        if entry.is_dir():
-            if entry.name == ".pnpm" and entry.parent.name == "node_modules":
-                continue
-            new_visiting = visiting_here | {entry}
-            if len(new_visiting) > _MAX_ARCHIVE_DEPTH:
-                raise PublishError(f"{rel} 目录嵌套过深（超过 {_MAX_ARCHIVE_DEPTH} 层），拒绝打包")
-            stack.append((iter(sorted(entry.iterdir())), rel, new_visiting))
-            continue
-        yield entry, rel
+            yield entry, rel
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:
+                # 路径长到 stat 都做不了：等价于病态嵌套，按"嵌套过深"拒绝，
+                # 而不是让 OSError 冒泡崩掉整个打包。
+                raise PublishError(
+                    f"{rel} 目录嵌套过深（路径长度超出系统上限），拒绝打包"
+                ) from exc
+            raise
 
 
 def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:

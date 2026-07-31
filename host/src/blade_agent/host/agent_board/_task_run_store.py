@@ -35,6 +35,7 @@ TASK_COLUMNS = (
     AgentBoardTaskRow.active_run_id,
     AgentBoardTaskRow.created_at,
     AgentBoardTaskRow.updated_at,
+    AgentBoardTaskRow.assignee_user_id,
 )
 
 TASK_RUN_COLUMNS = (

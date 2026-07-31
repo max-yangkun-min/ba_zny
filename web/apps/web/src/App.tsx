@@ -219,6 +219,8 @@ function MainApp() {
       <Route path="/projects" component={AppDevPage} />
       <Route path="/p/:projectId/tasks/:taskId" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/tasks" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/members" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/my-todos" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/chat" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/git" component={AgentBoardProjectPage} />

@@ -22,6 +22,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
+    AgentBoardTask,
     AgentBoardTaskStatus,
 )
 from blade_agent.host.agent_board.task_workspace import (
@@ -32,6 +33,7 @@ from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
 from ._agent_board_messages import ProjectBootstrapOrigin
+from ._agent_board_notify import notify_origin_session
 from ._daemon_session_assets import materialize_daemon_session_assets
 from ._agent_board_project_dir import rollback_project_directory
 from ._agent_board_projection import (
@@ -93,6 +95,7 @@ from ..deps import (
     get_sandbox_port_pool,
     get_session_runtime_index,
     get_socketio_server,
+    get_user_db,
     validate_model_selection,
 )
 
@@ -103,6 +106,30 @@ APP_DEV_SOLUTION_ID = "app-dev"
 APP_DEV_DEFAULT_ROLE_ID = "default"
 
 
+def _parse_member_ids_form(raw: object) -> list[str]:
+    """Parse member ids from a form field (JSON array or comma-separated)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    text = raw.strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except (ValueError, json.JSONDecodeError):
+        pass
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[str]:
+    """Keep only ids that map to real users, excluding the creator."""
+    user_db = get_user_db()
+    result: list[str] = []
+    for uid in dict.fromkeys(candidate_ids):
+        if uid == exclude_user_id:
+            continue
+        if user_db.get_by_id(uid) is not None:
+            result.append(uid)
+    return result
 def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
     """Ensure the user's shared sandbox port block for headless sessions."""
     del workspace
@@ -235,8 +262,9 @@ async def _canonical_daemon_directory(
 
 
 def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
+    """Read gate: any project member (owner or collaborator) may view."""
     store = get_agent_board_store()
-    project = store.get_for_user(project_id, user_id)
+    project = store.get_for_member(project_id, user_id)
     if not project:
         raise HTTPException(404, "项目不存在")
     return project
@@ -571,6 +599,7 @@ class CreateProjectRequest(BaseModel):
     auto_name: bool = False
     model: str = ""
     enable_thinking: bool | None = None
+    member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
 
 
 class CreateProjectFromSessionRequest(BaseModel):
@@ -599,13 +628,155 @@ class UpdateProjectRequest(BaseModel):
 @router.get("/projects")
 async def list_projects(user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
-    return [asdict(p) for p in store.list_for_user(user_id)]
+    user_db = get_user_db()
+    name_cache: dict[str, tuple[str | None, str | None]] = {}
+
+    def names(uid: str) -> tuple[str | None, str | None]:
+        if uid not in name_cache:
+            u = user_db.get_by_id(uid)
+            name_cache[uid] = (u.username, u.display_name) if u else (None, None)
+        return name_cache[uid]
+
+    result = []
+    for project in store.list_for_member(user_id):
+        data = asdict(project)
+        username, display_name = names(project.user_id)
+        data["owner_username"] = username
+        data["owner_display_name"] = display_name
+        result.append(data)
+    return result
+
+
+def _assignable_users_enabled() -> bool:
+    """当前用户体系未分组织，列出全量用户存在越权邀请风险，默认关闭。
+
+    等未来有组织/团队边界后再放开。部署方可通过环境变量
+    ``BLADE_ASSIGNABLE_USERS_ENABLED=true`` 在可信单组织环境临时开启。
+    """
+    import os
+
+    return os.environ.get("BLADE_ASSIGNABLE_USERS_ENABLED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+@router.get("/assignable-users")
+async def list_assignable_users(
+    scope: str = "all",
+    user_id: str = Depends(get_current_user_id),
+):
+    """List users that can be invited to a project or assigned tasks.
+
+    ``scope`` is reserved for future narrowing (org/team/recent collaborators).
+    当前没有组织边界，返回全量用户有越权风险，故由
+    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 控制，默认关闭时返回空列表。
+    """
+    del scope, user_id  # authenticated gate only; no filtering yet
+    if not _assignable_users_enabled():
+        return []
+    return [
+        {
+            "id": u.id,
+            "username": u.username,
+            "display_name": u.display_name,
+            "avatar_url": u.avatar_url,
+        }
+        for u in get_user_db().list_users()
+    ]
 
 
 @router.get("/projects/{project_id}")
 async def get_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     project = _get_project_or_404(project_id, user_id)
     return asdict(project)
+
+
+class AddMemberRequest(BaseModel):
+    user_id: str
+
+
+def _member_view(member, user_db) -> dict[str, object]:  # noqa: ANN001
+    user = user_db.get_by_id(member.user_id)
+    return {
+        "user_id": member.user_id,
+        "role": member.role,
+        "username": user.username if user else member.user_id,
+        "display_name": user.display_name if user else None,
+        "avatar_url": user.avatar_url if user else None,
+        "added_at": member.added_at,
+    }
+
+
+@router.get("/projects/{project_id}/members")
+async def list_members(
+    project_id: int, user_id: str = Depends(get_current_user_id)
+):
+    _get_project_or_404(project_id, user_id)  # member read gate
+    store = get_agent_board_store()
+    user_db = get_user_db()
+    return [_member_view(m, user_db) for m in store.list_members(project_id)]
+
+
+@router.post("/projects/{project_id}/members")
+async def add_member(
+    project_id: int,
+    req: AddMemberRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    user_db = get_user_db()
+    if user_db.get_by_id(req.user_id) is None:
+        raise HTTPException(404, "用户不存在")
+    store = get_agent_board_store()
+    store.add_member(project_id, req.user_id, added_by=user_id)
+    return [_member_view(m, user_db) for m in store.list_members(project_id)]
+
+
+@router.delete("/projects/{project_id}/members/{member_user_id}")
+async def remove_member(
+    project_id: int,
+    member_user_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    store = get_agent_board_store()
+    if not store.is_member(project_id, user_id):
+        raise HTTPException(404, "项目不存在")
+    if not store.is_owner(project_id, user_id):
+        raise HTTPException(403, "只有创建者可以移除成员")
+    if store.is_owner(project_id, member_user_id):
+        raise HTTPException(400, "不能移除项目创建者")
+    if not store.remove_member(project_id, member_user_id):
+        raise HTTPException(404, "成员不存在")
+    user_db = get_user_db()
+    return [_member_view(m, user_db) for m in store.list_members(project_id)]
+
+
+class PendingMembersRequest(BaseModel):
+    session_id: str
+    user_ids: list[str] = []
+
+
+@router.post("/projects/pending-members")
+async def set_pending_members(
+    req: PendingMembersRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Stash collaborators chosen at hero-create time against the session.
+
+    The software-factory project is created lazily when the agent runs
+    ``blade project create``; these collaborators are applied at that moment
+    (see ``create_project_from_session``). Only the session owner may set them.
+    """
+    engine = get_engine()
+    session = engine.session_manager.index.get(req.session_id)
+    if session is None or session.user_id != user_id:
+        raise HTTPException(404, "会话不存在")
+    valid = _valid_member_ids(req.user_ids, user_id)
+    get_agent_board_store().set_pending_members(req.session_id, valid)
+    return {"ok": True, "pending_member_count": len(valid)}
 
 
 def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardProject:
@@ -615,9 +786,10 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
         raise HTTPException(404, "会话不存在")
 
     store = get_agent_board_store()
-    existing = store.get_by_session_for_user(session_id, user_id)
-    if existing is not None:
-        return existing
+    # 成员感知：会话所属项目，只要请求者是项目成员即可（不限创建者）
+    project = store.get_by_session(session_id)
+    if project is not None and store.is_member(project.id, user_id):
+        return project
     raise HTTPException(404, "当前会话尚未创建项目")
 
 
@@ -662,6 +834,7 @@ async def create_project(
             enable_thinking=str(form.get("enable_thinking") or "").lower() == "true"
             if form.get("enable_thinking") is not None
             else None,
+            member_user_ids=_parse_member_ids_form(form.get("member_user_ids")),
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
@@ -746,6 +919,7 @@ async def create_project(
             create_mode=req.create_mode,
             runtime_type=runtime.runtime_type,
             daemon_id=runtime.daemon_id,
+            member_user_ids=_valid_member_ids(req.member_user_ids, user_id),
         )
     except Exception as exc:
         if runtime.runtime_type == "daemon":
@@ -1076,6 +1250,9 @@ async def create_project_from_session(
                     current_root,
                     target_root,
                 )
+        pending_members = _valid_member_ids(
+            store.take_pending_members(req.session_id), user_id
+        )
         project = store.create(
             user_id=user_id,
             name=project_name or session.intent or "新建项目",
@@ -1084,6 +1261,7 @@ async def create_project_from_session(
             create_mode="local",
             runtime_type=runtime.runtime_type,
             daemon_id=runtime.daemon_id,
+            member_user_ids=pending_members,
         )
         store.add_session(
             project_id=project.id,
@@ -1317,10 +1495,10 @@ async def update_project(
     user_id: str = Depends(get_current_user_id),
 ):
     store = get_agent_board_store()
-    existing = store.get_for_user(project_id, user_id)
+    existing = store.get_for_member(project_id, user_id)
     if not existing:
         raise HTTPException(404, "项目不存在")
-    project = store.update_for_user(
+    project = store.update_fields(
         project_id,
         user_id,
         name=req.name,
@@ -1387,7 +1565,10 @@ async def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
         }
         for session in sessions
         if not session.is_headless
-        and store.get_by_session_for_user(session.id, user_id) is None
+        # 只要会话挂在任意项目下就不是草稿。多人协作里成员会在别人拥有的项目里
+        # 开会话，这里必须用 get_by_session（不限 owner），否则成员自己的项目会话
+        # 会被误判成草稿、同时出现在项目列表和草稿区。
+        and store.get_by_session(session.id) is None
     ]
 
 
@@ -1406,6 +1587,15 @@ async def list_project_sessions(
     _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     engine = get_engine()
+    user_db = get_user_db()
+    name_cache: dict[str, tuple[str | None, str | None]] = {}
+
+    def names(uid: str) -> tuple[str | None, str | None]:
+        if uid not in name_cache:
+            u = user_db.get_by_id(uid)
+            name_cache[uid] = (u.username, u.display_name) if u else (None, None)
+        return name_cache[uid]
+
     result = []
     for session in store.list_sessions(project_id):
         data = asdict(session)
@@ -1413,6 +1603,23 @@ async def list_project_sessions(
         intent = (linked_session.intent or "").strip() if linked_session else ""
         if intent:
             data["label"] = intent
+        workspace_path = linked_session.workspace_path if linked_session else None
+        data["workspace_mode"] = (
+            "git_worktree"
+            if workspace_path
+            and workspace_path.startswith(
+                f"/root/.blade/worktrees/{project_id}/sessions/"
+            )
+            else "shared_workspace"
+        )
+        data["is_headless"] = bool(linked_session.is_headless) if linked_session else False
+        bound_task = store.get_task_by_session(session.session_id)
+        data["board_task_id"] = bound_task.id if bound_task is not None else None
+        owner_id = linked_session.user_id if linked_session else None
+        data["owner_user_id"] = owner_id
+        username, display_name = names(owner_id) if owner_id is not None else (None, None)
+        data["owner_username"] = username
+        data["owner_display_name"] = display_name
         result.append(data)
     return result
 
@@ -1609,6 +1816,45 @@ def _require_project_session(session_id: str, project_id: int, user_id: str) -> 
         raise HTTPException(409, "session 不属于当前软件工厂项目")
 
 
+def _require_linked_project_session(session_id: str, project_id: int) -> None:
+    linked_project = get_agent_board_store().get_by_session(session_id)
+    if linked_project is None or linked_project.id != project_id:
+        raise HTTPException(409, "session 不属于当前软件工厂项目")
+
+
+def _task_origin_user_id(task: AgentBoardTask) -> str | None:
+    origin_session_id = (task.origin_session_id or "").strip()
+    if not origin_session_id:
+        return None
+    session = get_engine().session_manager.index.get(origin_session_id)
+    return session.user_id if session else None
+
+
+def _task_assignee_user_id(task: AgentBoardTask) -> str | None:
+    if task.assignee_type != "user":
+        return None
+    assignee_user_id = (task.assignee_user_id or "").strip()
+    if assignee_user_id:
+        return assignee_user_id
+    assignee_name = (task.assignee_name or "").strip()
+    if not assignee_name:
+        return None
+    user = get_user_db().get_by_username(assignee_name)
+    return user.id if user else None
+
+
+def _require_task_update_actor(task: AgentBoardTask, user_id: str) -> None:
+    allowed_user_ids = {
+        value
+        for value in (_task_origin_user_id(task), _task_assignee_user_id(task))
+        if value
+    }
+    if not allowed_user_ids:
+        return
+    if user_id not in allowed_user_ids:
+        raise HTTPException(403, "只有任务派发人或被指派人可以更新任务")
+
+
 @router.post("/projects/{project_id}/board-tasks/{task_id}/comments")
 async def add_board_task_comment(
     project_id: int,
@@ -1744,6 +1990,7 @@ class CreateBoardTaskRequest(BaseModel):
     description: str = ""
     assignee_type: str = "user"
     assignee_name: str = ""
+    assignee_user_id: str | None = None  # UI 直选成员时传；CLI 走 assignee_name(username)
     agent_config_id: int | None = None
     solution_id: str | None = None
     biz_role_id: str | None = None
@@ -1756,6 +2003,7 @@ class UpdateBoardTaskRequest(BaseModel):
     status: AgentBoardTaskStatus | None = None
     assignee_type: str | None = None
     assignee_name: str | None = None
+    assignee_user_id: str | None = None
     agent_config_id: int | None = None
     clear_agent_config_id: bool = False
     solution_id: str | None = None
@@ -1763,6 +2011,35 @@ class UpdateBoardTaskRequest(BaseModel):
     biz_role_id: str | None = None
     clear_biz_role_id: bool = False
     origin_session_id: str | None = None
+
+
+def _resolve_assignee_user(
+    project_id: int, explicit_id: str | None, assignee_name: str
+) -> tuple[str | None, str]:
+    """Resolve the structured assignee user for a ``user`` task (weak link).
+
+    Returns ``(assignee_user_id, assignee_name)``. An explicit id (from the UI
+    member picker) or a username in ``assignee_name`` (from ``blade kanban
+    --human``) is resolved to a real user and must be a project member. Free
+    text that matches no user is kept as a plain label with no structured id.
+    """
+    store = get_agent_board_store()
+    user_db = get_user_db()
+    if explicit_id:
+        user = user_db.get_by_id(explicit_id)
+        if user is None:
+            raise HTTPException(404, "指派用户不存在")
+        if not store.is_member(project_id, explicit_id):
+            raise HTTPException(400, "指派用户不是项目成员")
+        return explicit_id, (assignee_name.strip() or user.username)
+    name = assignee_name.strip()
+    if name:
+        user = user_db.get_by_username(name)
+        if user is not None:
+            if not store.is_member(project_id, user.id):
+                raise HTTPException(400, f"用户 {name} 不是项目成员")
+            return user.id, user.username
+    return None, name
 
 
 @router.get("/projects/{project_id}/board-tasks")
@@ -1786,6 +2063,81 @@ async def get_board_task(
     if not task:
         raise HTTPException(404, "任务不存在")
     return _task_payload(task)
+
+
+def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | None]:
+    solution_id = (task.solution_id or "").strip() or None
+    if solution_id is None:
+        return None, None
+    return solution_id, (task.biz_role_id or "").strip() or None
+
+
+@router.post("/projects/{project_id}/board-tasks/{task_id}/start")
+async def start_board_task(
+    project_id: int,
+    task_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Any member starts (or takes over) a user-assigned task.
+
+    Weak association: the assignee is only a hint — any member may start the
+    task. Creates an interactive session owned by the caller in their own
+    workspace, records it as the task's active session (``task.session_id``)
+    and moves the task to running. User tasks have no agent task_run; the
+    session pointer alone drives the session↔task link.
+    """
+    project = _get_project_or_404(project_id, user_id)  # member gate only
+    store = get_agent_board_store()
+    task = store.get_task(task_id, project_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    if task.assignee_type == "agent":
+        raise HTTPException(400, "智能体任务由系统自动执行，无需手动发起")
+
+    engine = get_engine()
+    solution_id, biz_role_id = _task_execution_solution(task)
+    solution_id = solution_id or APP_DEV_SOLUTION_ID
+    biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
+    runtime = project_runtime(project_id, user_id)
+
+    def _bind_runtime(session_id: str, _workspace: Path) -> None:
+        bind_session_runtime_record(session_id, runtime)
+
+    try:
+        session_id = engine.create_session(
+            # 人认领的会话默认标题直接用任务标题（不加"看板任务 -"前缀）；
+            # 侧栏已有 #任务id 的 label 标识它来自看板。
+            intent=task.title,
+            user_id=user_id,
+            solution_id=solution_id,
+            biz_role_id=biz_role_id,
+            model=resolve_bootstrap_model(user_id),
+            is_headless=False,
+            pre_init_hook=_ensure_user_sandbox_ports,
+            pre_workspace_hook=_bind_runtime,
+            workspace_path=project.workspace_path,
+            materialize_workspace=runtime.runtime_type != "daemon",
+        )
+    except SandboxPortPoolExhausted as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+    store.add_session(
+        project_id=project_id,
+        session_id=session_id,
+        session_type="agent_board_task",
+        label=task.title,
+        solution_id=solution_id,
+        biz_role_id=biz_role_id,
+    )
+    updated = store.update_task(
+        task_id,
+        project_id,
+        session_id=session_id,
+        status=AgentBoardTaskStatus.RUNNING,
+    )
+    if updated is not None:
+        await emit_board_task_changed(project_id, updated, "updated")
+    return {"session_id": session_id, "task": _task_payload(updated or task)}
 
 
 @router.post("/projects/{project_id}/board-tasks")
@@ -1812,9 +2164,14 @@ async def create_board_task(
                 return proxied
     store = get_agent_board_store()
     assignee_name = req.assignee_name.strip()
+    assignee_user_id: str | None = None
     agent_config_id = None
     solution_id = ""
     biz_role_id = ""
+    if req.assignee_type == "user":
+        assignee_user_id, assignee_name = _resolve_assignee_user(
+            project_id, req.assignee_user_id, assignee_name
+        )
     if req.assignee_type == "agent":
         assignee_name = assignee_name or "default"
         agent_config_id = req.agent_config_id
@@ -1843,6 +2200,7 @@ async def create_board_task(
         status=AgentBoardTaskStatus.TODO,
         assignee_type=req.assignee_type,
         assignee_name=assignee_name,
+        assignee_user_id=assignee_user_id,
         agent_config_id=agent_config_id,
         session_id=None,
         solution_id=solution_id,
@@ -1872,6 +2230,7 @@ async def update_board_task(
     current_task = store.get_task(task_id, project_id)
     if not current_task:
         raise HTTPException(404, "任务不存在")
+    _require_task_update_actor(current_task, user_id)
 
     payload = req.model_dump(exclude_unset=True)
     assignee_type = payload.get("assignee_type")
@@ -1978,8 +2337,12 @@ async def update_board_task(
         if "origin_session_id" in payload
         else (current_task.origin_session_id or "")
     )
-    if raw_origin:
-        _require_project_session(raw_origin, project_id, user_id)
+    will_keep_origin = not (assignment_changed and target_assignee_type == "user")
+    if raw_origin and will_keep_origin:
+        if "origin_session_id" in payload:
+            _require_project_session(raw_origin, project_id, user_id)
+        else:
+            _require_linked_project_session(raw_origin, project_id)
         if (
             "origin_session_id" in payload
             and not assignment_changed
@@ -2004,8 +2367,12 @@ async def update_board_task(
             updates["origin_session_id"] = origin_session_id
 
     if assignee_type == "user":
+        resolved_user_id, resolved_name = _resolve_assignee_user(
+            project_id, req.assignee_user_id, (req.assignee_name or "").strip()
+        )
         updates["assignee_type"] = "user"
-        updates["assignee_name"] = requested_assignee_name
+        updates["assignee_name"] = resolved_name
+        updates["assignee_user_id"] = resolved_user_id
         updates["agent_config_id"] = None
         updates["session_id"] = None
         updates["origin_session_id"] = None
@@ -2031,6 +2398,7 @@ async def update_board_task(
             assignee_name = config.agent_key
         updates["assignee_type"] = "agent"
         updates["assignee_name"] = assignee_name
+        updates["assignee_user_id"] = None
         updates["agent_config_id"] = agent_config_id
         if new_agent_assignment:
             updates["session_id"] = None
@@ -2092,6 +2460,16 @@ async def update_board_task(
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "updated")
+    # 人工/CLI 把任务状态更新到 review/done 时，通知来源对话（主对话）——
+    # 补齐智能体 headless 完成才通知的空白，让人认领的任务完成也能回传。
+    if (
+        task.status in (AgentBoardTaskStatus.REVIEW, AgentBoardTaskStatus.DONE)
+        and current_task.status != task.status
+    ):
+        asyncio.create_task(
+            notify_origin_session(task, exclude_session_id=task.session_id),
+            name=f"board-notify:{task.id}",
+        )
     return _task_payload(task)
 
 

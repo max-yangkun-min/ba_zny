@@ -14,7 +14,12 @@ from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.solutions import Solution
-from blade_agent.server.deps import get_engine, get_session_runtime_index, get_user_db
+from blade_agent.server.deps import (
+    get_agent_board_store_optional,
+    get_engine,
+    get_session_runtime_index,
+    get_user_db,
+)
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
@@ -342,9 +347,26 @@ def _get_owned_session(engine, session_id: str, user_id: str):
     return session
 
 
+def _is_session_project_member(session_id: str, user_id: str) -> bool:
+    """True if ``session_id`` belongs to a project the user is a member of.
+
+    Enables project-scoped read-only collaboration: any member may read a
+    session owned by another member. Write access is never granted here.
+    """
+    store = get_agent_board_store_optional()
+    if store is None:
+        return False
+    project = store.get_by_session(session_id)
+    if project is None:
+        return False
+    return store.is_member(project.id, user_id)
+
+
 def _get_readable_session(engine, session_id: str, user_id: str):
     session = _get_session_or_404(engine, session_id)
     if session.user_id == user_id or session.shared:
+        return session
+    if _is_session_project_member(session_id, user_id):
         return session
     raise HTTPException(403, "Access denied")
 

@@ -93,7 +93,7 @@ def default_project_runtime(user_id: str) -> ProjectRuntime:
 
 def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
     store = get_agent_board_store()
-    project = store.get_for_user(project_id, user_id)
+    project = store.get_for_member(project_id, user_id)
     if project is None:
         raise HTTPException(404, "项目不存在")
     binding = store.get_runtime(project_id)

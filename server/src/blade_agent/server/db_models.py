@@ -30,6 +30,7 @@ class AuthUser(Base):
     password_hash = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
     avatar_url = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+    display_name = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
 
 
 class DaemonInstanceRow(Base):

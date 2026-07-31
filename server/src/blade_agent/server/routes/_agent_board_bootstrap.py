@@ -116,13 +116,13 @@ async def start_project_bootstrap(
                         "session_id": session_id,
                         "intent": generated_title,
                     }
-                    fresh_project = store.get_for_user(project.id, user_id)
+                    fresh_project = store.get_for_member(project.id, user_id)
                     if (
                         auto_name
                         and fresh_project is not None
                         and fresh_project.name == project.name
                     ):
-                        renamed_project = store.update_for_user(
+                        renamed_project = store.update_fields(
                             project.id, user_id, name=generated_title
                         )
                         if renamed_project is not None:

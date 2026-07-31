@@ -24,6 +24,8 @@ interface CenterPanelProps {
   scrollToEntryKey?: string | null
   emptyState?: ReactNode
   chatClassNames?: ChatViewClassNames
+  initialDraft?: string
+  initialDraftKey?: string
 }
 
 export function CenterPanel({
@@ -38,6 +40,8 @@ export function CenterPanel({
   scrollToEntryKey,
   emptyState,
   chatClassNames,
+  initialDraft,
+  initialDraftKey,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -104,6 +108,8 @@ export function CenterPanel({
         composerBanner={composerBanner}
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
+        initialDraft={initialDraft}
+        initialDraftKey={initialDraftKey}
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}

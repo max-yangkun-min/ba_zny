@@ -62,7 +62,10 @@ from blade_agent.server.routes._agent_board_task_runs import (
 )
 from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
-from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
+from blade_agent.server.routes.sessions_helpers import (
+    _is_session_project_member,
+    ensure_session_user_home,
+)
 from blade_agent.server.socket_schemas import (
     ChatAppend,
     ChatCompact,
@@ -424,6 +427,11 @@ async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, ses
     if session.user_id == user_id:
         return "owner"
     if session.shared:
+        return "viewer"
+    # Project-scoped collaboration: any member reads other members' sessions
+    # read-only. "viewer" grants subscribe/receive; it never grants chat:send,
+    # which is gated separately by _require_session_owner.
+    if _is_session_project_member(session_id, user_id):
         return "viewer"
     return None
 

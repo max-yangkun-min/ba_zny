@@ -21,6 +21,8 @@ import {
   Monitor,
   PanelRightOpen,
   Upload,
+  UserCheck,
+  Users,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -139,10 +141,12 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   files: FileText,
   "vibe-preview": Monitor,
   board: Clock3,
+  "my-tasks": UserCheck,
   "vibe-access": Link2,
   git: GitPullRequest,
   "git-history": History,
   browser: Globe,
+  members: Users,
 }
 
 function WorkspaceTabBar({
@@ -200,6 +204,7 @@ export function RightPanel({
   workspaceInitialTab,
   workspaceTabActivationId = 0,
   projectMessageContext,
+  onManualTabChange,
 }: {
   extraTabs?: ExtraTab[]
   showAppDevBoard?: boolean
@@ -209,6 +214,8 @@ export function RightPanel({
   workspaceInitialTab?: string
   workspaceTabActivationId?: number
   projectMessageContext?: ProjectMessageContext | null
+  // 用户手动点右侧页签时回调（自动跳转不触发），用于把页签写进 URL 以便刷新恢复。
+  onManualTabChange?: (tabId: string) => void
 } = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
@@ -259,8 +266,15 @@ export function RightPanel({
         }
       }
       setTabState(next)
+      onManualTabChange?.(next)
     },
-    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setRightPanelAutoJump, setTabState],
+    [
+      activateLatestUnreadArtifact,
+      clearRightPanelTabUnread,
+      setRightPanelAutoJump,
+      setTabState,
+      onManualTabChange,
+    ],
   )
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
@@ -441,7 +455,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "files", "board", "git", "git-history", "browser"]
+    return ["vibe-preview", "files", "board", "my-tasks", "git", "git-history", "members", "browser"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, workspaceMode])

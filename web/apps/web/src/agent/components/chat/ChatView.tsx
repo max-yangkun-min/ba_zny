@@ -28,6 +28,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   composerBanner?: ReactNode
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
+  initialDraft?: string
+  initialDraftKey?: string
 }
 
 export function ChatView({
@@ -44,6 +46,8 @@ export function ChatView({
   composerBanner,
   scrollToStartKey,
   scrollToEntryKey,
+  initialDraft,
+  initialDraftKey,
   classNames,
   components,
   renderers,
@@ -179,6 +183,8 @@ export function ChatView({
           onDoubleEscape={onDoubleEscape}
           composerHint={composerHint}
           statusBarAddon={composerBanner}
+          initialDraft={initialDraft}
+          initialDraftKey={initialDraftKey}
         />
       )}
     </div>

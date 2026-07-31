@@ -37,6 +37,7 @@ def ensure_sqlite_legacy_columns(db_path: Path) -> None:
             ("origin_session_id", "TEXT DEFAULT NULL"),
             ("execution_json", "TEXT NOT NULL DEFAULT '{}'"),
             ("active_run_id", "INTEGER DEFAULT NULL"),
+            ("assignee_user_id", "TEXT DEFAULT NULL"),
         )
         for name, definition in additions:
             if name not in task_columns:

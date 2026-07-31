@@ -589,11 +589,13 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
         def add_session(self, **_kwargs: object) -> None:
             return None
 
-        def get_for_user(self, project_id: int, user_id: str) -> AgentBoardProject:
+        def get_for_member(
+            self, project_id: int, user_id: str
+        ) -> AgentBoardProject:
             assert (project_id, user_id) == (42, "u1")
             return _project()
 
-        def update_for_user(
+        def update_fields(
             self, project_id: int, user_id: str, *, name: str
         ) -> AgentBoardProject:
             renamed_projects.append((project_id, user_id, name))

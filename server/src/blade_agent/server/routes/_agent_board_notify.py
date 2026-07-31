@@ -150,16 +150,17 @@ async def notify_origin_session(
     project = store.get(task.project_id)
     if project is None:
         return
-    owner_user_id = project.user_id
 
     engine = get_engine()
 
     target_sid = task.origin_session_id
     if target_sid and target_sid != exclude_session_id:
         target_session = engine.session_manager.index.get(target_sid)
+        # 成员感知：来源会话属于任意项目成员即可通知（不再限项目创建者）；
+        # headless 会话不作为通知目标。
         if (
             target_session is None
-            or target_session.user_id != owner_user_id
+            or not store.is_member(project.id, target_session.user_id)
             or target_session.is_headless
         ):
             target_sid = None

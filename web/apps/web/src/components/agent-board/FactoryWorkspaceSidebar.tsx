@@ -1,4 +1,4 @@
-import { apiFetchResponse, appDevTemplatesApi, useSessionStore } from "@/agent"
+import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { useQueries, useQuery } from "@tanstack/react-query"
@@ -39,6 +39,11 @@ export interface SidebarSession {
   label: string
   biz_role_id: string
   created_at: string
+  is_headless?: boolean
+  board_task_id?: number | null
+  owner_user_id?: string | null
+  owner_username?: string | null
+  owner_display_name?: string | null
 }
 
 interface FactoryWorkspaceSidebarProps {
@@ -78,8 +83,10 @@ function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
 
-function sessionIsVisible(session: SidebarSession) {
-  return session.session_type !== "agent_board_task"
+function sessionIsVisible(_session: SidebarSession) {
+  // 多用户协作：看板任务触发的会话也要显示在对话列表里（不再隐藏
+  // agent_board_task），让所有成员看到全部协作动态。
+  return true
 }
 
 export function FactoryWorkspaceSidebar({
@@ -98,11 +105,16 @@ export function FactoryWorkspaceSidebar({
 }: FactoryWorkspaceSidebarProps) {
   const [, navigate] = useLocation()
   const storeSessions = useSessionStore((state) => state.sessions)
+  const currentUserId = useAuthStore((state) => state.user?.id)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(
     () => new Set(currentProject ? [currentProject.id] : []),
   )
   const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [favoritesOnly, setFavoritesOnly] = useState(false)
+  // 每个项目下默认只显示本人会话，其他成员会话折叠；集合内的项目展开全部
+  const [showAllSessionProjectIds, setShowAllSessionProjectIds] = useState<Set<number>>(
+    () => new Set(),
+  )
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
@@ -194,6 +206,10 @@ export function FactoryWorkspaceSidebar({
     return intent || session.label || "新对话"
   }
 
+  // 本人会话：无拥有者信息（老会话）或拥有者就是当前用户
+  const isOwnSession = (session: SidebarSession) =>
+    !session.owner_user_id || session.owner_user_id === currentUserId
+
   const visibleProjects = favoritesOnly
     ? projects.filter((project) => project.is_favorite)
     : projects
@@ -245,6 +261,94 @@ export function FactoryWorkspaceSidebar({
     } finally {
       setCreatingProjectId(null)
     }
+  }
+
+  const renderSessionRow = (project: SidebarProject, session: SidebarSession) => {
+    const active = project.id === currentProject?.id && session.session_id === activeSessionId
+    return (
+      <div key={session.session_id} className="group/session flex items-center rounded-md">
+        {editingSessionId === session.session_id ? (
+          <input
+            // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
+            autoFocus
+            value={sessionTitleDraft}
+            disabled={sessionTitleSaving}
+            onChange={(event) => setSessionTitleDraft(event.target.value)}
+            onBlur={() => setEditingSessionId(null)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault()
+                void saveSessionTitle()
+              }
+              if (event.key === "Escape") {
+                event.preventDefault()
+                setEditingSessionId(null)
+              }
+            }}
+            className="mx-1 h-7 min-w-0 flex-1 rounded-md border border-sidebar-border bg-[hsl(var(--background))] px-2 text-[11px] outline-none focus:border-[hsl(var(--ring))]"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSelectSession(project.id, session.session_id)}
+            className="flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2 text-left"
+          >
+            <MessageSquare size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+            <span
+              className={`min-w-0 flex-1 truncate rounded-md px-2 py-0.5 text-[12px] leading-5 ${
+                active
+                  ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] group-hover/session:bg-sidebar-item-hover group-hover/session:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              {getSessionTitle(session)}
+            </span>
+            {session.board_task_id != null ? (
+              <span
+                className="shrink-0 rounded-full border border-[#2f6df6]/30 bg-[#eaf1ff] px-1 py-0.5 text-[8px] font-medium text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]"
+                title={`看板任务 #${session.board_task_id}`}
+              >
+                #{session.board_task_id}
+              </span>
+            ) : null}
+            {session.owner_user_id && session.owner_user_id !== currentUserId
+              ? (() => {
+                  const ownerName =
+                    session.owner_display_name?.trim() || session.owner_username || "他人"
+                  return (
+                    <span
+                      className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-1 py-0.5 text-[8px] text-[hsl(var(--muted-foreground))]"
+                      title={`会话拥有者：${ownerName}`}
+                    >
+                      {Array.from(ownerName).length > 3
+                        ? `${Array.from(ownerName).slice(0, 3).join("")}…`
+                        : ownerName}
+                    </span>
+                  )
+                })()
+              : null}
+          </button>
+        )}
+        <div className="mr-1 flex items-center opacity-0 transition-opacity group-hover/session:opacity-100 focus-within:opacity-100">
+          <button
+            type="button"
+            onClick={() => beginRenameSession(project.id, session)}
+            className="grid h-6 w-6 place-items-center rounded hover:bg-sidebar-item-active"
+            title="修改对话名称"
+          >
+            <Pencil size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRemoveSession(project.id, session.session_id)}
+            className="grid h-6 w-6 place-items-center rounded hover:bg-red-50 hover:text-red-600"
+            title="从项目中移除"
+          >
+            <Trash2 size={11} />
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -360,6 +464,13 @@ export function FactoryWorkspaceSidebar({
           {visibleProjects.map((project, projectIndex) => {
             const expanded = expandedProjectIds.has(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
+            const showAllSessions = showAllSessionProjectIds.has(project.id)
+            const ownSessions = sessions.filter(isOwnSession)
+            const otherSessions = sessions.filter((item) => !isOwnSession(item))
+            // 折叠时仍保留当前选中的他人会话（可能是正在只读查看的会话）
+            const shownOtherSessions = showAllSessions
+              ? otherSessions
+              : otherSessions.filter((item) => item.session_id === activeSessionId)
             return (
               <div key={project.id}>
                 <div className="group/project flex items-center rounded-lg hover:bg-sidebar-item-hover">
@@ -424,80 +535,36 @@ export function FactoryWorkspaceSidebar({
 
                 {!collapsed && expanded ? (
                   <div className="ml-[22px] border-l border-sidebar-border pl-3">
-                    {sessions.length > 0 ? sessions.map((session) => {
-                      const active = project.id === currentProject?.id && session.session_id === activeSessionId
-                      return (
-                        <div
-                          key={session.session_id}
-                          className="group/session flex items-center rounded-md"
-                        >
-                          {editingSessionId === session.session_id ? (
-                            <input
-                              // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
-                              autoFocus
-                              value={sessionTitleDraft}
-                              disabled={sessionTitleSaving}
-                              onChange={(event) => setSessionTitleDraft(event.target.value)}
-                              onBlur={() => setEditingSessionId(null)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter") {
-                                  event.preventDefault()
-                                  void saveSessionTitle()
-                                }
-                                if (event.key === "Escape") {
-                                  event.preventDefault()
-                                  setEditingSessionId(null)
-                                }
-                              }}
-                              className="mx-1 h-7 min-w-0 flex-1 rounded-md border border-sidebar-border bg-[hsl(var(--background))] px-2 text-[11px] outline-none focus:border-[hsl(var(--ring))]"
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onSelectSession(project.id, session.session_id)}
-                              className="flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2 text-left"
-                            >
-                              <MessageSquare size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-                              <span
-                                className={`min-w-0 flex-1 truncate rounded-md px-2 py-0.5 text-[12px] leading-5 ${
-                                  active
-                                    ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
-                                    : "text-[hsl(var(--muted-foreground))] group-hover/session:bg-sidebar-item-hover group-hover/session:text-[hsl(var(--foreground))]"
-                                }`}
-                              >
-                                {getSessionTitle(session)}
-                              </span>
-                            </button>
-                          )}
-                          <div className="mr-1 flex items-center opacity-0 transition-opacity group-hover/session:opacity-100 focus-within:opacity-100">
-                            <button
-                              type="button"
-                              onClick={() => beginRenameSession(project.id, session)}
-                              className="grid h-6 w-6 place-items-center rounded hover:bg-sidebar-item-active"
-                              title="修改对话名称"
-                            >
-                              <Pencil size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const confirmed = window.confirm(
-                                  `删除对话「${getSessionTitle(session)}」后不能恢复，项目文件不受影响。确认删除吗？`,
-                                )
-                                if (!confirmed) return
-                                onRemoveSession(project.id, session.session_id)
-                              }}
-                              className="grid h-6 w-6 place-items-center rounded hover:bg-red-50 hover:text-red-600"
-                              title="删除对话"
-                            >
-                              <Trash2 size={11} />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    }) : (
+                    {ownSessions.map((session) => renderSessionRow(project, session))}
+                    {otherSessions.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowAllSessionProjectIds((current) => {
+                            const next = new Set(current)
+                            if (next.has(project.id)) next.delete(project.id)
+                            else next.add(project.id)
+                            return next
+                          })
+                        }
+                        className="flex h-7 w-full items-center gap-1 rounded-md px-2 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                      >
+                        {showAllSessions ? (
+                          <ChevronDown size={12} className="shrink-0" />
+                        ) : (
+                          <ChevronRight size={12} className="shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {showAllSessions
+                            ? "折叠其他人会话"
+                            : `展开其他人会话（${otherSessions.length}）`}
+                        </span>
+                      </button>
+                    ) : null}
+                    {shownOtherSessions.map((session) => renderSessionRow(project, session))}
+                    {sessions.length === 0 ? (
                       <p className="px-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">暂无对话</p>
-                    )}
+                    ) : null}
                   </div>
                 ) : null}
               </div>

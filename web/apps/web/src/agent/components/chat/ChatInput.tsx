@@ -181,6 +181,9 @@ interface Props {
   composerHint?: ReactNode
   /** Optional compact status rendered beside the background-task pill. */
   statusBarAddon?: ReactNode
+  /** Optional one-shot draft text used when the composer first mounts. */
+  initialDraft?: string
+  initialDraftKey?: string
 }
 
 interface EditorJSON {
@@ -1033,9 +1036,12 @@ export function ChatInput({
   onDoubleEscape,
   composerHint,
   statusBarAddon,
+  initialDraft,
+  initialDraftKey,
 }: Props) {
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
-  const [input, setInputInternal] = useState(externalDraft?.value ?? "")
+  const initialInput = externalDraft?.value ?? initialDraft ?? ""
+  const [input, setInputInternal] = useState(initialInput)
   // Mirror every setInput into the optional external channel so the caller
   // (e.g. ship-attack's chat-draft-store) can persist the draft across view
   // switches. The internal useState stays the source of truth for tiptap.
@@ -1060,6 +1066,7 @@ export function ChatInput({
   const externalDraftValue = externalDraft?.value
   const inputRef = useRef(input)
   inputRef.current = input
+  const appliedInitialDraftKeyRef = useRef<string | null>(null)
   useEffect(() => {
     if (externalDraftValue == null) return
     // inputRef 读当前 internal 值；updater callback 里做 diff 是 render-phase
@@ -1071,6 +1078,17 @@ export function ChatInput({
     }
     setInputInternal(externalDraftValue)
   }, [externalDraftValue])
+  useEffect(() => {
+    const key = initialDraftKey ?? initialDraft ?? ""
+    if (!initialDraft || !key || appliedInitialDraftKeyRef.current === key) return
+    if (inputRef.current.trim()) {
+      appliedInitialDraftKeyRef.current = key
+      return
+    }
+    replaceEditorText(editorRef.current, initialDraft)
+    setInput(initialDraft)
+    appliedInitialDraftKeyRef.current = key
+  }, [initialDraft, initialDraftKey, setInput])
 
   const [composerAttachments, setComposerAttachmentsInternal] = useState<ComposerAttachment[]>(
     externalAttachments?.value ?? [],
@@ -1436,7 +1454,7 @@ export function ChatInput({
         },
       }),
     ],
-    content: "",
+    content: buildPlainTextDocument(initialInput),
     onCreate: ({ editor: editorInstance }) => {
       editorRef.current = editorInstance
       syncEditorState(editorInstance)

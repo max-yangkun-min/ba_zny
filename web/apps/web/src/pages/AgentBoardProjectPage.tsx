@@ -22,6 +22,7 @@ import {
   apiFetchResponse,
   getSocket,
   sessionsApi,
+  useAuthStore,
   useChatStore,
   useConnectionStore,
   useSessionStore,
@@ -34,6 +35,9 @@ import {
 } from "@/agent"
 import type { PublishedApp } from "@/agent"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { ProjectMembersPanel } from "@/components/agent-board/ProjectMembers"
+import { MyTodosView } from "@/components/agent-board/MyTodosView"
+import { ProjectTasksView } from "@/components/agent-board/ProjectTasksView"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
   ArrowUpRight,
@@ -55,6 +59,7 @@ import {
   Plus,
   Rocket,
   Save,
+  Users,
   X,
 } from "lucide-react"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -108,6 +113,11 @@ interface AgentBoardSession {
   solution_id: string
   biz_role_id: string
   created_at: string
+  is_headless?: boolean
+  board_task_id?: number | null
+  owner_user_id?: string | null
+  owner_username?: string | null
+  owner_display_name?: string | null
 }
 
 interface AgentBoardBoardTask {
@@ -118,8 +128,11 @@ interface AgentBoardBoardTask {
   status: string
   assignee_type: "user" | "agent"
   assignee_name: string
+  assignee_user_id: string | null
+  origin_owner_user_id: string | null
   agent_config_id: number | null
   session_id: string | null
+  origin_session_id: string | null
   solution_id: string | null
   biz_role_id: string | null
   session_intent?: string
@@ -333,6 +346,8 @@ export function AgentBoardProjectPage() {
   const [, paramsProjectGit] = useRoute("/p/:projectId/git")
   const [, paramsProjectFiles] = useRoute("/p/:projectId/files")
   const [, paramsProjectPublish] = useRoute("/p/:projectId/publish")
+  const [, paramsProjectMembers] = useRoute("/p/:projectId/members")
+  const [, paramsProjectMyTodos] = useRoute("/p/:projectId/my-todos")
   const [, paramsProjectHome] = useRoute("/p/:projectId")
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
@@ -345,6 +360,8 @@ export function AgentBoardProjectPage() {
     paramsProjectGit?.projectId ??
     paramsProjectFiles?.projectId ??
     paramsProjectPublish?.projectId ??
+    paramsProjectMembers?.projectId ??
+    paramsProjectMyTodos?.projectId ??
     paramsProjectHome?.projectId ??
     ""
   const activeTab: TabKey = paramsProjectTask || paramsProjectTasks
@@ -357,12 +374,49 @@ export function AgentBoardProjectPage() {
           ? "publish"
           : "chat"
   const urlSessionId = paramsProjectChatSession?.sessionId ?? null
-  const routeTaskId = paramsProjectTask?.taskId ? Number(paramsProjectTask.taskId) : null
+  // /tasks/<段> 既可能是 4 个 tab 关键字，也可能是数字任务 id（任务详情）。
+  const TASK_TAB_KEYS = ["tree", "types", "time-line", "my-todos"] as const
+  const taskSegment = paramsProjectTask?.taskId ?? ""
+  const isTaskTabKeyword = (TASK_TAB_KEYS as readonly string[]).includes(taskSegment)
+  const tasksSubTab: (typeof TASK_TAB_KEYS)[number] | null = paramsProjectTasks
+    ? "types" // 裸 /tasks 默认状态看板
+    : isTaskTabKeyword
+      ? (taskSegment as (typeof TASK_TAB_KEYS)[number])
+      : null
+  const routeTaskId =
+    paramsProjectTask && !isTaskTabKeyword && /^\d+$/.test(taskSegment)
+      ? Number(taskSegment)
+      : null
   const searchParams = new URLSearchParams(search)
   const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
   const chatFocus = searchParams.get("focus") === "start" ? "start" : null
   const chatTurnId = searchParams.get("turn") || null
+  const draftFromUrl = searchParams.get("draft")?.trim() || ""
+  const [chatDraft, setChatDraft] = useState<{ sessionId: string; text: string } | null>(() =>
+    urlSessionId && draftFromUrl ? { sessionId: urlSessionId, text: draftFromUrl } : null,
+  )
+  useEffect(() => {
+    if (!draftFromUrl || !urlSessionId || typeof window === "undefined") return
+    setChatDraft({ sessionId: urlSessionId, text: draftFromUrl })
+    const nextParams = new URLSearchParams(window.location.search)
+    nextParams.delete("draft")
+    const nextSearch = nextParams.toString()
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`,
+    )
+  }, [draftFromUrl, urlSessionId])
+  const chatInitialDraft = chatDraft?.sessionId === urlSessionId ? chatDraft.text : ""
+  const chatInitialDraftKey = chatDraft?.sessionId === urlSessionId ? chatDraft.sessionId : undefined
   const isProjectHome = Boolean(paramsProjectHome)
+  const projectView: "members" | "my-todos" | "tasks" | null = paramsProjectMembers
+    ? "members"
+    : paramsProjectMyTodos
+      ? "my-todos"
+      : tasksSubTab
+        ? "tasks"
+        : null
 
   const projectQuery = useQuery({
     queryKey: ["agent-board", "project", projectId],
@@ -436,7 +490,9 @@ export function AgentBoardProjectPage() {
         ? "files"
         : activeTab === "publish"
           ? "vibe-preview"
-          : undefined
+          : activeTab === "chat"
+            ? searchParams.get("right_panel") || undefined
+            : undefined
   return (
     <div className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
       <ChatPanel
@@ -445,10 +501,14 @@ export function AgentBoardProjectPage() {
         urlSessionId={urlSessionId}
         focus={chatFocus}
         targetTurnId={chatTurnId}
+        initialChatDraft={chatInitialDraft}
+        initialChatDraftKey={chatInitialDraftKey}
         workspaceInitialTab={workspaceInitialTab}
         initialTaskId={routeTaskId}
         initialBoardView={initialBoardView}
         projectHome={isProjectHome}
+        projectView={projectView}
+        tasksSubTab={tasksSubTab}
         gitStatus={headerGit}
         gitStatusLoading={headerGitQuery.isLoading}
         gitStatusError={headerGitQuery.isError}
@@ -491,10 +551,13 @@ function ChatPanel({
   urlSessionId,
   focus,
   targetTurnId,
+  initialChatDraft,
+  initialChatDraftKey,
   workspaceInitialTab,
-  initialTaskId,
   initialBoardView,
   projectHome = false,
+  projectView = null,
+  tasksSubTab = null,
   gitStatus,
   gitStatusLoading = false,
   gitStatusError = false,
@@ -506,10 +569,14 @@ function ChatPanel({
   urlSessionId: string | null
   focus: "start" | null
   targetTurnId: string | null
+  initialChatDraft?: string
+  initialChatDraftKey?: string
   workspaceInitialTab?: string
   initialTaskId?: number | null
   initialBoardView?: "board" | "list"
   projectHome?: boolean
+  projectView?: "members" | "my-todos" | "tasks" | null
+  tasksSubTab?: "tree" | "types" | "time-line" | "my-todos" | null
   gitStatus?: AgentBoardGitStatus
   gitStatusLoading?: boolean
   gitStatusError?: boolean
@@ -518,8 +585,11 @@ function ChatPanel({
 }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
+  const currentUserId = useAuthStore((s) => s.user?.id)
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
+  // 点标题旁看板任务号 → 弹出该任务详情浮层（复用 AgentBoardPanel 的外部弹层）。
+  const [boardDialogTaskId, setBoardDialogTaskId] = useState<number | null>(null)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
   const [mobileOpeningSessionId, setMobileOpeningSessionId] = useState<string | null>(null)
@@ -616,8 +686,13 @@ function ChatPanel({
   }, [projectId, queryClient])
 
   const boardTasks = boardTasksQuery.data ?? []
+  // 只统计「本对话直接派生」且正在跑的智能体任务，不含项目内其它对话的任务。
   const runningAgentTaskCount = boardTasks.filter(
-    (task) => task.assignee_type === "agent" && task.status === "running",
+    (task) =>
+      task.assignee_type === "agent" &&
+      task.status === "running" &&
+      task.origin_session_id != null &&
+      task.origin_session_id === activeSessionId,
   ).length
   const [workspaceTabRequest, setWorkspaceTabRequest] = useState({
     tab: workspaceInitialTab,
@@ -630,6 +705,16 @@ function ChatPanel({
       activationId: current.activationId + 1,
     }))
   }, [workspaceInitialTab])
+  // 用户手动点右侧页签 → 写进 URL 的 right_panel 参数（replace，保留其它 query），
+  // 刷新时据此恢复；自动跳转不会触发这里，不影响 chat 动态切页签。
+  const handleRightPanelTabChange = useCallback(
+    (tabId: string) => {
+      const params = new URLSearchParams(window.location.search)
+      params.set("right_panel", tabId)
+      navigate(`${window.location.pathname}?${params.toString()}`, { replace: true })
+    },
+    [navigate],
+  )
   const taskBySessionId = useMemo(
     () =>
       Object.fromEntries(
@@ -641,16 +726,22 @@ function ChatPanel({
   )
   const sessions = useMemo(() => {
     const allSessions = sessionsQuery.data ?? []
-    const managerSessions = allSessions.filter(isManagerConversationSession)
-    const linkedWorkerSession = allSessions.find(
-      (session) => session.session_id === urlSessionId && isWorkerTaskSession(session),
+    // 默认显示所有"人发起"的会话（含人从看板任务发起的交互式会话）；只有智能体
+    // 自动跑的 headless 看板会话不进列表——除非正在查看它。
+    const visible = allSessions.filter(
+      (session) => isManagerConversationSession(session) || session.is_headless !== true,
     )
-    if (!linkedWorkerSession) return managerSessions
-    return [linkedWorkerSession, ...managerSessions]
+    const activeHidden = allSessions.find(
+      (session) => session.session_id === urlSessionId && !visible.includes(session),
+    )
+    return activeHidden ? [activeHidden, ...visible] : visible
   }, [sessionsQuery.data, urlSessionId])
-  const activeSession = projectHome
-    ? null
-    : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
+  // 项目首页与任务/成员/我的待办等项目级视图都不默认选中任何对话（避免选到
+  // 别人的会话显示奇怪）；只有真正的对话视图才在无指定会话时回落到第一个。
+  const activeSession =
+    projectHome || projectView !== null
+      ? null
+      : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
   useEffect(() => {
     if (mobileOpeningSessionId && activeSession?.session_id === mobileOpeningSessionId) {
       setMobileOpeningSessionId(null)
@@ -824,13 +915,14 @@ function ChatPanel({
             projectId={projectId}
             project={project}
             variant="compact"
-            initialTaskId={initialTaskId}
             initialView={initialBoardView}
-            routeBase={`/p/${projectId}/tasks`}
+            currentSessionId={activeSessionId}
           />
         ),
       })
     }
+    // 「指派给我」与「成员」已迁移到项目首页卡片（/p/:id/my-todos、/p/:id/members），
+    // 不再作为右侧面板 tab。
     if (project) {
       tabs.push({
         id: "git",
@@ -862,18 +954,30 @@ function ChatPanel({
       })
     }
     return tabs
-  }, [activeSession, boardTasks.length, initialBoardView, initialTaskId, projectId, project, runningAgentTaskCount, workspaceInitialTab])
+  }, [
+    activeSession,
+    activeSessionId,
+    boardTasks.length,
+    initialBoardView,
+    projectId,
+    project,
+    runningAgentTaskCount,
+    workspaceInitialTab,
+  ])
+
+  // 打开右侧「任务进度」看板（与任务进度提示条、标题旁看板任务号共用）。
+  const openTaskBoard = useCallback(() => {
+    setRightPanelOpen(true)
+    setWorkspaceTabRequest((current) => ({
+      tab: "board",
+      activationId: current.activationId + 1,
+    }))
+  }, [setRightPanelOpen])
 
   const taskProgressBanner = runningAgentTaskCount > 0 ? (
     <button
       type="button"
-      onClick={() => {
-        setRightPanelOpen(true)
-        setWorkspaceTabRequest((current) => ({
-          tab: "board",
-          activationId: current.activationId + 1,
-        }))
-      }}
+      onClick={openTaskBoard}
       className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 text-left text-xs font-medium text-violet-700 shadow-sm transition-colors hover:border-violet-300 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
     >
       <Loader2 size={14} className="shrink-0 animate-spin" />
@@ -1002,7 +1106,7 @@ function ChatPanel({
           >
             {factorySidebar}
           </MobileFactoryPanelDrawer>
-          {!projectHome ? (
+          {!projectHome && !projectView ? (
             <MobileFactoryPanelDrawer
               open={showRightPanel}
               onOpenChange={setShowRightPanel}
@@ -1018,6 +1122,7 @@ function ChatPanel({
                 workspaceInitialTab={workspaceTabRequest.tab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
                 projectMessageContext={project}
+                onManualTabChange={handleRightPanelTabChange}
               />
             </MobileFactoryPanelDrawer>
           ) : null}
@@ -1027,6 +1132,7 @@ function ChatPanel({
       {projectHome && project ? (
         <ProjectOverview
           project={project}
+          currentUserId={currentUserId}
           sessions={sessions}
           sessionsLoading={sessionsQuery.isLoading}
           sessionsError={sessionsQuery.isError}
@@ -1042,6 +1148,20 @@ function ChatPanel({
           creatingConversation={Boolean(creatingType)}
           onCreateConversation={() => createConversation(projectId)}
           onOpenSidebar={() => setShowLeftPanel(true)}
+        />
+      ) : projectView === "members" && project ? (
+        <main className="min-w-0 flex-1 overflow-y-auto bg-[hsl(var(--background))]">
+          <div className="w-full max-w-[760px] px-4 py-6">
+            <ProjectMembersPanel projectId={project.id} currentUserId={currentUserId} />
+          </div>
+        </main>
+      ) : projectView === "my-todos" && project ? (
+        <MyTodosView projectId={projectId} currentUserId={currentUserId} />
+      ) : projectView === "tasks" && project ? (
+        <ProjectTasksView
+          projectId={projectId}
+          currentUserId={currentUserId}
+          subTab={tasksSubTab ?? "types"}
         />
       ) : (
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1098,6 +1218,7 @@ function ChatPanel({
                 workspaceInitialTab={workspaceTabRequest.tab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
                 projectMessageContext={project}
+                onManualTabChange={handleRightPanelTabChange}
               />
             ) : activeSession ? (
               <SessionPreview
@@ -1105,6 +1226,7 @@ function ChatPanel({
                 title={getSessionTitle(activeSession)}
                 project={project}
                 task={taskBySessionId[activeSession.session_id] ?? null}
+                onOpenTask={setBoardDialogTaskId}
                 onProjectNameChange={onProjectNameChange}
                 taskProgressBanner={taskProgressBanner}
                 onTaskTitleChange={async (taskId, nextTitle) => {
@@ -1113,6 +1235,8 @@ function ChatPanel({
                 }}
                 scrollToStartKey={focus === "start" ? `${activeSession.session_id}:start` : null}
                 scrollToEntryKey={targetTurnId}
+                initialDraft={initialChatDraft}
+                initialDraftKey={initialChatDraftKey}
                 onTaskDescriptionChange={async (taskId, nextDescription) => {
                   await updateBoardTask(projectId, taskId, { description: nextDescription })
                   void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
@@ -1143,6 +1267,7 @@ function ChatPanel({
                   workspaceInitialTab={workspaceTabRequest.tab}
                   workspaceTabActivationId={workspaceTabRequest.activationId}
                   projectMessageContext={project}
+                  onManualTabChange={handleRightPanelTabChange}
                 />
               </Panel>
             </>
@@ -1150,12 +1275,22 @@ function ChatPanel({
         </PanelGroup>
         </div>
       )}
+      {boardDialogTaskId != null ? (
+        <AgentBoardPanel
+          projectId={projectId}
+          project={project}
+          variant="compact"
+          externalDialogTaskId={boardDialogTaskId}
+          onExternalDialogClose={() => setBoardDialogTaskId(null)}
+        />
+      ) : null}
     </div>
   )
 }
 
 function ProjectOverview({
   project,
+  currentUserId,
   sessions,
   sessionsLoading,
   sessionsError,
@@ -1173,6 +1308,7 @@ function ProjectOverview({
   onOpenSidebar,
 }: {
   project: AgentBoardProject
+  currentUserId?: string
   sessions: AgentBoardSession[]
   sessionsLoading: boolean
   sessionsError: boolean
@@ -1196,15 +1332,38 @@ function ProjectOverview({
     publishedApps,
     gitChanges: gitStatus?.changes ?? [],
   })
+  const myTodoCount =
+    tasks.filter(
+      (task) =>
+        task.assignee_type === "user" &&
+        task.assignee_user_id === currentUserId &&
+        task.status === "todo" &&
+        !task.session_id,
+    ).length +
+    tasks.filter(
+      (task) => task.status === "review" && task.origin_owner_user_id === currentUserId,
+    ).length
+  const membersQuery = useQuery({
+    queryKey: ["agent-board", "members", project.id],
+    queryFn: async () => {
+      const resp = await apiFetchResponse(`${API}/projects/${project.id}/members`)
+      if (!resp.ok) return [] as unknown[]
+      return (await resp.json()) as unknown[]
+    },
+  })
+  const memberCount = membersQuery.data?.length ?? 0
   const repositoryState = getRepositoryState({
     loading: gitStatusLoading,
     error: gitStatusError,
     isGit: gitStatus?.is_git,
     hasRemote: gitStatus?.has_project_repo,
   })
-  const latestSession = [...sessions].sort(
-    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
-  )[0]
+  // 「项目对话」显示项目里全部对话数量（与左侧列表一致，含各成员的对话）。
+  const conversationCount = sessions.length
+  // 「继续最近一次对话」跳到「我的」最近一次对话，而不是项目里别人的最近对话。
+  const myLatestSession = [...sessions]
+    .filter((s) => s.owner_user_id === currentUserId)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
 
   const requestConversation = () => {
     void (async () => {
@@ -1218,12 +1377,12 @@ function ProjectOverview({
 
   const openLatestConversation = () => {
     if (sessionsLoading || sessionsError) return
-    if (!latestSession) {
+    if (!myLatestSession) {
       requestConversation()
       return
     }
     navigate(
-      factoryProjectSessionPath(project.id, latestSession.session_id, {
+      factoryProjectSessionPath(project.id, myLatestSession.session_id, {
         focus: "start",
       }),
     )
@@ -1294,13 +1453,13 @@ function ProjectOverview({
           <ProjectMetricCard
             icon={MessageSquare}
             label="项目对话"
-            value={sessionsLoading ? "…" : sessionsError ? "—" : stats.conversationCount}
+            value={sessionsLoading ? "…" : sessionsError ? "—" : conversationCount}
             description={
               sessionsLoading
                 ? "正在读取项目对话"
                 : sessionsError
                 ? "项目对话暂时无法读取"
-                : stats.conversationCount > 0
+                : myLatestSession
                   ? "继续最近一次对话"
                   : "开始第一次对话"
             }
@@ -1321,6 +1480,14 @@ function ProjectOverview({
             }
             tone="violet"
             onClick={() => navigate(`/p/${project.id}/tasks`)}
+            badge={
+              myTodoCount > 0
+                ? {
+                    label: `${myTodoCount} 待办`,
+                    onClick: () => navigate(`/p/${project.id}/tasks/my-todos`),
+                  }
+                : undefined
+            }
           />
           <ProjectMetricCard
             icon={Rocket}
@@ -1443,6 +1610,34 @@ function ProjectOverview({
             </dl>
           </div>
         </section>
+
+        <section className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => navigate(`/p/${project.id}/members`)}
+            className="group flex items-start gap-4 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/40 hover:shadow-md"
+          >
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+              <Users size={20} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center justify-between gap-2">
+                <span className="text-base font-semibold text-[hsl(var(--foreground))]">
+                  项目成员
+                </span>
+                <ChevronRight
+                  size={17}
+                  className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-hover:translate-x-0.5"
+                />
+              </span>
+              <span className="mt-1 block text-sm text-[hsl(var(--muted-foreground))]">
+                {membersQuery.isLoading
+                  ? "正在读取成员…"
+                  : `${memberCount} 位成员 · 添加或移除协作成员`}
+              </span>
+            </span>
+          </button>
+        </section>
       </div>
 
     </main>
@@ -1456,6 +1651,7 @@ function ProjectMetricCard({
   description,
   tone,
   onClick,
+  badge,
   disabled = false,
 }: {
   icon: typeof MessageSquare
@@ -1464,6 +1660,10 @@ function ProjectMetricCard({
   description: string
   tone: "blue" | "violet" | "emerald" | "amber"
   onClick: () => void
+  badge?: {
+    label: string
+    onClick: () => void
+  }
   disabled?: boolean
 }) {
   const toneClass = {
@@ -1474,22 +1674,36 @@ function ProjectMetricCard({
   }[tone]
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="group rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left shadow-sm transition enabled:hover:-translate-y-0.5 enabled:hover:border-blue-300 enabled:hover:shadow-md disabled:cursor-not-allowed disabled:opacity-70 dark:enabled:hover:border-blue-800"
-    >
-      <span className={`grid h-10 w-10 place-items-center rounded-xl ${toneClass}`}>
-        <Icon size={19} />
-      </span>
-      <span className="mt-4 block text-3xl font-bold tabular-nums">{value}</span>
-      <span className="mt-1 block text-sm font-semibold">{label}</span>
-      <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-blue-600 dark:group-hover:text-blue-400">
-        {description}
-        <ChevronRight size={13} />
-      </span>
-    </button>
+    <div className="relative rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm transition hover:border-blue-300 hover:shadow-md dark:hover:border-blue-800">
+      {badge ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            badge.onClick()
+          }}
+          className="absolute right-4 top-4 z-10 rounded-full bg-[#2f6df6] px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-[#255de0]"
+        >
+          {badge.label}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className="group block w-full rounded-2xl p-5 text-left transition enabled:hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-70"
+      >
+        <span className={`grid h-10 w-10 place-items-center rounded-xl ${toneClass}`}>
+          <Icon size={19} />
+        </span>
+        <span className="mt-4 block text-3xl font-bold tabular-nums">{value}</span>
+        <span className="mt-1 block text-sm font-semibold">{label}</span>
+        <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-blue-600 dark:group-hover:text-blue-400">
+          {description}
+          <ChevronRight size={13} />
+        </span>
+      </button>
+    </div>
   )
 }
 
@@ -1500,6 +1714,7 @@ function SessionPreview({
   title,
   project,
   task,
+  onOpenTask,
   onProjectNameChange,
   taskProgressBanner,
   onTaskTitleChange,
@@ -1510,11 +1725,14 @@ function SessionPreview({
   chatClassNames,
   scrollToStartKey,
   scrollToEntryKey,
+  initialDraft,
+  initialDraftKey,
 }: {
   session: AgentBoardSession
   title: string
   project: AgentBoardProject | null
   task: AgentBoardBoardTask | null
+  onOpenTask?: (taskId: number) => void
   onProjectNameChange?: (name: string) => Promise<void>
   taskProgressBanner?: React.ReactNode
   onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
@@ -1525,11 +1743,17 @@ function SessionPreview({
   chatClassNames?: ChatViewClassNames
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
+  initialDraft?: string
+  initialDraftKey?: string
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const currentUserId = useAuthStore((s) => s.user?.id)
   const sessionId = session.session_id
+  // 只读判定按「归属」而非会话类型：只有不是本人拥有的会话才只读。多人协作里
+  // 自己的任务会话（agent_board_task）也是自己的，应可编辑，不能再一律按类型置为 viewer。
+  const isOwnedByMe = !session.owner_user_id || session.owner_user_id === currentUserId
 
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState("")
@@ -1549,8 +1773,8 @@ function SessionPreview({
 
   useEffect(() => {
     setActiveSession(sessionId)
-    patchSession(sessionId, { viewer_role: isWorkerSession ? "viewer" : "owner" })
-  }, [isWorkerSession, sessionId, setActiveSession, patchSession])
+    patchSession(sessionId, { viewer_role: isOwnedByMe ? "owner" : "viewer" })
+  }, [isOwnedByMe, sessionId, setActiveSession, patchSession])
 
   const ready = activeSessionId === sessionId
 
@@ -1680,6 +1904,16 @@ function SessionPreview({
             <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
               <span className="truncate">{title}</span>
               <button type="button" className="grid h-4 w-4 shrink-0 place-items-center rounded hover:bg-[hsl(var(--muted))]" onClick={startEdit} title="修改对话名称"><Pencil size={9} /></button>
+              {task && onOpenTask ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenTask(task.id)}
+                  title={`关联看板任务 #${task.id}，点击查看任务详情`}
+                  className="ml-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-[#2f6df6]/40 bg-[#eaf1ff] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#2f6df6] transition-colors hover:bg-[#dbe7ff] dark:bg-[#16233d] dark:text-[#7da2ff] dark:hover:bg-[#1d2c48]"
+                >
+                  <LayoutGrid size={10} />#{task.id}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -1696,9 +1930,12 @@ function SessionPreview({
           </div>
         ) : (
           <CenterPanel
+            sessionId={sessionId}
             onBeforeSend={isWorkerSession ? undefined : onBeforeSend}
             scrollToStartKey={scrollToStartKey}
             scrollToEntryKey={scrollToEntryKey}
+            initialDraft={initialDraft}
+            initialDraftKey={initialDraftKey}
             emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
             composerBanner={taskProgressBanner}
             chatClassNames={chatClassNames}
