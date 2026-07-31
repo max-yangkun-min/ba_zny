@@ -32,6 +32,10 @@ make build-all     # CGO_ENABLED=0 Linux 静态二进制 → dist/blade-browserd
 | `BROWSERD_MAX_TABS` | `10` | **每会话**标签上限（超限自动关该会话最久未用的） |
 | `BROWSERD_MAX_TABS_TOTAL` | `30` | 全局标签兜底上限（优先关无主 tab，再关全局最久未用的）；`0` 不限 |
 | `BROWSERD_TAB_SESSIONS_FILE` | `/tmp/blade-browserd-tab-sessions.json` | tab↔会话归属表落盘路径（browserd 重启恢复用） |
+| `BROWSERD_RECORD_ROOT` | `/root` | 录屏输出必须落在这个目录内（沙盒内用户的持久卷 = 租户边界） |
+| `BROWSERD_RECORD_TMP` | `/tmp/blade-browserd-record` | 录屏中间帧目录（容器可写层）；启动时只清扫本组件建的 `rec-*` 子目录 |
+| `BROWSERD_RECORD_MAX` | `10m` | 单次录制时长上限，到点自动封盘 |
+| `BROWSERD_RECORD_IDLE` | `60s` | 连续无新帧此时长后自动封盘 |
 
 ## 登录态持久化（WP4）
 
@@ -58,6 +62,9 @@ POST   /tabs/{id}/claim?session=   把已存在 tab 登记给会话（chrome CLI
 DELETE /tabs/{id}?session=     关闭（tab 操作均可带 session 做归属守卫）
 POST   /tabs/{id}/activate|reload|back|forward|navigate
 GET    /stream?target=&session=&control=1&auto=1   镜像 WebSocket
+POST   /record/start?session=  开始录屏 {"path": "<绝对路径>", "target": "<tab id>"}
+POST   /record/stop?session=   结束录屏 → {path, bytes, duration_ms, frames, stop_reason}
+GET    /record?session=        录屏状态
 /cdp/*                         DevTools(F12) 反向代理
 ```
 
@@ -68,6 +75,29 @@ GET    /stream?target=&session=&control=1&auto=1   镜像 WebSocket
 `[w:u16][h:u16][seq:u16][jpeg]` + JSON 控制消息（level/error/copied/newtab/pong）；
 上行 JSON：`ack` / `input`(mouse/key/wheel/select/paste/copy) / `nav` / `refresh` /
 `emulate` / `quality` / `ping`。
+
+## 录屏（record.go）
+
+沙盒内的智能体经 `chrome record start/stop` 显式启停，产出 mp4 供用户回看，用来验证
+"测试通过"这个结论。三条要点：
+
+- **录的是浏览器当前显示的那个标签**。Chrome 不渲染后台标签，对后台标签
+  `startScreencast` 一帧都不出，所以"录哪个标签"不是一个需要决策的问题——录制跟着
+  `frontSnapshot()`（browserd 里"谁在前台"的唯一记录）走。chrome-cli 每个动词都会把
+  它操作的标签前置，录制自然跟过去。**固有限制**：同一容器里多个会话同时录屏会互相
+  抢前台，这是屏幕录制的物理限制，不打算绕。
+- **独立 CDP 连接、独立 screencast，不碰 `screencast.go`**。录制不能依赖观看端
+  （`/stream` 的 screencast 只在前端连上时才启动，用户很可能全程没打开面板），
+  录制参数也必须与观看端的自适应画质阶梯解耦。两路 screencast 是 CDP session 级的，
+  参数互不干扰。
+- **省体积靠空闲间隙截断，不靠压画质**。CDP screencast 是变化驱动的，页面不动就不
+  产帧；编码时按帧的实际到达间隔给时长并钳到 0.5s 上限，等页面加载的那些秒被折叠掉。
+  分辨率固定 1280×800 不降——录屏的用途是看清页面文字。实测 0.4–0.8 MB/分钟。
+
+不提供崩溃恢复：进程被 SIGKILL 时那次录制的帧留在 `/tmp`，新进程启动时直接清掉
+（没人会去手工拼一堆 jpg，真实动作就是重录）。SIGTERM/SIGINT 会先封盘再退出——但
+**沙盒容器被销毁时收不到**：browserd 是后端用 `(nohup ... &)` 起的分离进程、不是容器的
+PID 1，`docker stop` 只信号 PID 1，强制删除更是直接 SIGKILL。容器销毁时不产出 mp4。
 
 ## 与 LLM 操作通道的契约
 

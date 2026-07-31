@@ -1,0 +1,303 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func frames(sizes [][2]int, offsets ...time.Duration) []frameMeta {
+	base := time.Unix(0, 0)
+	out := make([]frameMeta, len(offsets))
+	for i, d := range offsets {
+		w, h := recordMaxWidth, recordMaxHeight
+		if i < len(sizes) {
+			w, h = sizes[i][0], sizes[i][1]
+		}
+		out[i] = frameMeta{path: "f.jpg", at: base.Add(d), w: w, h: h}
+	}
+	return out
+}
+
+// 空闲间隙截断是省体积的主要手段，钳位错了整个成本模型就不成立。
+func TestFrameDurationsClamp(t *testing.T) {
+	got := frameDurations(frames(nil,
+		0,                      // 到下一帧 10ms → 钳到下限
+		10*time.Millisecond,    // 到下一帧 200ms → 原样
+		210*time.Millisecond,   // 到下一帧 30s（智能体在等页面）→ 钳到上限
+		30210*time.Millisecond, // 末帧
+	))
+	want := []float64{recordMinFrameSec, 0.2, recordMaxFrameSec, recordTailFrameSec}
+	if len(got) != len(want) {
+		t.Fatalf("帧数不符: %d != %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("第 %d 帧时长 = %v，期望 %v", i, got[i], want[i])
+		}
+	}
+}
+
+// concat demuxer 的既定行为：最后一个 file 的 duration 不生效，必须重复该文件，
+// 否则末帧只占一个输出帧时间、结尾一闪而过。
+func TestConcatListRepeatsLastFrame(t *testing.T) {
+	list := concatList(frames(nil, 0, time.Second))
+	lines := strings.Split(strings.TrimSpace(list), "\n")
+	if n := strings.Count(list, "file '"); n != 3 {
+		t.Fatalf("2 帧应产出 3 条 file 指令，实际 %d:\n%s", n, list)
+	}
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "file ") {
+		t.Errorf("清单应以不带 duration 的 file 收尾，实际 %q", last)
+	}
+	if concatList(nil) != "" {
+		t.Error("空帧列表应产出空清单")
+	}
+}
+
+// concat demuxer 要求同一次输入里帧尺寸一致（chrome --device 切手机模式会变尺寸）。
+func TestSplitBySize(t *testing.T) {
+	in := frames([][2]int{{1280, 800}, {1280, 800}, {390, 844}, {1280, 800}},
+		0, time.Second, 2*time.Second, 3*time.Second)
+	parts := splitBySize(in)
+	if len(parts) != 3 {
+		t.Fatalf("尺寸变了两次应切成 3 段，实际 %d", len(parts))
+	}
+	if len(parts[0]) != 2 || len(parts[1]) != 1 || len(parts[2]) != 1 {
+		t.Errorf("分段长度不符: %d/%d/%d", len(parts[0]), len(parts[1]), len(parts[2]))
+	}
+	if len(splitBySize(nil)) != 0 {
+		t.Error("空帧列表不应产出分段")
+	}
+}
+
+// 编码是按尺寸分段做的，每段末帧拿固定尾帧时长。上报时长必须按同样的分段算，
+// 否则会少报（每次尺寸变化最多差 0.46 秒），用户拿到的长度对不上实际视频。
+func TestTotalVideoSecondsCountsEachSegmentTail(t *testing.T) {
+	// 3 帧：前两帧 1280x800，第三帧换尺寸 → 切成 2 段，各有一个尾帧。
+	in := frames([][2]int{{1280, 800}, {1280, 800}, {390, 844}},
+		0, 100*time.Millisecond, 140*time.Millisecond)
+
+	// 合并算：帧0=0.1、帧1=0.04、帧2=尾帧0.5
+	merged := videoSeconds(in)
+	// 分段算：段一 帧0=0.1 + 帧1=尾帧0.5；段二 帧2=尾帧0.5
+	want := 0.1 + recordTailFrameSec + recordTailFrameSec
+	got := totalVideoSeconds(in)
+
+	if diff := got - want; diff > 1e-9 || diff < -1e-9 {
+		t.Errorf("总时长 = %v，期望 %v", got, want)
+	}
+	if got <= merged {
+		t.Errorf("分段算应该比合并算长（少报的正是分段尾帧）：%v vs %v", got, merged)
+	}
+
+	// 单一尺寸时两者必须一致，否则常规录制的时长会被改坏。
+	same := frames(nil, 0, 100*time.Millisecond, 200*time.Millisecond)
+	if totalVideoSeconds(same) != videoSeconds(same) {
+		t.Error("只有一段时，分段算与合并算应当相等")
+	}
+}
+
+// 前台标签是进程级共享的，写它的地方有很多。录制在**读**的这一侧判一次归属，
+// 这一类"别的会话把前台抢走了"的问题就到此为止，不必逐个给写入方加会话作用域。
+func TestForeignTab(t *testing.T) {
+	old := ownersFile
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	oldOwners := tabOwners
+	tabOwners = loadOwners()
+	t.Cleanup(func() { ownersFile, tabOwners = old, oldOwners })
+
+	tabOwners.claim("tab-a", "sess-A")
+	tabOwners.claim("tab-b", "sess-B")
+
+	if foreignTab("sess-A", "tab-a") {
+		t.Error("自己的标签不该被判成别人的")
+	}
+	if !foreignTab("sess-A", "tab-b") {
+		t.Error("别的会话的标签必须排除——否则录屏会混进别人的页面")
+	}
+	// 判据故意宽松：只排除"证明是别人的"。
+	if foreignTab("sess-A", "tab-unclaimed") {
+		t.Error("无主标签（页面弹窗还没被收养）不该排除，否则最该录的时候停下")
+	}
+	if foreignTab("", "tab-b") {
+		t.Error("匿名调试路径不做归属过滤")
+	}
+}
+
+// 归属必须在流式过程中反复复查，不能只在附着前判一次：newTab 先 markFront、handler
+// 后 claim，所以刚附着时标签可能还无主，随后才归了别人——那一刻前台 id 根本没变。
+func TestShouldDetachRechecksOwnership(t *testing.T) {
+	old := ownersFile
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	oldOwners := tabOwners
+	tabOwners = loadOwners()
+	t.Cleanup(func() { ownersFile, tabOwners = old, oldOwners })
+
+	rec := &recorder{session: "sess-A"}
+	markFront("tab-new")
+
+	// 刚 markFront、还没登记归属：无主，照录。
+	if rec.shouldDetach("tab-new") {
+		t.Fatal("无主的前台标签应该继续录（判据宽松，见 foreignTab）")
+	}
+	// 另一个会话认领了它——前台 id 没变，但必须断开。
+	tabOwners.claim("tab-new", "sess-B")
+	if !rec.shouldDetach("tab-new") {
+		t.Error("标签中途被别的会话认领后必须断开，否则会一路录着别人的页面")
+	}
+	// 前台切走同样要断开。
+	rec2 := &recorder{session: "sess-A"}
+	markFront("tab-other")
+	if !rec2.shouldDetach("tab-new") {
+		t.Error("前台切走后必须断开")
+	}
+}
+
+// chrome-cli 靠它决定要不要前置标签，必须按会话回答：报全局的话，A 在录屏会让同容器
+// 里无头运行的 B 也去抢全局前台，把 A 的录屏拽到 B 的无关页面上。
+func TestSessionHasActiveRecordingIsScoped(t *testing.T) {
+	rec := &recorder{wake: make(chan struct{}, 1)}
+	recMu.Lock()
+	recActive["sess-A"] = rec
+	recMu.Unlock()
+	t.Cleanup(func() {
+		recMu.Lock()
+		delete(recActive, "sess-A")
+		recMu.Unlock()
+	})
+
+	if !sessionHasActiveRecording("sess-A") {
+		t.Error("自己在录应该报 true")
+	}
+	if sessionHasActiveRecording("sess-B") {
+		t.Error("别人在录不该让本会话也去抢前台")
+	}
+	if !hasActiveRecording() {
+		t.Error("全局视图仍应看到有录制在进行（idleReaper 据此不回收 Chrome）")
+	}
+}
+
+func TestResolveRecordPath(t *testing.T) {
+	root := "/root"
+	cases := []struct {
+		name, in, want string
+		wantErr        bool
+	}{
+		{name: "补 mp4 后缀", in: "/root/测试/用例3", want: "/root/测试/用例3.mp4"},
+		{name: "已有后缀不动", in: "/root/a.mp4", want: "/root/a.mp4"},
+		{name: "大写后缀也算", in: "/root/a.MP4", want: "/root/a.MP4"},
+		{name: "规整 . 与 ..", in: "/root/x/../a.mp4", want: "/root/a.mp4"},
+		{name: "相对路径拒绝", in: "a.mp4", wantErr: true},
+		{name: "空路径拒绝", in: "  ", wantErr: true},
+		{name: "root 外拒绝", in: "/etc/passwd.mp4", wantErr: true},
+		{name: "越界的 .. 拒绝", in: "/root/../etc/x.mp4", wantErr: true},
+		// 补后缀必须在包含校验**之后**：反过来 "/root" 会先变成 "/root.mp4"，
+		// 那是 root 的兄弟路径，校验就形同虚设。
+		{name: "root 自身拒绝", in: "/root", wantErr: true},
+		{name: "root 的兄弟路径拒绝", in: "/rootx/a.mp4", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := resolveRecordPath(root, c.in)
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("应报错，实际得到 %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("不该报错: %v", err)
+			}
+			if got != c.want {
+				t.Errorf("= %q，期望 %q", got, c.want)
+			}
+		})
+	}
+}
+
+// 根目录也能当录屏根（BROWSERD_RECORD_ROOT=/ 的部署）。
+func TestResolveRecordPathRootIsSlash(t *testing.T) {
+	got, err := resolveRecordPath("/", "/data/a")
+	if err != nil || got != "/data/a.mp4" {
+		t.Fatalf("= %q, %v", got, err)
+	}
+	if _, err := resolveRecordPath("/", "/"); err == nil {
+		t.Error("根目录自身应被拒绝")
+	}
+}
+
+// BROWSERD_RECORD_TMP 是可配置的，有人把它设成 /tmp 很自然。清扫只能碰自己建的目录，
+// 否则会连 browserd 的 token、chrome-cli 的 socket 一起删光。
+func TestCleanRecordTmpOnlyRemovesOwnDirs(t *testing.T) {
+	dir := t.TempDir()
+	old := recordTmpRoot
+	recordTmpRoot = dir
+	t.Cleanup(func() { recordTmpRoot = old })
+
+	mine := filepath.Join(dir, recordTmpPrefix+"abc123")
+	theirs := filepath.Join(dir, "chrome-cli")
+	// 同前缀但不是我们建的：光用 "rec-" 当前缀时，共享目录里这种名字会被误删。
+	lookalike := filepath.Join(dir, "rec-build-cache")
+	for _, d := range []string{mine, theirs, lookalike} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stray := filepath.Join(dir, "browserd-token")
+	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanRecordTmp()
+
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Error("自己建的临时目录应被清掉")
+	}
+	for _, keep := range []string{theirs, stray, lookalike} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("不该动 %s: %v", keep, err)
+		}
+	}
+}
+
+// 切标签后紧跟的那条命令几十毫秒就执行完了，只靠每秒轮询会漏掉切换后的第一个交互
+// ——而那正是录屏本该证明的东西。markFront 是 browserd 里唯一的前置写入点，必须由它
+// 立刻推给录制。
+func TestMarkFrontWakesRecorder(t *testing.T) {
+	rec := &recorder{wake: make(chan struct{}, 1)}
+	recMu.Lock()
+	recActive["sess-wake"] = rec
+	recMu.Unlock()
+	t.Cleanup(func() {
+		recMu.Lock()
+		delete(recActive, "sess-wake")
+		recMu.Unlock()
+	})
+
+	markFront("tab-wake-1")
+	select {
+	case <-rec.wake:
+	default:
+		t.Fatal("前台变了应该立刻推醒录制，而不是等下一次轮询")
+	}
+
+	// 前台没变就不推：否则每个动词都往槽里塞一次，唤醒信号失去意义。
+	markFront("tab-wake-1")
+	select {
+	case <-rec.wake:
+		t.Error("前台没变不该推送")
+	default:
+	}
+}
+
+// 空会话号是本机调试路径，归到匿名桶，别让所有匿名请求互相顶掉。
+func TestRecordSessionKey(t *testing.T) {
+	if recordSessionKey("") == recordSessionKey("sess-1") {
+		t.Error("匿名桶不应与具名会话冲突")
+	}
+	if got := recordSessionKey("sess-1"); got != "sess-1" {
+		t.Errorf("具名会话应原样返回，得到 %q", got)
+	}
+}

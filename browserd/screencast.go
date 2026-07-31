@@ -398,6 +398,13 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	// 独立 CDP 会话注入，不触发抑制，光标照常显示。
 	var lastCurHide int64
 	hideCursorForUser := func() {
+		// 录制中不抑制：__bladeCur 是主世界里的共享 overlay，藏起来的话录屏里也没有
+		// 了；而面板本地的系统光标在页面之外，根本不进录制帧 → 用户接管期间的点击在
+		// 录屏里既没有光标也没有涟漪，恰好是最需要看清的时候。代价是观看端此刻会同时
+		// 看到系统光标和这个光点，短暂且位置重合，可以接受。见 record.go。
+		if hasActiveRecording() {
+			return
+		}
 		now := nowMs()
 		if now-lastCurHide < 500 { // 抑制窗 1.5s、节流 500ms：连续操作最多每半秒发一次
 			return

@@ -150,6 +150,52 @@ def test_chrome_cli_current_tid_tracks_most_recent_set() -> None:
     assert out == "BBB"
 
 
+def test_chrome_cli_record_path_is_absolute_and_bypasses_daemon() -> None:
+    """录屏路径必须在 CLI 侧解析成绝对路径。
+
+    相对路径要相对**智能体自己的 cwd**，而 browserd 是另一个进程、cwd 不同，交给它
+    解析会把视频落到意料之外的地方。另外录屏不走 playwright daemon（不需要 CDP 连接）。
+    """
+    assert CHROME_CLI is not None
+    src = Path(CHROME_CLI).read_text()
+    assert "os.path.abspath(raw)" in src
+    assert "/record/start" in src
+    # record 在 daemon_request 之前分流
+    assert src.index('if verb == "record":') < src.index("resp = daemon_request(")
+
+
+def test_chrome_cli_activates_tab_while_recording() -> None:
+    """录屏期间必须把被操作的标签前置。
+
+    Chrome 不渲染后台标签，screencast 对着后台标签一帧都不出——录的就是前台那个。
+    所以「有人在看」的判定必须把 recording 算进去，否则没人打开面板时录屏会一直
+    停在最初那个标签上，智能体后面的操作全录不到。
+    """
+    assert CHROME_CLI is not None
+    src = Path(CHROME_CLI).read_text()
+    assert 'data.get("recording")' in src
+    assert "browserd_viewers" not in src, "已由 browserd_watching 取代"
+
+
+def test_chrome_cli_new_tab_activates_before_navigating() -> None:
+    """`chrome new <url>` 必须先前置新标签再导航。
+
+    新页一建出来 Chrome 就把旧标签挪到后台不再渲染，而 browserd 的前台记录要等
+    activate 才更新。反过来的话整个导航过程既不在旧标签也不在新标签，录屏里只剩
+    加载完成后的静态结果——而"页面是怎么打开的"往往正是这一步要证明的东西。
+    """
+    assert CHROME_CLI is not None
+    src = Path(CHROME_CLI).read_text()
+    branch = src[src.index('elif verb == "new":') :]
+    branch = branch[: branch.index('elif verb == "close":')]
+    assert branch.index("claim_tab(new_id)") < branch.index("activate_tab_id(new_id)"), (
+        "前置要排在登记归属之后，否则录制跟过来时标签还无主"
+    )
+    assert branch.index("activate_tab_id(new_id)") < branch.index("np.goto("), (
+        "前置要排在导航之前，否则导航过程录不到"
+    )
+
+
 def test_chrome_cli_help_documents_reload_and_default_tab() -> None:
     """帮助文本同步更新：reload 动词 + 默认 tab 语义变化都要在 help 里体现，
     不能只改代码不改文档（避免 LLM 仍按旧 help 的"默认第一个"心智模型操作）。"""

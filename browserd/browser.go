@@ -588,11 +588,18 @@ func markFront(id string) {
 		return
 	}
 	frontMu.Lock()
-	if id != frontID {
+	changed := id != frontID
+	if changed {
 		frontID = id
 		frontGen++
 	}
 	frontMu.Unlock()
+	if changed {
+		// 录制跟的就是前台标签，让它立刻跟过去，别等下一次轮询——切标签后紧跟的那条
+		// 命令几十毫秒就执行完了。见 record.go 的 notifyFrontChanged。
+		// 在 frontMu 之外调用：notifyFrontChanged 要拿 recMu，不能嵌套持锁。
+		notifyFrontChanged()
+	}
 }
 
 func frontSnapshot() (string, uint64) {

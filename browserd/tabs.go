@@ -38,8 +38,21 @@ func Health(w http.ResponseWriter, r *http.Request) {
 	statusMu.Lock()
 	e, pw, pu := lastErr, profileWarn, profileUsed
 	statusMu.Unlock()
+	// recording=有录屏在进行。chrome-cli 据此判断"有人在看"：录屏录的是前台标签
+	// （见 record.go），所以录制期间每个动词都要把它操作的标签前置，即使没人打开
+	// 镜像面板。
+	//
+	// **带 ?session= 时只报该会话自己的录制状态**（与 /tabs 的会话隔离视图一致）：
+	// 报全局的话，A 在录屏会让 B 的每条命令也去 activate，把全局前台抢到 B 的页面上，
+	// 而 A 的录制跟的正是全局前台 → A 的录屏里混进 B 的无关页面。
+	// 不带 session 保持全量视图（调试用）。
+	recording := hasActiveRecording()
+	if session := r.URL.Query().Get("session"); session != "" {
+		recording = sessionHasActiveRecording(session)
+	}
 	writeData(w, map[string]any{
 		"alive": alive(), "cdp": CDPBase, "viewers": viewers.Load(), "error": e,
+		"recording": recording,
 		// WP4 登录态持久化：profile=Chrome 实际在用的 user-data-dir；
 		// profile_warning=持久目录回退临时目录的粘性警告（空=正常）
 		"profile": pu, "profile_warning": pw,

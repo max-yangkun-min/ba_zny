@@ -83,6 +83,7 @@ DEVICES = {
 VERBS = {
     "goto", "reload", "url", "title", "click", "fill", "type", "press", "text", "attr",
     "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
+    "record",
 }
 BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
 #: click/press/fill 操作后判定是否网络空闲的等待上限（候选 B：网络空闲优先于固定
@@ -106,6 +107,9 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
                                     --for-text <文字> 等页面出现该文字、--networkidle 等网络空闲
   chrome screenshot [文件] [--full]  截图（默认 screenshot.png）
   chrome pdf   [文件]              导出 PDF
+  chrome record start [文件]       开始录屏（默认 recording.mp4，路径由你决定）
+  chrome record stop               结束录屏，返回文件路径与大小
+  chrome record status             看当前是否在录
   chrome tabs                      列出标签页（序号 / 标题 / url，只含本会话的）
   chrome close                     关闭标签页
   chrome url | title               当前地址 / 标题
@@ -123,6 +127,10 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
             --quality <1-100>（jpg）  --mobile（=iPhone 视口）
             --device iphone|iphone-se|pixel|ipad
   环境变量: BLADE_CHROME_CDP=http://127.0.0.1:9222
+
+  录屏说明: 录的是浏览器当前显示的那个标签（你操作哪个就录哪个），不依赖用户有没有
+            打开「浏览器」面板。放哪个目录、叫什么名字由你决定；用户要能找到，别放
+            隐藏目录，也别放进已被 git 跟踪的目录（视频进版本库就删不掉了）。
 
   注意: 不要用 --viewport 改共享 tab 尺寸（会踩镜像视口）；手机效果用
   --device 截图（截完自动清覆盖）；批量截图用 --fresh。"""
@@ -266,17 +274,92 @@ def browserd_tabs(scoped: bool = False):
         return None
 
 
-def browserd_viewers() -> int:
-    """镜像面板当前观看端数（>0 = 有人在围观）。读 browserd /health，不可达按 0。
-    用于「仅有人围观时才做拟人滚动/停顿」——无头自动化时省掉这些可视化开销。"""
+def browserd_watching() -> bool:
+    """当前是否「有人在看」：镜像面板有观看端（现在有人看），或正在录屏（之后有人看）。
+    读 browserd /health，不可达按 False。
+
+    两个用途：
+      - 仅在有人看时做拟人滚动/停顿——无头自动化时省掉这些可视化开销；
+      - 仅在有人看时把被操作的标签前置。录屏录的就是前台标签（Chrome 不渲染后台
+        标签，物理上只有前台能录），所以录屏期间这次前置不能省。
+
+    **带上 session**：录屏状态要按会话问。同容器里别的会话在录屏时，我们本来（无头、
+    没人看）不该去碰全局前台——碰了就会把对方的录屏拽到我们的页面上。
+    """
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"{BROWSERD}/health", timeout=1) as r:
+        with urllib.request.urlopen(f"{BROWSERD}/health{_session_query()}", timeout=1) as r:
             data = (json.load(r) or {}).get("data") or {}
-            return int(data.get("viewers") or 0)
+            return int(data.get("viewers") or 0) > 0 or bool(data.get("recording"))
     except (OSError, ValueError, TypeError):
-        return 0
+        return False
+
+
+def _record_request(path: str, payload: dict | None, method: str):
+    """请求 browserd 的 /record/* 并返回 data 字段。
+
+    录屏不经 playwright daemon：它不需要 CDP 连接，直接 HTTP 请求 browserd 即可，
+    比走 daemon 快，也不受 daemon 空闲自杀影响。stop 要等 ffmpeg 编码，超时给得宽。
+    """
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        f"{BROWSERD}{path}{_session_query()}", data=body, method=method
+    )
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return (json.load(r) or {}).get("data") or {}
+    except urllib.error.HTTPError as e:
+        try:
+            msg = (json.load(e) or {}).get("error", {}).get("message") or e.reason
+        except ValueError:
+            msg = e.reason
+        raise ChromeError(str(msg)) from e
+    except OSError as e:
+        raise ChromeError(f"浏览器服务不可达: {e}") from e
+
+
+def record_verb(pos: list[str]) -> None:
+    """chrome record start|stop|status —— 录屏的薄封装。
+
+    路径必须在这里解析成绝对路径：相对路径要相对**智能体自己的 cwd**，而 browserd
+    是另一个进程、cwd 不同，交给它解析会落到意料之外的地方。
+    """
+    action = (pos[0] if pos else "").lower()
+    if action == "start":
+        raw = pos[1] if len(pos) > 1 else "recording.mp4"
+        # 带上当前操作的标签：browserd 会先把它前置，第一帧就录在对的页面上
+        data = _record_request(
+            "/record/start",
+            {"path": os.path.abspath(raw), "target": _load_current() or ""},
+            "POST",
+        )
+        print(f"开始录屏 → {data.get('path')}")
+        print("提示: 测试做完记得 chrome record stop，否则最长录 10 分钟自动结束")
+    elif action == "stop":
+        data = _record_request("/record/stop", {}, "POST")
+        mb = (data.get("bytes") or 0) / 1024 / 1024
+        secs = (data.get("duration_ms") or 0) / 1000
+        print(f"录屏已保存 → {data.get('path')}")
+        # 帧数一并给出：视频很短时它能区分"操作本来就少"和"页面基本没变化、
+        # 这段录屏当不了证据"，后者该重录。
+        print(f"  {mb:.1f}MB，视频长 {secs:.0f} 秒，{data.get('frames') or 0} 帧")
+        if reason := data.get("stop_reason"):
+            print(f"  结束原因: {reason}")
+    elif action == "status":
+        data = _record_request("/record", None, "GET")
+        if data.get("recording"):
+            secs = (data.get("elapsed_ms") or 0) / 1000
+            print(f"正在录屏 → {data.get('path')}（已录 {secs:.0f} 秒）")
+        else:
+            print("当前没有在录屏")
+    else:
+        raise ChromeError("record 用法: chrome record start [文件] | stop | status")
 
 
 def claim_tab(target_id: str | None) -> None:
@@ -696,9 +779,10 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             eval/text/fill/screenshot 等动词本身不前置标签，若不在这里补，面板会
             一直停在上一个被前置的标签上——典型事故：研究阶段最后停在某搜索页，
             接着测本地网站时 agent 明明在操作网站标签，围观画面却仍停在那个搜索页
-            （如"测三亚详情页时画面却停在桂林搜索"）。仅在有人围观时做，无头自动化
-            跳过、不花这次 activate 开销。"""
-            if p is not None and browserd_viewers() > 0:
+            （如"测三亚详情页时画面却停在桂林搜索"）。仅在有人在看时做，无头自动化
+            跳过、不花这次 activate 开销。**录屏期间这次前置不能省**：Chrome 不
+            渲染后台标签，录的就是前台那个（见 browserd/record.go）。"""
+            if p is not None and browserd_watching():
                 activate_tab_id(tid_of(p))
             return p
 
@@ -792,7 +876,7 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         整页读取（body/无选择器）**不做机械滚动**：模型本就直接把整页 DOM 读完，没必要
         像机器一样把整页翻一遍；而且翻完还会把画面拽回最顶部，反而丢了用户正在看的位置。
         只有目标是具体元素时才定位到它。仅在有人围观时执行；任何异常都不影响取文本。"""
-        if browserd_viewers() <= 0:
+        if not browserd_watching():
             return
         sel = (selector or "").strip()
         # 整页/无具体目标：不滚，画面停在当前位置（别机械翻页、别拽回顶部）
@@ -904,6 +988,17 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
                 ]
                 if not fresh:
                     continue
+                # 只弹出一个新标签时不存在"该跟哪个"的歧义，立刻登记归属并前置。
+                # 录制跟的是前台标签（见 browserd/record.go），而下面还要等 0.5s 让
+                # URL/标题挂出来、再等最多 3s 让 playwright 的 page 对象冒出来——拖到
+                # 那时候才前置的话，弹窗的打开和导航过程一帧都录不到，快站点连加载完的
+                # 画面都只剩静态结果。多个弹窗时保持不动：目标不明确就不猜，猜错会把
+                # 录制拽到智能体并没有选择的页面上。
+                sole_id = fresh[0].get("id") if len(fresh) == 1 else None
+                if sole_id:
+                    if not fresh[0].get("session"):
+                        claim_tab(sole_id)
+                    activate_tab_id(sole_id)
                 time.sleep(0.5)  # 让新页把 URL/标题挂出来再报，避免打出 about:blank
                 latest = {t.get("id"): t for t in (browserd_tabs() or [])}
                 for t in fresh:
@@ -933,7 +1028,7 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
                             break
                         time.sleep(0.2)
                     _set_current(new_id)
-                    activate_tab_id(new_id)
+                    activate_tab_id(new_id)  # 上面已前置过，这里是幂等兜底
                 return
 
         # 网络空闲优先、轮询兜底（候选 B），让就地渲染/异步内容有机会落定；
@@ -1116,10 +1211,14 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         if new_id:
             np._blade_tinfo = (new_id, "")
         claim_tab(new_id)  # 登记归属本会话（browserd 侧顺带执行每会话标签上限）
-        if pos:
-            np.goto(pos[0], wait_until="load", timeout=timeout_ms)
+        # **先前置再导航**：新页一建出来，Chrome 就把旧标签挪到后台不再渲染，而 browserd
+        # 的前台记录要等 activate 才更新。放在 goto 之后的话，整个导航过程既不在旧标签
+        # （已停止出帧）也不在新标签（录制还没跟过来），录屏里只剩加载完成后的静态结果。
+        # 顺序上放在 claim_tab 之后：录制跟过来时归属已经登记好，不会被判成别人的标签。
         activate_tab_id(new_id)
         _set_current(new_id)  # 刚 new 的 tab 成为"当前 tab"：后续默认命令落到它而非旧 tab
+        if pos:
+            np.goto(pos[0], wait_until="load", timeout=timeout_ms)
         fresh = session_pages(browser, ctx)
         log({"i": fresh.index(np) if np in fresh else len(fresh), "url": np.url})
     elif verb == "close":
@@ -1356,6 +1455,14 @@ def main() -> None:
         die(f"未知命令: {verb}（chrome help 看用法）")
 
     timeout_ms = int(num(flags.get("timeout"), 15000))
+
+    # 录屏直接打 browserd：不需要 CDP 连接，不必占用 playwright daemon
+    if verb == "record":
+        try:
+            record_verb(pos)
+        except ChromeError as e:
+            die(str(e))
+        return
 
     if verb in ("screenshot", "shot") and flags.get("fresh"):
         # 私有实例与共享 Chrome 无关，不占 daemon

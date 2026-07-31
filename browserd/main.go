@@ -24,6 +24,9 @@
 //	POST   /tabs/{id}/back|forward  历史前进后退
 //	POST   /tabs/{id}/navigate      导航 {"url": "..."}
 //	GET    /stream?target=&session=&control=&auto=&q=  镜像 WebSocket（协议见 screencast.go）
+//	POST   /record/start?session=   开始录屏 {"path": "<绝对路径>", "target": "<id>"}（见 record.go）
+//	POST   /record/stop?session=    结束录屏，返回文件路径与大小
+//	GET    /record?session=         录屏状态
 //	/cdp/*                          Chrome DevTools(F12) 反向代理
 package main
 
@@ -31,8 +34,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -83,6 +88,13 @@ func idleReaper() {
 			touchBusy()
 			continue
 		}
+		// 录制中不回收：录制每收帧都 touchBusy()，但页面静止时收不到帧，光靠
+		// lastBusy 挡不住 → 会把正在录的 Chrome 杀掉。录制自身的空闲/时长上限
+		// 负责结束它，这里只负责别打断。
+		if hasActiveRecording() {
+			touchBusy()
+			continue
+		}
 		// LLM 的 playwright/chrome-cli 附着在 CDP 上时不回收——通过内核 TCP 表探测
 		// 9222 端口的既存连接（browserd 自己的连接都是短命的，viewers=0 时基本没有）。
 		if cdpClientCount() > 0 {
@@ -94,6 +106,18 @@ func idleReaper() {
 			Shutdown()
 		}
 	}
+}
+
+// recordShutdownHook 在 browserd 被优雅终止（SIGTERM/SIGINT）时先封盘所有录制，
+// 再退出——否则已经录到的帧随临时目录一起消失，智能体拿不到任何文件。
+// SIGKILL 拦不住，那种情况下最终文件从未创建，不会留下半截坏文件。
+func recordShutdownHook() {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	s := <-sig
+	log.Printf("收到 %s，封盘进行中的录屏后退出", s)
+	stopAllRecordings("browserd 退出")
+	os.Exit(0)
 }
 
 func main() {
@@ -113,9 +137,15 @@ func main() {
 	mux.HandleFunc("GET /stream", StreamHandler)
 	mux.HandleFunc("GET /viewer", Viewer)
 	mux.HandleFunc("GET /home", Home)
+	mux.HandleFunc("POST /record/start", RecordStart)
+	mux.HandleFunc("POST /record/stop", RecordStop)
+	mux.HandleFunc("GET /record", RecordStatus)
 	mux.HandleFunc("/cdp/", DevToolsProxy)
 
+	cleanRecordTmp() // 上次被杀时留下的录屏中间文件，没人会再用
+
 	go idleReaper()
+	go recordShutdownHook()
 
 	log.Printf("blade-browserd 监听 %s（CDP: %s）", addr, CDPBase)
 	// 非 loopback 请求（宿主代理/潜在的跨沙盒直连）一律要求 token，见 auth.go。

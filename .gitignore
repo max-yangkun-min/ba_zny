@@ -71,3 +71,6 @@ docs/specs/260715-frontend-ui-optimization/*.jpeg
 
 # superpowers 本地执行草稿（不入库）
 .superpowers/
+
+# browserd 的默认 go build 产物（正式产物在 browserd/dist/，镜像里从源码重建）
+browserd/browserd
