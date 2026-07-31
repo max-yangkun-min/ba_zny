@@ -38,7 +38,10 @@ def _auth(user_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_assignable_users_lists_registered_users(tmp_path: Path) -> None:
+def test_assignable_users_lists_registered_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "true")
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol"):
         _ensure_user(uid)
