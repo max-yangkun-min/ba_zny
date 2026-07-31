@@ -793,7 +793,7 @@ async def set_pending_members(
 def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardProject:
     engine = get_engine()
     session = engine.session_manager.index.get(session_id)
-    if session is None or session.user_id != user_id:
+    if session is None:
         raise HTTPException(404, "会话不存在")
 
     store = get_agent_board_store()
@@ -1260,7 +1260,7 @@ async def create_project_from_session(
                     target_root,
                 )
         pending_members = _valid_member_ids(
-            store.take_pending_members(req.session_id), user_id
+            store.list_pending_members(req.session_id), user_id
         )
         project = store.create(
             user_id=user_id,
@@ -1280,6 +1280,7 @@ async def create_project_from_session(
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )
+        store.clear_pending_members(req.session_id)
         manager.clear_standalone_workspace_path(req.session_id)
         change = _workspace_change_entry(
             from_path=from_path,
@@ -2123,12 +2124,14 @@ async def start_board_task(
         raise HTTPException(404, "任务不存在")
     if task.assignee_type == "agent":
         raise HTTPException(400, "智能体任务由系统自动执行，无需手动发起")
+    if task.status not in {AgentBoardTaskStatus.TODO, AgentBoardTaskStatus.RUNNING}:
+        raise HTTPException(409, "任务当前状态不能发起")
 
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
-    runtime = project_runtime(project_id, user_id)
+    runtime = default_project_runtime(user_id)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)
@@ -2159,6 +2162,21 @@ async def start_board_task(
         solution_id=solution_id,
         biz_role_id=biz_role_id,
     )
+    previous_session_id = (task.session_id or "").strip()
+    if previous_session_id and previous_session_id != session_id:
+        store.add_task_event(
+            project_id=project_id,
+            task_id=task_id,
+            session_id=previous_session_id,
+            source_id=f"takeover:{previous_session_id}:{session_id}",
+            kind="session_replaced",
+            description="任务已由新的会话接手",
+            actor="user",
+            payload_json=json.dumps(
+                {"previous_session_id": previous_session_id, "session_id": session_id},
+                ensure_ascii=False,
+            ),
+        )
     updated = store.update_task(
         task_id,
         project_id,

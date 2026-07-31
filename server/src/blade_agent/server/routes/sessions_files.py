@@ -67,9 +67,11 @@ from blade_agent.server.routes.sessions_helpers import (
     USER_UPLOAD_FILE_TAG,
     _collect_directory_files,
     _get_readable_session,
+    _get_owned_session,
     _reject_sandbox_root_operation,
     _reject_symlink_path,
     _require_session_sandbox,
+    _require_owned_session_sandbox,
     _safe_copy_tree,
     _safe_delete_tree,
     _safe_unlink_file,
@@ -335,6 +337,7 @@ async def upload_files(
     """Upload files to a directory under a session's sandbox."""
     if not files:
         raise HTTPException(400, "No files uploaded")
+    _get_owned_session(get_engine(), session_id, user_id)
 
     upload_paths: list[str] | None = None
     if paths is not None:
@@ -357,7 +360,7 @@ async def upload_files(
             upload_paths,
         )
 
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     target_dir = _resolve_sandbox_path(ctx.sandbox, workspace_path, follow_leaf=False, user_home=ctx.user_home)
     if target_dir.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")
@@ -483,6 +486,7 @@ async def delete_file_or_dir(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
+    _get_owned_session(get_engine(), session_id, user_id)
     daemon_files = daemon_session_files(session_id, user_id)
     if daemon_files is not None:
         path, _name = daemon_files.resolve(file_path)
@@ -492,7 +496,7 @@ async def delete_file_or_dir(
             raise HTTPException(404, "File not found")
         await daemon_files.request("remove_path", {"path": path})
         return {"deleted": True}
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -515,6 +519,7 @@ async def rename_file(
     user_id: str = Depends(get_current_user_id),
 ):
     new_name = _validate_new_name(body.new_name)
+    _get_owned_session(get_engine(), session_id, user_id)
     daemon_files = daemon_session_files(session_id, user_id)
     if daemon_files is not None:
         source, _name = daemon_files.resolve(file_path)
@@ -526,7 +531,7 @@ async def rename_file(
             {"source": source, "target": target},
         )
         return {"path": daemon_files.display(target)}
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -553,6 +558,7 @@ async def copy_file(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
+    _get_owned_session(get_engine(), session_id, user_id)
     daemon_files = daemon_session_files(session_id, user_id)
     if daemon_files is not None:
         source, _name = daemon_files.resolve(file_path)
@@ -578,7 +584,7 @@ async def copy_file(
             {"source": source, "target": remote_target},
         )
         return {"path": daemon_files.display(remote_target)}
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -607,6 +613,7 @@ async def share_file(
         raise HTTPException(400, "source_path is required")
     if source_path in {".share", "."} or source_path.startswith(".share/"):
         raise HTTPException(400, "source_path cannot be inside .share")
+    _get_owned_session(get_engine(), session_id, user_id)
 
     daemon_files = daemon_session_files(session_id, user_id)
     if daemon_files is not None:
@@ -638,7 +645,7 @@ async def share_file(
             "target": daemon_files.display(source),
         }
 
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     source = _resolve_sandbox_path(ctx.sandbox, source_path, user_home=ctx.user_home)
     if not source.exists():
         raise HTTPException(404, "Source not found")
@@ -973,12 +980,13 @@ async def write_file(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Write content to a file in a session's sandbox directory."""
+    _get_owned_session(get_engine(), session_id, user_id)
     daemon_files = daemon_session_files(session_id, user_id)
     if daemon_files is not None:
         content = body.get("content", "")
         await daemon_files.write(file_path, str(content).encode("utf-8"))
         return {"success": True}
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = _require_owned_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
 
     # Create parent directories if needed

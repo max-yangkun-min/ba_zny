@@ -431,6 +431,17 @@ def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
     return SandboxContext(sandbox, user_home)
 
 
+def _require_owned_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
+    engine = get_engine()
+    session = _get_owned_session(engine, session_id, user_id)
+    engine.session_manager.assert_modern_layout(session_id)
+    user_home = ensure_session_user_home(engine, session)
+    sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+    if user_home is None:
+        user_home = sandbox / ".root"
+    return SandboxContext(sandbox, user_home)
+
+
 def _delete_tree_entry(parent_fd: int, name: str) -> None:
     for _attempt in range(3):
         try:

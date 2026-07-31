@@ -129,12 +129,22 @@ def create_socket_bridge(
         binding = get_session_runtime_index().get(sid)
         return binding is None or binding.runtime_type != "daemon"
 
+    def _session_has_viewers(sid: str) -> bool:
+        shared_session = engine.get_session(sid)
+        if shared_session and shared_session.shared:
+            return True
+        try:
+            from .deps import get_agent_board_store_optional
+
+            store = get_agent_board_store_optional()
+            return store is not None and store.get_by_session(sid) is not None
+        except Exception:
+            return False
+
     return SocketBridge(
         sio,
         session_id,
-        is_session_shared=lambda sid: bool(
-            (shared_session := engine.get_session(sid)) and shared_session.shared
-        ),
+        is_session_shared=_session_has_viewers,
         solution_id=getattr(session, "solution_id", None),
         template_id=getattr(session, "template_id", None),
         display_name_resolver=engine.display_name_for_tool,

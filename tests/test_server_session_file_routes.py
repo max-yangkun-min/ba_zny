@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import (
     get_background_sessions,
+    get_agent_board_store,
     get_engine,
     get_user_db,
 )
@@ -62,6 +63,46 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     session_id = engine.create_session("file-route-test", user_id=user_id)
     sandbox = engine.get_session_sandbox(session_id)
     return session_id, sandbox
+
+
+def test_project_member_can_read_but_not_mutate_other_member_session_files(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session("alice")
+    (sandbox / "report.txt").write_text("owner content", encoding="utf-8")
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="alice",
+        name="Shared Project",
+        description="",
+        workspace_path="/root/shared-project",
+        create_mode="blank",
+        member_user_ids=["bob"],
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="owner session",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    read_response = client.get(
+        f"/api/sessions/{session_id}/files/report.txt",
+        headers=_auth("bob"),
+    )
+    assert read_response.status_code == 200
+    assert read_response.text == "owner content"
+
+    write_response = client.put(
+        f"/api/sessions/{session_id}/files/report.txt",
+        headers=_auth("bob"),
+        json={"content": "changed"},
+    )
+    assert write_response.status_code == 403
+    assert (sandbox / "report.txt").read_text(encoding="utf-8") == "owner content"
 
 
 @pytest.fixture

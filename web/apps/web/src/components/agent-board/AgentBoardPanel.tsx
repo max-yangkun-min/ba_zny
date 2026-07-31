@@ -72,6 +72,7 @@ interface AgentBoardBoardTask {
   assignee_display_name?: string | null
   assignee_user_id: string | null
   origin_session_id: string | null
+  origin_owner_user_id?: string | null
   agent_config_id: number | null
   session_id: string | null
   solution_id: string | null
@@ -563,6 +564,15 @@ function getTaskConversationUrl(task: AgentBoardBoardTask, projectId: string) {
   return `/p/${projectId}/chat/${task.session_id}`
 }
 
+function canCurrentUserStartTask(
+  task: AgentBoardBoardTask,
+  currentUserId: string | null | undefined,
+) {
+  if (!currentUserId) return false
+  if (task.assignee_type !== "user" || task.status !== "todo" || task.session_id) return false
+  return task.assignee_user_id === currentUserId || task.origin_owner_user_id === currentUserId
+}
+
 interface TaskDialogState {
   mode: "create" | "edit"
   lane: ProgressLaneKey
@@ -777,10 +787,7 @@ export function AgentBoardPanel({
     () =>
       tasks.filter(
         (item) =>
-          item.assignee_type === "user" &&
-          item.assignee_user_id != null &&
-          item.assignee_user_id === currentUserId &&
-          !item.session_id,
+          canCurrentUserStartTask(item, currentUserId),
       ).length,
     [tasks, currentUserId],
   )
@@ -1670,9 +1677,7 @@ export function AgentBoardPanel({
                               <Loader2 size={12} className="animate-spin" />
                               <span>启动中</span>
                             </span>
-                          ) : item.assignee_type === "user" &&
-                            item.assignee_user_id === currentUserId &&
-                            item.status === "todo" ? (
+                          ) : canCurrentUserStartTask(item, currentUserId) ? (
                             <button
                               type="button"
                               disabled={startingTaskId != null}
