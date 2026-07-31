@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.solutions import Solution
 from blade_agent.server.deps import (
-    get_agent_board_store,
+    get_agent_board_store_optional,
     get_engine,
     get_session_runtime_index,
     get_user_db,
@@ -353,10 +353,13 @@ def _is_session_project_member(session_id: str, user_id: str) -> bool:
     Enables project-scoped read-only collaboration: any member may read a
     session owned by another member. Write access is never granted here.
     """
-    project = get_agent_board_store().get_by_session(session_id)
+    store = get_agent_board_store_optional()
+    if store is None:
+        return False
+    project = store.get_by_session(session_id)
     if project is None:
         return False
-    return get_agent_board_store().is_member(project.id, user_id)
+    return store.is_member(project.id, user_id)
 
 
 def _get_readable_session(engine, session_id: str, user_id: str):

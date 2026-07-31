@@ -413,6 +413,11 @@ def get_agent_board_store() -> AgentBoardStore:
     return _agent_board_store
 
 
+def get_agent_board_store_optional() -> AgentBoardStore | None:
+    """Store if wired, else None — for paths that must not hard-fail without it."""
+    return _agent_board_store
+
+
 def get_prod_solution_store() -> ProdSolutionStore:
     assert _prod_solution_store is not None, "ProdSolutionStore not initialized"
     return _prod_solution_store
