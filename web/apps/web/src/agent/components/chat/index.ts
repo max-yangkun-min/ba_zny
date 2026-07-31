@@ -7,7 +7,7 @@ export {
   type EnsureSessionResult,
   type FileComposerAttachment,
 } from "./ChatInput"
-export { ThinkingToggle } from "./ThinkingToggle"
+export { ReasoningModeSelect } from "./ReasoningModeSelect"
 export { PlanningToggle } from "./PlanningToggle"
 export { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 export { ImageLightbox } from "./ImageLightbox"

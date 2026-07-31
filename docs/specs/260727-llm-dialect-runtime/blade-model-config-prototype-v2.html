@@ -1,0 +1,1440 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blade 多 Provider 模型配置 · Prototype v2</title>
+  <link rel="stylesheet" href="https://registry.npmmirror.com/tailwindcss/2.2.19/files/dist/tailwind.min.css">
+  <style>
+    body { background: #f4f6f8; color: #182230; }
+    .layout { grid-template-columns: 330px minmax(560px, 1fr) 390px; }
+    .provider-active { background: #eefcf8; box-shadow: inset 3px 0 0 #0f766e; }
+    .model-active { background: #f1f5f9; color: #111827; }
+    .tab-active { border-color: #0f766e; color: #0f766e; }
+    .soft-shadow { box-shadow: 0 10px 32px rgba(15, 23, 42, .06); }
+    .toast { transition: opacity .2s, transform .2s; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: #0f766e; box-shadow: 0 0 0 3px rgba(15,118,110,.1); }
+    @media (max-width: 1260px) {
+      .layout { grid-template-columns: 300px minmax(520px, 1fr); }
+      .truth-panel { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body class="min-h-screen">
+  <header class="sticky top-0 z-30 border-b border-gray-200 bg-white bg-opacity-95">
+    <div class="mx-auto flex h-16 max-w-screen-2xl items-center justify-between px-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900 font-bold text-white">B</div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="font-semibold text-gray-900">模型服务</h1>
+            <span class="rounded-full bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700">Prototype v2</span>
+          </div>
+          <p class="text-xs text-gray-500">Providers、模型与运行时请求配置</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <span id="page-status" class="text-sm text-gray-500">所有修改均已保存</span>
+        <button id="save-button" disabled class="cursor-not-allowed rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold text-white opacity-40 hover:bg-purple-800">
+          保存修改
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-screen-2xl px-6 py-6">
+    <div class="layout grid items-start gap-5">
+      <aside class="overflow-hidden rounded-xl border border-gray-200 bg-white soft-shadow">
+        <section class="border-b border-gray-200 p-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="font-semibold text-gray-900">Providers 与模型</h2>
+              <p id="provider-summary" class="mt-0.5 text-xs text-gray-500">3 个 Provider · 7 个模型</p>
+            </div>
+            <button id="add-provider" class="whitespace-nowrap rounded-lg border border-gray-300 px-2.5 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">＋ Provider</button>
+          </div>
+          <div class="relative mt-4">
+            <span class="block text-xs font-medium text-gray-600">默认模型</span>
+            <button id="default-model-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" class="mt-1.5 flex w-full items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-left hover:border-gray-400">
+              <span class="min-w-0 flex-1">
+                <span id="default-model-name" class="block truncate text-sm font-medium text-gray-800">Claude Sonnet 4</span>
+                <span id="default-model-provider" class="mt-0.5 block truncate text-xs text-gray-500">OpenRouter 内网代理</span>
+              </span>
+              <span class="text-xs text-gray-400">▼</span>
+            </button>
+            <div id="default-model-menu" class="absolute left-0 right-0 z-40 mt-1 hidden overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+              <div class="border-b border-gray-200 p-2">
+                <div class="flex items-center rounded-lg border border-gray-300 bg-gray-50 px-2">
+                  <span class="text-gray-400">⌕</span>
+                  <input id="default-model-search" class="min-w-0 w-full bg-transparent px-2 py-2 text-sm" placeholder="搜索名称、ID 或 Provider">
+                </div>
+              </div>
+              <div id="default-model-list" role="listbox" class="max-h-72 overflow-y-auto p-1"></div>
+            </div>
+            <span id="default-model-help" class="mt-1 block text-xs text-gray-500">新会话默认使用；只能选择已启用模型。</span>
+          </div>
+          <button id="global-auth-trigger" type="button" class="mt-3 flex w-full items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-left hover:border-purple-300 hover:bg-purple-50">
+            <span>
+              <span class="block text-xs font-medium text-gray-600">凭据与访问</span>
+              <span id="global-auth-summary" class="mt-0.5 block text-sm font-medium text-gray-800">当前用户 PAT</span>
+            </span>
+            <span class="text-xs text-purple-700">全局设置 ›</span>
+          </button>
+          <div class="mt-3 flex items-center rounded-lg border border-gray-300 bg-gray-50 px-3">
+            <span class="text-gray-400">⌕</span>
+            <input id="model-search" class="w-full bg-transparent px-2 py-2 text-sm" placeholder="搜索 Provider 或模型">
+          </div>
+        </section>
+        <div id="provider-tree" class="max-h-screen overflow-y-auto py-2"></div>
+        <div class="border-t border-gray-200 bg-gray-50 px-4 py-3 text-xs leading-5 text-gray-500">
+          模型来自各 Provider 的 /models。点击模型编辑；开关控制是否可用。
+        </div>
+      </aside>
+
+      <section class="min-w-0 space-y-5">
+        <div class="rounded-xl border border-gray-200 bg-white p-5 soft-shadow">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <div class="flex items-center gap-2">
+                <h2 id="model-heading" class="text-xl font-semibold text-gray-900">anthropic/claude-sonnet-4</h2>
+                <span id="default-badge" class="rounded bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">默认</span>
+              </div>
+              <p id="model-subtitle" class="mt-1 text-sm text-gray-500">OpenRouter 内网代理 · 已单独配置</p>
+            </div>
+            <div class="flex gap-2">
+              <button id="run-probe" class="rounded-lg bg-purple-700 px-3 py-2 text-sm font-semibold text-white hover:bg-purple-800">自动检测</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white soft-shadow">
+          <div class="border-b border-gray-200 px-5 pt-4">
+            <nav class="flex gap-6 text-sm font-medium">
+              <button data-form-tab="basic" class="form-tab tab-active border-b-2 pb-3">基础设置</button>
+              <button data-form-tab="request" class="form-tab border-b-2 border-transparent pb-3 text-gray-500">请求参数</button>
+              <button data-form-tab="advanced" class="form-tab border-b-2 border-transparent pb-3 text-gray-500">高级覆盖</button>
+            </nav>
+          </div>
+
+          <form id="model-form" class="p-5">
+            <div id="basic-form" class="form-pane space-y-5">
+              <div>
+                <h3 class="font-semibold text-gray-900">模型标识</h3>
+                <p class="mt-1 text-sm text-gray-500">模型 ID 会原样发送给当前 Provider。</p>
+              </div>
+              <div class="grid gap-4 md:grid-cols-2">
+                <label class="block text-sm font-medium text-gray-700">
+                  模型 ID
+                  <input name="id" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 font-mono text-sm" value="anthropic/claude-sonnet-4">
+                </label>
+                <label class="block text-sm font-medium text-gray-700">
+                  显示名称
+                  <input name="label" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm" value="Claude Sonnet 4">
+                </label>
+              </div>
+              <div class="grid gap-4 md:grid-cols-2">
+                <label class="block text-sm font-medium text-gray-700">
+                  上下文上限
+                  <div class="mt-1.5 flex">
+                    <input name="context_window" inputmode="numeric" class="min-w-0 flex-1 rounded-l-lg border border-gray-300 px-3 py-2.5 text-sm" value="200000">
+                    <span class="rounded-r-lg border border-l-0 border-gray-300 bg-gray-50 px-3 py-2.5 text-sm text-gray-500">tokens</span>
+                  </div>
+                </label>
+                <label class="block text-sm font-medium text-gray-700">
+                  输入能力
+                  <select name="input" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm">
+                    <option value="text,image">文本与图片</option>
+                    <option value="text">仅文本</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div id="request-form" class="form-pane hidden space-y-5">
+              <div>
+                <h3 class="font-semibold text-gray-900">思考与生成参数</h3>
+                <p class="mt-1 text-sm text-gray-500">留空表示不发送该字段；保存后对新请求立即生效。</p>
+              </div>
+              <div class="grid gap-4 md:grid-cols-2">
+                <div class="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                  <input name="dialect" type="hidden" value="openai-default">
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="text-sm font-medium text-gray-800">思考参数格式</span>
+                    <span class="rounded-full bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700">由检测管理</span>
+                  </div>
+                  <p id="format-name" class="mt-2 font-mono text-sm font-semibold text-gray-900">reasoning_effort</p>
+                  <p id="format-evidence" class="mt-1 text-xs leading-5 text-gray-500">当前保存值；自动检测可以验证它是否真的控制思考开关。</p>
+                </div>
+                <label class="block text-sm font-medium text-gray-700">
+                  思考档位
+                  <select name="reasoning_level" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm">
+                    <option value="">不发送</option>
+                    <option value="off">关闭</option>
+                    <option value="low">低</option>
+                    <option value="medium">中</option>
+                    <option value="high">高</option>
+                    <option value="max">最大</option>
+                  </select>
+                </label>
+              </div>
+              <details class="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                <summary class="cursor-pointer text-sm font-medium text-gray-800">思考强度映射</summary>
+                <p class="mt-2 text-xs leading-5 text-gray-500">把 Blade 的统一档位映射为该模型实际接受的值。留空表示继承；填写 <span class="font-mono">null</span> 表示该档位不支持。</p>
+                <div class="mt-4 grid grid-cols-3 gap-3">
+                  <label class="text-xs font-medium text-gray-600">关闭 off<input name="thinking_off" placeholder="例如 none" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">最小 minimal<input name="thinking_minimal" placeholder="留空或 null" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">低 low<input name="thinking_low" placeholder="例如 low" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">中 medium<input name="thinking_medium" placeholder="例如 medium" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">高 high<input name="thinking_high" placeholder="例如 high" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">超高 xhigh<input name="thinking_xhigh" placeholder="留空或 null" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                  <label class="text-xs font-medium text-gray-600">最大 max<input name="thinking_max" placeholder="例如 max" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm"></label>
+                </div>
+              </details>
+              <div class="grid gap-4 md:grid-cols-2">
+                <label class="block text-sm font-medium text-gray-700">
+                  最大回复长度
+                  <input name="max_tokens" inputmode="numeric" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm" value="64000">
+                </label>
+                <label class="block text-sm font-medium text-gray-700">
+                  回复上限字段
+                  <select name="max_tokens_field" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 font-mono text-sm">
+                    <option value="max_completion_tokens">max_completion_tokens</option>
+                    <option value="max_tokens">max_tokens</option>
+                  </select>
+                </label>
+              </div>
+              <div class="grid gap-4 md:grid-cols-2">
+                <label class="block text-sm font-medium text-gray-700">
+                  Temperature
+                  <input name="temperature" inputmode="decimal" placeholder="留空则不发送" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm">
+                </label>
+                <label class="block text-sm font-medium text-gray-700">
+                  Top P
+                  <input name="top_p" inputmode="decimal" placeholder="留空则不发送" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm">
+                </label>
+              </div>
+              <label class="flex items-center justify-between rounded-xl border border-gray-200 p-4">
+                <span>
+                  <span class="block text-sm font-medium text-gray-800">发送 tool_choice</span>
+                  <span class="mt-0.5 block text-xs text-gray-500">显式告诉服务由模型自动选择工具。</span>
+                </span>
+                <input name="send_tool_choice" type="checkbox" class="h-4 w-4">
+              </label>
+            </div>
+
+            <div id="advanced-form" class="form-pane hidden space-y-5">
+              <div>
+                <h3 class="font-semibold text-gray-900">请求体覆盖</h3>
+                <p class="mt-1 text-sm text-gray-500">最后合并到请求体，适合中间代理的私有字段。仅接受 JSON 对象。</p>
+              </div>
+              <label class="block text-sm font-medium text-gray-700">
+                Extra body
+                <textarea name="extra_body" rows="12" spellcheck="false" class="mt-1.5 w-full rounded-xl border border-gray-300 bg-gray-900 p-4 font-mono text-sm leading-6 text-gray-100">{
+  "provider": {
+    "require_parameters": true
+  }
+}</textarea>
+              </label>
+              <div id="extra-body-state" class="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">✓ 合法的 JSON 对象</div>
+              <details class="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                <summary class="cursor-pointer text-sm font-medium text-gray-800">协议兼容设置（仅用于故障排查）</summary>
+                <div class="mt-4">
+                  <label class="block text-sm font-medium text-gray-700">
+                    手动覆盖思考参数格式
+                    <select id="dialect-override" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm">
+                      <option value="">不覆盖，使用检测结果</option>
+                      <option value="openai-default">reasoning_effort（OpenAI 兼容格式）</option>
+                      <option value="openrouter">reasoning.effort（嵌套对象格式）</option>
+                      <option value="deepseek-official">thinking.type（DeepSeek 格式）</option>
+                      <option value="zai-glm">thinking.type（GLM 格式）</option>
+                    </select>
+                  </label>
+                  <p class="mt-2 text-xs leading-5 text-gray-500">只有服务文档明确要求，或自动检测无法完成时才需要覆盖。选择品牌并不是目的，实际请求字段才是判断依据。</p>
+                </div>
+              </details>
+            </div>
+          </form>
+        </div>
+
+        <section id="diff-card" class="hidden overflow-hidden rounded-xl border border-yellow-200 bg-white soft-shadow">
+          <div class="flex flex-wrap items-start justify-between gap-4 border-b border-yellow-100 bg-yellow-50 px-5 py-4">
+            <div>
+              <h2 class="font-semibold text-gray-900">检测产生 <span id="diff-count">0</span> 条配置建议</h2>
+              <p class="mt-1 text-sm text-yellow-900">只展示“当前值 ≠ 探针建议值”且有证据的白名单字段。</p>
+            </div>
+            <span class="rounded-full bg-white px-2.5 py-1 text-xs font-medium text-yellow-700">检测不会自动修改配置</span>
+          </div>
+          <div id="diff-list" class="divide-y divide-gray-200"></div>
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-gray-50 px-5 py-4">
+            <button id="view-probe-evidence" class="text-sm font-medium text-purple-700">查看全部 9 项检测证据</button>
+            <div class="flex items-center gap-2">
+              <button id="dismiss-diff" class="rounded-lg border border-gray-300 px-3 py-2.5 text-sm font-medium text-gray-700">忽略本次结果</button>
+              <button id="apply-diff" class="rounded-lg bg-purple-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-purple-800">✓ 应用 2 项并保存</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <aside class="truth-panel sticky top-20 space-y-5">
+        <section class="overflow-hidden rounded-xl border border-gray-200 bg-white soft-shadow">
+          <div class="flex items-start justify-between border-b border-gray-200 px-5 py-4">
+            <div>
+              <h2 class="font-semibold text-gray-900">当前模型配置</h2>
+              <p class="mt-1 text-sm text-gray-500">只展示当前选中模型；切换模型时同步更新。</p>
+            </div>
+            <span id="truth-state" class="rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">已保存</span>
+          </div>
+          <pre id="truth-json" class="max-h-screen overflow-auto bg-gray-900 p-5 font-mono text-sm leading-6 text-gray-100"></pre>
+          <div class="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-5 py-3">
+            <span class="text-xs text-gray-500">只读 · 字段可在中间表单或左侧目录编辑</span>
+            <button id="copy-json" class="text-sm font-medium text-purple-700">复制 JSON</button>
+          </div>
+        </section>
+
+        <section class="overflow-hidden rounded-xl border border-gray-200 bg-white soft-shadow">
+          <div class="border-b border-gray-200 px-5 py-4">
+            <div class="flex items-center justify-between gap-3">
+              <h2 class="font-semibold text-gray-900">请求预览</h2>
+              <span class="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">实时生成</span>
+            </div>
+            <p class="mt-1 text-sm text-gray-500">基于当前配置生成示例请求，不会向模型服务发送。</p>
+          </div>
+          <div class="border-b border-gray-700 bg-gray-900">
+            <div class="flex items-center justify-between px-5 pt-4">
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-400">请求头</h3>
+              <span class="text-xs text-blue-300">APP 与 Session 信息由运行时生成</span>
+            </div>
+            <pre id="headers-json" class="max-h-80 overflow-auto p-5 pt-3 font-mono text-sm leading-6 text-gray-100"></pre>
+          </div>
+          <div class="bg-gray-900">
+            <h3 class="px-5 pt-4 text-xs font-semibold uppercase tracking-wide text-gray-400">请求体</h3>
+          <pre id="payload-json" class="max-h-96 overflow-auto bg-gray-900 p-5 font-mono text-sm leading-6 text-gray-100"></pre>
+          </div>
+          <details class="border-t border-gray-200 bg-gray-50">
+            <summary class="cursor-pointer px-5 py-3 text-sm font-medium text-gray-700">查看请求的构造依据</summary>
+            <pre id="trace-json" class="max-h-72 overflow-auto border-t border-gray-200 bg-blue-900 p-5 font-mono text-sm leading-6 text-blue-50"></pre>
+          </details>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div id="probe-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-gray-900 bg-opacity-60 p-6">
+    <div class="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold text-gray-900">正在检测模型能力</h2>
+        <span id="probe-step" class="font-mono text-sm text-gray-500">1 / 9</span>
+      </div>
+      <p id="probe-task" class="mt-2 text-sm text-gray-600">判定服务是否会拒绝未知字段…</p>
+      <div class="mt-5 h-2 overflow-hidden rounded-full bg-gray-100">
+        <div id="probe-progress" class="h-full rounded-full bg-purple-600 transition-all duration-500" style="width:11%"></div>
+      </div>
+      <p class="mt-4 rounded-lg bg-yellow-50 p-3 text-sm leading-5 text-yellow-800">将使用当前管理员令牌发送 9 组极短请求，可能产生少量费用。检测不会修改任何配置。</p>
+    </div>
+  </div>
+
+  <div id="global-auth-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-gray-900 bg-opacity-60 p-6">
+    <div class="flex max-h-screen w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div class="flex items-start justify-between border-b border-gray-200 px-6 py-5">
+        <div>
+          <h2 class="text-lg font-semibold text-gray-900">凭据与访问</h2>
+          <p class="mt-1 text-sm text-gray-500">全局决定模型请求使用哪类凭据，不在每个 Provider 中重复配置。</p>
+        </div>
+        <button class="close-global-auth text-2xl leading-none text-gray-400">×</button>
+      </div>
+      <div class="min-h-0 flex-1 space-y-6 overflow-y-auto p-6">
+        <section>
+          <h3 class="text-sm font-semibold text-gray-900">默认凭据来源</h3>
+          <div class="mt-3 grid gap-3">
+            <button type="button" data-auth-mode="user_pat" class="auth-mode-option rounded-xl border p-4 text-left">
+              <span class="block text-sm font-semibold text-gray-900">当前用户 PAT</span>
+              <span class="mt-1 block text-xs leading-5 text-gray-500">使用当前登录用户的 Blade PAT，并携带 X-User-ID。适合平台网关。</span>
+            </button>
+            <button type="button" data-auth-mode="platform_sk" class="auth-mode-option rounded-xl border p-4 text-left">
+              <span class="block text-sm font-semibold text-gray-900">平台全局 SK</span>
+              <span class="mt-1 block text-xs leading-5 text-gray-500">由管理员维护一份服务密钥，所有符合权限的用户共享。</span>
+            </button>
+            <button type="button" data-auth-mode="user_byok" class="auth-mode-option rounded-xl border p-4 text-left">
+              <span class="block text-sm font-semibold text-gray-900">用户自己的 Key（BYOK）</span>
+              <span class="mt-1 block text-xs leading-5 text-gray-500">优先使用当前用户为目标 Provider 保存的个人密钥。</span>
+            </button>
+          </div>
+        </section>
+
+        <section id="platform-key-panel" class="hidden rounded-xl border border-gray-200 bg-gray-50 p-4">
+          <label class="block text-sm font-medium text-gray-700">
+            平台 SK 或密钥引用
+            <input id="platform-key-input" value="$PLATFORM_LLM_API_KEY" autocomplete="off" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 font-mono text-sm">
+          </label>
+          <p class="mt-2 text-xs text-gray-500">只允许管理员修改；页面和日志始终脱敏。</p>
+        </section>
+
+        <section class="rounded-xl border border-purple-200 bg-purple-50 p-4">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <h3 class="text-sm font-semibold text-gray-900">允许普通用户配置 BYOK</h3>
+              <p class="mt-1 text-xs leading-5 text-gray-600">用户可为某个 Provider 保存自己的 Key，扩展平台可访问的模型能力。</p>
+            </div>
+            <button id="allow-byok-toggle" type="button" role="switch" aria-checked="true" class="h-6 w-11 flex-shrink-0 rounded-full bg-purple-600 p-1">
+              <span class="block h-4 w-4 translate-x-5 rounded-full bg-white shadow"></span>
+            </button>
+          </div>
+          <div id="byok-editor" class="mt-4 border-t border-purple-200 pt-4">
+            <div class="grid gap-3 md:grid-cols-2">
+              <label class="block text-xs font-medium text-gray-700">
+                Provider
+                <select id="byok-provider-input" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"></select>
+              </label>
+              <label class="block text-xs font-medium text-gray-700">
+                个人 API Key
+                <input id="byok-key-input" type="password" placeholder="sk-…" autocomplete="off" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm">
+              </label>
+            </div>
+            <div class="mt-3 flex items-center justify-between">
+              <span id="byok-status" class="text-xs text-gray-600">OpenRouter 内网代理：已配置个人 Key</span>
+              <button id="save-byok" type="button" class="rounded-lg border border-purple-300 bg-white px-3 py-1.5 text-xs font-semibold text-purple-700">保存个人 Key</button>
+            </div>
+          </div>
+        </section>
+        <p class="text-xs leading-5 text-gray-500">个人 BYOK 与平台 SK 存储在凭据服务中，不会进入模型配置 JSON，也不会在请求预览中显示明文。</p>
+      </div>
+      <div class="flex justify-end gap-2 bg-gray-50 px-6 py-4">
+        <button class="close-global-auth rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium">取消</button>
+        <button id="save-global-auth" class="rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold text-white">保存全局设置</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="provider-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-gray-900 bg-opacity-60 p-6">
+    <div class="flex max-h-screen w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div class="flex items-start justify-between border-b border-gray-200 px-6 py-5">
+        <div>
+          <h2 id="provider-modal-title" class="text-lg font-semibold text-gray-900">编辑 Provider</h2>
+          <p id="provider-modal-subtitle" class="mt-1 text-sm text-gray-500">连接、认证和公共兼容设置只作用于此 Provider。</p>
+        </div>
+        <button class="close-provider text-2xl leading-none text-gray-400">×</button>
+      </div>
+      <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+        <div class="grid gap-4 md:grid-cols-2">
+          <label class="block text-sm font-medium text-gray-700">
+            Provider ID
+            <input id="provider-id-input" placeholder="例如：openrouter-internal" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 font-mono text-sm">
+            <span class="mt-1 block text-xs font-normal text-gray-500">保存后不可修改，用于配置中的唯一标识。</span>
+          </label>
+          <label class="block text-sm font-medium text-gray-700">
+            显示名称
+            <input id="provider-name-input" placeholder="例如：OpenRouter 内网代理" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5">
+          </label>
+        </div>
+        <label class="block text-sm font-medium text-gray-700">
+          Base URL
+          <input id="provider-url-input" placeholder="https://gateway.example.com/v1" class="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2.5 font-mono text-sm">
+        </label>
+        <label class="block text-sm font-medium text-gray-700">
+          API 类型
+          <select id="provider-api-input" class="mt-1.5 w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 font-mono text-sm">
+            <option value="openai-completions">openai-completions</option>
+            <option value="openai-responses">openai-responses</option>
+            <option value="anthropic-messages">anthropic-messages</option>
+            <option value="google-generative-ai">google-generative-ai</option>
+          </select>
+        </label>
+        <div class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">认证由左上角“凭据与访问”统一管理，不随 Provider 重复保存。</div>
+        <div class="grid gap-4 md:grid-cols-2">
+          <label class="block text-sm font-medium text-gray-700">
+            公共请求头
+            <textarea id="provider-headers-input" rows="6" spellcheck="false" placeholder="{}" class="mt-1.5 w-full rounded-xl border border-gray-300 bg-gray-900 p-3 font-mono text-sm leading-6 text-gray-100"></textarea>
+          </label>
+          <label class="block text-sm font-medium text-gray-700">
+            Provider 级兼容默认值
+            <textarea id="provider-compat-input" rows="6" spellcheck="false" placeholder="{}" class="mt-1.5 w-full rounded-xl border border-gray-300 bg-gray-900 p-3 font-mono text-sm leading-6 text-gray-100"></textarea>
+          </label>
+        </div>
+        <p class="text-xs leading-5 text-gray-500">模型可以继承这些默认值，也可以在自己的高级设置中覆盖。空对象不会写入配置。</p>
+        <div id="provider-form-error" class="hidden rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800"></div>
+      </div>
+      <div class="flex items-center justify-between gap-3 bg-gray-50 px-6 py-4">
+        <button id="delete-provider" class="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50">删除 Provider</button>
+        <div class="ml-auto flex gap-2">
+          <button class="close-provider rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium">取消</button>
+          <button id="save-provider" class="rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-800">保存 Provider</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="evidence-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-gray-900 bg-opacity-60 p-6">
+    <div class="w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div class="flex items-start justify-between border-b border-gray-200 px-6 py-5">
+        <div>
+          <h2 class="text-lg font-semibold text-gray-900">完整检测报告 · 9 项</h2>
+          <p class="mt-1 text-sm text-gray-500">OpenRouter 内网代理 / anthropic/claude-sonnet-4 · 当前管理员令牌</p>
+        </div>
+        <button class="close-evidence text-2xl leading-none text-gray-400">×</button>
+      </div>
+      <div class="max-h-screen overflow-y-auto p-6">
+        <div class="mb-4 rounded-xl border border-yellow-200 bg-yellow-50 p-4 text-sm leading-5 text-yellow-900">
+          服务会静默忽略未知字段，因此除连通性外，所有能力结论均以响应中是否出现预期效果判定。
+        </div>
+        <div id="evidence-list" class="space-y-3"></div>
+      </div>
+      <div class="flex justify-end bg-gray-50 px-6 py-4">
+        <button class="close-evidence rounded-lg bg-gray-900 px-4 py-2 text-sm font-semibold text-white">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast pointer-events-none fixed bottom-6 right-6 z-50 translate-y-2 rounded-xl bg-gray-900 px-4 py-3 text-sm font-medium text-white opacity-0 shadow-xl"></div>
+
+  <script>
+    const providerData = {
+      openrouter: {
+        name: "OpenRouter 内网代理",
+        baseUrl: "https://gateway.internal/v1",
+        api: "openai-completions",
+        headers: {},
+        compat: { supportsUsageInStreaming: true },
+        catalogState: "已同步",
+        models: [
+          { key: "claude", label: "Claude Sonnet 4", id: "anthropic/claude-sonnet-4", status: "已检测", configured: true, enabled: true },
+          { key: "deepseek", label: "DeepSeek V3.2", id: "deepseek/deepseek-v3.2", status: "已检测", configured: true, enabled: true },
+          { key: "glm", label: "GLM 4.5", id: "z-ai/glm-4.5", status: "建议检测", configured: true, enabled: true },
+          { key: "qwen", label: "Qwen 3 Coder", id: "qwen/qwen3-coder", status: "继承服务", configured: false, enabled: true }
+        ]
+      },
+      vllm: {
+        name: "研发机 vLLM",
+        baseUrl: "http://10.20.8.14:8000/v1",
+        api: "openai-completions",
+        headers: {},
+        compat: { supportsDeveloperRole: false },
+        catalogState: "已同步",
+        models: [
+          { key: "local-deepseek", label: "DeepSeek R1 70B", id: "deepseek-r1-70b", status: "已检测", configured: true, enabled: true },
+          { key: "local-qwen", label: "Qwen 3 32B", id: "qwen3-32b", status: "未检测", configured: true, enabled: true }
+        ]
+      },
+      azure: {
+        name: "Azure OpenAI",
+        baseUrl: "https://team-openai.azure.com/openai/v1",
+        api: "openai-completions",
+        headers: {},
+        compat: { maxTokensField: "max_completion_tokens" },
+        catalogState: "同步失败",
+        models: [
+          { key: "azure-gpt", label: "GPT-5 Deployment", id: "prod-gpt-5", status: "凭据异常", configured: true, enabled: false }
+        ]
+      }
+    };
+
+    const form = document.getElementById("model-form");
+    let activeProvider = "openrouter";
+    let activeModel = "claude";
+    let savedTruth = "";
+    let isDirty = false;
+    let activeSuggestions = [];
+    let treeQuery = "";
+    let editingProvider = null;
+    let defaultModelRef = "openrouter:claude";
+    let defaultModelPickerOpen = false;
+    const globalAuthConfig = {
+      mode: "user_pat",
+      platformKeyRef: "$PLATFORM_LLM_API_KEY",
+      allowByok: true,
+      byokProviders: new Set(["openrouter"])
+    };
+    const expandedProviders = new Set(["openrouter"]);
+
+    const baseModelConfigs = {
+      claude: {
+        id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", context_window: 200000,
+        input: ["text", "image"], dialect: "openai-default",
+        thinking_level_map: { off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: "max" },
+        reasoning_level: "high", max_tokens: 64000, max_tokens_field: "max_completion_tokens",
+        temperature: null, top_p: null, send_tool_choice: false,
+        extra_body: { provider: { require_parameters: true } }
+      },
+      deepseek: {
+        id: "deepseek/deepseek-v3.2", label: "DeepSeek V3.2", context_window: 128000,
+        input: ["text"], dialect: "deepseek-official", reasoning_level: "high",
+        thinking_level_map: { off: "off", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: "max" },
+        max_tokens: 32000, max_tokens_field: "max_tokens", temperature: 0.6, top_p: null,
+        send_tool_choice: true, extra_body: null
+      }
+    };
+
+    function fallbackConfig(model) {
+      return {
+        id: model.id, label: model.label, context_window: 128000, input: ["text"],
+        dialect: "", reasoning_level: "", max_tokens: null,
+        thinking_level_map: {},
+        max_tokens_field: "max_tokens", temperature: null, top_p: null,
+        send_tool_choice: false, extra_body: null
+      };
+    }
+
+    function currentModelMeta() {
+      return providerData[activeProvider].models.find(model => model.key === activeModel);
+    }
+
+    function configForActiveModel() {
+      const meta = currentModelMeta();
+      return baseModelConfigs[activeModel] || fallbackConfig(meta);
+    }
+
+    function setControl(name, value) {
+      if (name === "thinking_level_map") {
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"].forEach(level => {
+          const mapped = value?.[level];
+          form.elements.namedItem(`thinking_${level}`).value = mapped === null ? "null" : (mapped ?? "");
+        });
+        return;
+      }
+      const control = form.elements.namedItem(name);
+      if (!control) return;
+      if (control.type === "checkbox") control.checked = Boolean(value);
+      else if (name === "input") control.value = Array.isArray(value) ? value.join(",") : value;
+      else if (name === "extra_body") control.value = value ? JSON.stringify(value, null, 2) : "";
+      else control.value = value == null ? "" : String(value);
+      if (name === "dialect") document.getElementById("dialect-override").value = control.value;
+    }
+
+    function readNumber(name) {
+      const value = form.elements.namedItem(name).value.trim();
+      return value === "" ? null : Number(value);
+    }
+
+    function readThinkingLevelMap() {
+      const result = {};
+      ["off", "minimal", "low", "medium", "high", "xhigh", "max"].forEach(level => {
+        const value = form.elements.namedItem(`thinking_${level}`).value.trim();
+        if (value) result[level] = value === "null" ? null : value;
+      });
+      return result;
+    }
+
+    function readTruth() {
+      let extraBody = null;
+      const rawExtraBody = form.elements.namedItem("extra_body").value.trim();
+      if (rawExtraBody) {
+        try {
+          const parsed = JSON.parse(rawExtraBody);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) extraBody = parsed;
+        } catch (_) {}
+      }
+      return {
+        provider: activeProvider,
+        id: form.elements.namedItem("id").value.trim(),
+        label: form.elements.namedItem("label").value.trim(),
+        context_window: readNumber("context_window"),
+        input: form.elements.namedItem("input").value.split(","),
+        dialect: form.elements.namedItem("dialect").value,
+        thinking_level_map: readThinkingLevelMap(),
+        reasoning_level: form.elements.namedItem("reasoning_level").value,
+        max_tokens: readNumber("max_tokens"),
+        max_tokens_field: form.elements.namedItem("max_tokens_field").value,
+        temperature: readNumber("temperature"),
+        top_p: readNumber("top_p"),
+        send_tool_choice: form.elements.namedItem("send_tool_choice").checked,
+        extra_body: extraBody
+      };
+    }
+
+    function compactObject(value) {
+      return Object.fromEntries(Object.entries(value).filter(([, item]) => {
+        if (item == null || item === "") return false;
+        if (Array.isArray(item)) return item.length > 0;
+        if (typeof item === "object") return Object.keys(item).length > 0;
+        return true;
+      }));
+    }
+
+    function selectedModelConfigSnapshot() {
+      const config = readTruth();
+      return compactObject({
+        id: config.id,
+        name: config.label,
+        enabled: currentModelMeta().enabled,
+        contextWindow: config.context_window,
+        input: config.input,
+        thinkingLevelMap: config.thinking_level_map,
+        maxTokens: config.max_tokens,
+        requestDefaults: compactObject({
+          thinkingLevel: config.reasoning_level,
+          temperature: config.temperature,
+          topP: config.top_p,
+          sendToolChoice: config.send_tool_choice,
+          extraBody: config.extra_body
+        }),
+        compat: compactObject({
+          thinkingFormat: config.dialect,
+          maxTokensField: config.max_tokens_field
+        })
+      });
+    }
+
+    function renderTruth() {
+      const json = JSON.stringify(readTruth(), null, 2);
+      document.getElementById("truth-json").textContent = JSON.stringify(selectedModelConfigSnapshot(), null, 2);
+      const format = requestFormat(readTruth().dialect);
+      document.getElementById("format-name").textContent = format.field;
+      document.getElementById("format-evidence").textContent = format.help;
+      isDirty = json !== savedTruth;
+      document.getElementById("truth-state").textContent = isDirty ? "未保存" : "已保存";
+      document.getElementById("truth-state").className = isDirty
+        ? "rounded-full bg-yellow-50 px-2 py-0.5 text-xs font-medium text-yellow-700"
+        : "rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700";
+      document.getElementById("page-status").textContent = isDirty ? "有未保存修改" : "所有修改均已保存";
+      const saveButton = document.getElementById("save-button");
+      saveButton.disabled = !isDirty;
+      saveButton.classList.toggle("opacity-40", !isDirty);
+      saveButton.classList.toggle("cursor-not-allowed", !isDirty);
+      validateExtraBody();
+      compileRequest();
+    }
+
+    function loadModel(key) {
+      activeModel = key;
+      const config = configForActiveModel();
+      Object.entries(config).forEach(([name, value]) => setControl(name, value));
+      const meta = currentModelMeta();
+      document.getElementById("model-heading").textContent = meta.id;
+      document.getElementById("model-subtitle").textContent = `${providerData[activeProvider].name} · ${meta.enabled ? (meta.configured ? "已单独配置" : "继承 Provider 设置") : "已停用"}`;
+      document.getElementById("default-badge").classList.toggle("hidden", defaultModelRef !== `${activeProvider}:${key}`);
+      document.querySelectorAll(".model-row").forEach(row => row.classList.toggle("model-active", row.dataset.model === key));
+      savedTruth = JSON.stringify(readTruth(), null, 2);
+      renderTruth();
+      document.getElementById("diff-card").classList.add("hidden");
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    function renderDefaultModelPicker(query = "") {
+      const menu = document.getElementById("default-model-menu");
+      const list = document.getElementById("default-model-list");
+      const [defaultProviderKey, defaultKey] = defaultModelRef.split(":");
+      const selectedModel = providerData[defaultProviderKey]?.models.find(item => item.key === defaultKey && item.enabled);
+      document.getElementById("default-model-name").textContent = selectedModel?.label || "尚未选择";
+      document.getElementById("default-model-provider").textContent = selectedModel
+        ? `${providerData[defaultProviderKey].name} · ${selectedModel.id}`
+        : "没有已启用模型";
+      document.getElementById("default-model-trigger").setAttribute("aria-expanded", String(defaultModelPickerOpen));
+      menu.classList.toggle("hidden", !defaultModelPickerOpen);
+
+      const normalizedQuery = query.trim().toLowerCase();
+      list.innerHTML = "";
+      const entries = [];
+      Object.entries(providerData).forEach(([providerKey, provider]) => {
+        provider.models.filter(model => model.enabled).forEach(model => {
+          if (`${provider.name} ${model.label} ${model.id}`.toLowerCase().includes(normalizedQuery)) {
+            entries.push({ providerKey, provider, model });
+          }
+        });
+      });
+      if (entries.length === 0) {
+        list.innerHTML = '<p class="px-3 py-5 text-center text-sm text-gray-500">没有匹配的已启用模型</p>';
+        return;
+      }
+      entries.forEach(({ providerKey, provider, model }) => {
+        const ref = `${providerKey}:${model.key}`;
+        const option = document.createElement("button");
+        option.type = "button";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", String(ref === defaultModelRef));
+        option.className = `flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left hover:bg-gray-50 ${ref === defaultModelRef ? "bg-purple-50" : ""}`;
+        option.innerHTML = `<span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium text-gray-800">${escapeHtml(model.label)}</span><span class="mt-0.5 block truncate font-mono text-xs text-gray-500">${escapeHtml(model.id)}</span><span class="mt-0.5 block truncate text-xs text-gray-500">${escapeHtml(provider.name)}</span></span>${ref === defaultModelRef ? '<span class="text-sm font-semibold text-purple-700">✓</span>' : ""}`;
+        option.addEventListener("click", () => {
+          defaultModelRef = ref;
+          defaultModelPickerOpen = false;
+          document.getElementById("default-model-search").value = "";
+          renderTree();
+          showToast(`默认模型已设为 ${model.label}`);
+        });
+        list.appendChild(option);
+      });
+    }
+
+    function selectFallbackDefaultModel() {
+      for (const [providerKey, provider] of Object.entries(providerData)) {
+        const model = provider.models.find(item => item.enabled);
+        if (model) {
+          defaultModelRef = `${providerKey}:${model.key}`;
+          renderDefaultModelPicker();
+          return;
+        }
+      }
+      defaultModelRef = "";
+      renderDefaultModelPicker();
+    }
+
+    function syncProviderModels(providerKey) {
+      const provider = providerData[providerKey];
+      provider.catalogState = "同步中…";
+      renderTree();
+      setTimeout(() => {
+        if (providerKey === "azure" && globalAuthConfig.mode !== "platform_sk" && !globalAuthConfig.byokProviders.has(providerKey)) {
+          provider.catalogState = "同步失败：凭据异常";
+          renderTree();
+          showToast(`${provider.name}：/models 请求失败，请检查凭据`);
+          return;
+        }
+        if (provider.models.length === 0) {
+          const modelKey = `${providerKey}-discovered`;
+          provider.models.push({
+            key: modelKey,
+            label: "Discovered Chat Model",
+            id: "discovered-chat-model",
+            status: "未检测",
+            configured: false,
+            enabled: true
+          });
+          baseModelConfigs[modelKey] = fallbackConfig(provider.models[0]);
+        }
+        provider.catalogState = "刚刚同步";
+        renderTree();
+        showToast(`${provider.name}：已从 /models 更新 ${provider.models.length} 个模型`);
+      }, 650);
+    }
+
+    function renderTree() {
+      const tree = document.getElementById("provider-tree");
+      tree.innerHTML = "";
+      const providers = Object.values(providerData);
+      const modelCount = providers.reduce((count, provider) => count + provider.models.length, 0);
+      const enabledCount = providers.reduce((count, provider) => count + provider.models.filter(model => model.enabled).length, 0);
+      document.getElementById("provider-summary").textContent = `${providers.length} 个 Provider · ${enabledCount}/${modelCount} 个模型已启用`;
+      document.getElementById("default-badge").classList.toggle("hidden", defaultModelRef !== `${activeProvider}:${activeModel}`);
+      renderDefaultModelPicker(document.getElementById("default-model-search").value);
+      Object.entries(providerData).forEach(([providerKey, provider]) => {
+        const providerMatches = `${provider.name} ${provider.baseUrl}`.toLowerCase().includes(treeQuery);
+        const matchingModels = provider.models.filter(model => `${model.label} ${model.id} ${model.status}`.toLowerCase().includes(treeQuery));
+        if (treeQuery && !providerMatches && matchingModels.length === 0) return;
+
+        const section = document.createElement("section");
+        const isExpanded = expandedProviders.has(providerKey) || Boolean(treeQuery);
+        const isActiveProvider = activeProvider === providerKey;
+        const healthTone = providerKey === "azure" ? "bg-yellow-500" : "bg-green-500";
+        section.className = "border-b border-gray-100 last:border-b-0";
+        section.innerHTML = `<div class="flex items-center ${isActiveProvider ? "provider-active" : ""}">
+          <button type="button" class="provider-toggle flex min-w-0 flex-1 items-center gap-2 px-4 py-3 text-left">
+            <span class="w-3 flex-shrink-0 text-xs text-gray-400">${isExpanded ? "▼" : "▶"}</span>
+            <span class="h-2 w-2 flex-shrink-0 rounded-full ${healthTone}"></span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-semibold text-gray-900">${escapeHtml(provider.name)}</span>
+              <span class="mt-0.5 block truncate font-mono text-xs text-gray-500">${escapeHtml(provider.baseUrl.replace("https://", "").replace("http://", ""))}</span>
+            </span>
+            <span class="flex-shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">${provider.models.length}</span>
+          </button>
+          <button type="button" title="从 /models 刷新" class="provider-refresh rounded p-1.5 text-gray-400 hover:bg-white hover:text-purple-700">↻</button>
+          <button type="button" title="编辑或删除 Provider" class="provider-config mr-2 rounded p-1.5 text-gray-400 hover:bg-white hover:text-purple-700">⚙</button>
+        </div>`;
+
+        section.querySelector(".provider-toggle").addEventListener("click", () => {
+          if (isDirty && activeProvider !== providerKey && !window.confirm("切换 Provider 会丢失未保存修改，继续吗？")) return;
+          if (expandedProviders.has(providerKey)) expandedProviders.delete(providerKey);
+          else expandedProviders.add(providerKey);
+          if (provider.models.length === 0) {
+            openProviderSettings(providerKey);
+            renderTree();
+            return;
+          }
+          activeProvider = providerKey;
+          if (!provider.models.some(model => model.key === activeModel)) activeModel = provider.models[0].key;
+          renderTree();
+          loadModel(activeModel);
+        });
+        section.querySelector(".provider-refresh").addEventListener("click", () => syncProviderModels(providerKey));
+        section.querySelector(".provider-config").addEventListener("click", () => openProviderSettings(providerKey));
+
+        if (isExpanded) {
+          const children = document.createElement("div");
+          children.className = "border-t border-gray-100 bg-gray-50 py-1 pl-7 pr-2";
+          const visibleModels = treeQuery && !providerMatches ? matchingModels : provider.models;
+          visibleModels.forEach(model => {
+            const row = document.createElement("div");
+            row.className = `my-1 flex items-center rounded-lg ${model.enabled ? "" : "opacity-50"}`;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.model = model.key;
+            const selected = activeProvider === providerKey && activeModel === model.key;
+            const tone = model.status.includes("异常") ? "text-red-700 bg-red-50" : model.status.includes("未") || model.status.includes("建议") ? "text-yellow-700 bg-yellow-50" : "text-green-700 bg-green-50";
+            button.className = `model-row min-w-0 flex-1 rounded-lg px-3 py-2 text-left hover:bg-white ${selected ? "model-active" : ""}`;
+            button.innerHTML = `<div class="flex items-center gap-2"><span class="text-gray-300">└</span><span class="min-w-0 flex-1 truncate text-sm font-medium">${escapeHtml(model.label)}</span><span class="rounded px-1.5 py-0.5 text-xs ${tone}">${escapeHtml(model.status)}</span></div><p class="ml-5 mt-1 truncate font-mono text-xs text-gray-500">${escapeHtml(model.id || "尚未填写模型 ID")}</p>`;
+            button.addEventListener("click", () => {
+              if (isDirty && !window.confirm("切换模型会丢失未保存修改，继续吗？")) return;
+              activeProvider = providerKey;
+              loadModel(model.key);
+              renderTree();
+            });
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = `mr-2 h-5 w-9 flex-shrink-0 rounded-full p-0.5 transition-colors ${model.enabled ? "bg-green-500" : "bg-gray-300"}`;
+            toggle.setAttribute("role", "switch");
+            toggle.setAttribute("aria-checked", String(model.enabled));
+            toggle.setAttribute("aria-label", `${model.enabled ? "停用" : "启用"} ${model.label}`);
+            toggle.innerHTML = `<span class="block h-4 w-4 rounded-full bg-white shadow transition-transform ${model.enabled ? "translate-x-4" : ""}"></span>`;
+            toggle.addEventListener("click", () => {
+              model.enabled = !model.enabled;
+              if (!model.enabled && defaultModelRef === `${providerKey}:${model.key}`) selectFallbackDefaultModel();
+              renderTree();
+              if (activeProvider === providerKey && activeModel === model.key) {
+                document.getElementById("model-subtitle").textContent = `${provider.name} · ${model.enabled ? (model.configured ? "已单独配置" : "继承 Provider 设置") : "已停用"}`;
+                renderTruth();
+              }
+              showToast(`${model.label} 已${model.enabled ? "启用" : "停用"}`);
+            });
+            row.appendChild(button);
+            row.appendChild(toggle);
+            children.appendChild(row);
+          });
+          const catalog = document.createElement("div");
+          catalog.className = "ml-5 flex items-center justify-between px-2 py-2 text-xs text-gray-500";
+          catalog.innerHTML = `<span>来源：GET /models · ${escapeHtml(provider.catalogState)}</span><button type="button" class="font-medium text-purple-700">刷新</button>`;
+          catalog.querySelector("button").addEventListener("click", () => syncProviderModels(providerKey));
+          children.appendChild(catalog);
+          section.appendChild(children);
+        }
+        tree.appendChild(section);
+      });
+    }
+
+    function validateExtraBody() {
+      const raw = form.elements.namedItem("extra_body").value.trim();
+      const state = document.getElementById("extra-body-state");
+      try {
+        const value = raw ? JSON.parse(raw) : {};
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+        state.className = "rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800";
+        state.textContent = "✓ 合法的 JSON 对象";
+      } catch (_) {
+        state.className = "rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800";
+        state.textContent = "JSON 无法解析，或顶层不是对象。";
+      }
+    }
+
+    function buildSuggestions() {
+      const current = readTruth();
+      const suggestedDialect = activeProvider === "openrouter" ? "openrouter" : "openai-default";
+      const dialectConclusion = activeProvider === "openrouter"
+        ? "reasoning.effort 开启后出现推理，关闭后推理消失。"
+        : "OpenAI Chat Completions 格式通过开关对照验证。";
+      const probeResults = [
+        {
+          id: "thinking-control",
+          title: "思考格式与关闭验证",
+          conclusion: dialectConclusion,
+          suggests: { dialect: suggestedDialect }
+        },
+        {
+          id: "max-token-field",
+          title: "回复上限字段",
+          conclusion: "max_tokens 能限制回复；max_completion_tokens 被服务静默忽略。",
+          suggests: { max_tokens_field: "max_tokens" }
+        },
+        {
+          id: "tool-choice",
+          title: "工具选择",
+          conclusion: "服务接受 tool_choice；当前配置已选择保守地不发送。",
+          suggests: { send_tool_choice: false }
+        }
+      ];
+      const whitelist = new Set(["dialect", "max_tokens_field", "send_tool_choice", "reasoning_level"]);
+      const labels = { dialect: "思考参数格式", max_tokens_field: "回复上限字段", send_tool_choice: "发送 tool_choice", reasoning_level: "思考档位" };
+      const suggestions = [];
+      probeResults.forEach(result => {
+        Object.entries(result.suggests).forEach(([field, next]) => {
+          if (whitelist.has(field) && current[field] !== next) {
+            suggestions.push({ field, label: labels[field], before: current[field], after: next, probe: result.title, evidence: result.conclusion });
+          }
+        });
+      });
+      return suggestions;
+    }
+
+    function requestFormat(dialect) {
+      return {
+        "": { field: "不发送思考参数", help: "使用最保守的请求，不假设服务支持任何思考开关。" },
+        "openai-default": { field: "reasoning_effort", help: "当前保存值；自动检测可以验证它是否真的控制思考开关。" },
+        "openrouter": { field: "reasoning.effort", help: "自动检测已通过开启与关闭对照，证明这个字段能够控制思考。" },
+        "deepseek-official": { field: "thinking.type", help: "使用 thinking.type 表达思考开关。" },
+        "zai-glm": { field: "thinking.type", help: "使用 GLM 接受的 thinking.type 请求结构。" }
+      }[dialect] || { field: dialect, help: "来自高级兼容设置。" };
+    }
+
+    function displaySuggestionValue(field, value) {
+      if (field !== "dialect") return JSON.stringify(value);
+      return requestFormat(value).field;
+    }
+
+    function displayDiff() {
+      activeSuggestions = buildSuggestions();
+      document.getElementById("diff-count").textContent = activeSuggestions.length;
+      const list = document.getElementById("diff-list");
+      list.innerHTML = "";
+      activeSuggestions.forEach((suggestion, index) => {
+        const row = document.createElement("div");
+        row.className = "p-5";
+        row.innerHTML = `<div class="flex items-start gap-3">
+          <input type="checkbox" data-suggestion="${index}" checked class="mt-1 h-4 w-4 flex-shrink-0">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold text-gray-900">${suggestion.label}</span>
+              <span class="rounded bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700">来源：${suggestion.probe}</span>
+            </div>
+            <div class="mt-3 grid gap-2 font-mono text-sm md:grid-cols-2">
+              <div class="rounded-lg bg-red-50 px-3 py-2 text-red-800"><span class="mr-2 text-red-500">−</span>${displaySuggestionValue(suggestion.field, suggestion.before)}</div>
+              <div class="rounded-lg bg-green-50 px-3 py-2 text-green-800"><span class="mr-2 text-green-600">＋</span>${displaySuggestionValue(suggestion.field, suggestion.after)}</div>
+            </div>
+            <p class="mt-3 text-sm leading-5 text-gray-600"><span class="font-medium text-gray-800">证据：</span>${suggestion.evidence}</p>
+          </div>
+        </div>`;
+        list.appendChild(row);
+        row.querySelector("input").addEventListener("change", updateApplyButton);
+      });
+      updateApplyButton();
+      document.getElementById("diff-card").classList.remove("hidden");
+      document.getElementById("diff-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function updateApplyButton() {
+      const selectedCount = activeSuggestions.filter((_, index) => document.querySelector(`[data-suggestion="${index}"]`)?.checked).length;
+      const button = document.getElementById("apply-diff");
+      button.textContent = selectedCount > 0 ? `✓ 应用 ${selectedCount} 项并保存` : "请先选择要应用的建议";
+      button.disabled = selectedCount === 0;
+      button.classList.toggle("opacity-40", selectedCount === 0);
+      button.classList.toggle("cursor-not-allowed", selectedCount === 0);
+    }
+
+    function compileRequest() {
+      const config = readTruth();
+      const provider = providerData[activeProvider];
+      const credentialMode = globalAuthConfig.mode === "user_byok" && !globalAuthConfig.byokProviders.has(activeProvider)
+        ? "user_pat"
+        : globalAuthConfig.mode;
+      const sessionId = "session_01J_BLADE_PREVIEW";
+      const headers = {
+        "X-Title": "Blade Agent ${BLADE_AGENT_VERSION}",
+        "HTTP-Referer": "https://${BLADE_AGENT_VERSION}.bladeai.com",
+        ...provider.headers,
+        "X-Session-ID": sessionId,
+        "session_id": sessionId,
+        "x-client-request-id": "每次请求生成的 UUID",
+        "x-session-affinity": sessionId,
+        "x-session-id": sessionId
+      };
+      if (credentialMode === "user_pat") {
+        headers.Authorization = "Bearer ••••••••";
+        headers["X-User-ID"] = "${current_user.id}";
+      } else if (credentialMode === "platform_sk" || credentialMode === "user_byok") {
+        headers.Authorization = "Bearer ••••••••";
+      }
+      const body = {
+        model: config.id,
+        messages: [{ role: "user", content: "Reply with one short sentence." }],
+        stream: true,
+        stream_options: { include_usage: true }
+      };
+      if (config.max_tokens != null) body[config.max_tokens_field] = config.max_tokens;
+      if (config.reasoning_level) {
+        const mappedLevel = config.thinking_level_map[config.reasoning_level];
+        body.reasoning = { effort: typeof mappedLevel === "string" ? mappedLevel : config.reasoning_level };
+      }
+      if (config.send_tool_choice) body.tool_choice = "auto";
+      if (config.extra_body) Object.assign(body, config.extra_body);
+      document.getElementById("headers-json").textContent = JSON.stringify(headers, null, 2);
+      document.getElementById("payload-json").textContent = JSON.stringify(body, null, 2);
+      document.getElementById("trace-json").textContent = JSON.stringify({
+        provider: activeProvider,
+        dialect: { id: config.dialect || "conservative", source: config.dialect ? "explicit" : "fallback" },
+        headers: {
+          app_identity: ["X-Title", "HTTP-Referer"],
+          session_affinity: ["X-Session-ID", "session_id", "x-client-request-id", "x-session-affinity", "x-session-id"],
+          generated_at_runtime: true,
+          stripped_before_provider: ["X-Trace-Session-Id", "X-Trace-Chat-Run-Id", "X-Trace-Loop-Name", "X-Trace-Source"],
+          credential_source: credentialMode,
+          credential_fallback: globalAuthConfig.mode === "user_byok" && credentialMode === "user_pat" ? "用户尚未为此 Provider 配置 BYOK" : null
+        },
+        compiled_fields: {
+          max_tokens_field: config.max_tokens_field,
+          reasoning_level: config.reasoning_level || null,
+          tool_choice: config.send_tool_choice ? "auto" : null
+        },
+        repairs: []
+      }, null, 2);
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.remove("opacity-0", "translate-y-2");
+      setTimeout(() => toast.classList.add("opacity-0", "translate-y-2"), 2200);
+    }
+
+    form.addEventListener("input", renderTruth);
+    form.addEventListener("change", renderTruth);
+    document.getElementById("dialect-override").addEventListener("change", event => {
+      form.elements.namedItem("dialect").value = event.target.value;
+      renderTruth();
+    });
+    document.querySelectorAll(".form-tab").forEach(button => button.addEventListener("click", () => {
+      document.querySelectorAll(".form-tab").forEach(item => {
+        const active = item === button;
+        item.classList.toggle("tab-active", active);
+        item.classList.toggle("text-gray-500", !active);
+        item.classList.toggle("border-transparent", !active);
+      });
+      document.querySelectorAll(".form-pane").forEach(pane => pane.classList.add("hidden"));
+      document.getElementById(`${button.dataset.formTab}-form`).classList.remove("hidden");
+    }));
+
+    document.getElementById("save-button").addEventListener("click", () => {
+      const truth = readTruth();
+      baseModelConfigs[activeModel] = truth;
+      savedTruth = JSON.stringify(truth, null, 2);
+      renderTruth();
+      showToast("模型配置已保存并立即生效");
+    });
+
+    document.getElementById("run-probe").addEventListener("click", () => {
+      if (activeProvider === "azure") {
+        showToast("无法检测：Azure OpenAI 的固定 API Key 已失效，请先更新连接凭据");
+        return;
+      }
+      const modal = document.getElementById("probe-modal");
+      const tasks = ["判定服务严格度", "验证连通与鉴权", "基础流式补全", "回复上限字段", "工具调用", "思考开启格式", "验证关闭思考", "工具续轮回放", "图片输入"];
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      let index = 0;
+      const timer = setInterval(() => {
+        index += 1;
+        document.getElementById("probe-step").textContent = `${Math.min(index + 1, 9)} / 9`;
+        document.getElementById("probe-task").textContent = `${tasks[Math.min(index, 8)]}…`;
+        document.getElementById("probe-progress").style.width = `${Math.min((index + 1) * 11.12, 100)}%`;
+        if (index >= 8) {
+          clearInterval(timer);
+          setTimeout(() => {
+            modal.classList.add("hidden");
+            modal.classList.remove("flex");
+            displayDiff();
+            showToast(`检测完成：由字段差异识别出 ${activeSuggestions.length} 条建议`);
+          }, 450);
+        }
+      }, 320);
+    });
+
+    document.getElementById("apply-diff").addEventListener("click", () => {
+      const selected = activeSuggestions.filter((_, index) => document.querySelector(`[data-suggestion="${index}"]`).checked);
+      selected.forEach(suggestion => setControl(suggestion.field, suggestion.after));
+      const truth = readTruth();
+      baseModelConfigs[activeModel] = truth;
+      savedTruth = JSON.stringify(truth, null, 2);
+      renderTruth();
+      document.getElementById("diff-card").classList.add("hidden");
+      showToast(`已应用并保存 ${selected.length} 项检测建议`);
+    });
+
+    document.getElementById("dismiss-diff").addEventListener("click", () => {
+      document.getElementById("diff-card").classList.add("hidden");
+      showToast("已忽略本次检测结果，配置未改变");
+    });
+    const fullEvidence = [
+      ["0 · 判定基准", "通过", "未知字段返回 200，服务属于宽松后端。", "后续探针使用响应效果判定。"],
+      ["1 · 连通与鉴权", "通过", "携带当前管理员令牌与 X-User-ID 后 /models、chat/completions 均可访问。", "HTTP 200 · credential=current_user"],
+      ["2 · 基础补全", "通过", "流式文本与 usage 统计均返回。", "content=\"ok\" · completion_tokens=4"],
+      ["3 · 回复上限字段", "建议", "max_tokens 能限制输出；max_completion_tokens 被静默忽略。", "suggests.max_tokens_field=\"max_tokens\""],
+      ["4 · 工具调用", "通过", "返回工具调用，参数是合法 JSON，tool_choice 可接受。", "suggests.send_tool_choice=false（与当前值相同，不产生 diff）"],
+      ["5 · 思考格式", "候选", "reasoning.effort 开启后响应包含推理内容。", "需结合探针 6 才能证明这个字段具有控制力。"],
+      ["6 · 关闭思考", "建议", "同一字段关闭后推理内容消失，证明 reasoning.effort 确实可控。", "建议写入：思考参数格式 = reasoning.effort"],
+      ["7 · 工具续轮", "通过", "工具结果续轮成功；assistant.content 可以为 null。", "不要求额外配置。"],
+      ["8 · 图片输入", "通过", "模型正确识别 1×1 PNG。", "supports_vision=true（与当前值相同，不产生 diff）"]
+    ];
+    const evidenceList = document.getElementById("evidence-list");
+    fullEvidence.forEach(([title, status, conclusion, detail]) => {
+      const row = document.createElement("section");
+      const tone = status === "建议" ? "bg-yellow-50 text-yellow-700" : status === "候选" ? "bg-purple-50 text-purple-700" : "bg-green-50 text-green-700";
+      row.className = "rounded-xl border border-gray-200 p-4";
+      row.innerHTML = `<div class="flex items-start justify-between gap-4"><div><h3 class="font-semibold text-gray-900">${title}</h3><p class="mt-1 text-sm leading-5 text-gray-600">${conclusion}</p><p class="mt-2 rounded-lg bg-gray-50 px-3 py-2 font-mono text-xs text-gray-600">${detail}</p></div><span class="flex-shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${tone}">${status}</span></div>`;
+      evidenceList.appendChild(row);
+    });
+    const evidenceModal = document.getElementById("evidence-modal");
+    document.getElementById("view-probe-evidence").addEventListener("click", () => {
+      evidenceModal.classList.remove("hidden");
+      evidenceModal.classList.add("flex");
+    });
+    document.querySelectorAll(".close-evidence").forEach(button => button.addEventListener("click", () => {
+      evidenceModal.classList.add("hidden");
+      evidenceModal.classList.remove("flex");
+    }));
+
+    const globalAuthModal = document.getElementById("global-auth-modal");
+    const allowByokToggle = document.getElementById("allow-byok-toggle");
+    let pendingAuthMode = globalAuthConfig.mode;
+    let pendingAllowByok = globalAuthConfig.allowByok;
+
+    function authModeLabel(mode) {
+      return {
+        user_pat: "当前用户 PAT",
+        platform_sk: "平台全局 SK",
+        user_byok: "用户 BYOK"
+      }[mode];
+    }
+
+    function renderGlobalAuthSummary() {
+      const suffix = globalAuthConfig.allowByok ? " · BYOK 已开放" : "";
+      document.getElementById("global-auth-summary").textContent = `${authModeLabel(globalAuthConfig.mode)}${suffix}`;
+    }
+
+    function renderGlobalAuthControls() {
+      document.querySelectorAll(".auth-mode-option").forEach(option => {
+        const selected = option.dataset.authMode === pendingAuthMode;
+        option.className = `auth-mode-option rounded-xl border p-4 text-left ${selected ? "border-purple-500 bg-purple-50 ring-2 ring-purple-100" : "border-gray-200 hover:border-gray-300"}`;
+      });
+      document.getElementById("platform-key-panel").classList.toggle("hidden", pendingAuthMode !== "platform_sk");
+      allowByokToggle.setAttribute("aria-checked", String(pendingAllowByok));
+      allowByokToggle.className = `h-6 w-11 flex-shrink-0 rounded-full p-1 ${pendingAllowByok ? "bg-purple-600" : "bg-gray-300"}`;
+      allowByokToggle.firstElementChild.classList.toggle("translate-x-5", pendingAllowByok);
+      document.getElementById("byok-editor").classList.toggle("hidden", !pendingAllowByok);
+    }
+
+    function openGlobalAuthSettings() {
+      pendingAuthMode = globalAuthConfig.mode;
+      pendingAllowByok = globalAuthConfig.allowByok;
+      document.getElementById("platform-key-input").value = globalAuthConfig.platformKeyRef;
+      const providerSelect = document.getElementById("byok-provider-input");
+      providerSelect.innerHTML = "";
+      Object.entries(providerData).forEach(([providerKey, provider]) => {
+        const option = document.createElement("option");
+        option.value = providerKey;
+        option.textContent = provider.name;
+        providerSelect.appendChild(option);
+      });
+      document.getElementById("byok-key-input").value = "";
+      const selectedProvider = providerSelect.value;
+      document.getElementById("byok-status").textContent = globalAuthConfig.byokProviders.has(selectedProvider)
+        ? `${providerData[selectedProvider].name}：已配置个人 Key`
+        : `${providerData[selectedProvider].name}：尚未配置个人 Key`;
+      renderGlobalAuthControls();
+      globalAuthModal.classList.remove("hidden");
+      globalAuthModal.classList.add("flex");
+    }
+
+    function closeGlobalAuthSettings() {
+      globalAuthModal.classList.add("hidden");
+      globalAuthModal.classList.remove("flex");
+    }
+
+    document.getElementById("global-auth-trigger").addEventListener("click", openGlobalAuthSettings);
+    document.querySelectorAll(".close-global-auth").forEach(button => button.addEventListener("click", closeGlobalAuthSettings));
+    document.querySelectorAll(".auth-mode-option").forEach(option => option.addEventListener("click", () => {
+      pendingAuthMode = option.dataset.authMode;
+      renderGlobalAuthControls();
+    }));
+    allowByokToggle.addEventListener("click", () => {
+      pendingAllowByok = !pendingAllowByok;
+      if (!pendingAllowByok && pendingAuthMode === "user_byok") pendingAuthMode = "user_pat";
+      renderGlobalAuthControls();
+    });
+    document.getElementById("byok-provider-input").addEventListener("change", event => {
+      const providerKey = event.target.value;
+      document.getElementById("byok-status").textContent = globalAuthConfig.byokProviders.has(providerKey)
+        ? `${providerData[providerKey].name}：已配置个人 Key`
+        : `${providerData[providerKey].name}：尚未配置个人 Key`;
+    });
+    document.getElementById("save-byok").addEventListener("click", () => {
+      const providerKey = document.getElementById("byok-provider-input").value;
+      const key = document.getElementById("byok-key-input").value.trim();
+      const status = document.getElementById("byok-status");
+      if (!key) {
+        status.textContent = "请输入个人 API Key。";
+        status.className = "text-xs text-red-600";
+        return;
+      }
+      globalAuthConfig.byokProviders.add(providerKey);
+      document.getElementById("byok-key-input").value = "";
+      status.textContent = `${providerData[providerKey].name}：个人 Key 已安全保存`;
+      status.className = "text-xs text-green-700";
+      showToast("个人 BYOK 已保存，仅当前用户可用");
+    });
+    document.getElementById("save-global-auth").addEventListener("click", () => {
+      globalAuthConfig.mode = pendingAuthMode;
+      globalAuthConfig.allowByok = pendingAllowByok;
+      globalAuthConfig.platformKeyRef = document.getElementById("platform-key-input").value.trim();
+      renderGlobalAuthSummary();
+      renderTruth();
+      closeGlobalAuthSettings();
+      showToast("全局凭据设置已保存");
+    });
+
+    const providerModal = document.getElementById("provider-modal");
+    const providerIdInput = document.getElementById("provider-id-input");
+    const providerNameInput = document.getElementById("provider-name-input");
+    const providerUrlInput = document.getElementById("provider-url-input");
+    const providerApiInput = document.getElementById("provider-api-input");
+    const providerHeadersInput = document.getElementById("provider-headers-input");
+    const providerCompatInput = document.getElementById("provider-compat-input");
+    const providerFormError = document.getElementById("provider-form-error");
+    const deleteProviderButton = document.getElementById("delete-provider");
+
+    function closeProviderSettings() {
+      providerModal.classList.add("hidden");
+      providerModal.classList.remove("flex");
+      providerFormError.classList.add("hidden");
+    }
+
+    function openProviderSettings(providerKey) {
+      editingProvider = providerKey;
+      const provider = providerKey ? providerData[providerKey] : null;
+      document.getElementById("provider-modal-title").textContent = provider ? "编辑 Provider" : "添加 Provider";
+      document.getElementById("provider-modal-subtitle").textContent = provider
+        ? `正在修改 ${provider.name}；模型仍然保留在此 Provider 下。`
+        : "保存连接后会自动调用 /models 获取模型目录。";
+      providerIdInput.value = providerKey || "";
+      providerIdInput.disabled = Boolean(provider);
+      providerIdInput.classList.toggle("bg-gray-100", Boolean(provider));
+      providerNameInput.value = provider?.name || "";
+      providerUrlInput.value = provider?.baseUrl || "";
+      providerApiInput.value = provider?.api || "openai-completions";
+      providerHeadersInput.value = JSON.stringify(provider?.headers || {}, null, 2);
+      providerCompatInput.value = JSON.stringify(provider?.compat || {}, null, 2);
+      deleteProviderButton.classList.toggle("hidden", !provider);
+      document.getElementById("save-provider").textContent = provider ? "保存 Provider" : "添加 Provider";
+      providerFormError.classList.add("hidden");
+      providerModal.classList.remove("hidden");
+      providerModal.classList.add("flex");
+      setTimeout(() => (provider ? providerNameInput : providerIdInput).focus(), 0);
+    }
+
+    document.querySelectorAll(".close-provider").forEach(button => button.addEventListener("click", () => {
+      closeProviderSettings();
+    }));
+
+    function readJsonObject(control, label) {
+      const raw = control.value.trim();
+      if (!raw) return {};
+      const value = JSON.parse(raw);
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error(`${label}必须是 JSON 对象。`);
+      }
+      return value;
+    }
+
+    document.getElementById("save-provider").addEventListener("click", () => {
+      try {
+        const wasCreating = !editingProvider;
+        const providerKey = providerIdInput.value.trim();
+        const name = providerNameInput.value.trim();
+        const baseUrl = providerUrlInput.value.trim();
+        if (!/^[a-z0-9][a-z0-9._-]*$/.test(providerKey)) {
+          throw new Error("Provider ID 只能包含小写字母、数字、点、下划线和连字符。");
+        }
+        if (!editingProvider && providerData[providerKey]) throw new Error("这个 Provider ID 已存在。");
+        if (!name) throw new Error("请填写 Provider 名称。");
+        if (!/^https?:\/\//.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头。");
+        const previous = editingProvider ? providerData[editingProvider] : null;
+        providerData[providerKey] = {
+          name,
+          baseUrl,
+          api: providerApiInput.value,
+          headers: readJsonObject(providerHeadersInput, "公共请求头"),
+          compat: readJsonObject(providerCompatInput, "兼容默认值"),
+          catalogState: previous?.catalogState || "尚未同步",
+          models: previous?.models || []
+        };
+        expandedProviders.add(providerKey);
+        renderTree();
+        if (providerKey === activeProvider) {
+          const meta = currentModelMeta();
+          document.getElementById("model-subtitle").textContent = `${name} · ${meta.enabled ? (meta.configured ? "已单独配置" : "继承 Provider 设置") : "已停用"}`;
+          renderTruth();
+        }
+        closeProviderSettings();
+        if (wasCreating) syncProviderModels(providerKey);
+        else showToast("Provider 设置已保存");
+      } catch (error) {
+        providerFormError.textContent = error instanceof Error ? error.message : "Provider 配置无法保存。";
+        providerFormError.classList.remove("hidden");
+      }
+    });
+
+    deleteProviderButton.addEventListener("click", () => {
+      if (!editingProvider) return;
+      const providerKeys = Object.keys(providerData);
+      if (providerKeys.length === 1) {
+        providerFormError.textContent = "至少需要保留一个 Provider。";
+        providerFormError.classList.remove("hidden");
+        return;
+      }
+      const provider = providerData[editingProvider];
+      const detail = provider.models.length > 0 ? `，以及它下面的 ${provider.models.length} 个模型` : "";
+      if (!window.confirm(`确定删除“${provider.name}”${detail}吗？`)) return;
+      const deletedKey = editingProvider;
+      delete providerData[deletedKey];
+      expandedProviders.delete(deletedKey);
+      if (defaultModelRef.startsWith(`${deletedKey}:`)) selectFallbackDefaultModel();
+      closeProviderSettings();
+      if (activeProvider === deletedKey) {
+        const nextEntry = Object.entries(providerData).find(([, item]) => item.models.length > 0);
+        if (nextEntry) {
+          activeProvider = nextEntry[0];
+          activeModel = nextEntry[1].models[0].key;
+          expandedProviders.add(activeProvider);
+          renderTree();
+          loadModel(activeModel);
+        }
+      } else {
+        renderTree();
+        renderTruth();
+      }
+      showToast(`已删除 Provider：${provider.name}`);
+    });
+
+    document.getElementById("copy-json").addEventListener("click", () => {
+      navigator.clipboard?.writeText(document.getElementById("truth-json").textContent);
+      showToast("已复制最终 JSON");
+    });
+    document.getElementById("model-search").addEventListener("input", event => {
+      treeQuery = event.target.value.toLowerCase().trim();
+      renderTree();
+    });
+    const defaultModelTrigger = document.getElementById("default-model-trigger");
+    const defaultModelMenu = document.getElementById("default-model-menu");
+    const defaultModelSearch = document.getElementById("default-model-search");
+    defaultModelTrigger.addEventListener("click", () => {
+      defaultModelPickerOpen = !defaultModelPickerOpen;
+      if (defaultModelPickerOpen) defaultModelSearch.value = "";
+      renderDefaultModelPicker();
+      if (defaultModelPickerOpen) setTimeout(() => defaultModelSearch.focus(), 0);
+    });
+    defaultModelSearch.addEventListener("input", event => {
+      renderDefaultModelPicker(event.target.value);
+    });
+    document.addEventListener("click", event => {
+      if (!defaultModelPickerOpen || defaultModelMenu.contains(event.target) || defaultModelTrigger.contains(event.target)) return;
+      defaultModelPickerOpen = false;
+      renderDefaultModelPicker();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !defaultModelPickerOpen) return;
+      defaultModelPickerOpen = false;
+      renderDefaultModelPicker();
+      defaultModelTrigger.focus();
+    });
+    document.getElementById("add-provider").addEventListener("click", () => openProviderSettings(null));
+
+    renderGlobalAuthSummary();
+    renderTree();
+    loadModel("claude");
+    setControl("dialect", "openai-default");
+    setControl("reasoning_level", "high");
+    savedTruth = JSON.stringify(readTruth(), null, 2);
+    renderTruth();
+  </script>
+</body>
+</html>

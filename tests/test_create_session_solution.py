@@ -104,7 +104,7 @@ def _client(
     )
     monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
     monkeypatch.setattr(
-        sessions, "validate_model_selection", lambda model: model.strip()
+        sessions, "validate_model_selection", lambda model, user_id=None: model.strip()
     )
     return TestClient(app)
 
@@ -273,7 +273,7 @@ def test_create_session_rejects_model_outside_effective_catalog(monkeypatch) -> 
         monkeypatch.setattr(
             sessions,
             "validate_model_selection",
-            lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+            lambda _model, _user_id=None: (_ for _ in ()).throw(ValueError("模型当前不可用")),
         )
         response = client.post(
             "/api/sessions", json={"intent": "demo", "model": "unknown"}

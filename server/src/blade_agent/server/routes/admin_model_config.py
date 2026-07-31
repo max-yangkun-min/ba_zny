@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Annotated
+from datetime import datetime, timezone
+from typing import Annotated, Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,9 +14,16 @@ from pydantic import BaseModel, Field, field_validator
 
 from blade_agent.host import Engine
 from blade_agent.host.llm.compat import (
+    DIALECT_LABELS,
+    DIALECTS,
+    REASONING_LEVELS,
+    OpenAICompat,
     ThinkingRequestFormat,
     ThinkingRequestFormatSetting,
+    normalize_reasoning_level,
     resolve_compat,
+    resolve_dialect,
+    suggest_dialect,
 )
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 from blade_agent.host.llm.model_capabilities import (
@@ -29,12 +38,15 @@ from blade_agent.server.model_catalog import (
     ModelCatalogService,
     resolve_platform_default,
 )
+from blade_agent.server.model_runtime import apply_runtime_model_settings
 from blade_agent.server.model_options import parse_model_aliases
 from blade_agent.server.runtime_model_config import (
     ModelAuthMode,
     RuntimeModelOverride,
     RuntimeModelSettings,
     RuntimeModelSettingsStore,
+    RuntimeProviderSpec,
+    make_model_config_id,
     merge_model_config,
 )
 
@@ -65,25 +77,85 @@ class ModelServiceResponse(BaseModel):
     thinking_request_format: ThinkingRequestFormatSetting
     effective_thinking_request_format: ThinkingRequestFormat
     auth_mode: ModelAuthMode
+    # 服务级方言只是新增模型条目时的默认值，模型级选择优先。
+    dialect: str = "auto"
+    suggested_dialect: str = "default"
+    suggested_matched_by: str = "fallback"
+    suggested_evidence: str = ""
 
 
 class ModelDetailsResponse(BaseModel):
     id: str
     label: str
+    display_name: str = ""
+    enabled: bool = True
+    chat_availability: str = "available"
+    disabled_reason: str = ""
+    disabled_by: str | None = None
+    disabled_at: str | None = None
     context_window: int
+    supports_text: bool = True
     supports_vision: bool
+    supports_reasoning: bool = True
+    # "" 表示跟随服务默认；effective_* 是实际生效值，供管理员核对。
+    dialect: str = ""
+    effective_dialect: str = "default"
+    dialect_matched_by: str = "fallback"
+    dialect_evidence: str = ""
+    supported_reasoning_levels: list[str] = []
+    reasoning_level: str = ""
+    reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
+    effective_reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
+    supports_developer_role: bool = True
+    supports_reasoning_effort: bool = True
+    supports_stream_usage: bool = True
+    max_tokens: int | None = None
+    max_tokens_field: str = ""
+    effective_max_tokens_field: str = "max_completion_tokens"
+    temperature: float | None = None
+    top_p: float | None = None
+    send_tool_choice: bool | None = None
+    tool_choice: str = "omit"
+    extra_body: dict[str, Any] | None = None
+    probed_at: str | None = None
+    probe_summary: str | None = None
+
+
+class DialectOptionResponse(BaseModel):
+    id: str
+    label: str
+    thinking_request_format: str
+    supported_reasoning_levels: list[str]
+    reasoning_effort_map: dict[str, str | None]
 
 
 class ModelConfigResponse(BaseModel):
     id: str
+    provider_id: str
+    provider_name: str
     model: ModelDetailsResponse
     source: str
     overridden: bool = False
 
 
+class ProviderConfigResponse(BaseModel):
+    id: str
+    name: str
+    service: ModelServiceResponse
+    enabled: bool
+    headers: dict[str, str] = Field(default_factory=dict)
+    model_count: int = 0
+    last_synced_at: str | None = None
+    last_sync_error: str | None = None
+
+
 class ModelConfigCollectionResponse(BaseModel):
     service: ModelServiceResponse
+    providers: list[ProviderConfigResponse] = Field(default_factory=list)
+    active_provider_id: str = "default"
     items: list[ModelConfigResponse]
+    # 方言选项由后端下发，界面不再硬编码，避免与规则表漂移。
+    dialects: list[DialectOptionResponse] = []
     default_model_id: str
     default_source: str
     admin_default_model_id: str | None = None
@@ -111,10 +183,41 @@ class ModelServiceInput(BaseModel):
         return value
 
 
+class ProviderConfigInput(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    service: ModelServiceInput
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return value.strip()
+
+
 class ModelDetailsInput(BaseModel):
     id: Annotated[str, Field(min_length=1, max_length=300)]
+    provider_id: Annotated[str | None, Field(max_length=100)] = None
+    display_name: Annotated[str, Field(max_length=200)] = ""
+    enabled: bool = True
     context_window: Annotated[int | None, Field(ge=1, le=10_000_000)] = None
+    supports_text: bool = True
     supports_vision: bool = True
+    supports_reasoning: bool = True
+    # 留空 / None 表示跟随服务默认，不写入模型级覆盖。
+    dialect: str = ""
+    reasoning_level: str = ""
+    reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
+    supports_developer_role: bool | None = None
+    supports_reasoning_effort: bool | None = None
+    supports_stream_usage: bool | None = None
+    max_tokens: Annotated[int | None, Field(ge=1, le=10_000_000)] = None
+    max_tokens_field: str = ""
+    temperature: Annotated[float | None, Field(ge=0, le=2)] = None
+    top_p: Annotated[float | None, Field(ge=0, le=1)] = None
+    send_tool_choice: bool | None = None
+    tool_choice: str = "omit"
+    extra_body: dict[str, Any] | None = None
 
     @field_validator("id")
     @classmethod
@@ -122,6 +225,56 @@ class ModelDetailsInput(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("模型名称不能为空")
+        return value
+
+    @field_validator("dialect")
+    @classmethod
+    def validate_dialect(cls, value: str) -> str:
+        value = (value or "").strip()
+        if value and value != "auto" and value not in DIALECTS:
+            raise ValueError(f"未知的服务方言：{value}")
+        return value
+
+    @field_validator("reasoning_level")
+    @classmethod
+    def validate_reasoning_level(cls, value: str) -> str:
+        value = (value or "").strip()
+        if value and normalize_reasoning_level(value) is None:
+            raise ValueError(f"未知的思考档位：{value}")
+        return value
+
+    @field_validator("reasoning_effort_map")
+    @classmethod
+    def normalize_reasoning_effort_map(
+        cls, value: dict[str, str | None]
+    ) -> dict[str, str | None]:
+        # 配置 JSON 中的 null 和界面手工输入的 "null" 都表示不支持，
+        # 不能把字符串 "null" 当作真实 effort 发给 Provider。
+        return {
+            level: (
+                None
+                if effort is None
+                or not effort.strip()
+                or effort.strip().lower() == "null"
+                else effort.strip()
+            )
+            for level, effort in value.items()
+        }
+
+    @field_validator("max_tokens_field")
+    @classmethod
+    def validate_max_tokens_field(cls, value: str) -> str:
+        value = (value or "").strip()
+        if value and value not in {"auto", "max_tokens", "max_completion_tokens"}:
+            raise ValueError(f"未知的 max_tokens 字段名：{value}")
+        return value
+
+    @field_validator("tool_choice")
+    @classmethod
+    def validate_tool_choice(cls, value: str) -> str:
+        value = (value or "omit").strip() or "omit"
+        if value not in {"omit", "auto", "required", "none"}:
+            raise ValueError(f"未知的工具选择：{value}")
         return value
 
 
@@ -143,6 +296,10 @@ class ModelProbeRequest(BaseModel):
 
 class ModelCandidatesRequest(BaseModel):
     service: ModelServiceInput
+    headers: dict[str, str] = Field(default_factory=dict)
+    # 编辑已保存 Provider 时传入其 ID：草稿没带密钥时才能复用该 Provider
+    # 已保存的密钥，而不是错用默认 Provider 的。
+    provider_id: Annotated[str | None, Field(max_length=100)] = None
 
 
 class ContextWindowDetectionResponse(BaseModel):
@@ -175,6 +332,23 @@ def _service_name(config: EngineConfig) -> str:
     return PROVIDER_NAMES.get(_compat(config).family, "自定义服务")
 
 
+def _dialect_options() -> list[DialectOptionResponse]:
+    return [
+        DialectOptionResponse(
+            id=dialect_id,
+            label=DIALECT_LABELS.get(dialect_id, dialect_id),
+            thinking_request_format=compat.thinking_request_format,
+            supported_reasoning_levels=list(compat.supported_reasoning_levels()),
+            reasoning_effort_map=_reasoning_effort_map(compat),
+        )
+        for dialect_id, compat in DIALECTS.items()
+    ]
+
+
+def _reasoning_effort_map(compat: OpenAICompat) -> dict[str, str | None]:
+    return {level: compat.effort_for(level) for level in REASONING_LEVELS}
+
+
 def _catalog_auth(
     auth_mode: ModelAuthMode,
     config: EngineConfig,
@@ -193,11 +367,20 @@ def _catalog_auth(
     return "", {}
 
 
+def _user_catalog_auth(auth: AuthenticatedUser) -> tuple[str, dict[str, str]] | None:
+    """按用户令牌鉴权的 Provider 刷新目录时用发起人的 PAT；没有则退回匿名。"""
+    api_key = deps.get_user_model_pat(auth.user_id) or ""
+    if not api_key:
+        return None
+    return api_key, {"X-User-ID": auth.user_id}
+
+
 def _service_response(
     config: EngineConfig,
     auth_mode: ModelAuthMode,
 ) -> ModelServiceResponse:
     compat = _compat(config)
+    suggestion = suggest_dialect(config.model, config.base_url, config.llm_backend)
     return ModelServiceResponse(
         name=PROVIDER_NAMES.get(compat.family, "自定义服务"),
         base_url=config.base_url,
@@ -205,17 +388,106 @@ def _service_response(
         thinking_request_format=config.thinking_request_format,
         effective_thinking_request_format=compat.thinking_request_format,
         auth_mode=auth_mode,
+        dialect=config.dialect,
+        suggested_dialect=suggestion.dialect,
+        suggested_matched_by=suggestion.matched_by,
+        suggested_evidence=suggestion.evidence,
     )
 
 
-def _entry_response(item: EffectiveModel, aliases: dict[str, str]) -> ModelConfigResponse:
+def _entry_response(
+    item: EffectiveModel,
+    aliases: dict[str, str],
+    settings: RuntimeModelSettings,
+) -> ModelConfigResponse:
+    override = settings.get_override(item.id)
+    provider = settings.get_provider(item.provider_id)
+    service = provider.service_config if provider is not None else settings.service_config
+    resolution = resolve_dialect(
+        item.wire_model,
+        service.base_url,
+        service.llm_backend,
+        dialect=(override.dialect if override and override.dialect else service.dialect),
+        thinking_request_format=service.thinking_request_format,
+    )
     return ModelConfigResponse(
         id=item.id,
+        provider_id=item.provider_id,
+        provider_name=item.provider_name,
         model=ModelDetailsResponse(
-            id=item.id,
-            label=aliases.get(item.id, item.id),
+            id=item.wire_model,
+            label=(
+                override.display_name
+                if override is not None and override.display_name
+                else aliases.get(item.wire_model, item.wire_model)
+            ),
+            display_name=(override.display_name if override is not None else ""),
+            # 管理表单保存管理员的启用意图；是否能进入聊天列表由
+            # chat_availability 单独表达。重新启用文本能力后可自动恢复。
+            enabled=item.configured_enabled,
+            chat_availability=item.chat_availability,
+            disabled_reason=item.disabled_reason,
+            disabled_by=override.disabled_by if override else None,
+            disabled_at=override.disabled_at if override else None,
             context_window=item.context_window,
+            supports_text=(
+                override.supports_text
+                if override is not None and override.supports_text is not None
+                else "text" in item.input_modalities
+            ),
             supports_vision=item.supports_vision,
+            supports_reasoning=(
+                override.supports_reasoning
+                if override is not None and override.supports_reasoning is not None
+                else bool(resolution.compat.thinking_request_format != "none")
+            ),
+            dialect=(override.dialect if override and override.dialect else ""),
+            effective_dialect=resolution.match.dialect,
+            dialect_matched_by=resolution.match.matched_by,
+            dialect_evidence=resolution.match.evidence,
+            supported_reasoning_levels=list(
+                resolution.compat.supported_reasoning_levels()
+            ),
+            reasoning_level=(
+                override.reasoning_level if override and override.reasoning_level else ""
+            ),
+            reasoning_effort_map=(
+                override.reasoning_effort_map
+                if override is not None and override.reasoning_effort_map
+                else {}
+            ),
+            effective_reasoning_effort_map={
+                **_reasoning_effort_map(resolution.compat),
+                **(override.reasoning_effort_map or {} if override is not None else {}),
+            },
+            supports_developer_role=(
+                override.supports_developer_role
+                if override is not None and override.supports_developer_role is not None
+                else resolution.compat.supports_developer_role
+            ),
+            supports_reasoning_effort=(
+                override.supports_reasoning_effort
+                if override is not None
+                and override.supports_reasoning_effort is not None
+                else bool(resolution.compat.thinking_levels)
+            ),
+            supports_stream_usage=(
+                override.supports_stream_usage
+                if override is not None and override.supports_stream_usage is not None
+                else resolution.compat.supports_stream_usage
+            ),
+            max_tokens=override.max_tokens if override else None,
+            max_tokens_field=(
+                override.max_tokens_field if override and override.max_tokens_field else ""
+            ),
+            effective_max_tokens_field=resolution.compat.max_tokens_field,
+            temperature=override.temperature if override else None,
+            top_p=override.top_p if override else None,
+            send_tool_choice=override.send_tool_choice if override else None,
+            tool_choice=(override.tool_choice if override and override.tool_choice else "omit"),
+            extra_body=override.extra_body if override else None,
+            probed_at=override.probed_at if override else None,
+            probe_summary=override.probe_summary if override else None,
         ),
         source=item.source,
         overridden=item.overridden,
@@ -230,14 +502,33 @@ def _collection_response(
 ) -> ModelConfigCollectionResponse:
     default_model, default_source = resolve_platform_default(settings, catalog)
     aliases = parse_model_aliases()
+    model_counts: dict[str, int] = {}
+    for item in catalog.models:
+        model_counts[item.provider_id] = model_counts.get(item.provider_id, 0) + 1
     return ModelConfigCollectionResponse(
         service=_service_response(settings.service_config, settings.auth_mode),
-        items=[_entry_response(item, aliases) for item in catalog.models],
+        providers=[
+            ProviderConfigResponse(
+                id=provider.id,
+                name=provider.name,
+                service=_service_response(provider.service_config, provider.auth_mode),
+                enabled=provider.enabled,
+                headers=provider.headers,
+                model_count=model_counts.get(provider.id, 0),
+                last_synced_at=provider.last_synced_at,
+                last_sync_error=provider.last_sync_error,
+            )
+            for provider in settings.providers
+        ],
+        active_provider_id=settings.active_provider_id,
+        items=[_entry_response(item, aliases, settings) for item in catalog.models],
+        dialects=_dialect_options(),
         default_model_id=default_model,
         default_source=default_source,
         admin_default_model_id=settings.admin_default_model_id,
         admin_default_available=(
-            catalog.get(settings.admin_default_model_id) is not None
+            (admin_item := catalog.get(settings.admin_default_model_id)) is not None
+            and admin_item.chat_available
         ),
         source=source,
         catalog_incomplete=catalog.incomplete,
@@ -299,22 +590,88 @@ def _model_override_from_body(
     *,
     current: RuntimeModelSettings,
     catalog_service: ModelCatalogService,
+    config_id: str | None = None,
+    provider_id: str | None = None,
+    user_auth: tuple[str, dict[str, str]] | None = None,
 ) -> RuntimeModelOverride:
+    resolved_provider_id = provider_id or body.provider_id or current.active_provider_id
+    resolved_config_id = config_id or make_model_config_id(
+        resolved_provider_id, body.id
+    )
     settings_without_model = replace(
         current,
         model_overrides=tuple(
-            item for item in current.model_overrides if item.model_id != body.id
+            item for item in current.model_overrides if item.route_id != resolved_config_id
         ),
     )
-    gateway_item = catalog_service.get(settings_without_model).get(body.id)
+    # 判定“目录模型还是自定义模型”要用与页面加载一致的凭据读目录，
+    # 否则 current_user Provider 下同一个模型会被匿名目录误判为自定义。
+    gateway_item = catalog_service.get(
+        settings_without_model,
+        user_auth=user_auth,
+        refresh_provider_ids={resolved_provider_id},
+    ).get(resolved_config_id)
     custom = gateway_item is None
     if custom and body.context_window is None:
         raise HTTPException(
             status_code=422,
             detail="新增模型必须填写上下文上限",
         )
+    existing = current.get_override(resolved_config_id)
+    availability = (
+        existing.chat_availability
+        if existing is not None
+        else gateway_item.chat_availability
+        if gateway_item is not None
+        else "unknown"
+    )
+    enabled = body.enabled and availability == "available"
+    manually_disabled = existing is not None and existing.enabled and not body.enabled
     return RuntimeModelOverride(
         model_id=body.id,
+        config_id=resolved_config_id,
+        provider_id=resolved_provider_id,
+        display_name=body.display_name.strip(),
+        enabled=enabled,
+        chat_availability=availability,
+        chat_availability_reason=(
+            existing.chat_availability_reason if existing else ""
+        ),
+        disabled_by=(
+            "admin"
+            if manually_disabled
+            else None
+            if enabled
+            else existing.disabled_by
+            if existing
+            else "system"
+            if availability == "unsupported"
+            else None
+        ),
+        disabled_reason=(
+            "管理员已停用"
+            if manually_disabled
+            else ""
+            if enabled
+            else existing.disabled_reason
+            if existing
+            else gateway_item.disabled_reason
+            if gateway_item is not None
+            else ""
+        ),
+        disabled_at=(
+            datetime.now(timezone.utc).isoformat()
+            if manually_disabled
+            else None
+            if enabled
+            else existing.disabled_at
+            if existing
+            else None
+        ),
+        consecutive_chat_failures=(
+            existing.consecutive_chat_failures if existing else 0
+        ),
+        last_probe_at=existing.last_probe_at if existing else None,
         context_window=(
             body.context_window
             if custom
@@ -324,12 +681,30 @@ def _model_override_from_body(
             )
             else None
         ),
+        supports_text=body.supports_text,
         supports_vision=(
             body.supports_vision
             if custom or body.supports_vision != gateway_item.supports_vision
             else None
         ),
+        supports_reasoning=body.supports_reasoning,
         custom=custom,
+        dialect=body.dialect or None,
+        reasoning_level=body.reasoning_level or None,
+        reasoning_effort_map=body.reasoning_effort_map or None,
+        supports_developer_role=body.supports_developer_role,
+        supports_reasoning_effort=body.supports_reasoning_effort,
+        supports_stream_usage=body.supports_stream_usage,
+        max_tokens=body.max_tokens,
+        max_tokens_field=body.max_tokens_field or None,
+        temperature=body.temperature,
+        top_p=body.top_p,
+        send_tool_choice=body.send_tool_choice,
+        tool_choice=body.tool_choice or None,
+        extra_body=body.extra_body or None,
+        # 探测留痕由自动测试写入，编辑表单不应把它清掉。
+        probed_at=existing.probed_at if existing else None,
+        probe_summary=existing.probe_summary if existing else None,
     )
 
 
@@ -359,63 +734,100 @@ def _save_and_apply(
     store: RuntimeModelSettingsStore,
     engine: Engine,
     catalog_service: ModelCatalogService,
+    user_auth: tuple[str, dict[str, str]] | None = None,
+    register_provider_ids: set[str] | None = None,
+    required_provider_ids: set[str] | None = None,
 ) -> tuple[RuntimeModelSettings, EffectiveModelCatalog]:
     clear_model_capability_overrides()
-    catalog = catalog_service.get(settings, force_refresh=True)
-    if catalog.stale or catalog.incomplete:
+    refresh_provider_ids = (
+        required_provider_ids
+        if required_provider_ids is not None
+        else register_provider_ids
+    )
+    catalog = catalog_service.get(
+        settings,
+        force_refresh=True,
+        user_auth=user_auth,
+        refresh_provider_ids=refresh_provider_ids,
+    )
+    failed_provider_ids = (
+        catalog.unavailable_provider_ids & refresh_provider_ids
+        if refresh_provider_ids is not None
+        else frozenset()
+    )
+    if failed_provider_ids:
+        failed_names = [
+            provider.name
+            for provider_id in sorted(failed_provider_ids)
+            if (provider := settings.get_provider(provider_id)) is not None
+        ]
+        target = "、".join(f"“{name}”" for name in failed_names) or "当前模型服务"
         raise HTTPException(
             status_code=422,
-            detail="无法使用当前连接刷新模型列表，请检查模型服务配置后重试",
+            detail=f"无法刷新模型列表：{target}连接失败，请检查该模型服务配置后重试",
         )
+    new_catalog_items = [
+        item
+        for item in catalog.models
+        if register_provider_ids is not None
+        and item.provider_id in register_provider_ids
+        and settings.get_override(item.id) is None
+    ]
+    if new_catalog_items:
+        discovered_at = datetime.now(timezone.utc).isoformat()
+        settings = replace(
+            settings,
+            model_overrides=(
+                *settings.model_overrides,
+                *(
+                    RuntimeModelOverride(
+                        model_id=item.wire_model,
+                        config_id=item.id,
+                        provider_id=item.provider_id,
+                        enabled=False,
+                        chat_availability=(
+                            "unsupported"
+                            if item.chat_availability == "unsupported"
+                            else "unknown"
+                        ),
+                        chat_availability_reason=(
+                            item.disabled_reason
+                            if item.chat_availability == "unsupported"
+                            else "等待自动检测"
+                        ),
+                        disabled_by=(
+                            "system"
+                            if item.chat_availability == "unsupported"
+                            else None
+                        ),
+                        disabled_reason=(
+                            item.disabled_reason
+                            if item.chat_availability == "unsupported"
+                            else ""
+                        ),
+                        disabled_at=(
+                            discovered_at
+                            if item.chat_availability == "unsupported"
+                            else None
+                        ),
+                    )
+                    for item in new_catalog_items
+                ),
+            ),
+        )
+        catalog = catalog_service.get(settings, user_auth=user_auth)
     default_model, _ = resolve_platform_default(settings, catalog)
     if not default_model:
+        if catalog.models and not any(item.chat_available for item in catalog.models):
+            # 目录可能只包含 Batch-only 或刚被探针判定为不可聊天的模型。
+            # 管理配置仍需保存，但不能把空模型集合应用到正在运行的 Engine。
+            store.save_settings(settings)
+            return settings, catalog
         raise HTTPException(
             status_code=422,
             detail="模型服务没有返回可用模型，请检查连接后重试",
         )
-    configs_by_model: dict[str, EngineConfig] = {}
-    for item in settings.model_overrides:
-        catalog_item = catalog.get(item.model_id)
-        if catalog_item is None:
-            continue
-        configs_by_model[item.model_id] = merge_model_config(
-            settings.service_config,
-            {
-                "model": item.model_id,
-                "context_window": catalog_item.context_window,
-                "supports_vision": catalog_item.supports_vision,
-                # 所有 per-model 配置携带同一个服务级基线：默认模型自身有
-                # 覆盖时走本分支，基线不能落回该模型的覆盖结论
-                "vision_baseline": settings.service_config.supports_vision,
-            },
-        )
-    default_item = catalog.get(default_model)
-    configs_by_model.setdefault(
-        default_model,
-        merge_model_config(
-            settings.service_config,
-            {
-                "model": default_model,
-                "context_window": (
-                    default_item.context_window
-                    if default_item is not None and default_item.context_window > 0
-                    else settings.service_config.context_window
-                ),
-                "supports_vision": (
-                    default_item.supports_vision
-                    if default_item is not None
-                    else settings.service_config.supports_vision
-                ),
-                # 合并前的服务级默认，供引擎回退基线随配置一起刷新
-                "vision_baseline": settings.service_config.supports_vision,
-            },
-        ),
-    )
-    engine.apply_model_configs(
-        tuple(configs_by_model.values()),
-        default_model=default_model,
-    )
-    engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
+    apply_runtime_model_settings(engine, settings, catalog)
     store.save_settings(settings)
     return settings, catalog
 
@@ -427,12 +839,30 @@ def _draft_config(
     store: RuntimeModelSettingsStore,
 ) -> EngineConfig:
     settings = _current_settings(store, engine)
+    provider, wire_model = _model_target(settings, body.model_id)
     return merge_model_config(
-        settings.service_config,
+        provider.service_config,
         {
-            "model": body.model_id,
+            "model": wire_model,
         },
     )
+
+
+def _model_target(
+    settings: RuntimeModelSettings,
+    config_id: str,
+) -> tuple[RuntimeProviderSpec, str]:
+    override = settings.get_override(config_id)
+    if override is not None:
+        provider_id, wire_model = override.provider_id, override.model_id
+    elif "::" in config_id:
+        provider_id, wire_model = config_id.split("::", 1)
+    else:
+        provider_id, wire_model = settings.active_provider_id, config_id
+    provider = settings.get_provider(provider_id)
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    return provider, wire_model
 
 
 def _draft_service_config(
@@ -442,29 +872,242 @@ def _draft_service_config(
     store: RuntimeModelSettingsStore,
 ) -> EngineConfig:
     settings = _current_settings(store, engine)
+    base = settings.service_config
+    if body.provider_id:
+        provider = settings.get_provider(body.provider_id)
+        if provider is not None:
+            base = provider.service_config
     return _service_config_from_body(
         body.service,
-        base=settings.service_config,
+        base=base,
     )
 
 
 @router.get("")
 def read_model_configs(
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     settings = _current_settings(store, engine)
-    catalog = catalog_service.get(settings)
+    catalog = catalog_service.get(settings, user_auth=_user_catalog_auth(auth))
     source = "saved" if store.has_saved_config() else "startup"
     return _collection_response(settings, catalog, source=source)
+
+
+def _provider_from_input(
+    provider_id: str,
+    body: ProviderConfigInput,
+    *,
+    base: EngineConfig,
+) -> RuntimeProviderSpec:
+    service = _service_config_from_body(body.service, base=base)
+    service = merge_model_config(
+        service,
+        {
+            "api_key": service.api_key if body.service.auth_mode == "fixed_key" else "",
+            "model_auth_mode": body.service.auth_mode,
+        },
+    )
+    if body.service.auth_mode == "fixed_key" and not service.api_key.strip():
+        raise HTTPException(status_code=422, detail="固定密钥模式必须填写 API Key")
+    return RuntimeProviderSpec(
+        id=provider_id,
+        name=body.name,
+        service_config=service,
+        auth_mode=body.service.auth_mode,
+        headers=dict(body.headers),
+        enabled=body.enabled,
+        last_synced_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+@router.post("/providers")
+def create_provider_config(
+    body: ProviderConfigInput,
+    auth: AuthenticatedUser = Depends(_require_admin),
+    engine: Engine = Depends(deps.get_engine),
+    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
+) -> ModelConfigCollectionResponse:
+    current = _current_settings(store, engine)
+    provider_id = f"provider-{uuid4().hex[:10]}"
+    provider = _provider_from_input(
+        provider_id,
+        body,
+        base=current.service_config,
+    )
+    updated = replace(current, providers=(*current.providers, provider))
+    updated, catalog = _save_and_apply(
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        register_provider_ids={provider_id},
+    )
+    return _collection_response(updated, catalog, source="saved")
+
+
+@router.put("/providers/{provider_id}")
+def update_provider_config(
+    provider_id: str,
+    body: ProviderConfigInput,
+    auth: AuthenticatedUser = Depends(_require_admin),
+    engine: Engine = Depends(deps.get_engine),
+    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
+) -> ModelConfigCollectionResponse:
+    current = _current_settings(store, engine)
+    existing = current.get_provider(provider_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    provider = _provider_from_input(
+        provider_id,
+        body,
+        base=existing.service_config,
+    )
+    updated = replace(
+        current,
+        service_config=(
+            provider.service_config
+            if provider_id == current.active_provider_id
+            else current.service_config
+        ),
+        auth_mode=(
+            provider.auth_mode
+            if provider_id == current.active_provider_id
+            else current.auth_mode
+        ),
+        service_overridden=(
+            True if provider_id == current.active_provider_id else current.service_overridden
+        ),
+        providers=tuple(
+            provider if item.id == provider_id else item for item in current.providers
+        ),
+    )
+    updated, catalog = _save_and_apply(
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        register_provider_ids={provider_id},
+    )
+    return _collection_response(updated, catalog, source="saved")
+
+
+@router.post("/providers/{provider_id}/sync")
+def sync_provider_config(
+    provider_id: str,
+    auth: AuthenticatedUser = Depends(_require_admin),
+    engine: Engine = Depends(deps.get_engine),
+    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
+) -> ModelConfigCollectionResponse:
+    current = _current_settings(store, engine)
+    if current.get_provider(provider_id) is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    updated, catalog = _save_and_apply(
+        current, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        register_provider_ids={provider_id},
+    )
+    return _collection_response(updated, catalog, source="saved")
+
+
+@router.post("/providers/sync-all")
+def sync_all_provider_configs(
+    auth: AuthenticatedUser = Depends(_require_admin),
+    engine: Engine = Depends(deps.get_engine),
+    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
+) -> ModelConfigCollectionResponse:
+    current = _current_settings(store, engine)
+    synced_at = datetime.now(timezone.utc).isoformat()
+    updated = replace(
+        current,
+        providers=tuple(
+            replace(provider, last_synced_at=synced_at, last_sync_error=None)
+            for provider in current.providers
+        ),
+    )
+    updated, catalog = _save_and_apply(
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        register_provider_ids={item.id for item in updated.providers},
+    )
+    return _collection_response(updated, catalog, source="saved")
+
+
+@router.delete("/providers/{provider_id}")
+def delete_provider_config(
+    provider_id: str,
+    auth: AuthenticatedUser = Depends(_require_admin),
+    engine: Engine = Depends(deps.get_engine),
+    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
+) -> ModelConfigCollectionResponse:
+    current = _current_settings(store, engine)
+    if current.get_provider(provider_id) is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    if any(
+        item.provider_id == provider_id
+        and item.route_id == current.admin_default_model_id
+        for item in current.model_overrides
+    ):
+        raise HTTPException(status_code=422, detail="请先更换默认模型")
+
+    remaining_providers = tuple(
+        item for item in current.providers if item.id != provider_id
+    )
+    if not remaining_providers:
+        raise HTTPException(status_code=422, detail="至少需要保留一个 Provider")
+    remaining_overrides = tuple(
+        item for item in current.model_overrides if item.provider_id != provider_id
+    )
+
+    active_provider_id = current.active_provider_id
+    service_config = current.service_config
+    auth_mode = current.auth_mode
+    if provider_id == current.active_provider_id:
+        default_provider_id = next(
+            (
+                item.provider_id
+                for item in remaining_overrides
+                if item.route_id == current.admin_default_model_id
+            ),
+            None,
+        )
+        replacement = next(
+            (
+                item
+                for item in remaining_providers
+                if item.id == default_provider_id
+            ),
+            next(
+                (item for item in remaining_providers if item.enabled),
+                remaining_providers[0],
+            ),
+        )
+        active_provider_id = replacement.id
+        service_config = replacement.service_config
+        auth_mode = replacement.auth_mode
+
+    updated = replace(
+        current,
+        service_config=service_config,
+        auth_mode=auth_mode,
+        active_provider_id=active_provider_id,
+        providers=remaining_providers,
+        model_overrides=remaining_overrides,
+    )
+    updated, catalog = _save_and_apply(
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+    )
+    return _collection_response(updated, catalog, source="saved")
 
 
 @router.put("/service")
 def update_model_service(
     body: ModelServiceInput,
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
@@ -487,7 +1130,9 @@ def update_model_service(
         service_overridden=True,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        register_provider_ids={updated.active_provider_id},
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -495,25 +1140,34 @@ def update_model_service(
 @router.post("")
 def create_model_config(
     body: ModelConfigInput,
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
-    _require_model_service(current)
-    _ensure_unique_override(current, body.model.id)
+    provider_id = body.model.provider_id or current.active_provider_id
+    provider = current.get_provider(provider_id)
+    if provider is None or not provider.service_config.base_url.strip():
+        raise HTTPException(status_code=422, detail="请先保存 Provider 连接")
+    config_id = make_model_config_id(provider_id, body.model.id)
+    _ensure_unique_override(current, config_id)
     new_override = _model_override_from_body(
         body.model,
         current=current,
         catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        config_id=config_id,
+        provider_id=provider_id,
     )
     updated = replace(
         current,
         model_overrides=(*current.model_overrides, new_override),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        required_provider_ids={provider_id},
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -522,7 +1176,7 @@ def create_model_config(
 def update_model_config(
     model_id: str,
     body: ModelConfigInput,
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
@@ -530,24 +1184,40 @@ def update_model_config(
     current = _current_settings(store, engine)
     existing = current.get_override(model_id)
     if existing is None:
-        existing_catalog = catalog_service.get(current)
+        target_provider, _ = _model_target(current, model_id)
+        existing_catalog = catalog_service.get(
+            current,
+            user_auth=_user_catalog_auth(auth),
+            refresh_provider_ids={target_provider.id},
+        )
         if existing_catalog.get(model_id) is None:
             raise HTTPException(status_code=404, detail="模型不存在")
-        existing = RuntimeModelOverride(model_id=model_id)
-    _require_model_service(current)
-    if body.model.id != model_id:
+        catalog_item = existing_catalog.get(model_id)
+        assert catalog_item is not None
+        existing = RuntimeModelOverride(
+            model_id=catalog_item.wire_model,
+            config_id=catalog_item.id,
+            provider_id=catalog_item.provider_id,
+        )
+    provider = current.get_provider(existing.provider_id)
+    if provider is None or not provider.service_config.base_url.strip():
+        raise HTTPException(status_code=422, detail="请先保存 Provider 连接")
+    if body.model.id != existing.model_id:
         raise HTTPException(status_code=422, detail="模型名称不能在编辑时修改")
     replacement = _model_override_from_body(
         body.model,
         current=current,
         catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        config_id=existing.route_id,
+        provider_id=existing.provider_id,
     )
     had_override = current.get_override(model_id) is not None
     updated = replace(
         current,
         model_overrides=(
             tuple(
-                replacement if item.model_id == model_id else item
+                replacement if item.route_id == model_id else item
                 for item in current.model_overrides
             )
             if had_override
@@ -555,7 +1225,9 @@ def update_model_config(
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        required_provider_ids={existing.provider_id},
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -563,7 +1235,7 @@ def update_model_config(
 @router.delete("/models/{model_id:path}")
 def delete_model_config(
     model_id: str,
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
@@ -574,11 +1246,12 @@ def delete_model_config(
     updated = replace(
         current,
         model_overrides=tuple(
-            item for item in current.model_overrides if item.model_id != model_id
+            item for item in current.model_overrides if item.route_id != model_id
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -586,28 +1259,36 @@ def delete_model_config(
 @router.put("/default")
 def set_default_model_config(
     body: ModelProbeRequest,
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     model_id = body.model_id
     current = _current_settings(store, engine)
-    if catalog_service.get(current).get(model_id) is None:
+    provider, _ = _model_target(current, model_id)
+    selected = catalog_service.get(
+        current,
+        user_auth=_user_catalog_auth(auth),
+        refresh_provider_ids={provider.id},
+    ).get(model_id)
+    if selected is None or not selected.chat_available:
         raise HTTPException(status_code=404, detail="模型不存在")
     updated = replace(
         current,
         admin_default_model_id=model_id,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
+        required_provider_ids={provider.id},
     )
     return _collection_response(updated, catalog, source="saved")
 
 
 @router.put("/default/reset")
 def clear_default_model_config(
-    _: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(_require_admin),
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
@@ -617,7 +1298,8 @@ def clear_default_model_config(
         admin_default_model_id=None,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service
+        updated, store=store, engine=engine, catalog_service=catalog_service,
+        user_auth=_user_catalog_auth(auth),
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -631,6 +1313,7 @@ def list_model_candidates(
 ) -> ModelCandidatesResponse:
     config = _draft_service_config(body, engine=engine, store=store)
     api_key, headers = _catalog_auth(body.service.auth_mode, config, auth)
+    headers = {**body.headers, **headers}
     capabilities = fetch_model_capabilities(
         base_url=config.base_url,
         api_key=api_key,
@@ -659,7 +1342,9 @@ def detect_context_window(
 ) -> ContextWindowDetectionResponse:
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)
-    api_key, headers = _catalog_auth(settings.auth_mode, config, auth)
+    provider, _ = _model_target(settings, body.model_id)
+    api_key, headers = _catalog_auth(provider.auth_mode, config, auth)
+    headers = {**provider.headers, **headers}
     capabilities = fetch_model_capabilities(
         base_url=config.base_url,
         api_key=api_key,
@@ -698,8 +1383,10 @@ def test_model_config(
 ) -> ModelConfigTestResponse:
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)
+    provider, _ = _model_target(settings, body.model_id)
     headers = {"Content-Type": "application/json"}
-    if settings.auth_mode == "current_user":
+    headers.update(provider.headers)
+    if provider.auth_mode == "current_user":
         user_pat = deps.get_user_model_pat(auth.user_id)
         if not user_pat:
             raise HTTPException(
@@ -708,7 +1395,7 @@ def test_model_config(
             )
         headers["Authorization"] = f"Bearer {user_pat}"
         headers["X-User-ID"] = auth.user_id
-    elif settings.auth_mode == "fixed_key" and config.api_key:
+    elif provider.auth_mode == "fixed_key" and config.api_key:
         headers["Authorization"] = f"Bearer {config.api_key}"
     try:
         response = httpx.post(

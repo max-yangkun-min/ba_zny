@@ -5,6 +5,15 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+@layer base {
+  /* Tailwind 4 preflight 将按钮光标重置为 default，这里恢复可点击控件的手型。 */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
+}
+
 :root {
   /* 正文/次要文字取自原型（#21252b / #8a90a0）：正文近黑微冷调，次要明显更浅。
      原先是 27% / 40%，只差 13 个点，主次几乎同灰、整屏发虚；拉开到 15% / 58% 才有层次。 */

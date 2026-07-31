@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
-from typing import Protocol
 from dataclasses import dataclass
+from typing import Protocol
 
 from blade_agent.host.llm.model_capabilities import ExtractedModels, fetch_model_capabilities
 
-from .runtime_model_config import RuntimeModelSettings
+from .runtime_model_config import (
+    ChatAvailability,
+    DEFAULT_PROVIDER_ID,
+    RuntimeModelSettings,
+    RuntimeProviderSpec,
+    make_model_config_id,
+)
+
+def is_batch_only_model_id(model_id: str) -> bool:
+    """Return whether a provider model id denotes a Batch-only route."""
+    return model_id.strip().lower().endswith(":batch")
 
 
 class UserPreferenceStore(Protocol):
@@ -21,14 +32,37 @@ class UserPreferenceStore(Protocol):
 @dataclass(frozen=True, slots=True)
 class EffectiveModel:
     id: str
+    model_id: str = ""
+    provider_id: str = DEFAULT_PROVIDER_ID
+    provider_name: str = ""
     input_modalities: tuple[str, ...] = ("text",)
     context_window: int = 0
     source: str = "gateway"
     overridden: bool = False
+    configured_enabled: bool = True
+    enabled: bool = True
+    chat_availability: ChatAvailability = "available"
+    disabled_reason: str = ""
 
     @property
     def supports_vision(self) -> bool:
         return "image" in self.input_modalities
+
+    @property
+    def supports_text(self) -> bool:
+        return "text" in self.input_modalities
+
+    @property
+    def wire_model(self) -> str:
+        return self.model_id or self.id
+
+    @property
+    def chat_available(self) -> bool:
+        return (
+            self.enabled
+            and self.chat_availability == "available"
+            and self.supports_text
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +70,7 @@ class EffectiveModelCatalog:
     models: tuple[EffectiveModel, ...]
     incomplete: bool = False
     stale: bool = False
+    unavailable_provider_ids: frozenset[str] = frozenset()
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -71,39 +106,89 @@ class ModelCatalogService:
         settings: RuntimeModelSettings,
         *,
         force_refresh: bool = False,
+        user_auth: tuple[str, dict[str, str]] | None = None,
+        refresh_provider_ids: set[str] | None = None,
     ) -> EffectiveModelCatalog:
-        config = settings.service_config
-        key = config.base_url.rstrip("/")
+        """user_auth: 按用户令牌鉴权的 Provider 在刷新 /models 时使用的
+        (api_key, 额外请求头)。不传则这类 Provider 以匿名方式请求。
+
+        ``refresh_provider_ids`` 不传时保持常规目录刷新策略；传入集合时，
+        只有集合内的 Provider 可以发起网络请求，其他 Provider 只读快照。
+        """
+        catalogs: list[EffectiveModelCatalog] = []
         now = time.monotonic()
-        with self._lock:
-            cached = self._snapshots.get(key)
-        should_refresh = bool(key) and (
-            force_refresh
-            or cached is None
-            or now - cached[1] >= self._refresh_seconds
-        )
-        fetched: ExtractedModels | None = None
-        if should_refresh:
-            fetched = fetch_model_capabilities(
-                base_url=config.base_url,
-                api_key=config.api_key if settings.auth_mode == "fixed_key" else "",
+        for provider in settings.providers:
+            if not provider.enabled:
+                continue
+            config = provider.service_config
+            if not config.base_url.strip() and not any(
+                item.provider_id == provider.id for item in settings.model_overrides
+            ):
+                continue
+            key = f"{provider.id}|{config.base_url.rstrip('/')}"
+            if provider.auth_mode == "current_user":
+                # 按用户令牌拉取的模型清单可能因人而异，快照必须按凭据指纹
+                # 隔离，避免一个用户的目录被其他用户复用（租户隔离不变量）。
+                fingerprint = (
+                    hashlib.sha256(user_auth[0].encode("utf-8")).hexdigest()[:16]
+                    if user_auth
+                    else "anonymous"
+                )
+                key = f"{key}|{fingerprint}"
+            with self._lock:
+                cached = self._snapshots.get(key)
+            may_refresh = (
+                refresh_provider_ids is None or provider.id in refresh_provider_ids
             )
-            if fetched is not None:
-                with self._lock:
-                    self._snapshots[key] = (fetched, now, False)
-                cached = (fetched, now, False)
-            elif cached is not None:
-                # Keep serving the last good snapshot, but back off until the
-                # next refresh interval instead of retrying on every request.
-                cached = (cached[0], now, True)
-                with self._lock:
-                    self._snapshots[key] = cached
-        capabilities = fetched or (cached[0] if cached is not None else None)
-        return build_effective_catalog(
-            settings,
-            capabilities,
-            incomplete=capabilities is None,
-            stale=cached[2] if cached is not None else False,
+            should_refresh = (
+                may_refresh
+                and bool(config.base_url.strip())
+                and (
+                    force_refresh
+                    or cached is None
+                    or now - cached[1] >= self._refresh_seconds
+                )
+            )
+            fetched: ExtractedModels | None = None
+            if should_refresh:
+                api_key = ""
+                auth_headers: dict[str, str] = {}
+                if provider.auth_mode == "fixed_key":
+                    api_key = config.api_key
+                elif provider.auth_mode == "current_user" and user_auth is not None:
+                    api_key, auth_headers = user_auth
+                fetched = fetch_model_capabilities(
+                    base_url=config.base_url,
+                    api_key=api_key,
+                    extra_headers={**provider.headers, **auth_headers},
+                )
+                if fetched is not None:
+                    cached = (fetched, now, False)
+                    with self._lock:
+                        self._snapshots[key] = cached
+                elif cached is not None:
+                    cached = (cached[0], now, True)
+                    with self._lock:
+                        self._snapshots[key] = cached
+            capabilities = fetched or (cached[0] if cached is not None else None)
+            catalogs.append(
+                _build_provider_catalog(
+                    settings,
+                    provider,
+                    capabilities,
+                    incomplete=capabilities is None,
+                    stale=cached[2] if cached is not None else False,
+                )
+            )
+        return EffectiveModelCatalog(
+            tuple(model for catalog in catalogs for model in catalog.models),
+            incomplete=any(catalog.incomplete for catalog in catalogs),
+            stale=any(catalog.stale for catalog in catalogs),
+            unavailable_provider_ids=frozenset(
+                provider_id
+                for catalog in catalogs
+                for provider_id in catalog.unavailable_provider_ids
+            ),
         )
 
     def invalidate(self, base_url: str | None = None) -> None:
@@ -121,18 +206,47 @@ def build_effective_catalog(
     incomplete: bool = False,
     stale: bool = False,
 ) -> EffectiveModelCatalog:
+    provider = settings.get_provider()
+    if provider is None:
+        return EffectiveModelCatalog((), incomplete=True)
+    return _build_provider_catalog(
+        settings,
+        provider,
+        capabilities,
+        incomplete=incomplete,
+        stale=stale,
+    )
+
+
+def _build_provider_catalog(
+    settings: RuntimeModelSettings,
+    provider: RuntimeProviderSpec,
+    capabilities: ExtractedModels | None,
+    *,
+    incomplete: bool = False,
+    stale: bool = False,
+) -> EffectiveModelCatalog:
     gateway_ids = set(capabilities.ids if capabilities is not None else ())
     asr_ids = capabilities.asr_ids if capabilities is not None else set()
-    overrides = {item.model_id: item for item in settings.model_overrides}
+    overrides = {
+        item.model_id: item
+        for item in settings.model_overrides
+        if item.provider_id == provider.id
+    }
     candidate_ids = gateway_ids | {
-        item.model_id for item in settings.model_overrides if item.custom
+        item.model_id
+        for item in settings.model_overrides
+        if item.provider_id == provider.id and item.custom
     }
     if capabilities is None:
-        configured = settings.admin_default_model_id
-        startup = settings.service_config.model.strip()
-        if configured:
-            candidate_ids.add(configured)
-        if startup and startup.lower() != "auto":
+        # 没有 /models 快照时，持久化 override 是进程重启后唯一可靠的目录来源。
+        # 普通网关模型的 override 也是管理员已保存的模型，不能只保留 custom。
+        candidate_ids.update(overrides)
+        default_override = settings.get_override(settings.admin_default_model_id or "")
+        if default_override is not None and default_override.provider_id == provider.id:
+            candidate_ids.add(default_override.model_id)
+        startup = provider.service_config.model.strip()
+        if provider.id == settings.active_provider_id and startup.lower() != "auto":
             candidate_ids.add(startup)
 
     models: list[EffectiveModel] = []
@@ -146,44 +260,85 @@ def build_effective_catalog(
             else ["text"]
         )
         modalities = tuple(gateway_modalities or ["text"])
+        if override is not None and override.supports_text is False:
+            modalities = tuple(item for item in modalities if item != "text")
         if override is not None and override.supports_vision is not None:
-            modalities = (
-                ("text", "image") if override.supports_vision else ("text",)
+            current = set(modalities)
+            if override.supports_vision:
+                current.add("image")
+            else:
+                current.discard("image")
+            modalities = tuple(
+                item for item in ("text", "image") if item in current
             )
         context_window = (
             capabilities.context_window_by_id.get(model_id, 0)
             if capabilities is not None
             else 0
         )
-        if settings.service_config.context_window > 0:
-            context_window = settings.service_config.context_window
+        if provider.service_config.context_window > 0:
+            context_window = provider.service_config.context_window
         if override is not None and override.context_window is not None:
             context_window = override.context_window
+        batch_only = is_batch_only_model_id(model_id)
+        configured_enabled = override.enabled if override is not None else True
+        chat_availability: ChatAvailability = (
+            override.chat_availability if override is not None else "available"
+        )
+        disabled_reason = override.disabled_reason if override is not None else ""
+        if batch_only:
+            chat_availability = "unsupported"
+            disabled_reason = "该模型仅支持批处理"
+        elif "text" not in modalities:
+            # Blade 的聊天入口始终会发送用户文本。图片能力可以独立保留，
+            # 但没有文本输入能力的模型不能作为聊天模型使用。
+            chat_availability = "unsupported"
+            disabled_reason = "未启用文本输入，不能用于对话"
         models.append(
             EffectiveModel(
-                id=model_id,
+                id=make_model_config_id(provider.id, model_id),
+                model_id=model_id,
+                provider_id=provider.id,
+                provider_name=provider.name,
                 input_modalities=modalities,
                 context_window=context_window,
                 source="gateway" if model_id in gateway_ids else "admin",
                 overridden=override is not None and model_id in gateway_ids,
+                configured_enabled=configured_enabled and not batch_only,
+                enabled=(
+                    configured_enabled
+                    and not batch_only
+                    and chat_availability != "unsupported"
+                    and "text" in modalities
+                ),
+                chat_availability=chat_availability,
+                disabled_reason=disabled_reason,
             )
         )
-    return EffectiveModelCatalog(tuple(models), incomplete=incomplete, stale=stale)
+    return EffectiveModelCatalog(
+        tuple(models),
+        incomplete=incomplete,
+        stale=stale,
+        unavailable_provider_ids=(
+            frozenset({provider.id}) if incomplete or stale else frozenset()
+        ),
+    )
 
 
 def resolve_platform_default(
     settings: RuntimeModelSettings,
     catalog: EffectiveModelCatalog,
 ) -> tuple[str, str]:
-    ids = set(catalog.ids)
+    ids = {item.id for item in catalog.models if item.chat_available}
     admin_default = (settings.admin_default_model_id or "").strip()
     if admin_default in ids:
         return admin_default, "admin"
     startup_default = settings.service_config.model.strip()
-    if startup_default.lower() != "auto" and startup_default in ids:
-        return startup_default, "startup"
-    if catalog.models:
-        return catalog.models[0].id, "gateway"
+    startup_route = make_model_config_id(settings.active_provider_id, startup_default)
+    if startup_default.lower() != "auto" and startup_route in ids:
+        return startup_route, "startup"
+    if available := next((item for item in catalog.models if item.chat_available), None):
+        return available.id, "gateway"
     return "", "none"
 
 
@@ -195,7 +350,8 @@ def resolve_new_session_model(
     preferences: UserPreferenceStore,
 ) -> str | None:
     preferred = preferences.get_preference(user_id, "preferred_model")
-    if preferred and catalog.get(preferred) is not None:
+    preferred_item = catalog.get(preferred)
+    if preferred and preferred_item is not None and preferred_item.chat_available:
         return preferred
     if preferred and not catalog.incomplete:
         preferences.delete_preference(user_id, "preferred_model")

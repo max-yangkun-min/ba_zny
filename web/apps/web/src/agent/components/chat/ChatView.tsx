@@ -160,6 +160,7 @@ export function ChatView({
             send(msg, mode, undefined, {
               model: options?.model || undefined,
               thinkingOverride: options?.thinkingOverride,
+              reasoningLevel: options?.reasoningLevel,
             })
           }
           onAppend={append}

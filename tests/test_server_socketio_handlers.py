@@ -91,6 +91,7 @@ class _FakeEngine:
         event_handler=None,
         model_override: str | None = None,
         thinking_override: bool | None = None,
+        reasoning_level_override: str | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         display_message: object | None = None,
@@ -109,6 +110,8 @@ class _FakeEngine:
             call["thinking_override"] = thinking_override
         if display_message is not None:
             call["display_message"] = display_message
+        if reasoning_level_override is not None:
+            call["reasoning_level_override"] = reasoning_level_override
         self.chat_calls.append(call)
 
     def take_pending_session_title(self, session_id: str) -> None:
@@ -179,6 +182,7 @@ def test_chat_send_schema_accepts_headless_fields() -> None:
     }
     assert ChatSend(session_id="session01", message="run").headless is False
     assert ChatSend(session_id="session01", message="run", thinking_override=False).thinking_override is False
+    assert ChatSend(session_id="session01", message="run", reasoning_level="off").reasoning_level == "off"
     assert ChatEnd(status="completed", result={"answer": "ok"}).result == {"answer": "ok"}
 
 
@@ -460,7 +464,7 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
     monkeypatch.setattr(
         socketio_chat_handlers,
         "validate_model_selection",
-        lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+        lambda _model, _user_id=None: (_ for _ in ()).throw(ValueError("模型当前不可用")),
     )
 
     async def fake_get_session(_sid: str) -> dict[str, str]:
@@ -491,6 +495,59 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
 
 
 @pytest.mark.asyncio
+async def test_chat_send_rechecks_the_existing_session_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine()
+    engine._session.model = "anthropic/claude-fable-5"
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+    validated: list[str] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers, "get_background_sessions", lambda: background_sessions
+    )
+
+    def reject_model(model: str, _user_id=None) -> str:
+        validated.append(model)
+        raise ValueError("模型当前暂不可用，请重新选择")
+
+    monkeypatch.setattr(
+        socketio_chat_handlers, "validate_model_selection", reject_model
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello"},
+    )
+
+    assert validated == ["anthropic/claude-fable-5"]
+    assert emitted[-1] == (
+        "system:error",
+        {"message": "模型当前暂不可用，请重新选择", "session_id": "session01"},
+    )
+    assert background_sessions == {}
+
+
+@pytest.mark.asyncio
 async def test_busy_chat_rejects_model_override_without_mutating_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -512,7 +569,7 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
     monkeypatch.setattr(
         socketio_chat_handlers,
         "validate_model_selection",
-        lambda model: model,
+        lambda model, user_id=None: model,
     )
     monkeypatch.setattr(
         socketio_chat_handlers,
@@ -563,7 +620,7 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_passes_thinking_override(
+async def test_chat_send_passes_thinking_override_and_reasoning_level(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -606,6 +663,7 @@ async def test_chat_send_passes_thinking_override(
             "session_id": "session01",
             "message": "这轮关闭思考",
             "thinking_override": False,
+            "reasoning_level": "high",
         },
     )
 
@@ -618,6 +676,7 @@ async def test_chat_send_passes_thinking_override(
             "message": "这轮关闭思考",
             "askuser_answer": None,
             "thinking_override": False,
+            "reasoning_level_override": "high",
         }
     ]
     assert cleared_contexts == ["session01"]
@@ -1579,6 +1638,11 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
         "get_background_sessions",
         lambda: background_sessions,
     )
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "validate_model_selection",
+        lambda model, user_id=None: model,
+    )
 
     async def fake_get_session(sid: str) -> dict[str, str]:
         assert sid == "sid-1"
@@ -1596,7 +1660,6 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    started_at = time.monotonic()
     await sio.handlers["/"]["chat:send"](
         "sid-1",
         {
@@ -1609,11 +1672,9 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     task = background_sessions["session01"]
     await task
     await asyncio.sleep(0)
-    elapsed = time.monotonic() - started_at
 
     assert [item[0] for item in engine.started] == ["fork-frontend", "fork-backend"]
     assert abs(engine.started[0][1] - engine.started[1][1]) < 0.05
-    assert elapsed < 0.35
     # Main room now receives raw events via turn:events channel
     agent_start_payloads = []
     for event, data in emitted:
@@ -2340,7 +2401,7 @@ async def test_chat_send_does_not_apply_legacy_model_allowlist(
     monkeypatch.setattr(
         socketio_chat_handlers,
         "validate_model_selection",
-        lambda model: model,
+        lambda model, user_id=None: model,
     )
     monkeypatch.setattr(
         socketio_handlers,

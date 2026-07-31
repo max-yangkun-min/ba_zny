@@ -44,6 +44,35 @@ def test_multimodal_policy_uses_request_model_capabilities(monkeypatch) -> None:
     assert policy.source == "remote"
 
 
+def test_multimodal_policy_resolves_provider_route_to_wire_model(monkeypatch) -> None:
+    model_capabilities.clear_model_capability_overrides()
+    remote_calls: list[str] = []
+
+    def unexpected_remote_call(*args, **kwargs):
+        remote_calls.append(str(args[0] if args else kwargs))
+        raise AssertionError("已解析的图片能力不应再次请求模型目录")
+
+    monkeypatch.setattr(model_capabilities.httpx, "get", unexpected_remote_call)
+    route_id = "provider-openrouter::anthropic/claude-opus-4.8"
+    profile = LLMProfile(
+        model="anthropic/claude-opus-4.8",
+        config_id=route_id,
+        api_base="https://openrouter.ai/api/v1",
+        supports_vision=True,
+        model_capabilities_resolved=True,
+    )
+
+    policy = build_multimodal_policy(
+        profile=profile,
+        llm_config=LLMRequestConfig(model=route_id),
+    )
+
+    assert policy.model == "anthropic/claude-opus-4.8"
+    assert policy.supports_image_input is True
+    assert policy.source == "profile"
+    assert remote_calls == []
+
+
 def test_multimodal_policy_uses_unique_provider_prefixed_model_capabilities(monkeypatch) -> None:
     model_capabilities.clear_model_capability_overrides()
     monkeypatch.setenv("MODEL_ID", "qwen3.5-122b-int4")

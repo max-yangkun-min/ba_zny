@@ -1,0 +1,198 @@
+import type { RuntimeModelConfigCollection } from "@/agent"
+import { describe, expect, it } from "vitest"
+import {
+  clampModelPanelWidth,
+  getModelAvailabilityPresentation,
+  isModelEnabledForDisplay,
+  runtimeProvidersFromCollection,
+  serializeReasoningEffortMap,
+  toggleProviderExpanded,
+  withOptimisticDefaultModel,
+} from "./ModelConfigPanel"
+
+describe("clampModelPanelWidth", () => {
+  it("keeps both resizable panels within usable desktop limits", () => {
+    expect(clampModelPanelWidth("catalog", 120)).toBe(240)
+    expect(clampModelPanelWidth("catalog", 900)).toBe(460)
+    expect(clampModelPanelWidth("inspector", 120)).toBe(280)
+    expect(clampModelPanelWidth("inspector", 900)).toBe(560)
+  })
+})
+
+const collection = {
+  items: [
+    {
+      id: "z-ai/glm-5.2",
+      source: "admin",
+      overridden: true,
+      model: {
+        id: "z-ai/glm-5.2",
+        label: "GLM 5.2",
+        context_window: 1_048_576,
+        supports_vision: false,
+        dialect: "openrouter",
+        effective_dialect: "openrouter",
+        dialect_matched_by: "explicit",
+        dialect_evidence: "administrator",
+        supported_reasoning_levels: ["low", "medium", "high"],
+        reasoning_level: "",
+        max_tokens: null,
+        max_tokens_field: "max_completion_tokens",
+        effective_max_tokens_field: "max_completion_tokens",
+        temperature: null,
+        top_p: null,
+        send_tool_choice: true,
+        extra_body: null,
+        probed_at: "2026-07-27T09:34:11Z",
+        probe_summary: "宽松服务；思考格式 openrouter_reasoning",
+      },
+    },
+  ],
+} as RuntimeModelConfigCollection
+
+describe("runtimeProvidersFromCollection", () => {
+  it("keeps the page usable while connected to an older single-provider response", () => {
+    const legacy = {
+      ...collection,
+      providers: undefined,
+      service: { name: "旧模型服务" },
+    } as unknown as RuntimeModelConfigCollection
+
+    expect(runtimeProvidersFromCollection(legacy)).toEqual([
+      expect.objectContaining({
+        id: "default",
+        name: "旧模型服务",
+        model_count: 1,
+      }),
+    ])
+  })
+})
+
+describe("toggleProviderExpanded", () => {
+  it("only changes the selected provider", () => {
+    const expanded = { providerA: true, providerB: false }
+
+    expect(toggleProviderExpanded(expanded, "providerA")).toEqual({
+      providerA: false,
+      providerB: false,
+    })
+    expect(expanded).toEqual({ providerA: true, providerB: false })
+  })
+
+  it("collapses an untracked provider from its default expanded state", () => {
+    expect(toggleProviderExpanded({}, "providerA")).toEqual({ providerA: false })
+  })
+})
+
+describe("serializeReasoningEffortMap", () => {
+  it("only saves explicitly edited levels", () => {
+    expect(serializeReasoningEffortMap({ high: "high", max: "" })).toEqual({
+      high: "high",
+      max: null,
+    })
+  })
+
+  it("keeps an untouched map empty so the dialect defaults remain active", () => {
+    expect(serializeReasoningEffortMap({})).toEqual({})
+  })
+
+  it("treats a typed null as an unsupported level instead of a provider value", () => {
+    expect(serializeReasoningEffortMap({ high: "null", max: "MAX" })).toEqual({
+      high: null,
+      max: "MAX",
+    })
+  })
+})
+
+describe("withOptimisticDefaultModel", () => {
+  it("updates the visible and administrator default immediately", () => {
+    const updated = withOptimisticDefaultModel(collection, "z-ai/glm-5.2")
+
+    expect(updated.default_model_id).toBe("z-ai/glm-5.2")
+    expect(updated.admin_default_model_id).toBe("z-ai/glm-5.2")
+    expect(updated.admin_default_available).toBe(true)
+    expect(updated.default_source).toBe("admin")
+    expect(updated).not.toBe(collection)
+  })
+})
+
+describe("getModelAvailabilityPresentation", () => {
+  it("does not treat a completed but inconclusive probe as success", () => {
+    expect(
+      getModelAvailabilityPresentation({
+        chat_availability: "unknown",
+        disabled_reason: "",
+        enabled: false,
+        probed_at: "2026-07-30T10:00:00Z",
+      }),
+    ).toEqual({
+      label: "检测未通过，请检查模型配置",
+      listLabel: "检测未通过，请检查模型配置",
+      probePassed: false,
+      canEnable: false,
+    })
+  })
+
+  it("shows a clear waiting state before the first probe", () => {
+    expect(
+      getModelAvailabilityPresentation({
+        chat_availability: "unknown",
+        disabled_reason: "",
+        enabled: false,
+        probed_at: null,
+      }).label,
+    ).toBe("等待自动检测")
+  })
+
+  it("only marks an available probed model as passed", () => {
+    expect(
+      getModelAvailabilityPresentation({
+        chat_availability: "available",
+        disabled_reason: "",
+        enabled: false,
+        probed_at: "2026-07-30T10:00:00Z",
+      }),
+    ).toEqual({
+      label: "检测通过，可启用",
+      listLabel: "检测通过，可启用",
+      probePassed: true,
+      canEnable: true,
+    })
+  })
+
+  it("uses the explicit reason for a model that cannot be used in chat", () => {
+    expect(
+      getModelAvailabilityPresentation({
+        chat_availability: "unsupported",
+        disabled_reason: "该模型仅支持批处理",
+        enabled: false,
+        probed_at: "2026-07-30T10:00:00Z",
+      }),
+    ).toEqual({
+      label: "该模型仅支持批处理",
+      listLabel: "该模型仅支持批处理",
+      probePassed: false,
+      canEnable: false,
+    })
+  })
+})
+
+describe("isModelEnabledForDisplay", () => {
+  it("forces an unavailable model switch off even when stale data says enabled", () => {
+    expect(
+      isModelEnabledForDisplay({
+        chat_availability: "unhealthy",
+        enabled: true,
+      }),
+    ).toBe(false)
+  })
+
+  it("shows the switch on only for an enabled chat model", () => {
+    expect(
+      isModelEnabledForDisplay({
+        chat_availability: "available",
+        enabled: true,
+      }),
+    ).toBe(true)
+  })
+})

@@ -26,6 +26,7 @@ class ChatSend(BaseModel):
     askuser_answer: dict[str, Any] | None = None
     model: str | None = None
     thinking_override: bool | None = None
+    reasoning_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
     whatif: WhatIfPayload | None = None

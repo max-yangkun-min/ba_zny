@@ -35,6 +35,26 @@ export interface PayloadSummary {
   finish_reason?: string | null
   annotation_count: number
   error?: string | null
+  dialect?: string | null
+  repair_count?: number
+}
+
+/** 方言决策与历史自愈的留痕：只看请求体看不出"为什么是这个请求体"。 */
+export interface PayloadDecisionTrace {
+  dialect?: string
+  matched_by?: string
+  evidence?: string
+  overrides?: string[]
+  thinking_request_format?: string
+  max_tokens_field?: string
+  supports_tool_choice?: boolean
+  requires_reasoning_replay?: boolean
+  replay_assistant_reasoning_content?: boolean
+  replay_reasoning_details?: boolean
+  supports_image_input?: boolean
+  reasoning_level?: string
+  enable_thinking?: boolean
+  repairs?: Array<{ kind: string; detail: string }>
 }
 
 export interface PayloadMessage {
@@ -55,6 +75,7 @@ export interface PayloadMessage {
 
 export interface PayloadDetail extends PayloadSummary {
   chat_run_id?: string | null
+  decision_trace?: PayloadDecisionTrace | null
   request_body: {
     messages?: PayloadMessage[]
     tools?: unknown[]

@@ -23,9 +23,9 @@ const inputModalityLabels: Record<string, string> = {
   video: "视频",
 }
 
-function getInputModalities(model: ModelOption): string[] {
+export function getInputModalities(model: ModelOption): string[] {
   const values =
-    model.inputModalities && model.inputModalities.length > 0
+    model.inputModalities !== undefined
       ? model.inputModalities
       : model.supportsImage
         ? ["text", "image"]
@@ -35,11 +35,13 @@ function getInputModalities(model: ModelOption): string[] {
     .map((value) => value.trim().toLowerCase())
     .filter((value) => value.length > 0)
 
-  return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"]
+  return Array.from(new Set(normalized))
 }
 
 function formatInputModalities(model: ModelOption): string {
-  return getInputModalities(model)
+  const modalities = getInputModalities(model)
+  if (modalities.length === 0) return "无输入能力"
+  return modalities
     .map((value) => inputModalityLabels[value] ?? value)
     .join("、")
 }
@@ -138,7 +140,7 @@ export function ModelSelector({
   if (!canSelect) {
     return (
       <div
-        className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))]"
+        className={`flex min-w-0 items-center gap-1 rounded-lg py-[5px] text-[hsl(var(--muted-foreground))] ${compact ? "ml-auto px-1.5" : "px-2.5"}`}
         title={selectorTitle}
       >
         {isLoading ? (
@@ -160,7 +162,7 @@ export function ModelSelector({
   }
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className={`relative min-w-0 ${compact ? "ml-auto" : ""}`}>
       <button
         type="button"
         disabled={disabled}
@@ -172,7 +174,7 @@ export function ModelSelector({
           setIsOpen(true)
           void refresh()
         }}
-        className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+        className={`flex min-w-0 items-center gap-1 rounded-lg py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "px-1.5" : "px-2.5"}`}
         title={selectorTitle}
       >
         {compact ? null : <Sparkles size={14} aria-hidden="true" />}
@@ -197,7 +199,7 @@ export function ModelSelector({
 
       {isOpen && (
         <div
-          className={`absolute left-0 z-50 w-[320px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
+          className={`absolute z-50 w-[320px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${compact ? "right-0" : "left-0"} ${
             dropdownPosition
           } max-[767px]:fixed max-[767px]:inset-x-2 max-[767px]:bottom-2 max-[767px]:top-auto max-[767px]:w-auto`}
         >

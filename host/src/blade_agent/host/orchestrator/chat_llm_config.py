@@ -42,5 +42,6 @@ def build_llm_config(
     return LLMRequestConfig(
         model=model,
         enable_thinking=enable_thinking,
+        reasoning_level=request.reasoning_level_override,
         context_window=context_window,
     )

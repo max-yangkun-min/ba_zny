@@ -2,7 +2,7 @@ import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileSizeLimitDialog,
   ModelSelector,
-  ThinkingToggle,
+  ReasoningModeSelect,
   PlanningToggle,
   SkillCompletionMenu,
   SkillMention,
@@ -23,10 +23,14 @@ import {
   useInputHistory,
   useModelConfig,
   usePreferredModel,
+  useReasoningLevelPreference,
   useResolvedModel,
-  useThinkingPreference,
   type QuickScenario,
 } from "@/agent"
+import {
+  reasoningLevelLabel,
+  shouldShowReasoningLevel,
+} from "@/agent/lib/reasoning-levels"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
@@ -61,6 +65,7 @@ interface HomeInputProps {
     selectedScenario: QuickScenario | null,
     model: string | null,
     thinkingEnabled?: boolean,
+    reasoningLevel?: string,
     onUploadProgress?: (progress: number) => void,
   ) => Promise<void> | void
   value?: string
@@ -220,13 +225,23 @@ export function HomeInput({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
-  const { thinkingEnabled, thinkingPreference, setThinkingEnabled } =
-    useThinkingPreference()
   const {
     resolvedModel: selectedModel,
     hasAvailableModel,
     thinkingAvailable,
+    reasoningLevels,
+    defaultReasoningLevel,
+    modelAvailabilityMessage,
   } = useResolvedModel()
+  const { reasoningLevelPreference, setReasoningLevelPreference } =
+    useReasoningLevelPreference(selectedModel)
+  const selectedReasoningLevel =
+    (reasoningLevelPreference && reasoningLevels.includes(reasoningLevelPreference)
+      ? reasoningLevelPreference
+      : "") ||
+    (reasoningLevels.includes(defaultReasoningLevel)
+      ? defaultReasoningLevel
+      : reasoningLevels[0] || "")
   const { data: skillStats, loading: skillStatsLoading, error: skillStatsError } =
     useGlobalSkillStats()
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
@@ -542,7 +557,7 @@ export function HomeInput({
       return
     }
     if (!hasAvailableModel) {
-      toast.error("没有可用模型，请检查模型服务配置")
+      toast.error(modelAvailabilityMessage)
       return
     }
 
@@ -556,7 +571,8 @@ export function HomeInput({
         isAppDevMode,
         selectedScenario,
         selectedModel || null,
-        thinkingAvailable ? (thinkingPreference ?? undefined) : undefined,
+        thinkingAvailable && selectedReasoningLevel ? true : undefined,
+        thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
       )
       if (text) {
@@ -587,7 +603,7 @@ export function HomeInput({
         >
         {!isModelLoading && !hasAvailableModel ? (
           <div className="rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
-            没有可用模型，请检查模型服务配置
+            {modelAvailabilityMessage}
           </div>
         ) : null}
         {attachments.length > 0 && (
@@ -709,11 +725,12 @@ export function HomeInput({
                   onChange={(next) => setIsPlanningMode(next)}
                   disabled={isSubmitting}
                 />
-                {thinkingAvailable ? (
-                  <ThinkingToggle
-                    enabled={thinkingEnabled}
-                    onChange={setThinkingEnabled}
+                {thinkingAvailable && reasoningLevels.length > 0 ? (
+                  <ReasoningModeSelect
+                    level={selectedReasoningLevel}
+                    levels={reasoningLevels}
                     disabled={isSubmitting}
+                    onChange={setReasoningLevelPreference}
                   />
                 ) : null}
                 <div className="flex items-center gap-2 px-3 py-2">
@@ -749,19 +766,10 @@ export function HomeInput({
               </div>
             )}
 
-            {thinkingAvailable && thinkingEnabled && (
+            {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) && (
               <div className="home-input-mode-chip flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
                 <Brain size={13} aria-hidden="true" />
-                <span className="home-input-mode-label">深度思考</span>
-                <button
-                  type="button"
-                  onClick={() => setThinkingEnabled(false)}
-                  className="ml-0.5 rounded transition-colors hover:text-violet-800 dark:hover:text-violet-200"
-                  aria-label="关闭深度思考"
-                  title="关闭深度思考"
-                >
-                  <X size={11} />
-                </button>
+                <span className="home-input-mode-label">思考 · {reasoningLevelLabel(selectedReasoningLevel)}</span>
               </div>
             )}
 
@@ -838,7 +846,7 @@ export function HomeInput({
                 isModelLoading ||
                 isRecording
               }
-              title={!isModelLoading && !hasAvailableModel ? "没有可用模型，请检查模型服务配置" : "发送"}
+              title={!isModelLoading && !hasAvailableModel ? modelAvailabilityMessage : "发送"}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />

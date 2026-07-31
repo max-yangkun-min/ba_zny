@@ -7,6 +7,8 @@ export const ModelOption = type({
   "inputModalities?": "string[]",
   "supportsImage?": "boolean",
   "thinkingAvailable?": "boolean",
+  "reasoningLevels?": "string[]",
+  "defaultReasoningLevel?": "string",
 })
 export type ModelOption = typeof ModelOption.infer
 

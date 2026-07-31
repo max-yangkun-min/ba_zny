@@ -24,6 +24,16 @@ from ..db_models import (
 logger = logging.getLogger(__name__)
 
 
+def _trace_field(raw: Any, key: str) -> Any:
+    if not raw:
+        return None
+    try:
+        trace = json.loads(str(raw))
+    except json.JSONDecodeError:
+        return None
+    return trace.get(key) if isinstance(trace, dict) else None
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -40,6 +50,8 @@ class PayloadRecord:
     loop_name: str = "root"
     request_url: str | None = None
     source: str = "ui"
+    # 方言来源、生效开关与本次自愈修复，供管理员排查"为什么是这个请求体"。
+    decision_trace: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +110,7 @@ class PayloadLogStore:
                 ("cached_tokens", "INTEGER"),
                 ("loop_name", "TEXT NOT NULL DEFAULT 'root'"),
                 ("request_url", "TEXT"),
+                ("decision_trace_json", "TEXT"),
             ):
                 if col not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
@@ -321,6 +334,7 @@ class PayloadLogStore:
                     LlmPayload.duration_ms,
                     LlmPayload.error,
                     LlmPayload.request_url,
+                    LlmPayload.decision_trace_json,
                     annotation_count,
                 )
                 .where(LlmPayload.session_id == session_id)
@@ -354,6 +368,7 @@ class PayloadLogStore:
                     LlmPayload.duration_ms,
                     LlmPayload.error,
                     LlmPayload.request_url,
+                    LlmPayload.decision_trace_json,
                 ).where(LlmPayload.session_id == session_id, LlmPayload.id == payload_id)
             ).first()
         if row is None:
@@ -557,6 +572,11 @@ class PayloadLogStore:
                 completion_tokens=completion_tokens,
                 cached_tokens=cached_tokens,
                 request_url=record.request_url,
+                decision_trace_json=(
+                    json.dumps(record.decision_trace, ensure_ascii=False)
+                    if record.decision_trace
+                    else None
+                ),
             )
             excluded = insert_stmt.excluded
             s.execute(
@@ -577,6 +597,7 @@ class PayloadLogStore:
                         "completion_tokens": excluded.completion_tokens,
                         "cached_tokens": excluded.cached_tokens,
                         "request_url": excluded.request_url,
+                        "decision_trace_json": excluded.decision_trace_json,
                     },
                 )
             )
@@ -791,7 +812,9 @@ class PayloadLogStore:
             "message_count": len(request_body.get("messages") or []),
             "tools_count": len(request_body.get("tools") or []),
             "finish_reason": response.get("finish_reason"),
-            "annotation_count": row[12],
+            "dialect": _trace_field(row[12], "dialect"),
+            "repair_count": len(_trace_field(row[12], "repairs") or []),
+            "annotation_count": row[13],
         }
 
     @staticmethod
@@ -810,6 +833,7 @@ class PayloadLogStore:
             "duration_ms": row[10],
             "error": row[11],
             "request_url": row[12],
+            "decision_trace": json.loads(str(row[13])) if row[13] else None,
         }
 
     @staticmethod

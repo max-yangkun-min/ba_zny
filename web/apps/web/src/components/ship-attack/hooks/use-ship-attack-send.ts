@@ -164,7 +164,13 @@ export function useShipAttackSend() {
       message: MessageContent,
       options?: ShipAttackSendOptions,
     ) => {
-      const { targetSessionId: targetSessionIdHint, whatif, model, thinkingOverride } = options ?? {}
+      const {
+        targetSessionId: targetSessionIdHint,
+        whatif,
+        model,
+        thinkingOverride,
+        reasoningLevel,
+      } = options ?? {}
       const outboundMessage = whatif ? buildWhatIfMessageContent(message, whatif) : message
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
@@ -184,8 +190,11 @@ export function useShipAttackSend() {
           setCreating(false)
         }
       }
-      const hasExtras = !!model || typeof thinkingOverride === "boolean" || !!whatif
-      const extras = hasExtras ? { model: model || undefined, thinkingOverride, whatif } : undefined
+      const hasExtras =
+        !!model || typeof thinkingOverride === "boolean" || !!reasoningLevel || !!whatif
+      const extras = hasExtras
+        ? { model: model || undefined, thinkingOverride, reasoningLevel, whatif }
+        : undefined
       if (targetId === sessionId && !whatif) {
         send(outboundMessage, mode, undefined, extras)
       } else {

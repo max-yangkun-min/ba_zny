@@ -842,7 +842,7 @@ async def create_project(
     if req.model.strip():
         try:
             selected_model = await asyncio.to_thread(
-                validate_model_selection, req.model
+                validate_model_selection, req.model, user_id
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc

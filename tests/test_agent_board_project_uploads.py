@@ -274,7 +274,7 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model: model
+        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
     bootstrap_options: list[tuple[str | None, bool | None, bool]] = []
 
@@ -314,7 +314,7 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model: model
+        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
 
     def fail_bootstrap(*_args, **_kwargs) -> str:
@@ -345,7 +345,7 @@ def test_create_project_route_rolls_back_when_project_insert_fails(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model: model
+        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
 
     class FailingStore:
@@ -385,7 +385,7 @@ def test_create_project_route_does_not_apply_legacy_model_allowlist(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model: model
+        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "allowed-model")
     seen_models: list[str | None] = []

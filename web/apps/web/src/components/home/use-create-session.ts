@@ -31,6 +31,7 @@ export interface CreateSessionParams {
   selectedScenario: QuickScenario | null
   model: string | null
   thinkingEnabled: boolean | undefined
+  reasoningLevel: string | undefined
   onUploadProgress?: (progress: number) => void
 }
 
@@ -86,6 +87,7 @@ export function useCreateSession() {
       selectedScenario,
       model,
       thinkingEnabled,
+      reasoningLevel,
       onUploadProgress,
     }: CreateSessionParams) => {
       const rawIntent = text.trim() || "新会话"
@@ -196,6 +198,7 @@ export function useCreateSession() {
         getSocket().send(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
+          reasoningLevel,
         })
       } catch (error) {
         console.error("[home] failed to create session", error)

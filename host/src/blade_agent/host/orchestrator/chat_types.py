@@ -17,6 +17,7 @@ class ChatRequest:
     display_message: Any | None = None
     model_override: str | None = None
     thinking_override: bool | None = None
+    reasoning_level_override: str | None = None
     branch_tip: str | None = None
     registry_token: str | None = None
     tool_approval_override: ToolApproval | None = None

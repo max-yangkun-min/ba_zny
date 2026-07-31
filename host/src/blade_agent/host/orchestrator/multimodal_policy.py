@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 
@@ -28,8 +28,17 @@ def build_multimodal_policy(
 ) -> MultimodalPolicy:
     if profile is None:
         profile = EngineConfig().create_profile()
-    profile = profile.with_request(llm_config)
-    model = (llm_config.model or getattr(profile, "model", "") or "").strip()
+    requested_model = (llm_config.model or "").strip()
+    # 会话保存的是 Blade 内部路由 ID（provider::model），Provider 请求使用
+    # profile.model 中的真实模型 ID。路由已解析到对应 profile 时，不能再把
+    # 内部 ID 覆盖回 profile，否则 /models 永远匹配不到并误判为不支持图片。
+    request_config = (
+        replace(llm_config, model=profile.model)
+        if requested_model and requested_model == profile.config_id
+        else llm_config
+    )
+    profile = profile.with_request(request_config)
+    model = (getattr(profile, "model", "") or requested_model).strip()
     supports_vision = bool(getattr(profile, "supports_vision", True))
     api_base = str(getattr(profile, "api_base", "") or "")
     api_key = str(getattr(profile, "api_key", "") or "")

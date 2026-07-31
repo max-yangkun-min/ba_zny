@@ -51,6 +51,7 @@ class ForkResumeMixin:
         *,
         model_override: str | None = None,
         thinking_override: bool | None = None,
+        reasoning_level_override: str | None = None,
         branch_tip: str | None = None,
         event_handler: Any = None,
         display_message: Any | None = None,
@@ -129,6 +130,7 @@ class ForkResumeMixin:
                         pause_state=pause_state,
                         model_override=model_override,
                         thinking_override=thinking_override,
+                        reasoning_level_override=reasoning_level_override,
                         event_handler=event_handler,
                         registry_token=registry_token,
                         tool_approval_override=tool_approval_override,
@@ -188,6 +190,7 @@ class ForkResumeMixin:
                     display_message=display_message,
                     model_override=model_override,
                     thinking_override=thinking_override,
+                    reasoning_level_override=reasoning_level_override,
                     branch_tip=next_branch_tip,
                     registry_token=registry_token,
                     tool_approval_override=tool_approval_override,
@@ -223,6 +226,7 @@ class ForkResumeMixin:
         pause_state: ChildPauseState,
         model_override: str | None,
         thinking_override: bool | None,
+        reasoning_level_override: str | None,
         event_handler: Any = None,
         registry_token: str | None = None,
         tool_approval_override: ToolApproval | None = None,
@@ -259,7 +263,11 @@ class ForkResumeMixin:
         child_llm_config = pause_state.llm_config
         turn_id_factory = build_loop_turn_id_factory(pause_state.child_loop_name)
         workspace_context = self._workspace_context_for_session(session_id)
-        if model_override is not None or thinking_override is not None:
+        if (
+            model_override is not None
+            or thinking_override is not None
+            or reasoning_level_override is not None
+        ):
             child_llm_config = replace(
                 child_llm_config,
                 model=model_override or child_llm_config.model,
@@ -267,6 +275,11 @@ class ForkResumeMixin:
                     thinking_override
                     if thinking_override is not None
                     else child_llm_config.enable_thinking
+                ),
+                reasoning_level=(
+                    reasoning_level_override
+                    if reasoning_level_override is not None
+                    else child_llm_config.reasoning_level
                 ),
             )
 
@@ -425,6 +438,7 @@ class ForkResumeMixin:
                 message=None,
                 model_override=model_override,
                 thinking_override=thinking_override,
+                reasoning_level_override=reasoning_level_override,
                 branch_tip=parent_tool_result_entry_id,
                 registry_token=registry_token or pause_state.tool_registry_token,
                 tool_approval_override=tool_approval_override,

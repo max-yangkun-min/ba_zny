@@ -31,6 +31,7 @@ export function HomePage() {
             selectedScenario,
             model,
             thinkingEnabled,
+            reasoningLevel,
             onUploadProgress,
           ) =>
             createSession({
@@ -41,6 +42,7 @@ export function HomePage() {
               selectedScenario,
               model,
               thinkingEnabled,
+              reasoningLevel,
               onUploadProgress,
             })
           }

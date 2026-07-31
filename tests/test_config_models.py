@@ -5,8 +5,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from blade_agent.host.llm import LLMProfile, model_capabilities
+from blade_agent.host.llm import LLMProfile, REASONING_LEVELS, model_capabilities
 from blade_agent.server.model_options import parse_model_aliases
+from blade_agent.server.model_catalog import EffectiveModel, EffectiveModelCatalog
 from blade_agent.server.routes import config
 
 
@@ -25,6 +26,8 @@ def _models_json() -> dict:
     result.pop("thinkingAvailable", None)
     for item in result["models"]:
         item.pop("thinkingAvailable", None)
+        item.pop("reasoningLevels", None)
+        item.pop("defaultReasoningLevel", None)
     return result
 
 
@@ -97,7 +100,7 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
     }
 
 
-def test_models_config_only_excludes_explicit_asr_models(monkeypatch) -> None:
+def test_models_config_excludes_models_without_text_input(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "text-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -129,12 +132,6 @@ def test_models_config_only_excludes_explicit_asr_models(monkeypatch) -> None:
                 "supportsImage": False,
             },
             {
-                "id": "vision-model",
-                "label": "vision-model",
-                "inputModalities": ["image"],
-                "supportsImage": True,
-            },
-            {
                 "id": "mixed-model",
                 "label": "mixed-model",
                 "inputModalities": ["image", "text"],
@@ -157,7 +154,8 @@ def test_models_config_only_excludes_explicit_asr_models(monkeypatch) -> None:
 
 
 def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
-    monkeypatch.setenv("MODEL_ID", "text-model")
+    # 图片专用模型即使是服务默认，也不能成为文本聊天的默认模型。
+    monkeypatch.setenv("MODEL_ID", "image-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
     monkeypatch.setattr(
@@ -192,12 +190,6 @@ def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
                 "label": "text-model",
                 "inputModalities": ["text"],
                 "supportsImage": False,
-            },
-            {
-                "id": "image-model",
-                "label": "image-model",
-                "inputModalities": ["image"],
-                "supportsImage": True,
             },
             {
                 "id": "mixed-model",
@@ -338,7 +330,7 @@ def test_models_config_does_not_apply_default_vision_flag_to_entire_catalog(
     }
 
 
-def test_models_config_keeps_non_asr_models_without_text_input(
+def test_models_config_excludes_image_only_model_from_text_chat(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("MODEL_ID", "vision-model")
@@ -353,17 +345,7 @@ def test_models_config_keeps_non_asr_models_without_text_input(
         ),
     )
 
-    assert _models_json() == {
-        "default": "vision-model",
-        "models": [
-            {
-                "id": "vision-model",
-                "label": "vision-model",
-                "inputModalities": ["image"],
-                "supportsImage": True,
-            }
-        ],
-    }
+    assert _models_json() == {"default": "", "models": []}
 
 
 def test_models_config_uses_gateway_default_when_startup_model_is_missing(
@@ -394,12 +376,6 @@ def test_models_config_uses_gateway_default_when_startup_model_is_missing(
                 "label": "provider/other-text-model",
                 "inputModalities": ["text"],
                 "supportsImage": False,
-            },
-            {
-                "id": "provider/vision-model",
-                "label": "provider/vision-model",
-                "inputModalities": ["image"],
-                "supportsImage": True,
             },
         ],
     }
@@ -629,6 +605,10 @@ def test_models_config_only_applies_profiles_present_in_gateway_catalog(
                     {"id": "gateway-text", "input_modalities": ["text"]},
                     {"id": "gateway-vision", "input_modalities": ["text"]},
                     {"id": "qwen/qwen3.5-122b-a10b", "input_modalities": ["text"]},
+                    {
+                        "id": "anthropic/claude-opus-4.6:batch",
+                        "input_modalities": ["text"],
+                    },
                     {"id": "gateway-asr", "kind": "asr", "input_modalities": ["audio"]},
                 ]
             },
@@ -645,3 +625,169 @@ def test_models_config_only_applies_profiles_present_in_gateway_catalog(
     ]
     assert result["models"][1]["inputModalities"] == ["text", "image"]
     assert result["models"][2]["thinkingAvailable"] is True
+
+
+def test_runtime_model_uses_explicit_dialect_for_thinking_levels() -> None:
+    route_id = "provider-local/qwen3.5-122b-int4"
+    profile = LLMProfile(
+        model="qwen3.5-122b-int4",
+        config_id=route_id,
+        api_base="http://192.168.130.22:30001/v1",
+        dialect="openai-reasoning",
+        enable_thinking=True,
+        reasoning_effort_map={"off": None, "xhigh": "high", "max": "high"},
+    )
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id=route_id,
+                model_id="qwen3.5-122b-int4",
+                provider_name="本地模型",
+            ),
+        )
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+    option = result.models[0]
+
+    assert option.thinkingAvailable is True
+    assert option.reasoningLevels == ["xhigh", "max"]
+    # 管理员未设默认档位时不发明最低档：空串表示开启思考但不发送档位。
+    assert option.defaultReasoningLevel == ""
+
+
+def test_explicit_reasoning_map_overrides_disabled_effort_capability() -> None:
+    route_id = "provider-local/model"
+    profile = LLMProfile(
+        model="model",
+        config_id=route_id,
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        supports_reasoning_effort=False,
+        reasoning_effort_map={"low": "low", "high": None, "max": "max"},
+    )
+    catalog = EffectiveModelCatalog(
+        models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+
+    assert result.models[0].thinkingAvailable is True
+    assert result.models[0].reasoningLevels == ["low", "max"]
+
+
+def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> None:
+    route_id = "provider-local/model"
+    profile = LLMProfile(
+        model="model",
+        config_id=route_id,
+        api_base="https://unknown-proxy.example/v1",
+        dialect="default",
+        enable_thinking=True,
+        supports_reasoning_effort=False,
+        reasoning_effort_map={"low": "low", "high": "high", "max": None},
+    )
+    catalog = EffectiveModelCatalog(
+        models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+
+    assert result.models[0].thinkingAvailable is True
+    assert result.models[0].reasoningLevels == ["low", "high"]
+
+
+@pytest.mark.parametrize(
+    ("level_map", "expected"),
+    [
+        (
+            {
+                "off": "none",
+                "minimal": None,
+                "low": "low",
+                "medium": None,
+                "high": "high",
+                "xhigh": None,
+                "max": None,
+            },
+            ["off", "low", "high"],
+        ),
+        (
+            {
+                "off": None,
+                "minimal": None,
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "max": None,
+            },
+            ["low", "medium", "high", "xhigh"],
+        ),
+    ],
+)
+def test_user_reasoning_levels_are_non_null_model_map_keys(
+    level_map: dict[str, str | None],
+    expected: list[str],
+) -> None:
+    route_id = "provider-local/model"
+    profile = LLMProfile(
+        model="model",
+        config_id=route_id,
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        reasoning_effort_map=level_map,
+    )
+    catalog = EffectiveModelCatalog(
+        models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+
+    assert result.models[0].reasoningLevels == expected
+
+
+def test_model_with_all_reasoning_levels_disabled_remains_available() -> None:
+    route_id = "provider-local/model"
+    profile = LLMProfile(
+        model="model",
+        config_id=route_id,
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        reasoning_effort_map={level: None for level in REASONING_LEVELS},
+    )
+    catalog = EffectiveModelCatalog(
+        models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+
+    assert len(result.models) == 1
+    assert result.models[0].id == route_id
+    assert result.models[0].reasoningLevels == []
+    assert result.default == route_id
+
+
+def test_model_with_thinking_disabled_ignores_stale_empty_level_map() -> None:
+    route_id = "provider-local/model"
+    profile = LLMProfile(
+        model="model",
+        config_id=route_id,
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=False,
+        reasoning_effort_map={level: None for level in REASONING_LEVELS},
+    )
+    catalog = EffectiveModelCatalog(
+        models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
+    )
+
+    result = config._build_runtime_models_config(route_id, catalog, (profile,))
+
+    assert len(result.models) == 1
+    assert result.models[0].thinkingAvailable is False
+    assert result.models[0].reasoningLevels == []
+    assert result.default == route_id

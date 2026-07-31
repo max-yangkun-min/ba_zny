@@ -43,6 +43,7 @@ class _RequestCapture:
     url: str | None = None
     attempts: list[_ProviderAttempt] = field(default_factory=list)
     current_attempt: _ProviderAttempt | None = None
+    decision_trace: dict[str, Any] | None = None
 
 
 _REQUEST_CAPTURE: ContextVar[_RequestCapture | None] = ContextVar(
@@ -67,6 +68,18 @@ def capture_final_request(body: dict[str, Any], request_url: str | None) -> None
     )
     capture.attempts.append(attempt)
     capture.current_attempt = attempt
+
+
+def capture_decision_trace(trace: dict[str, Any]) -> None:
+    """Record why this request looks the way it does — dialect and repairs.
+
+    The request body alone cannot answer "why this body"; without the decision
+    trace, diagnosing a dialect problem is guesswork.
+    """
+    capture = _REQUEST_CAPTURE.get()
+    if capture is None:
+        return
+    capture.decision_trace = {**(capture.decision_trace or {}), **trace}
 
 
 def capture_provider_response(
@@ -223,6 +236,7 @@ class PayloadLoggingLLMClient:
                         started_at=attempt.started_at,
                         finished_at=attempt.finished_at,
                         source=source,
+                        decision_trace=capture.decision_trace,
                     )
                     try:
                         await self._store.enqueue_completed(

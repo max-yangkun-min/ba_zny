@@ -83,14 +83,16 @@ def test_create_session_accepts_enable_thinking(monkeypatch: pytest.MonkeyPatch)
     assert engine.calls[0]["enable_thinking"] is False
 
 
-def test_create_session_uses_user_thinking_preference(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_session_ignores_removed_global_thinking_preference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     engine = DummyEngine()
     client = _client(engine, monkeypatch, DummyUserDB({"llm.enable_thinking": "false"}))
 
     response = client.post("/api/sessions", json={"intent": "hello"})
 
     assert response.status_code == 200
-    assert engine.calls[0]["enable_thinking"] is False
+    assert engine.calls[0]["enable_thinking"] is None
 
 
 def test_create_session_request_overrides_user_thinking_preference(

@@ -313,7 +313,7 @@ async def create_session(
         )
         if isinstance(body.model, str) and body.model.strip():
             selected_model = await asyncio.to_thread(
-                validate_model_selection, body.model
+                validate_model_selection, body.model, user_id
             )
         solution_id = (
             GENERAL_CHAT_SOLUTION_ID
@@ -359,10 +359,6 @@ async def create_session(
                 raise HTTPException(422, "BizRole does not exist in this solution")
         template_id = body.template_id
         enable_thinking = body.enable_thinking
-        if enable_thinking is None:
-            pref = get_user_db().get_preference(user_id, "llm.enable_thinking")
-            if pref in {"true", "false"}:
-                enable_thinking = pref == "true"
         create_kwargs = {
             "user_id": user_id,
             "model": selected_model,

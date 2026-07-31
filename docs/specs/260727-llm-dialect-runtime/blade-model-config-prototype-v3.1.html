@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blade 模型服务配置 · Prototype v3</title>
+  <link rel="stylesheet" href="https://registry.npmmirror.com/tailwindcss/2.2.19/files/dist/tailwind.min.css">
+  <style>
+    :root { --ink:#172033; --muted:#667085; --line:#dfe4ec; --canvas:#f4f6f9; --teal:#087f73; --teal-soft:#e9f7f4; --violet:#6d3be7; }
+    * { box-sizing: border-box; }
+    body { color:var(--ink); background:var(--canvas); font-size:15px; }
+    button, input, select, textarea { font:inherit; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline:3px solid rgba(109,59,231,.18); outline-offset:1px; }
+    .app-grid { display:grid; grid-template-columns:300px minmax(620px,1fr) 410px; min-height:calc(100vh - 146px); }
+    .card { background:white; border:1px solid var(--line); border-radius:14px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .field { width:100%; border:1px solid #ccd3de; border-radius:9px; padding:.68rem .78rem; background:white; color:#273043; }
+    .field[readonly] { background:#f7f8fa; color:#667085; }
+    .label { display:block; color:#344054; font-size:13px; font-weight:700; margin-bottom:6px; }
+    .hint { color:#7a8495; font-size:12px; line-height:1.45; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; border-radius:9px; padding:.62rem .85rem; font-weight:700; line-height:1; border:1px solid #cfd6e1; background:white; white-space:nowrap; }
+    .btn:hover { background:#f8fafc; }
+    .btn-primary { color:white; border-color:#087f73; background:#087f73; }
+    .btn-primary:hover { background:#066d64; }
+    .btn-detect { color:white; border-color:#6d3be7; background:#6d3be7; }
+    .btn-detect:hover { background:#5e2fd0; }
+    .btn-danger { color:#b42318; border-color:#f5b7b1; background:#fff7f6; }
+    .tab { color:#667085; border-bottom:2px solid transparent; padding:13px 2px 11px; font-weight:700; }
+    .tab.active { color:#087f73; border-color:#087f73; }
+    .inspector-tab { flex:1; padding:10px 8px; border-radius:8px; color:#667085; font-weight:700; }
+    .inspector-tab.active { background:white; color:#172033; box-shadow:0 1px 3px rgba(16,24,40,.10); }
+    .model-row { border-left:3px solid transparent; }
+    .model-row.active { border-left-color:#087f73; background:#edf9f6; }
+    .provider-row.active { background:#f3f7f7; }
+    .switch { width:38px; height:22px; border-radius:99px; background:#c9d0db; padding:3px; transition:.15s; flex:none; }
+    .switch::after { content:""; display:block; width:16px; height:16px; border-radius:50%; background:white; box-shadow:0 1px 2px rgba(0,0,0,.22); transition:.15s; }
+    .switch.on { background:#0f9f8d; }
+    .switch.on::after { transform:translateX(16px); }
+    .code { font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size:13px; line-height:1.65; tab-size:2; }
+    .json-key { color:#8cb4ff; } .json-string { color:#9ce3c2; } .json-number { color:#ffcb8b; } .json-bool { color:#d6a6ff; } .json-null { color:#94a3b8; }
+    .overlay { position:fixed; inset:0; z-index:50; display:none; background:rgba(15,23,42,.42); }
+    .overlay.open { display:flex; }
+    .drawer { margin-left:auto; height:100%; width:min(540px,95vw); background:white; box-shadow:-16px 0 40px rgba(16,24,40,.15); }
+    .toast { position:fixed; z-index:80; right:24px; bottom:24px; color:white; background:#172033; border-radius:10px; padding:12px 16px; box-shadow:0 12px 30px rgba(16,24,40,.25); opacity:0; transform:translateY(10px); pointer-events:none; transition:.2s; }
+    .toast.show { opacity:1; transform:translateY(0); }
+    .diff-old { background:#fff1f1; color:#a82323; } .diff-new { background:#ecfbf5; color:#087759; }
+    .spinner { width:18px; height:18px; border:2px solid #ded6fb; border-top-color:#6d3be7; border-radius:50%; animation:spin .8s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    @media (max-width:1450px) { .app-grid { grid-template-columns:300px minmax(580px,1fr) 350px; } }
+    @media (max-width:1180px) { .app-grid { grid-template-columns:280px minmax(0,1fr); } #inspector { grid-column:1/-1; position:static!important; min-height:520px; } }
+  </style>
+</head>
+<body>
+  <header class="h-16 bg-white border-b border-gray-200 px-6 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-gray-900 text-white flex items-center justify-center font-bold">B</div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-lg font-bold">模型服务</h1>
+          <span class="text-xs font-bold text-purple-700 bg-purple-100 px-2 py-1 rounded-full">Prototype v3</span>
+        </div>
+        <p class="text-xs text-gray-500">连接 Provider，管理模型，并确认运行时配置</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-3">
+      <span id="saveState" class="text-sm text-gray-500">所有修改均已保存</span>
+      <button class="btn" onclick="saveCurrent()">保存当前模型</button>
+    </div>
+  </header>
+
+  <section class="h-20 bg-white border-b border-gray-200 px-6 flex items-center gap-4">
+    <div class="relative w-96">
+      <span class="label">默认模型</span>
+      <button id="defaultModelButton" class="field text-left flex items-center justify-between" onclick="toggleDefaultPicker()">
+        <span id="defaultModelLabel"></span><span class="text-gray-400">⌄</span>
+      </button>
+      <div id="defaultPicker" class="hidden absolute z-40 left-0 top-full mt-2 w-full card p-2 shadow-xl">
+        <input id="defaultSearch" class="field mb-2" placeholder="搜索模型名称、ID 或 Provider" oninput="renderDefaultOptions()">
+        <div id="defaultOptions" class="max-h-64 overflow-auto"></div>
+      </div>
+    </div>
+    <button class="w-64 border border-gray-200 rounded-xl px-4 py-2 text-left hover:bg-gray-50" onclick="openAuth()">
+      <span class="label mb-0">调用凭据</span>
+      <span class="flex items-center justify-between"><b id="authSummary" class="text-sm text-teal-700">用户 PAT</b><span class="text-gray-400">设置 →</span></span>
+    </button>
+    <div class="ml-auto text-right">
+      <div class="text-sm font-bold"><span id="providerCount">3</span> 个 Provider · <span id="modelCount">7</span> 个模型</div>
+      <button class="text-sm text-teal-700 font-bold mt-1" onclick="syncAll()">刷新全部模型目录</button>
+    </div>
+  </section>
+
+  <main class="app-grid">
+    <aside class="bg-white border-r border-gray-200 flex flex-col min-h-0">
+      <div class="p-4 border-b border-gray-200">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-bold text-base">Providers 与模型</h2>
+          <button class="btn py-2" onclick="openProviderDrawer()">＋ Provider</button>
+        </div>
+        <input id="treeSearch" class="field" placeholder="搜索 Provider 或模型" oninput="renderTree()">
+      </div>
+      <div id="providerTree" class="flex-1 overflow-auto py-2"></div>
+      <div class="p-4 border-t border-gray-200 text-xs text-gray-500 leading-relaxed">
+        模型来自各 Provider 的 <code class="bg-gray-100 px-1 rounded">/models</code>。关闭模型只会隐藏入口，不会从服务端删除。
+      </div>
+    </aside>
+
+    <section class="min-w-0 p-5 overflow-auto">
+      <div class="card mb-4">
+        <div class="p-5 flex items-start justify-between gap-5">
+          <div>
+            <div id="breadcrumb" class="text-xs font-bold text-teal-700 mb-1"></div>
+            <div class="flex items-center gap-2">
+              <h2 id="modelTitle" class="text-2xl font-bold"></h2>
+              <span id="modelStatus" class="text-xs rounded-full px-2 py-1"></span>
+            </div>
+            <p id="modelSubline" class="text-sm text-gray-500 mt-1"></p>
+          </div>
+          <div class="flex gap-2">
+            <button class="btn" onclick="saveCurrent()">保存</button>
+            <button id="detectButton" class="btn btn-detect" onclick="startDetection()">自动检测兼容设置</button>
+          </div>
+        </div>
+        <div id="tabs" class="px-5 border-t border-gray-200 flex gap-7">
+          <button class="tab active" data-tab="basic" onclick="showTab('basic')">基本信息</button>
+          <button class="tab" data-tab="request" onclick="showTab('request')">思考与请求</button>
+          <button class="tab" data-tab="compat" onclick="showTab('compat')">兼容设置</button>
+        </div>
+      </div>
+
+      <div id="editorPanel"></div>
+    </section>
+
+    <aside id="inspector" class="bg-white border-l border-gray-200 min-w-0">
+      <div class="sticky top-0">
+        <div class="p-4 border-b border-gray-200">
+          <div class="bg-gray-100 rounded-xl p-1 flex">
+            <button class="inspector-tab active" data-inspector="config" onclick="showInspector('config')">配置 JSON</button>
+            <button class="inspector-tab" data-inspector="request" onclick="showInspector('request')">请求预览</button>
+          </div>
+          <p id="inspectorDescription" class="text-xs text-gray-500 mt-3">当前模型保存后，运行时读取的完整配置。</p>
+        </div>
+        <div id="inspectorPanel"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="providerOverlay" class="overlay" onclick="closeOnBackdrop(event,'providerOverlay')">
+    <div class="drawer flex flex-col">
+      <div class="p-6 border-b border-gray-200 flex items-center justify-between">
+        <div><h3 id="providerDrawerTitle" class="text-xl font-bold">添加 Provider</h3><p class="text-sm text-gray-500 mt-1">保存连接后自动读取 /models。</p></div>
+        <button class="text-2xl text-gray-400" onclick="closeOverlay('providerOverlay')">×</button>
+      </div>
+      <div class="p-6 space-y-5 flex-1 overflow-auto">
+        <div><label class="label">显示名称</label><input id="providerNameInput" class="field" placeholder="例如：OpenRouter 内网代理"></div>
+        <div><label class="label">Provider ID</label><input id="providerIdInput" class="field code" placeholder="例如：openrouter-internal"><p class="hint mt-1">用于配置引用；创建后不建议修改。</p></div>
+        <div><label class="label">Base URL</label><input id="providerUrlInput" class="field code" placeholder="https://example.com/v1"></div>
+        <div>
+          <label class="label">额外请求头</label>
+          <textarea id="providerHeadersInput" rows="5" class="field code" placeholder='{"X-Tenant":"team-a"}'></textarea>
+          <p class="hint mt-1">不填写 Authorization。凭据由顶部的全局策略统一管理。</p>
+        </div>
+        <div class="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+          保存后会请求 <code>/models</code> 建立模型目录。目录中的模型可以逐个启用或停用。
+        </div>
+      </div>
+      <div class="p-5 border-t border-gray-200 flex items-center justify-between">
+        <button id="deleteProviderButton" class="btn btn-danger hidden" onclick="deleteProvider()">删除 Provider</button>
+        <div class="ml-auto flex gap-2"><button class="btn" onclick="closeOverlay('providerOverlay')">取消</button><button class="btn btn-primary" onclick="saveProvider()">保存并获取模型</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="authOverlay" class="overlay items-center justify-center" onclick="closeOnBackdrop(event,'authOverlay')">
+    <div class="card w-full max-w-2xl shadow-2xl">
+      <div class="p-6 border-b border-gray-200 flex justify-between">
+        <div><h3 class="text-xl font-bold">调用凭据</h3><p class="text-sm text-gray-500 mt-1">这是平台级设置，不属于某个模型。</p></div>
+        <button class="text-2xl text-gray-400" onclick="closeOverlay('authOverlay')">×</button>
+      </div>
+      <div class="p-6 space-y-4">
+        <label class="block border rounded-xl p-4 cursor-pointer">
+          <span class="flex gap-3"><input type="radio" name="authMode" value="user_pat"><span><b>用户 PAT</b><span class="block text-sm text-gray-500">使用当前登录用户的访问令牌，并向内部网关发送 X-User-ID。</span></span></span>
+        </label>
+        <label class="block border rounded-xl p-4 cursor-pointer">
+          <span class="flex gap-3"><input type="radio" name="authMode" value="platform"><span class="flex-1"><b>平台全局密钥</b><span class="block text-sm text-gray-500">所有用户共享管理员配置的密钥引用。</span><input id="platformKeyRef" class="field code mt-3" value="$PLATFORM_LLM_API_KEY"></span></span>
+        </label>
+        <label class="block border rounded-xl p-4 cursor-pointer">
+          <span class="flex gap-3"><input type="radio" name="authMode" value="byok"><span><b>用户自己的密钥（BYOK）</b><span class="block text-sm text-gray-500">普通用户可为不同 Provider 保存自己的密钥，增强平台可用模型。</span></span></span>
+        </label>
+        <div class="border rounded-xl p-4">
+          <div class="flex items-center justify-between">
+            <span><b>允许普通用户配置 BYOK</b><span class="block text-sm text-gray-500">管理员策略</span></span>
+            <button id="allowByokSwitch" class="switch on" type="button" onclick="toggleAllowByok()"></button>
+          </div>
+          <div id="byokRows" class="mt-4 space-y-3"></div>
+        </div>
+      </div>
+      <div class="p-5 border-t border-gray-200 flex justify-end gap-2"><button class="btn" onclick="closeOverlay('authOverlay')">取消</button><button class="btn btn-primary" onclick="saveAuth()">保存凭据设置</button></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const levelKeys = ["off","minimal","low","medium","high","xhigh","max"];
+    const state = {
+      selectedProvider:"openrouter",
+      selectedModel:"anthropic/claude-sonnet-4",
+      currentTab:"basic",
+      inspector:"config",
+      reviewMode:false,
+      dirty:false,
+      defaultModel:"openrouter::anthropic/claude-sonnet-4",
+      providerEditing:null,
+      auth:{mode:"user_pat",platformKeyRef:"$PLATFORM_LLM_API_KEY",allowByok:true,byok:{openrouter:"••••••••••••r_91"}},
+      providers:[
+        {id:"openrouter",name:"OpenRouter 内网代理",baseUrl:"https://gateway.internal/v1",status:"connected",lastSync:"刚刚",headers:{},models:[
+          model("anthropic/claude-sonnet-4","Claude Sonnet 4",true,true,"openrouter"),
+          model("deepseek/deepseek-v3.2","DeepSeek V3.2",true,true,"openai-default"),
+          model("z-ai/glm-4.5","GLM 4.5",false,true,"openai-default"),
+          model("qwen/qwen3-coder","Qwen 3 Coder",true,true,"openai-default")
+        ]},
+        {id:"lab-vllm",name:"研发机 vLLM",baseUrl:"http://10.20.8.14:8000/v1",status:"connected",lastSync:"4 分钟前",headers:{"X-Tenant":"research"},models:[
+          model("deepseek-r1-70b","DeepSeek R1 70B",true,true,"openai-default"),
+          model("qwen3-32b","Qwen 3 32B",false,false,"openai-default")
+        ]},
+        {id:"azure-openai",name:"Azure OpenAI",baseUrl:"https://team-openai.azure.com/openai/v1",status:"warning",lastSync:"2 小时前",headers:{"api-version":"2025-04-01-preview"},models:[
+          model("prod-gpt-5","GPT-5 Deployment",true,true,"openai-default")
+        ]}
+      ],
+      suggestions:[
+        {id:"thinkingFormat",label:"思考内容的发送格式",from:"openai-default",to:"openrouter",evidence:"开启后返回推理内容，关闭后推理消失；控制实验通过。",checked:true},
+        {id:"maxTokensField",label:"回复上限字段",from:"max_completion_tokens",to:"max_tokens",evidence:"max_tokens 能限制回复；max_completion_tokens 被服务静默忽略。",checked:true},
+        {id:"supportsDeveloperRole",label:"developer 角色",from:false,to:true,evidence:"带 developer 消息的工具续轮成功返回。",checked:false}
+      ]
+    };
+
+    function model(id,name,enabled,detected,thinkingFormat){
+      return {
+        id,name,enabled,detected,
+        contextWindow:id.includes("claude")?200000:128000,
+        input:{text:true,image:id.includes("claude")||id.includes("gpt")},
+        reasoning:true,
+        requestDefaults:{reasoningLevel:"high",maxTokens:64000,temperature:null,topP:null,toolChoice:"auto",extraBody:{}},
+        thinkingLevelMap:{off:null,minimal:"minimal",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"},
+        compat:{thinkingFormat,maxTokensField:"max_completion_tokens",supportsDeveloperRole:false,supportsReasoningEffort:true}
+      };
+    }
+
+    function currentProvider(){ return state.providers.find(p=>p.id===state.selectedProvider); }
+    function currentModel(){ return currentProvider()?.models.find(m=>m.id===state.selectedModel); }
+    function allModels(){ return state.providers.flatMap(p=>p.models.map(m=>({provider:p,model:m}))); }
+    function esc(value){ return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+    function pretty(value){ return JSON.stringify(value,null,2); }
+    function jsonHighlight(value){
+      return esc(pretty(value)).replace(/(&quot;.*?&quot;)(?=\s*:)/g,'<span class="json-key">$1</span>')
+        .replace(/:\s*(&quot;.*?&quot;)/g,': <span class="json-string">$1</span>')
+        .replace(/:\s*(-?\d+(?:\.\d+)?)/g,': <span class="json-number">$1</span>')
+        .replace(/:\s*(true|false)/g,': <span class="json-bool">$1</span>')
+        .replace(/:\s*(null)/g,': <span class="json-null">$1</span>');
+    }
+    function markDirty(){ state.dirty=true; document.getElementById("saveState").textContent="有未保存修改"; renderInspector(); }
+    function toast(message){ const el=document.getElementById("toast"); el.textContent=message; el.classList.add("show"); setTimeout(()=>el.classList.remove("show"),2200); }
+
+    function render(){
+      renderGlobals(); renderTree(); renderHeader(); renderEditor(); renderInspector(); renderCounts();
+    }
+    function renderCounts(){
+      document.getElementById("providerCount").textContent=state.providers.length;
+      document.getElementById("modelCount").textContent=allModels().length;
+    }
+    function renderGlobals(){
+      const found=allModels().find(x=>`${x.provider.id}::${x.model.id}`===state.defaultModel);
+      document.getElementById("defaultModelLabel").innerHTML=found?`<b>${esc(found.model.name)}</b><span class="text-xs text-gray-500 ml-2">${esc(found.provider.name)}</span>`:"请选择默认模型";
+      const names={user_pat:"用户 PAT",platform:"平台全局密钥",byok:"用户 BYOK"};
+      document.getElementById("authSummary").textContent=names[state.auth.mode];
+    }
+    function renderTree(){
+      const q=document.getElementById("treeSearch").value.trim().toLowerCase();
+      document.getElementById("providerTree").innerHTML=state.providers.map(p=>{
+        const models=p.models.filter(m=>!q||p.name.toLowerCase().includes(q)||p.id.includes(q)||m.name.toLowerCase().includes(q)||m.id.toLowerCase().includes(q));
+        if(q&&!models.length&&!p.name.toLowerCase().includes(q)&&!p.id.includes(q)) return "";
+        const status=p.status==="connected"?'<span class="w-2 h-2 rounded-full bg-green-500"></span>':'<span class="w-2 h-2 rounded-full bg-yellow-500"></span>';
+        return `<div class="border-b border-gray-100">
+          <div class="provider-row ${p.id===state.selectedProvider?"active":""} px-4 py-3 flex items-start gap-2">
+            <button class="mt-1 text-gray-400" onclick="toggleProvider('${esc(p.id)}')">⌄</button>
+            <button class="flex-1 text-left min-w-0" onclick="selectProvider('${esc(p.id)}')">
+              <span class="flex items-center gap-2">${status}<b class="truncate">${esc(p.name)}</b><span class="ml-auto text-xs bg-gray-100 rounded px-2 py-0.5">${p.models.length}</span></span>
+              <span class="block text-xs text-gray-500 code truncate mt-1">${esc(p.baseUrl)}</span>
+            </button>
+            <button class="text-gray-400 hover:text-gray-700" title="编辑 Provider" onclick="openProviderDrawer('${esc(p.id)}')">⚙</button>
+          </div>
+          <div id="provider-${esc(p.id)}">${models.map(m=>`<div class="model-row ${m.id===state.selectedModel?"active":""} pl-11 pr-4 py-3 flex gap-2 cursor-pointer" onclick="selectModel('${esc(p.id)}','${esc(m.id)}')">
+            <div class="min-w-0 flex-1"><div class="flex items-center gap-2"><b class="truncate">${esc(m.name)}</b></div><div class="text-xs text-gray-500 code truncate mt-1">${esc(m.id)}${m.detected?' · <span class="text-green-700">已检测</span>':''}</div></div>
+            <button class="switch ${m.enabled?"on":""}" role="switch" aria-label="${m.enabled?"停用":"启用"} ${esc(m.name)}" onclick="toggleModel(event,'${esc(p.id)}','${esc(m.id)}')"></button>
+          </div>`).join("")}</div>
+        </div>`;
+      }).join("");
+    }
+    function renderHeader(){
+      const p=currentProvider(),m=currentModel(); if(!p||!m)return;
+      document.getElementById("breadcrumb").textContent=`${p.name} / ${m.id}`;
+      document.getElementById("modelTitle").textContent=m.name;
+      const status=document.getElementById("modelStatus");
+      status.textContent=m.enabled?"已启用":"已停用";
+      status.className=`text-xs rounded-full px-2 py-1 ${m.enabled?"bg-green-50 text-green-700":"bg-gray-100 text-gray-600"}`;
+      document.getElementById("modelSubline").textContent=`来自 ${p.baseUrl}/models · ${p.lastSync}同步`;
+      document.querySelectorAll("#tabs .tab").forEach(x=>x.classList.toggle("active",x.dataset.tab===state.currentTab));
+    }
+    function renderEditor(){
+      if(state.reviewMode){ renderReview(); return; }
+      const m=currentModel(); if(!m)return;
+      const panel=document.getElementById("editorPanel");
+      if(state.currentTab==="basic") panel.innerHTML=basicTemplate(m);
+      if(state.currentTab==="request") panel.innerHTML=requestTemplate(m);
+      if(state.currentTab==="compat") panel.innerHTML=compatTemplate(m);
+    }
+    function section(title,description,body){
+      return `<div class="card mb-4"><div class="px-5 py-4 border-b border-gray-200"><h3 class="font-bold text-lg">${title}</h3><p class="text-sm text-gray-500 mt-1">${description}</p></div><div class="p-5">${body}</div></div>`;
+    }
+    function basicTemplate(m){
+      return section("模型身份","模型 ID 来自 Provider；显示名称和启用状态属于本地配置。",`
+        <div class="grid grid-cols-2 gap-5">
+          <div><label class="label">模型 ID</label><input class="field code" value="${esc(m.id)}" readonly><p class="hint mt-1">由 /models 返回，不在这里改写。</p></div>
+          <div><label class="label">显示名称</label><input class="field" value="${esc(m.name)}" oninput="setModel('name',this.value)"></div>
+          <div><label class="label">上下文上限</label><div class="flex"><input class="field rounded-r-none" type="number" value="${m.contextWindow}" oninput="setModel('contextWindow',Number(this.value))"><span class="border border-l-0 rounded-r-lg px-3 flex items-center text-gray-500">tokens</span></div></div>
+          <div><label class="label">模型状态</label><button class="field text-left flex justify-between" onclick="toggleCurrentEnabled()"><span>${m.enabled?"已启用，可供用户选择":"已停用，不出现在模型选择器"}</span><span class="switch ${m.enabled?"on":""}"></span></button></div>
+        </div>`) +
+      section("能力","这些字段描述模型本身能接收或生成什么。",`
+        <div class="grid grid-cols-3 gap-4">
+          ${checkCard("input.text","文本输入",m.input.text)}
+          ${checkCard("input.image","图片输入",m.input.image)}
+          ${checkCard("reasoning","思考能力",m.reasoning)}
+        </div>`);
+    }
+    function checkCard(path,label,checked){
+      return `<label class="border rounded-xl p-4 flex items-center gap-3 cursor-pointer hover:bg-gray-50"><input type="checkbox" ${checked?"checked":""} onchange="setNested('${path}',this.checked)"><b>${label}</b></label>`;
+    }
+    function requestTemplate(m){
+      const r=m.requestDefaults;
+      return section("每次请求的默认值","会话可以临时覆盖；这里定义当前模型的起始值。",`
+        <div class="grid grid-cols-2 gap-5">
+          <div><label class="label">默认思考强度</label><select class="field" onchange="setNested('requestDefaults.reasoningLevel',this.value)">${levelKeys.map(x=>`<option ${x===r.reasoningLevel?"selected":""}>${x}</option>`).join("")}</select></div>
+          <div><label class="label">最大回复长度</label><input class="field" type="number" value="${r.maxTokens}" oninput="setNested('requestDefaults.maxTokens',Number(this.value))"></div>
+          <div><label class="label">Temperature</label><input class="field" type="number" step=".1" placeholder="留空：不发送" value="${r.temperature??""}" oninput="setNullableNumber('requestDefaults.temperature',this.value)"></div>
+          <div><label class="label">Top P</label><input class="field" type="number" step=".1" placeholder="留空：不发送" value="${r.topP??""}" oninput="setNullableNumber('requestDefaults.topP',this.value)"></div>
+          <div><label class="label">工具选择</label><select class="field" onchange="setNested('requestDefaults.toolChoice',this.value)">${["auto","required","none"].map(x=>`<option ${x===r.toolChoice?"selected":""}>${x}</option>`).join("")}</select></div>
+        </div>
+        <div class="mt-5"><label class="label">额外请求体 JSON</label><textarea class="field code" rows="5" onblur="setJson('requestDefaults.extraBody',this.value)">${esc(pretty(r.extraBody))}</textarea><p class="hint mt-1">用于兼容代理自定义参数；与标准字段冲突时，以标准表单字段为准。</p></div>`) +
+      section("思考强度映射","左侧是应用内统一档位；中间是 API 实际发送值；右侧解释降级行为。",`
+        <div class="grid grid-cols-3 gap-3 px-3 pb-2 text-xs font-bold text-gray-500 uppercase"><span>应用档位</span><span>发送给 API</span><span>运行结果</span></div>
+        <div class="divide-y border rounded-xl">${levelKeys.map(level=>{
+          const value=m.thinkingLevelMap[level];
+          return `<div class="grid grid-cols-3 gap-3 items-center p-3">
+            <b class="code">${level}</b>
+            <input class="field code py-2" value="${value??""}" placeholder="不发送" oninput="setThinkingMap('${level}',this.value)">
+            <span class="text-sm text-gray-500">${value===null?"关闭思考，不发送字段":value===level?"原样映射":`降级为 ${esc(value)}`}</span>
+          </div>`;
+        }).join("")}</div>`);
+    }
+    function compatTemplate(m){
+      const c=m.compat;
+      return section("API 字段兼容","通常由自动检测给出建议；你仍可手动修改。",`
+        <div class="grid grid-cols-2 gap-5">
+          <div><label class="label">思考内容格式</label><select class="field" onchange="setNested('compat.thinkingFormat',this.value)">${["openai-default","openrouter","qwen","deepseek","anthropic"].map(x=>`<option ${x===c.thinkingFormat?"selected":""}>${x}</option>`).join("")}</select><p class="hint mt-1">决定开启/关闭思考时，实际构造哪些 API 字段。</p></div>
+          <div><label class="label">回复上限字段</label><select class="field" onchange="setNested('compat.maxTokensField',this.value)">${["max_completion_tokens","max_tokens"].map(x=>`<option ${x===c.maxTokensField?"selected":""}>${x}</option>`).join("")}</select></div>
+        </div>
+        <div class="grid grid-cols-2 gap-4 mt-5">
+          ${checkCard("compat.supportsDeveloperRole","支持 developer 角色",c.supportsDeveloperRole)}
+          ${checkCard("compat.supportsReasoningEffort","支持 reasoning_effort",c.supportsReasoningEffort)}
+        </div>`) +
+      section("Provider 请求头","这些请求头属于连接配置；应用身份、会话亲和性与认证头由系统运行时补充。",`
+        <textarea class="field code" rows="7" onblur="setProviderHeaders(this.value)">${esc(pretty(currentProvider().headers))}</textarea>
+        <p class="hint mt-2">系统会另外发送 X-Title、HTTP-Referer、X-Session-ID 等运行时头；密钥不会出现在配置 JSON。</p>`);
+    }
+
+    function renderReview(){
+      const checked=state.suggestions.filter(x=>x.checked).length;
+      document.getElementById("editorPanel").innerHTML=`
+        <div class="card overflow-hidden">
+          <div class="p-5 bg-purple-50 border-b border-purple-100 flex items-start justify-between">
+            <div><div class="text-xs font-bold text-purple-700 mb-1">检测已完成</div><h3 class="text-xl font-bold">审核 ${state.suggestions.length} 项兼容设置建议</h3><p class="text-sm text-gray-600 mt-1">检测没有修改配置。只会应用你勾选的项目。</p></div>
+            <button class="btn" onclick="dismissReview()">返回表单</button>
+          </div>
+          <div class="divide-y">${state.suggestions.map((s,i)=>`
+            <label class="block p-5 hover:bg-gray-50 cursor-pointer">
+              <div class="flex gap-3"><input type="checkbox" class="mt-1" ${s.checked?"checked":""} onchange="toggleSuggestion(${i},this.checked)">
+                <div class="min-w-0 flex-1"><div class="flex items-center justify-between"><b>${esc(s.label)}</b><span class="text-xs text-purple-700 bg-purple-50 px-2 py-1 rounded">探针验证</span></div>
+                  <div class="grid grid-cols-2 gap-2 mt-3 code"><div class="diff-old rounded-lg px-3 py-2">− ${esc(JSON.stringify(s.from))}</div><div class="diff-new rounded-lg px-3 py-2">＋ ${esc(JSON.stringify(s.to))}</div></div>
+                  <p class="text-sm text-gray-600 mt-3"><b>证据：</b>${esc(s.evidence)}</p>
+                </div>
+              </div>
+            </label>`).join("")}</div>
+          <div class="sticky bottom-0 bg-white border-t border-gray-200 p-4 flex items-center justify-between shadow-lg">
+            <button class="text-sm font-bold text-gray-600" onclick="dismissReview()">忽略本次结果</button>
+            <button id="applyButton" class="btn btn-primary px-6" ${checked?"":"disabled"} onclick="applySuggestions()">应用 ${checked} 项并保存</button>
+          </div>
+        </div>`;
+    }
+    function modelConfig(){
+      const m=currentModel();
+      return {provider:currentProvider().id,id:m.id,name:m.name,enabled:m.enabled,contextWindow:m.contextWindow,input:m.input,reasoning:m.reasoning,requestDefaults:m.requestDefaults,thinkingLevelMap:m.thinkingLevelMap,compat:m.compat};
+    }
+    function requestPreview(){
+      const p=currentProvider(),m=currentModel(),r=m.requestDefaults,c=m.compat;
+      const headers={"Content-Type":"application/json","Authorization":"Bearer ••••••••","X-Title":"Blade Agent","HTTP-Referer":"https://blade.example","X-Session-ID":"ses_01J…","x-client-request-id":"ses_01J…","x-session-affinity":"ses_01J…","x-session-id":"ses_01J…",...p.headers};
+      if(state.auth.mode==="user_pat") headers["X-User-ID"]="usr_7f2…";
+      const body={model:m.id,messages:[{role:"user",content:"你好"}],[c.maxTokensField]:r.maxTokens,tool_choice:r.toolChoice,...r.extraBody};
+      if(r.temperature!==null)body.temperature=r.temperature;
+      if(r.topP!==null)body.top_p=r.topP;
+      if(c.supportsReasoningEffort&&r.reasoningLevel!=="off")body.reasoning_effort=m.thinkingLevelMap[r.reasoningLevel];
+      if(c.thinkingFormat==="openrouter")body.reasoning={effort:m.thinkingLevelMap[r.reasoningLevel],enabled:r.reasoningLevel!=="off"};
+      return {url:`${p.baseUrl}/chat/completions`,headers,body};
+    }
+    function renderInspector(){
+      document.querySelectorAll(".inspector-tab").forEach(x=>x.classList.toggle("active",x.dataset.inspector===state.inspector));
+      const panel=document.getElementById("inspectorPanel");
+      if(state.inspector==="config"){
+        document.getElementById("inspectorDescription").textContent="当前模型保存后，运行时读取的完整配置。";
+        panel.innerHTML=`<div class="bg-gray-900 text-gray-100 h-full">
+          <div class="px-4 py-3 border-b border-gray-700 flex justify-between"><span class="text-xs text-gray-400">只读 · 随表单实时更新</span><button class="text-xs font-bold" onclick="copyText(pretty(modelConfig()))">复制 JSON</button></div>
+          <pre class="code p-4 overflow-auto" style="max-height:calc(100vh - 280px)">${jsonHighlight(modelConfig())}</pre>
+        </div>`;
+      } else {
+        document.getElementById("inspectorDescription").textContent="使用当前配置构造的请求；只预览，不会产生调用费用。";
+        const x=requestPreview();
+        panel.innerHTML=`<div class="p-4 border-b border-gray-200"><span class="label">POST</span><div class="field code text-xs overflow-auto">${esc(x.url)}</div></div>
+          <details open class="border-b border-gray-200"><summary class="p-4 font-bold cursor-pointer">请求头</summary><pre class="code bg-gray-900 text-gray-100 p-4 overflow-auto">${jsonHighlight(x.headers)}</pre></details>
+          <details open><summary class="p-4 font-bold cursor-pointer">请求体</summary><pre class="code bg-gray-900 text-gray-100 p-4 overflow-auto" style="max-height:440px">${jsonHighlight(x.body)}</pre></details>
+          <div class="p-4 bg-blue-50 text-sm text-blue-900"><b>构造说明</b><p class="mt-1">应用身份与会话亲和性请求头由运行时加入；内部 X-Trace-* 不会发送给 Provider。</p></div>`;
+      }
+    }
+
+    function selectProvider(providerId){
+      const p=state.providers.find(x=>x.id===providerId); const m=p.models.find(x=>x.enabled)||p.models[0];
+      if(m) selectModel(providerId,m.id);
+    }
+    function selectModel(providerId,modelId){ state.selectedProvider=providerId; state.selectedModel=modelId; state.reviewMode=false; render(); }
+    function toggleProvider(id){ const el=document.getElementById(`provider-${id}`); if(el)el.classList.toggle("hidden"); }
+    function toggleModel(event,providerId,modelId){ event.stopPropagation(); const m=state.providers.find(p=>p.id===providerId).models.find(x=>x.id===modelId); m.enabled=!m.enabled; markDirty(); render(); }
+    function toggleCurrentEnabled(){ currentModel().enabled=!currentModel().enabled; markDirty(); render(); }
+    function showTab(tab){ state.currentTab=tab; state.reviewMode=false; renderHeader(); renderEditor(); }
+    function showInspector(name){ state.inspector=name; renderInspector(); }
+    function setModel(key,value){ currentModel()[key]=value; markDirty(); renderHeader(); renderTree(); }
+    function setNested(path,value){ const parts=path.split("."); let obj=currentModel(); while(parts.length>1)obj=obj[parts.shift()]; obj[parts[0]]=value; markDirty(); renderInspector(); }
+    function setNullableNumber(path,value){ setNested(path,value===""?null:Number(value)); }
+    function setThinkingMap(level,value){ currentModel().thinkingLevelMap[level]=value.trim()===""?null:value.trim(); markDirty(); renderEditor(); renderInspector(); }
+    function setJson(path,value){ try{setNested(path,JSON.parse(value));toast("JSON 已更新");}catch{toast("JSON 格式错误，未更新");renderEditor();} }
+    function setProviderHeaders(value){ try{currentProvider().headers=JSON.parse(value);markDirty();renderInspector();toast("请求头已更新");}catch{toast("JSON 格式错误，未更新");renderEditor();} }
+    function saveCurrent(){ state.dirty=false; document.getElementById("saveState").textContent="所有修改均已保存"; toast(`已保存 ${currentModel().name}`); }
+
+    function startDetection(){
+      const button=document.getElementById("detectButton"); button.disabled=true; button.innerHTML='<span class="spinner"></span> 检测中';
+      document.getElementById("editorPanel").innerHTML=`<div class="card p-10 text-center"><div class="spinner mx-auto mb-4"></div><h3 class="font-bold text-lg">正在验证模型实际支持的请求格式</h3><p class="text-sm text-gray-500 mt-2">会依次测试未知字段、思考开关、回复上限和工具续轮。</p></div>`;
+      setTimeout(()=>{ state.reviewMode=true; state.suggestions.forEach((s,i)=>s.checked=i<2); button.disabled=false; button.textContent="重新检测"; renderEditor(); },900);
+    }
+    function toggleSuggestion(index,checked){ state.suggestions[index].checked=checked; renderReview(); }
+    function dismissReview(){ state.reviewMode=false; renderEditor(); }
+    function applySuggestions(){
+      const selected=state.suggestions.filter(x=>x.checked); const m=currentModel();
+      selected.forEach(s=>m.compat[s.id]=s.to);
+      m.detected=true; state.reviewMode=false; state.dirty=false; document.getElementById("saveState").textContent="所有修改均已保存";
+      render(); toast(`已应用并保存 ${selected.length} 项设置`);
+    }
+
+    function toggleDefaultPicker(){ const el=document.getElementById("defaultPicker"); el.classList.toggle("hidden"); if(!el.classList.contains("hidden")){document.getElementById("defaultSearch").value="";renderDefaultOptions();document.getElementById("defaultSearch").focus();} }
+    function renderDefaultOptions(){
+      const q=document.getElementById("defaultSearch").value.toLowerCase();
+      document.getElementById("defaultOptions").innerHTML=allModels().filter(x=>x.model.enabled&&(!q||`${x.model.name} ${x.model.id} ${x.provider.name}`.toLowerCase().includes(q))).map(x=>`
+        <button class="w-full text-left p-3 rounded-lg hover:bg-gray-50 flex justify-between" onclick="chooseDefault('${esc(x.provider.id)}','${esc(x.model.id)}')">
+          <span><b>${esc(x.model.name)}</b><span class="block text-xs text-gray-500">${esc(x.provider.name)} · ${esc(x.model.id)}</span></span>${`${x.provider.id}::${x.model.id}`===state.defaultModel?'<span class="text-teal-700 font-bold">✓</span>':''}
+        </button>`).join("")||'<p class="p-3 text-sm text-gray-500">没有匹配的已启用模型</p>';
+    }
+    function chooseDefault(providerId,id){ state.defaultModel=`${providerId}::${id}`; document.getElementById("defaultPicker").classList.add("hidden"); renderGlobals(); markDirty(); }
+    function openProviderDrawer(id=null){
+      state.providerEditing=id; const p=state.providers.find(x=>x.id===id);
+      document.getElementById("providerDrawerTitle").textContent=p?"编辑 Provider":"添加 Provider";
+      document.getElementById("providerNameInput").value=p?.name||"";
+      document.getElementById("providerIdInput").value=p?.id||"";
+      document.getElementById("providerIdInput").readOnly=Boolean(p);
+      document.getElementById("providerUrlInput").value=p?.baseUrl||"";
+      document.getElementById("providerHeadersInput").value=pretty(p?.headers||{});
+      document.getElementById("deleteProviderButton").classList.toggle("hidden",!p);
+      document.getElementById("providerOverlay").classList.add("open");
+    }
+    function saveProvider(){
+      const name=document.getElementById("providerNameInput").value.trim(), id=document.getElementById("providerIdInput").value.trim(), baseUrl=document.getElementById("providerUrlInput").value.trim().replace(/\/$/,"");
+      if(!name||!id||!baseUrl){toast("请填写名称、Provider ID 和 Base URL");return;}
+      let headers; try{headers=JSON.parse(document.getElementById("providerHeadersInput").value||"{}");}catch{toast("额外请求头不是有效 JSON");return;}
+      if(state.providerEditing){const p=state.providers.find(x=>x.id===state.providerEditing);Object.assign(p,{name,baseUrl,headers,lastSync:"刚刚"});}
+      else {const p={id,name,baseUrl,headers,status:"connected",lastSync:"刚刚",models:[model("example/model-1","新发现的模型",true,false,"openai-default")]};state.providers.push(p);state.selectedProvider=id;state.selectedModel=p.models[0].id;}
+      closeOverlay("providerOverlay"); render(); toast("连接成功，模型目录已更新");
+    }
+    function deleteProvider(){
+      if(state.providers.length===1){toast("至少需要保留一个 Provider");return;}
+      const index=state.providers.findIndex(x=>x.id===state.providerEditing); const removed=state.providers[index]; state.providers.splice(index,1);
+      if(state.selectedProvider===removed.id){state.selectedProvider=state.providers[0].id;state.selectedModel=state.providers[0].models[0].id;}
+      closeOverlay("providerOverlay"); render(); toast(`已删除 ${removed.name}`);
+    }
+    function syncAll(){ state.providers.forEach(p=>p.lastSync="刚刚"); renderHeader(); toast("全部模型目录已刷新"); }
+    function openAuth(){
+      document.querySelectorAll('input[name="authMode"]').forEach(x=>x.checked=x.value===state.auth.mode);
+      document.getElementById("platformKeyRef").value=state.auth.platformKeyRef;
+      document.getElementById("allowByokSwitch").classList.toggle("on",state.auth.allowByok);
+      document.getElementById("byokRows").innerHTML=state.providers.map(p=>`<div class="grid grid-cols-3 gap-3 items-center"><b class="text-sm">${esc(p.name)}</b><input class="field code col-span-2" data-byok="${esc(p.id)}" value="${esc(state.auth.byok[p.id]||"")}" placeholder="未配置"></div>`).join("");
+      document.getElementById("authOverlay").classList.add("open");
+    }
+    function toggleAllowByok(){ state.auth.allowByok=!state.auth.allowByok; document.getElementById("allowByokSwitch").classList.toggle("on",state.auth.allowByok); }
+    function saveAuth(){
+      state.auth.mode=document.querySelector('input[name="authMode"]:checked').value; state.auth.platformKeyRef=document.getElementById("platformKeyRef").value;
+      document.querySelectorAll("[data-byok]").forEach(x=>state.auth.byok[x.dataset.byok]=x.value);
+      closeOverlay("authOverlay"); renderGlobals(); toast("凭据设置已保存");
+    }
+    function closeOverlay(id){ document.getElementById(id).classList.remove("open"); }
+    function closeOnBackdrop(event,id){ if(event.target.id===id)closeOverlay(id); }
+    function copyText(text){ navigator.clipboard?.writeText(text); toast("JSON 已复制"); }
+
+    document.addEventListener("click",event=>{
+      const picker=document.getElementById("defaultPicker"),button=document.getElementById("defaultModelButton");
+      if(!picker.contains(event.target)&&!button.contains(event.target))picker.classList.add("hidden");
+    });
+    document.addEventListener("keydown",event=>{if(event.key==="Escape"){document.querySelectorAll(".overlay.open").forEach(x=>x.classList.remove("open"));document.getElementById("defaultPicker").classList.add("hidden");}});
+    render();
+  </script>
+</body>
+</html>

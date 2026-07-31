@@ -6,14 +6,14 @@ import os
 from collections.abc import Callable
 from typing import cast
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
 from blade_agent.server import deps
 from blade_agent.host.checkpoints import is_file_checkpoints_enabled
 from blade_agent.host.llm.config import EngineConfig, LLMProfile
-from blade_agent.host.llm.compat import resolve_compat
+from blade_agent.host.llm.compat import REASONING_LEVELS, resolve_compat, resolve_dialect
 from blade_agent.host.llm.model_capabilities import (
     ExtractedModels,
     clear_model_capability_overrides,
@@ -25,7 +25,11 @@ from blade_agent.server.model_options import (
     choose_default_model,
     parse_model_aliases,
 )
-from blade_agent.server.model_catalog import resolve_platform_default
+from blade_agent.server.model_catalog import (
+    EffectiveModelCatalog,
+    is_batch_only_model_id,
+    resolve_platform_default,
+)
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 
@@ -72,7 +76,24 @@ def get_runtime_config() -> RuntimeConfig:
 
 
 @router.get("/models")
-def get_models_config() -> ModelsConfig:
+async def get_models_config_route(request: Request) -> ModelsConfig:
+    # 按用户令牌鉴权的 Provider 目录因人而异：带上调用者的 PAT 读取
+    # 自己的目录快照；拿不到身份或令牌时退回匿名（行为同旧）。
+    user_auth: tuple[str, dict[str, str]] | None = None
+    try:
+        auth = await deps.get_current_auth(request)
+        api_key = deps.get_user_model_pat(auth.user_id) or ""
+        if api_key:
+            user_auth = (api_key, {"X-User-ID": auth.user_id})
+    except HTTPException:
+        user_auth = None
+    return get_models_config(user_auth=user_auth)
+
+
+def get_models_config(
+    user_auth: tuple[str, dict[str, str]] | None = None,
+) -> ModelsConfig:
+    runtime_catalog: EffectiveModelCatalog | None = None
     engine = None
     try:
         engine = deps.get_engine()
@@ -91,9 +112,10 @@ def get_models_config() -> ModelsConfig:
             raise AssertionError("standalone engine")
         store = deps.get_runtime_model_config_store()
         settings = store.load_settings(deps.get_startup_model_config())
-        catalog = deps.get_model_catalog_service().get(settings)
+        catalog = deps.get_model_catalog_service().get(settings, user_auth=user_auth)
         default_model, _ = resolve_platform_default(settings, catalog)
         models = catalog.as_extracted_models()
+        runtime_catalog = catalog
     except AssertionError:
         default_model = config.model.strip()
         if default_model.lower() == "auto":
@@ -105,6 +127,8 @@ def get_models_config() -> ModelsConfig:
     profiles: tuple[LLMProfile, ...] = ()
     if callable(configured_profiles):
         profiles = cast(Callable[[], tuple[LLMProfile, ...]], configured_profiles)()
+    if runtime_catalog is not None:
+        return _build_runtime_models_config(default_model, runtime_catalog, profiles)
     if not config.base_url.strip():
         return _build_models_config(
             default_model,
@@ -142,6 +166,93 @@ def _thinking_available(config: EngineConfig, backend: str = "") -> bool:
     )
 
 
+def _build_runtime_models_config(
+    default_model: str,
+    catalog: EffectiveModelCatalog,
+    profiles: tuple[LLMProfile, ...],
+) -> ModelsConfig:
+    profiles_by_route = {
+        (profile.config_id or profile.model): profile for profile in profiles
+    }
+    options: list[ModelOption] = []
+    for item in catalog.models:
+        if not item.chat_available:
+            continue
+        profile = profiles_by_route.get(item.id)
+        thinking_available = False
+        reasoning_levels: list[str] = []
+        default_reasoning_level = ""
+        if profile is not None:
+            resolution = resolve_dialect(
+                profile.model,
+                profile.api_base,
+                profile.backend,
+                dialect=profile.dialect,
+                thinking_request_format=profile.thinking_request_format,
+                supports_vision_override=profile.supports_vision,
+                tool_result_image_mode=profile.tool_result_image_mode,
+            )
+            manual_reasoning_levels = bool(
+                profile.reasoning_effort_map
+                and any(
+                    value is not None
+                    for value in profile.reasoning_effort_map.values()
+                )
+            )
+            thinking_available = bool(
+                profile.enable_thinking
+                and (
+                    resolution.compat.thinking_request_format != "none"
+                    or manual_reasoning_levels
+                )
+            )
+            if thinking_available:
+                if profile.reasoning_effort_map:
+                    # 模型级显式映射是管理员确认后的唯一真相，优先级高于
+                    # supports_reasoning_effort。管理员手动填入档位后必须立即
+                    # 对用户可见；值为 null 的档位必须立即消失。
+                    reasoning_levels = [
+                        level
+                        for level in REASONING_LEVELS
+                        if profile.reasoning_effort_map.get(level) is not None
+                    ]
+                elif profile.supports_reasoning_effort is not False:
+                    reasoning_levels = list(
+                        resolution.compat.supported_reasoning_levels()
+                    )
+            # 管理员没设默认档位时保持为空：开启思考但不发送档位，
+            # 由服务端按自身默认深度处理，而不是替用户选一个最低档。
+            if profile.reasoning_level in reasoning_levels:
+                default_reasoning_level = profile.reasoning_level
+            # 思考档位只决定思考下拉框里的选项，不能决定模型是否能聊天。
+            # 管理员关闭思考能力，或把全部档位设为不可用时，模型仍应保留
+            # 在文本聊天目录中，只是不向用户展示思考档位。
+        options.append(
+            ModelOption(
+                id=item.id,
+                label=f"{item.wire_model} · {item.provider_name}",
+                inputModalities=list(item.input_modalities),
+                supportsImage=item.supports_vision,
+                thinkingAvailable=thinking_available,
+                reasoningLevels=reasoning_levels,
+                defaultReasoningLevel=default_reasoning_level,
+            )
+        )
+    visible_ids = {option.id for option in options}
+    visible_default = (
+        default_model
+        if default_model in visible_ids
+        else options[0].id
+        if options
+        else ""
+    )
+    return ModelsConfig(
+        default=visible_default,
+        thinkingAvailable=any(item.thinkingAvailable for item in options),
+        models=options,
+    )
+
+
 def _build_models_config(
     default_model: str,
     models: ExtractedModels | None,
@@ -151,7 +262,11 @@ def _build_models_config(
     profiles: tuple[LLMProfile, ...] = (),
     base_profile: LLMProfile | None = None,
 ) -> ModelsConfig:
-    model_ids = list(models.ids if models is not None else [])
+    model_ids = [
+        model_id
+        for model_id in (models.ids if models is not None else [])
+        if not is_batch_only_model_id(model_id)
+    ]
     asr_ids = models.asr_ids if models is not None else set()
     input_modalities_by_id = dict(
         models.input_modalities_by_id if models is not None else {}
@@ -169,18 +284,13 @@ def _build_models_config(
         input_modalities_by_id[profile.model] = (
             ["text", "image"] if profile.supports_vision else ["text"]
         )
-    if not model_ids and default_model and default_model not in asr_ids:
+    if (
+        not model_ids
+        and default_model
+        and default_model not in asr_ids
+        and not is_batch_only_model_id(default_model)
+    ):
         model_ids.append(default_model)
-    if not model_ids:
-        return ModelsConfig(
-            default="",
-            thinkingAvailable=thinking_available,
-            models=[],
-        )
-    try:
-        resolved_default = choose_default_model(default_model, model_ids)
-    except ValueError as exc:
-        raise HTTPException(500, str(exc)) from exc
     options = _apply_profile_options(
         build_model_options(
             model_ids,
@@ -191,6 +301,20 @@ def _build_models_config(
         profiles_by_model,
         base_profile=base_profile,
     )
+    # 聊天输入始终包含用户文本；图片专用或无输入能力的模型不能进入
+    # 用户模型列表，也不能成为默认模型。
+    options = [item for item in options if "text" in item.inputModalities]
+    available_ids = [item.id for item in options]
+    if not available_ids:
+        return ModelsConfig(
+            default="",
+            thinkingAvailable=False,
+            models=[],
+        )
+    try:
+        resolved_default = choose_default_model(default_model, available_ids)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
     return ModelsConfig(
         default=resolved_default,
         thinkingAvailable=any(option.thinkingAvailable for option in options),

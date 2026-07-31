@@ -167,6 +167,8 @@ class LlmPayload(Base):
     completion_tokens = sa.Column(sa.Integer, nullable=True)
     cached_tokens = sa.Column(sa.Integer, nullable=True)
     request_url = sa.Column(sa.Text, nullable=True)
+    # 方言决策与历史自愈的留痕：只看请求体看不出"为什么是这个请求体"。
+    decision_trace_json = sa.Column(sa.Text, nullable=True)
 
 
 class LlmCallMetric(Base):

@@ -20,11 +20,15 @@ from blade_agent.server.model_catalog import (
     resolve_new_session_model,
     resolve_platform_default,
 )
-from blade_agent.server.routes import admin_model_config
+from blade_agent.server.routes import admin_model_config, admin_model_probe
+from blade_agent.server.routes import config as config_routes
 from blade_agent.server.runtime_model_config import (
     RuntimeModelOverride,
+    RuntimeProviderSpec,
     RuntimeModelSettings,
     RuntimeModelSettingsStore,
+    make_model_config_id,
+    mark_runtime_model_unhealthy,
 )
 
 
@@ -37,13 +41,66 @@ def _auth(user_id: str) -> AuthenticatedUser:
     return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
 
 
+def test_runtime_empty_response_quarantines_the_configured_model() -> None:
+    config = EngineConfig(model="anthropic/claude-fable-5")
+    original = RuntimeModelOverride(
+        model_id="anthropic/claude-fable-5",
+        config_id="anthropic/claude-fable-5",
+        enabled=True,
+        chat_availability="available",
+        consecutive_chat_failures=0,
+    )
+    settings = RuntimeModelSettings(
+        service_config=config,
+        auth_mode="fixed_key",
+        model_overrides=(original,),
+    )
+
+    updated = mark_runtime_model_unhealthy(
+        settings,
+        "anthropic/claude-fable-5",
+        "模型连续返回空响应",
+    )
+
+    quarantined = updated.get_override("anthropic/claude-fable-5")
+    assert quarantined is not None
+    assert quarantined.enabled is False
+    assert quarantined.chat_availability == "unhealthy"
+    assert quarantined.chat_availability_reason == "模型连续返回空响应"
+    assert quarantined.disabled_by == "system"
+    assert quarantined.disabled_reason == "连续返回空响应，已自动停用"
+    assert quarantined.disabled_at is not None
+    assert quarantined.consecutive_chat_failures == 1
+    catalog = build_effective_catalog(updated, ExtractedModels(ids=(original.model_id,)))
+    assert catalog.get(original.route_id).chat_available is False
+
+
+def test_runtime_empty_response_quarantines_startup_model_without_override() -> None:
+    config = EngineConfig(model="known-model")
+    settings = RuntimeModelSettings(service_config=config, auth_mode="fixed_key")
+
+    updated = mark_runtime_model_unhealthy(settings, "known-model", "空响应")
+
+    quarantined = updated.get_override("known-model")
+    assert quarantined is not None
+    assert quarantined.model_id == "known-model"
+    assert quarantined.provider_id == "default"
+    assert quarantined.chat_availability == "unhealthy"
+
+
 def _engine(config: EngineConfig) -> SimpleNamespace:
     engine = SimpleNamespace(_config=config, applied=[], discovered=[])
 
-    def apply_model_configs(configs, *, default_model: str) -> None:
+    def apply_model_configs(
+        configs, *, default_model: str, service_config=None, provider_baselines=None
+    ) -> None:
         configs = tuple(configs)
-        engine.applied.append((configs, default_model))
-        engine._config = next(item for item in configs if item.model == default_model)
+        engine.applied.append((configs, default_model, service_config))
+        engine._config = next(
+            item
+            for item in configs
+            if item.model_config_id == default_model or item.model == default_model
+        )
 
     engine.apply_model_configs = apply_model_configs
     engine.apply_discovered_model_capabilities = engine.discovered.append
@@ -61,6 +118,7 @@ def _client(
 ) -> TestClient:
     app = FastAPI()
     app.include_router(admin_model_config.router)
+    app.include_router(admin_model_probe.router)
     app.dependency_overrides[deps.get_current_auth] = lambda: _auth(user_id)
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
     app.dependency_overrides[deps.get_engine] = lambda: engine
@@ -85,6 +143,498 @@ def test_settings_store_is_read_only_until_admin_saves(user_db: UserDB) -> None:
     assert settings.auth_mode == "current_user"
     assert settings.service_config.api_key == ""
     assert store.has_saved_config() is False
+
+
+def test_settings_store_round_trips_chat_availability(user_db: UserDB) -> None:
+    store = RuntimeModelSettingsStore(user_db)
+    startup = EngineConfig(model="gateway/model")
+    override = RuntimeModelOverride(
+        model_id="gateway/model",
+        config_id="gateway/model",
+        enabled=False,
+        chat_availability="unhealthy",
+        chat_availability_reason="上游返回空响应",
+        disabled_by="system",
+        disabled_reason="连续 3 次即时聊天检测失败",
+        disabled_at="2026-07-30T10:00:00+00:00",
+        consecutive_chat_failures=3,
+        last_probe_at="2026-07-30T10:00:00+00:00",
+    )
+    store.save_settings(
+        RuntimeModelSettings(
+            service_config=startup,
+            auth_mode="none",
+            model_overrides=(override,),
+        )
+    )
+
+    loaded = store.load_settings(startup).get_override("gateway/model")
+
+    assert loaded == override
+
+
+def test_settings_create_default_provider_from_startup_config() -> None:
+    service = EngineConfig(
+        model="gateway/model",
+        base_url="https://gateway.example/v1",
+        model_auth_mode="current_user",
+    )
+
+    settings = RuntimeModelSettings(
+        service_config=service,
+        auth_mode="current_user",
+    )
+
+    assert settings.active_provider_id == "default"
+    assert len(settings.providers) == 1
+    assert settings.providers[0].id == "default"
+    assert settings.providers[0].service_config == service
+
+
+def test_settings_store_round_trips_multiple_providers(user_db: UserDB) -> None:
+    store = RuntimeModelSettingsStore(user_db)
+    startup = EngineConfig(model="fallback")
+    gateway = EngineConfig(
+        model="shared/model",
+        base_url="https://gateway.example/v1",
+        model_auth_mode="current_user",
+    )
+    direct = EngineConfig(
+        model="shared/model",
+        base_url="https://direct.example/v1",
+        api_key="provider-key",
+        model_auth_mode="fixed_key",
+    )
+    settings = RuntimeModelSettings(
+        service_config=gateway,
+        auth_mode="current_user",
+        service_overridden=True,
+        admin_default_model_id="direct::shared/model",
+        active_provider_id="gateway",
+        providers=(
+            RuntimeProviderSpec(
+                id="gateway",
+                name="公司网关",
+                service_config=gateway,
+                auth_mode="current_user",
+                headers={"X-Source": "blade"},
+            ),
+            RuntimeProviderSpec(
+                id="direct",
+                name="模型服务",
+                service_config=direct,
+                auth_mode="fixed_key",
+                last_synced_at="2026-07-28T10:00:00Z",
+            ),
+        ),
+        model_overrides=(
+            RuntimeModelOverride(
+                model_id="shared/model",
+                provider_id="gateway",
+                display_name="共享模型（网关）",
+            ),
+            RuntimeModelOverride(
+                model_id="shared/model",
+                provider_id="direct",
+                display_name="共享模型（直连）",
+            ),
+        ),
+    )
+
+    store.save_settings(settings)
+    loaded = store.load_settings(startup)
+
+    assert loaded.active_provider_id == "gateway"
+    assert loaded.admin_default_model_id == "direct::shared/model"
+    assert [item.id for item in loaded.providers] == ["gateway", "direct"]
+    assert loaded.providers[0].headers == {"X-Source": "blade"}
+    assert loaded.providers[1].service_config.api_key == "provider-key"
+    assert [item.route_id for item in loaded.model_overrides] == [
+        "gateway::shared/model",
+        "direct::shared/model",
+    ]
+
+
+def test_admin_can_add_provider_with_same_raw_model_and_apply_both_routes(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="shared/model",
+        base_url="https://gateway.example/v1",
+        api_key="gateway-key",
+        model_auth_mode="fixed_key",
+    )
+    engine = _engine(startup)
+    store = RuntimeModelSettingsStore(user_db)
+
+    def fake_fetch_model_capabilities(**_kwargs):
+        return ExtractedModels(ids=["shared/model"])
+
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        fake_fetch_model_capabilities,
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.post(
+            "/api/admin/model-config/providers",
+            json={
+                "name": "直连服务",
+                "service": {
+                    "base_url": "https://direct.example/v1",
+                    "api_key": "direct-key",
+                    "auth_mode": "fixed_key",
+                    "thinking_request_format": "auto",
+                },
+                "headers": {"X-Provider": "direct"},
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload["providers"]) == 2
+    direct_provider = next(
+        item for item in payload["providers"] if item["name"] == "直连服务"
+    )
+    assert {item["model"]["id"] for item in payload["items"]} == {
+        "shared/model"
+    }
+    assert {item["id"] for item in payload["items"]} == {
+        "shared/model",
+        f'{direct_provider["id"]}::shared/model',
+    }
+    configs, default_model, _service = engine.applied[-1]
+    assert default_model == "shared/model"
+    assert {
+        (item.model_config_id, item.model, item.base_url)
+        for item in configs
+    } == {
+        ("shared/model", "shared/model", "https://gateway.example/v1"),
+    }
+    direct_model = next(
+        item
+        for item in payload["items"]
+        if item["id"] == f'{direct_provider["id"]}::shared/model'
+    )["model"]
+    assert direct_model["enabled"] is False
+    assert direct_model["chat_availability"] == "unknown"
+
+
+def test_openrouter_model_changes_ignore_offline_qwen_provider(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    model_id = "anthropic/claude-fable-5"
+    route_id = f"openrouter::{model_id}"
+    openrouter = EngineConfig(
+        model=model_id,
+        base_url="https://openrouter.ai/api/v1",
+        api_key="openrouter-key",
+        model_auth_mode="fixed_key",
+    )
+    qwen = EngineConfig(
+        model="qwen-local",
+        base_url="http://qwen.internal/v1",
+        model_auth_mode="none",
+    )
+    settings = RuntimeModelSettings(
+        service_config=openrouter,
+        auth_mode="fixed_key",
+        active_provider_id="openrouter",
+        providers=(
+            RuntimeProviderSpec(
+                id="openrouter",
+                name="OpenRouter",
+                service_config=openrouter,
+                auth_mode="fixed_key",
+            ),
+            RuntimeProviderSpec(
+                id="qwen",
+                name="本地 Qwen",
+                service_config=qwen,
+                auth_mode="none",
+            ),
+        ),
+        admin_default_model_id=route_id,
+        model_overrides=(
+            RuntimeModelOverride(
+                model_id=model_id,
+                config_id=route_id,
+                provider_id="openrouter",
+                enabled=True,
+                chat_availability="available",
+            ),
+        ),
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(settings)
+    requested_urls: list[str] = []
+
+    def fake_fetch_model_capabilities(*, base_url: str, **_kwargs):
+        requested_urls.append(base_url)
+        if base_url == openrouter.base_url:
+            return ExtractedModels(ids=[model_id])
+        raise AssertionError("保存 OpenRouter 模型时不应请求离线的本地 Qwen")
+
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        fake_fetch_model_capabilities,
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(openrouter),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=openrouter,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            f"/api/admin/model-config/models/{route_id}",
+            json={
+                "model": {
+                    "id": model_id,
+                    "provider_id": "openrouter",
+                    "enabled": True,
+                    "context_window": 1_000_000,
+                    "supports_vision": True,
+                }
+            },
+        )
+        probe_response = client.post(
+            "/api/admin/model-config/probe-suite/apply",
+            json={
+                "model_id": route_id,
+                "chat_availability": "available",
+                "summary": "流式回复正常",
+            },
+        )
+
+    assert response.status_code == 200
+    assert probe_response.status_code == 200
+    assert requested_urls
+    assert set(requested_urls) == {openrouter.base_url}
+    saved = store.load_settings(openrouter).get_override(route_id)
+    assert saved is not None and saved.enabled is True
+
+
+def test_deleting_active_provider_switches_to_default_models_provider(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    openrouter = EngineConfig(
+        model="openrouter/model",
+        base_url="https://openrouter.example/v1",
+        api_key="openrouter-key",
+        model_auth_mode="fixed_key",
+    )
+    local = EngineConfig(
+        model="qwen-local",
+        base_url="http://local.example/v1",
+        model_auth_mode="none",
+    )
+    local_route = "local::qwen-local"
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(
+        RuntimeModelSettings(
+            service_config=openrouter,
+            auth_mode="fixed_key",
+            service_overridden=True,
+            admin_default_model_id=local_route,
+            active_provider_id="default",
+            providers=(
+                RuntimeProviderSpec(
+                    id="default",
+                    name="OpenRouter",
+                    service_config=openrouter,
+                    auth_mode="fixed_key",
+                ),
+                RuntimeProviderSpec(
+                    id="local",
+                    name="本地模型",
+                    service_config=local,
+                    auth_mode="none",
+                ),
+            ),
+            model_overrides=(
+                RuntimeModelOverride(
+                    model_id="openrouter/model",
+                    provider_id="default",
+                ),
+                RuntimeModelOverride(
+                    model_id="qwen-local",
+                    config_id=local_route,
+                    provider_id="local",
+                ),
+            ),
+        )
+    )
+
+    requested_urls: list[str] = []
+
+    def fake_fetch_model_capabilities(*, base_url: str, **_kwargs):
+        requested_urls.append(base_url)
+        return ExtractedModels(
+            ids=["qwen-local"] if "local.example" in base_url else ["openrouter/model"]
+        )
+
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        fake_fetch_model_capabilities,
+    )
+    engine = _engine(openrouter)
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=openrouter,
+        user_id="admin",
+    ) as client:
+        response = client.delete("/api/admin/model-config/providers/default")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["active_provider_id"] == "local"
+    assert [item["id"] for item in payload["providers"]] == ["local"]
+    loaded = store.load_settings(openrouter)
+    assert loaded.active_provider_id == "local"
+    assert loaded.service_config.base_url == "http://local.example/v1"
+    assert loaded.admin_default_model_id == local_route
+    assert [item.route_id for item in loaded.model_overrides] == [local_route]
+    assert requested_urls == [local.base_url]
+
+
+def test_cannot_delete_provider_that_owns_platform_default_model(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="default/model",
+        base_url="https://default.example/v1",
+        model_auth_mode="none",
+    )
+    other = EngineConfig(
+        model="other/model",
+        base_url="https://other.example/v1",
+        model_auth_mode="none",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(
+        RuntimeModelSettings(
+            service_config=startup,
+            auth_mode="none",
+            admin_default_model_id="default/model",
+            providers=(
+                RuntimeProviderSpec(
+                    id="default",
+                    name="默认模型服务",
+                    service_config=startup,
+                    auth_mode="none",
+                ),
+                RuntimeProviderSpec(
+                    id="other",
+                    name="其他模型服务",
+                    service_config=other,
+                    auth_mode="none",
+                ),
+            ),
+            model_overrides=(
+                RuntimeModelOverride(
+                    model_id="default/model",
+                    provider_id="default",
+                ),
+            ),
+        )
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["default/model", "other/model"]),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.delete("/api/admin/model-config/providers/default")
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "请先更换默认模型"
+
+
+def test_cannot_delete_the_last_provider(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="only/model",
+        base_url="https://only.example/v1",
+        model_auth_mode="none",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["only/model"]),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.delete("/api/admin/model-config/providers/default")
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "至少需要保留一个 Provider"
+
+
+def test_same_raw_model_id_has_distinct_provider_route_ids() -> None:
+    assert make_model_config_id("gateway", "shared/model") == "gateway::shared/model"
+    assert make_model_config_id("direct", "shared/model") == "direct::shared/model"
+
+
+def test_settings_reject_duplicate_model_route_ids() -> None:
+    service = EngineConfig(model="shared/model")
+    with pytest.raises(ValueError, match="模型路由"):
+        RuntimeModelSettings(
+            service_config=service,
+            auth_mode="none",
+            model_overrides=(
+                RuntimeModelOverride("first", config_id="same-route"),
+                RuntimeModelOverride("second", config_id="same-route"),
+            ),
+        )
+
+
+def test_settings_reject_model_with_unknown_provider() -> None:
+    with pytest.raises(ValueError, match="不存在的 Provider"):
+        RuntimeModelSettings(
+            service_config=EngineConfig(model="shared/model"),
+            auth_mode="none",
+            model_overrides=(
+                RuntimeModelOverride("shared/model", provider_id="missing"),
+            ),
+        )
 
 
 def test_catalog_keeps_all_non_asr_models_and_merges_sparse_overrides() -> None:
@@ -126,6 +676,124 @@ def test_catalog_keeps_all_non_asr_models_and_merges_sparse_overrides() -> None:
     assert vision.supports_vision is True
     assert vision.context_window == 256000
     assert vision.overridden is True
+
+
+def test_catalog_without_snapshot_preserves_saved_gateway_overrides() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="auto"),
+        auth_mode="none",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/saved",
+                enabled=True,
+                chat_availability="available",
+                context_window=128000,
+            ),
+        ),
+    )
+
+    catalog = build_effective_catalog(settings, None, incomplete=True)
+
+    saved = catalog.get("gateway/saved")
+    assert saved is not None
+    assert saved.enabled is True
+    assert saved.context_window == 128000
+    assert catalog.incomplete is True
+
+
+def test_catalog_marks_batch_only_models_unavailable_for_chat() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="auto"),
+        auth_mode="current_user",
+    )
+    catalog = build_effective_catalog(
+        settings,
+        ExtractedModels(
+            ids=["anthropic/claude-opus-4.6:batch", "deepseek/deepseek-v4-flash"]
+        ),
+    )
+
+    batch = catalog.get("anthropic/claude-opus-4.6:batch")
+    chat = catalog.get("deepseek/deepseek-v4-flash")
+
+    assert batch is not None
+    assert batch.enabled is False
+    assert batch.chat_availability == "unsupported"
+    assert batch.disabled_reason == "该模型仅支持批处理"
+    assert batch.chat_available is False
+    assert chat is not None and chat.chat_available is True
+    assert resolve_platform_default(settings, catalog) == (
+        "deepseek/deepseek-v4-flash",
+        "gateway",
+    )
+
+
+def test_catalog_requires_text_input_for_chat_and_recovers_when_reenabled() -> None:
+    capabilities = ExtractedModels(
+        ids=["gateway/vision", "gateway/text"],
+        input_modalities_by_id={
+            "gateway/vision": ["text", "image"],
+            "gateway/text": ["text"],
+        },
+    )
+    disabled_settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="gateway/vision"),
+        auth_mode="current_user",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/vision",
+                enabled=True,
+                supports_text=False,
+                supports_vision=True,
+            ),
+            RuntimeModelOverride(
+                "gateway/text",
+                enabled=True,
+                supports_text=False,
+            ),
+        ),
+    )
+
+    disabled_catalog = build_effective_catalog(disabled_settings, capabilities)
+    vision = disabled_catalog.get("gateway/vision")
+    text = disabled_catalog.get("gateway/text")
+
+    assert vision is not None
+    assert vision.input_modalities == ("image",)
+    assert vision.supports_text is False
+    assert vision.configured_enabled is True
+    assert vision.enabled is False
+    assert vision.chat_availability == "unsupported"
+    assert vision.disabled_reason == "未启用文本输入，不能用于对话"
+    assert vision.chat_available is False
+    assert text is not None
+    assert text.input_modalities == ()
+    assert text.chat_available is False
+    assert resolve_platform_default(disabled_settings, disabled_catalog) == (
+        "",
+        "none",
+    )
+
+    enabled_settings = RuntimeModelSettings(
+        service_config=disabled_settings.service_config,
+        auth_mode="current_user",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/vision",
+                enabled=True,
+                supports_text=True,
+                supports_vision=True,
+            ),
+        ),
+    )
+    enabled = build_effective_catalog(enabled_settings, capabilities).get(
+        "gateway/vision"
+    )
+
+    assert enabled is not None
+    assert enabled.enabled is True
+    assert enabled.chat_availability == "available"
+    assert enabled.chat_available is True
 
 
 def test_catalog_context_window_priority_is_default_then_gateway_then_explicit() -> None:
@@ -316,7 +984,9 @@ def test_validate_model_selection_uses_effective_catalog(
     engine = _engine(startup)
     monkeypatch.setattr(
         "blade_agent.server.model_catalog.fetch_model_capabilities",
-        lambda **_kwargs: ExtractedModels(ids=["gateway/chat"]),
+        lambda **_kwargs: ExtractedModels(
+            ids=["gateway/chat", "anthropic/claude-opus-4.6:batch"]
+        ),
     )
     monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
     monkeypatch.setattr(deps, "get_startup_model_config", lambda: startup)
@@ -329,7 +999,66 @@ def test_validate_model_selection_uses_effective_catalog(
 
     assert deps.validate_model_selection(" gateway/chat ") == "gateway/chat"
     with pytest.raises(ValueError, match="当前不可用"):
+        deps.validate_model_selection("anthropic/claude-opus-4.6:batch")
+    with pytest.raises(ValueError, match="当前不可用"):
         deps.validate_model_selection("gateway/asr-or-unknown")
+
+    store.save_settings(
+        RuntimeModelSettings(
+            service_config=startup,
+            auth_mode="current_user",
+            model_overrides=(
+                RuntimeModelOverride(
+                    "gateway/chat",
+                    enabled=True,
+                    supports_text=False,
+                ),
+            ),
+        )
+    )
+    with pytest.raises(ValueError, match="当前不可用"):
+        deps.validate_model_selection("gateway/chat")
+
+
+def test_validate_model_selection_applies_current_user_catalog_capabilities(
+    user_db: UserDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = EngineConfig(
+        model="gateway/chat",
+        base_url="https://gateway.example/v1",
+        supports_vision=False,
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(
+        RuntimeModelSettings(service_config=startup, auth_mode="current_user")
+    )
+    engine = _engine(startup)
+    captured: dict = {}
+
+    def fetch(**kwargs):
+        captured.update(kwargs)
+        return ExtractedModels(
+            ids=["gateway/chat"],
+            input_modalities_by_id={"gateway/chat": ["text", "image"]},
+        )
+
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities", fetch
+    )
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: "user-pat")
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+    monkeypatch.setattr(deps, "get_startup_model_config", lambda: startup)
+    monkeypatch.setattr(
+        deps,
+        "get_model_catalog_service",
+        lambda: ModelCatalogService(refresh_seconds=0),
+    )
+    monkeypatch.setattr(deps, "get_engine", lambda: engine)
+
+    assert deps.validate_model_selection("gateway/chat", "user-1") == "gateway/chat"
+    assert captured["api_key"] == "user-pat"
+    assert captured["extra_headers"] == {"X-User-ID": "user-1"}
+    assert engine.discovered[-1].supports_image("gateway/chat") is True
 
 
 def test_admin_page_reads_full_catalog_without_saving(
@@ -348,11 +1077,17 @@ def test_admin_page_reads_full_catalog_without_saving(
     monkeypatch.setattr(
         "blade_agent.server.model_catalog.fetch_model_capabilities",
         lambda **_kwargs: ExtractedModels(
-            ids=["gateway/c", "gateway/a", "gateway/b"],
+            ids=[
+                "gateway/c",
+                "gateway/a",
+                "gateway/b",
+                "anthropic/claude-opus-4.6:batch",
+            ],
             input_modalities_by_id={
                 "gateway/a": ["text"],
                 "gateway/b": ["text"],
                 "gateway/c": ["text"],
+                "anthropic/claude-opus-4.6:batch": ["text"],
             },
         ),
     )
@@ -370,6 +1105,7 @@ def test_admin_page_reads_full_catalog_without_saving(
 
     assert response.status_code == 200
     assert [item["id"] for item in response.json()["items"]] == [
+        "anthropic/claude-opus-4.6:batch",
         "gateway/a",
         "gateway/b",
         "gateway/c",
@@ -380,7 +1116,64 @@ def test_admin_page_reads_full_catalog_without_saving(
     labels = {item["id"]: item["model"]["label"] for item in response.json()["items"]}
     assert labels["gateway/a"] == "gateway/a"
     assert labels["gateway/b"] == "财务分析模型"
+    batch = response.json()["items"][0]["model"]
+    assert batch["enabled"] is False
+    assert batch["chat_availability"] == "unsupported"
+    assert batch["disabled_reason"] == "该模型仅支持批处理"
     assert store.has_saved_config() is False
+
+
+def test_admin_keeps_enabled_intent_but_chat_catalog_excludes_non_text_model(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/vision", base_url="https://gateway.example/v1")
+    settings = RuntimeModelSettings(
+        service_config=startup,
+        auth_mode="current_user",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/vision",
+                enabled=True,
+                supports_text=False,
+                supports_vision=True,
+            ),
+        ),
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(settings)
+    engine = _engine(startup)
+    capabilities = ExtractedModels(
+        ids=["gateway/vision"],
+        input_modalities_by_id={"gateway/vision": ["text", "image"]},
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: capabilities,
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        admin_response = client.get("/api/admin/model-config")
+
+    assert admin_response.status_code == 200
+    model = admin_response.json()["items"][0]["model"]
+    assert model["enabled"] is True
+    assert model["supports_text"] is False
+    assert model["supports_vision"] is True
+    assert model["chat_availability"] == "unsupported"
+    assert model["disabled_reason"] == "未启用文本输入，不能用于对话"
+    catalog = build_effective_catalog(settings, capabilities)
+    chat_config = config_routes._build_runtime_models_config("", catalog, ())
+    assert chat_config.default == ""
+    assert chat_config.models == []
 
 
 def test_admin_default_does_not_create_model_override(
@@ -685,7 +1478,7 @@ def test_admin_save_keeps_configured_context_window_when_gateway_omits_it(
         )
 
     assert response.status_code == 200
-    configs, default_model = engine.applied[-1]
+    configs, default_model, _ = engine.applied[-1]
     assert default_model == "gateway/a"
     assert configs[0].context_window == 32000
 
@@ -953,13 +1746,14 @@ def test_candidate_probe_uses_submitted_auth_mode(
                     "base_url": startup.base_url,
                     "auth_mode": auth_mode,
                     "thinking_request_format": "auto",
-                }
+                },
+                "headers": {"X-Tenant": "finance"},
             },
         )
 
     assert response.status_code == 200
     assert captured["api_key"] == expected_key
-    assert captured["extra_headers"] == expected_headers
+    assert captured["extra_headers"] == {"X-Tenant": "finance", **expected_headers}
 
 
 def test_context_window_probe_uses_current_user_auth(
@@ -1030,6 +1824,69 @@ async def test_runtime_llm_client_routes_each_model_to_its_profile(
     assert [(item.model, item.api_base, item.api_key) for item in seen] == [
         ("first", "https://first.example/v1", "key-1"),
         ("second", "https://second.example/v1", "key-2"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_llm_client_routes_same_raw_model_by_config_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.core.runtime.types import LLMRequestConfig
+
+    gateway = LLMProfile(
+        config_id="gateway::shared/model",
+        model="shared/model",
+        api_base="https://gateway.example/v1",
+    )
+    direct = LLMProfile(
+        config_id="direct::shared/model",
+        model="shared/model",
+        api_base="https://direct.example/v1",
+    )
+    profiles = {gateway.config_id: gateway, direct.config_id: direct}
+    seen: list[tuple[str, str, str, str]] = []
+
+    async def fake_complete(self, messages, **kwargs):
+        del messages
+        seen.append(
+            (
+                self._profile.config_id,
+                self._profile.model,
+                self._profile.api_base,
+                kwargs["config"].model,
+            )
+        )
+        return {"role": "assistant", "content": "ok"}
+
+    monkeypatch.setattr(OpenAICompatLLMClient, "complete", fake_complete)
+    client = RuntimeLLMClient(
+        lambda: gateway,
+        profile_resolver=lambda route_id: profiles[route_id or gateway.config_id],
+    )
+
+    await client.complete(
+        [{"role": "user", "content": "one"}],
+        config=LLMRequestConfig(model=gateway.config_id),
+    )
+    await client.complete(
+        [{"role": "user", "content": "two"}],
+        config=LLMRequestConfig(model=direct.config_id),
+    )
+
+    assert client.default_model == "gateway::shared/model"
+    assert seen == [
+        (
+            "gateway::shared/model",
+            "shared/model",
+            "https://gateway.example/v1",
+            "shared/model",
+        ),
+        (
+            "direct::shared/model",
+            "shared/model",
+            "https://direct.example/v1",
+            "shared/model",
+        ),
     ]
 
 

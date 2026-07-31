@@ -1,51 +1,96 @@
 import { useMemo } from "react"
 import { useModelConfig, usePreferredModel } from "./use-model-preferences"
 
+interface ResolvedModelState {
+  resolvedModel: string
+  hasAvailableModel: boolean
+  isLoading: boolean
+}
+
+export function resolveModelChoice({
+  activeSessionModel,
+  preferredModel,
+  defaultModel,
+  models,
+  isLoading,
+}: {
+  activeSessionModel?: string | null
+  preferredModel?: string | null
+  defaultModel: string
+  models: readonly { id: string }[]
+  isLoading: boolean
+}): ResolvedModelState {
+  if (isLoading) {
+    const optimistic = activeSessionModel || preferredModel || defaultModel || ""
+    return {
+      resolvedModel: optimistic,
+      hasAvailableModel: !!optimistic,
+      isLoading,
+    }
+  }
+
+  const ids = models.map((model) => model.id)
+  const inList = (id: string | null | undefined): id is string =>
+    !!id && ids.includes(id)
+
+  // 历史会话保留原模型，避免静默换模型；模型失去文本能力或被停用后，
+  // 明确禁用发送，由用户主动选择新的可用模型。
+  if (activeSessionModel) {
+    return {
+      resolvedModel: activeSessionModel,
+      hasAvailableModel: inList(activeSessionModel),
+      isLoading,
+    }
+  }
+  if (inList(preferredModel)) {
+    return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
+  }
+  if (inList(defaultModel)) {
+    return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
+  }
+  if (ids.length > 0) {
+    return { resolvedModel: ids[0], hasAvailableModel: true, isLoading }
+  }
+
+  return { resolvedModel: "", hasAvailableModel: false, isLoading }
+}
+
 export function useResolvedModel(activeSessionModel?: string | null): {
   resolvedModel: string
   hasAvailableModel: boolean
   thinkingAvailable: boolean
+  reasoningLevels: string[]
+  defaultReasoningLevel: string
+  modelAvailabilityMessage: string
   isLoading: boolean
 } {
   const { models, defaultModel, thinkingAvailable, isLoading } = useModelConfig()
   const { preferredModel } = usePreferredModel()
 
   const resolved = useMemo(() => {
-    if (isLoading) {
-      const optimistic =
-        activeSessionModel || preferredModel || defaultModel || ""
-      return {
-        resolvedModel: optimistic,
-        hasAvailableModel: !!optimistic,
-        isLoading,
-      }
-    }
-
-    const ids = models.map((model) => model.id)
-    const inList = (id: string | null | undefined): id is string =>
-      !!id && ids.includes(id)
-
-    // Historical sessions pin their selected model even when it has since
-    // disappeared from the current Gateway catalog. The request must fail
-    // explicitly instead of silently switching to another model.
-    if (activeSessionModel) {
-      return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
-    }
-    if (inList(preferredModel)) {
-      return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
-    }
-    if (inList(defaultModel)) {
-      return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
-    }
-    if (ids.length > 0) {
-      return { resolvedModel: ids[0], hasAvailableModel: true, isLoading }
-    }
-
-    return { resolvedModel: "", hasAvailableModel: false, isLoading }
+    return resolveModelChoice({
+      activeSessionModel,
+      preferredModel,
+      defaultModel,
+      models,
+      isLoading,
+    })
   }, [activeSessionModel, preferredModel, defaultModel, models, isLoading])
 
   const selectedThinkingAvailable =
     models.find((model) => model.id === resolved.resolvedModel)?.thinkingAvailable ??
     thinkingAvailable
-  return { ...resolved, thinkingAvailable: selectedThinkingAvailable }
+  const selectedModel = models.find((model) => model.id === resolved.resolvedModel)
+  const modelAvailabilityMessage = resolved.hasAvailableModel
+    ? ""
+    : activeSessionModel && models.length > 0
+      ? "当前会话模型不可用，请重新选择模型"
+      : "没有可用于文本对话的模型，请检查模型服务配置"
+  return {
+    ...resolved,
+    thinkingAvailable: selectedThinkingAvailable,
+    reasoningLevels: selectedModel?.reasoningLevels ?? [],
+    defaultReasoningLevel: selectedModel?.defaultReasoningLevel ?? "",
+    modelAvailabilityMessage,
+  }
 }

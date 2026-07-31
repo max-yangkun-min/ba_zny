@@ -56,7 +56,7 @@ def patched(monkeypatch):
     monkeypatch.setattr(extension_chat, "get_background_sessions", lambda: bg)
     monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: _FakeSio())
     monkeypatch.setattr(
-        extension_chat, "validate_model_selection", lambda model: model
+        extension_chat, "validate_model_selection", lambda model, user_id=None: model
     )
     monkeypatch.setattr(
         extension_chat, "get_registry_pat_for_user", lambda _uid, bearer_token=None: "pat"
@@ -129,11 +129,33 @@ async def test_new_model_outside_effective_catalog_is_rejected(
     monkeypatch.setattr(
         extension_chat,
         "validate_model_selection",
-        lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+        lambda _model, _user_id=None: (_ for _ in ()).throw(ValueError("模型当前不可用")),
     )
 
     with pytest.raises(HTTPException) as exc:
         await _send(bg, {"message": "hello", "model": "unknown"})
 
     assert exc.value.status_code == 422
+    assert bg == {}
+
+
+@pytest.mark.asyncio
+async def test_existing_session_model_is_rechecked_before_chat(
+    patched, monkeypatch: pytest.MonkeyPatch
+):
+    engine, bg = patched
+    engine.session.model = "anthropic/claude-fable-5"
+    monkeypatch.setattr(
+        extension_chat,
+        "validate_model_selection",
+        lambda _model, _user_id=None: (_ for _ in ()).throw(
+            ValueError("模型当前暂不可用，请重新选择")
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await _send(bg, {"message": "hello"})
+
+    assert exc.value.status_code == 422
+    assert "暂不可用" in str(exc.value.detail)
     assert bg == {}

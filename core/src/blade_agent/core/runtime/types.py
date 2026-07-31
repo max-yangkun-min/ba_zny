@@ -97,6 +97,8 @@ class LLMRequestConfig:
 
     model: str | None = None
     enable_thinking: bool | None = None
+    # 统一推理档位 minimal/low/medium/high/xhigh/max；None 表示沿用模型配置。
+    reasoning_level: str | None = None
     extra_headers: dict[str, str] | None = None
     context_window: int = 0
     api_key: str | None = None

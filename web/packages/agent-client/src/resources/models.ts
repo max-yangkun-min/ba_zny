@@ -18,4 +18,3 @@ export class ModelsResource {
     return this.client.json("GET", "/api/config/models")
   }
 }
-

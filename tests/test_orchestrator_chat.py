@@ -588,6 +588,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
             message="hello",
             model_override="override-model",
             thinking_override=False,
+            reasoning_level_override="high",
             branch_tip="branch-root",
         )
     )
@@ -608,6 +609,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     ]
     assert captured["llm_config"].model == "override-model"
     assert captured["llm_config"].enable_thinking is False
+    assert captured["llm_config"].reasoning_level == "high"
     assert session_llm_calls == [("session-1", "override-model")]
     assert captured["context"].mode == "executing"
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}

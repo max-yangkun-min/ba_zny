@@ -1658,7 +1658,7 @@ function SoftwareFactoryTemplateCenter({
   const ensureFactorySession = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
       if (preparedTargetRef.current) return preparedTargetRef.current.sessionId
       const title = projectPromptTitle(draftText)
@@ -1706,6 +1706,7 @@ function SoftwareFactoryTemplateCenter({
         getSocket().send(sessionId, message, "executing", undefined, {
           model: options?.model || undefined,
           thinkingOverride: options?.thinkingOverride,
+          reasoningLevel: options?.reasoningLevel,
         })
         navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
       } catch (error) {
@@ -1719,7 +1720,7 @@ function SoftwareFactoryTemplateCenter({
   const ensureFactoryUploadSession = useCallback(
     async (
       draftText: string,
-      options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
+      options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
       const sessionId = await ensureFactorySession(draftText, options)
       return sessionId

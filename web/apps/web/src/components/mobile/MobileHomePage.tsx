@@ -48,6 +48,7 @@ export function MobileHomePage() {
             scenario,
             model,
             thinkingEnabled,
+            reasoningLevel,
             onUploadProgress,
           ) =>
             createSession({
@@ -58,6 +59,7 @@ export function MobileHomePage() {
               selectedScenario: scenario,
               model,
               thinkingEnabled,
+              reasoningLevel,
               onUploadProgress,
             })
           }

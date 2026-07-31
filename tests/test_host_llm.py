@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import httpx
+from openai import APIError
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host.llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
@@ -17,8 +18,10 @@ from blade_agent.host.llm.client import (
     _capture_provider_http_request,
     _capture_provider_http_response,
     _chat_completion_stream,
-    _prepare_messages_for_request,
     _profile_supports_image_input,
+)
+from blade_agent.host.llm.messages import (
+    prepare_messages_for_request as _prepare_messages_for_request,
 )
 from blade_agent.host.llm.compat import (
     OpenAICompat,
@@ -34,6 +37,38 @@ TOOL_IMAGE_OBSERVATION_REMINDER = (
     "</tool-observation>\n"
     "</system-reminder>"
 )
+
+
+@pytest.mark.asyncio
+async def test_runtime_client_reports_repeated_empty_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = LLMProfile(
+        model="anthropic/claude-fable-5",
+        config_id="openrouter::anthropic/claude-fable-5",
+        api_base="https://openrouter.ai/api/v1",
+        api_key="k",
+    )
+    failures: list[tuple[LLMProfile, Exception]] = []
+
+    async def fail_complete(_self: Any, _messages: Any, **_kwargs: Any) -> Any:
+        raise llm_client.EmptyResponseError("没有文本内容或工具调用")
+
+    async def record_failure(failed_profile: LLMProfile, error: Exception) -> None:
+        failures.append((failed_profile, error))
+
+    monkeypatch.setattr(llm_client.OpenAICompatLLMClient, "complete", fail_complete)
+    client = llm_client.RuntimeLLMClient(
+        lambda: profile,
+        runtime_failure_callback=record_failure,
+    )
+
+    with pytest.raises(llm_client.EmptyResponseError):
+        await client.complete([{"role": "user", "content": "只回复 OK"}])
+
+    assert len(failures) == 1
+    assert failures[0][0] is profile
+    assert isinstance(failures[0][1], llm_client.EmptyResponseError)
 
 
 @pytest.mark.asyncio
@@ -723,6 +758,46 @@ def test_build_request_kwargs_maps_provider_specific_thinking() -> None:
     assert request_options["extra_body"] == {"reasoning": {"effort": "medium"}}
 
 
+def test_build_request_kwargs_accepts_off_only_when_model_map_enables_it() -> None:
+    profile = LLMProfile(
+        model="model-a",
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        reasoning_level="off",
+        reasoning_effort_map={"off": "none", "low": "low", "high": "high"},
+    )
+
+    _kwargs, request_options = _build_request_kwargs(
+        profile,
+        [{"role": "user", "content": "hi"}],
+        None,
+        resolve_compat(profile.model, profile.api_base, profile.backend),
+    )
+
+    assert request_options["extra_body"] == {"reasoning": {"effort": "none"}}
+
+
+@pytest.mark.parametrize("level", ["off", "medium", "xhigh"])
+def test_build_request_kwargs_rejects_null_or_unmapped_model_level(level: str) -> None:
+    profile = LLMProfile(
+        model="model-a",
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        reasoning_level=level,
+        reasoning_effort_map={"off": None, "low": "low", "high": "high"},
+    )
+
+    with pytest.raises(RuntimeError, match="当前不支持思考档位"):
+        _build_request_kwargs(
+            profile,
+            [{"role": "user", "content": "hi"}],
+            None,
+            resolve_compat(profile.model, profile.api_base, profile.backend),
+        )
+
+
 def test_prepare_messages_strips_images_for_non_vision_models() -> None:
     compat = OpenAICompat(supports_image_input=False)
     messages = [
@@ -885,18 +960,29 @@ def test_prepare_messages_strips_internal_tool_metadata() -> None:
     compat = OpenAICompat()
     messages = [
         {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "demo_tool", "arguments": "{}"},
+                }
+            ],
+        },
+        {
             "role": "tool",
             "tool_call_id": "call-1",
             "name": "skill_dynamic:demo:demo_tool",
             "content": "ok",
             "_skill_origin": {"skill_id": "demo", "tool_name": "demo_tool"},
             "_duration_ms": 12,
-        }
+        },
     ]
 
     prepared = _prepare_messages_for_request(messages, compat)
 
-    assert prepared == [{"role": "tool", "tool_call_id": "call-1", "content": "ok"}]
+    assert prepared[1] == {"role": "tool", "tool_call_id": "call-1", "content": "ok"}
 
 
 def test_prepare_messages_sanitizes_malformed_tool_call_arguments() -> None:
@@ -1086,6 +1172,108 @@ def test_prepare_messages_replays_openrouter_reasoning_details_without_rewriting
     assert "reasoning" not in prepared[0]
     assert "reasoning_content" not in prepared[0]
     assert "_reasoning_details" not in prepared[0]
+
+
+def test_prepare_messages_merges_legacy_openrouter_reasoning_detail_fragments() -> None:
+    compat = resolve_compat(
+        "anthropic/claude-sonnet-4.6",
+        "https://openrouter.ai/api/v1",
+    )
+
+    prepared = _prepare_messages_for_request(
+        [
+            {
+                "role": "assistant",
+                "content": "done",
+                "_reasoning_details": [
+                    {
+                        "type": "reasoning.text",
+                        "text": "think",
+                        "format": "anthropic-claude-v1",
+                        "index": 0,
+                    },
+                    {
+                        "type": "reasoning.text",
+                        "signature": "signed",
+                        "format": "anthropic-claude-v1",
+                        "index": 0,
+                    },
+                ],
+            }
+        ],
+        compat,
+    )
+
+    assert prepared[0]["reasoning_details"] == [
+        {
+            "type": "reasoning.text",
+            "text": "think",
+            "signature": "signed",
+            "format": "anthropic-claude-v1",
+            "index": 0,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_complete_merges_streamed_reasoning_text_and_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(
+                reasoning="think",
+                reasoning_details=[
+                    {
+                        "type": "reasoning.text",
+                        "text": "think",
+                        "format": "anthropic-claude-v1",
+                        "index": 0,
+                    }
+                ],
+            ),
+            _fake_chunk(
+                content="done",
+                reasoning_details=[
+                    {
+                        "type": "reasoning.text",
+                        "signature": "signed",
+                        "format": "anthropic-claude-v1",
+                        "index": 0,
+                    }
+                ],
+                finish_reason="stop",
+            ),
+        ],
+        [],
+        [],
+    )
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="anthropic/claude-sonnet-4.6",
+            api_base="https://openrouter.ai/api/v1",
+            api_key="k",
+        )
+    )
+
+    result = await client.complete([{"role": "user", "content": "hi"}])
+
+    assert result["_reasoning_details"] == [
+        {
+            "type": "reasoning.text",
+            "text": "think",
+            "signature": "signed",
+            "format": "anthropic-claude-v1",
+            "index": 0,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -1314,6 +1502,107 @@ async def test_complete_raises_when_stream_ends_without_finish_reason(
 
     with pytest.raises(RuntimeError, match="finish_reason"):
         await client.complete([{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.asyncio
+async def test_complete_falls_back_to_non_stream_after_provider_empty_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    deltas: list[Any] = []
+
+    class EmptyProviderStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise APIError(
+                "Provider returned an empty response",
+                request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+                body=None,
+            )
+
+        async def close(self) -> None:
+            return None
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def post(self, path: str, **options: Any) -> Any:
+            calls.append({"path": path, **options})
+            if options.get("stream"):
+                return EmptyProviderStream()
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "OK",
+                            "reasoning": "brief check",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 2,
+                    "completion_tokens": 3,
+                    "total_tokens": 5,
+                },
+            }
+
+    monkeypatch.setattr("blade_agent.host.llm.client.AsyncOpenAI", FakeAsyncOpenAI)
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="anthropic/claude-fable-5",
+            api_base="https://openrouter.ai/api/v1",
+            api_key="k",
+            dialect="openrouter",
+            enable_thinking=True,
+            reasoning_level="medium",
+        )
+    )
+    result = await client.complete(
+        [{"role": "user", "content": "只回复 OK"}],
+        on_delta=deltas.append,
+    )
+
+    assert result["content"] == "OK"
+    assert result["_reasoning"] == "brief check"
+    assert result["_finish_reason"] == "stop"
+    assert deltas == [{"content": "OK"}]
+    assert len(calls) == 2
+    assert calls[0]["stream"] is True
+    assert calls[1]["body"]["stream"] is False
+    assert get_args(calls[1]["cast_to"]) == (str, Any)
+    assert "stream_options" not in calls[1]["body"]
+
+
+def test_non_stream_reasoning_only_response_is_still_empty() -> None:
+    result = llm_client._result_from_non_stream_completion(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning": "hidden thought without a final answer",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+        OpenAICompat(thinking_request_format="openrouter_reasoning"),
+    )
+
+    assert result is None
 
 
 @pytest.mark.asyncio

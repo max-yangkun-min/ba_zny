@@ -1592,6 +1592,7 @@ export class AgentSocket {
     extras?: {
       model?: string
       thinkingOverride?: boolean
+      reasoningLevel?: string
       whatif?: {
         from_step: number
         quotes: Array<Record<string, unknown>>
@@ -1642,6 +1643,7 @@ export class AgentSocket {
       askuser_answer: askuserAnswer,
       model: extras?.model,
       thinking_override: extras?.thinkingOverride,
+      reasoning_level: extras?.reasoningLevel,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
     }

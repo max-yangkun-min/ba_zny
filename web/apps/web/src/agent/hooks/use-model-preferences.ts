@@ -3,10 +3,29 @@ import { getModelsConfig, type ModelOption } from "../api/models"
 import { getUserPreference, setUserPreference } from "../api/user-preferences"
 
 const PREFERRED_MODEL_KEY = "preferred_model"
-const THINKING_ENABLED_KEY = "llm.enable_thinking"
+const MODEL_REASONING_LEVELS_KEY = "llm.model_thinking_preferences"
 const MODEL_CONFIG_QUERY_KEY = ["model-config"] as const
 const PREFERRED_MODEL_QUERY_KEY = ["user-preference", PREFERRED_MODEL_KEY] as const
-const THINKING_ENABLED_QUERY_KEY = ["user-preference", THINKING_ENABLED_KEY] as const
+const MODEL_REASONING_LEVELS_QUERY_KEY = [
+  "user-preference",
+  MODEL_REASONING_LEVELS_KEY,
+] as const
+
+function parseModelReasoningLevels(value: string | null | undefined): Record<string, string> {
+  if (!value) return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] =>
+          Boolean(entry[0]) && typeof entry[1] === "string" && Boolean(entry[1]),
+      ),
+    )
+  } catch {
+    return {}
+  }
+}
 
 export function useModelConfig(): {
   models: ModelOption[]
@@ -68,43 +87,49 @@ export function usePreferredModel(): {
   }
 }
 
-export function useThinkingPreference(): {
-  thinkingEnabled: boolean
-  thinkingPreference: boolean | null
-  preferenceLoaded: boolean
-  setThinkingEnabled: (enabled: boolean) => void
-  isLoading: boolean
+export function useReasoningLevelPreference(modelId: string): {
+  reasoningLevelPreference: string | null
+  setReasoningLevelPreference: (level: string) => void
 } {
   const queryClient = useQueryClient()
-
-  const { data, isLoading } = useQuery({
-    queryKey: THINKING_ENABLED_QUERY_KEY,
-    queryFn: () => getUserPreference(THINKING_ENABLED_KEY),
+  const { data } = useQuery({
+    queryKey: MODEL_REASONING_LEVELS_QUERY_KEY,
+    queryFn: () => getUserPreference(MODEL_REASONING_LEVELS_KEY),
     staleTime: Number.POSITIVE_INFINITY,
   })
-
   const mutation = useMutation({
-    mutationFn: (enabled: boolean) =>
-      setUserPreference(THINKING_ENABLED_KEY, enabled ? "true" : "false"),
-    onMutate: async (enabled) => {
-      await queryClient.cancelQueries({ queryKey: THINKING_ENABLED_QUERY_KEY })
-      const previous = queryClient.getQueryData<string | null>(THINKING_ENABLED_QUERY_KEY)
-      queryClient.setQueryData(THINKING_ENABLED_QUERY_KEY, enabled ? "true" : "false")
+    mutationFn: ({ modelId: nextModelId, level }: { modelId: string; level: string }) => {
+      const current = parseModelReasoningLevels(
+        queryClient.getQueryData<string | null>(MODEL_REASONING_LEVELS_QUERY_KEY),
+      )
+      return setUserPreference(
+        MODEL_REASONING_LEVELS_KEY,
+        JSON.stringify({ ...current, [nextModelId]: level }),
+      )
+    },
+    onMutate: async ({ modelId: nextModelId, level }) => {
+      await queryClient.cancelQueries({ queryKey: MODEL_REASONING_LEVELS_QUERY_KEY })
+      const previous = queryClient.getQueryData<string | null>(
+        MODEL_REASONING_LEVELS_QUERY_KEY,
+      )
+      queryClient.setQueryData(
+        MODEL_REASONING_LEVELS_QUERY_KEY,
+        JSON.stringify({ ...parseModelReasoningLevels(previous), [nextModelId]: level }),
+      )
       return { previous }
     },
-    onError: (_error, _enabled, context) => {
-      queryClient.setQueryData(THINKING_ENABLED_QUERY_KEY, context?.previous ?? null)
+    onError: (_error, _variables, context) => {
+      queryClient.setQueryData(MODEL_REASONING_LEVELS_QUERY_KEY, context?.previous ?? null)
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: THINKING_ENABLED_QUERY_KEY })
+      void queryClient.invalidateQueries({ queryKey: MODEL_REASONING_LEVELS_QUERY_KEY })
     },
   })
-
+  const preferences = parseModelReasoningLevels(data)
   return {
-    thinkingEnabled: data !== "false",
-    thinkingPreference: data === "true" ? true : data === "false" ? false : null,
-    preferenceLoaded: data !== undefined,
-    setThinkingEnabled: (enabled) => mutation.mutate(enabled),
-    isLoading,
+    reasoningLevelPreference: modelId ? preferences[modelId] ?? null : null,
+    setReasoningLevelPreference: (level) => {
+      if (modelId) mutation.mutate({ modelId, level })
+    },
   }
 }

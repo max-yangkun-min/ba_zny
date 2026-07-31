@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blade 模型服务 · UI 优化原型 v4</title>
+  <style>
+    :root {
+      --bg:#f5f7fa; --panel:#fff; --panel-soft:#f8fafc; --ink:#182230; --muted:#667085;
+      --line:#e4e7ec; --line-strong:#d0d5dd; --brand:#087f73; --brand-dark:#06685f;
+      --brand-soft:#eaf7f4; --violet:#6d3be7; --violet-soft:#f2edff; --danger:#b42318;
+      --shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px rgba(16,24,40,.04);
+    }
+    *{box-sizing:border-box} html,body{margin:0;min-height:100%;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+    button,input,select,textarea{font:inherit;color:inherit} button{cursor:pointer} button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid rgba(8,127,115,.16);outline-offset:1px}
+    .app{min-height:100vh;display:grid;grid-template-rows:68px 1fr}
+    .topbar{display:flex;align-items:center;justify-content:space-between;padding:0 24px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+    .brand{display:flex;align-items:center;gap:12px}.back{width:34px;height:34px;border:0;background:transparent;border-radius:9px;color:var(--muted);font-size:22px}.back:hover{background:var(--panel-soft)}
+    .logo{width:38px;height:38px;border-radius:11px;background:#101828;color:#fff;display:grid;place-items:center;font-weight:800}.brand h1{font-size:19px;margin:0}.brand p{font-size:12px;color:var(--muted);margin:3px 0 0}
+    .top-actions{display:flex;align-items:center;gap:12px}.save-state{font-size:13px;color:var(--muted)}
+    .layout{display:grid;grid-template-columns:310px minmax(680px,1fr);min-height:calc(100vh - 68px)}
+    .sidebar{background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0;position:sticky;top:68px;height:calc(100vh - 68px)}
+    .side-head{padding:18px;border-bottom:1px solid var(--line)}.side-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.side-title h2{font-size:15px;margin:0}
+    .search{position:relative}.search span{position:absolute;left:12px;top:10px;color:#98a2b3}.search input{padding-left:36px}
+    .field{width:100%;height:42px;border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:0 12px}.field:hover{border-color:#98a2b3}.field[readonly]{background:var(--panel-soft);color:var(--muted)} textarea.field{height:auto;padding:11px;resize:vertical}.code{font-family:"SFMono-Regular",Consolas,monospace;font-size:12px}
+    .btn{height:38px;border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:0 13px;font-weight:650;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}.btn:hover{background:var(--panel-soft)}.btn-primary{background:var(--brand);border-color:var(--brand);color:#fff}.btn-primary:hover{background:var(--brand-dark)}.btn-ghost{border-color:transparent;background:transparent;color:var(--muted)}.btn-small{height:32px;padding:0 10px;font-size:12px}.btn-violet{background:var(--violet);border-color:var(--violet);color:#fff}.btn-violet:hover{background:#5d2fc8}
+    .provider-list{overflow:auto;padding:10px 8px 20px;flex:1}.provider{border-radius:10px;margin-bottom:7px}.provider-head{display:flex;align-items:center;gap:9px;padding:11px 10px;border-radius:10px}.provider.active>.provider-head{background:#f0f7f6}.provider-head:hover{background:var(--panel-soft)}
+    .dot{width:8px;height:8px;border-radius:50%;background:#12b76a;flex:none}.dot.warn{background:#f79009}.provider-copy{min-width:0;flex:1}.provider-name{font-size:13px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.provider-meta{font-size:11px;color:var(--muted);margin-top:3px}.count{font-size:11px;background:#eef2f6;color:#475467;border-radius:99px;padding:2px 7px}
+    .model-list{padding:2px 0 5px}.model{position:relative;display:flex;gap:9px;align-items:center;padding:9px 10px 9px 30px;border-radius:8px;margin:1px 0}.model:hover{background:var(--panel-soft)}.model.active{background:var(--brand-soft);color:#075f58}.model.active:before{content:"";position:absolute;left:8px;width:3px;height:24px;border-radius:3px;background:var(--brand)}.model-copy{min-width:0;flex:1}.model-name{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.model-id{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+    .toggle{width:34px;height:20px;border:0;border-radius:99px;background:#cbd5e1;padding:3px;flex:none}.toggle:after{content:"";display:block;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:.15s}.toggle.on{background:#0d9488}.toggle.on:after{transform:translateX(14px)}
+    .side-foot{padding:12px 16px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);line-height:1.5}
+    .content{padding:22px 28px 44px;max-width:1380px;width:100%;margin:0 auto}.stack{display:flex;flex-direction:column;gap:18px}
+    .card{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}.card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding:18px 20px;border-bottom:1px solid var(--line)}.card-head h2,.card-head h3{margin:0}.eyebrow{font-size:11px;font-weight:800;color:var(--brand);letter-spacing:.03em;text-transform:uppercase}.help{font-size:12px;color:var(--muted);line-height:1.5;margin:4px 0 0}
+    .global-card{overflow:visible}.global-head{padding:16px 20px 12px;display:flex;align-items:center;justify-content:space-between}.global-head h2{font-size:15px;margin:0}.summary{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.summary b{color:var(--ink)}
+    .global-grid{display:grid;grid-template-columns:minmax(300px,1.2fr) minmax(280px,1fr) auto;gap:12px;padding:0 20px 18px}.setting-tile{border:1px solid var(--line);border-radius:11px;padding:12px 13px;background:#fff;min-width:0;position:relative}.setting-tile:hover{border-color:#b8c0cc}.tile-label{font-size:11px;font-weight:750;color:var(--muted);margin-bottom:5px}.tile-value{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;font-weight:750;min-width:0}.tile-value span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tile-sub{font-size:11px;color:var(--muted);margin-top:4px}.tile-link{color:var(--brand);font-weight:750}.tile-actions{display:flex;gap:8px;align-items:stretch}.tile-actions .btn{height:100%;min-height:62px;flex-direction:column;font-size:12px}.tile-actions .btn span{font-size:17px}
+    .model-card{overflow:hidden}.model-top{padding:18px 20px 15px;display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.crumb{font-size:11px;color:var(--brand);font-weight:750}.title-line{display:flex;align-items:center;gap:9px;margin-top:4px}.title-line h2{font-size:22px;margin:0}.badge{font-size:11px;padding:3px 8px;border-radius:99px;font-weight:750;background:#e9f8ef;color:#067647}.model-sub{font-size:12px;color:var(--muted);margin-top:5px}.model-actions{display:flex;gap:8px}
+    .provider-strip{margin:0 20px 14px;padding:11px 13px;border:1px solid var(--line);background:var(--panel-soft);border-radius:10px;display:flex;align-items:center;gap:14px;font-size:12px}.provider-strip strong{font-size:12px}.provider-strip .sep{width:1px;height:22px;background:var(--line)}.provider-strip .grow{flex:1}.status-ok{color:#067647;font-weight:700}
+    .tabs{display:flex;gap:24px;padding:0 20px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.tab{height:46px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font-weight:750;padding:0 1px}.tab.active{color:var(--brand);border-bottom-color:var(--brand)}
+    .form-body{padding:20px}.section+.section{margin-top:24px;padding-top:22px;border-top:1px solid var(--line)}.section-title{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:14px}.section-title h3{font-size:14px;margin:0}.section-title p{font-size:11px;color:var(--muted);margin:4px 0 0}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.form-item label{display:block;font-size:12px;font-weight:700;color:#344054;margin-bottom:6px}.hint{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.45}.input-unit{display:flex}.input-unit .field{border-radius:9px 0 0 9px}.unit{display:flex;align-items:center;padding:0 11px;border:1px solid var(--line-strong);border-left:0;border-radius:0 9px 9px 0;color:var(--muted);font-size:11px}
+    .status-field{height:42px;border:1px solid var(--line-strong);border-radius:9px;padding:0 11px;display:flex;align-items:center;justify-content:space-between;font-size:12px}.capabilities{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.cap{border:1px solid var(--line);border-radius:10px;padding:13px;display:flex;align-items:center;gap:10px;font-size:12px;font-weight:700;background:#fff}.cap input{accent-color:var(--brand)}
+    .footer-save{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:#fcfcfd;border-top:1px solid var(--line)}.footer-save p{margin:0;font-size:11px;color:var(--muted)}
+    .overlay{position:fixed;inset:0;background:rgba(16,24,40,.48);z-index:50;display:none;align-items:center;justify-content:center;padding:24px}.overlay.open{display:flex}.modal{width:min(720px,100%);max-height:calc(100vh - 48px);background:#fff;border-radius:16px;box-shadow:0 24px 70px rgba(16,24,40,.2);overflow:hidden;display:flex;flex-direction:column}.modal.wide{width:min(820px,100%)}.modal-head{padding:20px 22px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:20px}.modal-head h2{font-size:19px;margin:0}.modal-head p{font-size:12px;color:var(--muted);margin:5px 0 0}.close{width:34px;height:34px;border:0;border-radius:8px;background:transparent;font-size:22px;color:var(--muted)}.close:hover{background:var(--panel-soft)}.modal-body{padding:20px 22px;overflow:auto}.modal-foot{padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:9px;background:#fcfcfd}
+    .connect-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.callout{margin-top:16px;padding:13px;border:1px solid #b2ddff;background:#eff8ff;border-radius:10px;color:#175cd3;font-size:12px;line-height:1.5}
+    .auth-layout{display:grid;grid-template-columns:240px 1fr;min-height:390px}.auth-nav{padding:16px;border-right:1px solid var(--line);background:var(--panel-soft)}.auth-option{width:100%;border:1px solid transparent;background:transparent;border-radius:10px;padding:12px;text-align:left;margin-bottom:7px}.auth-option:hover{background:#fff}.auth-option.active{border-color:#a6d8d2;background:#fff;box-shadow:0 1px 2px rgba(16,24,40,.05)}.auth-option b{font-size:12px}.auth-option span{display:block;font-size:10px;color:var(--muted);margin-top:4px;line-height:1.4}.auth-content{padding:22px}.auth-content h3{font-size:16px;margin:0}.auth-content>p{font-size:12px;color:var(--muted);margin:6px 0 20px;line-height:1.5}.secure{display:flex;align-items:center;gap:8px;color:#067647;font-size:11px;margin-top:14px}
+    .preview{position:fixed;inset:0;z-index:55;display:none;background:rgba(16,24,40,.35)}.preview.open{display:flex}.preview-panel{margin-left:auto;width:min(520px,95vw);height:100%;background:#fff;box-shadow:-16px 0 45px rgba(16,24,40,.16);display:flex;flex-direction:column}.preview-head{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}.preview-tabs{display:flex;gap:4px;padding:10px;background:#f2f4f7;border-radius:9px}.preview-tabs button{flex:1;border:0;background:transparent;border-radius:7px;padding:8px;font-weight:700;color:var(--muted)}.preview-tabs button.active{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(16,24,40,.1)}.json{margin:0;background:#101828;color:#d0d5dd;flex:1;overflow:auto;padding:18px 20px;font:12px/1.65 "SFMono-Regular",Consolas,monospace;white-space:pre-wrap}.json .key{color:#84caff}.json .str{color:#75e0a7}.json .bool{color:#d6bbfb}
+    .toast{position:fixed;right:22px;bottom:22px;z-index:80;background:#182230;color:#fff;border-radius:10px;padding:12px 16px;font-size:12px;box-shadow:0 12px 30px rgba(16,24,40,.22);opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}.toast.show{opacity:1;transform:none}
+    @media(max-width:1050px){.layout{grid-template-columns:270px minmax(0,1fr)}.content{padding:18px}.global-grid{grid-template-columns:1fr 1fr}.tile-actions{grid-column:1/-1}.tile-actions .btn{min-height:42px;flex-direction:row}.provider-strip{flex-wrap:wrap}.provider-strip .sep{display:none}}
+    @media(max-width:760px){.layout{display:block}.sidebar{display:none}.topbar{padding:0 14px}.brand p,.save-state{display:none}.content{padding:12px}.global-grid,.form-grid,.capabilities,.connect-grid{grid-template-columns:1fr}.global-head{align-items:flex-start}.summary{display:none}.model-top{flex-direction:column}.model-actions{width:100%}.model-actions .btn{flex:1}.auth-layout{grid-template-columns:1fr}.auth-nav{border-right:0;border-bottom:1px solid var(--line);display:flex;overflow:auto}.auth-option{min-width:180px;margin:0 6px 0 0}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><button class="back" aria-label="返回">‹</button><div class="logo">B</div><div><h1>模型服务</h1><p>连接模型服务，设置可用模型与默认调用方式</p></div></div>
+      <div class="top-actions"><span id="saveState" class="save-state">所有修改均已保存</span><button class="btn btn-primary" onclick="saveAll()">保存更改</button></div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="side-head">
+          <div class="side-title"><h2>Provider 与模型</h2><button class="btn btn-small" onclick="openModal('providerModal')">＋ 添加</button></div>
+          <div class="search"><span>⌕</span><input class="field" placeholder="搜索 Provider 或模型"></div>
+        </div>
+        <div class="provider-list">
+          <section class="provider active">
+            <div class="provider-head"><span class="dot"></span><div class="provider-copy"><div class="provider-name">OpenRouter</div><div class="provider-meta">openrouter.ai/api/v1 · 刚刚同步</div></div><span class="count">367</span><button class="btn btn-ghost btn-small" onclick="openModal('providerModal')">•••</button></div>
+            <div class="model-list">
+              <div class="model active"><div class="model-copy"><div class="model-name">anthropic/claude-haiku-4.5</div><div class="model-id">anthropic/claude-haiku-4.5</div></div><button class="toggle on" onclick="toggleSwitch(event,this)"></button></div>
+              <div class="model"><div class="model-copy"><div class="model-name">anthropic/claude-sonnet-4</div><div class="model-id">anthropic/claude-sonnet-4</div></div><button class="toggle on" onclick="toggleSwitch(event,this)"></button></div>
+              <div class="model"><div class="model-copy"><div class="model-name">deepseek/deepseek-v3.2</div><div class="model-id">deepseek/deepseek-v3.2</div></div><button class="toggle on" onclick="toggleSwitch(event,this)"></button></div>
+              <div class="model"><div class="model-copy"><div class="model-name">qwen/qwen3-coder</div><div class="model-id">qwen/qwen3-coder</div></div><button class="toggle" onclick="toggleSwitch(event,this)"></button></div>
+            </div>
+          </section>
+          <section class="provider">
+            <div class="provider-head"><span class="dot"></span><div class="provider-copy"><div class="provider-name">研发机 vLLM</div><div class="provider-meta">10.20.8.14:8000/v1 · 4 分钟前</div></div><span class="count">12</span><button class="btn btn-ghost btn-small">•••</button></div>
+          </section>
+          <section class="provider">
+            <div class="provider-head"><span class="dot warn"></span><div class="provider-copy"><div class="provider-name">Azure OpenAI</div><div class="provider-meta">连接需要检查 · 2 小时前</div></div><span class="count">3</span><button class="btn btn-ghost btn-small">•••</button></div>
+          </section>
+        </div>
+        <div class="side-foot">模型目录来自 Provider。停用模型只会隐藏使用入口，不会删除服务端模型。</div>
+      </aside>
+
+      <main class="content">
+        <div class="stack">
+          <section class="card global-card">
+            <div class="global-head"><div><h2>运行默认设置</h2><p class="help">这些设置影响所有新会话，与当前编辑的模型分开保存。</p></div><div class="summary"><b>3</b> 个 Provider <span>·</span> <b>382</b> 个模型 <span>·</span> 18 个已启用</div></div>
+            <div class="global-grid">
+              <button class="setting-tile" onclick="markDirty()"><div class="tile-label">默认模型</div><div class="tile-value"><span>Claude Haiku 4.5</span><span class="tile-link">更换⌄</span></div><div class="tile-sub">OpenRouter · anthropic/claude-haiku-4.5</div></button>
+              <button class="setting-tile" onclick="openModal('authModal')"><div class="tile-label">调用凭据</div><div class="tile-value"><span>平台固定密钥</span><span class="tile-link">管理 →</span></div><div class="tile-sub">由管理员统一维护，用户无需配置</div></button>
+              <div class="tile-actions"><button class="btn" onclick="toast('模型目录已开始刷新')"><span>↻</span>刷新目录</button><button class="btn" onclick="openPreview()"><span>{ }</span>配置预览</button></div>
+            </div>
+          </section>
+
+          <section class="card model-card">
+            <div class="model-top">
+              <div><div class="crumb">OpenRouter / 模型配置</div><div class="title-line"><h2>anthropic/claude-haiku-4.5</h2><span class="badge">已启用</span></div><div class="model-sub">模型 ID 与能力信息来自服务目录；业务名称和使用方式由本地维护。</div></div>
+              <div class="model-actions"><button class="btn" onclick="openPreview()">预览请求</button><button class="btn btn-violet" onclick="toast('正在检测模型能力…')">✦ 自动检测能力</button></div>
+            </div>
+            <div class="provider-strip"><strong>连接：OpenRouter</strong><span class="sep"></span><span>https://openrouter.ai/api/v1</span><span class="sep"></span><span class="status-ok">● 连接正常</span><span class="grow"></span><button class="btn btn-small" onclick="openModal('providerModal')">管理连接</button></div>
+            <nav class="tabs"><button class="tab active" onclick="selectTab(this,'basicPanel')">基本信息</button><button class="tab" onclick="selectTab(this,'requestPanel')">思考与请求</button><button class="tab" onclick="selectTab(this,'compatPanel')">兼容设置</button></nav>
+            <div id="basicPanel" class="form-body tab-panel">
+              <section class="section">
+                <div class="section-title"><div><h3>模型身份</h3><p>用于在模型选择器和运行记录中识别此模型。</p></div></div>
+                <div class="form-grid">
+                  <div class="form-item"><label>模型 ID</label><input class="field code" value="anthropic/claude-haiku-4.5" readonly><div class="hint">由 Provider 返回，不能在这里修改。</div></div>
+                  <div class="form-item"><label>显示名称</label><input class="field" value="Claude Haiku 4.5" oninput="markDirty()"><div class="hint">面向用户展示，可使用更易理解的名称。</div></div>
+                  <div class="form-item"><label>上下文上限</label><div class="input-unit"><input class="field" value="200000" oninput="markDirty()"><span class="unit">tokens</span></div></div>
+                  <div class="form-item"><label>模型状态</label><div class="status-field"><span>已启用，可供用户选择</span><button class="toggle on" onclick="toggleSwitch(event,this)"></button></div></div>
+                </div>
+              </section>
+              <section class="section">
+                <div class="section-title"><div><h3>输入与思考能力</h3><p>描述模型能接收或生成什么，自动检测后仍可手动调整。</p></div></div>
+                <div class="capabilities"><label class="cap"><input type="checkbox" checked onchange="markDirty()">文本输入</label><label class="cap"><input type="checkbox" checked onchange="markDirty()">图片输入</label><label class="cap"><input type="checkbox" checked onchange="markDirty()">深度思考</label></div>
+              </section>
+            </div>
+            <div id="requestPanel" class="form-body tab-panel" hidden>
+              <section class="section"><div class="section-title"><div><h3>每次请求的默认值</h3><p>会话可以临时覆盖；这里定义此模型的起始值。</p></div></div><div class="form-grid"><div class="form-item"><label>默认思考强度</label><select class="field" onchange="markDirty()"><option>high</option><option>medium</option><option>off</option></select></div><div class="form-item"><label>最大回复长度</label><input class="field" value="64000" oninput="markDirty()"></div><div class="form-item"><label>Temperature</label><input class="field" placeholder="留空：不发送" oninput="markDirty()"></div><div class="form-item"><label>工具选择</label><select class="field" onchange="markDirty()"><option>auto</option><option>required</option><option>none</option></select></div></div></section>
+            </div>
+            <div id="compatPanel" class="form-body tab-panel" hidden>
+              <section class="section"><div class="section-title"><div><h3>API 兼容方式</h3><p>通常由自动检测给出建议，仅在服务端行为不标准时调整。</p></div></div><div class="form-grid"><div class="form-item"><label>思考内容格式</label><select class="field" onchange="markDirty()"><option>OpenRouter</option><option>OpenAI 标准</option><option>Anthropic</option></select></div><div class="form-item"><label>回复上限字段</label><select class="field" onchange="markDirty()"><option>max_tokens</option><option>max_completion_tokens</option></select></div></div></section>
+            </div>
+            <div class="footer-save"><p>最后保存于 09:42 · 修改只影响当前模型</p><button class="btn btn-primary" onclick="saveAll()">保存当前模型</button></div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="providerModal" class="overlay" onclick="backdrop(event,'providerModal')">
+    <section class="modal">
+      <header class="modal-head"><div><h2>添加 Provider</h2><p>先建立模型服务连接，验证成功后再同步模型目录。</p></div><button class="close" onclick="closeModal('providerModal')">×</button></header>
+      <div class="modal-body">
+        <div class="connect-grid"><div class="form-item"><label>显示名称</label><input class="field" placeholder="例如：OpenRouter 内网代理"></div><div class="form-item"><label>Provider ID</label><input class="field code" placeholder="例如：openrouter-internal"><div class="hint">创建后不建议修改。</div></div><div class="form-item" style="grid-column:1/-1"><label>服务地址</label><input class="field code" value="https://example.com/v1"></div><div class="form-item" style="grid-column:1/-1"><label>此连接使用的密钥</label><select class="field"><option>使用平台默认凭据</option><option>为此 Provider 单独配置</option><option>不使用密钥</option></select><div class="hint">连接凭据在此处明确选择，不与平台调用策略混在一起。</div></div><div class="form-item" style="grid-column:1/-1"><label>额外请求头（可选）</label><textarea class="field code" rows="3" placeholder='{"X-Tenant":"team-a"}'></textarea></div></div>
+        <div class="callout"><b>保存前会进行连接测试</b><br>测试通过后读取 /models，并让你确认要启用的模型，不会直接修改默认模型。</div>
+      </div>
+      <footer class="modal-foot"><button class="btn" onclick="closeModal('providerModal')">取消</button><button class="btn btn-primary" onclick="closeModal('providerModal');toast('连接测试通过，已获取模型目录')">测试连接并继续</button></footer>
+    </section>
+  </div>
+
+  <div id="authModal" class="overlay" onclick="backdrop(event,'authModal')">
+    <section class="modal wide">
+      <header class="modal-head"><div><h2>调用凭据策略</h2><p>选择运行时从哪里取得密钥。此设置面向全平台，不属于某个模型。</p></div><button class="close" onclick="closeModal('authModal')">×</button></header>
+      <div class="modal-body" style="padding:0">
+        <div class="auth-layout">
+          <nav class="auth-nav"><button class="auth-option active" onclick="selectAuth(this,'platformAuth')"><b>平台固定密钥</b><span>管理员统一配置，所有用户共享</span></button><button class="auth-option" onclick="selectAuth(this,'patAuth')"><b>当前用户身份</b><span>使用登录用户的访问令牌</span></button><button class="auth-option" onclick="selectAuth(this,'byokAuth')"><b>用户自己的密钥</b><span>允许用户为 Provider 单独配置</span></button></nav>
+          <div class="auth-content">
+            <div id="platformAuth" class="auth-panel"><h3>平台固定密钥</h3><p>适合由管理员统一采购和维护模型服务的场景。用户无需看到或输入密钥。</p><div class="form-item"><label>密钥引用</label><input class="field code" value="$PLATFORM_LLM_API_KEY"><div class="hint">只保存环境变量名称，原始密钥不会写入页面配置。</div></div><div class="form-item" style="margin-top:16px"><label>应用范围</label><select class="field"><option>所有未单独设置凭据的 Provider</option><option>仅 OpenRouter</option></select></div><div class="secure">✓ 密钥内容不会出现在配置预览和运行日志中</div></div>
+            <div id="patAuth" class="auth-panel" hidden><h3>当前用户身份</h3><p>运行时使用当前登录用户的访问令牌，并向内部网关传递用户身份。</p><div class="callout">适用于已接入统一身份认证的内部模型网关。请确认网关支持用户令牌。</div></div>
+            <div id="byokAuth" class="auth-panel" hidden><h3>用户自己的密钥</h3><p>允许普通用户在个人设置中为不同 Provider 保存自己的密钥。</p><div class="status-field"><span><b>允许用户配置自己的密钥</b></span><button class="toggle on" onclick="toggleSwitch(event,this)"></button></div><div class="hint">用户密钥优先于平台默认密钥，仅本人可用。</div></div>
+          </div>
+        </div>
+      </div>
+      <footer class="modal-foot"><button class="btn" onclick="closeModal('authModal')">取消</button><button class="btn btn-primary" onclick="closeModal('authModal');saveAll()">保存凭据策略</button></footer>
+    </section>
+  </div>
+
+  <div id="preview" class="preview" onclick="backdrop(event,'preview')"><aside class="preview-panel"><header class="preview-head"><div><b>运行时配置预览</b><div class="help">只读，随当前表单更新</div></div><button class="close" onclick="closePreview()">×</button></header><div style="padding:14px 16px"><div class="preview-tabs"><button class="active">配置 JSON</button><button>请求预览</button></div></div><pre class="json">{
+  <span class="key">"provider"</span>: {
+    <span class="key">"name"</span>: <span class="str">"OpenRouter"</span>,
+    <span class="key">"base_url"</span>: <span class="str">"https://openrouter.ai/api/v1"</span>
+  },
+  <span class="key">"model"</span>: {
+    <span class="key">"id"</span>: <span class="str">"anthropic/claude-haiku-4.5"</span>,
+    <span class="key">"display_name"</span>: <span class="str">"Claude Haiku 4.5"</span>,
+    <span class="key">"enabled"</span>: <span class="bool">true</span>,
+    <span class="key">"context_window"</span>: 200000,
+    <span class="key">"input"</span>: {
+      <span class="key">"text"</span>: <span class="bool">true</span>,
+      <span class="key">"image"</span>: <span class="bool">true</span>
+    },
+    <span class="key">"reasoning"</span>: <span class="bool">true</span>
+  }
+}</pre></aside></div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function openModal(id){document.getElementById(id).classList.add('open')}
+    function closeModal(id){document.getElementById(id).classList.remove('open')}
+    function backdrop(event,id){if(event.target.id===id){document.getElementById(id).classList.remove('open')}}
+    function openPreview(){document.getElementById('preview').classList.add('open')}
+    function closePreview(){document.getElementById('preview').classList.remove('open')}
+    function toggleSwitch(event,el){event.stopPropagation();el.classList.toggle('on');markDirty()}
+    function markDirty(){document.getElementById('saveState').textContent='有未保存的修改'}
+    function saveAll(){document.getElementById('saveState').textContent='所有修改均已保存';toast('设置已保存')}
+    function toast(message){const el=document.getElementById('toast');el.textContent=message;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),1800)}
+    function selectTab(button,panelId){document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));button.classList.add('active');document.querySelectorAll('.tab-panel').forEach(x=>x.hidden=true);document.getElementById(panelId).hidden=false}
+    function selectAuth(button,panelId){document.querySelectorAll('.auth-option').forEach(x=>x.classList.remove('active'));button.classList.add('active');document.querySelectorAll('.auth-panel').forEach(x=>x.hidden=true);document.getElementById(panelId).hidden=false}
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'){document.querySelectorAll('.overlay.open,.preview.open').forEach(x=>x.classList.remove('open'))}})
+  </script>
+</body>
+</html>

@@ -7,6 +7,7 @@ import {
 } from "@tiptap/suggestion"
 import {
   Archive,
+  Brain,
   ChevronDown,
   File,
   FileCode2,
@@ -52,7 +53,10 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
-import { usePreferredModel, useThinkingPreference } from "../../hooks/use-model-preferences"
+import {
+  usePreferredModel,
+  useReasoningLevelPreference,
+} from "../../hooks/use-model-preferences"
 import { useResolvedModel } from "../../hooks/use-resolved-model"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
@@ -92,7 +96,8 @@ import {
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
-import { ThinkingToggle } from "./ThinkingToggle"
+import { reasoningLevelLabel, shouldShowReasoningLevel } from "../../lib/reasoning-levels"
+import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
@@ -102,6 +107,7 @@ export interface ChatSendOptions {
   targetSessionId?: string
   model?: string | null
   thinkingOverride?: boolean
+  reasoningLevel?: string
 }
 
 export interface EnsureSessionResult {
@@ -128,7 +134,7 @@ interface Props {
    */
   ensureSession?: (
     draftText: string,
-    options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
+    options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
   ) => Promise<string | EnsureSessionResult>
   onCommand?: (commandId: string) => void | Promise<void>
   canShareSession?: boolean
@@ -1125,13 +1131,9 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
-  const [thinkingOverride, setThinkingOverride] = useState<{ sid: string | null; val: boolean } | null>(null)
   const { setPreferredModel } = usePreferredModel()
-  const {
-    thinkingEnabled: preferredThinkingEnabled,
-    thinkingPreference,
-    setThinkingEnabled: setPreferredThinkingEnabled,
-  } = useThinkingPreference()
+  const { reasoningLevelPreference, setReasoningLevelPreference } =
+    useReasoningLevelPreference(selectedModel)
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
@@ -1161,6 +1163,9 @@ export function ChatInput({
     resolvedModel,
     hasAvailableModel,
     thinkingAvailable,
+    reasoningLevels,
+    defaultReasoningLevel,
+    modelAvailabilityMessage,
     isLoading: isModelLoading,
   } = useResolvedModel(activeSessionModel)
   useEffect(() => {
@@ -1736,7 +1741,7 @@ export function ChatInput({
       return
     }
     if (!hasAvailableModel) {
-      toast.error("没有可用模型，请检查模型服务配置")
+      toast.error(modelAvailabilityMessage)
       return
     }
     if (submittingRef.current) {
@@ -1770,9 +1775,9 @@ export function ChatInput({
             const ensured = await ensureSession(text || "新会话", {
               model: selectedModel || null,
               thinkingOverride:
-                thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
-                  ? thinkingEnabled
-                  : undefined,
+                thinkingAvailable && selectedReasoningLevel ? true : undefined,
+              reasoningLevel:
+                thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
             })
             uploadSessionId = typeof ensured === "string" ? ensured : ensured.sessionId
             pendingFilesHandled = typeof ensured === "object" && ensured.pendingFilesHandled === true
@@ -1886,9 +1891,9 @@ export function ChatInput({
           targetSessionId: uploadTargetSessionId,
           model: selectedModel || null,
           thinkingOverride:
-            thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
-              ? thinkingEnabled
-              : undefined,
+            thinkingAvailable && selectedReasoningLevel ? true : undefined,
+          reasoningLevel:
+            thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         })
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")
@@ -1919,11 +1924,13 @@ export function ChatInput({
   const currentSession = useSessionStore((state) =>
     activeSessionId ? state.sessions.find((s) => s.id === activeSessionId) : undefined,
   )
-  const sessionThinking = currentSession?.enable_thinking
-  const thinkingEnabled =
-    thinkingOverride != null && thinkingOverride.sid === activeSessionId
-      ? thinkingOverride.val
-      : (sessionThinking ?? preferredThinkingEnabled)
+  const selectedReasoningLevel =
+    (reasoningLevelPreference && reasoningLevels.includes(reasoningLevelPreference)
+      ? reasoningLevelPreference
+      : "") ||
+    (reasoningLevels.includes(defaultReasoningLevel)
+      ? defaultReasoningLevel
+      : reasoningLevels[0] || "")
   const isSkillEditor =
     currentSession?.solution_id === "skill_editor" ||
     currentSession?.template_id === "skill_editor"
@@ -1955,7 +1962,7 @@ export function ChatInput({
           ) : null}
           {!isModelLoading && !hasAvailableModel ? (
             <div className="mb-2 rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
-              没有可用模型，请检查模型服务配置
+              {modelAvailabilityMessage}
             </div>
           ) : null}
           <div
@@ -2270,13 +2277,12 @@ export function ChatInput({
                         disabled={isStreaming}
                       />
                     ) : null}
-                    {thinkingAvailable ? (
-                      <ThinkingToggle
-                        enabled={thinkingEnabled}
-                        onChange={(next) => {
-                          setThinkingOverride({ sid: activeSessionId, val: next })
-                          setPreferredThinkingEnabled(next)
-                        }}
+                    {thinkingAvailable && reasoningLevels.length > 0 ? (
+                      <ReasoningModeSelect
+                        level={selectedReasoningLevel}
+                        levels={reasoningLevels}
+                        disabled={isStreaming}
+                        onChange={setReasoningLevelPreference}
                       />
                     ) : null}
                     <div className="flex items-center gap-2 px-3 py-2">
@@ -2315,6 +2321,12 @@ export function ChatInput({
                     ) : null}
                   </div>
                 </details>
+                {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) ? (
+                  <div className="flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
+                    <Brain size={13} aria-hidden="true" />
+                    <span>思考 · {reasoningLevelLabel(selectedReasoningLevel)}</span>
+                  </div>
+                ) : null}
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -2369,7 +2381,7 @@ export function ChatInput({
                       isModelLoading
                         ? "正在加载模型配置"
                         : !hasAvailableModel
-                          ? "没有可用模型，请检查模型服务配置"
+                          ? modelAvailabilityMessage
                           : "发送消息"
                     }
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-80 disabled:opacity-25 disabled:shadow-none"

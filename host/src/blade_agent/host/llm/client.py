@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import io
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
 
 import httpx
-from PIL import Image
-from openai import AsyncOpenAI, AsyncStream
+from openai import APIError, AsyncOpenAI, AsyncStream
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
@@ -26,15 +23,41 @@ from openai.types.chat.chat_completion_chunk import (
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.types import LLMRequestConfig
 
-from .compat import OpenAICompat, resolve_compat
+from .compat import (
+    DialectResolution,
+    OpenAICompat,
+    normalize_reasoning_level,
+    resolve_dialect,
+)
 from .config import LLMProfile, USER_ID_HEADER, get_ssl_verify
+from .errors import (
+    ContextLengthExceeded,
+    EmptyResponseError,
+    ImageInputUnsupported,
+    LLMError,
+    _extract_error_details,
+    _raise_if_context_length_exceeded,
+    _raise_if_image_input_unsupported,
+    probe_hint_for_error,
+)
+from .messages import merge_reasoning_detail_fragments, prepare_messages_for_request
+from .repair import Repair
 from .model_capabilities import (
     fetch_model_capabilities,
     is_model_marked_text_only,
-    mark_model_text_only,
 )
 
 logger = logging.getLogger(__name__)
+
+# 错误类型在 errors.py 定义，这里保留导出，调用方无需关心内部拆分。
+__all__ = [
+    "ContextLengthExceeded",
+    "EmptyResponseError",
+    "ImageInputUnsupported",
+    "LLMError",
+    "OpenAICompatLLMClient",
+    "RuntimeLLMClient",
+]
 
 
 class _DictChatCompletionStream(AsyncStream[dict[str, Any]]):
@@ -119,45 +142,124 @@ async def _chat_completion_stream(
         yield await response.parse(to=_DictChatCompletionStream)
 
 
+async def _chat_completion_non_stream(
+    client: AsyncOpenAI,
+    kwargs: dict[str, Any],
+    request_options: dict[str, Any],
+) -> dict[str, Any]:
+    """Retry an empty provider stream as one regular JSON completion."""
+    body = dict(kwargs)
+    body["stream"] = False
+    body.pop("stream_options", None)
+    extra_body = request_options.get("extra_body")
+    if isinstance(extra_body, dict):
+        body.update(extra_body)
+    direct_post = getattr(client, "post", None)
+    if callable(direct_post):
+        return await direct_post(
+            "/chat/completions",
+            # OpenAI SDK 会从 cast_to 解包 Dict 的键值类型；裸 dict 没有
+            # 类型参数，会在 construct_type() 中触发 expected 2, got 0。
+            cast_to=dict[str, Any],
+            body=body,
+        )
+    return await client.chat.completions.create(
+        **body,
+    )
+
+
 def _stream_field(value: Any, field: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(field, default)
     return getattr(value, field, default)
 
 
-class EmptyResponseError(RuntimeError):
-    """LLM 返回了空响应（无文本内容也无工具调用）。"""
+def _is_provider_empty_stream_error(exc: BaseException) -> bool:
+    return isinstance(exc, APIError) and "provider returned an empty response" in str(
+        exc
+    ).lower()
 
 
-class LLMError(RuntimeError):
-    """Base error for host-side LLM failures."""
+def _result_from_non_stream_completion(
+    completion: dict[str, Any],
+    compat: OpenAICompat,
+    *,
+    on_delta: Callable[[Any], None] | None = None,
+    on_reasoning_delta: Callable[[str], None] | None = None,
+    on_tool_call_created: Callable[[Any], None] | None = None,
+) -> dict[str, Any] | None:
+    choices = _stream_field(completion, "choices", [])
+    if not choices:
+        return None
+    choice = choices[0]
+    message = _stream_field(choice, "message", {})
+    content = _stream_field(message, "content")
+    content_text = str(content) if content else ""
+    reasoning = _extract_reasoning(message, compat) or ""
+    reasoning_details = _extract_reasoning_details(message, compat)
+    if reasoning_details and not reasoning:
+        reasoning = _reasoning_text_from_details(reasoning_details) or ""
+    tool_calls = _stream_field(message, "tool_calls", []) or []
+    # 与流式路径保持一致：推理内容不是用户可见的最终回复。只有正文或
+    # 工具调用才算可用输出，reasoning-only 仍按空响应重试/隔离。
+    if not content_text and not tool_calls:
+        return None
 
+    if content_text and on_delta:
+        on_delta({"content": content_text})
+    if reasoning and on_reasoning_delta:
+        on_reasoning_delta(reasoning)
+    if on_tool_call_created:
+        for index, tool_call in enumerate(tool_calls):
+            function = _stream_field(tool_call, "function", {})
+            on_tool_call_created(
+                ChoiceDeltaToolCall(
+                    index=index,
+                    id=str(_stream_field(tool_call, "id", "")),
+                    type="function",
+                    function=ChoiceDeltaToolCallFunction(
+                        name=str(_stream_field(function, "name", "")),
+                        arguments=str(_stream_field(function, "arguments", "")),
+                    ),
+                )
+            )
 
-class ContextLengthExceeded(LLMError):
-    """Raised when the upstream model rejects a request for exceeding context limits."""
+    result: dict[str, Any] = {"role": "assistant"}
+    if content_text:
+        result["content"] = content_text
+    if tool_calls:
+        result["tool_calls"] = tool_calls
+    if reasoning:
+        result["_reasoning"] = reasoning
+    if reasoning_details:
+        result["_reasoning_details"] = reasoning_details
 
-
-class ImageInputUnsupported(LLMError):
-    """Raised when the upstream model rejects image input."""
-
-
-def _message_indicates_image_input_unsupported(message: str) -> bool:
-    lowered = message.lower()
-    return (
-        "no endpoints found that support image input" in lowered
-        or "does not support image input" in lowered
-        or "image input" in lowered and "not support" in lowered
-    )
-
-
-def _raise_if_image_input_unsupported(exc: Exception, profile: LLMProfile) -> None:
-    status_code, _error, message = _extract_error_details(exc)
-    if status_code in {400, 404} and _message_indicates_image_input_unsupported(message):
-        mark_model_text_only(profile.api_base, profile.model)
-        raise ImageInputUnsupported(
-            f"当前模型 {profile.model} 不支持图片输入，已改为按文本模型处理。"
-            "请切换支持图片的模型，或移除图片后重试。"
-        ) from exc
+    blocks: list[dict[str, Any]] = []
+    if reasoning:
+        blocks.append({"type": "thinking", "thinking": reasoning})
+    if content_text:
+        blocks.append({"type": "text", "text": content_text})
+    for tool_call in tool_calls:
+        function = _stream_field(tool_call, "function", {})
+        blocks.append(
+            {
+                "type": "tool_call",
+                "id": str(_stream_field(tool_call, "id", "")),
+                "name": str(_stream_field(function, "name", "")),
+                "arguments": str(_stream_field(function, "arguments", "")),
+            }
+        )
+    if blocks:
+        result["_blocks"] = blocks
+    usage = _stream_field(completion, "usage")
+    if usage:
+        result["_usage"] = (
+            usage if isinstance(usage, dict) else usage.model_dump(exclude_none=True)
+        )
+    finish_reason = _stream_field(choice, "finish_reason")
+    if finish_reason:
+        result["_finish_reason"] = str(finish_reason)
+    return result
 
 
 def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
@@ -210,293 +312,6 @@ def _reasoning_text_from_details(details: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
-_IMAGE_MAX_DIMENSION = 1280
-_IMAGE_PART_TYPES = frozenset({"image_url", "image"})
-_IMAGE_PART_INDICES_FIELD = "_image_part_indices"
-
-
-def _sanitize_tool_call_arguments_for_replay(message: dict[str, Any]) -> dict[str, Any]:
-    if message.get("role") != "assistant":
-        return message
-    tool_calls = message.get("tool_calls")
-    if not isinstance(tool_calls, list):
-        return message
-
-    sanitized_calls: list[Any] = []
-    changed = False
-    for tool_call in tool_calls:
-        if not isinstance(tool_call, dict):
-            sanitized_calls.append(tool_call)
-            continue
-        function = tool_call.get("function")
-        if not isinstance(function, dict):
-            sanitized_calls.append(tool_call)
-            continue
-        arguments = function.get("arguments")
-        if isinstance(arguments, dict):
-            next_function = dict(function)
-            next_function["arguments"] = json.dumps(arguments, ensure_ascii=False)
-            sanitized_calls.append({**tool_call, "function": next_function})
-            changed = True
-            continue
-        if not isinstance(arguments, str):
-            sanitized_calls.append(tool_call)
-            continue
-        try:
-            json.loads(arguments or "{}")
-        except json.JSONDecodeError as exc:
-            next_function = dict(function)
-            next_function["arguments"] = json.dumps(
-                {
-                    "error": (
-                        f"你的工具调用参数 JSON 格式错误（{exc.msg}），"
-                        "无法解析。为保证会话可用，系统已自动将原始参数保存在 "
-                        "original_malformed_arguments 字段中。请检查并重新发起正确的工具调用。"
-                    ),
-                    "original_malformed_arguments": arguments,
-                },
-                ensure_ascii=False,
-            )
-            sanitized_calls.append({**tool_call, "function": next_function})
-            changed = True
-            continue
-        sanitized_calls.append(tool_call)
-
-    if not changed:
-        return message
-    return {**message, "tool_calls": sanitized_calls}
-
-
-def _compress_image_part(part: dict[str, Any]) -> dict[str, Any]:
-    """压缩 image_url 中的 base64 图片，缩放到合理尺寸以节省 tokens。"""
-    if part.get("type") != "image_url":
-        return part
-    url = (part.get("image_url") or {}).get("url", "")
-    if not url.startswith("data:"):
-        return part
-    try:
-        _, encoded = url.split(",", 1)
-        raw = base64.b64decode(encoded)
-        img = Image.open(io.BytesIO(raw))
-        w, h = img.size
-        if w <= _IMAGE_MAX_DIMENSION and h <= _IMAGE_MAX_DIMENSION:
-            return part
-        scale = _IMAGE_MAX_DIMENSION / max(w, h)
-        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
-        buf = io.BytesIO()
-        if img.mode in ("RGBA", "LA", "PA"):
-            img.save(buf, format="PNG", optimize=True)
-            mime_type = "image/png"
-        else:
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            img.save(buf, format="JPEG", quality=85)
-            mime_type = "image/jpeg"
-        new_encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-        return {
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime_type};base64,{new_encoded}"},
-        }
-    except Exception:
-        return part
-
-
-def _compress_message_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """遍历所有消息，压缩其中的 base64 图片。"""
-    result: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            result.append(message)
-            continue
-        new_content = [
-            _compress_image_part(part) if isinstance(part, dict) else part
-            for part in content
-        ]
-        result.append({**message, "content": new_content})
-    return result
-
-
-def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            result.append(message)
-            continue
-        image_indices = _valid_image_part_indices(message, content)
-        if image_indices is None:
-            filtered = [
-                part
-                for part in content
-                if not _is_image_part(part)
-            ]
-        else:
-            filtered = [
-                part
-                for index, part in enumerate(content)
-                if index not in image_indices
-            ]
-        if not filtered:
-            result.append(
-                {
-                    **message,
-                    "content": "[image removed: model does not support vision]",
-                }
-            )
-        elif len(filtered) != len(content):
-            result.append({**message, "content": filtered})
-        else:
-            result.append(message)
-    return result
-
-
-def _is_image_part(part: Any) -> bool:
-    return isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-
-
-def _valid_image_part_indices(
-    message: dict[str, Any],
-    content: list[Any],
-) -> set[int] | None:
-    raw_indices = message.get(_IMAGE_PART_INDICES_FIELD)
-    if not isinstance(raw_indices, list):
-        return None
-
-    indices: set[int] = set()
-    for item in raw_indices:
-        if not isinstance(item, int):
-            return None
-        if item < 0 or item >= len(content):
-            return None
-        if not _is_image_part(content[item]):
-            return None
-        indices.add(item)
-    return indices if indices else None
-
-
-def _prepare_messages_for_request(
-    messages: list[dict[str, Any]],
-    compat: OpenAICompat,
-) -> list[dict[str, Any]]:
-    prepared = [dict(message) for message in messages]
-    if not compat.supports_image_input:
-        prepared = _strip_images(prepared)
-    else:
-        prepared = _compress_message_images(prepared)
-
-    result: list[dict[str, Any]] = []
-    pending_tool_images: list[dict[str, Any]] = []
-
-    def _flush_pending_tool_images() -> None:
-        if not pending_tool_images:
-            return
-        result.append({
-            "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": (
-                        "<system-reminder>\n"
-                        "<tool-observation>\n"
-                        "以下图片来自上一条工具调用结果，不是用户的新请求。\n"
-                        "请把它当作当前任务的观察材料，继续完成当前任务，不要重新开始。\n"
-                        "</tool-observation>\n"
-                        "</system-reminder>"
-                    ),
-                },
-                *pending_tool_images,
-            ],
-        })
-        pending_tool_images.clear()
-
-    for message in prepared:
-        if pending_tool_images and message.get("role") != "tool":
-            _flush_pending_tool_images()
-        converted = dict(message)
-        if message.get("role") == "assistant" and compat.requires_reasoning_replay:
-            reasoning = message.get("_reasoning") or message.get("reasoning")
-            reasoning_details = message.get("_reasoning_details") or message.get(
-                "reasoning_details"
-            )
-            has_reasoning_details = (
-                compat.replay_reasoning_details
-                and isinstance(reasoning_details, list)
-                and bool(reasoning_details)
-            )
-            if has_reasoning_details:
-                # 加密/签名块必须保持原始顺序和内容，不能由可读文本重新构造。
-                converted["reasoning_details"] = reasoning_details
-            if compat.replay_reasoning_mode == "keep":
-                if reasoning and not has_reasoning_details:
-                    if compat.replay_assistant_reasoning_content:
-                        converted["reasoning_content"] = reasoning
-                    else:
-                        converted["reasoning"] = reasoning
-                elif (
-                    not has_reasoning_details
-                    and compat.replay_assistant_reasoning_content
-                    and message.get("tool_calls")
-                ):
-                    # 少数模型同一轮只出 tool_calls、流里未单独给推理段，仍须带空串以满足校验。
-                    converted["reasoning_content"] = ""
-            elif compat.replay_reasoning_mode == "textify" and reasoning:
-                content = converted.get("content", "")
-                thinking_text = f"<thinking>\n{reasoning}\n</thinking>"
-                converted["content"] = (
-                    f"{thinking_text}\n\n{content}" if content else thinking_text
-                )
-            elif compat.replay_reasoning_mode == "drop":
-                converted.pop("reasoning", None)
-                converted.pop("reasoning_details", None)
-
-        converted.pop("_usage", None)
-        converted.pop("_finish_reason", None)
-        converted.pop("_reasoning", None)
-        converted.pop("_reasoning_details", None)
-        if not compat.replay_reasoning_details:
-            converted.pop("reasoning_details", None)
-        converted.pop("_blocks", None)
-        converted.pop("_duration_ms", None)
-        converted.pop("_skill_origin", None)
-        converted.pop("_error", None)
-        converted.pop(_IMAGE_PART_INDICES_FIELD, None)
-        if converted.get("content") is None:
-            converted["content"] = ""
-        converted = _sanitize_tool_call_arguments_for_replay(converted)
-        if converted.get("role") == "tool":
-            converted.pop("name", None)
-        if converted.get("role") == "tool" and isinstance(
-            converted.get("content"), list
-        ):
-            if compat.supports_image_input and compat.tool_result_image_mode == "inline":
-                pass  # 保留多模态 content list
-            elif compat.supports_image_input and compat.tool_result_image_mode == "user_message":
-                # 提取图片，tool message 只保留文本
-                image_parts = []
-                text_parts = []
-                for part in converted["content"]:
-                    if isinstance(part, dict) and part.get("type") in {"image_url", "image"}:
-                        image_parts.append(part)
-                    elif isinstance(part, dict) and part.get("type") == "text":
-                        text_parts.append(part.get("text", ""))
-                converted["content"] = "\n".join(text_parts) or ""
-                result.append(converted)
-                if image_parts:
-                    pending_tool_images.extend(image_parts)
-                continue
-            else:
-                # 不支持图片或 disabled：降级为纯文本
-                text_parts = [
-                    p.get("text", "") for p in converted["content"]
-                    if isinstance(p, dict) and p.get("type") == "text"
-                ]
-                converted["content"] = "\n".join(text_parts) or ""
-        result.append(converted)
-    _flush_pending_tool_images()
-    return result
-
-
 def _profile_supports_image_input(profile: LLMProfile) -> bool:
     if not _profile_supports_image_input_fast(profile):
         return False
@@ -526,6 +341,85 @@ async def _profile_supports_image_input_async(profile: LLMProfile) -> bool:
     return await asyncio.to_thread(_profile_supports_image_input, profile)
 
 
+def _log_probe_hint(
+    exc: Exception,
+    profile: LLMProfile,
+    compat: OpenAICompat,
+) -> None:
+    """A 400 usually means one dialect switch is wrong — say which one."""
+    status_code, _error, message = _extract_error_details(exc)
+    if status_code != 400:
+        return
+    hint = probe_hint_for_error(message)
+    if not hint:
+        return
+    logger.warning(
+        "model %s rejected the request (dialect=%s): %s %s",
+        profile.model,
+        compat.family,
+        message,
+        hint,
+    )
+    from .payload_log import capture_decision_trace
+
+    capture_decision_trace({"probe_hint": hint})
+
+
+def _resolve_dialect_for(
+    profile: LLMProfile,
+    *,
+    supports_vision: bool,
+) -> DialectResolution:
+    """Resolve the dialect for one profile snapshot, keeping the decision trace."""
+    resolution = resolve_dialect(
+        profile.model,
+        profile.api_base,
+        profile.backend,
+        dialect=profile.dialect,
+        thinking_request_format=profile.thinking_request_format,
+        supports_vision_override=supports_vision,
+        tool_result_image_mode=profile.tool_result_image_mode,
+    )
+    compat = resolution.compat
+    overrides = list(resolution.overrides)
+    has_manual_reasoning_levels = bool(
+        profile.reasoning_effort_map
+        and any(value is not None for value in profile.reasoning_effort_map.values())
+    )
+    if profile.supports_developer_role is not None:
+        compat = replace(
+            compat,
+            supports_developer_role=profile.supports_developer_role,
+        )
+        overrides.append(
+            f"supports_developer_role={profile.supports_developer_role}"
+        )
+    if profile.supports_reasoning_effort is False and not has_manual_reasoning_levels:
+        if compat.thinking_request_format in {
+            "openai_reasoning_effort",
+            "openrouter_reasoning",
+        }:
+            # 这两个格式只有 effort 一个旋钮；服务拒绝 effort 字段时
+            # 没有任何可发送的思考开关，整个格式退化为 none。
+            compat = replace(compat, thinking_levels=(), thinking_request_format="none")
+        else:
+            compat = replace(compat, thinking_levels=())
+        overrides.append("supports_reasoning_effort=False")
+    elif has_manual_reasoning_levels and compat.thinking_request_format == "none":
+        # 自动检测的保守结论不能永久压过管理员后续的显式配置。未知代理
+        # 没有可识别方言时，以 OpenAI reasoning_effort 作为人工映射的
+        # 默认承载格式；管理员仍可通过方言选择改成 OpenRouter 等格式。
+        compat = replace(
+            compat,
+            thinking_request_format="openai_reasoning_effort",
+        )
+        overrides.append("manual_reasoning_effort_map=openai_reasoning_effort")
+    if profile.supports_stream_usage is not None:
+        compat = replace(compat, supports_stream_usage=profile.supports_stream_usage)
+        overrides.append(f"supports_stream_usage={profile.supports_stream_usage}")
+    return replace(resolution, compat=compat, overrides=tuple(overrides))
+
+
 def _build_request_kwargs(
     profile: LLMProfile,
     messages: list[dict[str, Any]],
@@ -541,73 +435,54 @@ def _build_request_kwargs(
         kwargs["stream_options"] = {"include_usage": True}
     if tools:
         kwargs["tools"] = tools
+        # 默认不发送 tool_choice：它对多数服务是默认行为，而 DeepSeek 思考模式等
+        # 会直接拒绝。只有管理员显式开启、且方言确实接受时才发送。
+        tool_choice = profile.tool_choice or "omit"
+        if tool_choice == "omit" and profile.send_tool_choice:
+            tool_choice = "auto"
+        if tool_choice != "omit" and compat.supports_tool_choice:
+            kwargs["tool_choice"] = tool_choice
 
-    extra_body, thinking_kwargs = compat.build_thinking_params(profile.enable_thinking)
+    if profile.max_tokens and profile.max_tokens > 0:
+        field_name = (
+            compat.max_tokens_field
+            if profile.max_tokens_field in ("", "auto")
+            else profile.max_tokens_field
+        )
+        kwargs[field_name] = profile.max_tokens
+    if profile.temperature is not None:
+        kwargs["temperature"] = profile.temperature
+    if profile.top_p is not None:
+        kwargs["top_p"] = profile.top_p
+
+    reasoning_level = normalize_reasoning_level(profile.reasoning_level)
+    if reasoning_level is not None and profile.reasoning_effort_map:
+        if (
+            reasoning_level not in profile.reasoning_effort_map
+            or profile.reasoning_effort_map[reasoning_level] is None
+        ):
+            raise LLMError(
+                f"模型 {profile.model} 当前不支持思考档位 {reasoning_level}，"
+                "请重新选择可用档位。"
+            )
+        extra_body, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking,
+            reasoning_level,
+            profile.reasoning_effort_map[reasoning_level],
+        )
+    else:
+        extra_body, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking,
+            reasoning_level,
+        )
     kwargs.update(thinking_kwargs)
     if profile.provider_order and "openrouter.ai" in profile.api_base.lower():
         extra_body["provider"] = {"order": profile.provider_order}
+    # 管理员的自由覆盖排在最后，用于应对代理对请求体的魔改。
+    if profile.extra_body:
+        extra_body.update(profile.extra_body)
     request_options = {"extra_body": extra_body} if extra_body else {}
     return kwargs, request_options
-
-
-def _extract_error_details(exc: Exception) -> tuple[int | None, dict[str, Any], str]:
-    status_code = getattr(exc, "status_code", None)
-    response = getattr(exc, "response", None)
-    if not isinstance(status_code, int) and response is not None:
-        response_status = getattr(response, "status_code", None)
-        if isinstance(response_status, int):
-            status_code = response_status
-
-    body = getattr(exc, "body", None)
-    if body is None and response is not None:
-        try:
-            body = response.json()
-        except Exception:
-            body = None
-
-    error: dict[str, Any] = {}
-    if isinstance(body, dict):
-        candidate = body.get("error")
-        if isinstance(candidate, dict):
-            error = candidate
-
-    message = error.get("message")
-    if not isinstance(message, str) or not message.strip():
-        message = str(exc)
-    return status_code if isinstance(status_code, int) else None, error, message
-
-
-def _message_indicates_context_overflow(message: str) -> bool:
-    normalized = message.lower()
-    if any(
-        keyword in normalized
-        for keyword in (
-            "context length",
-            "maximum context length",
-            "context_length_exceeded",
-        )
-    ):
-        return True
-    return "too long" in normalized and any(
-        hint in normalized for hint in ("token", "context", "prompt", "message", "messages")
-    )
-
-
-def _raise_if_context_length_exceeded(exc: Exception) -> None:
-    status_code, error, message = _extract_error_details(exc)
-    code = error.get("code")
-    error_type = error.get("type")
-    code_matches = isinstance(code, str) and code.lower() == "context_length_exceeded"
-    invalid_request = (
-        isinstance(error_type, str) and error_type.lower() == "invalid_request_error"
-    )
-    message_matches = _message_indicates_context_overflow(message)
-    if (
-        (status_code == 400 and code_matches)
-        or (invalid_request and code_matches)
-        or (status_code == 400 and message_matches)
-    ):
-        raise ContextLengthExceeded(message) from exc
 
 
 def _session_affinity_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -685,24 +560,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
     def _resolve_profile(self, config: LLMRequestConfig | None) -> LLMProfile:
         profile = self._profile.with_request(config)
         if not profile.backend:
-            profile = LLMProfile(
-                model=profile.model,
-                api_base=profile.api_base,
-                api_key=profile.api_key,
-                model_auth_mode=profile.model_auth_mode,
-                extra_headers=dict(profile.extra_headers),
-                drop_params=profile.drop_params,
-                provider_order=list(profile.provider_order),
-                enable_thinking=profile.enable_thinking,
-                thinking_request_format=profile.thinking_request_format,
-                backend="",
-                context_window=profile.context_window,
-                context_window_source=profile.context_window_source,
-                supports_vision=profile.supports_vision,
-                model_capabilities_resolved=profile.model_capabilities_resolved,
-                tool_result_image_mode=profile.tool_result_image_mode,
-                request_timeout_seconds=profile.request_timeout_seconds,
-            )
+            profile = replace(profile, backend="")
         return profile
 
     def prepare_history(
@@ -712,15 +570,11 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         config: LLMRequestConfig | None = None,
     ) -> list[dict[str, Any]]:
         profile = self._resolve_profile(config)
-        compat = resolve_compat(
-            profile.model,
-            profile.api_base,
-            profile.backend,
-            thinking_request_format=profile.thinking_request_format,
-            supports_vision_override=_profile_supports_image_input_fast(profile),
-            tool_result_image_mode=profile.tool_result_image_mode,
+        resolution = _resolve_dialect_for(
+            profile,
+            supports_vision=_profile_supports_image_input_fast(profile),
         )
-        return _prepare_messages_for_request(messages, compat)
+        return prepare_messages_for_request(messages, resolution.compat)
 
     _EMPTY_RESPONSE_MAX_RETRIES = 3
 
@@ -736,15 +590,13 @@ class OpenAICompatLLMClient(LLMClientProtocol):
     ) -> dict[str, Any]:
         profile = self._resolve_profile(config)
         _validate_current_user_auth(profile)
-        compat = resolve_compat(
-            profile.model,
-            profile.api_base,
-            profile.backend,
-            thinking_request_format=profile.thinking_request_format,
-            supports_vision_override=await _profile_supports_image_input_async(profile),
-            tool_result_image_mode=profile.tool_result_image_mode,
+        resolution = _resolve_dialect_for(
+            profile,
+            supports_vision=await _profile_supports_image_input_async(profile),
         )
-        prepared_messages = _prepare_messages_for_request(messages, compat)
+        compat = resolution.compat
+        repairs: list[Repair] = []
+        prepared_messages = prepare_messages_for_request(messages, compat, repairs)
         kwargs, request_options = _build_request_kwargs(
             profile,
             prepared_messages,
@@ -752,7 +604,16 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             compat,
         )
 
-        from .payload_log import capture_provider_response
+        from .payload_log import capture_decision_trace, capture_provider_response
+
+        capture_decision_trace(
+            {
+                **resolution.as_trace(),
+                "reasoning_level": profile.reasoning_level or "",
+                "enable_thinking": profile.enable_thinking,
+                "repairs": [item.as_dict() for item in repairs],
+            }
+        )
 
         for attempt in range(1 + self._EMPTY_RESPONSE_MAX_RETRIES):
             try:
@@ -791,7 +652,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         raise EmptyResponseError(
             f"模型 {profile.model} 返回了空响应（无文本内容也无工具调用），"
             f"已重试 {self._EMPTY_RESPONSE_MAX_RETRIES} 次仍为空。"
-            "请检查当前对话是否触发了模型的安全过滤。"
+            "请稍后重试，或检查该模型的服务路由与流式回复兼容性。"
         )
 
     async def _do_stream(
@@ -856,7 +717,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                         reasoning_text = _extract_reasoning(delta, compat)
                         chunk_reasoning_details = _extract_reasoning_details(delta, compat)
                         if chunk_reasoning_details:
-                            reasoning_details.extend(chunk_reasoning_details)
+                            reasoning_details = merge_reasoning_detail_fragments(
+                                reasoning_details, chunk_reasoning_details
+                            )
                             if not reasoning_text:
                                 reasoning_text = _reasoning_text_from_details(
                                     chunk_reasoning_details
@@ -920,9 +783,38 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                                 "arguments_delta": arguments_delta,
                                             }
                                         )
+            except APIError as exc:
+                if not _is_provider_empty_stream_error(exc):
+                    _raise_if_image_input_unsupported(exc, profile)
+                    _raise_if_context_length_exceeded(exc)
+                    _log_probe_hint(exc, profile, compat)
+                    raise
+                logger.warning(
+                    "Provider returned an empty stream; retrying once without streaming. model=%s",
+                    profile.model,
+                )
+                try:
+                    completion = await _chat_completion_non_stream(
+                        client, kwargs, request_options
+                    )
+                except Exception as fallback_exc:
+                    _raise_if_image_input_unsupported(fallback_exc, profile)
+                    _raise_if_context_length_exceeded(fallback_exc)
+                    _log_probe_hint(fallback_exc, profile, compat)
+                    if _is_provider_empty_stream_error(fallback_exc):
+                        return None
+                    raise
+                return _result_from_non_stream_completion(
+                    completion,
+                    compat,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                    on_tool_call_created=on_tool_call_created,
+                )
             except Exception as exc:
                 _raise_if_image_input_unsupported(exc, profile)
                 _raise_if_context_length_exceeded(exc)
+                _log_probe_hint(exc, profile, compat)
                 raise
 
         if finish_reason is None:
@@ -1006,9 +898,13 @@ class RuntimeLLMClient(LLMClientProtocol):
         self,
         profile_getter: Callable[[], LLMProfile],
         profile_resolver: Callable[[str | None], LLMProfile] | None = None,
+        runtime_failure_callback: (
+            Callable[[LLMProfile, EmptyResponseError], Awaitable[None] | None] | None
+        ) = None,
     ) -> None:
         self._profile_getter = profile_getter
         self._profile_resolver = profile_resolver
+        self._runtime_failure_callback = runtime_failure_callback
 
     def _profile_for(self, config: LLMRequestConfig | None) -> LLMProfile:
         if self._profile_resolver is not None:
@@ -1031,7 +927,8 @@ class RuntimeLLMClient(LLMClientProtocol):
 
     @property
     def default_model(self) -> str:
-        return self._profile_getter().model
+        profile = self._profile_getter()
+        return profile.config_id or profile.model
 
     def prepare_history(
         self,
@@ -1055,11 +952,23 @@ class RuntimeLLMClient(LLMClientProtocol):
     ) -> dict[str, Any]:
         profile, config = self._resolve_request(config)
         client = OpenAICompatLLMClient(profile)
-        return await client.complete(
-            messages,
-            tools=tools,
-            config=config,
-            on_delta=on_delta,
-            on_reasoning_delta=on_reasoning_delta,
-            on_tool_call_created=on_tool_call_created,
-        )
+        try:
+            return await client.complete(
+                messages,
+                tools=tools,
+                config=config,
+                on_delta=on_delta,
+                on_reasoning_delta=on_reasoning_delta,
+                on_tool_call_created=on_tool_call_created,
+            )
+        except EmptyResponseError as exc:
+            if self._runtime_failure_callback is not None:
+                try:
+                    callback_result = self._runtime_failure_callback(profile, exc)
+                    if callback_result is not None:
+                        await callback_result
+                except Exception:
+                    logger.exception(
+                        "failed to record empty model response: model=%s", profile.model
+                    )
+            raise

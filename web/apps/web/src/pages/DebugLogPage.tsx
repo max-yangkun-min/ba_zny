@@ -1,6 +1,7 @@
 import * as debugLogApi from "@/lib/debug-log-api"
 import type {
   CreatePayloadAnnotationRequest,
+  PayloadDecisionTrace,
   PayloadDetail,
   PayloadMessage,
   PayloadSummary,
@@ -170,6 +171,12 @@ function PayloadCard({
             >
               {payload.error != null ? "失败" : payload.finish_reason || "未完成"}
             </span>
+            {payload.dialect ? <span>{payload.dialect}</span> : null}
+            {payload.repair_count ? (
+              <span className="text-amber-600 dark:text-amber-400">
+                自愈 {payload.repair_count} 处
+              </span>
+            ) : null}
             {payload.annotation_count > 0 ? <span>{payload.annotation_count} 标注</span> : null}
           </div>
         </div>
@@ -312,6 +319,57 @@ function PayloadMeta({
         >
           <span className="font-medium">请求失败：</span>
           <span className="break-all">{payload.error || "未知错误"}</span>
+        </div>
+      ) : null}
+      <DecisionTraceBlock trace={payload.decision_trace} />
+    </div>
+  )
+}
+
+const MATCHED_BY_LABELS: Record<string, string> = {
+  explicit: "管理员指定",
+  backend: "后端指纹",
+  base_url: "服务地址",
+  model: "模型名称",
+  fallback: "未识别，用保守默认",
+}
+
+/** 只看请求体看不出"为什么是这个请求体"，这里给出方言来源与本次自愈。 */
+function DecisionTraceBlock({ trace }: { trace?: PayloadDecisionTrace | null }) {
+  if (!trace) return null
+  const repairs = trace.repairs ?? []
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2 rounded-md bg-[hsl(var(--muted))]/35 p-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <Meta label="方言" value={trace.dialect ?? ""} />
+        <Meta
+          label="依据"
+          value={
+            trace.matched_by
+              ? `${MATCHED_BY_LABELS[trace.matched_by] ?? trace.matched_by}${
+                  trace.evidence ? `（${trace.evidence}）` : ""
+                }`
+              : ""
+          }
+        />
+        <Meta label="思考格式" value={trace.thinking_request_format ?? ""} />
+        <Meta
+          label="思考档位"
+          value={trace.reasoning_level || (trace.enable_thinking ? "开启" : "关闭")}
+        />
+        <Meta label="max_tokens 字段" value={trace.max_tokens_field ?? ""} />
+        <Meta label="推理回放" value={trace.requires_reasoning_replay ? "需要" : "不需要"} />
+      </div>
+      {repairs.length ? (
+        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <div className="font-medium">本次发送前自愈了 {repairs.length} 处：</div>
+          <ul className="mt-1 space-y-0.5">
+            {repairs.map((repair, index) => (
+              <li key={`${repair.kind}-${index}`} className="break-all">
+                <span className="font-mono text-[10px]">{repair.kind}</span> — {repair.detail}
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
     </div>

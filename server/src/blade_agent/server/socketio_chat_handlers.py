@@ -189,6 +189,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         mode = data.get("mode")  # optional: "planning" | "executing"
         model = data.get("model")
         thinking_override = data.get("thinking_override")
+        reasoning_level = data.get("reasoning_level")
         headless = bool(data.get("headless", False))
         if headless:
             mode = None
@@ -367,10 +368,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         should_update_model = model_override is not None and model_override != getattr(
             session, "model", None
         )
-        if should_update_model:
-            assert model_override is not None
+        selected_model = model_override or getattr(session, "model", None)
+        if isinstance(selected_model, str) and selected_model.strip():
             try:
-                model_override = await asyncio.to_thread(validate_model_selection, model_override)
+                validated_model = await asyncio.to_thread(
+                    validate_model_selection,
+                    selected_model,
+                    getattr(session, "user_id", None),
+                )
             except ValueError as exc:
                 await sio.emit(
                     "system:error",
@@ -379,6 +384,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 _untrack_pending_chat_send(session_id, request_task)
                 return
+            if should_update_model:
+                model_override = validated_model
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
@@ -739,6 +746,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     chat_kwargs["display_message"] = display_message
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
+                if isinstance(reasoning_level, str):
+                    chat_kwargs["reasoning_level_override"] = reasoning_level
                 if compaction_ratio is not None:
                     chat_kwargs["compaction_ratio"] = compaction_ratio
                 run_prestep_timing["before_engine_chat_ms"] = (

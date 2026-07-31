@@ -15,6 +15,7 @@ interface HomeContentProps {
     selectedScenario: QuickScenario | null,
     model: string | null,
     thinkingEnabled: boolean | undefined,
+    reasoningLevel: string | undefined,
     onUploadProgress?: (progress: number) => void,
   ) => Promise<void> | void
 }

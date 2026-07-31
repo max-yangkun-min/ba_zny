@@ -203,6 +203,8 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
 @dataclass(frozen=True, slots=True)
 class LLMProfile:
     model: str
+    # Blade 内部使用的稳定路由 ID；发送给 Provider 的请求体仍使用 model。
+    config_id: str = ""
     api_base: str = ""
     api_key: str = ""
     model_auth_mode: str = "auto"
@@ -218,6 +220,24 @@ class LLMProfile:
     model_capabilities_resolved: bool = False
     tool_result_image_mode: str = "user_message"
     request_timeout_seconds: float = 300.0
+    # 管理员显式选定的方言 id；"auto" 表示按服务指纹推断（仅作为默认值）。
+    dialect: str = "auto"
+    # 统一推理档位；空表示只用 enable_thinking 的开/关语义。
+    reasoning_level: str = ""
+    reasoning_effort_map: dict[str, str | None] = field(default_factory=dict)
+    supports_developer_role: bool | None = None
+    supports_reasoning_effort: bool | None = None
+    # None 表示跟随方言默认；False 表示服务拒绝 stream_options.include_usage。
+    supports_stream_usage: bool | None = None
+    # 运行时可改的请求参数，避免为改一个字段重启 Server。
+    max_tokens: int | None = None
+    max_tokens_field: str = "auto"
+    temperature: float | None = None
+    top_p: float | None = None
+    send_tool_choice: bool | None = None
+    tool_choice: str = "omit"
+    # 应对代理魔改的自由覆盖，直接并入请求体。
+    extra_body: dict[str, Any] = field(default_factory=dict)
 
     def with_request(self, config: LLMRequestConfig | None = None) -> LLMProfile:
         if config is None:
@@ -238,6 +258,11 @@ class LLMProfile:
                 if config.enable_thinking is None
                 else config.enable_thinking
             ),
+            reasoning_level=(
+                self.reasoning_level
+                if config.reasoning_level is None
+                else config.reasoning_level
+            ),
             extra_headers=headers,
             backend=backend,
             model_capabilities_resolved=model_capabilities_resolved,
@@ -249,8 +274,14 @@ class EngineConfig(BaseSettings):
     _DEFAULT_COMPACTION_RATIO = 0.75
 
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
+    model_config_id: str = Field(default="", validation_alias="model_config_id")
     api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
     base_url: str = Field(default="", validation_alias=AliasChoices("BASE_URL", "base_url"))
+    provider_headers: dict[str, str] = Field(
+        default_factory=dict,
+        description="Provider 级公共请求头。",
+        validation_alias="provider_headers",
+    )
     model_auth_mode: str = Field(default="auto", validation_alias="model_auth_mode")
     agent_name: str = Field(
         default="Blade Agent",
@@ -438,6 +469,120 @@ class EngineConfig(BaseSettings):
         ),
         validation_alias=AliasChoices("TOOL_RESULT_IMAGE_MODE", "tool_result_image_mode"),
     )
+    dialect: str = Field(
+        default="auto",
+        description="显式选定的服务方言 id；auto 表示按服务指纹推断。",
+        validation_alias=AliasChoices("MODEL_DIALECT", "dialect"),
+    )
+    reasoning_level: str = Field(
+        default="",
+        description="统一推理档位 minimal/low/medium/high/xhigh/max；空表示只用开关。",
+        validation_alias=AliasChoices("REASONING_LEVEL", "reasoning_level"),
+    )
+    reasoning_effort_map: dict[str, str | None] = Field(
+        default_factory=dict,
+        description="应用内思考档位到 Provider 实际取值的覆盖映射。",
+        validation_alias="reasoning_effort_map",
+    )
+    supports_developer_role: bool | None = Field(
+        default=None,
+        validation_alias="supports_developer_role",
+    )
+    supports_reasoning_effort: bool | None = Field(
+        default=None,
+        validation_alias="supports_reasoning_effort",
+    )
+    supports_stream_usage: bool | None = Field(
+        default=None,
+        description="None 跟随方言默认；False 表示服务拒绝 stream_options.include_usage。",
+        validation_alias="supports_stream_usage",
+    )
+    max_tokens: int = Field(
+        default=0,
+        ge=0,
+        description="单次响应的最大 token 数，0 表示不发送该参数。",
+        validation_alias=AliasChoices("MAX_TOKENS", "max_tokens"),
+    )
+    max_tokens_field: str = Field(
+        default="auto",
+        description="max_tokens 使用的字段名：auto/max_tokens/max_completion_tokens。",
+        validation_alias=AliasChoices("MAX_TOKENS_FIELD", "max_tokens_field"),
+    )
+    temperature: float | None = Field(
+        default=None,
+        description="采样温度，留空表示不发送该参数。",
+        validation_alias=AliasChoices("TEMPERATURE", "temperature"),
+    )
+    top_p: float | None = Field(
+        default=None,
+        description="核采样阈值，留空表示不发送该参数。",
+        validation_alias=AliasChoices("TOP_P", "top_p"),
+    )
+    send_tool_choice: bool = Field(
+        default=False,
+        description="是否显式发送 tool_choice=auto；部分服务的思考模式会拒绝该参数。",
+        validation_alias=AliasChoices("SEND_TOOL_CHOICE", "send_tool_choice"),
+    )
+    tool_choice: str = Field(
+        default="omit",
+        description="工具选择字段：omit/auto/required/none。",
+        validation_alias="tool_choice",
+    )
+    extra_body: dict[str, Any] = Field(
+        default_factory=dict,
+        description="并入请求体的自由覆盖，用于应对代理对请求的改写。",
+        validation_alias=AliasChoices("LLM_EXTRA_BODY", "extra_body"),
+    )
+
+    @field_validator("dialect")
+    @classmethod
+    def _validate_dialect(cls, value: str) -> str:
+        from .compat import DIALECTS
+
+        normalized = (value or "auto").strip() or "auto"
+        if normalized != "auto" and normalized not in DIALECTS:
+            raise ValueError(f"未知的服务方言: {normalized}")
+        return normalized
+
+    @field_validator("reasoning_level")
+    @classmethod
+    def _validate_reasoning_level(cls, value: str) -> str:
+        from .compat import normalize_reasoning_level
+
+        normalized = (value or "").strip()
+        if normalized and normalize_reasoning_level(normalized) is None:
+            raise ValueError(f"未知的推理档位: {normalized}")
+        return normalized
+
+    @field_validator("max_tokens_field")
+    @classmethod
+    def _validate_max_tokens_field(cls, value: str) -> str:
+        normalized = (value or "auto").strip() or "auto"
+        if normalized not in {"auto", "max_tokens", "max_completion_tokens"}:
+            raise ValueError(f"未知的 max_tokens 字段名: {normalized}")
+        return normalized
+
+    @field_validator("tool_choice")
+    @classmethod
+    def _validate_tool_choice(cls, value: str) -> str:
+        normalized = (value or "omit").strip() or "omit"
+        if normalized not in {"omit", "auto", "required", "none"}:
+            raise ValueError("tool_choice is invalid")
+        return normalized
+
+    @field_validator("extra_body", mode="before")
+    @classmethod
+    def _validate_extra_body(cls, value: Any) -> dict[str, Any]:
+        if value in (None, ""):
+            return {}
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"请求体覆盖不是合法 JSON：{exc.msg}") from exc
+        if not isinstance(value, dict):
+            raise ValueError("请求体覆盖必须是 JSON 对象")
+        return value
 
     @field_validator("compaction_ratio", mode="before")
     @classmethod
@@ -539,22 +684,33 @@ class EngineConfig(BaseSettings):
             raise ValueError("model_auth_mode is invalid")
         return value
 
-    def create_profile(self) -> LLMProfile:
+    def create_profile(self, *, probe_service: bool = True) -> LLMProfile:
+        """Build one profile snapshot.
+
+        ``probe_service=False`` builds it without touching the network. Callers
+        that only need to *show* what a request would look like must use it:
+        with a fixed key the probing path bills a real chat completion, and with
+        per-user PATs there is no credential available outside a request.
+        """
         provider_list = [
             provider.strip()
             for provider in self.provider_order.split(",")
             if provider.strip()
         ]
-        if self.model.lower() == "auto":
+        if self.model.lower() == "auto" and probe_service:
             self.model = self._resolve_auto_model()
-        backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
+        backend = self.llm_backend
+        if not backend and probe_service:
+            backend = detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
         # Gateway mode is authenticated with a user PAT at request time. Profile
         # creation has no session/user context, so probing chat completions here
         # would send an unauthenticated model request and bypass that policy.
-        if not self.gateway_mode and not verify_tool_call(
-            self.base_url, self.model, self.api_key
+        if (
+            probe_service
+            and not self.gateway_mode
+            and not verify_tool_call(self.base_url, self.model, self.api_key)
         ):
             logger.error(
                 "Model '%s' at '%s' produces invalid tool call JSON — "
@@ -564,18 +720,23 @@ class EngineConfig(BaseSettings):
             )
         from .app_identity import build_app_identity_headers
 
+        extra_headers = build_app_identity_headers()
+        extra_headers.update(self.provider_headers)
+
         context_window = self._resolve_context_window(
             model=self.model,
             base_url=self.base_url,
             api_key=self.api_key,
+            probe_service=probe_service,
         )
         context_window_source = self._resolve_context_window_source(context_window)
         return LLMProfile(
             model=self.model,
+            config_id=self.model_config_id or self.model,
             api_base=self.base_url,
             api_key=self.api_key,
             model_auth_mode=self.effective_model_auth_mode,
-            extra_headers=build_app_identity_headers(),
+            extra_headers=extra_headers,
             drop_params=self.drop_params,
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,
@@ -586,27 +747,55 @@ class EngineConfig(BaseSettings):
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
             request_timeout_seconds=self.llm_request_timeout_seconds,
+            **self._request_param_fields(),
         )
 
-    def fast_profile(self) -> LLMProfile:
-        if not self.fast_model:
-            return self.create_profile()
+    def _request_param_fields(self) -> dict[str, Any]:
+        """Runtime-editable request parameters shared by every profile."""
+        return {
+            "dialect": self.dialect,
+            "reasoning_level": self.reasoning_level,
+            "reasoning_effort_map": dict(self.reasoning_effort_map),
+            "supports_developer_role": self.supports_developer_role,
+            "supports_reasoning_effort": self.supports_reasoning_effort,
+            "supports_stream_usage": self.supports_stream_usage,
+            "max_tokens": self.max_tokens or None,
+            "max_tokens_field": self.max_tokens_field,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "send_tool_choice": self.send_tool_choice,
+            "tool_choice": self.tool_choice,
+            "extra_body": dict(self.extra_body),
+        }
 
-        base_profile = self.create_profile()
+    def fast_profile(self, *, probe_service: bool = True) -> LLMProfile:
+        if not self.fast_model:
+            return self.create_profile(probe_service=probe_service)
+
+        base_profile = self.create_profile(probe_service=probe_service)
         fast_base = self.fast_base_url or self.base_url
         backend = base_profile.backend if fast_base == self.base_url else ""
         context_window = self._resolve_context_window(
             model=self.fast_model,
             base_url=fast_base,
             api_key=self.fast_api_key or self.api_key,
+            probe_service=probe_service,
         )
         context_window_source = self._resolve_context_window_source(context_window)
         fast_api_key = self.fast_api_key or self.api_key
         fast_auth_mode = (
             "fixed_key" if self.fast_api_key.strip() else base_profile.model_auth_mode
         )
+        # 主模型的方言、token 字段、采样与 extra_body 是模型级配置，只有
+        # 快速模型与主模型同名同端点时才可继承；否则交给 LLMProfile 默认值
+        # 按快速模型自动解析，避免把 DeepSeek 专属参数发给 Qwen 这类错配。
+        same_target = self.fast_model == self.model and fast_base == self.base_url
+        request_params: dict[str, Any] = (
+            {**self._request_param_fields(), "reasoning_level": ""} if same_target else {}
+        )
         return LLMProfile(
             model=self.fast_model,
+            config_id=self.fast_model,
             api_base=fast_base,
             api_key=fast_api_key,
             model_auth_mode=fast_auth_mode,
@@ -621,6 +810,7 @@ class EngineConfig(BaseSettings):
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
             request_timeout_seconds=self.llm_request_timeout_seconds,
+            **request_params,
         )
 
     def _resolve_context_window_source(self, resolved_context_window: int) -> str:
@@ -636,9 +826,12 @@ class EngineConfig(BaseSettings):
         model: str,
         base_url: str,
         api_key: str,
+        probe_service: bool = True,
     ) -> int:
         if self.context_window > 0:
             return self.context_window
+        if not probe_service:
+            return 0
         try:
             from .model_capabilities import fetch_model_capabilities
 

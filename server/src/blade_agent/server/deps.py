@@ -54,6 +54,7 @@ from .model_catalog import (
 )
 from .runtime_model_config import (
     RuntimeModelSettingsStore,
+    mark_runtime_model_unhealthy,
     merge_model_config,
 )
 from .sdk_authorization import SdkAuthorizationStore
@@ -243,7 +244,12 @@ def init_deps(
     config = merge_model_config(
         model_settings.service_config,
         {
-            "model": default_model or model_settings.service_config.model,
+            "model": (
+                default_catalog_item.wire_model
+                if default_catalog_item is not None
+                else model_settings.service_config.model
+            ),
+            "model_config_id": default_model,
             "context_window": (
                 default_catalog_item.context_window
                 if default_catalog_item is not None
@@ -268,8 +274,34 @@ def init_deps(
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
+    from .model_runtime import apply_runtime_model_settings
+
+    apply_runtime_model_settings(engine, model_settings, catalog)
+    model_health_lock = threading.Lock()
+
+    async def _quarantine_empty_response_model(profile: Any, error: Exception) -> None:
+        route_id = (getattr(profile, "config_id", "") or profile.model).strip()
+
+        def persist() -> None:
+            with model_health_lock:
+                current = runtime_model_config_store.load_settings(startup_config)
+                updated = mark_runtime_model_unhealthy(current, route_id, str(error))
+                if updated is current:
+                    return
+                runtime_model_config_store.save_settings(updated)
+                # current_user Provider 的目录按会话凭据隔离；故障回调没有
+                # session PAT，不能用匿名目录重建整个 Engine，否则会误删
+                # 其他用户可见模型。公共目录接口会立即从持久化状态排除
+                # 此模型，后续带身份的正常路径再安全重建运行时配置。
+                logger.warning(
+                    "model quarantined after repeated empty responses: route_id=%s",
+                    route_id,
+                )
+
+        await asyncio.to_thread(persist)
+
+    engine.set_model_runtime_failure_callback(_quarantine_empty_response_model)
     mark_stage("engine_construct")
-    engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
@@ -390,16 +422,28 @@ def get_startup_model_config() -> EngineConfig:
     return _startup_model_config
 
 
-def validate_model_selection(model_id: str) -> str:
-    """Validate a newly selected model against the effective catalog."""
+def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
+    """Validate a newly selected model against the effective catalog.
+
+    按用户令牌鉴权的 Provider 目录因人而异：带上调用者身份读取自己的
+    目录快照，否则选择器里能看到的模型会在这里被匿名目录误判为不可用。
+    """
     selected = model_id.strip()
     settings = get_runtime_model_config_store().load_settings(
         get_startup_model_config()
     )
-    catalog = get_model_catalog_service().get(settings)
-    get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
-    if not selected or catalog.get(selected) is None:
+    user_auth: tuple[str, dict[str, str]] | None = None
+    if user_id:
+        pat = get_user_model_pat(user_id) or ""
+        if pat:
+            user_auth = (pat, {"X-User-ID": user_id})
+    catalog = get_model_catalog_service().get(settings, user_auth=user_auth)
+    selected_item = catalog.get(selected)
+    if not selected or selected_item is None or not selected_item.chat_available:
         raise ValueError(f"模型“{selected or model_id}”当前不可用，请重新选择")
+    # current_user Provider 的模型能力来自调用者自己的目录。选择通过后立即将同一份
+    # 目录结论应用到运行时，避免后续按匿名 Provider 基线重建 profile 而丢失图片能力。
+    get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
     return selected
 
 

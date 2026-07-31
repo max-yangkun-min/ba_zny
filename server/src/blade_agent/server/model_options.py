@@ -13,6 +13,8 @@ class ModelOption:
     inputModalities: list[str] = field(default_factory=lambda: ["text"])
     supportsImage: bool = False
     thinkingAvailable: bool = False
+    reasoningLevels: list[str] = field(default_factory=list)
+    defaultReasoningLevel: str = ""
 
 
 def parse_model_aliases(raw: str | None = None) -> dict[str, str]:
@@ -40,9 +42,15 @@ def build_model_options(
     modalities_by_id = input_modalities_by_id or {}
     options: list[ModelOption] = []
     for model_id in model_ids:
-        modalities = modalities_by_id.get(model_id) or ["text"]
+        # 缺少能力字段时兼容旧服务并默认文本；显式空数组则表示没有
+        # 输入能力，不能再被伪装成文本模型。
+        modalities = (
+            list(modalities_by_id[model_id])
+            if model_id in modalities_by_id
+            else ["text"]
+        )
         if not supports_vision:
-            modalities = [modality for modality in modalities if modality != "image"] or ["text"]
+            modalities = [modality for modality in modalities if modality != "image"]
         options.append(
             ModelOption(
                 id=model_id,

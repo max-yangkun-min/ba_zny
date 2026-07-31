@@ -37,3 +37,33 @@ def test_find_cut_point_raises_when_history_too_short() -> None:
     ]
     with pytest.raises(CompactionSkipped):
         find_cut_point(messages, CompactionConfig())
+
+
+def test_cut_point_never_orphans_a_tool_call() -> None:
+    """截断是孤儿 tool_call 的常见来源；切点必须落在完整轮次边界上。"""
+    from blade_agent.host.llm.repair import validate_invariants
+
+    messages = [
+        {"role": "user", "content": "A" * 18_000},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "Bash", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "B" * 18_000},
+        {"role": "user", "content": "C" * 18_000},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c2", "type": "function", "function": {"name": "Bash", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c2", "content": "D" * 18_000},
+    ]
+
+    cut = find_cut_point(messages, CompactionConfig(ratio=0.75, context_window=80_000))
+
+    assert validate_invariants(messages[cut.keep_from_index :]) == []

@@ -151,7 +151,7 @@ class Engine(
 
         profile = self._initialize_model_config(config)
         self._session_manager = session_manager or SessionManager(
-            self._workspace, default_model=profile.model
+            self._workspace, default_model=profile.config_id or profile.model
         )
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")

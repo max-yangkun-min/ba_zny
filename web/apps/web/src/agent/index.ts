@@ -23,8 +23,24 @@ export * as memoriesApi from "./api/memories"
 export * as gisApi from "./api/gis-api"
 export * as modelsApi from "./api/models"
 export * as modelConfigApi from "./api/model-config"
+export {
+  applyModelProbeSuite,
+  createModelProbeRun,
+  dryRunModelRequest,
+  getModelProbeRun,
+  runModelProbeSuite,
+} from "./api/model-config"
 export type {
+  ApplyProbeRequest,
   ContextWindowDetectionResult,
+  DialectMatchedBy,
+  DialectOption,
+  DryRunResult,
+  ProbeReport,
+  ProbeResult,
+  ProbeRun,
+  ProbeRunStatus,
+  ProbeStatus,
   ModelCandidatesRequest,
   ModelCandidatesResult,
   ModelConfigProbe,
@@ -34,10 +50,12 @@ export type {
   RuntimeModelConfigCollection,
   RuntimeModelDetails,
   RuntimeModelService,
+  RuntimeProviderConfig,
   ThinkingRequestFormat,
   UpdateModelDetails,
   UpdateRuntimeModelService,
   UpdateRuntimeModelConfig,
+  UpdateRuntimeProvider,
 } from "./api/model-config"
 export type {
   Memory,
@@ -105,7 +123,11 @@ export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useCheckSolutionFile } from "./hooks/use-check-solution-file"
 export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
 export { useInputHistory } from "./hooks/use-input-history"
-export { useModelConfig, usePreferredModel, useThinkingPreference } from "./hooks/use-model-preferences"
+export {
+  useModelConfig,
+  usePreferredModel,
+  useReasoningLevelPreference,
+} from "./hooks/use-model-preferences"
 export { useResolvedModel } from "./hooks/use-resolved-model"
 export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
@@ -184,7 +206,14 @@ export { resourceBridgeDispatch } from "./lib/resource-bridge"
 export type { ResourceBridgeAction, ResourceBridgeDispatchParams } from "./lib/resource-bridge"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
-export { ChatInput, ChatView, MessageList, SkillStatusBar, ThinkingToggle, PlanningToggle } from "./components/chat"
+export {
+  ChatInput,
+  ChatView,
+  MessageList,
+  SkillStatusBar,
+  ReasoningModeSelect,
+  PlanningToggle,
+} from "./components/chat"
 export type { ChatSendOptions } from "./components/chat"
 export { ModelSelector } from "./components/model/ModelSelector"
 export { FileSizeLimitDialog } from "./components/chat/FileSizeLimitDialog"

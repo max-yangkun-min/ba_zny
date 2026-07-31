@@ -23,7 +23,7 @@ export function PlanningToggle({ enabled, onChange, disabled }: PlanningTogglePr
         规划模式
       </span>
       <span className="flex items-center gap-2">
-        <span className="text-[10px] text-[hsl(var(--muted-foreground))]">{enabled ? "开" : "关"}</span>
+        <span className="text-[hsl(var(--muted-foreground))]">{enabled ? "开" : "关"}</span>
         <span
           className={`flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
             enabled ? "justify-end bg-[hsl(var(--primary))]" : "justify-start bg-[hsl(var(--muted))]"
