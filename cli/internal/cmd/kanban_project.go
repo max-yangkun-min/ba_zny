@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
@@ -21,6 +22,14 @@ type kanbanProject struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
+type kanbanMember struct {
+	UserID      string `json:"user_id"`
+	Role        string `json:"role"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	AddedAt     string `json:"added_at"`
+}
+
 func newKanbanProjectCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "project",
@@ -28,7 +37,81 @@ func newKanbanProjectCmd() *cobra.Command {
 	}
 	c.AddCommand(newKanbanProjectGetCmd())
 	c.AddCommand(newKanbanProjectCurrentCmd())
+	c.AddCommand(newKanbanProjectMembersCmd())
 	return c
+}
+
+// resolveProjectID returns the flag value when set, otherwise derives the
+// project from the current session so the agent can just ask "who is on this
+// project" without threading an id.
+func resolveProjectID(projectID string) (string, error) {
+	if strings.TrimSpace(projectID) != "" {
+		return requireProjectID(projectID)
+	}
+	sessionID, err := currentSessionID()
+	if err != nil {
+		return "", err
+	}
+	cli, err := newClient()
+	if err != nil {
+		return "", err
+	}
+	var project kanbanProject
+	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d", project.ID), nil
+}
+
+func newKanbanProjectMembersCmd() *cobra.Command {
+	var projectID string
+	c := &cobra.Command{
+		Use:   "members [--project-id <id>]",
+		Short: "列出项目成员（可作为 kanban create --human 的合法用户名）",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			resolvedID, err := resolveProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var members []kanbanMember
+			if err := cli.Get(kanbanMembersPath(resolvedID), nil, &members); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), members, renderKanbanMembers)
+		},
+	}
+	c.Flags().StringVar(&projectID, "project-id", "", "项目 ID（不填则用当前会话所在项目）")
+	return c
+}
+
+func kanbanMembersPath(projectID string) string {
+	return "/api/agent-board/projects/" + pathEscape(projectID) + "/members"
+}
+
+func renderKanbanMembers(data any) string {
+	members, ok := data.([]kanbanMember)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	// docker ps 风格：带表头的对齐表格。中文双宽，故把 DISPLAY NAME（可含中文）
+	// 放最后一列，前面纯 ASCII 列能对齐；username 是指派 handle，display 是显示名。
+	tw := tabwriter.NewWriter(&b, 0, 2, 3, ' ', 0)
+	fmt.Fprintln(tw, "USERNAME\tROLE\tDISPLAY NAME")
+	for _, m := range members {
+		display := strings.TrimSpace(m.DisplayName)
+		if display == "" {
+			display = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", m.Username, m.Role, display)
+	}
+	tw.Flush()
+	return b.String()
 }
 
 func newKanbanProjectGetCmd() *cobra.Command {

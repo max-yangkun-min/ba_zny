@@ -25,14 +25,14 @@ def register_agent_board_socket_handlers(
     sio: socketio.AsyncServer,
     validate_socket_payload: ValidateSocketPayload,
 ) -> None:
-    async def require_project_owner(sid: str, project_id: int) -> str | None:
+    async def require_project_member(sid: str, project_id: int) -> str | None:
         socket_session = await sio.get_session(sid)
         if not isinstance(socket_session, dict):
             return None
         user_id = socket_session.get("user_id")
         if not isinstance(user_id, str):
             return None
-        project = get_agent_board_store().get_for_user(project_id, user_id)
+        project = get_agent_board_store().get_for_member(project_id, user_id)
         return user_id if project is not None else None
 
     @sio.on("agent-board:project:subscribe")  # type: ignore[misc]
@@ -44,7 +44,7 @@ def register_agent_board_socket_handlers(
         )
         if payload is None:
             return None
-        if await require_project_owner(sid, payload.project_id) is None:
+        if await require_project_member(sid, payload.project_id) is None:
             await sio.emit(
                 "system:error",
                 {

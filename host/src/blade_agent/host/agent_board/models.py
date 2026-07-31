@@ -58,6 +58,17 @@ class AgentBoardProject:
     is_favorite: bool = False
 
 
+@dataclass
+class AgentBoardProjectMember:
+    id: int
+    project_id: int
+    user_id: str
+    role: str  # "owner" | "member"
+    is_favorite: bool
+    added_by: str | None
+    added_at: str
+
+
 @dataclass(frozen=True)
 class AgentBoardProjectRuntime:
     project_id: int
@@ -143,3 +154,4 @@ class AgentBoardTask:
     updated_at: str
     execution_json: str = "{}"
     active_run_id: int | None = None
+    assignee_user_id: str | None = None

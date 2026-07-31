@@ -3,6 +3,7 @@ import {
   apiFetchResponse,
   getSocket,
   sessionsApi,
+  useAuthStore,
   useChatStore,
   useSessionStore,
 } from "@/agent"
@@ -20,6 +21,7 @@ import {
   Kanban,
   List,
   Loader2,
+  Maximize2,
   Plus,
   RefreshCw,
   Send,
@@ -67,6 +69,9 @@ interface AgentBoardBoardTask {
   status: ProgressLaneKey
   assignee_type: AssigneeType
   assignee_name: string
+  assignee_display_name?: string | null
+  assignee_user_id: string | null
+  origin_session_id: string | null
   agent_config_id: number | null
   session_id: string | null
   solution_id: string | null
@@ -192,10 +197,28 @@ function displayAssigneeName(name: string): string {
   return name
 }
 
+// 卡片上展示 assignee：用户任务优先显示 display_name（可中文），否则回退到
+// assignee_name(username)；智能体任务走 displayAssigneeName 的角色名映射。
+function taskAssigneeLabel(task: AgentBoardBoardTask): string {
+  if (task.assignee_type === "user" && task.assignee_display_name?.trim()) {
+    return task.assignee_display_name.trim()
+  }
+  return displayAssigneeName(task.assignee_name)
+}
+
 // 卡片标题优先展示智能体意图（session:updated 推送 + 列表接口的 session_intent），
 // 没有意图时回退到任务标题
 function taskDisplayTitle(task: AgentBoardBoardTask) {
   return task.session_intent?.trim() || task.title
+}
+
+function buildTaskChatDraft(task: AgentBoardBoardTask): string {
+  const lines = [`请处理看板任务 #${task.id}：${task.title.trim()}`]
+  const description = task.description.trim()
+  if (description) {
+    lines.push("", "任务内容：", description)
+  }
+  return lines.join("\n")
 }
 
 function getTaskTextOutputs(task: AgentBoardBoardTask | null | undefined) {
@@ -401,6 +424,21 @@ async function createBoardTask(
   return resp.json()
 }
 
+async function startBoardTask(
+  projectId: string,
+  taskId: number,
+): Promise<{ session_id: string }> {
+  const resp = await apiFetchResponse(
+    `${API}/projects/${projectId}/board-tasks/${taskId}/start`,
+    { method: "POST" },
+  )
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({ detail: "发起任务失败" }))
+    throw new Error(body.detail ?? "发起任务失败")
+  }
+  return resp.json()
+}
+
 async function updateBoardTask(
   projectId: string,
   taskId: number,
@@ -539,14 +577,47 @@ export function AgentBoardPanel({
   initialView = "board",
   routeBase,
   surface = "card",
+  currentSessionId = null,
+  mineOnly = false,
+  externalDialogTaskId = null,
+  onExternalDialogClose,
+  hideViewToggle = false,
+  hideHeader = false,
+  listChronological = false,
 }: {
   projectId: string
   project: AgentBoardProjectBoardProject | null
   variant?: BoardVariant
   initialTaskId?: number | null
   initialView?: "board" | "list"
+  // columns 变体：隐藏内部「看板/列表」切换（外层 tab 已固定视图）。
+  hideViewToggle?: boolean
+  // columns 变体：隐藏自带的头部条（外层已有 tab 栏时避免双 header）。
+  hideHeader?: boolean
+  // 列表视图：按创建时间倒序平铺（时间线），而非按状态列分组。
+  listChronological?: boolean
   routeBase?: string
   surface?: "card" | "embedded"
+  /**
+   * External-driven modal dialog: when set, the panel renders ONLY the task
+   * detail dialog (modal overlay) for this task and nothing else — used by the
+   * task tree to reuse this dialog on node click. Closing calls
+   * ``onExternalDialogClose`` so the caller can unmount / clear its state.
+   */
+  externalDialogTaskId?: number | null
+  onExternalDialogClose?: () => void
+  /**
+   * When set (compact variant), the panel only shows tasks derived from this
+   * session (``origin_session_id === currentSessionId``). Multi-user boards
+   * can grow large; the right-side panel stays scoped to the active session,
+   * while the full picture opens via the header icon.
+   */
+  currentSessionId?: string | null
+  /**
+   * Compact variant only: show all tasks assigned to the current user (any
+   * status), ignoring session scope. Used by the「指派给我」right-panel tab.
+   */
+  mineOnly?: boolean
 }) {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
@@ -559,7 +630,9 @@ export function AgentBoardPanel({
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
-  const [startingTaskId] = useState<number | null>(null)
+  const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
+  const [myTasksOnly, setMyTasksOnly] = useState(false)
+  const currentUserId = useAuthStore((s) => s.user?.id)
   const [commentInput, setCommentInput] = useState("")
   const [fullView, setFullView] = useState<"board" | "list">(initialView)
   const [visibleStatuses, setVisibleStatuses] = useState<Set<ProgressLaneKey>>(
@@ -700,13 +773,52 @@ export function AgentBoardPanel({
     }
     return assigneeOptions.find((item) => item.type === "user" && item.name === selectedHuman) ?? null
   }, [assigneeOptions, assigneeType, selectedAgentId, selectedHuman])
+  const myPendingCount = useMemo(
+    () =>
+      tasks.filter(
+        (item) =>
+          item.assignee_type === "user" &&
+          item.assignee_user_id != null &&
+          item.assignee_user_id === currentUserId &&
+          !item.session_id,
+      ).length,
+    [tasks, currentUserId],
+  )
   const filteredTasks = useMemo(
-    () => tasks.filter((item) => visibleStatuses.has(item.status)),
-    [tasks, visibleStatuses],
+    () =>
+      tasks.filter((item) => {
+        if (!visibleStatuses.has(item.status)) return false
+        if (myTasksOnly && item.assignee_user_id !== currentUserId) return false
+        return true
+      }),
+    [tasks, visibleStatuses, myTasksOnly, currentUserId],
   )
   const activeFilterCount = BOARD_COLUMNS.filter((column) =>
     column.statuses.some((status) => visibleStatuses.has(status)),
   ).length
+
+  const handleStartTask = useCallback(
+    async (task: AgentBoardBoardTask) => {
+      if (startingTaskId != null) return
+      setStartingTaskId(task.id)
+      setActionError("")
+      try {
+        const { session_id } = await startBoardTask(projectId, task.id)
+        // 整页跳转（等于触发一次刷新）：新会话页所有状态都从服务端重新拉，
+        // 避免 SPA 导航下 session store / 列表缓存未同步导致的"页面不对、要手动刷新"。
+        const params = new URLSearchParams({
+          focus: "start",
+          draft: buildTaskChatDraft(task),
+        })
+        window.location.href = `/p/${projectId}/chat/${session_id}?${params.toString()}`
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "发起任务失败")
+      } finally {
+        setStartingTaskId(null)
+      }
+    },
+    [startingTaskId, projectId],
+  )
 
   const boardColumns = useMemo(
     () =>
@@ -877,6 +989,9 @@ export function AgentBoardPanel({
   }, [initialView])
 
   useEffect(() => {
+    // 仅 URL 驱动（有 routeBase）时才按 initialTaskId 同步弹层；无 routeBase
+    // 时弹层由点击手动管理，不能在这里强制关闭，否则点卡片开的弹层会被立刻关掉。
+    if (!routeBase) return
     if (!initialTaskId || tasks.length === 0) {
       if (!initialTaskId && dialogState?.mode === "edit") {
         setDialogState(null)
@@ -887,7 +1002,7 @@ export function AgentBoardPanel({
     if (!task) return
     if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
     hydrateEditForm(task)
-  }, [dialogState, hydrateEditForm, initialTaskId, tasks])
+  }, [dialogState, hydrateEditForm, initialTaskId, tasks, routeBase])
 
   const handleCardClick = useCallback((task: AgentBoardBoardTask) => {
     if (routeBase) {
@@ -897,12 +1012,25 @@ export function AgentBoardPanel({
     hydrateEditForm(task)
   }, [hydrateEditForm, navigate, routeBase])
 
+  // 外部驱动的 modal 弹层：任务树点任务节点时打开该任务详情弹层（复用同一套 UI）。
+  useEffect(() => {
+    if (externalDialogTaskId == null || tasks.length === 0) return
+    const task = tasks.find((item) => item.id === externalDialogTaskId)
+    if (!task) return
+    if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
+    hydrateEditForm(task)
+  }, [externalDialogTaskId, tasks, dialogState, hydrateEditForm])
+
   const closeTaskDetail = useCallback(() => {
     setDialogState(null)
+    if (onExternalDialogClose) {
+      onExternalDialogClose()
+      return
+    }
     if (routeBase) {
       navigate(routeBase)
     }
-  }, [navigate, routeBase])
+  }, [navigate, routeBase, onExternalDialogClose])
 
   const updateFullView = useCallback(
     (view: "board" | "list") => {
@@ -1020,7 +1148,21 @@ export function AgentBoardPanel({
     (activeTaskCurrent.status === "todo" || activeTaskCurrent.status === "running")
   // 详情只读展示用任务的实时状态（智能体可能在后台推进），而非打开时捕获的 statusInput。
   const displayStatus = activeTaskCurrent?.status ?? activeStatus
-  const compactTasks = boardColumns.flatMap((column) =>
+  // Compact (right-side) panel is scoped to tasks derived from the active
+  // session; the full picture opens via the header icon. When no session is
+  // active, fall back to the full set so the panel is never mysteriously empty.
+  // mineOnly（「指派给我」tab）：忽略当前会话作用域，显示全项目里指派给我的
+  // 全部任务（不限状态/是否已发起）；否则按当前会话衍生过滤。
+  const mineActive = mineOnly
+  const compactColumns = boardColumns.map((column) => ({
+    ...column,
+    items: mineActive
+      ? column.items.filter((item) => item.assignee_user_id === currentUserId)
+      : currentSessionId
+        ? column.items.filter((item) => item.origin_session_id === currentSessionId)
+        : column.items,
+  }))
+  const compactTasks = compactColumns.flatMap((column) =>
     column.items.map((item) => ({
       item,
       runtime: taskRuntimeByTaskId[item.id] ?? null,
@@ -1031,7 +1173,7 @@ export function AgentBoardPanel({
 
   return (
     <>
-      {isRouteTaskDetail ? (
+      {externalDialogTaskId != null ? null : isRouteTaskDetail ? (
         !dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
             加载任务详情中...
@@ -1040,14 +1182,29 @@ export function AgentBoardPanel({
       ) : variant === "compact" ? (
         <div className="agent-board-compact flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
           <div className="shrink-0 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-            <div>
-              <div className="text-sm font-bold">任务进度</div>
-              <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
-                {tasks.length} 个任务
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold">{mineActive ? "指派给我" : "任务进度"}</div>
+                <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                  {mineActive
+                    ? `指派给我 ${compactTasks.length} 个`
+                    : currentSessionId
+                      ? `本对话衍生的 ${compactTasks.length} 个任务`
+                      : `${compactTasks.length} 个任务`}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => navigate(`/p/${projectId}/tasks`)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                title="查看项目全部任务"
+              >
+                <Maximize2 size={11} />
+                全部任务
+              </button>
             </div>
             <div className="mt-3 flex min-h-7 gap-1.5 overflow-x-auto pt-px pb-1">
-              {boardColumns.map((column) => (
+              {compactColumns.map((column) => (
                 <span
                   key={column.key}
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
@@ -1065,57 +1222,82 @@ export function AgentBoardPanel({
             ) : (
               <div className="space-y-2">
                 {compactTasks.map(({ item, runtime }) => (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    className="block w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-left shadow-sm transition-colors hover:bg-[hsl(var(--muted))]/35"
-                    onClick={() => void handleCardClick(item)}
+                    className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm"
                   >
-                    <div className="flex items-start gap-2">
-                      <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-                        #{item.id}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="line-clamp-2 text-[12.5px] font-semibold leading-5 text-[hsl(var(--foreground))]">
-                          {taskDisplayTitle(item)}
-                        </div>
-                        {item.description ? (
-                          <div className="mt-2 line-clamp-2 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
-                            {displayTaskText(item.description)}
+                    <button
+                      type="button"
+                      className="block w-full rounded-t-lg p-3 text-left transition-colors hover:bg-[hsl(var(--muted))]/35"
+                      onClick={() => void handleCardClick(item)}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                          #{item.id}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="line-clamp-2 text-[12.5px] font-semibold leading-5 text-[hsl(var(--foreground))]">
+                            {taskDisplayTitle(item)}
                           </div>
-                        ) : null}
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}
-                        style={getProgressStatusPillStyle(item.status)}
-                      >
-                        {PROGRESS_STATUS_LABEL[item.status]}
-                      </span>
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <AssigneeAvatar name={item.assignee_name || "未"} type={item.assignee_type} />
-                        <span className="max-w-[120px] truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-                          {displayAssigneeName(item.assignee_name) || "未分配"}
+                          {item.description ? (
+                            <div className="mt-2 line-clamp-2 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+                              {displayTaskText(item.description)}
+                            </div>
+                          ) : null}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}
+                          style={getProgressStatusPillStyle(item.status)}
+                        >
+                          {PROGRESS_STATUS_LABEL[item.status]}
                         </span>
                       </div>
-                      {runtime ? (
-                        <span className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border px-2 py-1 text-[10px] ${getRuntimeLineClass(runtime.kind)}`}>
-                          {runtime.kind === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
-                          <span className="truncate">{displayTaskText(runtime.text)}</span>
-                        </span>
-                      ) : item.session_id ? (
-                        <span className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-1.5 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-                          <ArrowUpRight size={11} />
-                          会话
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                          {item.assignee_type === "agent" ? "准备中" : "待处理"}
-                        </span>
-                      )}
-                    </div>
-                  </button>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <span className="max-w-[120px] truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                            {taskAssigneeLabel(item) || "未分配"}
+                          </span>
+                        </div>
+                        {runtime ? (
+                          <span className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border px-2 py-1 text-[10px] ${getRuntimeLineClass(runtime.kind)}`}>
+                            {runtime.kind === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
+                            <span className="truncate">{displayTaskText(runtime.text)}</span>
+                          </span>
+                        ) : item.session_id ? (
+                          <span className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-1.5 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+                            <ArrowUpRight size={11} />
+                            会话
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                            {item.assignee_type === "agent" ? "准备中" : "待发起"}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                    {item.assignee_type === "user" &&
+                    item.assignee_user_id === currentUserId &&
+                    !item.session_id &&
+                    item.status === "todo" ? (
+                      <div className="flex justify-end border-t border-[hsl(var(--border))] px-3 py-2">
+                        <button
+                          type="button"
+                          disabled={startingTaskId != null}
+                          onClick={() => void handleStartTask(item)}
+                          className="inline-flex items-center gap-1 rounded-[6px] border border-[#2f6df6]/30 bg-[#eaf1ff] px-2.5 py-1 text-[11px] font-medium text-[#2f6df6] transition-colors hover:bg-[#dbe7ff] disabled:opacity-50 dark:bg-[#16233d] dark:text-[#7da2ff]"
+                          title="这个任务指派给了你，点击发起会话开始处理"
+                        >
+                          {startingTaskId === item.id ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <ArrowUpRight size={12} />
+                          )}
+                          <span>{startingTaskId === item.id ? "启动中" : "开始"}</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 ))}
               </div>
             )}
@@ -1129,37 +1311,57 @@ export function AgentBoardPanel({
               : "flex h-[calc(100vh-180px)] min-h-0 flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]"
           }
         >
+          {hideHeader ? null : (
           <div className="flex h-12 shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-4">
-            <div className="inline-flex rounded-lg bg-[hsl(var(--muted))] p-0.5">
-              <button
-                type="button"
-                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium ${
-                  fullView === "board"
-                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-                }`}
-                onClick={() => updateFullView("board")}
-              >
-                <Kanban size={13} />
-                看板
-              </button>
-              <button
-                type="button"
-                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium ${
-                  fullView === "list"
-                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-                }`}
-                onClick={() => updateFullView("list")}
-              >
-                <List size={13} />
-                列表
-              </button>
-            </div>
+            {hideViewToggle ? null : (
+              <div className="inline-flex rounded-lg bg-[hsl(var(--muted))] p-0.5">
+                <button
+                  type="button"
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium ${
+                    fullView === "board"
+                      ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                      : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                  }`}
+                  onClick={() => updateFullView("board")}
+                >
+                  <Kanban size={13} />
+                  看板
+                </button>
+                <button
+                  type="button"
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium ${
+                    fullView === "list"
+                      ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                      : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                  }`}
+                  onClick={() => updateFullView("list")}
+                >
+                  <List size={13} />
+                  列表
+                </button>
+              </div>
+            )}
             <span className="text-xs text-[hsl(var(--muted-foreground))]">
               {filteredTasks.length} / {tasks.length} 个任务
             </span>
             <div className="flex-1" />
+            <button
+              type="button"
+              onClick={() => setMyTasksOnly((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs transition-colors ${
+                myTasksOnly
+                  ? "border-[#2f6df6]/40 bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]"
+                  : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              }`}
+              title="只看指派给我的任务"
+            >
+              我的待办
+              {myPendingCount > 0 ? (
+                <span className="rounded bg-[#2f6df6] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                  {myPendingCount}
+                </span>
+              ) : null}
+            </button>
             <Popover>
               <PopoverTrigger asChild>
                 <button
@@ -1234,16 +1436,17 @@ export function AgentBoardPanel({
               </PopoverContent>
             </Popover>
           </div>
+          )}
 
           {fullView === "list" ? (
             <div className="min-h-0 flex-1 overflow-auto">
               <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
+                  <div className="flex items-baseline gap-2">
                     <h2 className="text-[18px] font-extrabold tracking-normal text-[hsl(var(--foreground))]">
                       任务进度
                     </h2>
-                    <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
                       {filteredTasks.length} 个任务
                     </p>
                   </div>
@@ -1272,8 +1475,12 @@ export function AgentBoardPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {boardColumns.flatMap((column) =>
-                    column.items.map((item) => {
+                  {(listChronological
+                    ? [...filteredTasks].sort(
+                        (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+                      )
+                    : boardColumns.flatMap((column) => column.items)
+                  ).map((item) => {
                       const runtime = taskRuntimeByTaskId[item.id] ?? null
                       return (
                         <tr key={item.id} className="bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]/45">
@@ -1303,9 +1510,9 @@ export function AgentBoardPanel({
                           </td>
                           <td className="border-b border-[hsl(var(--border))] px-3 py-3.5 align-top">
                             <div className="flex min-w-0 items-center gap-2">
-                              <AssigneeAvatar name={item.assignee_name || "未"} type={item.assignee_type} />
+                              <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
                               <span className="truncate text-[12px] text-[hsl(var(--muted-foreground))]">
-                                {displayAssigneeName(item.assignee_name) || "未分配"}
+                                {taskAssigneeLabel(item) || "未分配"}
                               </span>
                             </div>
                           </td>
@@ -1318,15 +1525,14 @@ export function AgentBoardPanel({
                                 </span>
                               ) : (
                                 <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
-                                  {item.assignee_type === "agent" ? "待执行" : "待处理"}
+                                  不活跃
                                 </span>
                               )}
                             </div>
                           </td>
                         </tr>
                       )
-                    }),
-                  )}
+                    })}
                 </tbody>
               </table>
             </div>
@@ -1428,10 +1634,10 @@ export function AgentBoardPanel({
                           </span>
                         </div>
                         <div className="mt-2.5 flex items-center gap-1.5">
-                          <AssigneeAvatar name={item.assignee_name || "未"} type={item.assignee_type} />
-                          {item.assignee_name ? null : (
-                            <span className="text-[11.5px] text-[hsl(var(--muted-foreground))]">未分配</span>
-                          )}
+                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <span className="min-w-0 truncate text-[11.5px] text-[hsl(var(--muted-foreground))]">
+                            {taskAssigneeLabel(item) || "未分配"}
+                          </span>
                         </div>
                         {runtime ? (
                           <div
@@ -1464,6 +1670,22 @@ export function AgentBoardPanel({
                               <Loader2 size={12} className="animate-spin" />
                               <span>启动中</span>
                             </span>
+                          ) : item.assignee_type === "user" &&
+                            item.assignee_user_id === currentUserId &&
+                            item.status === "todo" ? (
+                            <button
+                              type="button"
+                              disabled={startingTaskId != null}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                void handleStartTask(item)
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[#2f6df6]/30 bg-[#eaf1ff] px-2 py-1 text-[10.5px] font-medium text-[#2f6df6] transition-colors hover:bg-[#dbe7ff] disabled:opacity-50 dark:bg-[#16233d] dark:text-[#7da2ff]"
+                              title="这个任务指派给了你，点击发起会话开始处理"
+                            >
+                              <ArrowUpRight size={10} />
+                              <span>开始</span>
+                            </button>
                           ) : (
                             <span />
                           )}

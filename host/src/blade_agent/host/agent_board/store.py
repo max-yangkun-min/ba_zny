@@ -13,29 +13,26 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from .. import db
-from ..db_models import AgentBoardAgentConfig as AgentBoardAgentConfigRow
 from ..db_models import AgentBoardProject as AgentBoardProjectRow
+from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
 from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
-from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
+from ._agent_config_store import AgentConfigStoreMixin
+from ._member_store import MemberStoreMixin
 from ._schema import ensure_sqlite_legacy_columns
+from ._task_event_store import TaskEventStoreMixin
 from ._task_run_store import (
     TASK_COLUMNS as _TASK_COLUMNS,
 )
-from ._task_run_store import (
-    TASK_EVENT_COLUMNS as _TASK_EVENT_COLUMNS,
-)
 from ._task_run_store import TaskRunStoreMixin, insert_queued_task_run
 from .models import (
-    AgentBoardAgentConfig,
     AgentBoardProject,
     AgentBoardProjectRuntime,
     AgentBoardSession,
     AgentBoardTask,
-    AgentBoardTaskEvent,
     AgentBoardTaskStatus,
 )
 
@@ -77,17 +74,13 @@ _SESSION_COLUMNS = (
     AgentBoardSessionRow.created_at,
 )
 
-_AGENT_CONFIG_COLUMNS = (
-    AgentBoardAgentConfigRow.id,
-    AgentBoardAgentConfigRow.project_id,
-    AgentBoardAgentConfigRow.agent_key,
-    AgentBoardAgentConfigRow.alias,
-    AgentBoardAgentConfigRow.solution_id,
-    AgentBoardAgentConfigRow.biz_role_id,
-    AgentBoardAgentConfigRow.sort_order,
-    AgentBoardAgentConfigRow.created_at,
-    AgentBoardAgentConfigRow.updated_at,
+# Project columns but with the per-viewer favorite flag taken from the member
+# row instead of the (legacy, per-project) project column.
+_PROJECT_COLUMNS_MEMBER_FAV = (
+    *_PROJECT_COLUMNS[:9],
+    AgentBoardProjectMemberRow.is_favorite,
 )
+
 
 def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
     return AgentBoardProject(
@@ -117,18 +110,6 @@ def _row_to_session(row) -> AgentBoardSession:  # noqa: ANN001
     )
 
 
-def _row_to_agent_config(row) -> AgentBoardAgentConfig:  # noqa: ANN001
-    return AgentBoardAgentConfig(
-        id=row[0],
-        project_id=row[1],
-        agent_key=row[2],
-        alias=row[3],
-        solution_id=row[4],
-        biz_role_id=row[5],
-        sort_order=row[6],
-        created_at=row[7],
-        updated_at=row[8],
-    )
 
 
 def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
@@ -149,29 +130,11 @@ def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
         active_run_id=row[13],
         created_at=row[14],
         updated_at=row[15],
+        assignee_user_id=row[16],
     )
 
 
-def _row_to_task_event(row) -> AgentBoardTaskEvent:  # noqa: ANN001
-    return AgentBoardTaskEvent(
-        id=row[0],
-        project_id=row[1],
-        task_id=row[2],
-        session_id=row[3],
-        source_id=row[4],
-        kind=row[5],
-        description=row[6],
-        err_msg=row[7],
-        actor=row[8],
-        payload_json=row[9],
-        created_at=row[10],
-        run_id=row[11],
-    )
 
-
-_DEFAULT_AGENTS = [
-    ("default", "默认智能体", "app-dev", "default", 0),
-]
 
 _UNSET = object()
 _DONE_AUTO_ARCHIVE_AFTER = timedelta(days=2)
@@ -187,7 +150,12 @@ def _parse_iso_datetime(value: str) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-class AgentBoardStore(TaskRunStoreMixin):
+class AgentBoardStore(
+    TaskRunStoreMixin,
+    MemberStoreMixin,
+    AgentConfigStoreMixin,
+    TaskEventStoreMixin,
+):
     """Project store for agent board. Shares the sessions DB (SQLite or PG)."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
@@ -208,6 +176,7 @@ class AgentBoardStore(TaskRunStoreMixin):
                 ensure_sqlite_legacy_columns(db_path)
         self._backfill_project_runtime_bindings()
         self._backfill_project_workspace_keys()
+        self._backfill_project_owner_members()
 
     def _backfill_project_runtime_bindings(self) -> None:
         """Give existing projects one durable binding, then stop inferring at runtime."""
@@ -295,6 +264,44 @@ class AgentBoardStore(TaskRunStoreMixin):
             )
             s.commit()
 
+    def _backfill_project_owner_members(self) -> None:
+        """Give every existing project an ``owner`` member row from its creator.
+
+        Idempotent: only projects lacking any member row get one, seeded from
+        ``project.user_id`` and carrying over the legacy per-project favorite
+        flag onto the owner's member row.
+        """
+        now = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(
+                    AgentBoardProjectRow.id,
+                    AgentBoardProjectRow.user_id,
+                    AgentBoardProjectRow.is_favorite,
+                ).where(
+                    ~sa.exists().where(
+                        AgentBoardProjectMemberRow.project_id
+                        == AgentBoardProjectRow.id
+                    )
+                )
+            ).all()
+            for project_id, user_id, is_favorite in rows:
+                s.execute(
+                    db.dialect_insert(s)(AgentBoardProjectMemberRow)
+                    .values(
+                        project_id=project_id,
+                        user_id=user_id,
+                        role="owner",
+                        is_favorite=bool(is_favorite),
+                        added_by=user_id,
+                        added_at=now,
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=["project_id", "user_id"]
+                    )
+                )
+            s.commit()
+
     def close(self) -> None:
         """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""
 
@@ -321,10 +328,14 @@ class AgentBoardStore(TaskRunStoreMixin):
     def list_favorites_for_user(self, user_id: str) -> list[AgentBoardProject]:
         with self._sessionmaker() as s:
             rows = s.execute(
-                sa.select(*_PROJECT_COLUMNS)
+                sa.select(*_PROJECT_COLUMNS_MEMBER_FAV)
+                .join(
+                    AgentBoardProjectMemberRow,
+                    AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
+                )
                 .where(
-                    AgentBoardProjectRow.user_id == user_id,
-                    AgentBoardProjectRow.is_favorite.is_(True),
+                    AgentBoardProjectMemberRow.user_id == user_id,
+                    AgentBoardProjectMemberRow.is_favorite.is_(True),
                 )
                 .order_by(
                     AgentBoardProjectRow.updated_at.desc(),
@@ -387,6 +398,42 @@ class AgentBoardStore(TaskRunStoreMixin):
             ).first()
         return _row_to_project(row) if row else None
 
+    # ── Members ─────────────────────────────────────────────────────────────
+
+    def list_for_member(self, user_id: str) -> list[AgentBoardProject]:
+        """Projects the user participates in (as owner or member)."""
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_PROJECT_COLUMNS_MEMBER_FAV)
+                .join(
+                    AgentBoardProjectMemberRow,
+                    AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
+                )
+                .where(AgentBoardProjectMemberRow.user_id == user_id)
+                .order_by(AgentBoardProjectRow.created_at.desc())
+            ).all()
+        return [_row_to_project(r) for r in rows]
+
+    def get_for_member(
+        self, project_id: int, user_id: str
+    ) -> AgentBoardProject | None:
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS_MEMBER_FAV)
+                .join(
+                    AgentBoardProjectMemberRow,
+                    AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
+                )
+                .where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectMemberRow.user_id == user_id,
+                )
+            ).first()
+        return _row_to_project(row) if row else None
+
+    # is_member / is_owner / list_members / add_member / remove_member and the
+    # pending-member stash live in MemberStoreMixin (_member_store.py).
+
     def create(
         self,
         user_id: str,
@@ -397,6 +444,7 @@ class AgentBoardStore(TaskRunStoreMixin):
         *,
         runtime_type: str = "sandbox",
         daemon_id: str | None = None,
+        member_user_ids: list[str] | None = None,
     ) -> AgentBoardProject:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -428,6 +476,33 @@ class AgentBoardStore(TaskRunStoreMixin):
                     bound_at=now,
                 )
             )
+            s.execute(
+                sa.insert(AgentBoardProjectMemberRow).values(
+                    project_id=project_id,
+                    user_id=user_id,
+                    role="owner",
+                    is_favorite=False,
+                    added_by=user_id,
+                    added_at=now,
+                )
+            )
+            for member_id in dict.fromkeys(member_user_ids or ()):
+                if member_id == user_id:
+                    continue
+                s.execute(
+                    db.dialect_insert(s)(AgentBoardProjectMemberRow)
+                    .values(
+                        project_id=project_id,
+                        user_id=member_id,
+                        role="member",
+                        is_favorite=False,
+                        added_by=user_id,
+                        added_at=now,
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=["project_id", "user_id"]
+                    )
+                )
             self.seed_default_agents(project_id, s)
             row = s.execute(
                 sa.select(*_PROJECT_COLUMNS).where(
@@ -439,39 +514,35 @@ class AgentBoardStore(TaskRunStoreMixin):
         assert row is not None
         return _row_to_project(row)
 
-    def update_for_user(
+    def update_fields(
         self,
         project_id: int,
-        user_id: str,
+        viewer_user_id: str,
         *,
         name: str | None = None,
         description: str | None = None,
     ) -> AgentBoardProject | None:
+        """Update editable project fields. Membership is enforced by the caller.
+
+        ``viewer_user_id`` only selects whose per-member favorite flag is
+        returned in the resulting projection, not who is allowed to edit.
+        """
         values: dict[str, str] = {}
         if name is not None:
             values["name"] = name
         if description is not None:
             values["description"] = description
         if not values:
-            return self.get_for_user(project_id, user_id)
+            return self.get_for_member(project_id, viewer_user_id)
         values["updated_at"] = _now_iso()
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(AgentBoardProjectRow)
-                .where(
-                    AgentBoardProjectRow.id == project_id,
-                    AgentBoardProjectRow.user_id == user_id,
-                )
+                .where(AgentBoardProjectRow.id == project_id)
                 .values(**values)
             )
-            row = s.execute(
-                sa.select(*_PROJECT_COLUMNS).where(
-                    AgentBoardProjectRow.id == project_id,
-                    AgentBoardProjectRow.user_id == user_id,
-                )
-            ).first()
             s.commit()
-        return _row_to_project(row) if row else None
+        return self.get_for_member(project_id, viewer_user_id)
 
     def get_runtime(self, project_id: int) -> AgentBoardProjectRuntime | None:
         with self._sessionmaker() as s:
@@ -506,19 +577,25 @@ class AgentBoardStore(TaskRunStoreMixin):
     def set_favorite_for_user(
         self, project_id: int, user_id: str, is_favorite: bool
     ) -> AgentBoardProject | None:
+        """Favorite is a per-member preference stored on the member row."""
         with self._lock, self._sessionmaker() as s:
             s.execute(
-                sa.update(AgentBoardProjectRow)
+                sa.update(AgentBoardProjectMemberRow)
                 .where(
-                    AgentBoardProjectRow.id == project_id,
-                    AgentBoardProjectRow.user_id == user_id,
+                    AgentBoardProjectMemberRow.project_id == project_id,
+                    AgentBoardProjectMemberRow.user_id == user_id,
                 )
                 .values(is_favorite=is_favorite)
             )
             row = s.execute(
-                sa.select(*_PROJECT_COLUMNS).where(
+                sa.select(*_PROJECT_COLUMNS_MEMBER_FAV)
+                .join(
+                    AgentBoardProjectMemberRow,
+                    AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
+                )
+                .where(
                     AgentBoardProjectRow.id == project_id,
-                    AgentBoardProjectRow.user_id == user_id,
+                    AgentBoardProjectMemberRow.user_id == user_id,
                 )
             ).first()
             s.commit()
@@ -574,168 +651,7 @@ class AgentBoardStore(TaskRunStoreMixin):
             s.commit()
         return db.rowcount(result) > 0
 
-    # ── Agent Configs ──────────────────────────────────────────────────────
-
-    def seed_default_agents(
-        self, project_id: int, s: Session
-    ) -> list[AgentBoardAgentConfig]:
-        now = _now_iso()
-        configs: list[AgentBoardAgentConfig] = []
-        for agent_key, alias, solution_id, biz_role_id, sort_order in _DEFAULT_AGENTS:
-            stmt = (
-                db.dialect_insert(s)(AgentBoardAgentConfigRow)
-                .values(
-                    project_id=project_id,
-                    agent_key=agent_key,
-                    alias=alias,
-                    solution_id=solution_id,
-                    biz_role_id=biz_role_id,
-                    sort_order=sort_order,
-                    created_at=now,
-                    updated_at=now,
-                )
-                .on_conflict_do_nothing(index_elements=["project_id", "agent_key"])
-                .returning(*_AGENT_CONFIG_COLUMNS)
-            )
-            row = s.execute(stmt).first()
-            if row is not None:
-                configs.append(_row_to_agent_config(row))
-        self._upgrade_default_agent_config(project_id, s)
-        return configs
-
-    def _upgrade_default_agent_config(self, project_id: int, s: Session) -> None:
-        now = _now_iso()
-        s.execute(
-            sa.update(AgentBoardAgentConfigRow)
-            .where(
-                AgentBoardAgentConfigRow.project_id == project_id,
-                AgentBoardAgentConfigRow.agent_key == "default",
-                sa.or_(
-                    AgentBoardAgentConfigRow.solution_id.is_(None),
-                    AgentBoardAgentConfigRow.solution_id == "",
-                ),
-                sa.or_(
-                    AgentBoardAgentConfigRow.biz_role_id.is_(None),
-                    AgentBoardAgentConfigRow.biz_role_id == "",
-                ),
-            )
-            .values(solution_id="app-dev", biz_role_id="default", updated_at=now)
-        )
-
-    def list_agent_configs(self, project_id: int) -> list[AgentBoardAgentConfig]:
-        # 带懒种子写副作用的"读"方法：按写方法对待（保留锁 + 可写事务）。
-        with self._lock, self._sessionmaker() as s:
-            self._upgrade_default_agent_config(project_id, s)
-            rows = s.execute(
-                sa.select(*_AGENT_CONFIG_COLUMNS)
-                .where(AgentBoardAgentConfigRow.project_id == project_id)
-                .order_by(
-                    AgentBoardAgentConfigRow.sort_order.asc(),
-                    AgentBoardAgentConfigRow.id.asc(),
-                )
-            ).all()
-            if rows:
-                s.commit()
-                return [_row_to_agent_config(r) for r in rows]
-            # Lazy seed for existing projects
-            configs = self.seed_default_agents(project_id, s)
-            s.commit()
-            return configs
-
-    def add_agent_config(
-        self,
-        project_id: int,
-        agent_key: str,
-        alias: str,
-        solution_id: str = "",
-        biz_role_id: str = "",
-        sort_order: int = 0,
-    ) -> AgentBoardAgentConfig:
-        now = _now_iso()
-        with self._lock, self._sessionmaker() as s:
-            row = s.execute(
-                sa.insert(AgentBoardAgentConfigRow)
-                .values(
-                    project_id=project_id,
-                    agent_key=agent_key,
-                    alias=alias,
-                    solution_id=solution_id,
-                    biz_role_id=biz_role_id,
-                    sort_order=sort_order,
-                    created_at=now,
-                    updated_at=now,
-                )
-                .returning(*_AGENT_CONFIG_COLUMNS)
-            ).first()
-            s.commit()
-        assert row is not None
-        return _row_to_agent_config(row)
-
-    def update_agent_config(
-        self,
-        config_id: int,
-        project_id: int,
-        *,
-        alias: str | None = None,
-        agent_key: str | None = None,
-        solution_id: str | None = None,
-        biz_role_id: str | None = None,
-        sort_order: int | None = None,
-    ) -> AgentBoardAgentConfig | None:
-        values: dict[str, str | int] = {}
-        if alias is not None:
-            values["alias"] = alias
-        if agent_key is not None:
-            values["agent_key"] = agent_key
-        if solution_id is not None:
-            values["solution_id"] = solution_id
-        if biz_role_id is not None:
-            values["biz_role_id"] = biz_role_id
-        if sort_order is not None:
-            values["sort_order"] = sort_order
-        if not values:
-            return self.get_agent_config(config_id, project_id)
-        values["updated_at"] = _now_iso()
-        with self._lock, self._sessionmaker() as s:
-            s.execute(
-                sa.update(AgentBoardAgentConfigRow)
-                .where(
-                    AgentBoardAgentConfigRow.id == config_id,
-                    AgentBoardAgentConfigRow.project_id == project_id,
-                )
-                .values(**values)
-            )
-            row = s.execute(
-                sa.select(*_AGENT_CONFIG_COLUMNS).where(
-                    AgentBoardAgentConfigRow.id == config_id,
-                    AgentBoardAgentConfigRow.project_id == project_id,
-                )
-            ).first()
-            s.commit()
-        return _row_to_agent_config(row) if row else None
-
-    def get_agent_config(
-        self, config_id: int, project_id: int
-    ) -> AgentBoardAgentConfig | None:
-        with self._sessionmaker() as s:
-            row = s.execute(
-                sa.select(*_AGENT_CONFIG_COLUMNS).where(
-                    AgentBoardAgentConfigRow.id == config_id,
-                    AgentBoardAgentConfigRow.project_id == project_id,
-                )
-            ).first()
-        return _row_to_agent_config(row) if row else None
-
-    def delete_agent_config(self, config_id: int, project_id: int) -> bool:
-        with self._lock, self._sessionmaker() as s:
-            result = s.execute(
-                sa.delete(AgentBoardAgentConfigRow).where(
-                    AgentBoardAgentConfigRow.id == config_id,
-                    AgentBoardAgentConfigRow.project_id == project_id,
-                )
-            )
-            s.commit()
-        return db.rowcount(result) > 0
+    # Agent configs live in AgentConfigStoreMixin (_agent_config_store.py).
 
     # ── Board Tasks ────────────────────────────────────────────────────────
 
@@ -790,6 +706,7 @@ class AgentBoardStore(TaskRunStoreMixin):
         assignee_type: str,
         assignee_name: str,
         agent_config_id: int | None = None,
+        assignee_user_id: str | None = None,
         session_id: str | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
@@ -810,6 +727,7 @@ class AgentBoardStore(TaskRunStoreMixin):
                     status=status,
                     assignee_type=assignee_type,
                     assignee_name=assignee_name,
+                    assignee_user_id=assignee_user_id,
                     agent_config_id=agent_config_id,
                     session_id=session_id,
                     solution_id=solution_id,
@@ -849,6 +767,7 @@ class AgentBoardStore(TaskRunStoreMixin):
         status: AgentBoardTaskStatus | object = _UNSET,
         assignee_type: str | object = _UNSET,
         assignee_name: str | object = _UNSET,
+        assignee_user_id: str | None | object = _UNSET,
         agent_config_id: int | None | object = _UNSET,
         session_id: str | None | object = _UNSET,
         solution_id: str | None | object = _UNSET,
@@ -865,6 +784,7 @@ class AgentBoardStore(TaskRunStoreMixin):
             ("status", status),
             ("assignee_type", assignee_type),
             ("assignee_name", assignee_name),
+            ("assignee_user_id", assignee_user_id),
             ("agent_config_id", agent_config_id),
             ("session_id", session_id),
             ("solution_id", solution_id),
@@ -945,87 +865,4 @@ class AgentBoardStore(TaskRunStoreMixin):
             s.commit()
         return db.rowcount(result) > 0
 
-    # ── Task Events ─────────────────────────────────────────────────────────
-
-    def add_task_event(
-        self,
-        *,
-        project_id: int,
-        task_id: int,
-        session_id: str,
-        source_id: str,
-        kind: str,
-        description: str,
-        err_msg: str = "",
-        payload_json: str = "",
-        actor: str | None = None,
-        created_at: str | None = None,
-        run_id: int | None = None,
-    ) -> AgentBoardTaskEvent | None:
-        timestamp = created_at or _now_iso()
-        event_actor = actor or ("user" if kind == "user_comment" else "agent")
-        with self._lock, self._sessionmaker() as s:
-            stmt = db.dialect_insert(s)(AgentBoardTaskEventRow).values(
-                project_id=project_id,
-                task_id=task_id,
-                session_id=session_id,
-                source_id=source_id,
-                kind=kind,
-                description=description,
-                err_msg=err_msg,
-                actor=event_actor,
-                payload_json=payload_json,
-                created_at=timestamp,
-                run_id=run_id,
-            )
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["task_id", "session_id", "source_id"],
-                set_={
-                    "kind": stmt.excluded.kind,
-                    "description": stmt.excluded.description,
-                    "err_msg": stmt.excluded.err_msg,
-                    "actor": stmt.excluded.actor,
-                    "payload_json": stmt.excluded.payload_json,
-                    "created_at": stmt.excluded.created_at,
-                    "run_id": stmt.excluded.run_id,
-                },
-            ).returning(*_TASK_EVENT_COLUMNS)
-            row = s.execute(stmt).first()
-            s.commit()
-        return _row_to_task_event(row) if row else None
-
-    def list_all_task_events(self, project_id: int) -> list[AgentBoardTaskEvent]:
-        with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(*_TASK_EVENT_COLUMNS)
-                .where(AgentBoardTaskEventRow.project_id == project_id)
-                .order_by(
-                    AgentBoardTaskEventRow.created_at.asc(),
-                    AgentBoardTaskEventRow.id.asc(),
-                )
-            ).all()
-        return [_row_to_task_event(row) for row in rows]
-
-    def list_task_events(
-        self,
-        project_id: int,
-        task_id: int,
-        *,
-        run_id: int | None | object = _UNSET,
-    ) -> list[AgentBoardTaskEvent]:
-        conditions = [
-            AgentBoardTaskEventRow.project_id == project_id,
-            AgentBoardTaskEventRow.task_id == task_id,
-        ]
-        if run_id is not _UNSET:
-            conditions.append(AgentBoardTaskEventRow.run_id == run_id)
-        with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(*_TASK_EVENT_COLUMNS)
-                .where(*conditions)
-                .order_by(
-                    AgentBoardTaskEventRow.created_at.asc(),
-                    AgentBoardTaskEventRow.id.asc(),
-                )
-            ).all()
-        return [_row_to_task_event(row) for row in rows]
+    # Task events live in TaskEventStoreMixin (_task_event_store.py).

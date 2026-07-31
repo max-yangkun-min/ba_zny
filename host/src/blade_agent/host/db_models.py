@@ -314,6 +314,58 @@ class AgentBoardProject(Base):
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
 
 
+class AgentBoardProjectMember(Base):
+    """Collaboration members of a software-factory project.
+
+    Membership is the read/write authorization unit. The creator is also a
+    member row with role="owner"; only the owner may delete the project or
+    remove members. All other capabilities are equal across members.
+    """
+
+    __tablename__ = "agent_board_project_member"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "project_id", "user_id", name="idx_agent_board_member_uniq"
+        ),
+        sa.Index("idx_agent_board_member_user", "user_id"),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    project_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = sa.Column(sa.Text, nullable=False)
+    role = sa.Column(sa.Text, nullable=False, server_default="member")  # owner | member
+    is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    added_by = sa.Column(sa.Text, nullable=True)
+    added_at = sa.Column(sa.Text, nullable=False)
+
+
+class AgentBoardPendingMember(Base):
+    """Collaborators chosen at hero-create time, before the project exists.
+
+    Software-factory projects are created lazily when the agent runs
+    ``blade project create`` (POST /projects/from-session). This table stashes
+    the invited collaborators against the originating session so that, at the
+    deterministic creation moment, they are applied to the new project. Rows
+    are consumed (deleted) on project creation.
+    """
+
+    __tablename__ = "agent_board_pending_member"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "session_id", "user_id", name="idx_agent_board_pending_member_uniq"
+        ),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    session_id = sa.Column(sa.Text, nullable=False, index=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
 class AgentBoardProjectRuntime(Base):
     """Immutable runtime binding owned by a software-factory project."""
 
@@ -394,6 +446,8 @@ class AgentBoardTask(Base):
     status = sa.Column(sa.Text, nullable=False, server_default="unassigned")
     assignee_type = sa.Column(sa.Text, nullable=False, server_default="user")
     assignee_name = sa.Column(sa.Text, nullable=False, server_default="")
+    # 弱关联：指派给用户时的结构化标识，仅供通知与"我的待办"提示，不作发起门禁
+    assignee_user_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
     agent_config_id = sa.Column(
         sa.Integer,
         sa.ForeignKey("agent_board_agent_config.id", ondelete="SET NULL"),

@@ -48,6 +48,8 @@ import {
   X,
 } from "lucide-react"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
+import { MemberPicker } from "./MemberPicker"
+import { useAuthStore } from "@/agent/stores/auth-store"
 import { WorkspaceImportDialog } from "./WorkspaceImportDialog"
 import {
   isHiddenProjectHistoryTurn,
@@ -74,11 +76,24 @@ interface AppDevProject {
   updated_at: string
   is_favorite: boolean
   initialization_session_id?: string
+  user_id?: string
+  owner_username?: string | null
+  owner_display_name?: string | null
 }
 
 interface AppDevTask {
   id: number
   status: "todo" | "running" | "review" | "done" | "archive"
+  assignee_user_id: string | null
+  origin_owner_user_id: string | null
+  session_id: string | null
+}
+
+interface AssignableUser {
+  id: string
+  username: string
+  display_name?: string | null
+  avatar_url: string | null
 }
 
 interface AppDevProjectSession {
@@ -139,6 +154,10 @@ function toProject(raw: unknown): AppDevProject | null {
     updated_at: toText(item.updated_at),
     is_favorite: item.is_favorite === true || item.is_favorite === 1,
     initialization_session_id: toText(item.initialization_session_id) || undefined,
+    user_id: toText(item.user_id) || undefined,
+    owner_username: typeof item.owner_username === "string" ? item.owner_username : null,
+    owner_display_name:
+      typeof item.owner_display_name === "string" ? item.owner_display_name : null,
   }
 }
 
@@ -157,6 +176,10 @@ function toTask(raw: unknown): AppDevTask | null {
       status === "archive"
         ? status
         : "todo",
+    assignee_user_id: typeof item.assignee_user_id === "string" ? item.assignee_user_id : null,
+    origin_owner_user_id:
+      typeof item.origin_owner_user_id === "string" ? item.origin_owner_user_id : null,
+    session_id: typeof item.session_id === "string" && item.session_id ? item.session_id : null,
   }
 }
 
@@ -192,6 +215,13 @@ async function fetchFactoryDrafts(): Promise<FactoryDraftSession[]> {
   return resp.json()
 }
 
+async function fetchAssignableUsers(): Promise<AssignableUser[]> {
+  const resp = await apiFetchResponse(`${API}/assignable-users`)
+  if (!resp.ok) return []
+  const data: unknown = await resp.json()
+  return Array.isArray(data) ? (data as AssignableUser[]) : []
+}
+
 async function createAppDevProject(
   payload: {
     name: string
@@ -200,6 +230,7 @@ async function createAppDevProject(
     auto_name?: boolean
     model?: string
     enable_thinking?: boolean
+    member_user_ids?: string[]
   },
   files?: File[],
   importZip?: File,
@@ -212,6 +243,9 @@ async function createAppDevProject(
   if (payload.model) formData.append("model", payload.model)
   if (payload.enable_thinking != null) {
     formData.append("enable_thinking", String(payload.enable_thinking))
+  }
+  if (payload.member_user_ids && payload.member_user_ids.length > 0) {
+    formData.append("member_user_ids", JSON.stringify(payload.member_user_ids))
   }
   if (files) {
     for (const file of files) {
@@ -641,7 +675,14 @@ export function AppDevPage() {
   const [importOpen, setImportOpen] = useState(false)
   const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
+  const [memberUserIds, setMemberUserIds] = useState<string[]>([])
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
+  const currentUserId = useAuthStore((s) => s.user?.id)
+  const assignableUsersQuery = useQuery({
+    queryKey: ["agent-board", "assignable-users"],
+    queryFn: fetchAssignableUsers,
+    staleTime: 60_000,
+  })
   const [uploadError, setUploadError] = useState("")
   const [submitError, setSubmitError] = useState("")
   const [isAwaitingUploadSelection, setIsAwaitingUploadSelection] = useState(false)
@@ -877,6 +918,7 @@ export function AppDevPage() {
   const resetCreateForm = useCallback(() => {
     setProjectNameInput("")
     setProjectRequirement("")
+    setMemberUserIds([])
     setUploadedFiles([])
     setUploadError("")
     setSubmitError("")
@@ -911,6 +953,7 @@ export function AppDevPage() {
           description: projectRequirement.trim(),
           create_mode: "blank",
           auto_name: !projectNameInput.trim(),
+          member_user_ids: memberUserIds,
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
       )
@@ -1387,6 +1430,7 @@ export function AppDevPage() {
                     project={project}
                     tasks={tasksByProjectId.get(project.id)}
                     accentClass={CARD_ACCENTS[index % CARD_ACCENTS.length]}
+                    currentUserId={currentUserId}
                     menuOpen={openMenuProjectId === project.id}
                     onOpen={() => openProjectHome(project.id)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
@@ -1435,6 +1479,10 @@ export function AppDevPage() {
         <CreateProjectDialog
           projectNameInput={projectNameInput}
           projectRequirement={projectRequirement}
+          assignableUsers={assignableUsersQuery.data ?? []}
+          currentUserId={currentUserId}
+          memberUserIds={memberUserIds}
+          onMembersChange={setMemberUserIds}
           uploadedFiles={uploadedFiles}
           uploadError={uploadError}
           submitError={submitError}
@@ -1582,15 +1630,27 @@ function SoftwareFactoryTemplateCenter({
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const [workspaceImportMode, setWorkspaceImportMode] = useState<"local" | "git" | null>(null)
+  const heroCurrentUserId = useAuthStore((s) => s.user?.id)
   const preparedTargetRef = useRef<{
     sessionId: string
   } | null>(null)
+  // 「等待我处理」= 我派发、回到待确认的任务（origin 会话属于我 + review）
+  // ＋ 指派给我、尚未发起的任务（assignee 是我 + todo + 无会话），按登录用户绑定。
   const reviewProjects = projects
-    .map((project) => ({
-      project,
-      reviewCount: tasksByProjectId.get(project.id)?.filter((task) => task.status === "review").length ?? 0,
-    }))
-    .filter((item) => item.reviewCount > 0)
+    .map((project) => {
+      const projectTasks = tasksByProjectId.get(project.id) ?? []
+      const reviewCount = projectTasks.filter(
+        (task) => task.status === "review" && task.origin_owner_user_id === heroCurrentUserId,
+      ).length
+      const pendingStartCount = projectTasks.filter(
+        (task) =>
+          task.status === "todo" &&
+          task.assignee_user_id === heroCurrentUserId &&
+          !task.session_id,
+      ).length
+      return { project, reviewCount, pendingStartCount }
+    })
+    .filter((item) => item.reviewCount + item.pendingStartCount > 0)
   const recentProjects = [...projects].sort(
     (a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at),
   )
@@ -1709,7 +1769,7 @@ function SoftwareFactoryTemplateCenter({
           />
         </div>
 
-        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
+        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -1800,29 +1860,36 @@ function SoftwareFactoryTemplateCenter({
           </div>
           {reviewProjects.length > 0 ? (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {reviewProjects.slice(0, 3).map(({ project, reviewCount: projectReviewCount }) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  onClick={() => navigate(`/p/${project.id}/tasks?view=list`)}
-                  className="group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
-                >
-                  <span className="flex w-full items-start gap-3">
-                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/10">
-                      <CalendarClock size={17} />
-                    </span>
-                    <span className="min-w-0 flex-1 pt-0.5">
-                      <span className="block truncate text-sm font-semibold text-foreground">{project.name}</span>
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        有 {projectReviewCount} 项内容等待确认
+              {reviewProjects
+                .slice(0, 3)
+                .map(({ project, reviewCount: projectReviewCount, pendingStartCount }) => {
+                  const summaryParts: string[] = []
+                  if (projectReviewCount > 0) summaryParts.push(`${projectReviewCount} 项待确认`)
+                  if (pendingStartCount > 0) summaryParts.push(`${pendingStartCount} 项待发起`)
+                  return (
+                    <button
+                      key={project.id}
+                      type="button"
+                      onClick={() => navigate(`/p/${project.id}/tasks/my-todos`)}
+                      className="group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                    >
+                      <span className="flex w-full items-start gap-3">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/10">
+                          <CalendarClock size={17} />
+                        </span>
+                        <span className="min-w-0 flex-1 pt-0.5">
+                          <span className="block truncate text-sm font-semibold text-foreground">{project.name}</span>
+                          <span className="mt-1 block text-xs text-muted-foreground">
+                            {summaryParts.join(" · ")}
+                          </span>
+                        </span>
                       </span>
-                    </span>
-                  </span>
-                  <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-semibold text-[#2f6df6]">
-                    去处理 <ChevronRight size={14} />
-                  </span>
-                </button>
-              ))}
+                      <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-semibold text-[#2f6df6]">
+                        去处理 <ChevronRight size={14} />
+                      </span>
+                    </button>
+                  )
+                })}
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-5 text-center text-sm text-muted-foreground">
@@ -2812,6 +2879,7 @@ function ProjectCard({
   project,
   tasks,
   accentClass,
+  currentUserId,
   menuOpen,
   onOpen,
   onMenuOpenChange,
@@ -2824,6 +2892,7 @@ function ProjectCard({
   project: AppDevProject
   tasks: AppDevTask[] | undefined
   accentClass: string
+  currentUserId?: string
   menuOpen: boolean
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
@@ -2850,6 +2919,14 @@ function ProjectCard({
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-foreground">{project.name}</h2>
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{projectSlug(project)}</p>
+            {project.user_id && project.user_id !== currentUserId ? (
+              <span
+                className="mt-1 inline-flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                title={`项目创建者：${project.owner_display_name ?? project.owner_username ?? project.user_id}`}
+              >
+                创建者：{project.owner_display_name ?? project.owner_username ?? "他人"}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="pointer-events-auto relative flex shrink-0 items-center gap-1">
@@ -2928,6 +3005,10 @@ function ProjectCard({
 function CreateProjectDialog({
   projectNameInput,
   projectRequirement,
+  assignableUsers,
+  currentUserId,
+  memberUserIds,
+  onMembersChange,
   uploadedFiles,
   uploadError,
   submitError,
@@ -2950,6 +3031,10 @@ function CreateProjectDialog({
 }: {
   projectNameInput: string
   projectRequirement: string
+  assignableUsers: AssignableUser[]
+  currentUserId?: string
+  memberUserIds: string[]
+  onMembersChange: (next: string[]) => void
   uploadedFiles: File[]
   uploadError: string
   submitError: string
@@ -3031,6 +3116,20 @@ function CreateProjectDialog({
                 className="min-h-24 resize-none rounded-lg border border-input bg-transparent px-3.5 py-2.5 text-base leading-6 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
               />
             </label>
+
+            <div className="grid gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-medium text-foreground">协作成员</span>
+                <span className="text-sm text-muted-foreground">· 选填，加入的成员都能查看项目</span>
+              </div>
+              <MemberPicker
+                users={assignableUsers}
+                value={memberUserIds}
+                onChange={onMembersChange}
+                currentUserId={currentUserId}
+                disabled={isPending}
+              />
+            </div>
 
             <div>
               <div className="mb-2 flex items-center gap-1.5">

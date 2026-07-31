@@ -12,19 +12,20 @@ import (
 )
 
 type kanbanTask struct {
-	ID            int    `json:"id"`
-	ProjectID     int    `json:"project_id"`
-	Title         string `json:"title"`
-	Description   string `json:"description"`
-	Status        string `json:"status"`
-	AssigneeType  string `json:"assignee_type"`
-	AssigneeName  string `json:"assignee_name"`
-	AgentConfigID *int   `json:"agent_config_id,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	SolutionID    string `json:"solution_id,omitempty"`
-	BizRoleID     string `json:"biz_role_id,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID             int    `json:"id"`
+	ProjectID      int    `json:"project_id"`
+	Title          string `json:"title"`
+	Description    string `json:"description"`
+	Status         string `json:"status"`
+	AssigneeType   string `json:"assignee_type"`
+	AssigneeName   string `json:"assignee_name"`
+	AssigneeUserID string `json:"assignee_user_id,omitempty"`
+	AgentConfigID  *int   `json:"agent_config_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	SolutionID     string `json:"solution_id,omitempty"`
+	BizRoleID      string `json:"biz_role_id,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 type kanbanListResp struct {
@@ -187,7 +188,7 @@ func newKanbanCreateCmd() *cobra.Command {
 	c.Flags().StringVar(&title, "title", "", "卡片标题（必填）")
 	c.Flags().StringVar(&description, "description", "", "卡片描述")
 	c.Flags().StringVar(&agent, "agent", "", "分配给智能体角色，例如 default")
-	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
+	c.Flags().StringVar(&human, "human", "", "分配给人类成员（填 username，须为项目成员，用 blade kanban project members 查看；仅作提示，任何成员都可发起）")
 	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
 	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
 	return c
@@ -320,7 +321,7 @@ func newKanbanUpdateCmd() *cobra.Command {
 	c.Flags().StringVar(&description, "description", "", "卡片描述")
 	c.Flags().StringVar(&status, "status", "", "卡片状态")
 	c.Flags().StringVar(&agent, "agent", "", "分配给智能体角色，例如 default")
-	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
+	c.Flags().StringVar(&human, "human", "", "分配给人类成员（填 username，须为项目成员，用 blade kanban project members 查看；仅作提示，任何成员都可发起）")
 	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
 	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
 	c.Flags().StringVar(&assigneeType, "assignee-type", "", "分配类型：user | agent")

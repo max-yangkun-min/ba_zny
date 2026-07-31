@@ -349,7 +349,7 @@ async def export_project_sse(
     workspace_paths: list[str] | None = None,
 ) -> AsyncIterator[str]:
     """SSE generator for project export. Packaging runs in a thread."""
-    project = store.get_for_user(project_id, user_id)
+    project = store.get_for_member(project_id, user_id)
     if not project:
         yield _sse("error", {"message": "项目不存在"})
         return

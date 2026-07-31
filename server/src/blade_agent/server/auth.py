@@ -94,6 +94,7 @@ class User(BaseModel):
     id: str
     username: str
     avatar_url: str | None = None
+    display_name: str | None = None
     created_at: datetime
 
 
@@ -145,6 +146,7 @@ class UserDB:
         with engine.begin() as conn:
             for table, column, decl in (
                 ("users", "avatar_url", "TEXT"),
+                ("users", "display_name", "TEXT"),
                 ("user_api_keys", "plaintext", "TEXT"),
             ):
                 try:
@@ -383,16 +385,87 @@ class UserDB:
             rows = s.execute(sa.select(AuthUser.id).order_by(AuthUser.created_at.asc())).all()
         return [str(r[0]) for r in rows if r and r[0] is not None]
 
+    def list_users(self) -> list[User]:
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(
+                    AuthUser.id,
+                    AuthUser.username,
+                    AuthUser.avatar_url,
+                    AuthUser.created_at,
+                    AuthUser.display_name,
+                ).order_by(AuthUser.created_at.asc())
+            ).all()
+        return [
+            User(
+                id=r[0],
+                username=r[1],
+                avatar_url=r[2],
+                created_at=datetime.fromisoformat(r[3]),
+                display_name=r[4],
+            )
+            for r in rows
+        ]
+
+    def get_by_username(self, username: str) -> User | None:
+        with self._session() as s:
+            row = s.execute(
+                sa.select(
+                    AuthUser.id,
+                    AuthUser.username,
+                    AuthUser.avatar_url,
+                    AuthUser.created_at,
+                    AuthUser.display_name,
+                ).where(AuthUser.username == username)
+            ).first()
+        if not row:
+            return None
+        return User(
+            id=row[0],
+            username=row[1],
+            avatar_url=row[2],
+            created_at=datetime.fromisoformat(row[3]),
+            display_name=row[4],
+        )
+
+    def set_display_name(self, user_id: str, display_name: str | None) -> None:
+        """Store the OIDC display name (claims.name) for a user.
+
+        Called on each authenticated request's provisioning; skips the write
+        when unchanged to avoid churn.
+        """
+        normalized = (display_name or "").strip() or None
+        with self._session() as s:
+            current = s.execute(
+                sa.select(AuthUser.display_name).where(AuthUser.id == user_id)
+            ).first()
+            if current is None or current[0] == normalized:
+                return
+            s.execute(
+                sa.update(AuthUser)
+                .where(AuthUser.id == user_id)
+                .values(display_name=normalized)
+            )
+            s.commit()
+
     def _get_by_id(self, s: Session, user_id: str) -> User | None:
         row = s.execute(
-            sa.select(AuthUser.id, AuthUser.username, AuthUser.avatar_url, AuthUser.created_at).where(
-                AuthUser.id == user_id
-            )
+            sa.select(
+                AuthUser.id,
+                AuthUser.username,
+                AuthUser.avatar_url,
+                AuthUser.created_at,
+                AuthUser.display_name,
+            ).where(AuthUser.id == user_id)
         ).first()
         if not row:
             return None
         return User(
-            id=row[0], username=row[1], avatar_url=row[2], created_at=datetime.fromisoformat(row[3])
+            id=row[0],
+            username=row[1],
+            avatar_url=row[2],
+            created_at=datetime.fromisoformat(row[3]),
+            display_name=row[4],
         )
 
     def create_oauth_user(

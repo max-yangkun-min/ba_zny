@@ -104,6 +104,9 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             username,
             claims.picture,
         )
+        # 显示名（OIDC name）与 handle(username) 分离：handle 稳定用于 @/指派，
+        # display_name 用于界面展示，可为中文。
+        self._user_db.set_display_name(result.user.id, claims.name)
         if self._is_mock_mode:
             self._ensure_mock_api_key(result.user, claims)
         return result.user
