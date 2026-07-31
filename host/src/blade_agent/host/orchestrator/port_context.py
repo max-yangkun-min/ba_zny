@@ -23,9 +23,15 @@ def build_sandbox_port_mappings(
 ) -> tuple[PortMapping, ...]:
     read_sandbox_ports = getattr(session_manager, "read_sandbox_ports", None)
     raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
-    access_host = access_host_resolver(session_id) if access_host_resolver is not None else None
+    access_host = (
+        access_host_resolver(session_id) if access_host_resolver is not None else None
+    )
     access_scheme = str(getattr(access_host, "scheme", "") or "")
     access_hostname = str(getattr(access_host, "host", "") or "")
+    inventory_reader = getattr(session_manager, "port_inventory_for_session", None)
+    inventory = inventory_reader(session_id) if callable(inventory_reader) else {}
+    if inventory is None:
+        return ()
     return tuple(
         PortMapping(
             container_port=int(port["container_port"]),
@@ -33,6 +39,11 @@ def build_sandbox_port_mappings(
             access_url=build_access_url(access_host, int(port["host_port"])),
             access_scheme=access_scheme,
             access_host=access_hostname,
+            state=str(
+                inventory.get(int(port["host_port"]), {}).get("state", "available")
+            ),
+            service=str(inventory.get(int(port["host_port"]), {}).get("service", "")),
+            env_var=str(inventory.get(int(port["host_port"]), {}).get("env_var", "")),
         )
         for port in raw_sandbox_ports
     )

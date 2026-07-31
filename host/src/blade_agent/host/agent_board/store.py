@@ -18,10 +18,12 @@ from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
 from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
+from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
+from ._port_lease_store import PortLeaseStoreMixin
 from ._schema import ensure_sqlite_legacy_columns
 from ._task_event_store import TaskEventStoreMixin
 from ._task_run_store import (
@@ -151,6 +153,7 @@ def _parse_iso_datetime(value: str) -> datetime | None:
 
 
 class AgentBoardStore(
+    PortLeaseStoreMixin,
     TaskRunStoreMixin,
     MemberStoreMixin,
     AgentConfigStoreMixin,
@@ -565,6 +568,20 @@ class AgentBoardStore(
 
     def delete_for_user(self, project_id: int, user_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:
+            project = s.execute(
+                sa.select(AgentBoardProjectRow.id).where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
+                )
+            ).scalar_one_or_none()
+            if project is None:
+                return False
+            s.execute(
+                sa.delete(AppDevPortLeaseRow).where(
+                    AppDevPortLeaseRow.scope_kind == "project",
+                    AppDevPortLeaseRow.scope_id == str(project_id),
+                )
+            )
             result = s.execute(
                 sa.delete(AgentBoardProjectRow).where(
                     AgentBoardProjectRow.id == project_id,

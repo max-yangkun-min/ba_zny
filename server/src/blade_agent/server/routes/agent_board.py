@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
+from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
     AgentBoardTask,
@@ -1281,6 +1282,13 @@ async def create_project_from_session(
         manager.history_store(req.session_id).append(
             {"kind": "workspace_change", "loop_name": "root", "data": change}
         )
+        if runtime.runtime_type == "sandbox":
+            store.transfer_session_port_leases_to_project(
+                host_id=get_host_id(),
+                session_id=req.session_id,
+                project_id=project.id,
+                runtime_user_id=user_id,
+            )
     except Exception as exc:
         if project is not None:
             store.delete_for_user(project.id, user_id)
@@ -1670,23 +1678,43 @@ async def register_project_session(
     try:
         engine.session_manager.clear_standalone_workspace_path(session_id)
         engine.rebind_session_workspace(session_id)
-        change = _workspace_change_entry(
-            from_path=from_path,
-            to_path=project.workspace_path,
-            project=project,
-            files_copied=0,
-        )
-        engine.session_manager.history_store(session_id).append(
-            {"kind": "workspace_change", "loop_name": "root", "data": change}
-        )
-    except Exception:
+        if session_execution.runtime_type == "sandbox":
+            store.transfer_session_port_leases_to_project(
+                host_id=get_host_id(),
+                session_id=session_id,
+                project_id=project_id,
+                runtime_user_id=user_id,
+            )
+    except Exception as exc:
         store.remove_session(project_id, session_id)
         engine.session_manager.index.update_workspace_path(
             session_id,
             old_workspace_path,
         )
         engine.rebind_session_workspace(session_id)
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(
+                409,
+                "项目已有同名应用服务，请先停止或调整草稿中的服务",
+            ) from exc
         raise
+    change = _workspace_change_entry(
+        from_path=from_path,
+        to_path=project.workspace_path,
+        project=project,
+        files_copied=0,
+    )
+    try:
+        engine.session_manager.history_store(session_id).append(
+            {"kind": "workspace_change", "loop_name": "root", "data": change}
+        )
+    except Exception:
+        logger.exception(
+            "failed to record workspace change after attaching session: "
+            "session=%s project=%s",
+            session_id,
+            project_id,
+        )
     try:
         await _notify_workspace_change(session_id, change)
     except Exception:

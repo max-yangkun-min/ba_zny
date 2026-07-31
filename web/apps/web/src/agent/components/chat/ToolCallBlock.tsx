@@ -2,7 +2,7 @@ import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } fr
 import { useEffect, useMemo, useState } from "react"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { buildToolPreviewKey } from "../../lib/tool-preview"
-import { isUiMeta } from "../../lib/ui-meta"
+import { isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
@@ -140,6 +140,8 @@ export function ToolCallBlock({
   const resolvedSessionStatus =
     sessionStatus ??
     sessions.find((session) => session.id === resolvedSessionId)?.status
+  const resolvedIsAppDev =
+    sessions.find((session) => session.id === resolvedSessionId)?.solution_id === "app-dev"
   const resolvedAnswerData = answerData ?? storedAnswerData
   const resolvedAnswered =
     toolCall.status === "awaiting_answer"
@@ -292,6 +294,11 @@ export function ToolCallBlock({
           <button
             type="button"
             onClick={() => {
+              if (isAppDevApplicationPreview(uiMeta, resolvedIsAppDev)) {
+                useUiStore.getState().setAppWorkspaceMode("experience")
+                useUiStore.getState().setActiveRightTab("vibe-preview")
+                return
+              }
               const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
               const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
               pushArtifact({

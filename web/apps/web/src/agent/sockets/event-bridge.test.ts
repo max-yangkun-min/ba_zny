@@ -1,12 +1,42 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
+import { isAppDevApplicationPreview } from "../lib/ui-meta"
 import {
   latestPostChatFollowup,
   useChatStore,
 } from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
+import { useUiStore } from "../stores/ui-store"
 import { AgentSocket } from "./event-bridge"
+
+describe("App Dev preview routing", () => {
+  it("应用工作区模式由共享 UI 状态统一控制", () => {
+    useUiStore.getState().setAppWorkspaceMode("access")
+    expect(useUiStore.getState().appWorkspaceMode).toBe("access")
+
+    useUiStore.getState().setAppWorkspaceMode("experience")
+    expect(useUiStore.getState().appWorkspaceMode).toBe("experience")
+  })
+
+  it("只把 URL 预览路由到应用入口", () => {
+    expect(
+      isAppDevApplicationPreview(
+        { resourceUri: "http://localhost:21000", target: "preview", height: 240 },
+        true,
+      ),
+    ).toBe(true)
+  })
+
+  it("保留 App Dev 的通用 HTML 预览产物", () => {
+    expect(
+      isAppDevApplicationPreview(
+        { resourceHTML: "<main>报告</main>", target: "preview", height: 240 },
+        true,
+      ),
+    ).toBe(false)
+  })
+})
 
 function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
   return {

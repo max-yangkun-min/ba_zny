@@ -23,6 +23,9 @@ class PortMapping:
     access_url: str = ""
     access_scheme: str = ""
     access_host: str = ""
+    state: str = "available"
+    service: str = ""
+    env_var: str = ""
 
     @property
     def port(self) -> int:
@@ -67,6 +70,9 @@ class SolutionRenderContext:
                         "container_port": port.container_port,
                         "host_port": port.host_port,
                         "access_url": port.access_url,
+                        "state": port.state,
+                        "service": port.service,
+                        "env_var": port.env_var,
                     }
                     for port in self.sandbox_ports
                 ],

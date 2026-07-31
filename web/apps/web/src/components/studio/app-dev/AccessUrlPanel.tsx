@@ -1,4 +1,4 @@
-import { copyToClipboard, sessionsApi } from "@/agent"
+import { apiFetch, copyToClipboard, sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { CheckCircle2, Copy, ExternalLink, Loader2, RadioTower, XCircle } from "lucide-react"
 import { toast } from "sonner"
@@ -15,6 +15,18 @@ interface BrowserProbeResult {
   serviceOk: boolean | null
   statusCode: number | null
   statusVisible: boolean
+}
+
+interface PortStatus {
+  port: number
+  state: "assigned" | "available" | "occupied" | "unregistered_listener"
+  listening: boolean
+  service?: string
+  preview_url?: string
+}
+
+interface PortInventory {
+  ports: PortStatus[]
 }
 
 function accessUrl(hostPort: number): string {
@@ -97,9 +109,15 @@ export function AccessUrlPanel({ sessionId }: AccessUrlPanelProps) {
   const { data: session, isLoading } = useQuery({
     queryKey: ["app-dev-access-urls", sessionId],
     queryFn: ({ signal }) => sessionsApi.getSession(sessionId, { signal }),
-    refetchInterval: 8000,
+    refetchInterval: 20_000,
   })
-  const ports = session?.ports ?? []
+  const { data: portInventory } = useQuery({
+    queryKey: ["app-dev-port-inventory", sessionId],
+    queryFn: () => apiFetch<PortInventory>(`/api/sessions/${sessionId}/ports`),
+    enabled: Boolean(session && session.viewer_role !== "viewer"),
+    refetchInterval: 20_000,
+  })
+  const assignedPorts = portInventory?.ports.filter((port) => port.state === "assigned") ?? []
   const registeredUrl = session?.preview_url?.trim()
   const previewUrl = registeredUrl ? registeredAccessUrl(registeredUrl) : null
 
@@ -133,24 +151,29 @@ export function AccessUrlPanel({ sessionId }: AccessUrlPanelProps) {
               description="智能体已确认并登记的当前应用入口。"
               emphasized
             />
-            {ports.length > 0 ? (
+            {assignedPorts.length > 0 ? (
               <details className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
                 <summary className="cursor-pointer px-3 py-3 text-sm font-medium text-[hsl(var(--foreground))]">
-                  用户共享端口
+                  当前应用服务
                   <span className="ml-2 text-xs font-normal text-[hsl(var(--muted-foreground))]">
-                    {ports.length} 个可用端口
+                    {assignedPorts.length} 个
                   </span>
                 </summary>
                 <div className="border-t border-[hsl(var(--border))] px-3 py-3">
                   <p className="mb-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-                    这些端口由同一用户的会话共享，不代表当前应用都已启动服务。
+                    这里只展示已分配给当前应用的服务，不会混入其他项目。
                   </p>
                   <div className="space-y-2">
-                    {ports.map((port) => (
+                    {assignedPorts.map((port) => (
                       <AccessUrlCard
-                        key={`${port.container_port}:${port.host_port}`}
-                        label={`端口 ${port.host_port}`}
-                        url={accessUrl(port.host_port)}
+                        key={port.port}
+                        label={port.service || `端口 ${port.port}`}
+                        url={
+                          port.preview_url
+                            ? registeredAccessUrl(port.preview_url)
+                            : accessUrl(port.port)
+                        }
+                        description={port.listening ? "运行中" : "当前未启动"}
                       />
                     ))}
                   </div>

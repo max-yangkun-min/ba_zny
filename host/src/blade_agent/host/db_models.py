@@ -404,6 +404,46 @@ class AgentBoardSession(Base):
     created_at = sa.Column(sa.Text, nullable=False)
 
 
+class AppDevPortLeaseRow(Base):
+    """A stable service-to-port lease for an App Dev draft or project."""
+
+    __tablename__ = "app_dev_port_lease"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "host_id",
+            "scope_kind",
+            "scope_id",
+            "runtime_user_id",
+            "service_name",
+            name="uq_app_dev_port_lease_service",
+        ),
+        sa.UniqueConstraint(
+            "host_id",
+            "runtime_user_id",
+            "host_port",
+            name="uq_app_dev_port_lease_port",
+        ),
+        sa.Index(
+            "idx_app_dev_port_lease_scope",
+            "scope_kind",
+            "scope_id",
+            "runtime_user_id",
+        ),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    host_id = sa.Column(sa.Text, nullable=False)
+    scope_kind = sa.Column(sa.Text, nullable=False)  # "session" | "project"
+    scope_id = sa.Column(sa.Text, nullable=False)
+    runtime_user_id = sa.Column(sa.Text, nullable=False)
+    service_name = sa.Column(sa.Text, nullable=False)
+    host_port = sa.Column(sa.Integer, nullable=False)
+    preview_path = sa.Column(sa.Text, nullable=True)
+    acquired_at = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 class AgentBoardAgentConfig(Base):
     __tablename__ = "agent_board_agent_config"
     __table_args__ = (

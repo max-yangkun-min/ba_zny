@@ -88,6 +88,9 @@ class SessionManager:
         self._history_cache: OrderedDict[str, tuple[JsonlHistoryStore, int]] = OrderedDict()
         self._history_cache_max = 32
         self._project_workspace_resolver: Callable[[str], str | None] | None = None
+        self._port_inventory_resolver: (
+            Callable[[str], dict[int, dict[str, str]] | None] | None
+        ) = None
         self._execution_workspace_resolver: Callable[[str], str | None] | None = None
         self._workspace_host_path_resolver: (
             Callable[[str, str], Path | None] | None
@@ -130,6 +133,20 @@ class SessionManager:
     ) -> None:
         """Register temporary per-execution workspaces, such as board worktrees."""
         self._execution_workspace_resolver = resolver
+
+    def set_port_inventory_resolver(
+        self,
+        resolver: Callable[[str], dict[int, dict[str, str]] | None] | None,
+    ) -> None:
+        """Register the server-owned App Dev port lease snapshot lookup."""
+        self._port_inventory_resolver = resolver
+
+    def port_inventory_for_session(
+        self, session_id: str
+    ) -> dict[int, dict[str, str]] | None:
+        if self._port_inventory_resolver is None or not session_id:
+            return {}
+        return self._port_inventory_resolver(session_id)
 
     def set_workspace_host_path_resolver(
         self,

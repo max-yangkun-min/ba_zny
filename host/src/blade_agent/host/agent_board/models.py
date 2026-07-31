@@ -89,6 +89,21 @@ class AgentBoardSession:
     created_at: str
 
 
+@dataclass(frozen=True)
+class AppDevPortLease:
+    id: int
+    host_id: str
+    scope_kind: str
+    scope_id: str
+    runtime_user_id: str
+    service_name: str
+    host_port: int
+    preview_path: str | None
+    acquired_at: str
+    created_at: str
+    updated_at: str
+
+
 @dataclass
 class AgentBoardAgentConfig:
     id: int

@@ -20,16 +20,30 @@
 
 ## 浏览器访问环境
 
-{% if sandbox.hostname %}
+{% if sandbox.ports and sandbox.hostname %}
 当前浏览器 hostname：`{{ sandbox.hostname }}`
-
-可用端口：{% for p in sandbox.ports %}`{{ p.port }}`{% if not loop.last %}、{% endif %}{% endfor %}
-
-启动服务时监听 `0.0.0.0:<端口号>`，访问和展示时使用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<端口号>`。hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。
-{% else %}
-可用端口：{% for p in sandbox.ports %}`{{ p.port }}`{% if not loop.last %}、{% endif %}{% endfor %}
-
+{% elif sandbox.ports %}
 平台尚未取得当前浏览器 hostname。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供 hostname 后再执行 `blade ui`。
+{% endif %}
+
+{% if sandbox.ports %}
+当前端口快照：
+{% for p in sandbox.ports %}
+- `{{ p.port }}`：{% if p.state == "assigned" %}已分配给当前应用的 `{{ p.service }}` 服务；启动时设置 `{{ p.env_var }}={{ p.port }}`{% elif p.state == "occupied" %}已被其他应用占用{% else %}可申请{% endif %}
+{% endfor %}
+
+端口快照只用于理解当前状态，真正启动或重启一个服务前必须先执行
+`blade port acquire <service>`。该命令是幂等的：同一应用的同名服务会继续得到原端口，
+并返回要使用的环境变量名称和值。不要自行挑选“可申请”端口，也不要把端口数字写死在
+代码、脚本或文档里；启动命令应读取返回的环境变量，例如
+`export BLADE_FRONTEND_PORT=<返回端口>; npm run dev -- --host 0.0.0.0 --port "$BLADE_FRONTEND_PORT"`。
+平台不会自动把服务端口环境变量注入后续命令，因此每次启动命令都要显式设置或引用它。
+开发服务器支持严格端口模式时必须开启（例如 Vite 使用 `--strictPort`）；端口启动失败时
+不要让框架自动切换到下一个端口，应保留报错并重新检查端口现场。
+
+启动服务时监听 `0.0.0.0:<申请到的端口>`。{% if sandbox.hostname %}访问和展示时使用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<申请到的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}
+{% else %}
+当前运行环境没有平台分配的沙盒端口，不要执行 `blade port acquire`。沿用该运行环境本身的端口与访问方式。
 {% endif %}
 
 长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `blade ui --url <访问地址> --preview`。

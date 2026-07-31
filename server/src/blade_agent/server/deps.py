@@ -17,6 +17,7 @@ from fastapi import HTTPException, Request
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.container_paths import container_workspace_path
+from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
@@ -174,6 +175,13 @@ def _ensure_session_user_ports(
     port_pool: SandboxPortPool,
     session_id: str,
 ) -> None:
+    runtime_binding = (
+        _session_runtime_index.get(session_id)
+        if _session_runtime_index is not None
+        else None
+    )
+    if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+        return
     session = engine.session_manager.index.get(session_id)
     if session is None:
         return
@@ -329,6 +337,42 @@ def init_deps(
             else None
         )
     )
+
+    def _port_inventory(
+        session_id: str,
+    ) -> dict[int, dict[str, str]] | None:
+        runtime_binding = (
+            _session_runtime_index.get(session_id)
+            if _session_runtime_index is not None
+            else None
+        )
+        if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+            return None
+        session = engine.session_manager.index.get(session_id)
+        if session is None or session.solution_id != "app-dev":
+            return {}
+        project = agent_board_store.get_by_session(session_id)
+        scope_kind = "project" if project is not None else "session"
+        scope_id = str(project.id) if project is not None else session_id
+        leases = agent_board_store.list_port_leases(
+            host_id=get_host_id(),
+            runtime_user_id=session.user_id,
+        )
+        inventory: dict[int, dict[str, str]] = {}
+        for lease in leases:
+            current = lease.scope_kind == scope_kind and lease.scope_id == scope_id
+            inventory[lease.host_port] = {
+                "state": "assigned" if current else "occupied",
+                "service": lease.service_name if current else "",
+                "env_var": (
+                    f"BLADE_{lease.service_name.replace('-', '_').upper()}_PORT"
+                    if current
+                    else ""
+                ),
+            }
+        return inventory
+
+    engine.session_manager.set_port_inventory_resolver(_port_inventory)
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")

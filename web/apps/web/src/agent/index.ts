@@ -346,6 +346,7 @@ export { useUiBridgeStore } from "./stores/ui-bridge-store"
 export {
   resolveEffectiveTheme,
   type ActiveRightTab,
+  type AppWorkspaceMode,
   type PreviewTarget,
   useUiStore,
 } from "./stores/ui-store"

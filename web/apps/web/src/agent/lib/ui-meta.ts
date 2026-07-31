@@ -7,6 +7,15 @@ export interface UiMeta {
   title?: string
 }
 
+export function isAppDevApplicationPreview(ui: UiMeta, isAppDev: boolean): boolean {
+  return (
+    isAppDev &&
+    ui.target === "preview" &&
+    !ui.resourceHTML &&
+    Boolean(ui.resourceUri || ui.resourceURI)
+  )
+}
+
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 
 export function resolveBrowserResourceUri(

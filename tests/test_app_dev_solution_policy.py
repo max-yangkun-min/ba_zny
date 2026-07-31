@@ -214,6 +214,15 @@ def test_app_dev_role_routes_existing_apps_without_restarting_new_app_flow() -> 
     assert "functional-test" in prompt
 
 
+def test_app_dev_role_requires_explicit_stable_port_acquisition() -> None:
+    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+
+    assert "blade port acquire <service>" in prompt
+    assert "--strictPort" in prompt
+    assert "平台不会自动" in prompt
+    assert ".blade/runtime.env" not in prompt
+
+
 def test_factory_entry_exposes_three_business_sources() -> None:
     page = APP_DEV_PAGE.read_text(encoding="utf-8")
 

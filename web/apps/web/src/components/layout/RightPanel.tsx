@@ -1,5 +1,6 @@
 import {
   type ActiveRightTab,
+  type AppWorkspaceMode,
   apiFetch,
   buildMessageContent,
   getSocket,
@@ -95,6 +96,85 @@ const AppDevBoardPanel = lazyNamed(
   "AppDevBoardPanel",
 )
 
+function AppWorkspacePanel({
+  sessionId,
+  mode,
+  setMode,
+  hasBrowserMirror,
+  browserUnread,
+  projectMessageContext,
+}: {
+  sessionId: string
+  mode: AppWorkspaceMode
+  setMode: (mode: AppWorkspaceMode) => void
+  hasBrowserMirror: boolean
+  browserUnread: boolean
+  projectMessageContext?: ProjectMessageContext | null
+}) {
+  const options: [AppWorkspaceMode, string, ComponentType<{ size?: number }>][] = [
+    ["experience", "应用体验", Monitor],
+    ["access", "访问地址", Link2],
+  ]
+  if (hasBrowserMirror) {
+    options.splice(1, 0, ["test", "测试过程", Globe])
+  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 gap-1 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+        {options.map(([id, label, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setMode(id)
+              if (id === "test") {
+                useUiStore.getState().clearRightPanelTabUnread("browser")
+              }
+            }}
+            className={`relative inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+              mode === id
+                ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            }`}
+          >
+            <Icon size={14} />
+            {label}
+            {id === "test" && browserUnread ? (
+              <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-violet-500" />
+            ) : null}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">
+        {mode === "experience" ? (
+          <Suspense fallback={<PanelLoading label="加载应用中..." />}>
+            <AppDevPreviewPanel
+              sessionId={sessionId}
+              projectContext={projectMessageContext}
+            />
+          </Suspense>
+        ) : mode === "test" ? (
+          hasBrowserMirror ? (
+            <Suspense fallback={<PanelLoading label="加载测试过程..." />}>
+              <BrowserMirror sessionId={sessionId} />
+            </Suspense>
+          ) : (
+            <EmptyState
+              icon={Globe}
+              title="测试过程暂不可用"
+              description="当前运行环境没有浏览器镜像，应用体验仍可正常使用。"
+            />
+          )
+        ) : (
+          <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
+            <AccessUrlPanel sessionId={sessionId} />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function TabBar({
   tabs,
   tab,
@@ -142,7 +222,6 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   "vibe-preview": Monitor,
   board: Clock3,
   "my-tasks": UserCheck,
-  "vibe-access": Link2,
   git: GitPullRequest,
   "git-history": History,
   browser: Globe,
@@ -233,14 +312,29 @@ export function RightPanel({
   const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
   const activateLatestUnreadArtifact = useUiStore((state) => state.activateLatestUnreadArtifact)
   const [localTab, setLocalTab] = useState<string | null>(null)
+  const appWorkspaceMode = useUiStore((state) => state.appWorkspaceMode)
+  const setAppWorkspaceMode = useUiStore((state) => state.setAppWorkspaceMode)
+  const handleAppWorkspaceModeChange = useCallback(
+    (mode: AppWorkspaceMode) => {
+      setAppWorkspaceMode(mode)
+      if (mode !== "test") {
+        setRightPanelAutoJump(false)
+      }
+    },
+    [setAppWorkspaceMode, setRightPanelAutoJump],
+  )
   const activationRef = useRef(rightTabActivationId)
   const projectFileContentsRef = useRef<Map<string, string>>(new Map())
   const projectFileLastOpRef = useRef<Map<string, string>>(new Map())
-  const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
+  const routedStoreTab = isAppDev && storeTab === "browser"
+    ? "vibe-preview"
+    : storeTab === "preview" && activeSessionId
+      ? "files"
+      : storeTab
   const tab = localTab ?? routedStoreTab
   const setTabState = useCallback(
     (next: string) => {
-      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab)
@@ -252,7 +346,10 @@ export function RightPanel({
   )
   const setTab = useCallback(
     (next: string) => {
-      const hasUnread = useUiStore.getState().rightPanelUnreadTabs.includes(next)
+      const currentUnreadTabs = useUiStore.getState().rightPanelUnreadTabs
+      const hasUnreadBrowserActivity =
+        isAppDev && next === "vibe-preview" && currentUnreadTabs.includes("browser")
+      const hasUnread = currentUnreadTabs.includes(next) || hasUnreadBrowserActivity
       // 「浏览器」标签不改写自动跳转：这个开关同时承担浏览器镜像的标签跟随，
       // 点开浏览器面板恰恰是想围观 agent 操作，不能把跟随悄悄关掉。
       // 其余标签保持原语义：手动切换视为用户接管，只在有未读时保持开启。
@@ -265,6 +362,14 @@ export function RightPanel({
           activateLatestUnreadArtifact()
         }
       }
+      if (isAppDev && next === "vibe-preview") {
+        clearRightPanelTabUnread("browser")
+        if (hasUnreadBrowserActivity) {
+          setAppWorkspaceMode("test")
+        } else if (currentUnreadTabs.includes("vibe-preview")) {
+          setAppWorkspaceMode("experience")
+        }
+      }
       setTabState(next)
       onManualTabChange?.(next)
     },
@@ -274,6 +379,8 @@ export function RightPanel({
       setRightPanelAutoJump,
       setTabState,
       onManualTabChange,
+      isAppDev,
+      setAppWorkspaceMode,
     ],
   )
   const artifacts = useUiStore((state) => state.artifacts)
@@ -445,17 +552,16 @@ export function RightPanel({
       }
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
-    if (activeSessionId && hasBrowserMirror) result.push(["browser", "浏览器"])
+    if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
     if (isAppDev) {
-      result.push(["vibe-preview", "预览"])
-      result.push(["vibe-access", "访问地址"])
+      result.push(["vibe-preview", "应用"])
       if (showAppDevBoard) {
         result.push(["vibe-board", "看板（任务进度）"])
       }
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "files", "board", "my-tasks", "git", "git-history", "members", "browser"]
+    return ["vibe-preview", "files", "board", "my-tasks", "git", "git-history", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, workspaceMode])
@@ -470,6 +576,11 @@ export function RightPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: activation id intentionally retriggers the requested tab
   useEffect(() => {
     if (!workspaceInitialTab) return
+    if (workspaceInitialTab === "vibe-access") {
+      setAppWorkspaceMode("access")
+      setTabState("vibe-preview")
+      return
+    }
     setTabState(workspaceInitialTab)
   }, [setTabState, workspaceInitialTab, workspaceTabActivationId])
 
@@ -531,7 +642,14 @@ export function RightPanel({
   useEffect(() => {
     setPlanTabActive(false)
     setFilePreviewMode("preview")
+    setAppWorkspaceMode("experience")
   }, [activeSessionId, setFilePreviewMode])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activation id retriggers repeated browser activity even when the tab id is unchanged
+  useEffect(() => {
+    if (isAppDev && storeTab === "browser") {
+      setAppWorkspaceMode("test")
+    }
+  }, [isAppDev, rightTabActivationId, storeTab])
   // 首次出现规划内容时自动展示（与旧 TabBar 的 situation 默认行为对齐）。
   useEffect(() => {
     if (hasPlan) setPlanTabActive(true)
@@ -639,9 +757,29 @@ export function RightPanel({
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
       {workspaceMode ? (
-        <WorkspaceTabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
+        <WorkspaceTabBar
+          tabs={tabs}
+          tab={effectiveTab}
+          setTab={setTab}
+          unreadTabs={
+            isAppDev && unreadTabs.includes("browser")
+              ? [...unreadTabs, "vibe-preview"]
+              : unreadTabs
+          }
+          actions={actions}
+        />
       ) : (
-        <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
+        <TabBar
+          tabs={tabs}
+          tab={effectiveTab}
+          setTab={setTab}
+          unreadTabs={
+            isAppDev && unreadTabs.includes("browser")
+              ? [...unreadTabs, "vibe-preview"]
+              : unreadTabs
+          }
+          actions={actions}
+        />
       )}
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
@@ -653,19 +791,17 @@ export function RightPanel({
             />
           </Suspense>
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            <AppDevPreviewPanel
-              sessionId={activeSessionId}
-              projectContext={projectMessageContext}
-            />
-          </Suspense>
+          <AppWorkspacePanel
+            sessionId={activeSessionId}
+            mode={appWorkspaceMode}
+            setMode={handleAppWorkspaceModeChange}
+            hasBrowserMirror={hasBrowserMirror}
+            browserUnread={unreadTabs.includes("browser")}
+            projectMessageContext={projectMessageContext}
+          />
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
             <SkillTestPanel />
-          </Suspense>
-        ) : effectiveTab === "vibe-access" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
-            <AccessUrlPanel sessionId={activeSessionId} />
           </Suspense>
         ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载看板中..." />}>

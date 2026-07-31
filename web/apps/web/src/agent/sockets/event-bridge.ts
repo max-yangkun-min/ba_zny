@@ -3,7 +3,7 @@ import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { buildToolPreviewKey } from "../lib/tool-preview"
-import { isUiMeta } from "../lib/ui-meta"
+import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import { ClientProjectionBuilder, type RawEvent } from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -179,6 +179,14 @@ function invalidateSessionDetail(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
   void queryClient.invalidateQueries({ queryKey: ["session-detail", sessionId] })
+}
+
+function invalidateAppDevPreview(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["app-dev-preview-session", sessionId] })
+  void queryClient.invalidateQueries({ queryKey: ["app-dev-access-urls", sessionId] })
+  void queryClient.invalidateQueries({ queryKey: ["app-dev-port-inventory", sessionId] })
 }
 
 function invalidateContextStats(sessionId: string) {
@@ -1187,6 +1195,22 @@ export class AgentSocket {
         continue
       }
       this.previewArtifactsByToolCall.set(previewKey, signature)
+      const appDevSession = useSessionStore
+        .getState()
+        .sessions.find((session) => session.id === sessionId && session.solution_id === "app-dev")
+      if (isAppDevApplicationPreview(ui, Boolean(appDevSession))) {
+        const uiStore = useUiStore.getState()
+        if (uiStore.rightPanelAutoJump) {
+          uiStore.clearRightPanelTabUnread("vibe-preview")
+          uiStore.setAppWorkspaceMode("experience")
+          uiStore.setActiveRightTab("vibe-preview")
+          if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+        } else {
+          uiStore.markRightPanelTabUnread("vibe-preview")
+        }
+        invalidateAppDevPreview(sessionId)
+        continue
+      }
       useUiStore.getState().pushArtifact({
         type: previewType,
         content: previewContent,

@@ -12,10 +12,14 @@ from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
+from blade_agent.host.db import get_host_id
 from blade_agent.host.example_sessions import ensure_user_examples_imported
+from blade_agent.host.agent_board import PortLeaseExhaustedError
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
@@ -28,12 +32,14 @@ from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
     get_current_user_id_with_query_token,
+    get_agent_board_store,
     get_daemon_registry,
     get_daemon_store,
     get_session_runtime_index,
     get_engine,
     get_registry_pat_for_user,
     get_runtime_env_store,
+    get_session_access_host_store,
     get_sandbox_port_pool,
     get_user_db,
     validate_model_selection,
@@ -212,11 +218,170 @@ class RegisterSessionPreviewRequest(BaseModel):
     url: str
 
 
+class AcquireSessionPortRequest(BaseModel):
+    service: str = Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")
+
+
+def _port_env_var(service_name: str) -> str:
+    return f"BLADE_{service_name.replace('-', '_').upper()}_PORT"
+
+
+def _app_dev_port_scope(session_id: str) -> tuple[str, str]:
+    project = get_agent_board_store().get_by_session(session_id)
+    if project is not None:
+        return "project", str(project.id)
+    return "session", session_id
+
+
+def _require_app_dev_owner(session_id: str, user_id: str):
+    engine = get_engine()
+    session = _get_owned_session(engine, session_id, user_id)
+    if session.solution_id != "app-dev":
+        raise HTTPException(409, "端口申请仅适用于应用开发会话")
+    runtime_binding = get_session_runtime_index().get(session_id)
+    if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+        raise HTTPException(409, "桌面运行环境不支持平台端口申请")
+    return session
+
+
+async def _sandbox_listening_ports(session_id: str) -> set[int]:
+    """Read listeners inside the user's shared sandbox.
+
+    Host-side TCP probes are intentionally not used: Docker's published port
+    proxy can accept connections even when no application is listening.
+    """
+    engine = get_engine()
+    try:
+        runtime = engine._execution_runtime.runtime_for_session(session_id)
+        result = await runtime.run_command(
+            "cat /proc/net/tcp && "
+            "(test ! -e /proc/net/tcp6 || cat /proc/net/tcp6)",
+            cwd=".",
+            timeout=10,
+            env={
+                "PATH": ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            },
+        )
+    except Exception as exc:
+        raise HTTPException(503, "无法读取沙盒端口监听状态") from exc
+    if result.timed_out or result.exit_code != 0:
+        raise HTTPException(503, "无法读取沙盒端口监听状态")
+    ports: set[int] = set()
+    for line in result.output.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[3] != "0A":
+            continue
+        _, separator, port_hex = fields[1].rpartition(":")
+        if not separator:
+            continue
+        try:
+            ports.add(int(port_hex, 16))
+        except ValueError:
+            continue
+    return ports
+
+
+def _port_lease_url(port: int, preview_path: str | None) -> str | None:
+    if preview_path is None:
+        return None
+    return f"http://{{HOST}}:{port}{preview_path}"
+
+
+def _registered_app_dev_preview_url(
+    session_id: str, runtime_user_id: str
+) -> str | None:
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    lease = get_agent_board_store().get_registered_preview_lease(
+        host_id=get_host_id(),
+        scope_kind=scope_kind,
+        scope_id=scope_id,
+        runtime_user_id=runtime_user_id,
+    )
+    if lease is None:
+        return None
+    return _port_lease_url(lease.host_port, lease.preview_path)
+
+
+def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN001
+    if session.solution_id != "app-dev":
+        return _session_host_ports_for_user(session.user_id)
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    return {
+        lease.host_port
+        for lease in get_agent_board_store().list_scope_port_leases(
+            host_id=get_host_id(),
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            runtime_user_id=session.user_id,
+        )
+    }
+
+
+def _session_port_payload(
+    session_id: str,
+    runtime_user_id: str,
+    listening_ports: set[int],
+) -> dict[str, Any]:
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    port_pool = get_sandbox_port_pool()
+    bindings = port_pool.list_user_block(runtime_user_id)
+    leases = get_agent_board_store().list_port_leases(
+        host_id=get_host_id(),
+        runtime_user_id=runtime_user_id,
+    )
+    leases_by_port = {lease.host_port: lease for lease in leases}
+    ports: list[dict[str, Any]] = []
+    for binding in bindings:
+        port = binding.host_port
+        lease = leases_by_port.get(port)
+        current_scope = bool(
+            lease and lease.scope_kind == scope_kind and lease.scope_id == scope_id
+        )
+        listening = port in listening_ports
+        if current_scope:
+            state = "assigned"
+        elif lease is not None:
+            state = "occupied"
+        elif listening:
+            state = "unregistered_listener"
+        else:
+            state = "available"
+        ports.append(
+            {
+                "port": port,
+                "state": state,
+                "listening": listening,
+                "service": lease.service_name if current_scope and lease else None,
+                "env_var": (
+                    _port_env_var(lease.service_name)
+                    if current_scope and lease
+                    else None
+                ),
+                "preview_url": (
+                    _port_lease_url(port, lease.preview_path)
+                    if current_scope and lease
+                    else None
+                ),
+            }
+        )
+    return {
+        "scope": {"kind": scope_kind, "id": scope_id},
+        "ports": ports,
+    }
+
+
 def _session_host_ports(session_id: str) -> set[int]:
     ports: set[int] = set()
     for host_port in _session_host_port_map(session_id).values():
         ports.add(host_port)
     return ports
+
+
+def _session_host_ports_for_user(user_id: str) -> set[int]:
+    return {
+        binding.host_port
+        for binding in get_sandbox_port_pool().list_user_block(user_id)
+    }
 
 
 def _session_host_port_map(session_id: str) -> dict[int, int]:
@@ -527,21 +692,174 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
         detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(
             session_id
         )
-        detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
     else:
         detail["session_setup"] = None
+    if session.solution_id == "app-dev":
+        detail["preview_url"] = _registered_app_dev_preview_url(
+            session_id, session.user_id
+        )
+    elif detail["viewer_role"] == "owner":
+        detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
+    else:
         detail["preview_url"] = None
     return detail
 
 
+@router.get("/{session_id}/ports")
+async def list_session_ports(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
+    await run_in_threadpool(
+        _ensure_session_port_bindings,
+        session_id,
+        session.user_id,
+    )
+    listening_ports = await _sandbox_listening_ports(session_id)
+    return await run_in_threadpool(
+        _session_port_payload,
+        session_id,
+        session.user_id,
+        listening_ports,
+    )
+
+
+def _ensure_session_port_bindings(
+    session_id: str,
+    runtime_user_id: str,
+):
+    port_pool = get_sandbox_port_pool()
+    bindings = port_pool.list_user_block(runtime_user_id)
+    if bindings:
+        return bindings
+    bindings = port_pool.ensure_user_block(runtime_user_id)
+    drop = getattr(get_engine()._execution_runtime, "drop_cached_runtime", None)
+    if callable(drop):
+        drop(session_id)
+    return bindings
+
+
+def _acquire_session_port_sync(
+    session_id: str,
+    runtime_user_id: str,
+    service_name: str,
+    listening_ports: set[int],
+) -> tuple[Any, bool]:
+    engine = get_engine()
+    _get_owned_session(engine, session_id, runtime_user_id)
+    bindings = _ensure_session_port_bindings(session_id, runtime_user_id)
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    store = get_agent_board_store()
+    lease, reused = store.acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind=scope_kind,
+        scope_id=scope_id,
+        runtime_user_id=runtime_user_id,
+        service_name=service_name,
+        candidate_ports=[binding.host_port for binding in bindings],
+        listening_ports=listening_ports,
+    )
+    try:
+        _get_owned_session(engine, session_id, runtime_user_id)
+    except HTTPException:
+        if scope_kind == "session":
+            store.delete_session_port_leases(
+                host_id=get_host_id(),
+                session_id=session_id,
+                runtime_user_id=runtime_user_id,
+            )
+        elif not reused:
+            store.delete_port_lease(
+                host_id=get_host_id(),
+                lease_id=lease.id,
+                runtime_user_id=runtime_user_id,
+            )
+        raise
+    final_scope_kind, final_scope_id = _app_dev_port_scope(session_id)
+    if (scope_kind, str(scope_id)) == (final_scope_kind, str(final_scope_id)):
+        return lease, reused
+    if scope_kind == "session" and final_scope_kind == "project":
+        try:
+            store.transfer_session_port_leases_to_project(
+                host_id=get_host_id(),
+                session_id=session_id,
+                project_id=int(final_scope_id),
+                runtime_user_id=runtime_user_id,
+            )
+        except IntegrityError as exc:
+            store.delete_session_port_leases(
+                host_id=get_host_id(),
+                session_id=session_id,
+                runtime_user_id=runtime_user_id,
+            )
+            raise HTTPException(
+                409,
+                "该项目已有同名服务端口；请重新申请以复用现有端口",
+            ) from exc
+        return lease, reused
+    if not reused:
+        store.delete_port_lease(
+            host_id=get_host_id(),
+            lease_id=lease.id,
+            runtime_user_id=runtime_user_id,
+        )
+    raise HTTPException(409, "项目挂载状态已变化；请重新申请端口")
+
+
+@router.post("/{session_id}/ports/acquire")
+async def acquire_session_port(
+    session_id: str,
+    body: AcquireSessionPortRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
+    await run_in_threadpool(
+        _ensure_session_port_bindings,
+        session_id,
+        session.user_id,
+    )
+    listening_ports = await _sandbox_listening_ports(session_id)
+    try:
+        lease, reused = await run_in_threadpool(
+            _acquire_session_port_sync,
+            session_id,
+            session.user_id,
+            body.service,
+            listening_ports,
+        )
+    except PortLeaseExhaustedError as exc:
+        raise HTTPException(
+            409,
+            "没有可安全分配的端口；请停止不再使用的服务后重试",
+        ) from exc
+    access_host = get_session_access_host_store().get(session_id)
+    access_url = (
+        f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
+        if access_host is not None
+        else None
+    )
+    return {
+        "service": lease.service_name,
+        "port": lease.host_port,
+        "env_var": _port_env_var(lease.service_name),
+        "reused": reused,
+        "access_url": access_url,
+        "message": (
+            f"服务 {lease.service_name} 使用端口 {lease.host_port}。"
+            f"启动时请设置 {_port_env_var(lease.service_name)}={lease.host_port}。"
+        ),
+    }
+
+
 @router.post("/{session_id}/preview-url")
-def register_session_preview(
+async def register_session_preview(
     session_id: str,
     body: RegisterSessionPreviewRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    session = _get_owned_session(engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
     try:
@@ -559,7 +877,30 @@ def register_session_preview(
         netloc=f"{{HOST}}:{port}",
         path=parsed.path or "/",
     ).geturl()
-    engine.session_manager.write_preview_url(session_id, normalized_url)
+    if session.solution_id == "app-dev":
+        scope_kind, scope_id = _app_dev_port_scope(session_id)
+        listening_ports = await _sandbox_listening_ports(session_id)
+        if port not in listening_ports:
+            raise HTTPException(409, "该端口当前没有应用在监听")
+        preview_path = parsed.path or "/"
+        if parsed.query:
+            preview_path += f"?{parsed.query}"
+        if parsed.fragment:
+            preview_path += f"#{parsed.fragment}"
+        lease = get_agent_board_store().register_port_preview(
+            host_id=get_host_id(),
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            runtime_user_id=session.user_id,
+            host_port=port,
+            preview_path=preview_path,
+        )
+        if lease is None:
+            raise HTTPException(409, "请先用 blade port acquire 申请这个端口")
+        normalized_url = _port_lease_url(port, preview_path)
+        assert normalized_url is not None
+    else:
+        engine.session_manager.write_preview_url(session_id, normalized_url)
     return {"preview_url": normalized_url}
 
 
@@ -656,6 +997,12 @@ async def delete_session(
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
     await _close_session_browser_tabs(engine, session_id, user_id)
     deleted = await engine.delete_session_async(session_id)
+    if deleted and session.solution_id == "app-dev":
+        get_agent_board_store().delete_session_port_leases(
+            host_id=get_host_id(),
+            session_id=session_id,
+            runtime_user_id=session.user_id,
+        )
     if deleted and daemon_workspace_to_delete is not None:
         daemon_id, daemon_path = daemon_workspace_to_delete
         try:
@@ -1032,11 +1379,13 @@ def probe_session_url(
 ):
     """Probe one of this session's mapped preview URLs from the server side."""
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    session = _get_readable_session(engine, session_id, user_id)
+    if session.solution_id != "app-dev" and session.user_id != user_id:
+        raise HTTPException(403, "只有会话属主可以检测这个访问地址")
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or parsed.port is None:
         raise HTTPException(400, "无效的访问地址")
-    if parsed.port not in _session_host_ports(session_id):
+    if parsed.port not in _allowed_preview_ports(session_id, session):
         raise HTTPException(403, "只能检测当前会话的访问地址")
 
     path = parsed.path or "/"
@@ -1072,8 +1421,10 @@ def _proxy_session_preview(
     user_id: str,
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    if host_port not in _session_host_ports(session_id):
+    session = _get_readable_session(engine, session_id, user_id)
+    if session.solution_id != "app-dev" and session.user_id != user_id:
+        raise HTTPException(403, "只有会话属主可以预览这个访问地址")
+    if host_port not in _allowed_preview_ports(session_id, session):
         raise HTTPException(403, "只能预览当前会话的访问地址")
     return session_preview_proxy_response(host_port, proxy_path, request)
 

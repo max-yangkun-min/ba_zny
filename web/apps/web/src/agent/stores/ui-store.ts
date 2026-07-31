@@ -73,9 +73,10 @@ export type ActiveRightTab =
   | "skill-test"
   | "vibe-service"
   | "vibe-preview"
-  | "vibe-access"
   | "solution-editor"
   | "vibe-board"
+
+export type AppWorkspaceMode = "experience" | "test" | "access"
 
 /** 与 CollabEditorMode 的 preview/source 对齐（wysiwyg 仍由编辑器内部管理）。 */
 export type FilePreviewMode = "preview" | "source"
@@ -91,6 +92,7 @@ interface UiState extends ClientAwareState {
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
+  appWorkspaceMode: AppWorkspaceMode
   rightTabActivationId: number
   rightPanelAutoJump: boolean
   rightPanelUnreadTabs: string[]
@@ -113,6 +115,7 @@ interface UiState extends ClientAwareState {
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
+  setAppWorkspaceMode: (mode: AppWorkspaceMode) => void
   setRightPanelAutoJump: (enabled: boolean) => void
   markRightPanelTabUnread: (tab: string) => void
   clearRightPanelTabUnread: (tab: string) => void
@@ -240,6 +243,7 @@ export const useUiStore = create<UiState>()((set) => ({
   leftPanelCollapsed: false,
   rightPanelCollapsed: false,
   activeRightTab: "situation",
+  appWorkspaceMode: "experience",
   rightTabActivationId: 0,
   rightPanelAutoJump: true,
   rightPanelUnreadTabs: [],
@@ -262,6 +266,7 @@ export const useUiStore = create<UiState>()((set) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
     })),
+  setAppWorkspaceMode: (mode) => set({ appWorkspaceMode: mode }),
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled }),
   markRightPanelTabUnread: (tab) =>
     set((state) => ({ rightPanelUnreadTabs: addUnique(state.rightPanelUnreadTabs, tab) })),

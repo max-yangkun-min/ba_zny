@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from blade_agent.host.agent_board.task_workspace import TaskWorkspace
+from blade_agent.host.db import get_host_id
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
@@ -52,6 +53,15 @@ def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
         workspace_path="/root/delete-me",
         create_mode="blank",
     )
+    get_agent_board_store().acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind="project",
+        scope_id=str(project.id),
+        runtime_user_id="u1",
+        service_name="frontend",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
 
     response = client.delete(
         f"/api/agent-board/projects/{project.id}",
@@ -62,6 +72,13 @@ def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
     assert response.json() == {"ok": True}
     assert nested_file.exists()
     assert get_agent_board_store().get_for_user(project.id, "u1") is None
+    assert (
+        get_agent_board_store().list_port_leases(
+            host_id=get_host_id(),
+            runtime_user_id="u1",
+        )
+        == []
+    )
 
 
 def test_delete_project_cleans_registered_task_worktrees(
@@ -111,7 +128,9 @@ def test_delete_project_cleans_registered_task_worktrees(
     assert store.get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_record_at_user_root_does_not_delete_files(tmp_path: Path) -> None:
+def test_delete_project_record_at_user_root_does_not_delete_files(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     sentinel = user_home / "keep.txt"
@@ -135,7 +154,9 @@ def test_delete_project_record_at_user_root_does_not_delete_files(tmp_path: Path
     assert get_agent_board_store().get_for_user(project.id, "u1") is None
 
 
-def test_delete_project_record_at_workspace_root_does_not_delete_files(tmp_path: Path) -> None:
+def test_delete_project_record_at_workspace_root_does_not_delete_files(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     sentinel = user_home / "智能助手工作空间" / "linked-session" / "keep.txt"
@@ -311,7 +332,9 @@ def test_delete_project_removes_stale_session_state_only(tmp_path: Path) -> None
     assert session_workspace.exists()
 
 
-def test_delete_project_validates_linked_sessions_before_project_dir(tmp_path: Path) -> None:
+def test_delete_project_validates_linked_sessions_before_project_dir(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     project_dir = user_home / "invalid-linked-session"
@@ -342,7 +365,9 @@ def test_delete_project_validates_linked_sessions_before_project_dir(tmp_path: P
     assert get_agent_board_store().get_for_user(project.id, "u1") is not None
 
 
-def test_delete_project_rejects_stale_manager_owned_session_root(tmp_path: Path) -> None:
+def test_delete_project_rejects_stale_manager_owned_session_root(
+    tmp_path: Path,
+) -> None:
     client = _make_client(tmp_path)
     engine = get_engine()
     user_home = engine.session_manager.local_user_home("u1")
@@ -774,6 +799,217 @@ def test_register_project_session_uses_shared_project_workspace(
     assert engine.session_manager.workspace_display_path("shared-session") == (
         "/root/shared-project"
     )
+
+
+def test_register_project_session_transfers_draft_port_leases(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    session_id = engine.create_session(
+        "已有应用草稿",
+        user_id="u1",
+        solution_id="app-dev",
+    )
+    lease, _ = store.acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+        service_name="frontend",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+    store.register_port_preview(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+        host_port=lease.host_port,
+        preview_path="/app",
+    )
+    user_home = engine.session_manager.local_user_home("u1")
+    (user_home / "lease-project").mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Lease Project",
+        description="",
+        workspace_path="/root/lease-project",
+        create_mode="local",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": session_id,
+            "session_type": "conversation",
+            "label": "已有应用草稿",
+            "solution_id": "app-dev",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert store.list_scope_port_leases(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+    ) == []
+    project_leases = store.list_scope_port_leases(
+        host_id=get_host_id(),
+        scope_kind="project",
+        scope_id=str(project.id),
+        runtime_user_id="u1",
+    )
+    assert len(project_leases) == 1
+    assert project_leases[0].host_port == 21000
+    assert project_leases[0].preview_path == "/app"
+
+
+def test_register_project_session_keeps_draft_leases_when_rebind_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    session_id = engine.create_session(
+        "无法挂载的应用草稿",
+        user_id="u1",
+        solution_id="app-dev",
+    )
+    store.acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+        service_name="frontend",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+    user_home = engine.session_manager.local_user_home("u1")
+    (user_home / "failed-lease-project").mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Failed Lease Project",
+        description="",
+        workspace_path="/root/failed-lease-project",
+        create_mode="local",
+    )
+    original_rebind = engine.rebind_session_workspace
+    rebind_calls = 0
+
+    def fail_first_rebind(target_session_id: str) -> None:
+        nonlocal rebind_calls
+        rebind_calls += 1
+        if rebind_calls == 1:
+            raise RuntimeError("workspace rebind failed")
+        original_rebind(target_session_id)
+
+    monkeypatch.setattr(engine, "rebind_session_workspace", fail_first_rebind)
+
+    with pytest.raises(RuntimeError, match="workspace rebind failed"):
+        client.post(
+            f"/api/agent-board/projects/{project.id}/sessions",
+            headers=_auth(),
+            json={
+                "session_id": session_id,
+                "session_type": "conversation",
+                "label": "无法挂载的应用草稿",
+                "solution_id": "app-dev",
+            },
+        )
+
+    assert store.get_by_session(session_id) is None
+    session_leases = store.list_scope_port_leases(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+    )
+    assert len(session_leases) == 1
+    assert session_leases[0].host_port == 21000
+    assert store.list_scope_port_leases(
+        host_id=get_host_id(),
+        scope_kind="project",
+        scope_id=str(project.id),
+        runtime_user_id="u1",
+    ) == []
+
+
+def test_register_project_session_rejects_conflicting_service_leases(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    session_id = engine.create_session(
+        "冲突的应用草稿",
+        user_id="u1",
+        solution_id="app-dev",
+    )
+    store.acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+        service_name="frontend",
+        candidate_ports=[21000, 21001],
+        listening_ports=set(),
+    )
+    user_home = engine.session_manager.local_user_home("u1")
+    (user_home / "conflicting-lease-project").mkdir(parents=True)
+    project = store.create(
+        user_id="u1",
+        name="Conflicting Lease Project",
+        description="",
+        workspace_path="/root/conflicting-lease-project",
+        create_mode="local",
+    )
+    store.acquire_port_lease(
+        host_id=get_host_id(),
+        scope_kind="project",
+        scope_id=str(project.id),
+        runtime_user_id="u1",
+        service_name="frontend",
+        candidate_ports=[21000, 21001],
+        listening_ports={21000},
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": session_id,
+            "session_type": "conversation",
+            "label": "冲突的应用草稿",
+            "solution_id": "app-dev",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "项目已有同名应用服务，请先停止或调整草稿中的服务"
+    )
+    assert store.get_by_session(session_id) is None
+    assert len(
+        store.list_scope_port_leases(
+            host_id=get_host_id(),
+            scope_kind="session",
+            scope_id=session_id,
+            runtime_user_id="u1",
+        )
+    ) == 1
+    assert len(
+        store.list_scope_port_leases(
+            host_id=get_host_id(),
+            scope_kind="project",
+            scope_id=str(project.id),
+            runtime_user_id="u1",
+        )
+    ) == 1
 
 
 def test_register_project_session_rejects_existing_project(
