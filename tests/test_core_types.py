@@ -68,6 +68,16 @@ class _FakeFileSystem:
     async def write_file(self, path: str, content: str) -> WriteResult:
         return WriteResult(chars_written=len(content), path=path)
 
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult:
+        del root
+        return await self.write_file(path, content)
+
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:
         return EditResult(path=path)
 

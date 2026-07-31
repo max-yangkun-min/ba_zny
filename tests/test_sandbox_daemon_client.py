@@ -33,6 +33,7 @@ async def test_daemon_client_reads_framed_large_response(tmp_path: Path) -> None
 
             execute = json.loads((await reader.readline()).decode("utf-8"))
             assert execute["method"] == "execute_command"
+            assert execute["params"]["agent_access"] is True
             payload = json.dumps(
                 {
                     "ok": True,

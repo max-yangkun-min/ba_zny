@@ -203,7 +203,7 @@ async def test_daemon_sandbox_mutations_return_native_home_path() -> None:
 
 
 @pytest.mark.asyncio
-async def test_daemon_project_file_ops_send_project_root() -> None:
+async def test_agent_daemon_file_ops_do_not_send_project_root() -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
     class Registry:
@@ -237,12 +237,16 @@ async def test_daemon_project_file_ops_send_project_root() -> None:
     )
     await provider.read_file("/opt/blade-workspace/project/PLAN.yaml")
     await provider.list_directory("/opt/blade-workspace/project")
+    await provider.write_file_confined(
+        "/opt/blade-workspace/project/PLAN.yaml",
+        "title: confined",
+        root="/opt/blade-workspace/project",
+    )
 
-    assert [params["root"] for _method, params in calls] == [
-        "/opt/blade-workspace/project",
-        "/opt/blade-workspace/project",
-        "/opt/blade-workspace/project",
-    ]
+    assert all("root" not in params for _method, params in calls[:3])
+    assert all(params["agent_access"] is True for _method, params in calls[:3])
+    assert calls[3][1]["root"] == "/opt/blade-workspace/project"
+    assert "agent_access" not in calls[3][1]
 
 
 @pytest.mark.asyncio

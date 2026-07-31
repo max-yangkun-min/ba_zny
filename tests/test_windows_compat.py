@@ -232,10 +232,9 @@ def test_windows_blocking_process_joins_job_before_resume(
     assert calls == ["assign", "resume"]
 
 
-def test_resolve_path_unix_absolute_outside_root_raises(tmp_path: Path):
+def test_resolve_path_unix_absolute_outside_root_is_preserved(tmp_path: Path):
     sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
-    with pytest.raises(ValueError, match="不在沙盒根目录"):
-        sandbox.resolve_path("/etc/foo")
+    assert sandbox.resolve_path("/etc/foo") == Path("/etc/foo")
 
 
 def test_resolve_path_relative(tmp_path: Path):

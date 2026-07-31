@@ -914,7 +914,42 @@ async def test_daemon_home_write_skips_host_tags_and_unopenable_artifact_event(
 
     assert result.is_error is False
     assert handler.events == []
-    assert "当前工作空间之外" in result.output
+    assert "文件面板管理范围之外" in result.output
+    assert "可继续通过文件工具或 Bash 使用路径" in result.output
+
+
+@pytest.mark.asyncio
+async def test_container_only_write_skips_host_tags_and_artifact_event(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ContainerOnlyFileSystem(FakeFileSystem):
+        async def write_file(self, path: str, content: str) -> WriteResult:
+            return WriteResult(
+                chars_written=len(content),
+                path=path,
+                host_accessible=False,
+            )
+
+    handler = CollectingHandler()
+    monkeypatch.setattr(
+        file_ops,
+        "set_file_tags",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("container-only path must not be tagged on the host")
+        ),
+    )
+
+    result = await FileToolProvider(ContainerOnlyFileSystem()).call_tool(
+        "Write",
+        {"file_path": "/tmp/report.md", "content": "report"},
+        context=_context(tmp_path, handler),
+    )
+
+    assert result.is_error is False
+    assert handler.events == []
+    assert result.metadata is not None
+    assert result.metadata["path"] == "/tmp/report.md"
 
 
 @pytest.mark.parametrize(
@@ -982,6 +1017,9 @@ async def test_file_tool_provider_restricts_planning_writes_to_root_plan_yaml(tm
             "title: demo\nobjective: ship it\nsteps:\n- label: first step\n  id: '1'\n",
         )
     ]
+    assert [call[2] for call in file_system.confined_write_calls] == [
+        _display_path(tmp_path)
+    ]
     assert "解析结果: 共识别 1 个步骤" in valid.output
     assert "1. first step" in valid.output
     normalized_content = file_system.write_calls[0][1]
@@ -1033,3 +1071,28 @@ async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_
         (_display_path(tmp_path, "PLAN.yaml"), "title: demo\nobjective: \nsteps:\n  - label: first step\n"),
         (_display_path(tmp_path, "PLAN.yaml"), original),
     ]
+    assert [call[2] for call in file_system.confined_write_calls] == [
+        _display_path(tmp_path),
+        _display_path(tmp_path),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_restricts_planning_edits_to_root_plan_yaml(
+    tmp_path: Path,
+) -> None:
+    file_system = PlanEditFileSystem("notes")
+    provider = FileToolProvider(file_system)
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "path": "notes.txt",
+            "edits": [{"old_text": "notes", "new_text": "changed"}],
+        },
+        context=_context(tmp_path, mode="planning"),
+    )
+
+    assert result.is_error is True
+    assert json.loads(result.output)["error"].startswith("规划模式下只能写入")
+    assert file_system.write_calls == []

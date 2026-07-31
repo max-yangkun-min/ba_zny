@@ -51,6 +51,7 @@ def _normalize_container_path(
     *,
     container_workspace: str,
     workspace_root: Path | None = None,
+    user_home_root: Path | None = None,
 ) -> str:
     raw_text = (path or ".").strip() or "."
     if workspace_root is not None:
@@ -61,7 +62,13 @@ def _normalize_container_path(
             try:
                 rel = resolved_host.relative_to(workspace_resolved)
             except ValueError:
-                root_host = workspace_resolved / ".root"
+                root_host = Path(
+                    os.path.realpath(
+                        user_home_root
+                        if user_home_root is not None
+                        else workspace_resolved / ".root"
+                    )
+                )
                 try:
                     home_rel = resolved_host.relative_to(root_host)
                 except ValueError:
@@ -82,12 +89,7 @@ def _normalize_container_path(
         normalized = PurePosixPath(container_workspace) / raw
         normalized = PurePosixPath(posixpath.normpath(normalized.as_posix()))
 
-    allowed_roots = (PurePosixPath(container_workspace), PurePosixPath(CONTAINER_AGENT_HOME))
-    if any(_is_under(normalized, root) for root in allowed_roots):
-        return normalized.as_posix()
-    raise ValueError(
-        f"路径 '{path}' 不在允许的容器目录内，请使用 {container_workspace} 或 /root 下的路径"
-    )
+    return normalized.as_posix()
 
 
 def _build_grep_command(pattern: str, path: str, *, fixed_string: bool) -> str:
@@ -146,8 +148,14 @@ class Sandbox:
         if hasattr(self._provider, "event_handler"):
             setattr(self._provider, "event_handler", handler)
 
+    def _host_home_root(self) -> Path:
+        user_home = getattr(self._provider, "_user_home_host_path", None)
+        if isinstance(user_home, Path):
+            return user_home.resolve()
+        return self.root / ".root"
+
     def resolve_path(self, path: str) -> Path:
-        """将用户输入路径解析为 host 侧绝对路径，带越界校验。"""
+        """将用户输入路径规范化，并在已挂载路径可映射时返回 host 路径。"""
         container_workspace = (
             self.container_session_dir if self._uses_container_paths() else to_display_cwd(self.root)
         )
@@ -158,24 +166,14 @@ class Sandbox:
                 return self.root / Path(*rel.parts)
             if _is_under(container_path, PurePosixPath(CONTAINER_AGENT_HOME)):
                 rel = container_path.relative_to(PurePosixPath(CONTAINER_AGENT_HOME))
-                return self.root / ".root" / Path(*rel.parts)
-            raise ValueError(f"路径 '{path}' 不在允许的容器目录内")
+                return self._host_home_root() / Path(*rel.parts)
+            return Path(container_path.as_posix())
         root = Path(os.path.realpath(self.root))
         raw = Path(os.path.normpath(path))
         if not raw.is_absolute():
-            resolved = Path(os.path.realpath(root / raw))
-            resolved.relative_to(root)
-            return resolved
+            return Path(os.path.realpath(root / raw))
 
-        resolved = Path(os.path.realpath(raw))
-        try:
-            resolved.relative_to(root)
-            return resolved
-        except ValueError:
-            raise ValueError(
-                f"路径 '{path}' 不在沙盒根目录 '{root}' 内，"
-                "请使用相对路径"
-            ) from None
+        return Path(os.path.realpath(raw))
 
     def normalize_path(self, path: str) -> str:
         """将用户输入路径规范化为沙盒内相对路径，给 provider 使用。"""
@@ -190,9 +188,13 @@ class Sandbox:
                     else to_display_cwd(self.root)
                 ),
                 workspace_root=self.root,
+                user_home_root=self._host_home_root(),
             )
         resolved = self.resolve_path(path)
-        relative = resolved.relative_to(self.root)
+        try:
+            relative = resolved.relative_to(self.root)
+        except ValueError:
+            return str(resolved)
         return "." if not relative.parts else str(relative)
 
     def _provider_path(self, path: str) -> str:
@@ -202,7 +204,10 @@ class Sandbox:
         if self._uses_container_paths():
             return self.normalize_path(path)
         resolved = self.resolve_path(path)
-        relative = resolved.relative_to(self.root)
+        try:
+            relative = resolved.relative_to(self.root)
+        except ValueError:
+            return str(resolved)
         return "." if not relative.parts else str(relative)
 
     def _provider_read_path(self, path: str) -> str:
@@ -214,6 +219,40 @@ class Sandbox:
             if not raw.is_absolute():
                 raise
             return PurePosixPath(posixpath.normpath(raw.as_posix())).as_posix()
+
+    def _mutation_result_path(self, path: str, provider_path: str) -> tuple[str, bool]:
+        """Return the mutation path plus whether host post-processing may use it."""
+        if getattr(self._provider, "passthrough_paths", False):
+            return provider_path, False
+        if not self._uses_container_paths():
+            return str(self.resolve_path(path)), True
+
+        runtime_path = PurePosixPath(provider_path)
+        mapped_roots = (
+            PurePosixPath(self.container_session_dir),
+            PurePosixPath(CONTAINER_AGENT_HOME),
+        )
+        if any(_is_under(runtime_path, root) for root in mapped_roots):
+            host_path = self.resolve_path(path)
+            resolved_host_path = Path(os.path.realpath(host_path))
+            host_roots = (
+                Path(os.path.realpath(self.root)),
+                Path(os.path.realpath(self._host_home_root())),
+            )
+            if any(
+                resolved_host_path == root or root in resolved_host_path.parents
+                for root in host_roots
+            ):
+                return str(host_path), True
+        return provider_path, False
+
+    def _ensure_host_path_confined(self, path: str, root: str) -> None:
+        host_path = Path(os.path.realpath(self.resolve_path(path)))
+        host_root = Path(os.path.realpath(self.resolve_path(root)))
+        try:
+            host_path.relative_to(host_root)
+        except ValueError as exc:
+            raise ValueError(f"path '{path}' must stay within {root}") from exc
 
     def _uses_container_paths(self) -> bool:
         container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
@@ -392,12 +431,34 @@ class Sandbox:
     async def write(self, path: str, content: str) -> WriteResult:
         norm = self._provider_path(path)
         await self._provider.write_file(norm, content)
-        result_path = (
-            norm
-            if getattr(self._provider, "passthrough_paths", False)
-            else str(self.resolve_path(path))
+        result_path, host_accessible = self._mutation_result_path(path, norm)
+        return WriteResult(
+            chars_written=len(content),
+            path=result_path,
+            host_accessible=host_accessible,
         )
-        return WriteResult(chars_written=len(content), path=result_path)
+
+    async def write_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult:
+        norm = self._provider_path(path)
+        provider_root = self._provider_path(root)
+        confined_writer = getattr(self._provider, "write_file_confined", None)
+        if callable(confined_writer):
+            await confined_writer(norm, content, root=provider_root)
+        else:
+            self._ensure_host_path_confined(path, root)
+            await self._provider.write_file(norm, content)
+        result_path, host_accessible = self._mutation_result_path(path, norm)
+        return WriteResult(
+            chars_written=len(content),
+            path=result_path,
+            host_accessible=host_accessible,
+        )
 
     async def edit(self, path: str, old_string: str, new_string: str) -> EditResult:
         norm = self._provider_path(path)
@@ -409,12 +470,8 @@ class Sandbox:
             raise ValueError("old_string must appear at least once, found 0")
         updated = normalized.replace(old_norm, new_norm, 1)
         await self._provider.write_file(norm, updated)
-        result_path = (
-            norm
-            if getattr(self._provider, "passthrough_paths", False)
-            else str(self.resolve_path(path))
-        )
-        return EditResult(path=result_path)
+        result_path, host_accessible = self._mutation_result_path(path, norm)
+        return EditResult(path=result_path, host_accessible=host_accessible)
 
     async def ls(self, path: str = ".") -> list[LsEntry]:
         norm = self._provider_path(path)

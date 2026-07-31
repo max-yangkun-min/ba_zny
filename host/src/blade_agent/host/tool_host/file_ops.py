@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import CommandRunner, FileSystem
+from blade_agent.core.protocols.execution import CommandRunner, FileSystem, WriteResult
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
@@ -119,10 +119,19 @@ def _write_visibility_guidance(
         cwd if path_namespace == "native" else to_display_cwd(cwd)
     )
     if display_path != workspace_root and workspace_root not in display_path.parents:
-        guidance.append(
-            "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，"
-            f"并前往 {resolved.as_display()} 查看。"
-        )
+        sandbox_home = PurePosixPath("/root")
+        if path_namespace == "sandbox" and (
+            display_path == sandbox_home or sandbox_home in display_path.parents
+        ):
+            guidance.append(
+                "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，"
+                f"并前往 {resolved.as_display()} 查看。"
+            )
+        else:
+            guidance.append(
+                "提示：该文件位于文件面板管理范围之外，"
+                f"可继续通过文件工具或 Bash 使用路径 {resolved.as_display()}。"
+            )
 
     if any(part.startswith(".") and part not in {".", ".."} for part in display_path.parts):
         guidance.append(
@@ -137,6 +146,7 @@ def _write_artifact_path(
     cwd: str,
     *,
     path_namespace: str,
+    host_accessible: bool = True,
 ) -> tuple[str | None, str, Path]:
     """Build artifact metadata without parsing Windows daemon paths as POSIX paths."""
     if path_namespace == "native":
@@ -155,6 +165,10 @@ def _write_artifact_path(
             event_path = None
         return event_path, native_path.name, Path(native_path.name)
 
+    if not host_accessible:
+        runtime_path = PurePosixPath(result_path)
+        return None, runtime_path.name, Path(runtime_path.name)
+
     local_path = Path(result_path)
     actual_path = (
         local_path if local_path.is_absolute() else Path(cwd) / local_path
@@ -164,6 +178,28 @@ def _write_artifact_path(
         actual_path.name,
         actual_path,
     )
+
+
+async def _write_runtime_file(
+    file_system: FileSystem,
+    path: str,
+    content: str,
+    *,
+    confined_root: str | None = None,
+) -> WriteResult:
+    if confined_root is not None:
+        confined_writer = getattr(file_system, "write_file_confined", None)
+        if callable(confined_writer):
+            return await confined_writer(path, content, root=confined_root)
+    return await file_system.write_file(path, content)
+
+
+def _runtime_parent(path: str, *, path_namespace: str) -> str:
+    if path_namespace == "native" and (
+        PureWindowsPath(path).drive or "\\" in path
+    ):
+        return str(PureWindowsPath(path).parent)
+    return PurePosixPath(path).parent.as_posix()
 
 
 def _without_whitespace(value: str) -> str:
@@ -602,7 +638,7 @@ class FileToolProvider:
             ToolSpec(
                 name="Grep",
                 display_name="搜索文本",
-                description="在工作区内搜索匹配文本。默认忽略隐藏文件和目录（以 . 开头）。",
+                description="在指定路径搜索匹配文本。默认忽略隐藏文件和目录（以 . 开头）。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -958,6 +994,14 @@ class FileToolProvider:
                     )
             resolved_host_path = resolved.as_host_path()
             runtime_path = resolved.as_display()
+            confined_root = (
+                _runtime_parent(
+                    runtime_path,
+                    path_namespace=context.path_namespace,
+                )
+                if context.mode == "planning"
+                else None
+            )
             if context.mode == "planning":
                 if resolved.as_host_path().name == "PLAN.yaml":
                     normalized_content, error = normalize_plan_yaml(content)
@@ -972,8 +1016,13 @@ class FileToolProvider:
                     return _json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.write_file(runtime_path, content)
-                if context.path_namespace != "native":
+                    result = await _write_runtime_file(
+                        self._file_system,
+                        runtime_path,
+                        content,
+                        confined_root=confined_root,
+                    )
+                if context.path_namespace != "native" and result.host_accessible:
                     set_file_tags(
                         result.path,
                         file_tags if file_tags else ["AI 生成"],
@@ -985,6 +1034,7 @@ class FileToolProvider:
                     result.path,
                     context.workspace_root or context.cwd,
                     path_namespace=context.path_namespace,
+                    host_accessible=result.host_accessible,
                 )
             )
             if artifact_path is not None and artifact_title != "PLAN.yaml":
@@ -1031,18 +1081,37 @@ class FileToolProvider:
                 return _json_error("file_path 参数必填")
             if not edits:
                 return _json_error("edits 参数必填")
-            try:
-                resolved_path = _resolve_path(
+            if context.mode == "planning":
+                resolved_path, error = validate_planning_write_path(
                     file_path,
-                    context.cwd,
-                    workspace_root=context.workspace_root,
+                    context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
                 )
-            except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                if error is not None:
+                    return _json_error(error)
+                assert resolved_path is not None
+            else:
+                try:
+                    resolved_path = _resolve_path(
+                        file_path,
+                        context.cwd,
+                        workspace_root=context.workspace_root,
+                        runtime_home=context.runtime_home,
+                        path_namespace=context.path_namespace,
+                    )
+                except Exception as exc:
+                    return _json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
             runtime_path = resolved_path.as_display()
+            confined_root = (
+                _runtime_parent(
+                    runtime_path,
+                    path_namespace=context.path_namespace,
+                )
+                if context.mode == "planning"
+                else None
+            )
 
             try:
                 with activation_scope(self._file_system, context.session_id):
@@ -1064,9 +1133,11 @@ class FileToolProvider:
 
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.write_file(
+                    result = await _write_runtime_file(
+                        self._file_system,
                         runtime_path,
                         updated_content,
+                        confined_root=confined_root,
                     )
                     updated = await self._file_system.read_file(runtime_path)
             except Exception as exc:
@@ -1075,7 +1146,12 @@ class FileToolProvider:
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
                     with activation_scope(self._file_system, context.session_id):
-                        await self._file_system.write_file(runtime_path, current.content)
+                        await _write_runtime_file(
+                            self._file_system,
+                            runtime_path,
+                            current.content,
+                            confined_root=confined_root,
+                        )
                 except Exception as rollback_exc:
                     return _json_error(
                         scrub_host_path(

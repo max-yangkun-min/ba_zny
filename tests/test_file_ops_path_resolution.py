@@ -404,3 +404,54 @@ async def test_file_tool_provider_reads_absolute_paths_outside_user_workspace(
     assert result.is_error is False
     assert "outside" in result.output
     assert file_system.read_calls == [(str(outside), 0, 2000)]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_mutates_and_searches_paths_outside_workspace(
+    tmp_path: Path,
+) -> None:
+    file_system = _FakeFileSystem()
+    file_system._reads["edited.txt"] = ReadResult("one\ntwo\n", "sum-2", 2)
+    provider = FileToolProvider(file_system)
+    user_workspace = _user_workspace(tmp_path)
+    outside = tmp_path / "external-project"
+    outside.mkdir()
+    edited = outside / "edited.txt"
+    edited.write_text("one\ntwo\n", encoding="utf-8")
+
+    write_result = await provider.call_tool(
+        "Write",
+        {"file_path": str(outside / "written.txt"), "content": "hello"},
+        context=_context(user_workspace),
+    )
+    edit_result = await provider.call_tool(
+        "Edit",
+        {
+            "file_path": str(edited),
+            "edits": [{"old_text": "two", "new_text": "three"}],
+            "expected_checksum": "sum-2",
+        },
+        context=_context(user_workspace),
+    )
+    list_result = await provider.call_tool(
+        "Ls",
+        {"path": str(outside)},
+        context=_context(user_workspace),
+    )
+    grep_result = await provider.call_tool(
+        "Grep",
+        {"pattern": "three", "path": str(outside)},
+        context=_context(user_workspace),
+    )
+
+    assert not write_result.is_error
+    assert "文件面板管理范围之外" in write_result.output
+    assert not edit_result.is_error
+    assert not list_result.is_error
+    assert not grep_result.is_error
+    assert file_system.write_calls == [
+        (str(outside / "written.txt"), "hello"),
+        (str(edited), "one\nthree\n"),
+    ]
+    assert file_system.list_calls == [str(outside)]
+    assert file_system.grep_calls == [("three", str(outside), None)]

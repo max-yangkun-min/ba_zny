@@ -323,7 +323,7 @@ async def test_planning_mode_errors_use_sandbox_plan_path(tmp_path: Path) -> Non
     ]
 
     assert errors[0].startswith("规划模式下只能写入 PLAN.yaml")
-    assert errors[1].startswith("规划模式下不允许写入工作区外的文件")
+    assert errors[1].startswith("PLAN.yaml 必须位于工作区根目录")
     assert errors[2].startswith("PLAN.yaml 必须位于工作区根目录")
     for error in errors:
         assert f"{DISPLAY_ROOT}/PLAN.yaml" in error

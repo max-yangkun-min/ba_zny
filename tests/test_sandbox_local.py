@@ -557,7 +557,7 @@ def test_resolve_absolute_path_inside_root(tmp_path: Path):
     assert resolved == target
 
 
-def test_resolve_absolute_existing_path_outside_root_raises_value_error(tmp_path: Path):
+def test_resolve_absolute_existing_path_outside_root_is_preserved(tmp_path: Path):
     sandbox = _sandbox(tmp_path)
     outside_dir = tmp_path.parent / f"{tmp_path.name}-outside"
     outside_dir.mkdir(exist_ok=True)
@@ -565,26 +565,23 @@ def test_resolve_absolute_existing_path_outside_root_raises_value_error(tmp_path
     outside.write_text("external", encoding="utf-8")
 
     try:
-        with pytest.raises(ValueError):
-            sandbox.resolve_path(str(outside))
+        assert sandbox.resolve_path(str(outside)) == outside
     finally:
         outside.unlink(missing_ok=True)
         outside_dir.rmdir()
 
 
-def test_resolve_absolute_missing_path_outside_root_raises(tmp_path: Path):
+def test_resolve_absolute_missing_path_outside_root_is_preserved(tmp_path: Path):
     sandbox = _sandbox(tmp_path)
     outside_missing = (tmp_path.parent / "outside-missing" / "ghost.txt").resolve()
 
-    with pytest.raises(ValueError, match="不在沙盒根目录"):
-        sandbox.resolve_path(str(outside_missing))
+    assert sandbox.resolve_path(str(outside_missing)) == outside_missing
 
 
-def test_resolve_parent_escape_raises_value_error(tmp_path: Path):
+def test_resolve_parent_escape_is_preserved(tmp_path: Path):
     sandbox = _sandbox(tmp_path)
 
-    with pytest.raises(ValueError):
-        sandbox.resolve_path("../escape.txt")
+    assert sandbox.resolve_path("../escape.txt") == (tmp_path / "../escape.txt").resolve()
 
 
 # ---------------------------------------------------------------------------

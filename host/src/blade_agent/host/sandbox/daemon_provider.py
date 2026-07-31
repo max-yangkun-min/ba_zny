@@ -93,22 +93,6 @@ class DaemonSandboxProvider:
             *relative.parts,
         )
 
-    def _project_root_params(self, path: str) -> dict[str, str]:
-        path_type = (
-            PureWindowsPath
-            if PureWindowsPath(self._root_str).drive or "\\" in self._root_str
-            else PurePosixPath
-        )
-        root = path_type(self._root_str)
-        candidate = path_type(path)
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        try:
-            candidate.relative_to(root)
-        except ValueError:
-            return {}
-        return {"root": self._root_str}
-
     async def remove_runtime_state(self) -> None:
         """Remove only the platform-owned state for this Session."""
         await self._rpc(
@@ -158,6 +142,7 @@ class DaemonSandboxProvider:
                     "execution_id": execution_id,
                     "command": command,
                     "cwd": cwd,
+                    "agent_access": True,
                     "timeout_sec": int(timeout),
                     "env": execution_env or None,
                 },
@@ -225,7 +210,7 @@ class DaemonSandboxProvider:
         try:
             result = await self._rpc(
                 "read_file",
-                {"path": path, **self._project_root_params(path)},
+                {"path": path, "agent_access": True},
             )
             if "error" in result:
                 raise FileNotFoundError(result["error"])
@@ -241,7 +226,24 @@ class DaemonSandboxProvider:
         import base64
         result = await self._rpc("write_file", {
             "path": path,
-            **self._project_root_params(path),
+            "agent_access": True,
+            "content_base64": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+        })
+        if isinstance(result, dict) and "error" in result:
+            raise IOError(result["error"])
+
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> None:
+        import base64
+
+        result = await self._rpc("write_file", {
+            "path": path,
+            "root": root,
             "content_base64": base64.b64encode(content.encode("utf-8")).decode("ascii"),
         })
         if isinstance(result, dict) and "error" in result:
@@ -250,7 +252,7 @@ class DaemonSandboxProvider:
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
         result = await self._rpc(
             "list_dir",
-            {"path": path, **self._project_root_params(path)},
+            {"path": path, "agent_access": True},
         )
         if isinstance(result, dict) and "error" in result:
             raise FileNotFoundError(result["error"])

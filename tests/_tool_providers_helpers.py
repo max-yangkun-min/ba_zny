@@ -78,6 +78,7 @@ class FakeFileSystem:
     def __init__(self) -> None:
         self.read_calls: list[tuple[str, int, int | None]] = []
         self.write_calls: list[tuple[str, str]] = []
+        self.confined_write_calls: list[tuple[str, str, str]] = []
         self.edit_calls: list[tuple[str, str, str]] = []
         self.list_calls: list[str] = []
         self.grep_calls: list[tuple[str, str, str | None]] = []
@@ -112,6 +113,16 @@ class FakeFileSystem:
         checksum = "sum-3" if name == "edited.txt" else f"sum-{len(self.write_calls) + 1}"
         self._reads[name] = ReadResult(content, checksum, len(content.splitlines()))
         return WriteResult(chars_written=len(content), path=f"/tmp/{Path(path).name}")
+
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult:
+        self.confined_write_calls.append((path, content, root))
+        return await self.write_file(path, content)
 
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:
         self.edit_calls.append((path, old, new))

@@ -559,6 +559,19 @@ class SessionExecutionRuntime(ExecutionRuntime):
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._runtime_for_path(path).write_file(path, content)
 
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult:
+        return await self._runtime_for_path(path).write_file_confined(
+            path,
+            content,
+            root=root,
+        )
+
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:
         return await self._runtime_for_path(path).edit_file(path, old, new)
 

@@ -64,18 +64,21 @@ type response struct {
 type writeFileParams struct {
 	Path          string `json:"path"`
 	Root          string `json:"root,omitempty"`
+	AgentAccess   bool   `json:"agent_access,omitempty"`
 	ContentBase64 string `json:"content_base64"`
 }
 
 type readFileParams struct {
-	Path     string `json:"path"`
-	Root     string `json:"root,omitempty"`
-	MaxBytes int64  `json:"max_bytes,omitempty"`
+	Path        string `json:"path"`
+	Root        string `json:"root,omitempty"`
+	AgentAccess bool   `json:"agent_access,omitempty"`
+	MaxBytes    int64  `json:"max_bytes,omitempty"`
 }
 
 type listDirParams struct {
-	Path string `json:"path"`
-	Root string `json:"root,omitempty"`
+	Path        string `json:"path"`
+	Root        string `json:"root,omitempty"`
+	AgentAccess bool   `json:"agent_access,omitempty"`
 }
 
 type createDirectoryParams struct {
@@ -112,6 +115,7 @@ type executeCommandParams struct {
 	ExecutionID string            `json:"execution_id"`
 	Command     string            `json:"command"`
 	Cwd         string            `json:"cwd"`
+	AgentAccess bool              `json:"agent_access,omitempty"`
 	TimeoutSec  float64           `json:"timeout_sec"`
 	Env         map[string]string `json:"env"`
 }
@@ -553,16 +557,22 @@ func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...str
 }
 
 func (s *Server) writeFile(params writeFileParams) error {
-	path, err := s.resolveProjectMutationPath(params.Path, params.Root)
+	path, err := s.resolveFileMutationPath(
+		params.Path,
+		params.Root,
+		params.AgentAccess,
+	)
 	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write through symlink path %q", params.Path)
+	if !params.AgentAccess || strings.TrimSpace(params.Root) != "" {
+		if info, inspectErr := os.Lstat(path); inspectErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to write through symlink path %q", params.Path)
+			}
+		} else if !errors.Is(inspectErr, os.ErrNotExist) {
+			return fmt.Errorf("inspect write path: %w", inspectErr)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect write path: %w", err)
 	}
 	data, err := base64.StdEncoding.DecodeString(params.ContentBase64)
 	if err != nil {
@@ -575,23 +585,14 @@ func (s *Server) writeFile(params writeFileParams) error {
 }
 
 func (s *Server) readFile(params readFileParams) ([]byte, error) {
-	var path string
-	if strings.TrimSpace(params.Root) != "" {
-		resolved, err := s.resolveProjectPath(params.Path, params.Root, true)
-		if err != nil {
-			return nil, err
-		}
-		path = resolved
-	} else {
-		text := strings.TrimSpace(params.Path)
-		if text == "" {
-			text = "."
-		}
-		path = text
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(s.workspace, path)
-		}
-		path = filepath.Clean(path)
+	path, err := s.resolveFilePath(
+		params.Path,
+		params.Root,
+		true,
+		params.AgentAccess,
+	)
+	if err != nil {
+		return nil, err
 	}
 	if params.MaxBytes > 0 {
 		info, err := os.Stat(path)
@@ -614,7 +615,12 @@ func (s *Server) readFile(params readFileParams) ([]byte, error) {
 }
 
 func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
-	path, err := s.resolveProjectPath(params.Path, params.Root, true)
+	path, err := s.resolveFilePath(
+		params.Path,
+		params.Root,
+		true,
+		params.AgentAccess,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +628,8 @@ func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !s.canonicalPathAllowed(path, true) {
+	restricted := !params.AgentAccess
+	if restricted && !s.canonicalPathAllowed(path, true) {
 		return nil, fmt.Errorf("path %q resolves outside allowed roots", params.Path)
 	}
 	items, err := os.ReadDir(path)
@@ -638,7 +645,7 @@ func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
 		isDir := item.IsDir()
 		if item.Type()&os.ModeSymlink != 0 {
 			target, resolveErr := filepath.EvalSymlinks(filepath.Join(path, item.Name()))
-			if resolveErr == nil && s.canonicalPathAllowed(target, true) {
+			if resolveErr == nil && (!restricted || s.canonicalPathAllowed(target, true)) {
 				if targetInfo, statErr := os.Stat(target); statErr == nil {
 					isDir = targetInfo.IsDir()
 				}
@@ -784,9 +791,15 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	if cwd == "" {
 		cwd = s.workspace
 	}
-	dir, err := s.resolvePath(cwd, false)
-	if err != nil {
-		return nil, err
+	var dir string
+	var err error
+	if params.AgentAccess {
+		dir = s.resolveAgentPath(cwd)
+	} else {
+		dir, err = s.resolvePath(cwd, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	timeoutSec := params.TimeoutSec
 	if timeoutSec <= 0 {
@@ -1013,6 +1026,19 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 	return "", fmt.Errorf("path %q is outside allowed roots", rawPath)
 }
 
+func (s *Server) resolveAgentPath(rawPath string) string {
+	// Agent-originated calls intentionally trust the daemon process permissions.
+	// Platform file operations pass Root and continue through the confined resolver.
+	text := strings.TrimSpace(rawPath)
+	if text == "" {
+		text = "."
+	}
+	if filepath.IsAbs(text) {
+		return filepath.Clean(text)
+	}
+	return filepath.Clean(filepath.Join(s.workspace, text))
+}
+
 func (s *Server) canonicalPathAllowed(path string, includeReadOnly bool) bool {
 	roots := []string{s.workspace, s.home}
 	s.mu.RLock()
@@ -1144,6 +1170,29 @@ func (s *Server) resolveProjectMutationPath(rawPath string, rawRoot string) (str
 		return "", fmt.Errorf("path %q is outside project root", rawPath)
 	}
 	return path, nil
+}
+
+func (s *Server) resolveFilePath(
+	rawPath string,
+	rawRoot string,
+	includeReadOnly bool,
+	agentAccess bool,
+) (string, error) {
+	if agentAccess && strings.TrimSpace(rawRoot) == "" {
+		return s.resolveAgentPath(rawPath), nil
+	}
+	return s.resolveProjectPath(rawPath, rawRoot, includeReadOnly)
+}
+
+func (s *Server) resolveFileMutationPath(
+	rawPath string,
+	rawRoot string,
+	agentAccess bool,
+) (string, error) {
+	if agentAccess && strings.TrimSpace(rawRoot) == "" {
+		return s.resolveAgentPath(rawPath), nil
+	}
+	return s.resolveProjectMutationPath(rawPath, rawRoot)
 }
 
 func (s *Server) mutationRootForPath(path string) (string, error) {

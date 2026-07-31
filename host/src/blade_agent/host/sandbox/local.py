@@ -343,7 +343,6 @@ class LocalSandboxProvider:
         sandbox_type: str = "default",
     ) -> AsyncIterator[SandboxExecChunk]:
         actual_cwd = (self._root / cwd).resolve()
-        actual_cwd.relative_to(self._root)
         if not _windows_asyncio_subprocess_supported():
             async for chunk in self._execute_stream_blocking_fallback(
                 command,
@@ -583,7 +582,6 @@ class LocalSandboxProvider:
 
     async def write_file(self, path: str, content: str) -> None:
         resolved = (self._root / path).resolve()
-        resolved.relative_to(self._root)
 
         def _write() -> None:
             resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -593,7 +591,6 @@ class LocalSandboxProvider:
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
         resolved = (self._root / path).resolve()
-        resolved.relative_to(self._root)
 
         def _ls() -> list[LsEntry]:
             if not resolved.exists():
@@ -822,7 +819,6 @@ class LocalSandboxProvider:
     def _resolve_background_cwd(self, cwd: str) -> Path:
         candidate = Path(cwd)
         resolved = candidate.resolve() if candidate.is_absolute() else (self._root / candidate).resolve()
-        resolved.relative_to(self._root)
         return resolved
 
     def _background_dir(self, bg_id: str) -> Path:

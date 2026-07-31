@@ -230,6 +230,15 @@ class LocalExecutionRuntime(ExecutionRuntime):
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._sandbox.write(path, content)
 
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult:
+        return await self._sandbox.write_confined(path, content, root=root)
+
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:
         return await self._sandbox.edit(path, old, new)
 

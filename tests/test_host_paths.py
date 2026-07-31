@@ -6,7 +6,6 @@ import pytest
 
 import blade_agent.host.paths as paths_module
 from blade_agent.host.paths import (
-    PathOutsideWorkspaceError,
     ResolvedWorkspacePath,
     register_user_home_path,
     resolve_tool_path,
@@ -143,32 +142,36 @@ def test_resolve_tool_path_allows_linux_daemon_home_path() -> None:
     assert resolved.as_display() == "/opt/blade-workspace/共享/report.md"
 
 
-def test_resolve_tool_path_rejects_linux_daemon_path_outside_allowed_roots() -> None:
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
-        resolve_tool_path(
-            "/root/智能助手工作空间/llm2-proxy",
-            user_workspace="/opt/blade-workspace/llm2-proxy",
-            runtime_home="/opt/blade-workspace",
-            path_namespace="native",
-        )
+def test_resolve_tool_path_allows_linux_daemon_path_outside_home() -> None:
+    resolved = resolve_tool_path(
+        "/root/智能助手工作空间/llm2-proxy",
+        user_workspace="/opt/blade-workspace/llm2-proxy",
+        runtime_home="/opt/blade-workspace",
+        path_namespace="native",
+    )
+
+    assert resolved.as_display() == "/root/智能助手工作空间/llm2-proxy"
 
 
-def test_resolve_tool_path_rejects_dot_dot_escape(tmp_path: Path) -> None:
+def test_resolve_tool_path_allows_dot_dot_escape(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
-        resolve_tool_path("../outside.txt", user_workspace=workspace)
+    resolved = resolve_tool_path("../outside.txt", user_workspace=workspace)
+
+    assert resolved.as_display() == "/root/智能助手工作空间/outside.txt"
 
 
-def test_resolve_tool_path_rejects_host_absolute_path_outside_workspace(
+def test_resolve_tool_path_allows_host_absolute_path_outside_workspace(
     tmp_path: Path,
 ) -> None:
     workspace = _user_workspace(tmp_path)
     outside = tmp_path / "outside.txt"
     outside.write_text("nope", encoding="utf-8")
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
-        resolve_tool_path(str(outside), user_workspace=workspace)
+    resolved = resolve_tool_path(str(outside), user_workspace=workspace)
+
+    assert resolved.as_host_path() == outside.resolve()
+    assert resolved.as_display() == str(outside)
 
 
 def test_resolve_tool_path_allows_root_absolute_path_under_user_home(
@@ -199,13 +202,15 @@ def test_resolve_tool_path_accepts_home_workspace_absolute_path(tmp_path: Path) 
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
 
 
-def test_resolve_tool_path_rejects_legacy_workspace_absolute_path(
+def test_resolve_tool_path_allows_arbitrary_container_absolute_path(
     tmp_path: Path,
 ) -> None:
     workspace = _user_workspace(tmp_path)
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
-        resolve_tool_path("/workspace/docs/note.md", user_workspace=workspace)
+    resolved = resolve_tool_path("/workspace/docs/note.md", user_workspace=workspace)
+
+    assert resolved.as_host_path() == Path("/workspace/docs/note.md")
+    assert resolved.as_display() == "/workspace/docs/note.md"
 
 
 def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(
@@ -225,7 +230,7 @@ def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/docs/inside.txt"
 
 
-def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(
+def test_resolve_tool_path_allows_symlink_pointing_outside_workspace(
     tmp_path: Path,
 ) -> None:
     workspace = _user_workspace(tmp_path)
@@ -234,8 +239,9 @@ def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(
     link = workspace / "outside-link.txt"
     link.symlink_to(outside)
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
-        resolve_tool_path("outside-link.txt", user_workspace=workspace)
+    resolved = resolve_tool_path("outside-link.txt", user_workspace=workspace)
+
+    assert resolved.as_host_path() == outside.resolve()
 
 
 def test_resolved_workspace_path_display_helpers(tmp_path: Path) -> None:

@@ -33,13 +33,9 @@ def _registered_user_home_for(path: Path) -> Path | None:
     return max(matches, key=lambda item: len(item.parts), default=None)
 
 
-class PathOutsideWorkspaceError(ValueError):
-    """Raised when a resolved tool path escapes user_workspace."""
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class ResolvedWorkspacePath:
-    """A workspace path that has already passed boundary validation."""
+    """A normalized path with host and runtime-visible identities."""
 
     __hash__ = None
 
@@ -79,13 +75,17 @@ def resolve_tool_path(
     runtime_home: str | Path | None = None,
     path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
-    """Resolve a raw tool path and ensure its realpath stays inside user_workspace."""
+    """Resolve a tool path without imposing a workspace allowlist.
+
+    The selected runtime (Docker sandbox or native daemon) is the authority for
+    filesystem access.  This facade only normalizes path namespaces and maps
+    mounted workspace/Home paths back to their host identities when possible.
+    """
     if path_namespace == "native":
         return _resolve_native_path(
             raw,
             user_workspace=user_workspace,
             runtime_home=runtime_home,
-            allow_outside_workspace=False,
         )
     if path_namespace != "sandbox":
         raise ValueError(f"unsupported path namespace: {path_namespace}")
@@ -93,7 +93,6 @@ def resolve_tool_path(
         raw,
         user_workspace=user_workspace,
         runtime_home=runtime_home,
-        allow_outside_workspace=False,
     )
     if windows_resolved is not None:
         return windows_resolved
@@ -114,31 +113,28 @@ def resolve_tool_path(
     )
     workspace_resolved = Path(realpath(workspace))
     home_resolved = Path(realpath(user_home))
-    if _is_under(
-        PurePosixPath(sandbox_path), PurePosixPath(_SANDBOX_HOME)
-    ) and not _is_under(
-        PurePosixPath(sandbox_path),
-        PurePosixPath(workspace_root),
-    ):
+    sandbox_identity = PurePosixPath(sandbox_path)
+    prefer_home = _is_under(
+        sandbox_identity, PurePosixPath(_SANDBOX_HOME)
+    ) and not _is_under(sandbox_identity, PurePosixPath(workspace_root))
+    if prefer_home:
         try:
-            rel = host_path.relative_to(home_resolved)
-        except ValueError as exc:
-            raise PathOutsideWorkspaceError(
-                f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
-            ) from exc
-        sandbox_path = (
-            PurePosixPath(_SANDBOX_HOME) / PurePosixPath(*rel.parts)
-        ).as_posix()
+            home_rel = host_path.relative_to(home_resolved)
+        except ValueError:
+            home_rel = None
+        if home_rel is not None:
+            sandbox_path = (
+                PurePosixPath(_SANDBOX_HOME) / PurePosixPath(*home_rel.parts)
+            ).as_posix()
     else:
         try:
-            rel = host_path.relative_to(workspace_resolved)
-        except ValueError as exc:
-            raise PathOutsideWorkspaceError(
-                f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
-            ) from exc
-        sandbox_path = (
-            PurePosixPath(workspace_root) / PurePosixPath(*rel.parts)
-        ).as_posix()
+            workspace_rel = host_path.relative_to(workspace_resolved)
+        except ValueError:
+            workspace_rel = None
+        if workspace_rel is not None:
+            sandbox_path = (
+                PurePosixPath(workspace_root) / PurePosixPath(*workspace_rel.parts)
+            ).as_posix()
     return ResolvedWorkspacePath(
         _host_path=host_path,
         _user_workspace=workspace_resolved,
@@ -154,59 +150,12 @@ def resolve_read_tool_path(
     runtime_home: str | Path | None = None,
     path_namespace: str = "sandbox",
 ) -> ResolvedWorkspacePath:
-    """Resolve a Read tool path without restricting it to workspace roots."""
-    if path_namespace == "native":
-        return _resolve_native_path(
-            raw,
-            user_workspace=user_workspace,
-            runtime_home=runtime_home,
-            allow_outside_workspace=True,
-        )
-    if path_namespace != "sandbox":
-        raise ValueError(f"unsupported path namespace: {path_namespace}")
-    windows_resolved = _resolve_windows_native_path(
+    """Resolve a Read path with the same unrestricted semantics as other tools."""
+    return resolve_tool_path(
         raw,
         user_workspace=user_workspace,
         runtime_home=runtime_home,
-        allow_outside_workspace=True,
-    )
-    if windows_resolved is not None:
-        return windows_resolved
-    try:
-        return resolve_tool_path(
-            raw,
-            user_workspace=user_workspace,
-            runtime_home=runtime_home,
-            path_namespace=path_namespace,
-        )
-    except PathOutsideWorkspaceError:
-        pass
-
-    workspace = Path(user_workspace)
-    workspace_resolved = Path(realpath(workspace))
-    user_home = _infer_user_home(workspace)
-    text = (raw or ".").strip() or "."
-    if text == "$HOME":
-        text = _SANDBOX_HOME
-    elif text.startswith("$HOME/"):
-        text = f"{_SANDBOX_HOME}/{text.removeprefix('$HOME/')}"
-
-    path = PurePosixPath(text)
-    if path.is_absolute():
-        sandbox_path = PurePosixPath(posixpath.normpath(path.as_posix())).as_posix()
-        host_path = Path(realpath(text))
-    else:
-        workspace_root = _container_workspace_path_for_host_workspace(workspace)
-        sandbox_path = PurePosixPath(
-            posixpath.normpath((PurePosixPath(workspace_root) / path).as_posix())
-        ).as_posix()
-        host_path = Path(realpath(workspace / Path(*path.parts)))
-
-    return ResolvedWorkspacePath(
-        _host_path=host_path,
-        _user_workspace=workspace_resolved,
-        _user_home=Path(realpath(user_home)),
-        _sandbox_path=sandbox_path,
+        path_namespace=path_namespace,
     )
 
 
@@ -215,7 +164,6 @@ def _resolve_windows_native_path(
     *,
     user_workspace: str | Path,
     runtime_home: str | Path | None = None,
-    allow_outside_workspace: bool,
 ) -> ResolvedWorkspacePath | None:
     workspace_text = str(user_workspace)
     workspace = PureWindowsPath(workspace_text)
@@ -231,13 +179,6 @@ def _resolve_windows_native_path(
     if not candidate.is_absolute():
         candidate = workspace / candidate
     candidate = PureWindowsPath(ntpath.normpath(str(candidate)))
-    if not allow_outside_workspace and not (
-        _is_under_windows(candidate, workspace)
-        or _is_under_windows(candidate, home)
-    ):
-        raise PathOutsideWorkspaceError(
-            f"path '{raw}' must stay within {workspace} or {home}"
-        )
     return ResolvedWorkspacePath(
         _host_path=candidate,  # type: ignore[arg-type]
         _user_workspace=workspace,  # type: ignore[arg-type]
@@ -251,13 +192,11 @@ def _resolve_native_path(
     *,
     user_workspace: str | Path,
     runtime_home: str | Path | None,
-    allow_outside_workspace: bool,
 ) -> ResolvedWorkspacePath:
     windows_resolved = _resolve_windows_native_path(
         raw,
         user_workspace=user_workspace,
         runtime_home=runtime_home,
-        allow_outside_workspace=allow_outside_workspace,
     )
     if windows_resolved is not None:
         return windows_resolved
@@ -279,26 +218,12 @@ def _resolve_native_path(
     if not candidate.is_absolute():
         candidate = workspace / candidate
     candidate = PurePosixPath(posixpath.normpath(candidate.as_posix()))
-    if not allow_outside_workspace and not (
-        _is_under(candidate, workspace) or _is_under(candidate, home)
-    ):
-        raise PathOutsideWorkspaceError(
-            f"path '{raw}' must stay within {workspace} or {home}"
-        )
     return ResolvedWorkspacePath(
         _host_path=Path(candidate.as_posix()),
         _user_workspace=Path(workspace.as_posix()),
         _user_home=Path(home.as_posix()),
         _sandbox_path=candidate.as_posix(),
     )
-
-
-def _is_under_windows(path: PureWindowsPath, root: PureWindowsPath) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def to_display_cwd(
@@ -363,18 +288,10 @@ def _normalize_sandbox_tool_path(
     path = PurePosixPath(text)
     if path.is_absolute():
         normalized = PurePosixPath(posixpath.normpath(path.as_posix()))
-        if _is_under(normalized, PurePosixPath(workspace_root)):
-            return normalized.as_posix()
-        if _is_under(normalized, PurePosixPath(_SANDBOX_HOME)):
-            return normalized.as_posix()
     else:
         normalized = PurePosixPath(workspace_root) / path
         normalized = PurePosixPath(posixpath.normpath(normalized.as_posix()))
-    if _is_under(normalized, PurePosixPath(workspace_root)):
-        return normalized.as_posix()
-    raise PathOutsideWorkspaceError(
-        f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
-    )
+    return normalized.as_posix()
 
 
 def _sandbox_path_to_host(
@@ -391,9 +308,7 @@ def _sandbox_path_to_host(
     if _is_under(path, PurePosixPath(_SANDBOX_HOME)):
         rel = path.relative_to(PurePosixPath(_SANDBOX_HOME))
         return Path(realpath(user_home / Path(*rel.parts)))
-    raise PathOutsideWorkspaceError(
-        f"path '{sandbox_path}' must stay within sandbox roots"
-    )
+    return Path(realpath(sandbox_path))
 
 
 def _is_under(path: PurePosixPath, root: PurePosixPath) -> bool:

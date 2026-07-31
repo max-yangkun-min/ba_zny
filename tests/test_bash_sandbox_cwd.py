@@ -205,17 +205,39 @@ async def test_bash_tool_provider_accepts_root_workspace_absolute_cwd_input(
 
 
 @pytest.mark.asyncio
-async def test_bash_tool_provider_rejects_cwd_outside_user_workspace(tmp_path: Path) -> None:
+async def test_bash_tool_provider_accepts_cwd_outside_user_workspace(tmp_path: Path) -> None:
     runner = _FakeCommandRunner()
     provider = BashToolProvider(runner)
     user_workspace = _user_workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
 
     result = await provider.call_tool(
         "Bash",
-        {"command": "pwd", "cwd": str(tmp_path / "outside"), "description": "越界"},
+        {"command": "pwd", "cwd": str(outside), "description": "检查外部目录"},
         context=_context(user_workspace),
     )
 
     payload = json.loads(result.output)
-    assert result.is_error is True
-    assert "must stay within" in payload["error"]
+    assert result.is_error is False
+    assert runner.fg_calls[0][1] == str(outside)
+    assert payload["cwd"] == str(outside)
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_accepts_native_cwd_outside_daemon_home() -> None:
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {
+            "command": "pwd",
+            "cwd": "/tmp/external-project",
+            "description": "检查 daemon 外部目录",
+        },
+        context=_daemon_context(),
+    )
+
+    assert result.is_error is False
+    assert runner.fg_calls[0][1] == "/tmp/external-project"

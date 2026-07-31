@@ -357,7 +357,8 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     info = PromptBuilder.build_cwd_info(cwd)
 
     assert f"当前工作目录: {cwd}" in info
-    assert "路径参数优先使用相对路径" in info
+    assert "相对路径基于当前工作目录解析" in info
+    assert "可以直接使用当前运行环境可访问的绝对路径" in info
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info

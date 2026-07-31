@@ -10,6 +10,7 @@ import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRuntime
+from blade_agent.host.sandbox.sandbox import Sandbox
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
 
@@ -205,13 +206,19 @@ def add(a: int, b: int) -> int:
 
 
 @pytest.mark.asyncio
-async def test_local_execution_runtime_rejects_background_cwd_outside_workspace(
+async def test_local_execution_runtime_accepts_background_cwd_outside_workspace(
     tmp_path: Path,
 ) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
 
-    with pytest.raises(ValueError, match="不在允许的容器目录内"):
-        await runtime.run_background("echo nope", cwd="../outside")
+    try:
+        task_id = await runtime.run_background("echo ok", cwd=str(outside))
+        assert task_id.startswith("bg-")
+    finally:
+        await runtime.stop_all_backgrounds()
+        outside.rmdir()
 
 
 @pytest.mark.asyncio
@@ -659,6 +666,88 @@ class FakeDockerProvider:
 
 # Verify protocol compliance
 assert isinstance(FakeDockerProvider, type)
+
+
+@pytest.mark.asyncio
+async def test_container_mutations_return_host_paths_only_for_mounted_locations(
+    tmp_path: Path,
+) -> None:
+    class RecordingContainerProvider:
+        CONTAINER_SESSION_DIR = "/root/智能助手工作空间/test-session"
+
+        def __init__(self, root: Path, *, user_home: Path | None = None) -> None:
+            self.root = root
+            self.content_by_path: dict[str, str] = {}
+            self._user_home_host_path = user_home
+
+        @property
+        def id(self) -> str:
+            return "recording-container"
+
+        async def write_file(self, path: str, content: str) -> None:
+            self.content_by_path[path] = content
+
+        async def read_file(self, path: str) -> str:
+            return self.content_by_path[path]
+
+    provider = RecordingContainerProvider(tmp_path)
+    sandbox = Sandbox(provider)  # type: ignore[arg-type]
+
+    workspace_write = await sandbox.write("report.md", "before")
+    workspace_edit = await sandbox.edit("report.md", "before", "after")
+    external_write = await sandbox.write("/tmp/report.md", "outside")
+
+    assert workspace_write.path == str(tmp_path / "report.md")
+    assert workspace_write.host_accessible is True
+    assert workspace_edit.path == str(tmp_path / "report.md")
+    assert workspace_edit.host_accessible is True
+    assert external_write.path == "/tmp/report.md"
+    assert external_write.host_accessible is False
+
+    unmapped_target = tmp_path.parent / f"{tmp_path.name}-unmapped-report.md"
+    unmapped_target.write_text("outside", encoding="utf-8")
+    (tmp_path / "linked-report.md").symlink_to(unmapped_target)
+    try:
+        linked_write = await sandbox.write("linked-report.md", "changed")
+        assert linked_write.path.endswith("/linked-report.md")
+        assert linked_write.host_accessible is False
+    finally:
+        unmapped_target.unlink()
+
+    user_home = tmp_path / "user-home"
+    workspace = user_home / "projects" / "demo"
+    workspace.mkdir(parents=True)
+    persistent_provider = RecordingContainerProvider(
+        workspace,
+        user_home=user_home,
+    )
+    persistent_provider.CONTAINER_SESSION_DIR = "/root/projects/demo"
+    persistent_sandbox = Sandbox(persistent_provider)  # type: ignore[arg-type]
+
+    home_write = await persistent_sandbox.write("/root/report.md", "home")
+    host_home_write = await persistent_sandbox.write(
+        str(user_home / "notes.md"),
+        "notes",
+    )
+
+    assert home_write.path == str(user_home / "report.md")
+    assert host_home_write.path == str(user_home / "notes.md")
+    assert "/root/report.md" in persistent_provider.content_by_path
+    assert "/root/notes.md" in persistent_provider.content_by_path
+
+    outside_plan = tmp_path.parent / f"{tmp_path.name}-outside-plan.yaml"
+    outside_plan.write_text("keep", encoding="utf-8")
+    (tmp_path / "PLAN.yaml").symlink_to(outside_plan)
+    try:
+        with pytest.raises(ValueError, match="must stay within"):
+            await sandbox.write_confined(
+                "PLAN.yaml",
+                "changed",
+                root=provider.CONTAINER_SESSION_DIR,
+            )
+        assert outside_plan.read_text(encoding="utf-8") == "keep"
+    finally:
+        outside_plan.unlink()
 
 
 @pytest.mark.asyncio

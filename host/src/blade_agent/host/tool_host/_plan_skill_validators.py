@@ -8,7 +8,6 @@ from typing import Any
 import yaml
 
 from blade_agent.host.paths import (
-    PathOutsideWorkspaceError,
     ResolvedWorkspacePath,
     resolve_tool_path,
     to_display_cwd,
@@ -89,18 +88,12 @@ def validate_planning_write_path(
             f"请使用路径: {display_plan_path}"
         )
 
-    try:
-        resolved_path = resolve_tool_path(
-            file_path,
-            user_workspace=cwd,
-            runtime_home=runtime_home,
-            path_namespace=path_namespace,
-        )
-    except PathOutsideWorkspaceError:
-        return None, (
-            f"规划模式下不允许写入工作区外的文件: {file_path}。"
-            f"可写路径: {display_plan_path}"
-        )
+    resolved_path = resolve_tool_path(
+        file_path,
+        user_workspace=cwd,
+        runtime_home=runtime_home,
+        path_namespace=path_namespace,
+    )
     resolved_parent = (
         path_type(resolved_path.as_display()).parent
         if path_namespace == "native"

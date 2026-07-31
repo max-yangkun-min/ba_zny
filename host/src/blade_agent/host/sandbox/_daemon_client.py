@@ -45,17 +45,24 @@ class SandboxDaemonClient:
             "write_file",
             {
                 "path": path,
+                "agent_access": True,
                 "content_base64": base64.b64encode(content).decode("ascii"),
             },
         )
 
     async def read_file(self, path: str) -> bytes:
-        result = await self._call("read_file", {"path": path})
+        result = await self._call(
+            "read_file",
+            {"path": path, "agent_access": True},
+        )
         content_base64 = str(result.get("content_base64") or "")
         return base64.b64decode(content_base64)
 
     async def list_dir(self, path: str) -> list[LsEntry]:
-        result = await self._call("list_dir", {"path": path})
+        result = await self._call(
+            "list_dir",
+            {"path": path, "agent_access": True},
+        )
         rows = result if isinstance(result, list) else []
         return [
             LsEntry(
@@ -88,6 +95,7 @@ class SandboxDaemonClient:
                     "execution_id": execution_id,
                     "command": command,
                     "cwd": cwd,
+                    "agent_access": True,
                     "timeout_sec": timeout,
                     "env": env or {},
                 },

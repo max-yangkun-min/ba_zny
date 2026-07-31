@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -259,14 +260,6 @@ func TestExecuteCommandValidationFailureClearsPreparation(t *testing.T) {
 				Cwd:         workspace,
 			},
 		},
-		{
-			name: "cwd outside allowed roots",
-			params: executeCommandParams{
-				ExecutionID: "exec-invalid-cwd",
-				Command:     "printf must-not-run",
-				Cwd:         filepath.Join(workspace, "..", "outside"),
-			},
-		},
 	}
 
 	for _, tt := range tests {
@@ -288,6 +281,33 @@ func TestExecuteCommandValidationFailureClearsPreparation(t *testing.T) {
 				t.Fatal("validation failure left a cancellable preparation")
 			}
 		})
+	}
+}
+
+func TestExecuteCommandAcceptsCwdOutsideAllowedRoots(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+	executionID := "exec-outside-cwd"
+	if err := server.prepareExecution(executionID); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := server.executeCommand(executeCommandParams{
+		ExecutionID: executionID,
+		Command:     "pwd",
+		Cwd:         outside,
+		AgentAccess: true,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(result["output"].(string)); got != outside {
+		t.Fatalf("pwd = %q, want %q", got, outside)
 	}
 }
 
@@ -526,7 +546,7 @@ func TestListDirIncludesOnlyAuthorizedDirectorySymlinks(t *testing.T) {
 	}
 	server := &Server{workspace: workspace, home: workspace}
 
-	rows, err := server.listDir(listDirParams{Path: workspace})
+	rows, err := server.listDir(listDirParams{Path: workspace, Root: workspace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,8 +560,37 @@ func TestListDirIncludesOnlyAuthorizedDirectorySymlinks(t *testing.T) {
 	if directories["outside"] {
 		t.Fatal("directory symlink outside allowed roots was listed as a directory")
 	}
-	if _, err := server.listDir(listDirParams{Path: filepath.Join(workspace, "outside")}); err == nil {
+	if _, err := server.listDir(listDirParams{
+		Path: filepath.Join(workspace, "outside"),
+		Root: workspace,
+	}); err == nil {
 		t.Fatal("listing a directory symlink outside allowed roots unexpectedly succeeded")
+	}
+}
+
+func TestListDirRequiresAgentAccessOutsideRegisteredRoots(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "report.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+
+	if _, err := server.listDir(listDirParams{Path: outside}); err == nil {
+		t.Fatal("rootless platform listing outside registered roots unexpectedly succeeded")
+	}
+	rows, err := server.listDir(listDirParams{
+		Path:        outside,
+		AgentAccess: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Name != "report.txt" {
+		t.Fatalf("unexpected agent listing: %+v", rows)
 	}
 }
 
@@ -689,7 +738,10 @@ func TestReadFileAllowsPathOutsideConfiguredRoots(t *testing.T) {
 		home:      filepath.Join(workspace, "home"),
 	}
 
-	data, err := server.readFile(readFileParams{Path: outside})
+	data, err := server.readFile(readFileParams{
+		Path:        outside,
+		AgentAccess: true,
+	})
 	if err != nil {
 		t.Fatalf("read outside path: %v", err)
 	}
@@ -739,7 +791,7 @@ func TestProjectFileOpsRejectSymlinkEscape(t *testing.T) {
 	}
 }
 
-func TestHomeWriteRejectsSymlinkEscape(t *testing.T) {
+func TestAgentWriteFollowsSymlinkOutsideHome(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
 	project := filepath.Join(home, "project")
@@ -761,17 +813,18 @@ func TestHomeWriteRejectsSymlinkEscape(t *testing.T) {
 
 	err := server.writeFile(writeFileParams{
 		Path:          filepath.Join(home, "linked.txt"),
+		AgentAccess:   true,
 		ContentBase64: base64.StdEncoding.EncodeToString([]byte("changed")),
 	})
-	if err == nil {
-		t.Fatal("expected Home write through final symlink to fail")
+	if err != nil {
+		t.Fatal(err)
 	}
 	data, readErr := os.ReadFile(target)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if string(data) != "keep" {
-		t.Fatalf("outside target changed: %q", data)
+	if string(data) != "changed" {
+		t.Fatalf("outside target = %q, want changed", data)
 	}
 }
 

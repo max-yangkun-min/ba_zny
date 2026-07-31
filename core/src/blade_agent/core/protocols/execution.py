@@ -37,11 +37,13 @@ class ReadResult:
 class WriteResult:
     chars_written: int
     path: str
+    host_accessible: bool = True
 
 
 @dataclass(frozen=True, slots=True)
 class EditResult:
     path: str
+    host_accessible: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +110,14 @@ class FileSystem(Protocol):
     ) -> ReadResult: ...
 
     async def write_file(self, path: str, content: str) -> WriteResult: ...
+
+    async def write_file_confined(
+        self,
+        path: str,
+        content: str,
+        *,
+        root: str,
+    ) -> WriteResult: ...
 
     async def edit_file(self, path: str, old: str, new: str) -> EditResult: ...
 
