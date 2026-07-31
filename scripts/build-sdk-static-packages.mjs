@@ -5,16 +5,20 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const toolingRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const repoRoot = process.env.BLADE_SOURCE_ROOT || toolingRoot
 const webRoot = join(repoRoot, "web")
 const outputDir = process.env.SDK_STATIC_OUTPUT_DIR
   ? join(repoRoot, process.env.SDK_STATIC_OUTPUT_DIR)
   : join(webRoot, "apps", "web", "public", "sdk", "npm")
 const packageVersion = process.env.PACKAGE_VERSION
-// beta 序号不允许前导零，01 不是合法 SemVer prerelease 标识符。
-if (!packageVersion || !/^\d+\.\d+\.\d+(?:-beta\.(?:0|[1-9]\d*))?$/.test(packageVersion)) {
+// alpha/beta 序号不允许前导零，01 不是合法 SemVer prerelease 标识符。
+if (
+  !packageVersion ||
+  !/^\d+\.\d+\.\d+(?:-(?:alpha|beta)\.(?:0|[1-9]\d*))?$/.test(packageVersion)
+) {
   throw new Error(
-    `PACKAGE_VERSION 必须来自 v<major>.<minor>.<patch>[-beta.<n>] Release Tag，当前为 ${packageVersion}`,
+    `PACKAGE_VERSION 必须来自发布入口的 vX.Y.Z-alpha.N、vX.Y.Z-beta.N 或 vX.Y.Z，当前为 ${packageVersion}`,
   )
 }
 
@@ -23,9 +27,9 @@ for (const name of readdirSync(outputDir)) {
   if (name.endsWith(".tgz") || name === "manifest.json") rmSync(join(outputDir, name))
 }
 
-execFileSync(process.execPath, [join(repoRoot, "scripts", "prepare-sdk-publish.mjs")], {
+execFileSync(process.execPath, [join(toolingRoot, "scripts", "prepare-sdk-publish.mjs")], {
   cwd: repoRoot,
-  env: { ...process.env, PACKAGE_VERSION: packageVersion },
+  env: { ...process.env, BLADE_SOURCE_ROOT: repoRoot, PACKAGE_VERSION: packageVersion },
   stdio: "inherit",
 })
 

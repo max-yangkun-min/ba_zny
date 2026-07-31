@@ -165,6 +165,18 @@ docker run --rm --network none blade-sandbox:default bash -lc 'cargo new --bin /
 
 详细的开发环境配置请参考 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
+### 分支与发版
+
+项目使用单主干和按需维护分支：
+
+- 功能和常规修复通过 PR 进入 `main`。
+- alpha、beta、正式版都从明确 commit 分别重新构建镜像并发布同版本 SDK。
+- alpha、beta 通过 GitHub Pre-release 创建对应 tag，正式版通过 GitHub Release 创建 `vX.Y.Z`。
+- 旧版本确需 hotfix 时，才从该版本线最新正式 tag 创建 `release/X.Y`。
+- 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。
+
+完整规则见 [release Skill](.claude/skills/release/SKILL.md)。智能体处理任何发版、版本或 tag 请求时必须使用该 Skill；每次发版前都必须给出建议的完整 tag 和理由，并要求用户明确确认，确认前不得进行远端操作。
+
 ### 测试
 
 ```bash
@@ -208,6 +220,7 @@ git config core.hooksPath .githooks
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
 - **Python 发布保护**: 正式镜像将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为原生扩展；按源码路径动态加载的资源由共享构建规则显式保留
 - **Git 工作流**: 禁止直接推送 main，必须通过 PR
+- **发版规则**: `.claude/skills/release/SKILL.md` 是唯一完整规则和智能体执行入口
 
 ## 环境变量
 

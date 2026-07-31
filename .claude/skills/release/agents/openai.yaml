@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blade Agent 发版"
+  short_description: "建议并确认准确 tag 后执行 Blade Agent 发布"
+  default_prompt: "使用 $release 建议准确 tag 并说明理由，取得我的明确确认后再执行 Blade Agent 发版。"

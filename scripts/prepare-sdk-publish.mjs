@@ -15,7 +15,8 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const toolingRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const repoRoot = process.env.BLADE_SOURCE_ROOT || toolingRoot
 const version = process.env.PACKAGE_VERSION
 
 if (!version) {

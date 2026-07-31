@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 项目状态
 
 本项目已经发布，但不要默认要求设计与实现支持向前兼容。任何向前兼容需求（包括历史数据、历史会话、旧接口、旧配置和旧行为）都必须先与用户明确确认是否需要支持；未经确认时，不要为可能无人使用的历史场景保留兼容逻辑或引入冗余代码。用户确认需要兼容后，尽量避免通过新增环境变量来实现功能或控制行为，因为这会增加部署成本，且部分既有部署无法人工调整配置；优先采用只需升级最终镜像版本即可生效的方案。
-SDK 与 Server 的兼容性只保留 `1.1.1` 这一次破坏性变更规则：Server `1.1.1` 及以上拒绝低于 `1.1.1` 的 JavaScript SDK，也拒绝未声明 SDK 身份或版本的 Socket.IO 客户端（旧 SDK 没有声明能力）；集群内部代理必须显式声明 `blade-server`。除此之外禁止新增任何版本兼容校验，包括版本相等校验、滚动最低版本、独立“握手协议版本”、SDK 预检 Server 版本或面向未来的通用协商机制。正式发布时 Git Release Tag 是镜像和 SDK 包版本的唯一来源；相同 tag 产出相同版本，但运行时不校验两者必须相等。构建脚本和 CI 也禁止再比较 `agent-client`、`agent-react`、源码 `package.json` 与 SDK 自报版本是否一致；Tag 直接注入最终产物即可。
+SDK 与 Server 的兼容性只保留 `1.1.1` 这一次破坏性变更规则：Server `1.1.1` 及以上拒绝低于 `1.1.1` 的 JavaScript SDK，也拒绝未声明 SDK 身份或版本的 Socket.IO 客户端（旧 SDK 没有声明能力）；集群内部代理必须显式声明 `blade-server`。除此之外禁止新增任何版本兼容校验，包括版本相等校验、滚动最低版本、独立“握手协议版本”、SDK 预检 Server 版本或面向未来的通用协商机制。alpha、beta 和正式版都由对应 Git Release Tag 注入镜像与 SDK 版本；同一次发布的镜像和 SDK 使用同一版本，但运行时不校验两者必须相等。构建脚本和 CI 也禁止再比较 `agent-client`、`agent-react`、源码 `package.json` 与 SDK 自报版本是否一致；发布版本直接注入最终产物即可。
 本产品的目标用户是财务、法务、市场、产品经理等非技术人员。UI 设计、功能命名、提示文案等一律使用业务语言，避免技术术语和开发者视角的表述。
 本项目开发者并非英语母语者，代码命名、注释和文档应优先使用清晰常见的英文词汇，避免生僻或过度学术化的单词。
 
@@ -147,8 +147,9 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `entry_type` 已废弃，统一改用 `template_id`
 - **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
 - **Python 正式镜像源码保护**：Release 构建将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为目标架构 CPython 原生扩展。依赖源码路径、AST 或子进程复制的文件由 `scripts/build_native_extensions.py` 显式保留；不得在这些保留文件中放置核心算法或秘密
-- **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
-- **Beta 版本默认只能递增末位序号**：当用户只要求发布“新的 beta”而未明确给出或允许修改完整版本号时，必须沿用最近一个有效、且未被用户判定为错误的 beta 序列之 `X.Y.Z`，只将末尾 `beta.N` 递增 1（例如有效序列最新为 `v1.1.12-beta.4` 时，只能发布 `v1.1.12-beta.5`）。用户已经明确指出为误发的 Release/Tag 不得作为后续版本基准。禁止根据改动类型或 SemVer 规则自行升级 major、minor、patch，也禁止自行改发新的 `beta.1` 序列。只有用户明确指定或明确允许新的 `X.Y.Z` 时，才能修改版本主体；如果不存在可延续的 beta 或现有序列有歧义，发布前必须先询问用户。
+- **发版请求必须使用 release Skill**：当用户提到发版、发布 alpha/beta、正式版、hotfix、版本号、打 tag 或 GitHub Release 时，必须完整读取 `.claude/skills/release/SKILL.md`；它是分支与发版规则的唯一完整来源。
+- **发版前必须确认完整 tag**：每次收到发版请求，先检查真实 Release、tag 和 workflow 状态，给出建议的完整 tag、建议理由、source SHA 和产物范围，再询问用户明确确认要发布的完整 tag。即使建议结果唯一或用户最初已经指定 tag，也不得省略确认；用户未明确回复完整 tag 前，不得创建 Release、Pre-release、tag 或触发发布 workflow。用户指出的误发结果不得作为建议基准。
+- **永久发布规则**：功能只进 main；旧线确需 hotfix 时才从最新正式 tag 创建 `release/X.Y`；alpha、beta 通过 GitHub Pre-release 创建 `vX.Y.Z-alpha.N`、`vX.Y.Z-beta.N`，正式版通过 GitHub Release 创建 `vX.Y.Z`，禁止手动 push `v*` tag；三个阶段都从明确 commit 重新构建镜像并发布同版本 JavaScript/Python SDK；主应用镜像 tag 不覆盖、不复用，也不提供浮动分发 tag。完整支持与保留规则以 release Skill 为准。
 - **`host/tool_host/` 下禁止直接 IO/进程调用**：禁止 `import subprocess`、调用内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*` 等。路径解析必须通过 `host/paths.py` 的 `resolve_tool_path()`（返回 `ResolvedWorkspacePath`），文件读写通过 `ctx.runtime.file_system`，命令执行通过 `ctx.runtime.command_runner`。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外，后续应迁移到 `command_runner`
 - **Headless 干活模式**是 `chat:send` 的请求级选项（`headless=true` + 可选 `output_schema`），正交于 mode/solution、复用 executing：host 在 `_run_chat` 统一装配——注入 per-request `submit_result` 工具（入参 = `output_schema` 合并强制的 `err_msg`，无 schema 时为 `result`+`err_msg`）、裁剪 `builtin:AskUserQuestion`/`fork:Agent`、自动审批、清空 `pause_on_tools`、追加提示词约束；智能体调用 `submit_result` 即终止（core 的 `terminal_tools`），最终结构化结果经 `chat:end.result` 下发。两端 SDK 用 `client.headless.run(prompt, schema?)`。注意：headless 会自动审批 Bash/File 等工具，只应对可信会话开放。
 - **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。

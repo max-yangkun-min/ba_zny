@@ -53,7 +53,7 @@ def test_docker_context_keeps_sdk_api_references() -> None:
     assert "!web/packages/agent-react/public-api.md" in dockerignore
 
 
-def test_only_release_builds_offline_sdk_packages() -> None:
+def test_all_release_stages_build_offline_sdk_packages() -> None:
     development_dockerfile = (REPO_ROOT / "cicd" / "Dockerfile").read_text(
         encoding="utf-8"
     )
@@ -65,18 +65,57 @@ def test_only_release_builds_offline_sdk_packages() -> None:
     assert "PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}" in release_workflow
 
 
-def test_old_version_hotfix_release_only_builds_images() -> None:
+def test_old_version_hotfix_also_publishes_sdk_packages() -> None:
     release_workflow = (
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
     ).read_text(encoding="utf-8")
 
-    assert "-hotfix[.](0|[1-9][0-9]*)" in release_workflow
-    assert "Build web dist for hotfix" in release_workflow
-    assert (
-        "needs.prepare.outputs.is_hotfix != 'true'\n"
-        "    runs-on: ubuntu-latest"
-    ) in release_workflow
-    assert "!contains(github.event.release.tag_name, '-hotfix.')" in release_workflow
+    assert "EVENT_TARGET" in release_workflow
+    assert "^release/[0-9]+[.][0-9]+$" in release_workflow
+    assert "is_maintenance=true" in release_workflow
+    assert "needs.prepare.outputs.is_maintenance != 'true'" in release_workflow
+    assert "publish_packages" not in release_workflow
+    assert "-hotfix[.]" not in release_workflow
+
+
+def test_alpha_beta_and_stable_use_the_same_release_pipeline() -> None:
+    release_workflow = (
+        REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
+    ).read_text(encoding="utf-8")
+    package_builder = (REPO_ROOT / "scripts" / "build-sdk-static-packages.mjs").read_text(
+        encoding="utf-8"
+    )
+
+    assert not (REPO_ROOT / ".github" / "workflows" / "app-image-develop.yml").exists()
+    assert "workflow_dispatch:" not in release_workflow
+    assert "vX.Y.Z-alpha.N、vX.Y.Z-beta.N 或 vX.Y.Z" in release_workflow
+    assert "npm_dist_tag=alpha" in release_workflow
+    assert "npm_dist_tag=beta" in release_workflow
+    assert "npm_dist_tag=maintenance" in release_workflow
+    assert "if: needs.prepare.outputs.publish_packages" not in release_workflow
+    assert "Smoke test" not in release_workflow
+    assert "/api/health" not in release_workflow
+    assert "path: .release-tooling" in release_workflow
+    assert 'BLADE_SOURCE_ROOT="${GITHUB_WORKSPACE}"' in release_workflow
+    assert "alpha|beta" in package_builder
+    assert "process.env.BLADE_SOURCE_ROOT" in package_builder
+
+
+def test_release_requires_explicit_full_tag_confirmation() -> None:
+    skill = (REPO_ROOT / ".claude" / "skills" / "release" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+
+    for rules in (skill, claude, agents):
+        assert "建议" in rules
+        assert "理由" in rules
+        assert "明确" in rules
+        assert "完整 tag" in rules
+    assert "唯一完整来源" in skill
+    assert "若结果唯一" not in skill
+    assert "确认前停止" in skill
 
 
 def test_frontend_skill_uses_the_public_file_count_api() -> None:
