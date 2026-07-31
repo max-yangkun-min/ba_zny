@@ -12,18 +12,19 @@ import {
 } from "lucide-react"
 import { type ComponentPropsWithRef, useState } from "react"
 import type { ExtraProps } from "streamdown"
-import { getAuthedUrl } from "../../api/client"
-import { getSessionFilePath, resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { getClient } from "../../api/client"
+import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { cn } from "../../lib/utils"
 import { useUiStore } from "../../stores/ui-store"
 import { useCardContext } from "../card/CardContext"
 
-type FileCardProps = ComponentPropsWithRef<"span"> &
+export type FileCardProps = ComponentPropsWithRef<"span"> &
   ExtraProps & {
     "data-rel-path"?: string
     "data-name"?: string
     dataRelPath?: string
     dataName?: string
+    sessionId?: string
   }
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
@@ -88,6 +89,7 @@ export function FileCardComponent({
   "data-name": dataNameAttribute,
   dataRelPath,
   dataName,
+  sessionId: providedSessionId,
   children,
   className,
   ...props
@@ -110,7 +112,8 @@ export function FileCardComponent({
         stringValue(nodeProperties?.["data-name"]) ??
         stringValue(nodeProperties?.dataName),
     ) || basename(relPath)
-  const { sessionId } = useCardContext()
+  const { sessionId: contextSessionId } = useCardContext()
+  const sessionId = providedSessionId ?? contextSessionId
   const [opening, setOpening] = useState(false)
   const Icon = getFileIcon(name)
   const disabled = !sessionId || !relPath || !isSafeRelPath(relPath)
@@ -131,10 +134,7 @@ export function FileCardComponent({
   const handleDownload = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     if (disabled) return
-    const a = document.createElement("a")
-    a.href = getAuthedUrl(getSessionFilePath(sessionId, relPath))
-    a.download = name
-    a.click()
+    void getClient().sessions.downloadFile(sessionId, relPath, name)
   }
 
   return (

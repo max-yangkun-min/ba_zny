@@ -16,7 +16,7 @@ import { cn, copyToClipboard } from "../../lib/utils"
 import { useUiStore } from "../../stores/ui-store"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 import { ExternalLinkDialog } from "./ExternalLinkDialog"
-import { FileCardComponent } from "./FileCardComponent"
+import { FileCardComponent, type FileCardProps } from "./FileCardComponent"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
@@ -433,14 +433,17 @@ function resolveSessionImageMarkdown(children: string, sessionId: string): strin
 
 function stripWorkspacePrefix(path: string, sessionId: string): string | null {
   const sessionRoot = `/root/${AGENT_WORKSPACE_DIR_NAME}/${sessionId}`
-  if (path === sessionRoot || path === `${sessionRoot}/`) {
+  const normalizedPath = path.startsWith(sessionRoot.slice(1))
+    ? `/${path}`
+    : path
+  if (normalizedPath === sessionRoot || normalizedPath === `${sessionRoot}/`) {
     return null
   }
   let relPath: string
-  if (path.startsWith(`${sessionRoot}/`)) {
-    relPath = path.slice(sessionRoot.length + 1)
-  } else if (!path.startsWith("/")) {
-    relPath = path.replace(/^\.\//, "")
+  if (normalizedPath.startsWith(`${sessionRoot}/`)) {
+    relPath = normalizedPath.slice(sessionRoot.length + 1)
+  } else if (!normalizedPath.startsWith("/")) {
+    relPath = normalizedPath.replace(/^\.\//, "")
   } else {
     return null
   }
@@ -448,6 +451,13 @@ function stripWorkspacePrefix(path: string, sessionId: string): string | null {
     return null
   }
   return relPath
+}
+
+function unwrapMediaPath(path: string): string | null {
+  if (!path.startsWith("<")) return path
+  const closingBracket = path.indexOf(">")
+  if (closingBracket < 0) return null
+  return `${path.slice(1, closingBracket)}${path.slice(closingBracket + 1)}`
 }
 
 function basename(path: string): string {
@@ -464,7 +474,11 @@ function escapeAttribute(value: string): string {
 
 export function collapseMediaTags(children: string, sessionId: string): string {
   return children.replace(MEDIA_LINE_RE, (match, absPath: string) => {
-    const relPath = stripWorkspacePrefix(absPath, sessionId)
+    const normalizedPath = unwrapMediaPath(absPath)
+    if (!normalizedPath) {
+      return match
+    }
+    const relPath = stripWorkspacePrefix(normalizedPath, sessionId)
     if (!relPath) {
       return match
     }
@@ -538,9 +552,11 @@ export function MarkdownContent({
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
-      [FILE_CARD_TAG]: FileCardComponent,
+      [FILE_CARD_TAG]: (fileCardProps: FileCardProps) => (
+        <FileCardComponent {...fileCardProps} sessionId={sessionId} />
+      ),
     }),
-    [components],
+    [components, sessionId],
   )
   const resolvedRehypePlugins = useMemo(
     () => buildRehypePlugins(resolvedAllowedTags),
