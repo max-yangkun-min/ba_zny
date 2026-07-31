@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_agent_board_store, get_user_db
+from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes.sessions_helpers import (
     _get_readable_session,
     _is_session_project_member,
@@ -167,6 +167,71 @@ def test_task_user_assignment_resolves_username_to_member(tmp_path: Path) -> Non
     assert label.status_code == 200
     assert label.json()["assignee_user_id"] is None
     assert label.json()["assignee_name"] == "待定"
+
+
+def test_task_dispatcher_and_assignee_can_update_task(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    for uid in ("dispatcher", "assignee", "member"):
+        _ensure_user(uid)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="dispatcher",
+        name="P",
+        description="",
+        workspace_path="/root/p-dispatch",
+        create_mode="blank",
+        member_user_ids=["assignee", "member"],
+    )
+    get_engine().session_manager.index.create(
+        session_id="origin-session",
+        intent="dispatch task",
+        user_id="dispatcher",
+        is_persistent=True,
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id="origin-session",
+        session_type="conversation",
+        label="派发会话",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+    task = store.create_task(
+        project.id,
+        title="处理客户资料",
+        status="running",
+        assignee_type="user",
+        assignee_name="user-assignee",
+        assignee_user_id="assignee",
+        origin_session_id="origin-session",
+    )
+    task_url = f"/api/agent-board/projects/{project.id}/board-tasks/{task.id}"
+
+    assignee_response = client.patch(
+        task_url,
+        headers=_auth("assignee"),
+        json={"status": "review"},
+    )
+    assert assignee_response.status_code == 200, assignee_response.text
+    assert assignee_response.json()["status"] == "review"
+
+    dispatcher_response = client.patch(
+        task_url,
+        headers=_auth("dispatcher"),
+        json={"title": "处理客户资料并确认结果"},
+    )
+    assert dispatcher_response.status_code == 200, dispatcher_response.text
+    assert dispatcher_response.json()["title"] == "处理客户资料并确认结果"
+
+    member_response = client.patch(
+        task_url,
+        headers=_auth("member"),
+        json={"status": "done"},
+    )
+    assert member_response.status_code == 403
+    assert member_response.json()["detail"] == "只有任务派发人或被指派人可以更新任务"
 
 
 class _FakeSession:

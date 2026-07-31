@@ -1816,6 +1816,45 @@ def _require_project_session(session_id: str, project_id: int, user_id: str) -> 
         raise HTTPException(409, "session 不属于当前软件工厂项目")
 
 
+def _require_linked_project_session(session_id: str, project_id: int) -> None:
+    linked_project = get_agent_board_store().get_by_session(session_id)
+    if linked_project is None or linked_project.id != project_id:
+        raise HTTPException(409, "session 不属于当前软件工厂项目")
+
+
+def _task_origin_user_id(task: AgentBoardTask) -> str | None:
+    origin_session_id = (task.origin_session_id or "").strip()
+    if not origin_session_id:
+        return None
+    session = get_engine().session_manager.index.get(origin_session_id)
+    return session.user_id if session else None
+
+
+def _task_assignee_user_id(task: AgentBoardTask) -> str | None:
+    if task.assignee_type != "user":
+        return None
+    assignee_user_id = (task.assignee_user_id or "").strip()
+    if assignee_user_id:
+        return assignee_user_id
+    assignee_name = (task.assignee_name or "").strip()
+    if not assignee_name:
+        return None
+    user = get_user_db().get_by_username(assignee_name)
+    return user.id if user else None
+
+
+def _require_task_update_actor(task: AgentBoardTask, user_id: str) -> None:
+    allowed_user_ids = {
+        value
+        for value in (_task_origin_user_id(task), _task_assignee_user_id(task))
+        if value
+    }
+    if not allowed_user_ids:
+        return
+    if user_id not in allowed_user_ids:
+        raise HTTPException(403, "只有任务派发人或被指派人可以更新任务")
+
+
 @router.post("/projects/{project_id}/board-tasks/{task_id}/comments")
 async def add_board_task_comment(
     project_id: int,
@@ -2191,6 +2230,7 @@ async def update_board_task(
     current_task = store.get_task(task_id, project_id)
     if not current_task:
         raise HTTPException(404, "任务不存在")
+    _require_task_update_actor(current_task, user_id)
 
     payload = req.model_dump(exclude_unset=True)
     assignee_type = payload.get("assignee_type")
@@ -2297,8 +2337,12 @@ async def update_board_task(
         if "origin_session_id" in payload
         else (current_task.origin_session_id or "")
     )
-    if raw_origin:
-        _require_project_session(raw_origin, project_id, user_id)
+    will_keep_origin = not (assignment_changed and target_assignee_type == "user")
+    if raw_origin and will_keep_origin:
+        if "origin_session_id" in payload:
+            _require_project_session(raw_origin, project_id, user_id)
+        else:
+            _require_linked_project_session(raw_origin, project_id)
         if (
             "origin_session_id" in payload
             and not assignment_changed
