@@ -160,8 +160,8 @@ def test_chrome_cli_record_path_is_absolute_and_bypasses_daemon() -> None:
     src = Path(CHROME_CLI).read_text()
     assert "os.path.abspath(raw)" in src
     assert "/record/start" in src
-    # record 在 daemon_request 之前分流
-    assert src.index('if verb == "record":') < src.index("resp = daemon_request(")
+    # record 在 daemon_request_with_retry 之前分流
+    assert src.index('if verb == "record":') < src.index("resp = daemon_request_with_retry(")
 
 
 def test_chrome_cli_activates_tab_while_recording() -> None:
@@ -188,7 +188,10 @@ def test_chrome_cli_new_tab_activates_before_navigating() -> None:
     src = Path(CHROME_CLI).read_text()
     branch = src[src.index('elif verb == "new":') :]
     branch = branch[: branch.index('elif verb == "close":')]
-    assert branch.index("claim_tab(new_id)") < branch.index("activate_tab_id(new_id)"), (
+    # 认领已经挪进候选循环里按 claim_tab(cid) 逐个尝试（见并发多会话认领竞态的
+    # 修复），不再是循环结束后单独一行 claim_tab(new_id)，但"认领要排在前置之前"
+    # 这个不变量不变。
+    assert branch.index("claim_tab(cid)") < branch.index("activate_tab_id(new_id)"), (
         "前置要排在登记归属之后，否则录制跟过来时标签还无主"
     )
     assert branch.index("activate_tab_id(new_id)") < branch.index("np.goto("), (

@@ -36,8 +36,22 @@ var (
 	procMu sync.Mutex
 	chrome *exec.Cmd
 
+	// chromePgid 是「本进程亲手拉起的」那个 Chrome 进程组的 gid（Setpgid:true 下
+	// gid == 主进程 pid）。reapChildren() 只对这一个进程组调用 wait4(-pgid)，
+	// 不是全局 wait4(-1)——browserd 还会用 exec.Command(...).CombinedOutput()
+	// 跑 ffmpeg（见 record.go），那是完全独立的进程组；如果收尸用 wait4(-1) 抢
+	// 收所有子进程，会跟 ffmpeg 自己的 Cmd.Wait() 打架，偶发把编码成功的 ffmpeg
+	// 收尸成"等不到子进程"的报错（Codex review 抓到的真实 P1）。
+	chromePgid int
+
 	launchMu   sync.Mutex // 串行化拉起，避免并发同时各拉一个
 	lastLaunch time.Time  // 冷却防抖：端口没起来时别每次请求都重开
+
+	// oomBackoffUntil：疑似被系统 OOM killer 杀死后的退避截止时刻。压测实锤：
+	// 内存紧张时立刻重启 Chrome 大概率几秒内又被杀（46 次杀进程/4 分钟，8 并发
+	// 场景），纯粹空转浪费 CPU 并制造更多 chrome-cli 请求撞见"Chrome 刚死"的
+	// 窗口。命中 SIGKILL 就多等一会儿，给内存喘口气，而不是无脑立刻再拉起。
+	oomBackoffUntil time.Time
 
 	statusMu    sync.Mutex
 	lastErr     string // 最近一次 ensureChrome 失败原因，供 /health 回显
@@ -307,6 +321,75 @@ func launchArgs(exe, profile string) []string {
 	return append(args, homeURL())
 }
 
+// wasOOMKilled 启发式判断进程是否疑似被系统 OOM killer 杀死（收到 SIGKILL）。
+// 不追求 100% 准确（SIGKILL 也可能来自我们自己的 Shutdown() 或用户手动 kill），
+// 命中时只是一个信号：当时内存很紧，立刻重启大概率又是送死。
+func wasOOMKilled(status syscall.WaitStatus) bool {
+	return status.Signaled() && status.Signal() == syscall.SIGKILL
+}
+
+// makeSubreaper 把本进程注册为 child subreaper（prctl(PR_SET_CHILD_SUBREAPER)）。
+// 容器 PID 1 是 sleep infinity，不会 reap 任何进程；Chrome 主进程异常退出
+// （OOM/崩溃）时，它还没退出干净的 renderer/gpu/utility 子进程会被重新挂到
+// PID 1 下——PID 1 永远不 wait()，这些子进程就变成永久占着 pid 槽位的僵尸
+// （压测实锤：高并发 + 持续内存压力场景下，几分钟内能攒下几十个）。注册为
+// subreaper 后，这些孤儿会被重新挂到本进程下，交给 reapChildren() 统一收尸。
+func makeSubreaper() {
+	const prSetChildSubreaper = 36 // linux/prctl.h：PR_SET_CHILD_SUBREAPER
+	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
+		log.Printf("注册 child subreaper 失败（非 Linux 或权限不足，孤儿子进程可能无法被回收）: %v", errno)
+	}
+}
+
+// reapChildren 统一收尸「Chrome 那个进程组」——本进程亲手拉起的 Chrome 主进程，
+// 以及（配合 makeSubreaper）它死后被重新挂过来的 renderer/gpu/utility 孤儿。
+//
+// **只 wait Chrome 的进程组，不用全局 wait4(-1)**：browserd 还会用
+// exec.Command(...).CombinedOutput() 跑 ffmpeg（见 record.go），那是完全独立
+// 的进程组（未设置 Setpgid，随 browserd 自身的组）。如果这里用 wait4(-1) 抢收
+// 所有子进程，会跟 ffmpeg 自己的 Cmd.Wait()/CombinedOutput() 打架——谁先收到
+// 谁的退出状态不确定，可能把编码成功的 ffmpeg 收尸成"等不到子进程"的报错，
+// 导致录屏收尾失败（Codex review 抓到的真实 P1，实际验证过 ffmpeg 不带
+// Setpgid，两者进程组天然不同，用 -pgid 精确限定即可两不相扰）。
+//
+// **也不能**在别处再对 Chrome 主进程调用 cmd.Wait()：Go 的 os/exec.Cmd.Wait()
+// 内部也会 wait4 对应 pid，两处并发 wait 同一个 pid 一样会打架。所以 Chrome
+// 主进程「退出后清空指针 + 判断是否疑似被 OOM 杀死」的逻辑统一放在这里，
+// launchChrome() 不再自己起 goroutine cmd.Wait()。
+func reapChildren() {
+	for {
+		procMu.Lock()
+		pgid := chromePgid
+		procMu.Unlock()
+		if pgid == 0 {
+			// 还没拉起过 Chrome，没有进程组可等；避免忙等，等下一轮 launchChrome
+			// 设好 chromePgid 再开始收尸。
+			time.Sleep(time.Second)
+			continue
+		}
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-pgid, &status, 0, nil)
+		if err != nil {
+			// ECHILD：这个进程组暂时没有可等的子进程（比如都还活着，或者 Chrome
+			// 已重启换了新 pgid）；其它错误（如 EINTR）同样退避一下再重试。
+			time.Sleep(time.Second)
+			continue
+		}
+		procMu.Lock()
+		isOwnedChrome := chrome != nil && chrome.Process != nil && chrome.Process.Pid == pid
+		if isOwnedChrome {
+			chrome = nil
+		}
+		procMu.Unlock()
+		if isOwnedChrome && wasOOMKilled(status) {
+			statusMu.Lock()
+			oomBackoffUntil = time.Now().Add(8 * time.Second)
+			statusMu.Unlock()
+			log.Printf("Chrome 疑似被系统 OOM killer 杀死（SIGKILL），退避 8s 后才允许重新拉起")
+		}
+	}
+}
+
 // ensureChrome 确保调试端口可用；不可用则拉起。串行 + 冷却 + 不重复拉起
 // （详细动机见 ttmux 原注释：并发/轮询期间重复拉起会导致多实例互踢）。
 func ensureChrome() error {
@@ -329,6 +412,18 @@ func ensureChrome() error {
 			time.Sleep(100 * time.Millisecond)
 		}
 		err := fmt.Errorf("Chrome 启动中或上次未就绪，调试端口 %s 暂未就绪", CDPBase)
+		setLastErr(err.Error())
+		return err
+	}
+
+	statusMu.Lock()
+	backoffUntil := oomBackoffUntil
+	statusMu.Unlock()
+	if wait := time.Until(backoffUntil); wait > 0 {
+		// 刚检测到疑似 OOM 杀死，内存大概率还没缓过来：立刻重启大概率又送死，
+		// 白白多制造一次 OOM 事件和进程 churn（压测实锤 8 并发下这样的抖动很
+		// 频繁）。明确报错让调用方知道要等一等，而不是无声地陷入重启-被杀循环。
+		err := fmt.Errorf("Chrome 疑似刚因内存不足被系统杀死，%.0fs 后再试（避免立刻重启又被杀）", wait.Seconds())
 		setLastErr(err.Error())
 		return err
 	}
@@ -373,15 +468,11 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 	lastLaunch = time.Now()
 	procMu.Lock()
 	chrome = cmd
+	chromePgid = cmd.Process.Pid // Setpgid:true 下，进程组 gid == 组长（本进程）的 pid
 	procMu.Unlock()
-	go func() { // 收尸 + 清空指针，让「chrome != nil」可靠表示仍在运行
-		_ = cmd.Wait()
-		procMu.Lock()
-		if chrome == cmd {
-			chrome = nil
-		}
-		procMu.Unlock()
-	}()
+	// 收尸交给 reapChildren() 统一处理（见该函数注释：只收 Chrome 这一个进程组，
+	// 不影响 ffmpeg 等其它子进程自己的 Cmd.Wait()）。这里只管等端口就绪，
+	// 「chrome == nil」由 reapChildren() 在检测到本进程退出时清空。
 	for i := 0; i < 50; i++ { // 最多等 5s
 		if alive() {
 			statusMu.Lock()

@@ -122,6 +122,8 @@ func recordShutdownHook() {
 
 func main() {
 	touchBusy()
+	makeSubreaper()
+	go reapChildren()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", Health)

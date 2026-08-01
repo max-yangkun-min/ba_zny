@@ -86,6 +86,31 @@ VERBS = {
     "record",
 }
 BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
+#: 这些动词重复执行是安全的（幂等，或"重复一次"顶多产生无害的副作用，比如多一个
+#: 空标签页）——daemon 因为瞬时故障（连不上、命令执行到一半断连、触发 Page 层面的
+#: 瞬时 CDP 错误）而失败时可以自动重试，不用担心"上一次是不是已经执行到一半"。
+#: 排除在外的：click/press 常用来触发导航、提交表单；type 语义是"追加"而非
+#: fill 的"设为绝对值"，重复执行会把文字打两遍；eval 执行的是调用方给的任意
+#: JS，可能是只读查询也可能是有副作用的变更，无法一概而论当成安全；close 靠
+#: pick() 解析"当前 tab"——第一次 close 其实已经成功、只是没等到回复，第二次
+#: 重试时"当前 tab"指针已经失效，pick() 会退回 MRU 兜底，退回到别的标签把它
+#: 也关掉，等于本来只想关一个却关了两个。这几个命令已发出但没等到确认响应就
+#: 断连的情况下重试，都有悄悄重复产生副作用的风险，不该由工具自己默默承担，
+#: 交给 agent 自己判断要不要重试（见 daemon_request_with_retry）。
+IDEMPOTENT_VERBS = {
+    "goto", "reload", "url", "title", "text", "attr", "html",
+    "wait", "screenshot", "shot", "pdf", "tabs", "new", "fill",
+}
+#: 压测实测过的、明确是"瞬时性"而非"真错误"的失败特征——内存紧张/高并发 tab
+#: churn 时 Chrome/CDP 连接被打断的典型报错。命中这些且动词在 IDEMPOTENT_VERBS
+#: 里才会被 daemon_request_with_retry 自动重试；其它错误（选择器超时、URL 无效等）
+#: 原样报给调用方，不能被这里的重试悄悄吞掉。
+_TRANSIENT_ERROR_MARKERS = (
+    "Page crashed",
+    "has been closed",
+    "Connection closed while reading from the driver",
+    "ERR_ABORTED",
+)
 #: click/press/fill 操作后判定是否网络空闲的等待上限（候选 B：网络空闲优先于固定
 #: 轮询，能提前结束；超时不当错误，直接进入后续判定）。后续按真实慢站点实测调整。
 NETWORKIDLE_SETTLE_MS = 4000
@@ -362,10 +387,17 @@ def record_verb(pos: list[str]) -> None:
         raise ChromeError("record 用法: chrome record start [文件] | stop | status")
 
 
-def claim_tab(target_id: str | None) -> None:
-    """把 tab 登记给本会话（browserd 归属表 + 按会话执行标签上限）。尽力而为。"""
+def claim_tab(target_id: str | None) -> bool:
+    """把 tab 登记给本会话（browserd 归属表 + 按会话执行标签上限）。
+
+    返回是否确认认领成功。调用方（尤其 `new` 动词）要靠这个返回值判断"刚才那个
+    候选 target 是不是真归了我们"——并发多会话同时建 tab 时，候选可能是别的会话
+    刚建的，browserd 会用 403 拒绝，这里不能再像以前一样静默吞掉当"成功"处理，
+    否则会把错误的 target id 悄悄记成"当前操作 tab"，后续命令静默串到别人的标签
+    上（压测实锤：多会话并发 `chrome new` 时命中率接近 100%，且此前完全没有任何
+    错误提示）。"""
     if not SESSION_ID or not target_id:
-        return
+        return True  # 无会话隔离场景不存在"认错"问题，原逻辑视为放行
     import urllib.request
 
     try:
@@ -373,8 +405,11 @@ def claim_tab(target_id: str | None) -> None:
             f"{BROWSERD}/tabs/{target_id}/claim{_session_query()}", method="POST"
         )
         urllib.request.urlopen(req, timeout=2).close()
+        return True
     except OSError:
-        pass
+        # 403(归属冲突)、超时、browserd 暂时不可达都归为"没确认成功"——调用方应
+        # 换下一个候选重试，而不是假装认领成功继续往下走。
+        return False
 
 
 _browser_cdp = None  # browser 级 CDP 会话（daemon 内复用；断线时清空重建）
@@ -1196,21 +1231,37 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             out.append({"i": i, "title": title, "url": p.url})
         log(out)
     elif verb == "new":
-        # 因果定位新 tab 的 target id（动作前后 diff browserd 列表），不对新页
-        # 开 per-page CDP——与 check_outcome 同一套零挂起策略。
+        # 因果定位新 tab 的 target id（动作前后 diff browserd 列表）。并发多会话
+        # 同时建 tab 时，diff 出来的候选可能不止一个（别的会话也在同时建）——不能
+        # 再无脑取第一个当自己的：压测实锤，并发场景下这样几乎必然认错，且认领
+        # 失败此前被静默吞掉，agent 毫无感知，后续命令会静默串到别人标签上或彻底
+        # 找不到当前 tab。改成依次尝试认领每个候选，谁认领成功就是谁；仍然不对
+        # 新页开 per-page CDP——与 check_outcome 同一套零挂起策略。
         before = all_tab_ids()
         np = ctx.new_page()
         new_id = None
+        tried: set[str] = set()
         if before is not None:
-            for _ in range(10):
-                fresh_tabs = [t for t in (browserd_tabs() or []) if t.get("id") not in before]
-                if fresh_tabs:
-                    new_id = fresh_tabs[0].get("id")
+            for _ in range(20):
+                candidates = [
+                    t.get("id") for t in (browserd_tabs() or [])
+                    if t.get("id") not in before and t.get("id") not in tried
+                ]
+                for cid in candidates:
+                    tried.add(cid)
+                    if claim_tab(cid):
+                        new_id = cid
+                        break
+                if new_id:
                     break
                 time.sleep(0.1)
+            if new_id is None:
+                raise ChromeError(
+                    "新建标签页后未能确认归属（可能与其它并发会话同时建标签发生冲突），"
+                    "请重试 chrome new"
+                )
         if new_id:
             np._blade_tinfo = (new_id, "")
-        claim_tab(new_id)  # 登记归属本会话（browserd 侧顺带执行每会话标签上限）
         # **先前置再导航**：新页一建出来，Chrome 就把旧标签挪到后台不再渲染，而 browserd
         # 的前台记录要等 activate 才更新。放在 goto 之后的话，整个导航过程既不在旧标签
         # （已停止出帧）也不在新标签（录制还没跟过来），录屏里只剩加载完成后的静态结果。
@@ -1299,7 +1350,16 @@ class Session:
 
 
 def daemon_request(argv: list[str], timeout_s: float):
-    """把命令转发给 daemon；daemon 不在则拉起。失败返回 None（调用方回退直连）。"""
+    """把命令转发给 daemon；daemon 不在则拉起。
+
+    返回 (response, sent_before_failure)。失败时 response 为 None；
+    sent_before_failure 标记失败发生在"命令已经发给 daemon 之后"（sendall 已经
+    成功，只是没等到/解析出回复）——这种情况下命令有没有真的执行到一半是不确定
+    的，调用方（daemon_request_with_retry）据此判断非幂等动词能不能安全重试
+    （见 IDEMPOTENT_VERBS 的用法；Codex review 抓到过这里如果不区分，click/press
+    这类有副作用的动词可能被悄悄重复执行，比如表单重复提交）。连不上 daemon
+    (还没 sendall 过) 永远是 sent_before_failure=False，零副作用，随便重试。
+    """
     for attempt in (0, 1):
         try:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1307,9 +1367,9 @@ def daemon_request(argv: list[str], timeout_s: float):
             client.connect(SOCK_PATH)
         except OSError:
             if attempt:
-                return None
+                return None, False
             if not _spawn_daemon():
-                return None
+                return None, False
             continue
         try:
             payload = json.dumps({"argv": argv, "cwd": os.getcwd()}) + "\n"
@@ -1320,12 +1380,66 @@ def daemon_request(argv: list[str], timeout_s: float):
                 if not chunk:
                     break
                 chunks.append(chunk)
-            return json.loads(b"".join(chunks).decode("utf-8"))
+            return json.loads(b"".join(chunks).decode("utf-8")), False
         except (OSError, ValueError):
-            return None
+            return None, True  # 已经 sendall 成功，副作用不确定
         finally:
             client.close()
-    return None
+    return None, False
+
+
+def _is_transient_error(stderr: str) -> bool:
+    return any(m in stderr for m in _TRANSIENT_ERROR_MARKERS)
+
+
+def daemon_request_with_retry(argv: list[str], timeout_ms: int, verb: str):
+    """daemon_request 的重试外壳。压测发现内存紧张、或高并发多会话同时操作
+    共享 Chrome 时，daemon 偶发因为瞬时故障（连不上、命令执行到一半断连、
+    Chrome/CDP 连接被打断）失败——这些原本会直接暴露成 agent 可见的一次调用
+    失败，但下一次调用往往就恢复正常（daemon 有看门狗兜底不会永久卡死、
+    browserd 也会自动重新拉起 Chrome）。与其让 agent 自己发现失败再决定要不要
+    重试，这里把"已知大概率会自愈"的失败自动重试掉，只把重试耗尽后仍然失败的、
+    或者本来就不安全重试的情况（见 IDEMPOTENT_VERBS）暴露给调用方。
+
+    连不上 daemon（还没 sendall 过，零副作用）对所有动词都安全重试；命令已经
+    发给 daemon、执行到一半才断连的情况（`daemon_request` 返回的
+    `sent_before_failure=True`），只对 IDEMPOTENT_VERBS 里的动词重试，避免
+    click/press 这类有副作用的动词在"命令可能已经生效"的不确定状态下被悄悄
+    重复执行（比如表单重复提交）——非幂等动词撞上这种情况直接如实报错，不重试。
+
+    超时预算：只有第一次尝试给足调用方指定的完整超时（保留"就是要等一个慢页面"
+    这种合法场景的语义）；重试是在"上一次大概率是撞见了 daemon/Chrome 瞬时故障"
+    的前提下再搏一次，不该再陪等一整个完整预算——压测实测过，重试如果每次都用
+    完整预算，最坏情况会从单次调用的 ~50s 叠加到 3 次共 ~150s，对 agent 来说是
+    明显的可感知卡顿。重试专用超时给一个较短的固定上限，快速探测"daemon 是不是
+    已经缓过来了"，缓不过来就快速进入下一次重试或放弃，而不是死等。
+    """
+    full_timeout_s = timeout_ms / 1000 + 35
+    retry_timeout_s = min(full_timeout_s, 20.0)
+    attempts = 3
+    resp = None
+    for i in range(attempts):
+        resp, sent_before_failure = daemon_request(argv, full_timeout_s if i == 0 else retry_timeout_s)
+        last = i == attempts - 1
+        if resp is None:
+            if sent_before_failure and verb not in IDEMPOTENT_VERBS:
+                # 命令可能已经生效、动词本身又有副作用风险——不重试，原样报失败，
+                # 交给 agent 自己判断要不要手动重试。
+                return None
+            if last:
+                return None
+            time.sleep(0.3 * (i + 1))
+            continue
+        transient = (
+            resp.get("code")
+            and verb in IDEMPOTENT_VERBS
+            and _is_transient_error(resp.get("stderr") or "")
+        )
+        if transient and not last:
+            time.sleep(0.3 * (i + 1))
+            continue
+        return resp
+    return resp
 
 
 def _spawn_daemon() -> bool:
@@ -1356,6 +1470,7 @@ def _spawn_daemon() -> bool:
 def _daemon_handle(conn: socket.socket, session: Session) -> None:
     import contextlib
     import io
+    import threading
 
     data = b""
     conn.settimeout(10)
@@ -1374,6 +1489,26 @@ def _daemon_handle(conn: socket.socket, session: Session) -> None:
         timeout_s = num(flags.get("timeout"), 15000) / 1000 + 30
         conn.settimeout(timeout_s)
         out_buf, err_buf, code = io.StringIO(), io.StringIO(), 0
+        # 看门狗兜底：内存紧张期间 Chrome/driver 被杀死后，playwright 客户端内部
+        # 的重连逻辑实测会陷入不带退避的 CPU 忙等死循环（压测实锤：daemon 卡在
+        # R 状态吃满一个核心，内存早已恢复正常几分钟后依然原地打转，自己走不出
+        # 来）。command 自身的各种超时（page.goto 的 timeout、connect_over_cdp
+        # 的 10s 等）覆盖不到这个死循环，所以在这里挂一个独立线程兜底：不依赖
+        # 主线程配合（忙等也打得掉），比 signal/线程级超时更可靠。daemon 死后，
+        # 下一条命令的 daemon_request() 连不上旧 socket 会自动重新拉起，不需要
+        # 人工介入。
+        #
+        # 定时值刻意等于 timeout_s（= 客户端 conn.settimeout 的值），**不再额外
+        # 加宽 30 秒**：客户端第一次尝试自己等的是 daemon_request_with_retry 里
+        # 的 full_timeout_s = timeout_ms/1000+35，比这里的 timeout_s 正好多 5 秒
+        # ——看门狗总会先于客户端自己的超时触发，daemon 被强杀时客户端第一次尝试
+        # 的连接会立刻收到断连（而不是干等到自己超时），第二次重试就能连上刚重建
+        # 的新 daemon。之前额外 +30 秒会让看门狗比客户端的重试预算触发得更晚，
+        # 遇到卡死时前几次重试可能白白撞在还没被杀掉的旧 daemon 上（Codex review
+        # 二次指出的问题）。
+        watchdog = threading.Timer(timeout_s, lambda: os._exit(1))
+        watchdog.daemon = True
+        watchdog.start()
         try:
             with contextlib.redirect_stdout(out_buf):
                 session.run(verb, flags, pos)
@@ -1383,6 +1518,8 @@ def _daemon_handle(conn: socket.socket, session: Session) -> None:
         except Exception as e:  # daemon 不能被单条命令带崩
             err_buf.write(f"chrome: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
             code = 1
+        finally:
+            watchdog.cancel()
         conn.sendall(json.dumps(
             {"code": code, "stdout": out_buf.getvalue(), "stderr": err_buf.getvalue()},
             ensure_ascii=False,
@@ -1472,7 +1609,7 @@ def main() -> None:
             die(str(e))
         return
 
-    resp = daemon_request(argv, timeout_ms / 1000 + 35)
+    resp = daemon_request_with_retry(argv, timeout_ms, verb)
     if resp is None:
         die(f"chrome daemon 不可用（拉起失败或通信异常，日志见 {DAEMON_LOG}）")
     sys.stdout.write(resp.get("stdout") or "")
