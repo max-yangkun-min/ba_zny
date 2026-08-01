@@ -134,12 +134,16 @@ ARG ENCRYPT=false
 
 # 构建器只在临时目录生成 C/目标文件，交付目录仅保留 strip 后的 .so。
 # Cython/setuptools 由 uv tool 隔离，不写入运行时 .venv。
+# 发版流水线可能已在构建 runner 上预编译(见 app-image-release.yml)：那种情况下
+# 源码树已是 .so，编译步骤发现无 .py 可编会自动跳过，此处仍保留 in-Docker 编译作为
+# 正确性兜底。--verify-protected 断言无未受保护的 .py 残留，守住源码保护不变量。
 RUN if [ "$ENCRYPT" = "true" ]; then \
-    uv tool run \
-      --python /usr/local/bin/python \
-      --from cython==3.2.9 \
-      --with setuptools==80.9.0 \
-      python scripts/build_native_extensions.py; \
+      uv tool run \
+        --python /usr/local/bin/python \
+        --from cython==3.2.9 \
+        --with setuptools==80.9.0 \
+        python scripts/build_native_extensions.py && \
+      /usr/local/bin/python scripts/build_native_extensions.py --verify-protected; \
     fi && \
     rm -f scripts/build_native_extensions.py && \
     find core host server -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +

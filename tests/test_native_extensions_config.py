@@ -192,6 +192,33 @@ def test_native_build_config_changes_trigger_python_ci() -> None:
     assert "cicd/Dockerfile.release.dockerignore" in native_build.BUILD_CONFIG_PATHS
 
 
+def test_verify_protected_passes_when_only_excluded_sources_remain(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path
+    pkg = root / "core/src/blade_agent/core"
+    pkg.mkdir(parents=True)
+    (root / "host/src").mkdir(parents=True)
+    (root / "server/src").mkdir(parents=True)
+    # Only an excluded bootstrap source and a compiled extension remain.
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "events.cpython-312-x86_64-linux-gnu.so").write_text("", encoding="utf-8")
+
+    native_build.verify_protected(root)
+
+
+def test_verify_protected_fails_on_unprotected_source(tmp_path: Path) -> None:
+    root = tmp_path
+    pkg = root / "core/src/blade_agent/core"
+    pkg.mkdir(parents=True)
+    (root / "host/src").mkdir(parents=True)
+    (root / "server/src").mkdir(parents=True)
+    (pkg / "events.py").write_text("x = 1\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="protected module"):
+        native_build.verify_protected(root)
+
+
 def test_no_pyarmor_line_limit_remains_in_active_checks() -> None:
     paths = (
         REPO_ROOT / ".githooks/pre-commit",

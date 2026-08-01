@@ -9,6 +9,7 @@ does not contain a compiler or protection runtime.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import subprocess
@@ -262,6 +263,32 @@ def verify_replacement(outputs: dict[SourceModule, Path]) -> None:
             raise RuntimeError(f"protected bytecode remains in output: {module.path}")
 
 
+def verify_protected(project_root: Path) -> None:
+    """Fail if any non-excluded module still ships as Python source.
+
+    Release images may compile on a build runner before the Docker build. This
+    assertion guards the source-protection invariant so a build that skipped the
+    compile step fails loudly instead of silently shipping readable ``.py``.
+    """
+
+    leaked: list[str] = []
+    for source_root_relative in SOURCE_ROOTS:
+        source_root = project_root / source_root_relative
+        if not source_root.is_dir():
+            raise FileNotFoundError(f"source root does not exist: {source_root}")
+        for source in sorted(source_root.rglob("*.py")):
+            repo_relative = source.relative_to(project_root)
+            if source_exclusion_reason(repo_relative) is None:
+                leaked.append(repo_relative.as_posix())
+
+    if leaked:
+        preview = ", ".join(leaked[:5])
+        raise RuntimeError(
+            f"{len(leaked)} protected module(s) still present as source: {preview}"
+        )
+    print("Protected-source verification passed: no unprotected .py remains.")
+
+
 def _format_counts(modules: Iterable[SourceModule]) -> str:
     counts = {root.parts[0]: 0 for root in SOURCE_ROOTS}
     for module in modules:
@@ -290,10 +317,28 @@ def parse_args() -> argparse.Namespace:
         help="with --check, compile only staged protected modules",
     )
     parser.add_argument(
+        "--verify-protected",
+        action="store_true",
+        help=(
+            "do not compile; only assert that no unprotected .py source remains "
+            "(build-time guard when compilation happened on a separate runner)"
+        ),
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         default=min(os.cpu_count() or 1, 4),
         help="parallel Cython and native compiler jobs (default: at most 4)",
+    )
+    parser.add_argument(
+        "--build-dir",
+        type=Path,
+        default=None,
+        help=(
+            "reuse this stable directory for generated C and object files so a "
+            "compiler cache (ccache) can hit across runs; default is a fresh "
+            "temporary directory that is removed afterwards"
+        ),
     )
     args = parser.parse_args()
     if args.staged and not args.check:
@@ -306,6 +351,11 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     project_root = args.project_root.resolve()
+
+    if args.verify_protected:
+        verify_protected(project_root)
+        return 0
+
     modules, exclusions = discover_modules(project_root)
     if args.staged:
         modules = select_staged_modules(modules, project_root)
@@ -324,7 +374,16 @@ def main() -> int:
         )
         print(f"Explicit Python source exclusions: {summary}")
 
-    with tempfile.TemporaryDirectory(prefix="blade-native-build-") as temporary:
+    if args.build_dir is not None:
+        build_root = args.build_dir.resolve()
+        build_root.mkdir(parents=True, exist_ok=True)
+        build_context: contextlib.AbstractContextManager[str] = contextlib.nullcontext(
+            str(build_root)
+        )
+    else:
+        build_context = tempfile.TemporaryDirectory(prefix="blade-native-build-")
+
+    with build_context as temporary:
         outputs = _compile_modules(modules, Path(temporary), args.jobs)
         if args.check:
             print(f"Native extension check passed: {len(outputs)} modules compiled.")

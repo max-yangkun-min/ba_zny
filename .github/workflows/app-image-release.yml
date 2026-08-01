@@ -214,6 +214,73 @@ jobs:
             echo "created=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           } >> "${GITHUB_OUTPUT}"
 
+      # ── 在 runner 上预编译原生扩展（ccache 加速）──
+      # 编译从 Docker 内搬到 runner：ccache 目录存 GitHub Actions Cache（与 runner 同机房），
+      # 未变模块跳过 gcc，把编译从冷缓存 ~18 分钟降到热缓存 ~1 分钟。编译在源码树上就地把
+      # .py 替换为 .so；Docker 内的编译步骤随后发现无 .py 可编会自动跳过（仍作为兜底）。
+      - name: Install ccache
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
+          ccache --version | head -1
+
+      - name: Setup uv for native compile
+        uses: astral-sh/setup-uv@v5
+
+      - name: Resolve build CPython with headers
+        id: buildpy
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.12
+          echo "python=$(uv python find 3.12)" >> "${GITHUB_OUTPUT}"
+
+      - name: Configure ccache
+        shell: bash
+        run: |
+          {
+            echo "CCACHE_DIR=${HOME}/.ccache"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CC=ccache cc"
+            echo "CXX=ccache c++"
+            echo "LDSHARED=cc -shared"
+          } >> "${GITHUB_ENV}"
+
+      - name: Restore native compile cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: native-ccache-${{ matrix.arch }}-cython3.2.9-${{ hashFiles('scripts/build_native_extensions.py', 'uv.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            native-ccache-${{ matrix.arch }}-cython3.2.9-${{ hashFiles('scripts/build_native_extensions.py', 'uv.lock') }}-
+            native-ccache-${{ matrix.arch }}-cython3.2.9-
+
+      - name: Compile native extensions on runner
+        shell: bash
+        env:
+          BUILD_PYTHON: ${{ steps.buildpy.outputs.python }}
+        run: |
+          set -euo pipefail
+          # 旧维护线 hotfix（release/X.Y）检出的是旧 tag 源码：更老的线用 PyArmor 没有此脚本，
+          # 稍旧的线有脚本但不认识 --build-dir。这些情况下跳过 runner 预编译，让旧 tag 自己的
+          # Docker 内编译兜底，保住 AGENTS.md 记录的旧线 hotfix 路径。
+          if ! python3 scripts/build_native_extensions.py --help 2>/dev/null \
+              | grep -q -- '--build-dir'; then
+            echo "::notice::checked-out source lacks --build-dir; skipping runner precompile (Docker fallback compiles)."
+            exit 0
+          fi
+          mkdir -p "${CCACHE_DIR}"
+          ccache -M 2G
+          ccache -z
+          uv tool run --python "${BUILD_PYTHON}" \
+            --from cython==3.2.9 --with setuptools==80.9.0 \
+            python scripts/build_native_extensions.py \
+              --build-dir "${GITHUB_WORKSPACE}/.native-build-cache"
+          ccache -s
+
       - name: Set up Buildx on GitHub hosted amd64
         if: matrix.arch == 'amd64'
         uses: docker/setup-buildx-action@v3
