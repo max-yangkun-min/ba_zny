@@ -457,7 +457,11 @@ async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("content", ["中" * 2_000_000, "\x00" * 100_000])
+@pytest.mark.parametrize(
+    "content",
+    ["中" * 2_000_000, "\x00" * 100_000],
+    ids=["multibyte", "null-bytes"],
+)
 async def test_socket_bridge_chunks_large_tool_result_without_oversized_messages(
     content: str,
 ) -> None:

@@ -150,6 +150,7 @@ async def test_sandbox_bg_tracker_returns_starting_when_status_missing(
     assert status["status"] == "starting"
     assert status["log_path"] == "/root/智能助手工作空间/test-session/.agent/bg_tasks/bg-1/combined.log"
 
+    provider.set_running("bg-1", status="failed", exit_code=143)
     await tracker.stop_all_async()
 
 

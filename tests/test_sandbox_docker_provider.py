@@ -937,6 +937,14 @@ async def test_create_container_uses_root_by_default(
         docker_module, "load_current_container_mounts", lambda _client: ()
     )
 
+    async def noop(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(docker_create_module, "install_agent_home", noop)
+    monkeypatch.setattr(provider, "_install_blade_cli_binary", noop)
+    monkeypatch.setattr(provider, "_ensure_daemon_started", noop)
+    monkeypatch.setattr(provider, "_ensure_browserd", noop)
+
     await provider._create_container("default")
 
     call = fake_client.containers.run_calls[0]

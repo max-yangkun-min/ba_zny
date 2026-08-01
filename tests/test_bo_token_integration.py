@@ -18,6 +18,8 @@ import pytest
 
 from blade_auth_client import AuthConfig, BladeAuth
 
+pytestmark = pytest.mark.e2e
+
 BO_URL = "http://127.0.0.1:19000"
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "oauth_config.v2.yaml"
 # bo 里已注册的 client（conf/blade_oauth_init.json）

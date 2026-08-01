@@ -50,8 +50,12 @@ kill <只杀 uvicorn/python 的 PID>   # 不要杀 com.orbstack 进程
 
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8020)
 cd web && pnpm install && pnpm dev
-# 测试
-uv run pytest
+# Python 全量快速回归（特殊仓库路径用例必须单独串行）
+uv run pytest -q -n 4 --dist loadfile --timeout=30 --durations=20 \
+  --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
+uv run pytest -q -n 0 --timeout=30 \
+  tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
+# 定向测试
 uv run pytest tests/test_tasks.py              # 单个文件
 uv run pytest tests/test_tasks.py::test_name   # 单个用例
 
@@ -67,6 +71,25 @@ cd cli && make test                             # go test ./...
 # Windows 本机 PATH 可能没有 go/gofmt；可直接用 WSL 内置 Go 工具链：
 wsl -d Ubuntu-24.04 -- bash -lc "cd '/mnt/c/work/blade agent/blade-agent' && /usr/local/go/bin/gofmt -w cli/internal/cmd/browser.go cli/internal/cmd/browser_test.go && cd cli && /usr/local/go/bin/go test ./..."
 ```
+
+### Python 测试性能与并行约定
+
+- Python 默认测试集的 CI 目标是每个分片不超过 30 秒。CI 使用 6 个基于 `.test_durations` 的耗时均衡分片，每个分片固定 `-n 4 --dist loadfile`；不要改为全局 pytest `addopts`，也不要随意改成 `load`、`worksteal` 或 `loadscope`。
+- 新增测试必须可重复、默认离线且适合 `loadfile` 并行。测试间不得依赖执行顺序、其他 worker 的进程内全局状态、仓库根目录中的可变文件或固定端口；文件和数据库优先放在 `tmp_path`。
+- 单元测试禁止用长时间 `sleep` 等待状态变化。优先注入零延迟、fake clock、事件或有上限的条件轮询；fake client/provider 测试只 stub 与断言无关的完整启动、安装和探测流程。
+- 真实外部网络/服务测试标记为 `e2e`，真实 Docker/沙盒测试标记为 `docker` 或 `requires_docker`，必须依赖宿主 subprocess、信号或后台进程语义且无法快速稳定运行的测试标记为 `process`。不得用 marker 掩盖本可修复的慢测试或竞态。
+- 会写仓库 workspace、使用进程级单例或无法 worker 隔离的少数用例必须显式从并行集合排除并串行补跑；新增此类例外时要在 `local_check.sh` 和 CI 同步维护，并说明不能使用 `tmp_path` 的理由。
+- 大参数化用例必须提供短而稳定的 `ids`，禁止把大型 payload、二进制内容或随机值展开进 node ID，避免 `.test_durations` 膨胀和分片失效。
+- 新增、删除、重命名慢测试，或分片明显失衡时，必须在干净环境串行刷新耗时基线；不要手工编辑 `.test_durations`：
+
+```bash
+uv run pytest -q -n 0 --store-durations --clean-durations
+uv run python scripts/compact_test_durations.py
+uv run python scripts/compact_test_durations.py --check
+uv run python scripts/check_test_shards.py
+```
+
+- 修改测试基础设施、全局 fixture、marker 选择或分片配置时，必须证明 6 个分片的并集与默认 collection 一致、没有重复，并单独验证被排除的串行用例。`local_check.sh` 与 CI 中的 collection/baseline 校验不得删除。
 
 ## 架构
 

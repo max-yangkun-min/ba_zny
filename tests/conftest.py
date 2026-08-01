@@ -190,17 +190,37 @@ _AUTH_YAML_CONTENT_REALMODE = _AUTH_YAML_CONTENT.replace("mock: true", "mock: fa
 
 
 @pytest.fixture
-def auth_yaml(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+def auth_yaml(
+    auth_test_configs: dict[bool, tuple[Path, AuthConfig]],
+    request: pytest.FixtureRequest,
+) -> Path:
     real_flow = request.node.get_closest_marker("casdoor_real_flow") is not None
-    content = _AUTH_YAML_CONTENT_REALMODE if real_flow else _AUTH_YAML_CONTENT
-    path = tmp_path / "oauth_config.yaml"
-    path.write_text(content, encoding="utf-8")
-    return path
+    return auth_test_configs[real_flow][0]
+
+
+@pytest.fixture(scope="session")
+def auth_test_configs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[bool, tuple[Path, AuthConfig]]:
+    root = tmp_path_factory.mktemp("auth-config")
+    configs: dict[bool, tuple[Path, AuthConfig]] = {}
+    for real_flow, content in (
+        (False, _AUTH_YAML_CONTENT),
+        (True, _AUTH_YAML_CONTENT_REALMODE),
+    ):
+        path = root / ("real.yaml" if real_flow else "mock.yaml")
+        path.write_text(content, encoding="utf-8")
+        configs[real_flow] = (path, AuthConfig.from_yaml(path))
+    return configs
 
 
 @pytest.fixture
-def auth_harness(auth_yaml: Path) -> AuthHarness:
-    config = AuthConfig.from_yaml(auth_yaml)
+def auth_harness(
+    auth_test_configs: dict[bool, tuple[Path, AuthConfig]],
+    request: pytest.FixtureRequest,
+) -> AuthHarness:
+    real_flow = request.node.get_closest_marker("casdoor_real_flow") is not None
+    config = auth_test_configs[real_flow][1].model_copy(deep=True)
     return AuthHarness(
         config=config,
         verifier=FakeTokenVerifier(),

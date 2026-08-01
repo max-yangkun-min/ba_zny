@@ -39,7 +39,9 @@ jobs:
               - 'host/**'
               - 'local_check.sh'
               - 'scripts/build_native_extensions.py'
+              - 'scripts/check_test_shards.py'
               - 'scripts/check_native_extensions.sh'
+              - 'scripts/compact_test_durations.py'
               - 'server/**'
               - 'tests/**'
               - 'pyproject.toml'
@@ -47,6 +49,7 @@ jobs:
               - 'pyrightconfig.json'
               - '.githooks/pre-commit'
               - '.github/workflows/ci.yml'
+              - '.test_durations'
             web:
               - 'configs/**'
               - 'server/**'
@@ -134,7 +137,15 @@ jobs:
           uv sync --frozen --group dev
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/
+        run: |
+          uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
+            scripts/check_test_shards.py scripts/compact_test_durations.py
+
+      - name: Check test duration baseline
+        run: uv run --no-sync python scripts/compact_test_durations.py --check
+
+      - name: Check Python test shard coverage
+        run: uv run --no-sync python scripts/check_test_shards.py
 
       - name: Check native extension compilation
         run: bash scripts/check_native_extensions.sh --smoke
@@ -146,6 +157,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -158,7 +173,18 @@ jobs:
           uv sync --frozen --group dev
 
       - name: Pytest fast gate
-        run: uv run --no-sync pytest -q --timeout=30 --durations=20
+        run: |
+          uv run --no-sync pytest -q -n 4 --dist loadfile \
+            --timeout=30 --durations=20 \
+            --splits 6 --group "${{ matrix.shard }}" \
+            --splitting-algorithm least_duration \
+            --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
+
+      - name: Pytest repository workspace case
+        if: matrix.shard == 1
+        run: |
+          uv run --no-sync pytest -q -n 0 --timeout=30 \
+            tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
 
   # 双库矩阵的 PG 侧：起 postgres service，跑全部 41 张表(server 侧 auth/api_keys/
   # scheduled_tasks/prod_solution/workspace_assistant/multica + host 侧 sessions/
@@ -196,7 +222,7 @@ jobs:
           uv sync --frozen --group dev
 
       - name: PG portability tests
-        run: uv run --no-sync pytest tests/test_pg_portability.py -q --timeout=60
+        run: uv run --no-sync pytest -n 0 tests/test_pg_portability.py -q --timeout=60
 
   validate-web:
     needs: changes

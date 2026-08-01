@@ -166,7 +166,11 @@ def _deploy_container(
 async def test_deploy_reuses_existing_session_port_and_removes_old_after_success(tmp_path: Path) -> None:
     old = _deploy_container("s1", "u1", 25010)
     client = _FakeClient([old])
-    manager = DeployManager(client=client, port_available=lambda port: port != 25010)
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: port != 25010,
+        startup_probe_delay_sec=0,
+    )
 
     record = await manager.deploy(
         session_id="s1",
@@ -296,6 +300,7 @@ async def test_deploy_avoids_other_session_ports_and_unavailable_os_ports(tmp_pa
         client=client,
         port_available=lambda port: port != 25002,
         port_range=(25001, 25004),
+        startup_probe_delay_sec=0,
     )
 
     record = await manager.deploy(
@@ -313,7 +318,12 @@ async def test_deploy_avoids_other_session_ports_and_unavailable_os_ports(tmp_pa
 async def test_deploy_retries_when_docker_reports_port_binding_failure(tmp_path: Path) -> None:
     client = _FakeClient()
     client.containers.fail_ports_once.add(25001)
-    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25003))
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25003),
+        startup_probe_delay_sec=0,
+    )
 
     record = await manager.deploy(
         session_id="s1",
@@ -367,7 +377,12 @@ async def test_deploy_failure_keeps_old_container(tmp_path: Path) -> None:
     old = _deploy_container("s1", "u1", 25001)
     client = _FakeClient([old])
     client.containers.fail_ports_once.add(25001)
-    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25002))
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25002),
+        startup_probe_delay_sec=0,
+    )
 
     with pytest.raises(Exception, match="port is already allocated"):
         await manager.deploy(
@@ -536,7 +551,12 @@ async def test_list_and_get_deploys_return_latest_container_per_session() -> Non
 async def test_deploy_different_app_name_creates_independent_deploy(tmp_path: Path) -> None:
     old = _deploy_container("s1", "u1", 25001)
     client = _FakeClient([old])
-    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25005))
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25005),
+        startup_probe_delay_sec=0,
+    )
 
     record = await manager.deploy(
         session_id="s1",
@@ -555,7 +575,12 @@ async def test_deploy_different_app_name_creates_independent_deploy(tmp_path: Pa
 @pytest.mark.asyncio
 async def test_deploy_first_time_is_not_redeploy(tmp_path: Path) -> None:
     client = _FakeClient()
-    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25005))
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25005),
+        startup_probe_delay_sec=0,
+    )
 
     record = await manager.deploy(
         session_id="s1",
@@ -571,7 +596,12 @@ async def test_deploy_first_time_is_not_redeploy(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_concurrent_deploys_do_not_choose_same_port(tmp_path: Path) -> None:
     client = _FakeClient()
-    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25003))
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25003),
+        startup_probe_delay_sec=0,
+    )
 
     records = await asyncio.gather(
         manager.deploy(

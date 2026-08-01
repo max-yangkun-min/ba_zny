@@ -496,7 +496,7 @@ async def test_local_execution_runtime_random_bg_id(
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
     task_id = await runtime.run_background(
-        f'"{sys.executable}" -c "import time; time.sleep(10)"'
+        f'"{sys.executable}" -c "import time; time.sleep(0.1)"'
     )
 
     try:

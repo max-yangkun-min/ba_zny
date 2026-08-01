@@ -11,8 +11,11 @@ if ! bash scripts/check_native_extensions.sh; then
   exit 1
 fi
 
-uv run ruff check core/src/ tui/src/ server/src/ tests/
-uv run pyright core/src/ server/src/ tui/src/
+uv run ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
+  scripts/check_test_shards.py scripts/compact_test_durations.py
+uv run pyright core/src/ server/src/
+uv run python scripts/compact_test_durations.py --check
+uv run --no-sync python scripts/check_test_shards.py
 # 以下用例只能在 Linux 沙箱环境运行，非 Linux（本地 macOS）缺少对应命令时必然失败，故仅在非 Linux 上跳过：
 # - test_docker_async_exec.py 的 foreground wrapper 用例依赖 Linux 的 setsid（macOS 无此命令）
 # - test_flexible_workspace.py 的 CD 复制用例依赖 GNU find 的 -printf（macOS BSD find 不支持）
@@ -28,8 +31,12 @@ if [ "$(uname -s)" != "Linux" ]; then
     --deselect "tests/test_flexible_workspace.py::test_concurrent_cd_copy_serializes_shared_target"
   )
 fi
-uv run --no-sync pytest -q -n auto --dist loadscope --timeout=30 --durations=20 \
+pytest_workers="${PYTEST_WORKERS:-4}"
+uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --timeout=30 --durations=20 \
+  --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root \
   ${pytest_deselect[@]+"${pytest_deselect[@]}"}
+uv run --no-sync pytest -q -n 0 --timeout=30 \
+  tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
 
 cd web
 pnpm -F @blade-hq/agent-kit gen:types
