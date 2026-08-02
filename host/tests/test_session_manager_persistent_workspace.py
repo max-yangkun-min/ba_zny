@@ -43,6 +43,30 @@ def test_persistent_session_uses_per_session_workspace_under_user_home(tmp_path:
     assert workspace_c.exists()
 
 
+def test_migrated_session_workspace_wins_over_project_workspace(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path / "state")
+    mgr.index.create(
+        session_id="v1035-session",
+        intent="历史项目会话",
+        user_id="user-1",
+        workspace_path="/root/智能助手工作空间/v1035-session",
+    )
+    mgr.set_project_workspace_resolver(
+        lambda session_id: "/root/projects/current"
+        if session_id == "v1035-session"
+        else None
+    )
+    user_home = tmp_path / "users" / "user-1"
+    mgr.register_user_home("user-1", user_home)
+
+    assert mgr.workspace_display_path("v1035-session") == (
+        "/root/智能助手工作空间/v1035-session"
+    )
+    assert mgr.sandbox_workspace_for_session("v1035-session") == (
+        user_home / "智能助手工作空间" / "v1035-session"
+    ).resolve()
+
+
 def test_purge_persistent_user_workspace_removes_dir(tmp_path: Path) -> None:
     mgr = SessionManager(tmp_path)
     mgr.index.create(

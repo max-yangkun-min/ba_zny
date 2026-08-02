@@ -61,6 +61,52 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
     assert f"{legacy_prefix}_project" in table_names
 
 
+def test_flexible_workspace_migration_backfills_v1035_sessions(
+    tmp_path: Path,
+) -> None:
+    migration_path = (
+        Path(__file__).parents[1]
+        / "server"
+        / "alembic"
+        / "versions"
+        / "d3e4f5a6b7c8_flexible_workspace_paths.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "flexible_workspace_paths_migration",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE sessions ("
+            "id TEXT PRIMARY KEY, user_id TEXT, workspace_path TEXT)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO sessions (id, user_id) VALUES "
+            "('project-session', 'user-1'), "
+            "('anonymous', NULL), "
+            "('blank-user', '  ')"
+        )
+
+        migration._backfill_legacy_session_workspaces(connection)
+
+        rows = dict(
+            connection.exec_driver_sql(
+                "SELECT id, workspace_path FROM sessions"
+            ).fetchall()
+        )
+
+    assert rows == {
+        "project-session": "/root/智能助手工作空间/project-session",
+        "anonymous": None,
+        "blank-user": None,
+    }
+
+
 def test_agent_board_task_run_schema_links_projection_and_events(
     tmp_path: Path,
 ) -> None:

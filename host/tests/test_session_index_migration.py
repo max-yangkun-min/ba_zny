@@ -16,6 +16,23 @@ from blade_agent.host.solutions import (
 )
 
 
+def _create_legacy_sessions_table(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            intent TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'created',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            user_id TEXT
+        )
+        """
+    )
+    return conn
+
+
 def test_add_solution_id_migration_is_idempotent(tmp_path: Path) -> None:
     # 补列逻辑现在挂在构造期（_ensure_sqlite_legacy_columns），"幂等"改成
     # 验证反复打开同一个库不报错、solution_id 列始终都在。
@@ -136,6 +153,60 @@ def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:
     raw.close()
 
     assert "solution_id" in columns
+
+
+def test_v1035_upgrade_backfills_user_session_workspace_paths(tmp_path: Path) -> None:
+    conn = _create_legacy_sessions_table(tmp_path / ".sessions.db")
+    now = "2026-07-23T00:00:00+00:00"
+    conn.executemany(
+        "INSERT INTO sessions "
+        "(id, intent, status, created_at, updated_at, user_id) "
+        "VALUES (?, 'intent', 'created', ?, ?, ?)",
+        (
+            ("standalone", now, now, "user-1"),
+            ("project-session", now, now, "user-2"),
+            ("anonymous", now, now, None),
+            ("blank-user", now, now, "  "),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    SessionIndex(tmp_path)
+    SessionIndex(tmp_path)
+
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    rows = dict(raw.execute("SELECT id, workspace_path FROM sessions").fetchall())
+    raw.close()
+    assert rows == {
+        "standalone": "/root/智能助手工作空间/standalone",
+        "project-session": "/root/智能助手工作空间/project-session",
+        "anonymous": None,
+        "blank-user": None,
+    }
+
+
+def test_existing_workspace_path_column_is_not_backfilled(tmp_path: Path) -> None:
+    conn = _create_legacy_sessions_table(tmp_path / ".sessions.db")
+    conn.execute("ALTER TABLE sessions ADD COLUMN workspace_path TEXT")
+    now = "2026-07-23T00:00:00+00:00"
+    conn.execute(
+        "INSERT INTO sessions "
+        "(id, intent, status, created_at, updated_at, user_id, workspace_path) "
+        "VALUES ('project-session', 'intent', 'created', ?, ?, 'user-1', NULL)",
+        (now, now),
+    )
+    conn.commit()
+    conn.close()
+
+    SessionIndex(tmp_path)
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    workspace_path = raw.execute(
+        "SELECT workspace_path FROM sessions WHERE id = 'project-session'"
+    ).fetchone()
+    raw.close()
+
+    assert workspace_path == (None,)
 
 
 def test_startup_preserves_and_normalizes_retired_solutions(tmp_path: Path) -> None:

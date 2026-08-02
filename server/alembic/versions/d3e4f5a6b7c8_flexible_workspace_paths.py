@@ -15,9 +15,31 @@ down_revision: str | None = "b2c3d4e5f6a7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+_LEGACY_WORKSPACE_PREFIX = "/root/智能助手工作空间/"
+
+
+def _backfill_legacy_session_workspaces(connection: sa.Connection) -> None:
+    sessions = sa.table(
+        "sessions",
+        sa.column("id", sa.Text()),
+        sa.column("user_id", sa.Text()),
+        sa.column("workspace_path", sa.Text()),
+    )
+    connection.execute(
+        sa.update(sessions)
+        .where(
+            sessions.c.user_id.is_not(None),
+            sa.func.trim(sessions.c.user_id) != "",
+        )
+        .values(
+            workspace_path=sa.literal(_LEGACY_WORKSPACE_PREFIX) + sessions.c.id
+        )
+    )
+
 
 def upgrade() -> None:
     op.add_column("sessions", sa.Column("workspace_path", sa.Text(), nullable=True))
+    _backfill_legacy_session_workspaces(op.get_bind())
     op.add_column(
         "agent_board_task",
         sa.Column("execution_json", sa.Text(), nullable=False, server_default="{}"),

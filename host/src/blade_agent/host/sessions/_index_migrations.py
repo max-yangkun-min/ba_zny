@@ -10,6 +10,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from ..container_paths import WORKSPACE_PARENT_PATH
 from ..db_models import SessionIndexMigrationRow, SessionRow
 from ..solutions import (
     SessionSolutionIdentity,
@@ -30,6 +31,7 @@ _SOLUTION_IDENTITY_MIGRATION_VERSION = 1
 def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
     """Add columns missing from old SQLite databases without deleting data."""
     columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
+    needs_workspace_path_backfill = "workspace_path" not in columns
     for name, declaration in (
         ("user_id", "TEXT"),
         ("solution_id", "TEXT"),
@@ -59,6 +61,13 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
             conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN {name} {declaration}"
             )
+
+    if needs_workspace_path_backfill:
+        conn.exec_driver_sql(
+            "UPDATE sessions SET workspace_path = ? || id "
+            "WHERE user_id IS NOT NULL AND TRIM(user_id) != ''",
+            (f"{WORKSPACE_PARENT_PATH}/",),
+        )
 
 
 def migrate_session_solution_identities(
