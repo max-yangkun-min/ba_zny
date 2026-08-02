@@ -247,6 +247,7 @@ mock 是 `blade deploy` 等本地无 bo 场景的合法需求，删掉会破坏�
 旁路的安全性**不建立在"用户不知道密串"上**，而建立在"交付镜像里根本没有这段代码路径"上：
 
 - 两个 Dockerfile（`cicd/Dockerfile`、`cicd/Dockerfile.release`）在 `COPY server` 之后**立即 `rm` 掉 `dev_license_unlock.py`**；
+- 原生扩展构建器把 `dev_license_unlock.py` 作为开发专属模块显式排除，确保 runner 预编译不会在 Docker 剔除源码前把它转换成仍可导入的 `.so`；Docker 内编译仍在剔除源码之后执行。
 - 并在**最终镜像阶段加断言**：源文件必须不存在，且 `import blade_agent.services.dev_license_unlock` 必须失败——**剔除逻辑一旦回归（漏删 / 模块改名换路径），构建直接失败**，不依赖任何人记得这件事。断言前先做一次 sanity import（`import license_client` 必须成功），防止 python 环境本身坏掉时负断言假性通过。
 - 密串是 license_server 私钥**签名**的串（自带过期时间），模块只内置**公钥**——泄漏公钥/源码/镜像也伪造不了密串、改不了过期时间（改任何字节验签即失败）。私钥只在 license_server，签发经 superadmin 专用页（见 `license_server/docs/specs/dev-unlock-passphrase-signer`）。明文密串由开发者放本地 `.env`（gitignore）。
 

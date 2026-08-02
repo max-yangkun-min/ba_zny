@@ -69,6 +69,8 @@ def source_exclusion_reason(repo_relative: Path) -> str | None:
         return "tokenizer implementation is loaded from a fixed source path"
     if relative.startswith("server/src/blade_agent/server/scripts/"):
         return "development code generator must remain runnable with python -m"
+    if relative == "server/src/blade_agent/services/dev_license_unlock.py":
+        return "development-only module removed from release images"
 
     return None
 

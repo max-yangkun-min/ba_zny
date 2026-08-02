@@ -54,6 +54,10 @@ native_build = _load_build_module()
             "server/src/blade_agent/server/scripts/gen_socket_types.py",
             "python -m",
         ),
+        (
+            "server/src/blade_agent/services/dev_license_unlock.py",
+            "development-only",
+        ),
         ("server/src/blade_agent/server/tests/test_app.py", "test source"),
     ),
 )
