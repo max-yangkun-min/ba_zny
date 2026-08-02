@@ -22,12 +22,14 @@ from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
+from .orchestrator.chat_solution_setup import (
+    apply_session_setup_snapshot,
+    build_virtual_solution_from_session_setup_snapshot,
+)
 from .paths import with_home_alias
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from ._engine_helpers import (
-    _apply_session_setup_snapshot,
-    _build_virtual_solution_from_session_setup_snapshot,
     _find_session_skill,
     _with_parent_fork_tool_call_id,
     build_loop_turn_id_factory,
@@ -129,6 +131,7 @@ async def spawn_fork_agent(
     skill_registry: Any,
     builtin_skills: list[Any] | None = None,
     solution_registry: Any | None = None,
+    session_solution_resolver: Callable[[str], Any | None] | None = None,
     prompt_builder: Any,
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
@@ -171,14 +174,23 @@ async def spawn_fork_agent(
                 output="solution registry is not available", is_error=True
             )
         else:
-            solution = solution_registry.get(resolved_id)
-            solution = _apply_session_setup_snapshot(
+            solution = (
+                session_solution_resolver(session_id)
+                if session_solution_resolver is not None
+                else solution_registry.get(resolved_id)
+            )
+            if solution is None:
+                return ToolResult(
+                    output=f"solution '{resolved_id}' is not available for this session",
+                    is_error=True,
+                )
+            solution = apply_session_setup_snapshot(
                 session_manager, session_id, solution
             )
     else:
         template = TEMPLATES[TemplateId(resolved_id)]
     virtual_solution, virtual_biz_role_id = (
-        _build_virtual_solution_from_session_setup_snapshot(
+        build_virtual_solution_from_session_setup_snapshot(
             session_manager,
             session_id,
         )

@@ -5,8 +5,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from blade_agent.host._engine_replay import EngineReplayMixin
+from blade_agent.host.sessions.manager import SessionManager
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    CorruptedSessionError,
+    CreateFromSessionSnapshot,
+    HubSolutionRef,
+    SessionSolutionIdentity,
+)
 from blade_agent.server.auth import UserDB, is_platform_admin_claims
 from blade_agent.server.routes._session_import_export import import_session_zip
 
@@ -15,6 +24,31 @@ from blade_agent.server.routes._session_import_export import import_session_zip
 def user_db() -> UserDB:
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     return UserDB(Path("/tmp/test-biz-roles.db"), conn=conn)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "id : product-dev\nname: Demo\n",
+        "'id': product-dev\nname: Demo\n",
+        "{id: product-dev, name: Demo}\n",
+    ],
+)
+def test_legacy_solution_manifest_upgrade_handles_yaml_formatting(
+    tmp_path: Path,
+    manifest: str,
+) -> None:
+    manifest_path = tmp_path / "solution.yaml"
+    manifest_path.write_text(manifest, encoding="utf-8")
+
+    SessionManager.upgrade_legacy_solution_snapshot_manifest(
+        tmp_path,
+        HubSolutionRef(org="org-a", name="product-dev"),
+        "session-1",
+    )
+
+    assert SessionManager._snapshot_manifest_id(tmp_path) == "org-a/product-dev"
+    assert "name: Demo" in manifest_path.read_text(encoding="utf-8")
 
 
 def test_first_user_becomes_bootstrap_admin(user_db: UserDB) -> None:
@@ -88,14 +122,20 @@ def test_cannot_revoke_last_admin(user_db: UserDB) -> None:
 def test_biz_role_whitelist_none_means_default_all(user_db: UserDB) -> None:
     assert user_db.get_biz_role_whitelist("u1", "product-dev") is None
 
-    user_db.set_biz_role_whitelist("u1", "product-dev", ["frontend", "uiue", "frontend"])
+    user_db.set_biz_role_whitelist(
+        "u1", "product-dev", ["frontend", "uiue", "frontend"]
+    )
     assert user_db.get_biz_role_whitelist("u1", "product-dev") == ["frontend", "uiue"]
 
     user_db.set_biz_role_whitelist("u1", "product-dev", [])
     assert user_db.get_biz_role_whitelist("u1", "product-dev") is None
 
 
-def test_replay_session_preserves_source_biz_role() -> None:
+def test_replay_session_preserves_source_biz_role_and_solution_snapshot(
+    tmp_path: Path,
+) -> None:
+    from blade_agent.host.solutions import HubSolutionRef
+
     class _HistoryStore:
         def all_entries(self):
             return []
@@ -106,20 +146,37 @@ def test_replay_session_preserves_source_biz_role() -> None:
     class _SessionManager:
         def __init__(self) -> None:
             self.replay_updates: list[tuple[str, dict[str, object]]] = []
+            self.setup_snapshot: dict[str, object] | None = None
 
         def history_store(self, session_id: str):
             return _HistoryStore()
 
-        def update_replay_state(self, session_id: str, replay_state: dict[str, object]) -> None:
+        def update_replay_state(
+            self, session_id: str, replay_state: dict[str, object]
+        ) -> None:
             self.replay_updates.append((session_id, replay_state))
+
+        def read_session_setup_snapshot(self, session_id: str):
+            return self.setup_snapshot
+
+        def blade_meta_dir(self, session_id: str) -> Path:
+            return tmp_path / session_id / ".blade"
+
+        def sandbox_skill_root(self, session_id: str) -> Path:
+            return tmp_path / session_id / ".runtime" / "skills"
 
     class _Engine(EngineReplayMixin):
         def __init__(self) -> None:
             self._session_manager = _SessionManager()
             self.create_kwargs: dict[str, object] | None = None
+            source_ref = HubSolutionRef(org="org-a", name="product-dev")
+            self.archived_solution = SimpleNamespace(
+                id="org-a/product-dev",
+                ref=source_ref,
+            )
             self.source = SimpleNamespace(
                 intent="原会话",
-                solution_id="product-dev",
+                solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
                 biz_role_id="frontend",
                 template_id=None,
                 primary_skill_id=None,
@@ -128,19 +185,131 @@ def test_replay_session_preserves_source_biz_role() -> None:
         def get_session(self, session_id: str):
             return self.source if session_id == "source-1" else None
 
+        def get_session_solution(self, session_id: str):
+            assert session_id == "source-1"
+            return self.archived_solution
+
+        def get_session_solution_snapshot(self, session_id: str):
+            skill_snapshot = self._session_manager.sandbox_skill_root(session_id)
+            if not skill_snapshot.is_dir():
+                raise CorruptedSessionError("Skill 快照不完整")
+            solution_snapshot = (
+                self._session_manager.blade_meta_dir(session_id) / "session-solution"
+            )
+            if not solution_snapshot.is_dir():
+                raise CorruptedSessionError("Solution 快照不完整")
+            return CreateFromSessionSnapshot(
+                solution=self.archived_solution,
+                solution_identity=self.source.solution_identity,
+                skill_snapshot_root=skill_snapshot,
+            )
+
         def create_session(self, intent: str, **kwargs):
             self.create_kwargs = {"intent": intent, **kwargs}
             return "replay-1"
 
     engine = _Engine()
 
+    with pytest.raises(CorruptedSessionError, match="Skill 快照不完整"):
+        engine.create_replay_session("source-1", user_id="user-1")
+
+    (engine._session_manager.blade_meta_dir("source-1") / "session-solution").mkdir(
+        parents=True
+    )
+    skill_snapshot_root = engine._session_manager.sandbox_skill_root("source-1")
+    skill_snapshot_root.mkdir(parents=True)
+    (skill_snapshot_root / "frozen.txt").write_text("old", encoding="utf-8")
+
     assert engine.create_replay_session("source-1", user_id="user-1") == "replay-1"
     assert engine.create_kwargs is not None
-    assert engine.create_kwargs["solution_id"] == "product-dev"
+    solution_input = engine.create_kwargs["solution_input"]
+    assert isinstance(solution_input, CreateFromSessionSnapshot)
+    assert solution_input.solution is engine.archived_solution
+    assert solution_input.skill_snapshot_root == skill_snapshot_root
     assert engine.create_kwargs["biz_role_id"] == "frontend"
 
 
-def test_import_session_archive_preserves_biz_role_for_same_solution(tmp_path: Path) -> None:
+def test_replay_builtin_solution_preserves_source_skill_snapshot(
+    tmp_path: Path,
+) -> None:
+    class _HistoryStore:
+        def all_entries(self):
+            return []
+
+        def entries(self):
+            return []
+
+    class _SessionManager:
+        def history_store(self, session_id: str):
+            return _HistoryStore()
+
+        def update_replay_state(self, session_id: str, replay_state: dict[str, object]):
+            pass
+
+        def read_session_setup_snapshot(self, session_id: str):
+            return None
+
+        def blade_meta_dir(self, session_id: str) -> Path:
+            return tmp_path / session_id / ".blade"
+
+        def sandbox_skill_root(self, session_id: str) -> Path:
+            return tmp_path / session_id / ".runtime" / "skills"
+
+    class _Engine(EngineReplayMixin):
+        def __init__(self) -> None:
+            self._session_manager = _SessionManager()
+            self.create_kwargs: dict[str, object] | None = None
+            source_ref = BuiltinSolutionRef(name="general_chat")
+            self.source_solution = SimpleNamespace(id="general_chat", ref=source_ref)
+            self.source = SimpleNamespace(
+                intent="原会话",
+                solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
+                biz_role_id="default",
+                template_id=None,
+                primary_skill_id=None,
+            )
+
+        def get_session(self, session_id: str):
+            return self.source if session_id == "source-1" else None
+
+        def get_session_solution(self, session_id: str):
+            assert session_id == "source-1"
+            return self.source_solution
+
+        def get_session_solution_snapshot(self, session_id: str):
+            skill_snapshot = self._session_manager.sandbox_skill_root(session_id)
+            if not skill_snapshot.is_dir():
+                raise CorruptedSessionError("Skill 快照不完整")
+            return CreateFromSessionSnapshot(
+                solution=self.source_solution,
+                solution_identity=self.source.solution_identity,
+                skill_snapshot_root=skill_snapshot,
+            )
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            return "replay-1"
+
+    engine = _Engine()
+
+    with pytest.raises(CorruptedSessionError, match="Skill 快照不完整"):
+        engine.create_replay_session("source-1", user_id="user-1")
+
+    source_skill_snapshot = engine._session_manager.sandbox_skill_root("source-1")
+    source_skill_snapshot.mkdir(parents=True)
+    (source_skill_snapshot / "frozen.txt").write_text("old", encoding="utf-8")
+
+    assert engine.create_replay_session("source-1", user_id="user-1") == "replay-1"
+    assert engine.create_kwargs is not None
+    solution_input = engine.create_kwargs["solution_input"]
+    assert isinstance(solution_input, CreateFromSessionSnapshot)
+    assert solution_input.solution is engine.source_solution
+    assert solution_input.skill_snapshot_root == source_skill_snapshot
+
+
+def test_import_session_archive_preserves_biz_role_for_same_solution(
+    tmp_path: Path,
+) -> None:
     archive_path = tmp_path / "session.zip"
     with zipfile.ZipFile(archive_path, "w") as zf:
         zf.writestr(
@@ -149,6 +318,71 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(tmp_path: P
                 '{"intent":"原会话","solution_id":"product-dev",'
                 '"biz_role_id":"frontend","template_id":"default"}'
             ),
+        )
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_id":"product-dev","solution_registry_id":"org-a/product-dev"}',
+        )
+        zf.writestr(
+            "session/.blade/session-solution/version.txt",
+            "archived-version",
+        )
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.create_kwargs: dict[str, object] | None = None
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            blade_dir = tmp_path / "workspace" / "imported-1" / ".blade"
+            solution_dir = blade_dir / "session-solution"
+            solution_dir.mkdir(parents=True)
+            (solution_dir / "version.txt").write_text(
+                "latest-version",
+                encoding="utf-8",
+            )
+            (blade_dir / "session-setup.json").write_text(
+                "latest-setup",
+                encoding="utf-8",
+            )
+            return "imported-1"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+
+    result = import_session_zip(
+        engine,
+        archive_path,
+        user_id="user-1",
+        solution_id="org-a/product-dev",
+    )
+
+    assert result["session_id"] == "imported-1"
+    assert engine.create_kwargs is not None
+    assert engine.create_kwargs["solution_id"] == "org-a/product-dev"
+    assert engine.create_kwargs["biz_role_id"] == "frontend"
+    assert engine.create_kwargs["template_id"] is None
+    imported_blade_dir = tmp_path / "workspace" / "imported-1" / ".blade"
+    assert (imported_blade_dir / "session-setup.json").read_text() == "latest-setup"
+    assert (
+        imported_blade_dir / "session-solution" / "version.txt"
+    ).read_text() == "latest-version"
+
+
+def test_import_session_archive_drops_biz_role_for_other_hub_package(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"原会话","solution_id":"product-dev","biz_role_id":"frontend"}',
+        )
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_id":"product-dev","solution_registry_id":"org-a/product-dev"}',
         )
 
     class _Engine:
@@ -164,10 +398,335 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(tmp_path: P
 
     engine = _Engine()
 
+    import_session_zip(
+        engine,
+        archive_path,
+        user_id="user-1",
+        solution_id="org-b/product-dev",
+    )
+
+    assert engine.create_kwargs is not None
+    assert engine.create_kwargs["solution_id"] == "org-b/product-dev"
+    assert engine.create_kwargs["biz_role_id"] is None
+
+
+def test_import_session_archive_drops_snapshot_only_role_for_hub_override(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "snapshot-only.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"solution_id":"org-a/product-dev","biz_role_id":"frontend"}',
+        )
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_identity":{"solution_id":"org-a/product-dev",'
+            '"source_ref":null}}',
+        )
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.create_kwargs: dict[str, object] | None = None
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            return "imported-1"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+
+    import_session_zip(
+        engine,
+        archive_path,
+        user_id="user-1",
+        solution_id="org-a/product-dev",
+    )
+
+    assert engine.create_kwargs is not None
+    assert engine.create_kwargs["biz_role_id"] is None
+
+
+def test_import_session_archive_can_use_existing_session_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "history.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"导入历史"}')
+
+    skill_snapshot = tmp_path / "source-skills"
+    skill_snapshot.mkdir()
+    source_solution = SimpleNamespace(id="draft", ref=None)
+    source_snapshot = CreateFromSessionSnapshot(
+        solution=source_solution,
+        solution_identity=SessionSolutionIdentity.from_snapshot("draft"),
+        skill_snapshot_root=skill_snapshot,
+    )
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.create_kwargs: dict[str, object] | None = None
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            return "imported-1"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+    result = import_session_zip(
+        engine,
+        archive_path,
+        user_id="user-1",
+        solution_snapshot=source_snapshot,
+        solution_snapshot_biz_role_id="legal",
+    )
+
+    assert result == {"session_id": "imported-1"}
+    assert engine.create_kwargs is not None
+    assert engine.create_kwargs["solution_input"] is source_snapshot
+    assert engine.create_kwargs["biz_role_id"] == "legal"
+
+
+def test_import_session_archive_restores_builtin_skill_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "builtin-session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"内置会话","solution_id":"general_chat"}',
+        )
+        zf.writestr(
+            "session/.blade/session-skills/frozen/SKILL.md",
+            "archived builtin skill",
+        )
+
+    builtin_ref = BuiltinSolutionRef(name="general_chat")
+    builtin_solution = SimpleNamespace(id="general_chat", ref=builtin_ref)
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.create_kwargs: dict[str, object] | None = None
+            self.solution_registry = SimpleNamespace(
+                get=lambda solution_id: (
+                    builtin_solution if solution_id == "general_chat" else None
+                )
+            )
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            solution_input = kwargs["solution_input"]
+            assert isinstance(solution_input, CreateFromSessionSnapshot)
+            assert (
+                solution_input.skill_snapshot_root / "frozen" / "SKILL.md"
+            ).read_text(encoding="utf-8") == "archived builtin skill"
+            return "imported-builtin"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+
     result = import_session_zip(engine, archive_path, user_id="user-1")
 
-    assert result["session_id"] == "imported-1"
+    assert result == {"session_id": "imported-builtin"}
     assert engine.create_kwargs is not None
-    assert engine.create_kwargs["solution_id"] == "product-dev"
-    assert engine.create_kwargs["biz_role_id"] == "frontend"
-    assert engine.create_kwargs["template_id"] is None
+    solution_input = engine.create_kwargs["solution_input"]
+    assert isinstance(solution_input, CreateFromSessionSnapshot)
+    assert solution_input.solution is builtin_solution
+    assert solution_input.solution_identity.source_ref == builtin_ref
+
+
+def test_import_session_archive_uses_archived_hub_solution_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "hub-session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"原会话","solution_id":"product-dev","biz_role_id":"frontend"}',
+        )
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_id":"product-dev","solution_registry_id":"org-a/product-dev"}',
+        )
+        zf.writestr(
+            "session/.blade/session-solution/solution.yaml",
+            "id: product-dev\n",
+        )
+        zf.writestr(
+            "session/.blade/session-solution/version.txt",
+            "archived-version",
+        )
+        zf.writestr(
+            "session/.blade/session-skills/.sources.json",
+            "[]",
+        )
+
+    archived_ref = HubSolutionRef(org="org-a", name="product-dev")
+    archived_solution = SimpleNamespace(id="org-a/product-dev", ref=archived_ref)
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.create_kwargs: dict[str, object] | None = None
+            self.loaded_snapshot: tuple[str, str, str] | None = None
+            self.archived_skill_content: str | None = None
+            self.session_manager = SimpleNamespace(
+                upgrade_legacy_solution_snapshot_manifest=(
+                    SessionManager.upgrade_legacy_solution_snapshot_manifest
+                )
+            )
+
+        def load_solution_snapshot(
+            self,
+            solution_id: str,
+            snapshot_dir: Path,
+            *,
+            registry_id: str,
+            validate_imported_skills: bool,
+        ):
+            assert validate_imported_skills is False
+            self.loaded_snapshot = (
+                solution_id,
+                registry_id,
+                (snapshot_dir / "version.txt").read_text(encoding="utf-8"),
+            )
+            return archived_solution
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            solution_input = kwargs["solution_input"]
+            assert isinstance(solution_input, CreateFromSessionSnapshot)
+            self.archived_skill_content = (
+                solution_input.skill_snapshot_root / ".sources.json"
+            ).read_text(encoding="utf-8")
+            return "imported-hub"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+
+    result = import_session_zip(engine, archive_path, user_id="user-1")
+
+    assert result == {"session_id": "imported-hub"}
+    assert engine.loaded_snapshot == (
+        "product-dev",
+        "org-a/product-dev",
+        "archived-version",
+    )
+    assert engine.create_kwargs is not None
+    assert engine.create_kwargs["solution_id"] is None
+    solution_input = engine.create_kwargs["solution_input"]
+    assert isinstance(solution_input, CreateFromSessionSnapshot)
+    assert solution_input.solution is archived_solution
+    assert engine.archived_skill_content == "[]"
+    assert engine.create_kwargs["defer_solution_init"] is True
+
+
+def test_import_session_archive_uses_archived_draft_solution_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "draft-session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"草稿测试","solution_id":null,"biz_role_id":"writer"}',
+        )
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_ref":null,"snapshot_manifest_id":"draft-demo"}',
+        )
+        zf.writestr(
+            "session/.blade/session-solution/solution.yaml",
+            "id: draft-demo\n",
+        )
+        zf.writestr(
+            "session/.blade/session-skills/.sources.json",
+            "[]",
+        )
+
+    archived_solution = SimpleNamespace(id="draft-demo")
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.registry_id: str | None | object = object()
+            self.create_kwargs: dict[str, object] | None = None
+
+        def load_solution_snapshot(
+            self,
+            solution_id: str,
+            snapshot_dir: Path,
+            *,
+            registry_id: str | None,
+            validate_imported_skills: bool,
+        ):
+            assert validate_imported_skills is False
+            assert solution_id == "draft-demo"
+            assert (snapshot_dir / "solution.yaml").is_file()
+            self.registry_id = registry_id
+            return archived_solution
+
+        def create_session(self, intent: str, **kwargs):
+            self.create_kwargs = {"intent": intent, **kwargs}
+            return "imported-draft"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    engine = _Engine()
+
+    result = import_session_zip(engine, archive_path, user_id="user-1")
+
+    assert result == {"session_id": "imported-draft"}
+    assert engine.registry_id is None
+    assert engine.create_kwargs is not None
+    solution_input = engine.create_kwargs["solution_input"]
+    assert isinstance(solution_input, CreateFromSessionSnapshot)
+    assert solution_input.solution is archived_solution
+    assert engine.create_kwargs["biz_role_id"] == "writer"
+    assert engine.create_kwargs["defer_solution_init"] is True
+
+
+def test_import_session_archive_rejects_incomplete_runtime_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "incomplete-session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/.blade/session-setup.json",
+            '{"solution_ref":null,"snapshot_manifest_id":"draft-demo"}',
+        )
+        zf.writestr(
+            "session/.blade/session-solution/solution.yaml",
+            "id: draft-demo\n",
+        )
+
+    class _Engine:
+        def load_solution_snapshot(self, *_args, **_kwargs):
+            return SimpleNamespace(id="draft-demo")
+
+    with pytest.raises(HTTPException, match="请从原会话重新导出"):
+        import_session_zip(_Engine(), archive_path, user_id="user-1")
+
+
+def test_import_session_archive_rejects_missing_solution_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "missing-solution.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"solution_id":"private-draft"}',
+        )
+        zf.writestr(
+            "session/.blade/session-skills/.sources.json",
+            "[]",
+        )
+
+    with pytest.raises(HTTPException, match="缺少 Solution 快照"):
+        import_session_zip(object(), archive_path, user_id="user-1")

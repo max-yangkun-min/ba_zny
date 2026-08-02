@@ -25,6 +25,7 @@ import { Link, useLocation } from "wouter"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { isDefaultSessionWorkspace } from "@/components/session/session-utils"
+import { solutionRouteSegment } from "@/lib/solution-route"
 
 export function SolutionsPage() {
   const [, navigate] = useLocation()
@@ -99,7 +100,7 @@ export function SolutionsPage() {
       })
       setActiveSession(sessionId)
       void queryClient.invalidateQueries({ queryKey: ["solutions", "sessions", solution.id] })
-      navigate(`/sol/${solution.id}/sess/${sessionId}`)
+      navigate(`/sol/${solutionRouteSegment(solution.id)}/sess/${sessionId}`)
     } finally {
       setCreatingSolutionId(null)
       setRoleMenu(null)
@@ -118,7 +119,7 @@ export function SolutionsPage() {
 
   const openSession = (solution: Solution, session: SessionInfo) => {
     setActiveSession(session.id)
-    navigate(`/sol/${solution.id}/sess/${session.id}`)
+    navigate(`/sol/${solutionRouteSegment(solution.id)}/sess/${session.id}`)
   }
 
   return (
@@ -163,7 +164,7 @@ export function SolutionsPage() {
                     sessionCount={solution.id === selectedSolution.id ? solutionSessions.length : undefined}
                     onSelect={() => {
                       if (solution.layout_type === LayoutType.SolutionApp) {
-                        navigate(`/sol/${solution.id}`)
+                        navigate(`/sol/${solutionRouteSegment(solution.id)}`)
                         return
                       }
                       setSelectedSolutionId(solution.id)

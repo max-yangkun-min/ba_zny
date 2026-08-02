@@ -40,7 +40,14 @@ export function SolutionRuntimeLayout({
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
   }
   if (layoutType === LayoutType.BladeCoa && session.solution) {
-    return <BladeCoaLayout sessionId={sessionId} solution={session.solution} />
+    return (
+      <BladeCoaLayout
+        sessionId={sessionId}
+        solution={session.solution}
+        solutionRef={session.solution_ref}
+        canonicalSolutionId={solutionId}
+      />
+    )
   }
   if (layoutType === LayoutType.ChatPreview && session.solution) {
     return <ChatPreviewLayout session={session} sessionId={sessionId} solution={session.solution} />

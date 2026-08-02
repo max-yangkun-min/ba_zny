@@ -71,7 +71,7 @@ def _build_archive() -> bytes:
                     "session_id": "old-session",
                     "session_type": "conversation",
                     "label": "开发对话",
-                    "solution_id": "app-dev",
+                    "solution_id": "general_chat",
                     "biz_role_id": "default",
                 }
             ],
@@ -80,6 +80,11 @@ def _build_archive() -> bytes:
         _add_json(tar, "export/task_events.json", [])
         _add_file(tar, "export/project_files/app.txt", "restored\n")
         _add_file(tar, "export/sessions/old-session/.blade/history.jsonl", "")
+        _add_file(
+            tar,
+            "export/sessions/old-session/.blade/session-skills/.sources.json",
+            "[]",
+        )
     return buffer.getvalue()
 
 

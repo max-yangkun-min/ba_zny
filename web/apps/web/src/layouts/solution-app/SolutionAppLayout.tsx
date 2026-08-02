@@ -1,10 +1,15 @@
 import type { SolutionAppUiConfig } from "@/agent"
-import { solutionsApi } from "@/agent"
+import { sessionsApi, solutionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
-import { Redirect, useParams } from "wouter"
+import { Redirect, useParams, useSearch } from "wouter"
 import { SolutionAppList } from "./SolutionAppList"
 import { SolutionAppCreate } from "./SolutionAppCreate"
+import {
+  newSessionSolutionInput,
+  publishedSolutionRefId,
+  solutionIdFromRoute,
+} from "@/lib/solution-route"
 
 const FALLBACK_UI_CONFIG: SolutionAppUiConfig = {
   branding: {
@@ -45,7 +50,7 @@ export function SolutionAppListRoute() {
 
   if (!solutionId) return <Redirect to="/chat" />
 
-  return <SolutionAppPage solutionId={solutionId} page="list" />
+  return <SolutionAppPage solutionId={solutionIdFromRoute(solutionId)} page="list" />
 }
 
 export function SolutionAppCreateRoute() {
@@ -53,29 +58,67 @@ export function SolutionAppCreateRoute() {
 
   if (!solutionId) return <Redirect to="/chat" />
 
-  return <SolutionAppPage solutionId={solutionId} page="create" />
+  return <SolutionAppPage solutionId={solutionIdFromRoute(solutionId)} page="create" />
 }
 
 function SolutionAppPage({ solutionId, page }: { solutionId: string; page: "list" | "create" }) {
+  const search = useSearch()
+  const searchParams = new URLSearchParams(search)
+  const sourceSessionId = searchParams.get("source_session_id")?.trim() || null
+  const {
+    data: sourceSession,
+    isError: isSourceSessionError,
+    isLoading: isSourceSessionLoading,
+  } = useQuery({
+    queryKey: ["session", sourceSessionId, "solution-app-source"],
+    queryFn: () => sessionsApi.getSession(sourceSessionId ?? ""),
+    enabled: Boolean(sourceSessionId),
+  })
+  const sessionSolutionInput = newSessionSolutionInput(
+    solutionId,
+    sourceSessionId,
+    sourceSession?.solution_ref,
+  )
   const { data: uiConfigRaw, isLoading } = useQuery({
-    queryKey: ["solution-ui-config", solutionId],
+    queryKey: ["solution-ui-config", solutionId, sourceSessionId],
     queryFn: async () => {
       try {
-        const text = await solutionsApi.fetchSolutionFile(solutionId, "ui.json")
+        let text: string
+        if (sourceSessionId) {
+          text = await solutionsApi.fetchSessionSolutionFile(sourceSessionId, "ui.json")
+        } else {
+          if (sessionSolutionInput.kind !== "latest") {
+            throw new Error("缺少可读取的正式 Solution 来源")
+          }
+          text = await solutionsApi.fetchLatestSolutionFile(
+            sessionSolutionInput.solutionRef,
+            "ui.json",
+          )
+        }
         return JSON.parse(text) as SolutionAppUiConfig
       } catch {
         return null
       }
     },
-    staleTime: 5 * 60_000,
+    staleTime: 0,
+    refetchOnMount: "always",
   })
+
+  const navigationParams = new URLSearchParams()
+  if (sourceSessionId) navigationParams.set("source_session_id", sourceSessionId)
+  const navigationSuffix = navigationParams.size > 0 ? `?${navigationParams.toString()}` : ""
+  const sourceSolutionId = sourceSession?.solution_id?.trim() || sourceSession?.solution?.id || null
+  const registryId =
+    sessionSolutionInput.kind === "latest"
+      ? publishedSolutionRefId(sessionSolutionInput.solutionRef)
+      : null
 
   const uiConfig = useMemo<SolutionAppUiConfig>(() => {
     if (uiConfigRaw?.branding) return uiConfigRaw
     return FALLBACK_UI_CONFIG
   }, [uiConfigRaw])
 
-  if (isLoading) {
+  if (isLoading || isSourceSessionLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
         <p>加载中...</p>
@@ -83,9 +126,34 @@ function SolutionAppPage({ solutionId, page }: { solutionId: string; page: "list
     )
   }
 
-  if (page === "create") {
-    return <SolutionAppCreate solutionId={solutionId} uiConfig={uiConfig} />
+  if (
+    sourceSessionId &&
+    (isSourceSessionError || !sourceSession?.solution || sourceSolutionId !== solutionId)
+  ) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        <p>这个项目入口已经失效，请从仍可访问的项目会话重新进入。</p>
+      </div>
+    )
   }
 
-  return <SolutionAppList solutionId={solutionId} uiConfig={uiConfig} />
+  if (page === "create") {
+    return (
+      <SolutionAppCreate
+        solutionId={solutionId}
+        sessionSolutionInput={sessionSolutionInput}
+        navigationSuffix={navigationSuffix}
+        uiConfig={uiConfig}
+      />
+    )
+  }
+
+  return (
+    <SolutionAppList
+      solutionId={solutionId}
+      registryId={registryId}
+      navigationSuffix={navigationSuffix}
+      uiConfig={uiConfig}
+    />
+  )
 }

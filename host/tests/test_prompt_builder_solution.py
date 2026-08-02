@@ -36,7 +36,7 @@ def test_child_agent_prefers_pnpm() -> None:
 
 def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> None:
     solution = Solution(
-        id="default",
+        manifest_id="default",
         name="Default",
         version="0.1.0",
         layout_type="default",
@@ -81,7 +81,7 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
 
 def test_multi_role_solution_without_role_uses_solution_prompt(tmp_path: Path) -> None:
     solution = Solution(
-        id="product-dev",
+        manifest_id="product-dev",
         name="产品开发",
         version="0.1.0",
         layout_type="default",

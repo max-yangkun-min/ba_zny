@@ -23,7 +23,7 @@ class FakeSkillRegistry:
 
 def _solution(source_dir: Path, imported_skills: tuple[str, ...] = ()) -> Solution:
     return Solution(
-        id="demo",
+        manifest_id="demo",
         name="Demo",
         version="0.1.0",
         layout_type="default",

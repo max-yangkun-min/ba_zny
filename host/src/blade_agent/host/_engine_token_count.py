@@ -145,7 +145,11 @@ class EngineTokenCountMixin:
         template = None
         solution = None
         if resolved.kind == "solution":
-            solution = self._solution_registry.get(resolved.id)
+            solution = self.get_session_solution(session_id)
+            if solution is None:
+                raise ValueError(
+                    f"Solution '{resolved.id}' is not available for session '{session_id}'"
+                )
             solution = apply_session_setup_snapshot(
                 self._session_manager,
                 session_id,

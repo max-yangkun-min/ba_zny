@@ -10,7 +10,11 @@ import tarfile
 from pathlib import Path
 
 import blade_agent.server.routes._project_import_export as ie
-from blade_agent.server.routes._project_import_export import _add_dir_to_tar
+import pytest
+from blade_agent.server.routes._project_import_export import (
+    _add_dir_to_tar,
+    _add_required_snapshot_dir_to_tar,
+)
 
 
 def _names(tf_bytes: bytes) -> set[str]:
@@ -89,9 +93,7 @@ def test_prunes_runtime_names_case_insensitively(
     assert "root/project_files/PB_DATA" in result.pruned_dirs
 
 
-def test_unreadable_file_is_skipped_with_record(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_unreadable_file_is_skipped_with_record(tmp_path: Path, monkeypatch) -> None:
     """is_file() 抛 OSError（模拟 WinError 1920）的文件被跳过且记录，不中断其余文件。"""
     src = _clean_src(tmp_path)
     (src / "good.txt").write_text("ok", encoding="utf-8")
@@ -154,6 +156,43 @@ def test_missing_dir_returns_empty(tmp_path: Path) -> None:
     assert res.file_count == 0
     assert res.skipped == []
     assert res.pruned_dirs == []
+
+
+def test_required_session_snapshot_cannot_be_silently_omitted(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        with pytest.raises(RuntimeError, match="运行快照目录不存在"):
+            _add_required_snapshot_dir_to_tar(
+                tf,
+                tmp_path / "missing-session-skills",
+                "root/session/.blade/session-skills",
+            )
+
+
+def test_required_session_snapshot_rejects_skipped_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = tmp_path / "session-skills"
+    snapshot.mkdir()
+    blocked = snapshot / "SKILL.md"
+    blocked.write_text("# blocked", encoding="utf-8")
+    real_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self == blocked:
+            raise OSError("snapshot unreadable")
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        with pytest.raises(RuntimeError, match="无法完整导出"):
+            _add_required_snapshot_dir_to_tar(
+                tf,
+                snapshot,
+                "root/session/.blade/session-skills",
+            )
 
 
 def test_ignored_dirs_constant_unchanged() -> None:

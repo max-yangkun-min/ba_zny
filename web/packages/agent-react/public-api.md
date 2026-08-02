@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 128 个公开声明。
+共 130 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -405,6 +405,8 @@ primary_skill_id: string | null | undefined
 runtime_type: "sandbox" | "daemon" | null | undefined
 session_solution_asset_id: string | null | undefined
 solution_id: string | undefined
+solution_ref: PublishedSolutionRef | undefined
+solution_snapshot_session_id: string | undefined
 template_id: TemplateId | undefined
 ```
 
@@ -508,6 +510,13 @@ runWithSession: { <T = unknown>(prompt: string, options: HeadlessRunOptions & { 
 ```ts
 image_url: { url: string; }
 type: "image_url"
+```
+
+## `ImportSessionOptions` (interface)
+
+```ts
+solution_ref: PublishedSolutionRef | undefined
+solution_snapshot_session_id: string | undefined
 ```
 
 ## `InboundAction` (type)
@@ -727,6 +736,14 @@ password_enabled: boolean
 providers: { name: string; authorize_url: string; }[]
 ```
 
+## `PublishedSolutionRef` (type)
+
+```ts
+export type PublishedSolutionRef =
+  | { source: "builtin"; name: string }
+  | { source: "hub"; org: string; name: string }
+```
+
 ## `RawEvent` (interface)
 
 ```ts
@@ -845,6 +862,7 @@ runtime_type: string | null | undefined
 shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
+solution_ref: PublishedSolutionRef | null | undefined
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input"
 template_id: TemplateId | null | undefined
 updated_at: string
@@ -893,6 +911,7 @@ SessionInfo = type({
   "model?": "string | null",
   "enable_thinking?": "boolean | null",
   "solution_id?": "string | null",
+  "solution_ref?": "unknown",
   "biz_role_id?": "string | null",
   "solution?": "unknown",
   "plan_summary?": "string | null",
@@ -975,11 +994,11 @@ getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHis
 getSessionTasks: (sessionId: string) => Promise<Task[]>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
 getSharedSession: (token: string) => Promise<TurnProjection[]>
-importSession: (file: File, name?: string, solutionId?: string | null) => Promise<{ session_id: string; }>
+importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
 listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; q?: string; }) => Promise<PaginatedSessionsResult>
+listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
 previewImport: (file: File) => Promise<ImportPreview>

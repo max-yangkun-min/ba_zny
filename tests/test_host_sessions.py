@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -16,11 +17,23 @@ from blade_agent.host.sessions import (
 )
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.host.sessions.templates import normalize_template_prefix
-from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
+from blade_agent.host.solutions import (
+    CorruptedSessionError,
+    HubSolutionRef,
+    SessionSolutionIdentity,
+    SolutionManifestIdFilter,
+    SolutionSourceFilter,
+)
+from blade_agent.services.sandbox_port_pool import (
+    DEFAULT_USER_BLOCK_SIZE,
+    SandboxPortPool,
+)
 from tests._helpers import make_skill_disk_path
 
 
-def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, description: str) -> None:
+def _write_skill_doc(
+    skills_dir: Path, dir_name: str | Path, title: str, description: str
+) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -45,7 +58,9 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
-def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_path: Path) -> None:
+def test_engine_create_session_syncs_registered_skill_sources_and_manifest(
+    tmp_path: Path,
+) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
     source_a.mkdir()
@@ -56,7 +71,9 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
         "finance/close-books",
         "关账流程",
     )
-    _write_skill_doc(source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务审阅")
+    _write_skill_doc(
+        source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务审阅"
+    )
     (source_b / "ignored").mkdir(parents=True, exist_ok=True)
     (source_b / "ignored" / "README.md").write_text("no frontmatter", encoding="utf-8")
 
@@ -71,10 +88,14 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
         download_cache_path=source_a,
     )
 
-    session_id = engine.create_session("demo", user_id="user-1", template_id=TemplateId.SHIP_ATTACK)
+    session_id = engine.create_session(
+        "demo", user_id="user-1", template_id=TemplateId.SHIP_ATTACK
+    )
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
 
-    assert (skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md").is_file()
+    assert (
+        skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md"
+    ).is_file()
     assert (skill_root / make_skill_disk_path("legal", "review") / "SKILL.md").is_file()
     assert not (skill_root / "ignored").exists()
 
@@ -101,8 +122,9 @@ def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
     assert config.enable_thinking is False
 
 
-
-def test_session_index_migration_keeps_solution_rows_template_free(tmp_path: Path) -> None:
+def test_session_index_migration_keeps_solution_rows_template_free(
+    tmp_path: Path,
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     db_path = workspace / ".sessions.db"
@@ -229,7 +251,9 @@ def test_sandbox_port_readers_separate_session_lease_from_user_block(
 ) -> None:
     from blade_agent.services import sandbox_port_pool
 
-    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
+    monkeypatch.setattr(
+        sandbox_port_pool, "_can_bind_port", lambda _port, _family: True
+    )
     workspace = tmp_path / "workspace"
     manager = SessionManager(workspace)
     session_ids = [f"session-{index}" for index in range(1, 6)]
@@ -247,8 +271,12 @@ def test_sandbox_port_readers_separate_session_lease_from_user_block(
     assert len(user_ports) == DEFAULT_USER_BLOCK_SIZE
 
     for session_id in session_ids:
-        assert [port["host_port"] for port in manager.read_sandbox_ports(session_id)] == user_ports
-    assert [port["host_port"] for port in manager.read_user_sandbox_ports(session_ids[-1])] == user_ports
+        assert [
+            port["host_port"] for port in manager.read_sandbox_ports(session_id)
+        ] == user_ports
+    assert [
+        port["host_port"] for port in manager.read_user_sandbox_ports(session_ids[-1])
+    ] == user_ports
 
 
 def test_session_preview_url_is_persisted_per_session(tmp_path: Path) -> None:
@@ -305,13 +333,17 @@ def test_delete_session_keeps_local_persistent_workspace(tmp_path: Path) -> None
     manager = SessionManager(tmp_path / "workspace")
     manager.create_session("session-1", "intent", user_id="-1")
     persistent_workspace = manager.sandbox_workspace_for_session("session-1")
-    (persistent_workspace / "report.txt").write_text("keep until delete", encoding="utf-8")
+    (persistent_workspace / "report.txt").write_text(
+        "keep until delete", encoding="utf-8"
+    )
 
     assert manager.delete_session("session-1") is True
 
     assert not manager.session_root("session-1").exists()
     assert persistent_workspace.exists()
-    assert (persistent_workspace / "report.txt").read_text(encoding="utf-8") == "keep until delete"
+    assert (persistent_workspace / "report.txt").read_text(
+        encoding="utf-8"
+    ) == "keep until delete"
 
 
 def test_delete_session_keeps_all_registered_persistent_workspaces(
@@ -335,7 +367,9 @@ def test_delete_session_keeps_all_registered_persistent_workspaces(
     assert deleted_workspace.exists()
     assert (deleted_workspace / "deleted.txt").read_text(encoding="utf-8") == "deleted"
     assert remaining_workspace.exists()
-    assert (remaining_workspace / "remaining.txt").read_text(encoding="utf-8") == "remaining"
+    assert (remaining_workspace / "remaining.txt").read_text(
+        encoding="utf-8"
+    ) == "remaining"
 
 
 def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> None:
@@ -344,11 +378,13 @@ def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> N
 
     provider = engine._create_sandbox_provider(session_id=session_id)
 
-    assert getattr(provider, "_user_home_host_path") == tmp_path / "workspace" / "users" / "-1"
+    assert (
+        getattr(provider, "_user_home_host_path")
+        == tmp_path / "workspace" / "users" / "-1"
+    )
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / session_id
     )
-
 
 
 def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
@@ -356,10 +392,18 @@ def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
     workspace.mkdir()
     index = SessionIndex(workspace)
 
-    index.create("session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT)
-    index.create("session-2", "intent 2", user_id="user-1", template_id=TemplateId.DEFAULT)
-    index.create("session-3", "intent 3", user_id="user-1", template_id=TemplateId.DEFAULT)
-    index.create("session-4", "intent 4", user_id="user-2", template_id=TemplateId.DEFAULT)
+    index.create(
+        "session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT
+    )
+    index.create(
+        "session-2", "intent 2", user_id="user-1", template_id=TemplateId.DEFAULT
+    )
+    index.create(
+        "session-3", "intent 3", user_id="user-1", template_id=TemplateId.DEFAULT
+    )
+    index.create(
+        "session-4", "intent 4", user_id="user-2", template_id=TemplateId.DEFAULT
+    )
 
     sessions = index.list(user_id="user-1", limit=2, offset=1)
 
@@ -367,12 +411,63 @@ def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
     assert [session.id for session in sessions] == ["session-2", "session-1"]
 
 
+def test_session_index_filters_source_and_snapshot_solution_identities(tmp_path: Path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+
+    index.create(
+        "hub-session",
+        "Hub",
+        solution_ref=HubSolutionRef(org="org-a", name="reviewer"),
+    )
+    index.create(
+        "temporary-session",
+        "临时上传",
+        solution_identity=SessionSolutionIdentity.from_snapshot("reviewer"),
+    )
+    index.create(
+        "snapshot-with-coordinate",
+        "坐标形式的临时上传",
+        solution_identity=SessionSolutionIdentity.from_snapshot("org-a/reviewer"),
+    )
+    index.create(
+        "case-sensitive-snapshot",
+        "大小写不同",
+        solution_identity=SessionSolutionIdentity.from_snapshot("Reviewer"),
+    )
+
+    assert [
+        item.id
+        for item in index.list(solution_filter=SolutionManifestIdFilter("reviewer"))
+    ] == ["temporary-session"]
+    assert {
+        item.id
+        for item in index.list(
+            solution_filter=SolutionManifestIdFilter("org-a/reviewer")
+        )
+    } == {
+        "hub-session",
+        "snapshot-with-coordinate",
+    }
+    assert [
+        item.id
+        for item in index.list(
+            solution_filter=SolutionSourceFilter(
+                HubSolutionRef(org="org-a", name="reviewer")
+            )
+        )
+    ] == ["hub-session"]
+
+
 def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     index = SessionIndex(workspace)
 
-    created = index.create("session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT)
+    created = index.create(
+        "session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT
+    )
     assert created.shared is False
 
     stored = index.get("session-1")
@@ -385,7 +480,9 @@ def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     assert shared.shared is True
 
     raw = sqlite3.connect(str(workspace / ".sessions.db"))
-    row = raw.execute("SELECT shared FROM sessions WHERE id=?", ("session-1",)).fetchone()
+    row = raw.execute(
+        "SELECT shared FROM sessions WHERE id=?", ("session-1",)
+    ).fetchone()
     raw.close()
     assert row == (1,)
 
@@ -401,7 +498,9 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
 ):
     engine = _make_engine(tmp_path)
 
-    session_id = engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
+    session_id = engine.create_session(
+        "skill editor", solution_id=TemplateId.SKILL_EDITOR.value
+    )
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
@@ -410,16 +509,19 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     assert session.template_id is None
     assert (skill_data / "SKILL.md").is_file()
     assert (
-        skill_data / "SKILL.md"
-    ).read_text(encoding="utf-8").startswith('---\nname: skill_data\ndescription: "待完善"\n---\n')
+        (skill_data / "SKILL.md")
+        .read_text(encoding="utf-8")
+        .startswith('---\nname: skill_data\ndescription: "待完善"\n---\n')
+    )
     assert (skill_data / ".skill_id").read_text(encoding="utf-8") == "skill_data"
     assert (skill_data / "tools.py").read_text(encoding="utf-8") == "__all__ = []\n"
     assert (skill_data / "resource").is_dir()
     assert (skill_data / "scripts").is_dir()
     assert not any(
-        (engine.get_session_sandbox(session_id) / ".agents" / "skills").rglob("SKILL.md")
+        (engine.get_session_sandbox(session_id) / ".agents" / "skills").rglob(
+            "SKILL.md"
+        )
     )
-
 
 
 def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
@@ -431,7 +533,9 @@ def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
         )
 
 
-def test_engine_create_session_rejects_solution_and_non_default_template(tmp_path: Path) -> None:
+def test_engine_create_session_rejects_solution_and_non_default_template(
+    tmp_path: Path,
+) -> None:
     engine = _make_engine(tmp_path)
 
     with pytest.raises(ValueError, match="mutually exclusive"):
@@ -559,14 +663,15 @@ def test_engine_project_session_does_not_materialize_default_workspace(
     session = engine.get_session(session_id)
     assert session is not None
     assert session.workspace_path == project_workspace
-    default_workspace = engine.session_manager.default_workspace_for_session(
-        session_id
-    )
+    default_workspace = engine.session_manager.default_workspace_for_session(session_id)
     assert default_workspace is not None
     assert not default_workspace.exists()
 
 
-def test_session_local_solution_survives_restart_and_global_id_collision(tmp_path: Path) -> None:
+def test_session_local_solution_survives_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     engine = _make_engine(tmp_path)
 
     def write_solution(parent: Path, prompt: str) -> Path:
@@ -597,21 +702,28 @@ def test_session_local_solution_survives_restart_and_global_id_collision(tmp_pat
         return root
 
     uploaded_dir = write_solution(tmp_path / "uploaded", "uploaded prompt")
-    uploaded = engine.solution_registry.load_from_dir(uploaded_dir, register=False)
+    uploaded = engine.solution_registry.load_from_dir(uploaded_dir)
     session_id = engine.create_session(
         "resume",
         user_id="user-1",
         biz_role_id="resume-writer",
         session_solution=uploaded,
     )
-    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+    session_info = engine.get_session(session_id)
+    assert session_info is not None
+    assert session_info.solution_id == "custom-resume"
+    assert session_info.solution_ref is None
     snapshot = engine.session_manager.blade_meta_dir(session_id) / "session-solution"
     assert (snapshot / "solution.yaml").is_file()
-    assert (snapshot / "roles" / "resume-writer" / "AGENTS.md.j2").read_text() == "uploaded prompt"
+    assert (
+        snapshot / "roles" / "resume-writer" / "AGENTS.md.j2"
+    ).read_text() == "uploaded prompt"
+    assert (
+        engine.session_manager.read_session_setup_snapshot(session_id)["prompt_source"]
+        == "uploaded prompt"
+    )
 
-    # 模拟 Server 重启丢失 session-local 内存，同时出现同 ID 的全局 Solution。
-    global_dir = write_solution(tmp_path / "global", "unrelated global prompt")
-    engine.solution_registry.load_from_dir(global_dir, register=True)
+    # 模拟 Server 重启丢失 session-local 内存，随后只能从会话快照恢复。
     engine._session_local_solutions.pop(session_id, None)
 
     restored = engine.get_session_solution(session_id)
@@ -621,15 +733,281 @@ def test_session_local_solution_survives_restart_and_global_id_collision(tmp_pat
 
     resolved_for_chat = _resolve_session_solution(
         registry=engine.solution_registry,
-        solution_id="custom-resume",
-        session_workspace=workspace,
-        skill_registry=engine.skill_registry,
+        # Snapshot-only sessions have no formal ref and the legacy resolver
+        # would otherwise supply general_chat. The persisted snapshot wins.
+        solution_id="general_chat",
         local_solution=restored,
     )
     assert resolved_for_chat.source_dir == snapshot.resolve()
 
+    updated_dir = write_solution(tmp_path / "updated", "updated prompt")
+    updated = engine.solution_registry.load_from_dir(updated_dir)
+    updated_identity = SessionSolutionIdentity.from_snapshot(updated.id)
 
-def test_solution_editor_output_does_not_replace_its_runtime_solution(tmp_path: Path) -> None:
+    def fail_setup_snapshot(*_args, **_kwargs) -> None:
+        raise RuntimeError("failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            engine,
+            "_write_session_setup_snapshot",
+            fail_setup_snapshot,
+        )
+        with pytest.raises(RuntimeError, match="failed"):
+            engine.replace_session_solution_snapshot(
+                session_id,
+                updated,
+                solution_identity=updated_identity,
+                biz_role_id="resume-writer",
+            )
+    assert (
+        snapshot / "roles" / "resume-writer" / "AGENTS.md.j2"
+    ).read_text() == "uploaded prompt"
+
+    engine.replace_session_solution_snapshot(
+        session_id,
+        updated,
+        solution_identity=updated_identity,
+        biz_role_id="resume-writer",
+    )
+    assert (
+        snapshot / "roles" / "resume-writer" / "AGENTS.md.j2"
+    ).read_text() == "updated prompt"
+    assert (
+        engine.session_manager.read_session_setup_snapshot(session_id)["prompt_source"]
+        == "updated prompt"
+    )
+    engine._session_local_solutions.pop(session_id, None)
+    refreshed = engine.get_session_solution(session_id)
+    assert refreshed is not None
+    assert (
+        refreshed.source_dir / "roles" / "resume-writer" / "AGENTS.md.j2"
+    ).read_text() == "updated prompt"
+
+    engine._session_local_solutions.pop(session_id, None)
+    shutil.rmtree(snapshot)
+    with pytest.raises(CorruptedSessionError, match="缺少不可变的 Solution 快照"):
+        engine.get_session_solution(session_id)
+
+
+def test_session_solution_restore_does_not_require_live_imported_skill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skills_path = tmp_path / "skills"
+    skills_path.mkdir()
+    _write_skill_doc(
+        skills_path,
+        make_skill_disk_path("partner", "review"),
+        "partner/review",
+        "Partner review",
+    )
+    engine = Engine(
+        skill_source_paths=[skills_path],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(
+            model="test-model",
+            api_key="test-key",
+            base_url="http://example.com",
+        ),
+        download_cache_path=skills_path,
+    )
+    solution_dir = tmp_path / "uploaded" / "custom-resume"
+    role_dir = solution_dir / "roles" / "default"
+    role_dir.mkdir(parents=True)
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: custom-resume",
+                "name: Custom Resume",
+                "manifest_version: 3",
+                "version: 0.1.0",
+                "layout_type: default",
+                "imported_skills:",
+                "  - partner/review",
+                "roles:",
+                "  - default",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (role_dir / "role.yaml").write_text(
+        "id: default\nname: Default\nversion: 0.1.0\n",
+        encoding="utf-8",
+    )
+    solution = engine.solution_registry.load_from_dir(
+        solution_dir,
+        skill_registry=engine._skill_registry,
+    )
+    session_id = engine.create_session(
+        "resume",
+        user_id="user-1",
+        session_solution=solution,
+    )
+    session_skill = (
+        engine.session_manager.sandbox_skill_root(session_id)
+        / make_skill_disk_path("partner", "review")
+        / "SKILL.md"
+    )
+    assert session_skill.is_file()
+
+    engine._session_local_solutions.pop(session_id, None)
+    monkeypatch.setattr(engine._skill_registry, "has", lambda _skill_id: False)
+
+    restored = engine.get_session_solution(session_id)
+
+    assert restored is not None
+    assert restored.source_dir.name == "session-solution"
+
+    replay_id = engine.create_replay_session(session_id, user_id="user-1")
+    replay_skill = (
+        engine.session_manager.sandbox_skill_root(replay_id)
+        / make_skill_disk_path("partner", "review")
+        / "SKILL.md"
+    )
+    assert replay_skill.read_text(encoding="utf-8") == session_skill.read_text(
+        encoding="utf-8"
+    )
+
+    engine._session_local_solutions.pop(session_id, None)
+    session_skill.unlink()
+    with pytest.raises(CorruptedSessionError, match="技能快照已损坏"):
+        engine.get_session_solution(session_id)
+
+
+def test_archived_hub_solution_snapshot_preserves_registry_coordinate(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    snapshot_dir = tmp_path / "archive" / "session-solution"
+    role_dir = snapshot_dir / "roles" / "default"
+    role_dir.mkdir(parents=True)
+    (snapshot_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: org-a/archived-demo",
+                "name: Archived Demo",
+                "manifest_version: 3",
+                "version: 1.2.3",
+                "layout_type: default",
+                "roles:",
+                "  - default",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (role_dir / "role.yaml").write_text(
+        "id: default\nname: Default\nversion: 1.2.3\n",
+        encoding="utf-8",
+    )
+
+    solution = engine.load_solution_snapshot(
+        "archived-demo",
+        snapshot_dir,
+        registry_id="org-a/archived-demo",
+    )
+    session_id = engine.create_session(
+        "imported",
+        user_id="user-1",
+        session_solution=solution,
+        defer_solution_init=True,
+    )
+
+    setup = engine.session_manager.read_session_setup_snapshot(session_id)
+    assert setup is not None
+    assert setup["solution_identity"] == {
+        "solution_id": "org-a/archived-demo",
+        "source_ref": {
+            "source": "hub",
+            "org": "org-a",
+            "name": "archived-demo",
+        },
+    }
+    assert engine.get_session_solution(session_id) is not None
+    assert engine.get_session_solution(session_id).version == "1.2.3"
+
+
+def test_engine_refreshes_nonbuiltin_solution_for_every_new_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    versions = iter(("1.0.0", "2.0.0"))
+    downloads: list[str] = []
+    staging_roots: list[Path] = []
+
+    def _download(coord, *, user_solutions_root: Path) -> str:
+        downloads.append(f"{coord.org}/{coord.name}")
+        staging_roots.append(user_solutions_root)
+        version = next(versions)
+        source = user_solutions_root / "remote-demo"
+        if source.exists():
+            shutil.rmtree(source)
+        role = source / "roles" / "default"
+        role.mkdir(parents=True)
+        (source / "solution.yaml").write_text(
+            "\n".join(
+                [
+                    "id: blade/remote-demo",
+                    "name: Remote Demo",
+                    "manifest_version: 3",
+                    f"version: {version}",
+                    "layout_type: solution-app",
+                    "preview:",
+                    "  url: /remote-preview",
+                    "  title: Remote Preview",
+                    "roles:",
+                    "  - default",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (role / "role.yaml").write_text(
+            f"id: default\nname: Default\nversion: {version}\n",
+            encoding="utf-8",
+        )
+        (source / "ui.json").write_text(
+            '{"branding":{"name":"Remote App"}}',
+            encoding="utf-8",
+        )
+        return "remote-demo"
+
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.remote_sync.download_and_unpack",
+        _download,
+    )
+
+    first = engine.create_session("first", solution_id="blade/remote-demo")
+    second = engine.create_session("second", solution_id="blade/remote-demo")
+
+    assert downloads == ["blade/remote-demo", "blade/remote-demo"]
+    assert all(not root.exists() for root in staging_roots)
+    for session_id, version in ((first, "1.0.0"), (second, "2.0.0")):
+        snapshot = (
+            engine.session_manager.blade_meta_dir(session_id) / "session-solution"
+        )
+        assert f"version: {version}" in (snapshot / "solution.yaml").read_text()
+        restored = engine.get_session_solution(session_id)
+        assert restored.source_dir == snapshot.resolve()
+        assert restored.id == "blade/remote-demo"
+        assert restored.package_name == "remote-demo"
+        assert restored.ref is not None
+        assert restored.ref.org == "blade"
+        assert restored.ref.name == "remote-demo"
+        assert restored.preview == {
+            "url": "/remote-preview",
+            "title": "Remote Preview",
+        }
+        assert restored.ui_config == {"branding": {"name": "Remote App"}}
+        system_prompt, _model, _thinking = engine._build_session_prompt_context(
+            session_id
+        )
+        assert isinstance(system_prompt, str)
+
+
+def test_solution_editor_output_does_not_replace_its_runtime_solution(
+    tmp_path: Path,
+) -> None:
     engine = _make_engine(tmp_path)
     session_id = "solution-editor-session"
     engine.session_manager.index.create(
@@ -652,13 +1030,37 @@ def test_solution_editor_output_does_not_replace_its_runtime_solution(tmp_path: 
     solution = engine.get_session_solution(session_id)
     assert solution is not None
     assert solution.id == "solution_generate"
+    migrated_skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    assert (migrated_skill_root / ".sources.json").is_file()
+    assert (
+        migrated_skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
+    ).is_file()
 
+
+def test_builtin_solution_resume_rejects_corrupted_current_skill_snapshot(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    required_skill = skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
+    assert required_skill.is_file()
+    required_skill.unlink()
+    engine._session_local_solutions.pop(session_id, None)
+
+    with pytest.raises(CorruptedSessionError, match="技能快照已损坏"):
+        engine.get_session_solution(session_id)
 
 
 def test_normalize_template_prefix_only_trims_values() -> None:
     assert normalize_template_prefix(" skill_editor ") == "skill_editor"
     assert normalize_template_prefix("") is None
-
 
 
 # ---------------------------------------------------------------------------
@@ -732,7 +1134,9 @@ def test_session_index_bind_skill_once_is_atomic_and_idempotent(tmp_path: Path) 
     assert fetched2.intent == "Skill A 显示名"
 
 
-def test_session_index_create_default_leaves_bound_skill_id_null(tmp_path: Path) -> None:
+def test_session_index_create_default_leaves_bound_skill_id_null(
+    tmp_path: Path,
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     index = SessionIndex(workspace)
@@ -749,7 +1153,9 @@ def test_session_index_create_default_leaves_bound_skill_id_null(tmp_path: Path)
 # ---------------------------------------------------------------------------
 
 
-def _write_demo_skill(skills_root: Path, skill_id: str | Path = make_skill_disk_path("demo", "skill")) -> None:
+def _write_demo_skill(
+    skills_root: Path, skill_id: str | Path = make_skill_disk_path("demo", "skill")
+) -> None:
     import textwrap
 
     demo = skills_root / skill_id
@@ -796,7 +1202,9 @@ def _build_engine(tmp_path: Path) -> tuple[object, Path]:
     return engine, workspace
 
 
-def test_engine_create_session_without_primary_skill_writes_no_snapshot(tmp_path: Path) -> None:
+def test_engine_create_session_without_primary_skill_writes_no_snapshot(
+    tmp_path: Path,
+) -> None:
     engine, workspace = _build_engine(tmp_path)
 
     session_id = engine.create_session("intent", user_id="u1")
@@ -821,8 +1229,17 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert info.template_id is None
     snapshot = engine.session_manager.read_session_setup_snapshot(session_id)
     assert snapshot is not None
-    assert snapshot["solution_id"] == "general_chat"
+    assert snapshot["solution_identity"] == {
+        "solution_id": "general_chat",
+        "source_ref": {
+            "source": "builtin",
+            "name": "general_chat",
+        },
+    }
     assert snapshot["solution_version"] == "0.1.0"
+    assert not (
+        engine.session_manager.blade_meta_dir(session_id) / "session-solution"
+    ).exists()
     # 最新 PromptBuilder 约定业务 Solution 才接管完整 prompt；
     # general_chat 保持空快照并继续使用平台默认 prompt。
     assert snapshot["prompt_source"] == ""
@@ -830,8 +1247,15 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert "## 行为约束" in system_prompt
     assert "Blade 平台能力统一通过 `blade` CLI 提供" in system_prompt
 
+    replay_id = engine.create_replay_session(session_id, user_id="u1")
+    assert not (
+        engine.session_manager.blade_meta_dir(replay_id) / "session-solution"
+    ).exists()
 
-def test_engine_default_template_alias_uses_general_chat_solution(tmp_path: Path) -> None:
+
+def test_engine_default_template_alias_uses_general_chat_solution(
+    tmp_path: Path,
+) -> None:
     engine, _workspace = _build_engine(tmp_path)
 
     session_id = engine.create_session(
@@ -847,7 +1271,9 @@ def test_engine_default_template_alias_uses_general_chat_solution(tmp_path: Path
     assert info.template_id is None
 
 
-def test_session_index_create_primary_skill_uses_general_chat_solution(tmp_path: Path) -> None:
+def test_session_index_create_primary_skill_uses_general_chat_solution(
+    tmp_path: Path,
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     index = SessionIndex(workspace)
@@ -860,7 +1286,9 @@ def test_session_index_create_primary_skill_uses_general_chat_solution(tmp_path:
     assert created.primary_skill_id == "demo/skill"
 
 
-def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(tmp_path: Path) -> None:
+def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(
+    tmp_path: Path,
+) -> None:
     engine, workspace = _build_engine(tmp_path)
 
     session_id = engine.create_session("placeholder", user_id="u1")
@@ -873,6 +1301,7 @@ def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(tmp_path: Pat
     snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
     assert snapshot_path.is_file()
     import json as _json
+
     snapshot = _json.loads(snapshot_path.read_text(encoding="utf-8"))
     assert snapshot["skill_id"] == "demo/skill"
     assert [stage["id"] for stage in snapshot["stages"]] == ["planning"]
@@ -987,6 +1416,7 @@ def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(
     # （WHERE bound_skill_id IS NULL 未命中），返回 False。
     # 同时在调用后主动写一份"赢方 snapshot"到最终路径，模拟 winner 已落盘。
     import json as _json
+
     original = engine._session_manager.index.bind_skill_once
     winner_snapshot_written = {"written": False}
 
@@ -1055,14 +1485,14 @@ def test_engine_get_tasks_flattens_plan_yaml_from_history(tmp_path: Path) -> Non
         "title: demo\n"
         "objective: ship it\n"
         "steps:\n"
-        "  - id: \"1\"\n"
+        '  - id: "1"\n'
         "    label: first\n"
         "    status: running\n"
         "    children:\n"
-        "      - id: \"1.1\"\n"
+        '      - id: "1.1"\n'
         "        label: sub a\n"
         "        status: pending\n"
-        "  - id: \"2\"\n"
+        '  - id: "2"\n'
         "    label: second\n"
         "    status: done\n"
     )

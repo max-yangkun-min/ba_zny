@@ -6,6 +6,7 @@ import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
 import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
+import { solutionRouteSegment } from "@/lib/solution-route"
 
 type ChatRouteBridgeProps = {
   sessionId: string
@@ -37,7 +38,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
           return false
         }
-        navigate(`/sol/${solutionId}/sess/${sessionId}`)
+        navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}`)
         return true
       }
 

@@ -3,7 +3,7 @@ import {
   solutionsApi,
   useSessionStore,
 } from "@/agent"
-import type { Solution } from "@/agent"
+import type { SessionInfo, Solution } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronRight,
@@ -34,6 +34,8 @@ import {
 type BladeCoaLayoutProps = {
   sessionId: string
   solution: Solution
+  solutionRef?: SessionInfo["solution_ref"]
+  canonicalSolutionId: string
 }
 
 type NavState =
@@ -41,7 +43,12 @@ type NavState =
   | { kind: "ready"; nav: WorkspaceNav }
   | { kind: "error"; errors: string[] }
 
-export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
+export function BladeCoaLayout({
+  sessionId,
+  solution,
+  solutionRef,
+  canonicalSolutionId,
+}: BladeCoaLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [navCollapsed, setNavCollapsed] = useState(false)
@@ -63,10 +70,14 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
     }
   }, [navCollapsed])
 
+  const navigationPath = getNavigationPath(solution)
   const navQuery = useQuery({
-    queryKey: ["solution-workspace-nav", solution.id],
+    queryKey: ["solution-workspace-nav", sessionId, solution.id, navigationPath],
     queryFn: async () => {
-      const raw = await solutionsApi.fetchSolutionFile(solution.id, getNavigationPath(solution))
+      const raw = await solutionsApi.fetchSessionSolutionFile(
+        sessionId,
+        navigationPath,
+      )
       const parsed = JSON.parse(raw) as unknown
       const { nav, errors } = parseWorkspaceNav(parsed)
       if (!nav) {
@@ -119,7 +130,9 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
             <CollapsedNavRail onExpand={() => setNavCollapsed(false)} />
           ) : (
             <BladeCoaNavPanel
-              solutionId={solution.id}
+              solutionId={canonicalSolutionId}
+              solutionRef={solutionRef}
+              solutionSnapshotSessionId={sessionId}
               solutionName={solution.name}
               navState={navState}
               activeLabel={iframeTitle}
@@ -150,6 +163,8 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
 
 function BladeCoaNavPanel({
   solutionId,
+  solutionRef,
+  solutionSnapshotSessionId,
   solutionName,
   navState,
   activeLabel,
@@ -158,6 +173,8 @@ function BladeCoaNavPanel({
   onCollapse,
 }: {
   solutionId: string
+  solutionRef?: SessionInfo["solution_ref"]
+  solutionSnapshotSessionId: string
   solutionName: string
   navState: NavState
   activeLabel: string
@@ -207,7 +224,13 @@ function BladeCoaNavPanel({
       </div>
       <div className="flex shrink-0 items-center gap-1 border-t border-[hsl(var(--border))] px-2 py-2">
         <div className="min-w-0 flex-1">
-          <SessionDropdown compact solutionId={solutionId} menuPlacement="top" />
+          <SessionDropdown
+            compact
+            solutionId={solutionId}
+            solutionRef={solutionRef}
+            solutionSnapshotSessionId={solutionSnapshotSessionId}
+            menuPlacement="top"
+          />
         </div>
         <button
           type="button"

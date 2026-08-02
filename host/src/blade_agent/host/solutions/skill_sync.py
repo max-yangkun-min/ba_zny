@@ -12,6 +12,18 @@ from .manifest import SolutionLoadError
 from .model import Solution
 
 
+def copy_session_skill_snapshot(*, source_root: Path, target_root: Path) -> None:
+    """Copy the exact Skill tree already frozen for another session."""
+    if not source_root.is_dir():
+        raise SolutionLoadError(f"session skill snapshot not found: {source_root}")
+    if source_root.resolve() == target_root.resolve():
+        raise SolutionLoadError("source and target session skill snapshots are the same")
+    if target_root.exists():
+        shutil.rmtree(target_root)
+    target_root.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source_root, target_root, ignore=_skip_symlinks)
+
+
 def sync_solution_skills(
     *,
     workspace_root: Path | None = None,
@@ -66,6 +78,58 @@ def sync_solution_skills(
         )
 
 
+def validate_session_solution_skills(
+    *,
+    target_root: Path,
+    solution: Solution,
+    biz_role_id: str | None,
+) -> None:
+    """Verify that restart recovery can use the immutable session skill copy."""
+    role = solution.role(biz_role_id)
+    required_paths: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def require(skill_id: str, relative_path: str, *, source: str) -> None:
+        _check_collision(relative_path, seen, source=source)
+        required_paths.append((skill_id, relative_path))
+        seen.add(relative_path)
+
+    private_root = role.setup_dir / "skills"
+    if role.private_skills_enabled and private_root.is_dir():
+        for skill_dir in _iter_skill_dirs(private_root):
+            relative_id = skill_dir.relative_to(private_root).as_posix()
+            require(relative_id, relative_id, source="private")
+
+    for local_id in role.local_skills:
+        require(
+            local_id,
+            _local_skill_snapshot_id(solution.id, local_id),
+            source="local",
+        )
+
+    solution_imported: set[str] = set()
+    for imported_id in solution.imported_skills:
+        relative_path = canonical_to_disk(imported_id)
+        require(imported_id, relative_path, source="imported")
+        solution_imported.add(relative_path)
+    for imported_id in role.imported_skills:
+        relative_path = canonical_to_disk(imported_id)
+        if relative_path in solution_imported:
+            continue
+        require(imported_id, relative_path, source="imported")
+
+    missing = [
+        skill_id
+        for skill_id, relative_path in sorted(required_paths)
+        if not (target_root / relative_path / "SKILL.md").is_file()
+    ]
+    if missing:
+        raise SolutionLoadError(
+            "会话的 Solution 技能快照已损坏，缺少："
+            f"{', '.join(missing)}。请从原会话重新导出，或创建新会话。"
+        )
+
+
 def _copy_imported_skill(
     *,
     skill_registry: Any,
@@ -85,7 +149,9 @@ def _copy_imported_skill(
 
 def _iter_skill_dirs(root: Path) -> list[Path]:
     skill_dirs: list[Path] = []
-    for candidate in sorted(root.rglob("SKILL.md"), key=lambda item: item.relative_to(root).as_posix()):
+    for candidate in sorted(
+        root.rglob("SKILL.md"), key=lambda item: item.relative_to(root).as_posix()
+    ):
         skill_dir = candidate.parent
         if "_common" in skill_dir.relative_to(root).parts:
             continue
@@ -93,7 +159,9 @@ def _iter_skill_dirs(root: Path) -> list[Path]:
     return skill_dirs
 
 
-def _resolve_imported_skill(skill_registry: Any, imported_id: str, target_root: Path) -> Any:
+def _resolve_imported_skill(
+    skill_registry: Any, imported_id: str, target_root: Path
+) -> Any:
     if hasattr(skill_registry, "get"):
         try:
             return skill_registry.get(imported_id)
@@ -134,7 +202,9 @@ def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
 
 def _check_collision(name: str, seen: set[str], *, source: str) -> None:
     if name in seen:
-        raise SolutionLoadError(f"skill path conflict for {name!r} from {source} skills")
+        raise SolutionLoadError(
+            f"skill path conflict for {name!r} from {source} skills"
+        )
 
 
 def _skip_symlinks(dir_path: str, names: list[str]) -> list[str]:

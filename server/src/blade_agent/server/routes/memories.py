@@ -9,7 +9,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from blade_agent.host.memory import MemoryServiceError
-from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.host.solutions import (
+    SolutionNotFound,
+    solution_ref_manifest_id,
+)
+from blade_agent.host.solutions.remote_sync import (
+    InvalidSolutionRefError,
+    RemoteSolutionError,
+    RemoteSolutionManifestError,
+)
 from blade_agent.server.deps import get_current_user_id, get_engine, get_user_db
 
 router = APIRouter(prefix="/api/memories", tags=["memories"])
@@ -74,7 +82,7 @@ class MemoryPatchBody(BaseModel):
 
 
 MANUAL_SOURCE_SESSION = "manual"
-BIZ_ROLE_OWNER_RE = re.compile(r"^solution:(?P<solution_id>[^/]+)/biz_role:(?P<biz_role_id>[^/]+)$")
+BIZ_ROLE_OWNER_RE = re.compile(r"^solution:(?P<solution_id>.+)/biz_role:(?P<biz_role_id>[^/]+)$")
 
 
 class BatchBody(BaseModel):
@@ -122,9 +130,9 @@ def _get_memory_service():
     return getattr(engine, "memory_service", None)
 
 
-def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> None:
+def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> str | None:
     if scope != "biz_role":
-        return
+        return owner
     if not owner:
         raise HTTPException(400, "BizRole memory owner is required")
     match = BIZ_ROLE_OWNER_RE.fullmatch(owner)
@@ -134,18 +142,38 @@ def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> 
     solution_id = match.group("solution_id")
     biz_role_id = match.group("biz_role_id")
     engine = get_engine()
+    staged_solution = None
     try:
-        solution = engine.solution_registry.get(solution_id)
+        solution, is_builtin = engine.solution_for_new_session(solution_id)
+        if not is_builtin:
+            staged_solution = solution
     except (KeyError, SolutionNotFound) as exc:
         raise HTTPException(422, f"unknown solution_id: {solution_id}") from exc
+    except RemoteSolutionManifestError as exc:
+        raise HTTPException(422, exc.user_message) from exc
+    except InvalidSolutionRefError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RemoteSolutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
-    valid_ids = {role.id for role in getattr(solution, "roles", ())}
-    if biz_role_id not in valid_ids:
-        raise HTTPException(422, f"unknown biz_role_id: {biz_role_id}")
+    resolved_solution_id = (
+        solution_ref_manifest_id(solution.ref)
+        if solution.ref is not None
+        else solution.id
+    )
 
-    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
-    if whitelist is not None and biz_role_id not in set(whitelist):
-        raise HTTPException(403, "BizRole is not available for this user")
+    try:
+        valid_ids = {role.id for role in getattr(solution, "roles", ())}
+        if biz_role_id not in valid_ids:
+            raise HTTPException(422, f"unknown biz_role_id: {biz_role_id}")
+
+        whitelist = get_user_db().get_biz_role_whitelist(user_id, resolved_solution_id)
+        if whitelist is not None and biz_role_id not in set(whitelist):
+            raise HTTPException(403, "BizRole is not available for this user")
+        return f"solution:{resolved_solution_id}/biz_role:{biz_role_id}"
+    finally:
+        if staged_solution is not None:
+            engine.release_staged_solution(staged_solution)
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +202,7 @@ def create_memory(
             if body.owner not in (None, "", user_id):
                 raise HTTPException(400, "User memory owner must match current user")
             owner = user_id
-        _validate_biz_role_owner(user_id=user_id, scope=scope, owner=owner)
+        owner = _validate_biz_role_owner(user_id=user_id, scope=scope, owner=owner)
     service = _get_memory_service()
     try:
         if record_type == "skill_comment":
@@ -339,11 +367,12 @@ def update_memory(
                 raise HTTPException(400, "User memory owner must match current user")
             update_kwargs["owner"] = user_id
             next_owner = user_id
-        _validate_biz_role_owner(
+        next_owner = _validate_biz_role_owner(
             user_id=user_id,
             scope=str(next_scope or ""),
             owner=str(next_owner or "") if next_owner is not None else None,
         )
+        update_kwargs["owner"] = next_owner
 
     service = _get_memory_service()
     try:

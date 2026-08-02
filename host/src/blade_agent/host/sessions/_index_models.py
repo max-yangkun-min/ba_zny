@@ -7,6 +7,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from ..solutions import SessionSolutionIdentity, SolutionRef
+
 
 class SessionStatus(str, Enum):
     CREATED = "created"
@@ -26,7 +28,7 @@ class SessionInfo:
     updated_at: datetime
     plan_summary: str | None = None
     user_id: str | None = None
-    solution_id: str | None = None
+    solution_identity: SessionSolutionIdentity | None = None
     biz_role_id: str | None = None
     template_id: str | None = None
     model: str | None = None
@@ -51,6 +53,16 @@ class SessionInfo:
     workspace_id: str | None = None
     workspace_path: str | None = None
     disable_tools: tuple[str, ...] = ()
+
+    @property
+    def solution_id(self) -> str | None:
+        """Compatibility projection used by existing SDK and Web clients."""
+        return self.solution_identity.solution_id if self.solution_identity else None
+
+    @property
+    def solution_ref(self) -> SolutionRef | None:
+        """Formal source projection for built-in and Hub Solutions."""
+        return self.solution_identity.source_ref if self.solution_identity else None
 
 
 @dataclass(frozen=True, slots=True)

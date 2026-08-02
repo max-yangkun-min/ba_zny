@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
+import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,22 @@ from ._engine_helpers import (
 from ._engine_primary_skill import ensure_primary_skill_ready
 from .sessions import ModeId, TEMPLATES, TemplateId
 from .solutions.constants import GENERAL_CHAT_SOLUTION_ID
-from .solutions import resolve_for_create, run as run_solution_init, sync_solution_skills
+from .solutions import (
+    BuiltinSolutionRef,
+    CreateFromSessionSnapshot,
+    CreateWithLatestSolution,
+    CreateWithSolutionPackage,
+    SessionSolutionIdentity,
+    SessionSolutionInput,
+    Solution,
+    SolutionRef,
+    copy_session_skill_snapshot,
+    resolve_for_create,
+    run as run_solution_init,
+    session_solution_identity_to_dict,
+    sync_solution_skills,
+    validate_session_solution_skills,
+)
 
 _SESSION_ID_CREATE_RETRIES = 5
 
@@ -44,6 +61,7 @@ class EngineSessionCreateMixin:
         model: str | None = None,
         enable_thinking: bool | None = None,
         template_id: TemplateId | str | None = None,
+        solution_ref: SolutionRef | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
         primary_skill_id: str | None = None,
@@ -57,27 +75,102 @@ class EngineSessionCreateMixin:
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
         session_solution: Any | None = None,
+        solution_input: SessionSolutionInput | None = None,
         defer_solution_init: bool = False,
     ) -> str:
-        if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
-            raise ValueError("solution_id and template_id are mutually exclusive")
+        legacy_solution_inputs = sum(
+            value is not None for value in (solution_ref, solution_id, session_solution)
+        )
+        if solution_input is not None and legacy_solution_inputs:
+            raise ValueError(
+                "solution_input cannot be combined with legacy Solution arguments"
+            )
+        if solution_input is not None and template_id not in (
+            None,
+            TemplateId.DEFAULT,
+            TemplateId.DEFAULT.value,
+            "",
+        ):
+            raise ValueError("solution_input and template_id are mutually exclusive")
+        if solution_ref is not None and solution_id is not None:
+            raise ValueError("solution_ref and solution_id are mutually exclusive")
+        if (
+            solution_ref is not None or solution_id is not None
+        ) and template_id not in (
+            None,
+            TemplateId.DEFAULT,
+            TemplateId.DEFAULT.value,
+            "",
+        ):
+            raise ValueError("solution_ref and template_id are mutually exclusive")
+        if session_solution is not None and (
+            solution_ref is not None or solution_id is not None
+        ):
+            raise ValueError(
+                "session_solution cannot be combined with solution_ref or solution_id"
+            )
+        if solution_input is None:
+            if solution_ref is not None:
+                solution_input = CreateWithLatestSolution(solution_ref)
+            elif solution_id is not None:
+                registry = self.reload_solution_registry()
+                from .solutions import solution_ref_from_external_id
+
+                solution_input = CreateWithLatestSolution(
+                    solution_ref_from_external_id(
+                        solution_id,
+                        builtin_names=registry.ids(),
+                    )
+                )
+            elif session_solution is not None:
+                source_ref = getattr(session_solution, "ref", None)
+                identity = (
+                    SessionSolutionIdentity.from_source_ref(source_ref)
+                    if source_ref is not None
+                    else SessionSolutionIdentity.from_snapshot(session_solution.id)
+                )
+                solution_input = CreateWithSolutionPackage(
+                    solution=session_solution,
+                    solution_identity=identity,
+                )
         # HTTP/SDK callers always provide the authenticated user. A stable
         # local owner keeps direct Engine embedding and unit tests usable.
         user_id = user_id or "-1"
         if model is None or not model.strip():
             model = self.resolve_default_model(user_id)
         template_is_omitted = template_id in (None, "")
-        template_id_value = None if solution_id is not None or template_is_omitted else str(template_id)
+        template_id_value = (
+            None
+            if solution_input is not None or template_is_omitted
+            else str(template_id)
+        )
         # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
         # test session 端点从 source sandbox 加载出来的草稿),优先用它做
         # session-bound lookup,跳过 ``reload_solution_registry()`` 之后
         # 又从 registry 重新 .get 的路径 —— 那个路径会因为 reload 丢掉
         # 草稿而返回 None,导致测试会话刚开起来就 unknown solution_id。
-        if session_solution is not None and solution_id is None:
-            solution_id = session_solution.id
-        if session_solution is not None:
+        persist_session_solution = isinstance(solution_input, CreateWithSolutionPackage)
+        if isinstance(solution_input, CreateFromSessionSnapshot):
+            persist_session_solution = not isinstance(
+                solution_input.solution_identity.source_ref,
+                BuiltinSolutionRef,
+            )
+        solution_identity: SessionSolutionIdentity | None = None
+        if isinstance(
+            solution_input, (CreateWithSolutionPackage, CreateFromSessionSnapshot)
+        ):
             template = None
-            solution = session_solution
+            solution = solution_input.solution
+            solution_identity = solution_input.solution_identity
+        elif isinstance(solution_input, CreateWithLatestSolution):
+            solution, is_builtin_solution = self.solution_for_new_session(
+                solution_input.solution_ref
+            )
+            solution_identity = SessionSolutionIdentity.from_source_ref(
+                solution_input.solution_ref
+            )
+            template = None
+            persist_session_solution = not is_builtin_solution
         else:
             solution_registry = self.reload_solution_registry()
             resolved_top_level = resolve_for_create(
@@ -89,62 +182,93 @@ class EngineSessionCreateMixin:
                 template = TEMPLATES[TemplateId(resolved_top_level.id)]
             else:
                 template = None
-            solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
-        resolved_biz_role_id: str | None = None
-        if solution is not None:
-            resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)
-        if (
-            solution is not None
-            and solution.id != GENERAL_CHAT_SOLUTION_ID
-            and primary_skill_id is not None
-        ):
-            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
-        # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
-        # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
-        if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
-            raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
+            solution = (
+                solution_registry.get(resolved_top_level.id)
+                if resolved_top_level.kind == "solution"
+                else None
+            )
+            if solution is not None:
+                source_ref = getattr(solution, "ref", None)
+                solution_identity = (
+                    SessionSolutionIdentity.from_source_ref(source_ref)
+                    if source_ref is not None
+                    else SessionSolutionIdentity.from_snapshot(solution.id)
+                )
+        try:
+            resolved_biz_role_id: str | None = None
+            if solution is not None:
+                resolved_biz_role_id = self._resolve_solution_biz_role(
+                    solution, biz_role_id
+                )
+            if (
+                solution is not None
+                and solution.id != GENERAL_CHAT_SOLUTION_ID
+                and primary_skill_id is not None
+            ):
+                raise ValueError(
+                    "solution_id and primary_skill_id are mutually exclusive"
+                )
+            # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
+            # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
+            if primary_skill_id is not None and not self._skill_registry.has(
+                primary_skill_id
+            ):
+                raise ValueError(
+                    f"Primary skill '{primary_skill_id}' not found in registry"
+                )
+        except Exception:
+            if solution is not None:
+                self.release_staged_solution(solution)
+            raise
         created_session_id: str | None = None
         attempts = 1 if session_id is not None else _SESSION_ID_CREATE_RETRIES
-        for attempt in range(attempts):
-            candidate_session_id = session_id or short_session_id()
-            try:
-                self._session_manager.create_session(
-                    candidate_session_id,
-                    intent,
-                    user_id=user_id,
-                    model=model,
-                    enable_thinking=enable_thinking,
-                    solution_id=solution.id if solution is not None else None,
-                    biz_role_id=resolved_biz_role_id,
-                    template_id=template.id.value if template is not None else None,
-                    primary_skill_id=primary_skill_id,
-                    memory_enabled=memory_enabled,
-                    is_headless=is_headless,
-                    session_env=session_env,
-                    compaction_ratio=compaction_ratio,
-                    disable_tools=disable_tools,
-                    workspace_path=workspace_path,
-                    materialize_workspace=materialize_workspace,
-                )
-            except IntegrityError as exc:
-                # sessions 表除 id 主键外无其它约束，这里的 IntegrityError
-                # 只可能是 session_id 撞车——按 dialect 拼消息不可移植，
-                # 直接当唯一冲突重试即可。
-                if session_id is not None or attempt == attempts - 1:
-                    raise RuntimeError("failed to allocate a unique session id") from exc
-                continue
-            created_session_id = candidate_session_id
-            break
+        try:
+            for attempt in range(attempts):
+                candidate_session_id = session_id or short_session_id()
+                try:
+                    self._session_manager.create_session(
+                        candidate_session_id,
+                        intent,
+                        user_id=user_id,
+                        model=model,
+                        enable_thinking=enable_thinking,
+                        solution_identity=solution_identity,
+                        biz_role_id=resolved_biz_role_id,
+                        template_id=template.id.value if template is not None else None,
+                        primary_skill_id=primary_skill_id,
+                        memory_enabled=memory_enabled,
+                        is_headless=is_headless,
+                        session_env=session_env,
+                        compaction_ratio=compaction_ratio,
+                        disable_tools=disable_tools,
+                        workspace_path=workspace_path,
+                        materialize_workspace=materialize_workspace,
+                    )
+                except IntegrityError as exc:
+                    # sessions 表除 id 主键外无其它约束，这里的 IntegrityError
+                    # 只可能是 session_id 撞车——按 dialect 拼消息不可移植，
+                    # 直接当唯一冲突重试即可。
+                    if session_id is not None or attempt == attempts - 1:
+                        raise RuntimeError(
+                            "failed to allocate a unique session id"
+                        ) from exc
+                    continue
+                created_session_id = candidate_session_id
+                break
+        except Exception:
+            if solution is not None:
+                self.release_staged_solution(solution)
+            raise
         if created_session_id is None:
             raise RuntimeError("failed to create session")
         session_id = created_session_id
         # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
         # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
         # 读这里,绕过 reload_solution_registry() 把草稿丢掉的问题。
-        # 只有调用方显式传 session_solution 才写入,builtin / extra-root
-        # 走 registry 那条路,不会被这个 dict 重复覆盖。
-        if session_solution is not None:
-            self._session_local_solutions[session_id] = session_solution
+        # 显式传入的草稿和从 Hub 刚下载的方案都绑定到会话快照；BA 内置方案继续
+        # 直接读取镜像内资源，不做无意义复制。
+        if persist_session_solution and solution is not None:
+            self._session_local_solutions[session_id] = solution
         session = self._session_manager.index.get(session_id)
         resolve_user_home = getattr(self, "_resolve_user_home_host_path", None)
         if session is not None and callable(resolve_user_home):
@@ -171,18 +295,39 @@ class EngineSessionCreateMixin:
             synced_from_sources: list[str] = []
             if solution is None:
                 # 内置 skill 不再复制到会话级；改由建容器时铺设到全局 ~/.agents/skills。
-                synced_from_sources = sync_session_skills(skill_root, self._skill_registry)
-            write_session_skill_sources_manifest(skill_manifest_dir, synced_from_sources)
+                synced_from_sources = sync_session_skills(
+                    skill_root, self._skill_registry
+                )
+            if isinstance(solution_input, CreateFromSessionSnapshot):
+                copy_session_skill_snapshot(
+                    source_root=solution_input.skill_snapshot_root,
+                    target_root=skill_root,
+                )
+                validate_session_solution_skills(
+                    target_root=skill_root,
+                    solution=solution_input.solution,
+                    biz_role_id=resolved_biz_role_id,
+                )
+            else:
+                write_session_skill_sources_manifest(
+                    skill_manifest_dir, synced_from_sources
+                )
             if pre_init_hook is not None:
                 pre_init_hook(session_id, user_workspace)
             if solution is not None:
-                self._write_session_setup_snapshot(session_id, solution, resolved_biz_role_id)
-                sync_solution_skills(
-                    target_root=skill_root,
-                    solution=solution,
-                    skill_registry=self._skill_registry,
-                    biz_role_id=resolved_biz_role_id,
+                self._write_session_setup_snapshot(
+                    session_id,
+                    solution,
+                    solution_identity,
+                    resolved_biz_role_id,
                 )
+                if not isinstance(solution_input, CreateFromSessionSnapshot):
+                    sync_solution_skills(
+                        target_root=skill_root,
+                        solution=solution,
+                        skill_registry=self._skill_registry,
+                        biz_role_id=resolved_biz_role_id,
+                    )
                 if not defer_solution_init:
                     self._run_solution_init(
                         session_id,
@@ -201,15 +346,25 @@ class EngineSessionCreateMixin:
                     session_manager=self._session_manager,
                     skill_registry=self._skill_registry,
                 )
-            if session_solution is not None:
-                self._persist_session_solution(session_id, session_solution)
+            if persist_session_solution and solution is not None:
+                self._persist_session_solution(
+                    session_id,
+                    solution,
+                    validate_imported_skills=not isinstance(
+                        solution_input, CreateFromSessionSnapshot
+                    ),
+                )
             solution_initial_mode = (
-                solution.effective_initial_mode(resolved_biz_role_id) if solution is not None else None
+                solution.effective_initial_mode(resolved_biz_role_id)
+                if solution is not None
+                else None
             )
             default_mode = (
                 ModeId(str(solution_initial_mode))
                 if solution_initial_mode
-                else (template.default_mode if template is not None else ModeId.EXECUTING)
+                else (
+                    template.default_mode if template is not None else ModeId.EXECUTING
+                )
             )
             if default_mode != ModeId.EXECUTING:
                 history.append(
@@ -223,6 +378,8 @@ class EngineSessionCreateMixin:
                     }
                 )
         except Exception:
+            if solution is not None:
+                self.release_staged_solution(solution)
             self._rollback_session(session_id)
             raise
         callback = getattr(self, "_session_create_callback", None)
@@ -230,7 +387,13 @@ class EngineSessionCreateMixin:
             callback(session_id, user_id)
         return session_id
 
-    def _persist_session_solution(self, session_id: str, solution: Any) -> None:
+    def _persist_session_solution(
+        self,
+        session_id: str,
+        solution: Solution,
+        *,
+        validate_imported_skills: bool,
+    ) -> None:
         """Copy a session-local Solution into server state for restart recovery."""
         source = Path(solution.source_dir)
         target = self._session_manager.blade_meta_dir(session_id) / "session-solution"
@@ -241,6 +404,147 @@ class EngineSessionCreateMixin:
             else:
                 shutil.rmtree(target)
         shutil.copytree(source, target, symlinks=True)
+        # 后续运行必须读取会话自己的固定版本，不能继续引用会被下一次 Hub 刷新
+        # 覆盖的 BA 公共下载目录。
+        rebound_solution = self._solution_registry.load_snapshot(
+            solution.id,
+            target,
+            skill_registry=self._skill_registry,
+            solution_ref=solution.ref,
+            validate_imported_skills=validate_imported_skills,
+        )
+        self._session_local_solutions[session_id] = rebound_solution
+        self.release_staged_solution(solution)
+
+    def replace_session_solution_snapshot(
+        self,
+        session_id: str,
+        solution: Solution,
+        *,
+        solution_identity: SessionSolutionIdentity,
+        biz_role_id: str | None,
+    ) -> None:
+        """Atomically replace one session's durable Solution and Skill snapshot."""
+        if self._session_manager.index.get(session_id) is None:
+            raise ValueError(f"Session {session_id!r} not found")
+        validated_package = CreateWithSolutionPackage(
+            solution=solution,
+            solution_identity=solution_identity,
+        )
+        solution = validated_package.solution
+        resolved_biz_role_id = self._resolve_solution_biz_role(
+            solution,
+            biz_role_id,
+        )
+
+        solution_target = (
+            self._session_manager.blade_meta_dir(session_id) / "session-solution"
+        )
+        skill_target = self._session_manager.sandbox_skill_root(session_id)
+        solution_target.parent.mkdir(parents=True, exist_ok=True)
+        skill_target.parent.mkdir(parents=True, exist_ok=True)
+        staged_solution = Path(
+            tempfile.mkdtemp(
+                prefix=".session-solution.new-",
+                dir=solution_target.parent,
+            )
+        )
+        staged_skills = Path(
+            tempfile.mkdtemp(
+                prefix=".session-skills.new-",
+                dir=skill_target.parent,
+            )
+        )
+        token = uuid.uuid4().hex
+        solution_backup = solution_target.with_name(
+            f".{solution_target.name}.{token}.old"
+        )
+        skill_backup = skill_target.with_name(f".{skill_target.name}.{token}.old")
+        setup_path = self._session_manager.blade_meta_dir(session_id) / "session-setup.json"
+        previous_setup = setup_path.read_bytes() if setup_path.is_file() else None
+        solution_replaced = False
+        skills_replaced = False
+
+        try:
+            shutil.copytree(
+                Path(solution.source_dir),
+                staged_solution,
+                dirs_exist_ok=True,
+                symlinks=True,
+            )
+            staged_solution_model = self._solution_registry.load_snapshot(
+                solution_identity.solution_id,
+                staged_solution,
+                skill_registry=self._skill_registry,
+                solution_ref=solution_identity.source_ref,
+                validate_imported_skills=False,
+            )
+            write_session_skill_sources_manifest(staged_skills, [])
+            sync_solution_skills(
+                target_root=staged_skills,
+                solution=staged_solution_model,
+                skill_registry=self._skill_registry,
+                biz_role_id=resolved_biz_role_id,
+            )
+            validate_session_solution_skills(
+                target_root=staged_skills,
+                solution=staged_solution_model,
+                biz_role_id=resolved_biz_role_id,
+            )
+
+            if solution_target.exists():
+                solution_target.rename(solution_backup)
+            staged_solution.rename(solution_target)
+            solution_replaced = True
+            if skill_target.exists():
+                skill_target.rename(skill_backup)
+            staged_skills.rename(skill_target)
+            skills_replaced = True
+
+            durable_solution = self._solution_registry.load_snapshot(
+                solution_identity.solution_id,
+                solution_target,
+                skill_registry=self._skill_registry,
+                solution_ref=solution_identity.source_ref,
+                validate_imported_skills=False,
+            )
+            self._write_session_setup_snapshot(
+                session_id,
+                durable_solution,
+                solution_identity,
+                resolved_biz_role_id,
+            )
+            self._session_manager.index.update_solution_binding(
+                session_id,
+                solution_identity=solution_identity,
+                biz_role_id=resolved_biz_role_id,
+            )
+        except Exception:
+            for target, backup, replaced in (
+                (skill_target, skill_backup, skills_replaced),
+                (solution_target, solution_backup, solution_replaced),
+            ):
+                if backup.exists():
+                    if target.exists():
+                        shutil.rmtree(target, ignore_errors=True)
+                    backup.rename(target)
+                elif replaced and target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+            if previous_setup is None:
+                with contextlib.suppress(OSError):
+                    setup_path.unlink()
+            else:
+                setup_path.write_bytes(previous_setup)
+            raise
+        finally:
+            shutil.rmtree(staged_solution, ignore_errors=True)
+            shutil.rmtree(staged_skills, ignore_errors=True)
+
+        self._session_local_solutions[session_id] = durable_solution
+        with contextlib.suppress(Exception):
+            self._skill_registry.invalidate_session_skills(skill_target)
+        shutil.rmtree(solution_backup, ignore_errors=True)
+        shutil.rmtree(skill_backup, ignore_errors=True)
 
     def _resolve_solution_biz_role(self, solution: Any, biz_role_id: str | None) -> str:
         if biz_role_id:
@@ -264,6 +568,7 @@ class EngineSessionCreateMixin:
         self,
         session_id: str,
         solution: Any,
+        solution_identity: SessionSolutionIdentity | None,
         biz_role_id: str | None,
     ) -> None:
         role = solution.role(biz_role_id)
@@ -272,7 +577,11 @@ class EngineSessionCreateMixin:
             session_id,
             {
                 "version": 1,
-                "solution_id": solution.id,
+                "solution_identity": (
+                    session_solution_identity_to_dict(solution_identity)
+                    if solution_identity is not None
+                    else None
+                ),
                 "solution_version": solution.version,
                 "biz_role_id": role.id,
                 "biz_role_name": role.name,
@@ -283,7 +592,9 @@ class EngineSessionCreateMixin:
                 "initial_message": solution.effective_initial_message(role.id),
                 "preview": solution.effective_preview(role.id),
                 "prompt_source": (
-                    prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+                    prompt_path.read_text(encoding="utf-8")
+                    if prompt_path.is_file()
+                    else ""
                 ),
             },
         )
@@ -347,7 +658,9 @@ class EngineSessionCreateMixin:
                 stage_solution=False,
             )
 
-    def _run_solution_init(self, session_id: str, solution: Any, biz_role_id: str | None) -> None:
+    def _run_solution_init(
+        self, session_id: str, solution: Any, biz_role_id: str | None
+    ) -> None:
         coro = self._run_solution_init_async(
             session_id,
             solution,

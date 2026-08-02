@@ -2,14 +2,25 @@ import type { SolutionAppUiConfig, SolutionAppField } from "@/agent"
 import { sessionsApi, useSessionStore } from "@/agent"
 import { useState, useCallback } from "react"
 import { useLocation } from "wouter"
+import {
+  type NewSessionSolutionInput,
+  solutionRouteSegment,
+} from "@/lib/solution-route"
 import { SolutionAppHeader } from "./SolutionAppHeader"
 
 type Props = {
   solutionId: string
+  sessionSolutionInput: NewSessionSolutionInput
+  navigationSuffix: string
   uiConfig: SolutionAppUiConfig
 }
 
-export function SolutionAppCreate({ solutionId, uiConfig }: Props) {
+export function SolutionAppCreate({
+  solutionId,
+  sessionSolutionInput,
+  navigationSuffix,
+  uiConfig,
+}: Props) {
   const [, navigate] = useLocation()
   const [formValues, setFormValues] = useState<Record<string, string>>({})
   const [files, setFiles] = useState<File[]>([])
@@ -25,7 +36,9 @@ export function SolutionAppCreate({ solutionId, uiConfig }: Props) {
 
       const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
         intent,
-        solution_id: solutionId,
+        ...(sessionSolutionInput.kind === "latest"
+          ? { solution_ref: sessionSolutionInput.solutionRef }
+          : { solution_snapshot_session_id: sessionSolutionInput.sourceSessionId }),
       })
       const now = new Date().toISOString()
       const store = useSessionStore.getState()
@@ -44,20 +57,20 @@ export function SolutionAppCreate({ solutionId, uiConfig }: Props) {
         sessionStorage.setItem(`pending_files:${sessionId}`, JSON.stringify(fileNames))
       }
 
-      navigate(`/sol/${solutionId}/sess/${sessionId}`)
+      navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}`)
     } catch (err) {
       console.error("Failed to create session:", err)
     } finally {
       setSubmitting(false)
     }
-  }, [formValues, files, solutionId, uiConfig, navigate])
+  }, [formValues, files, solutionId, sessionSolutionInput, uiConfig, navigate])
 
   return (
     <div className="flex h-screen flex-col bg-background">
       <SolutionAppHeader
         uiConfig={uiConfig}
         title={uiConfig.create.title}
-        backTo={`/sol/${solutionId}`}
+        backTo={`/sol/${solutionRouteSegment(solutionId)}${navigationSuffix}`}
         rightSlot={
           <button
             type="button"

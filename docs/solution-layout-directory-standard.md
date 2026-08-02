@@ -26,11 +26,13 @@ solutions/
     shims/
 ```
 
-对于系统用户的个人电脑目录，推荐 sibling 结构：
+正式 Solution 必须发布到 Hub，并以完整 `org/name` 作为包坐标和
+`solution.yaml.id`。BA 不再维护可被新会话读取的个人 Solution 目录。
+本地开发或 SDK 临时上传的目录只会在创建会话时形成不可变会话快照，例如：
 
 ```text
-workspace/users/system/智能体解决方案/
-  uuv/
+<temporary-upload>/
+  solution-name/
     solution.yaml
     layout/
       package.json
@@ -38,13 +40,14 @@ workspace/users/system/智能体解决方案/
       types.ts
       README.md
       *.tsx
-  uuv.blade-build/
+  solution-name.blade-build/
     vite.config.mjs
     tsconfig.json
     shims/
 ```
 
-如果是外部分发包，也可以把构建脚手架放在 Solution 根目录之外的同级目录。
+构建脚手架可以放在 Solution 根目录之外的同级目录，但该目录不是正式
+Solution 来源，也不会被 BA 扫描或注册。
 
 ## 业务目录结构
 
@@ -327,7 +330,7 @@ workspace/.solution-layout-builds/.deps/<deps-hash>/node_modules
 
 ## UUV 示例
 
-`workspace/users/system/智能体解决方案/uuv/layout` 是当前标准的第一版示例：
+下面以临时目录中的 `solution-name/layout` 为例：
 
 - `index.ts` 导出 `SolutionLayout`
 - `types.ts` 定义标准 props 和 manifest

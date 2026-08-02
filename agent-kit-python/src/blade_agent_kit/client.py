@@ -37,6 +37,18 @@ from .types import (
     SessionProfile,
 )
 
+_BUILTIN_SOLUTION_IDS = frozenset(
+    {
+        "app-dev",
+        "general_chat",
+        "multica",
+        "night_build",
+        "skill_editor",
+        "smart_bid",
+        "solution_generate",
+    }
+)
+
 
 class BladeAgentClient:
     def __init__(
@@ -161,6 +173,12 @@ class BladeAgentClient:
         **payload: CreateSessionPayload,
     ) -> Session:
         body: dict[str, Any] = {"intent": intent, **payload}
+        solution_id = body.get("solution_id")
+        if isinstance(solution_id, str):
+            solution_ref = _external_solution_ref(solution_id)
+            if solution_ref is not None:
+                body.pop("solution_id")
+                body["solution_ref"] = solution_ref
         response = await self._rest.post_json("/api/sessions", json=body)
         if not isinstance(response, dict):
             raise TypeError(f"unexpected create session response: {type(response).__name__}")
@@ -412,6 +430,17 @@ def _encode_ls_path(dir_path: str) -> str:
     if normalized == ".":
         return "%2E"
     return quote(normalized, safe="")
+
+
+def _external_solution_ref(solution_id: str) -> dict[str, str] | None:
+    normalized = "general_chat" if solution_id == "default" else solution_id.strip()
+    if normalized in _BUILTIN_SOLUTION_IDS:
+        return {"source": "builtin", "name": normalized}
+    parts = normalized.split("/")
+    if len(parts) == 2 and all(parts):
+        return {"source": "hub", "org": parts[0], "name": parts[1]}
+    # The Server adapter owns the localized, actionable validation message.
+    return None
 
 
 def _prepared_solution_from_payload(data: dict[str, Any]) -> PreparedSolution:

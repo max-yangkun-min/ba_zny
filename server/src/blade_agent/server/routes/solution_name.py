@@ -14,7 +14,6 @@ import io
 import logging
 import re
 import shlex
-import shutil
 import subprocess
 import urllib.parse
 import zipfile
@@ -28,7 +27,16 @@ from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
+from blade_agent.host.skills.registry_url import (
+    normalized_registry_url,
+    registry_enabled,
+)
+from blade_agent.host.solutions import (
+    HubSolutionRef,
+    SolutionRefError,
+    hub_solution_ref_from_id,
+    solution_ref_manifest_id,
+)
 from blade_agent.server.deps import (
     build_registry_auth_headers,
     get_current_auth,
@@ -123,19 +131,23 @@ def get_solution_info(
 # ---------------------------------------------------------------------------
 
 
-_SOLUTION_PACKAGE_EXCLUDED_DIRS = frozenset({
-    "__pycache__",
-    ".git",
-    ".agent",
-    ".venv",
-    "venv",
-    "node_modules",
-})
-_SOLUTION_PACKAGE_EXCLUDED_FILES = frozenset({
-    ".skill_id",
-    ".env",
-    ".DS_Store",
-})
+_SOLUTION_PACKAGE_EXCLUDED_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        ".agent",
+        ".venv",
+        "venv",
+        "node_modules",
+    }
+)
+_SOLUTION_PACKAGE_EXCLUDED_FILES = frozenset(
+    {
+        ".skill_id",
+        ".env",
+        ".DS_Store",
+    }
+)
 
 # skill_registry 的 solution_name 校验规则（solutions.py:52）。不匹配就直接
 # 拒发布,提示用户改 id。
@@ -171,13 +183,14 @@ def _load_solution_yaml(solution_name_dir: Path) -> dict[str, Any]:
 
 
 def _build_solution_zip_bytes(
-    solution_name_dir: Path, solution_id: str
+    solution_name_dir: Path,
+    archive_root: str,
+    *,
+    published_solution_id: str | None = None,
 ) -> bytes:
-    """把 solution_name/ 打成 zip,内部根目录 = solution_id。返回 zip 字节。"""
-    if not _SOLUTION_NAME_RE.match(solution_id):
-        raise ValueError(
-            f"invalid solution_id for zip archive: {solution_id!r}"
-        )
+    """把 solution_name/ 打成 zip，并可为发布产物写入正式 Hub ID。"""
+    if not _SOLUTION_NAME_RE.match(archive_root):
+        raise ValueError(f"invalid archive_root for solution package: {archive_root!r}")
     buf = io.BytesIO()
     solution_name_dir = solution_name_dir.resolve()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -204,7 +217,16 @@ def _build_solution_zip_bytes(
             rel_posix = rel.as_posix()
             if rel_posix.startswith("/") or ".." in Path(rel_posix).parts:
                 continue
-            zf.write(file_path, f"{solution_id}/{rel_posix}")
+            archive_path = f"{archive_root}/{rel_posix}"
+            if published_solution_id is not None and rel_posix == "solution.yaml":
+                manifest = _load_solution_yaml(solution_name_dir)
+                manifest["id"] = published_solution_id
+                zf.writestr(
+                    archive_path,
+                    yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False),
+                )
+            else:
+                zf.write(file_path, archive_path)
     return buf.getvalue()
 
 
@@ -233,11 +255,20 @@ def solution_package(
     # 文件名优先用 solution.yaml 的 ``name``(中文友好名),缺失才退到 ``id``。
     # Windows 文件名禁 \ / : * ? " < > |,这里全部替换成 _ 避免下载后落盘失败。
     display_name = str(raw.get("name") or "").strip() or solution_id
-    safe_display = "".join(
-        ch if ch not in r'\/:*?"<>|' else "_" for ch in display_name
-    ).strip() or solution_id
+    safe_display = (
+        "".join(ch if ch not in r'\/:*?"<>|' else "_" for ch in display_name).strip()
+        or solution_id
+    )
 
-    payload = _build_solution_zip_bytes(solution_name_dir, solution_id)
+    try:
+        archive_root = (
+            hub_solution_ref_from_id(solution_id).name
+            if "/" in solution_id
+            else solution_id
+        )
+    except SolutionRefError as exc:
+        raise HTTPException(422, f"solution.yaml 的 id 不合法：{exc}") from exc
+    payload = _build_solution_zip_bytes(solution_name_dir, archive_root)
 
     raw_name = f"{safe_display}-{solution_version}.zip"
     safe_name = raw_name.encode("ascii", "replace").decode("ascii")
@@ -247,8 +278,7 @@ def solution_package(
         media_type="application/zip",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="{safe_name}"; '
-                f"filename*=UTF-8''{utf8_name}"
+                f"attachment; filename=\"{safe_name}\"; filename*=UTF-8''{utf8_name}"
             ),
             "Content-Length": str(len(payload)),
         },
@@ -266,7 +296,9 @@ class SolutionPublishRequest(BaseModel):
     overwrite: bool = True
 
 
-def _validate_publishable_solution_metadata(raw: dict[str, Any]) -> tuple[str, str, str]:
+def _validate_publishable_solution_metadata(
+    raw: dict[str, Any],
+) -> tuple[str, str, str]:
     """校验 solution.yaml 占位状态,返回 (id, version, display_name)。"""
     solution_id = str(raw.get("id") or "").strip()
     if not solution_id:
@@ -274,7 +306,9 @@ def _validate_publishable_solution_metadata(raw: dict[str, Any]) -> tuple[str, s
     solution_version = str(raw.get("version") or "0.1.0").strip() or "0.1.0"
     display_name = str(raw.get("name") or "").strip()
 
-    if not display_name or any(m in display_name for m in _SOLUTION_PLACEHOLDER_MARKERS):
+    if not display_name or any(
+        m in display_name for m in _SOLUTION_PLACEHOLDER_MARKERS
+    ):
         raise HTTPException(400, "Solution 名称仍是占位内容，请先完善后再发布")
     description = str(raw.get("description") or "").strip()
     if not description or any(m in description for m in _SOLUTION_PLACEHOLDER_MARKERS):
@@ -307,15 +341,30 @@ async def solution_publish(
 
     _, solution_name_dir = _resolve_session_solution_name(session_id, auth_user.user_id)
     raw = _load_solution_yaml(solution_name_dir)
-    solution_id, _, _ = _validate_publishable_solution_metadata(raw)
+    _validate_publishable_solution_metadata(raw)
+    try:
+        solution_ref = HubSolutionRef(org=body.org, name=body.name)
+    except SolutionRefError as exc:
+        raise HTTPException(422, f"Hub Solution 坐标不合法：{exc}") from exc
+    canonical_id = solution_ref_manifest_id(solution_ref)
 
-    payload = _build_solution_zip_bytes(solution_name_dir, solution_id)
+    # 草稿允许使用临时 ID；发布边界把上传产物规范为 org/name。Hub 收到的
+    # package 坐标与 solution.yaml.id 始终一致，而用户无需手工修改草稿。
+    payload = _build_solution_zip_bytes(
+        solution_name_dir,
+        solution_ref.name,
+        published_solution_id=canonical_id,
+    )
     request_headers = build_registry_auth_headers(auth_user)
-    upload_url = f"{registry_url}/api/solutions/{body.org}/{body.name}"
+    upload_url = (
+        f"{registry_url}/api/solutions/"
+        f"{urllib.parse.quote(solution_ref.org, safe='')}/"
+        f"{urllib.parse.quote(solution_ref.name, safe='')}"
+    )
     upload_result = await upload_zip_to_registry(
         upload_url,
         payload=payload,
-        filename=f"{solution_id}.zip",
+        filename=f"{solution_ref.name}.zip",
         headers=request_headers,
         params={"overwrite": "true" if body.overwrite else "false"},
         auth_user=auth_user,
@@ -325,106 +374,8 @@ async def solution_publish(
 
     return {
         "success": True,
-        "solution_id": f"{body.org}/{body.name}",
+        "solution_id": canonical_id,
         "message": upload_result.get("message", "ok"),
-    }
-
-
-# ---------------------------------------------------------------------------
-#  Solution register (copy to builtin/ for local discovery)
-# ---------------------------------------------------------------------------
-
-
-@router.post("/{session_id}/solution-register")
-def solution_register(
-    session_id: str,
-    body: dict,
-    user_id: str = Depends(get_current_user_id),
-) -> dict[str, Any]:
-    """把编辑中的 solution 注册到用户个人 Solution 目录，立即在 /solutions 页面可见。
-
-    1. 读取 solution.yaml 的 id 和 name
-    2. 整包复制到个人目录 ``<user_solutions_root>/<id>/``（目录名必须是 id）
-    3. 用 ``load_from_dir`` 注册到 engine 的内存 registry
-    4. 返回 name（中文名）供前端展示
-
-    不需要重启服务，注册后立即在 ``/api/solutions`` 中可见。
-    """
-
-    engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-    source_dir = sandbox / "solution_name"
-
-    if not source_dir.exists() or not source_dir.is_dir():
-        raise HTTPException(400, "solution_name directory not found in session")
-
-    raw = _load_solution_yaml(source_dir)
-    solution_id = str(raw.get("id") or "").strip()
-    solution_name = str(raw.get("name") or solution_id)
-    if not solution_id:
-        raise HTTPException(400, "solution.yaml missing required field: id")
-    # solution_id 会直接拼到个人 Solution 根目录后面做 shutil.rmtree / copytree,
-    # 必须先校验只允许安全字符,防止 ``../shared`` 这类输入逃出目标目录。
-    if not _SOLUTION_NAME_RE.match(solution_id):
-        raise HTTPException(
-            400,
-            f"invalid solution id {solution_id!r}: must match {_SOLUTION_NAME_RE.pattern}",
-        )
-
-    user_root = engine.user_solutions_root.resolve()
-    user_root.mkdir(parents=True, exist_ok=True)
-    target_dir = (user_root / solution_id).resolve()
-    # 防御性二次校验:即使校验过 solution_id 格式,也用 resolve 后
-    # 的实路径确认 target_dir 真的落在个人 Solution 根目录之内。
-    try:
-        target_dir.relative_to(user_root)
-    except ValueError:
-        raise HTTPException(
-            400,
-            f"solution id {solution_id!r} resolves outside user solution root",
-        )
-
-    # 如果目标已存在，先删掉再复制（覆盖注册）
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
-
-    # symlinks=True 保留软链而不是跟随:用户编辑中的 solution_name
-    # 可能塞一个软链指向 host 敏感文件(如 /workspace/.../.env),
-    # 默认 copytree 会跟随并把目标内容写进个人目录,造成持久化的
-    # server-side 文件泄露。保留为软链后,任何走注册目录读文件的
-    # 调用方都需要自己决定要不要 resolve,这里至少不主动把数据落盘。
-    shutil.copytree(source_dir, target_dir, symlinks=True)
-
-    # 注册到 engine 的 registry，使其立即可见
-    try:
-        engine.solution_registry.load_from_dir(
-            target_dir, skill_registry=engine.skill_registry
-        )
-    except Exception as exc:
-        # 严格加载失败时回退到 lenient 加载
-        log.warning(
-            "strict load_from_dir failed for registered solution %s: %s; "
-            "trying lenient",
-            solution_id, exc,
-        )
-        from blade_agent.host.solutions.user_solution import (
-            load_user_solution_lenient,
-        )
-        solution = load_user_solution_lenient(target_dir)
-        if solution is None:
-            raise HTTPException(
-                400,
-                f"failed to load solution {solution_id!r} after copy",
-            ) from exc
-        engine.solution_registry.register(solution)
-
-    return {
-        "success": True,
-        "solution_id": solution_id,
-        "solution_name": solution_name,
-        "target_dir": str(target_dir),
-        "message": f"Solution「{solution_name}」已注册到本地",
     }
 
 
@@ -449,7 +400,7 @@ def create_solution_test_session(
        registry。改通过 ``engine.create_session(..., session_solution=solution)``
        把草稿挂到 test session 的 session-local 字典,跟其他用户的 draft
        / builtin 隔离。
-    2. 用 ``engine.create_session(solution_id=..., biz_role_id=...)`` 建
+    2. 用 ``engine.create_session(session_solution=..., biz_role_id=...)`` 建
        test session,让 engine 自己跑完整套 setup:
        - 写 session-setup snapshot
        - 同步 Solution 的 skills 到 test session 的 ``~/.agents/skills/``
@@ -461,9 +412,7 @@ def create_solution_test_session(
     body 字段:
     - ``biz_role_id``: 可选;未传时默认取第一个角色。多角色 solution 建议显式传。
     """
-    requested_biz_role_id = (
-        body.get("biz_role_id") if isinstance(body, dict) else None
-    )
+    requested_biz_role_id = body.get("biz_role_id") if isinstance(body, dict) else None
     if isinstance(requested_biz_role_id, str):
         requested_biz_role_id = requested_biz_role_id.strip() or None
 
@@ -487,9 +436,7 @@ def create_solution_test_session(
         if solution is None:
             raise HTTPException(400, "failed to load solution from solution_name/")
 
-        biz_role_id = resolve_test_biz_role_id(
-            engine, solution, requested_biz_role_id
-        )
+        biz_role_id = resolve_test_biz_role_id(engine, solution, requested_biz_role_id)
 
         # 2. pre_workspace_hook:在 engine 写任何文件之前,把用户最新编辑的
         # solution_name/ 整包复制到 test session 工作区。init 脚本的默认
@@ -511,7 +458,6 @@ def create_solution_test_session(
         test_session_id = engine.create_session(
             intent=f"Solution Test for {source_session_id}",
             user_id=user_id,
-            solution_id=solution.id,
             biz_role_id=biz_role_id,
             pre_workspace_hook=copy_solution_name_before_setup,
             session_solution=solution,
@@ -529,9 +475,13 @@ def create_solution_test_session(
 
         agent_dir = source_sandbox / ".agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
-        (agent_dir / "SOLUTION_TEST_SESSION_ID").write_text(test_session_id, encoding="utf-8")
+        (agent_dir / "SOLUTION_TEST_SESSION_ID").write_text(
+            test_session_id, encoding="utf-8"
+        )
         if biz_role_id:
-            (agent_dir / "SOLUTION_TEST_BIZ_ROLE_ID").write_text(biz_role_id, encoding="utf-8")
+            (agent_dir / "SOLUTION_TEST_BIZ_ROLE_ID").write_text(
+                biz_role_id, encoding="utf-8"
+            )
         else:
             role_file = agent_dir / "SOLUTION_TEST_BIZ_ROLE_ID"
             if role_file.exists():
@@ -541,7 +491,9 @@ def create_solution_test_session(
         raise
     except Exception as exc:
         log.error("Failed to create solution test session: %s", exc)
-        raise HTTPException(500, f"Failed to create solution test session: {exc}") from exc
+        raise HTTPException(
+            500, f"Failed to create solution test session: {exc}"
+        ) from exc
 
 
 @router.post("/{session_id}/reset-solution-test")
@@ -575,7 +527,7 @@ def reset_solution_test(
             test_sandbox=test_sandbox,
         )
         if success:
-            resync_test_session_solution(
+            success = resync_test_session_solution(
                 engine=engine,
                 test_session_id=session_id,
                 source_sandbox=source_sandbox,
@@ -614,7 +566,7 @@ def init_solution_test(
             test_sandbox=test_sandbox,
         )
         if success:
-            resync_test_session_solution(
+            success = resync_test_session_solution(
                 engine=engine,
                 test_session_id=session_id,
                 source_sandbox=source_sandbox,
@@ -665,7 +617,9 @@ def solution_import_skill(
         resolved = engine.skill_registry.resolve_skill(
             skill_id,
             tmp_root,
-            registry_token=get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token),
+            registry_token=get_registry_pat_for_user(
+                auth_user.user_id, bearer_token=auth_user.token
+            ),
         )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")
@@ -673,7 +627,9 @@ def solution_import_skill(
         # 解析到磁盘的临时目录后，搬到 solution_name/skills/<display_name>/
         resolved_dir = (tmp_root / resolved.dir_name).resolve()
         if not resolved_dir.exists():
-            raise HTTPException(500, f"Resolved skill directory missing: {resolved_dir}")
+            raise HTTPException(
+                500, f"Resolved skill directory missing: {resolved_dir}"
+            )
 
         # 注册代码：把 BladeHub 格式转换为 Solution 标准（在 mv 进
         # solution_name/skills/ 之前做），改完以后再交给 docker exec 搬过去。
@@ -688,9 +644,12 @@ def solution_import_skill(
         )
         # 文件系统安全：禁掉路径分隔符和控制字符
         invalid_chars = '/\\<>:"|?*'
-        safe_folder = "".join(
-            ch for ch in folder_name if ch not in invalid_chars and ch != "\x00"
-        ).strip() or resolved.dir_name
+        safe_folder = (
+            "".join(
+                ch for ch in folder_name if ch not in invalid_chars and ch != "\x00"
+            ).strip()
+            or resolved.dir_name
+        )
 
         # 找到 mount 了该 session workspace 的容器。
         # 容器名形如 blade-<session_id>-default-<hash>，可能多个，我们
@@ -794,7 +753,11 @@ def solution_cancel_import(
     # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
     # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
     invalid_chars = '/\\<>"|?*'
-    if not dir_name or "\x00" in dir_name or any(ch in invalid_chars for ch in dir_name):
+    if (
+        not dir_name
+        or "\x00" in dir_name
+        or any(ch in invalid_chars for ch in dir_name)
+    ):
         raise HTTPException(400, "invalid dir_name")
     if dir_name in (".", ".."):
         raise HTTPException(400, "invalid dir_name")
@@ -802,7 +765,9 @@ def solution_cancel_import(
 
     container = _find_session_container(sandbox)
     if container is None:
-        raise HTTPException(500, f"No running docker container for session {session_id}")
+        raise HTTPException(
+            500, f"No running docker container for session {session_id}"
+        )
 
     bash_script = (
         f"set -e; "
@@ -822,7 +787,10 @@ def solution_cancel_import(
         )
         output = proc.stdout.decode("utf-8", errors="replace").strip()
         if proc.returncode != 0:
-            log.error("docker exec failed for cancel import: %s", proc.stderr.decode("utf-8", errors="replace"))
+            log.error(
+                "docker exec failed for cancel import: %s",
+                proc.stderr.decode("utf-8", errors="replace"),
+            )
             raise HTTPException(500, "Failed to cancel import inside container")
         deleted = "DELETED" in output
         log.info(
@@ -873,7 +841,11 @@ def solution_delete_skill(
     # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
     # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
     invalid_chars = '/\\<>"|?*'
-    if not dir_name or "\x00" in dir_name or any(ch in invalid_chars for ch in dir_name):
+    if (
+        not dir_name
+        or "\x00" in dir_name
+        or any(ch in invalid_chars for ch in dir_name)
+    ):
         raise HTTPException(400, "invalid dir_name")
     if dir_name in (".", ".."):
         raise HTTPException(400, "invalid dir_name")
@@ -881,7 +853,9 @@ def solution_delete_skill(
 
     container = _find_session_container(sandbox)
     if container is None:
-        raise HTTPException(500, f"No running docker container for session {session_id}")
+        raise HTTPException(
+            500, f"No running docker container for session {session_id}"
+        )
 
     bash_script = (
         f"set -e; "
@@ -905,7 +879,9 @@ def solution_delete_skill(
                 "docker exec failed for solution delete skill: stderr=%s",
                 proc.stderr.decode("utf-8", errors="replace"),
             )
-            raise HTTPException(500, "Failed to delete skill directory inside container")
+            raise HTTPException(
+                500, "Failed to delete skill directory inside container"
+            )
         deleted = "DELETED" in output
         if not deleted:
             raise HTTPException(404, f"Skill directory '{safe_dir}' not found")
@@ -950,7 +926,13 @@ def get_solution_relationship_graph(
     solution_dir = sandbox / "solution_name"
 
     if not solution_dir.exists() or not solution_dir.is_dir():
-        return {"solution": {}, "roles": [], "skills": [], "resources": [], "relationships": []}
+        return {
+            "solution": {},
+            "roles": [],
+            "skills": [],
+            "resources": [],
+            "relationships": [],
+        }
 
     # 1. 读 solution.yaml
     solution_yaml = solution_dir / "solution.yaml"
@@ -1008,25 +990,29 @@ def get_solution_relationship_graph(
                     lines = prompt_full.strip().splitlines()
                     # 去掉 frontmatter 和空行，取前 10 行有意义的内容作为摘要
                     content_lines = [
-                        line for line in lines
-                        if not line.startswith("---") and not line.startswith("{{")
+                        line
+                        for line in lines
+                        if not line.startswith("---")
+                        and not line.startswith("{{")
                         and line.strip()
                     ]
                     prompt_summary = "\n".join(content_lines[:10])[:300]
                 except Exception:
                     pass
 
-            roles.append({
-                "id": role_id,
-                "name": str(role_raw.get("name") or role_id),
-                "description": str(role_raw.get("description") or ""),
-                "initial_message": str(role_raw.get("initial_message") or ""),
-                "local_skills": role_raw.get("local_skills") or [],
-                "imported_skills": role_raw.get("imported_skills") or [],
-                "prompt_summary": prompt_summary,
-                "prompt_full": prompt_full,
-                "has_prompt": bool(prompt_full.strip()),
-            })
+            roles.append(
+                {
+                    "id": role_id,
+                    "name": str(role_raw.get("name") or role_id),
+                    "description": str(role_raw.get("description") or ""),
+                    "initial_message": str(role_raw.get("initial_message") or ""),
+                    "local_skills": role_raw.get("local_skills") or [],
+                    "imported_skills": role_raw.get("imported_skills") or [],
+                    "prompt_summary": prompt_summary,
+                    "prompt_full": prompt_full,
+                    "has_prompt": bool(prompt_full.strip()),
+                }
+            )
 
     # 如果 solution.yaml 里有 roles 列表但没找到 role.yaml，用角色名兜底
     raw_role_ids = solution.get("roles") or []
@@ -1038,17 +1024,19 @@ def get_solution_relationship_graph(
         else:
             continue
         if rid and rid not in {r["id"] for r in roles}:
-            roles.append({
-                "id": rid,
-                "name": rid,
-                "description": "",
-                "initial_message": "",
-                "local_skills": [],
-                "imported_skills": [],
-                "prompt_summary": "",
-                "prompt_full": "",
-                "has_prompt": False,
-            })
+            roles.append(
+                {
+                    "id": rid,
+                    "name": rid,
+                    "description": "",
+                    "initial_message": "",
+                    "local_skills": [],
+                    "imported_skills": [],
+                    "prompt_summary": "",
+                    "prompt_full": "",
+                    "has_prompt": False,
+                }
+            )
 
     # 3. 读 skills/ —— 使用 build_skill_node 提取每个 skill 的完整元数据
     skills_dir = solution_dir / "skills"
@@ -1074,18 +1062,22 @@ def get_solution_relationship_graph(
     # 角色 → 技能
     # role.yaml 的 local_skills/imported_skills 同时决定运行期可用技能和图谱边。
     for role in roles:
-        explicit_ids = list(role.get("local_skills") or []) + list(role.get("imported_skills") or [])
+        explicit_ids = list(role.get("local_skills") or []) + list(
+            role.get("imported_skills") or []
+        )
         explicit_ids = [str(x).strip() for x in explicit_ids if str(x).strip()]
         for sid in explicit_ids:
             if sid in skill_map:
-                relationships.append({
-                    "source_type": "role",
-                    "source_id": role["id"],
-                    "target_type": "skill",
-                    "target_id": sid,
-                    "relation": "uses_explicit",
-                    "implicit": False,
-                })
+                relationships.append(
+                    {
+                        "source_type": "role",
+                        "source_id": role["id"],
+                        "target_type": "skill",
+                        "target_id": sid,
+                        "relation": "uses_explicit",
+                        "implicit": False,
+                    }
+                )
 
     # 技能 → 资源（若 SKILL.md 正文引用了根目录资源路径）
     skill_resource_pairs: set[tuple[str, str]] = set()
@@ -1104,13 +1096,15 @@ def get_solution_relationship_graph(
                 if pair in skill_resource_pairs:
                     continue
                 skill_resource_pairs.add(pair)
-                relationships.append({
-                    "source_type": "skill",
-                    "source_id": sid,
-                    "target_type": "resource",
-                    "target_id": rid,
-                    "relation": "references",
-                })
+                relationships.append(
+                    {
+                        "source_type": "skill",
+                        "source_id": sid,
+                        "target_type": "resource",
+                        "target_id": rid,
+                        "relation": "references",
+                    }
+                )
 
     # solution → resource（根目录资源归属 Solution）
     solution_node_id = solution_id or solution_name or "solution"
@@ -1118,13 +1112,15 @@ def get_solution_relationship_graph(
         rid = str(res.get("id") or "").strip()
         if not rid:
             continue
-        relationships.append({
-            "source_type": "solution",
-            "source_id": solution_node_id,
-            "target_type": "resource",
-            "target_id": rid,
-            "relation": "contains",
-        })
+        relationships.append(
+            {
+                "source_type": "solution",
+                "source_id": solution_node_id,
+                "target_type": "resource",
+                "target_id": rid,
+                "relation": "contains",
+            }
+        )
 
     # 技能 → 技能（引用/调用）
     skill_id_set = set(skill_map.keys())
@@ -1136,33 +1132,39 @@ def get_solution_relationship_graph(
         for ref in extract_skill_references(body):
             # 只画"当前 Solution 内存在的 skill"的引用，避免一堆悬空节点
             if ref in skill_id_set and ref != sid:
-                relationships.append({
-                    "source_type": "skill",
-                    "source_id": sid,
-                    "target_type": "skill",
-                    "target_id": ref,
-                    "relation": "references",
-                })
+                relationships.append(
+                    {
+                        "source_type": "skill",
+                        "source_id": sid,
+                        "target_type": "skill",
+                        "target_id": ref,
+                        "relation": "references",
+                    }
+                )
 
     # solution → role (所有在 solution.yaml 里声明的角色)
     for role in roles:
-        relationships.append({
-            "source_type": "solution",
-            "source_id": solution_id or solution_name,
-            "target_type": "role",
-            "target_id": role["id"],
-            "relation": "contains",
-        })
+        relationships.append(
+            {
+                "source_type": "solution",
+                "source_id": solution_id or solution_name,
+                "target_type": "role",
+                "target_id": role["id"],
+                "relation": "contains",
+            }
+        )
 
     # solution → skill (所有技能)
     for skill in skills:
-        relationships.append({
-            "source_type": "solution",
-            "source_id": solution_id or solution_name,
-            "target_type": "skill",
-            "target_id": skill["id"],
-            "relation": "contains",
-        })
+        relationships.append(
+            {
+                "source_type": "solution",
+                "source_id": solution_id or solution_name,
+                "target_type": "skill",
+                "target_id": skill["id"],
+                "relation": "contains",
+            }
+        )
 
     return {
         "solution": {

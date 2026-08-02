@@ -3,15 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import shutil
+import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.execution import EnvResolver
 
+from ._engine_helpers import write_session_skill_sources_manifest
 from .sessions import SessionInfo
-from .solutions import Solution, SolutionNotFound, SolutionRegistry
+from .solutions import (
+    BuiltinSolutionRef,
+    CreateFromSessionSnapshot,
+    HubSolutionRef,
+    Solution,
+    SessionSolutionFilter,
+    SolutionNotFound,
+    SolutionRef,
+    SolutionRefError,
+    SolutionRegistry,
+    CorruptedSessionError,
+    solution_ref_from_external_id,
+    solution_ref_manifest_id,
+    sync_solution_skills,
+    validate_session_solution_skills,
+)
 from .solutions.manifest import SolutionLoadError
 
 logger = logging.getLogger(__name__)
@@ -22,59 +42,118 @@ class EngineSessionStateMixin:
     def solution_registry(self) -> SolutionRegistry:
         return self._solution_registry
 
-    @property
-    def user_solutions_root(self) -> Path:
-        return self._user_solutions_root
-
-    def ensure_solution_from_registry(self, registry_id: str) -> str:
-        """按 ``org/name`` 从 skill_registry 下载并热加载注册;返回本地 solution id。"""
+    def solution_for_new_session(
+        self,
+        solution_ref: SolutionRef | str,
+    ) -> tuple[Solution, bool]:
+        """解析新会话使用的 Solution；远端方案下载到请求独占的临时目录。"""
         from .solutions.remote_sync import (
-            RemoteSolutionError,
+            InvalidSolutionRefError,
             RemoteSolutionManifestError,
             download_and_unpack,
-            resolve_registry_coord,
             strip_package_path,
         )
 
-        raw = (registry_id or "").strip().strip("/")
-        name = raw.rsplit("/", 1)[-1]
+        registry = self.reload_solution_registry()
         try:
-            coord = resolve_registry_coord(raw)
-            local_id = download_and_unpack(
-                coord, user_solutions_root=self._user_solutions_root
+            ref = (
+                solution_ref_from_external_id(
+                    solution_ref,
+                    builtin_names=registry.ids(),
+                )
+                if isinstance(solution_ref, str)
+                else solution_ref
             )
-        except RemoteSolutionManifestError:
-            # 内容非法是在 download_and_unpack 清掉旧目录之后才发现的,此时回退到
-            # "已装好的旧方案"只会返回一个没有文件的幻影,下次重扫或重启就消失。
-            # 传输失败发生在删除之前,旧目录还在,所以下面那条回退依然安全。
+        except SolutionRefError as exc:
+            raise InvalidSolutionRefError(str(exc)) from exc
+        if isinstance(ref, BuiltinSolutionRef):
+            return registry.get(ref.name), True
+
+        staging_root = Path(tempfile.mkdtemp(prefix="blade-session-solution-"))
+        try:
+            local_id = download_and_unpack(
+                ref,
+                user_solutions_root=staging_root,
+            )
+            solution = registry.load_from_dir(
+                staging_root / local_id,
+                skill_registry=self._skill_registry,
+                solution_ref=ref,
+            )
+        except SolutionLoadError as exc:
+            shutil.rmtree(staging_root, ignore_errors=True)
+            raise RemoteSolutionManifestError(
+                strip_package_path(str(exc), staging_root),
+                registry_id=solution_ref_manifest_id(ref),
+                field=exc.field,
+                value=exc.value,
+                allowed=exc.allowed,
+            ) from exc
+        except Exception:
+            shutil.rmtree(staging_root, ignore_errors=True)
             raise
-        except RemoteSolutionError:
-            if name in self._solution_registry:
-                return name
-            raise
-        self.reload_solution_registry()
-        if local_id not in self._solution_registry:
-            registry = self._solution_registry
-            # 注册失败时 registry 以目录名记录原因,目录名与 manifest id 可能不同。
-            invalid = registry.list_invalid()
-            reason = invalid.get(local_id) or invalid.get(name) or "未知原因"
-            cause = registry.invalid_error(local_id) or registry.invalid_error(name)
-            if isinstance(cause, SolutionLoadError):
-                # 下载成功但内容校验没过(例如 role.yaml / ui.json 不合法),
-                # 和 solution.yaml 非法同属内容错误,不能再退化成服务端故障。
-                raise RemoteSolutionManifestError(
-                    strip_package_path(reason, self._user_solutions_root / name),
-                    registry_id=coord,
-                ) from cause
-            # 其余情况(权限、IO、依赖异常,或压根没记下原因)是加载环境的问题,
-            # 保持服务端故障语义,不要把真实故障伪装成内容错误埋掉告警。
-            raise RemoteSolutionError(f"注册失败: {local_id} — {reason}") from cause
-        return local_id
+
+        lock = getattr(self, "_solution_sync_lock", None)
+        if lock is None:
+            import threading
+
+            lock = threading.RLock()
+            self._solution_sync_lock = lock
+        with lock:
+            staged = getattr(self, "_staged_solution_roots", None)
+            if staged is None:
+                staged = {}
+                self._staged_solution_roots = staged
+            staged[solution.source_dir] = staging_root
+        return solution, False
+
+    def load_solution_snapshot(
+        self,
+        solution_id: str,
+        snapshot_dir: Path,
+        *,
+        registry_id: str | None,
+        validate_imported_skills: bool = True,
+    ) -> Solution:
+        """从归档快照加载会话 Solution，不访问 Hub 或写入全局 Registry。"""
+        if registry_id:
+            try:
+                ref = solution_ref_from_external_id(
+                    registry_id,
+                    builtin_names=frozenset(),
+                )
+            except SolutionRefError as exc:
+                raise SolutionNotFound(str(exc)) from exc
+            if not isinstance(ref, HubSolutionRef):
+                raise SolutionNotFound(f"invalid Hub Solution ref: {registry_id!r}")
+            return self._solution_registry.load_snapshot(
+                solution_ref_manifest_id(ref),
+                snapshot_dir,
+                skill_registry=self._skill_registry,
+                solution_ref=ref,
+                validate_imported_skills=validate_imported_skills,
+            )
+        return self._solution_registry.load_snapshot(
+            solution_id,
+            snapshot_dir,
+            skill_registry=self._skill_registry,
+            validate_imported_skills=validate_imported_skills,
+        )
+
+    def release_staged_solution(self, solution: Solution) -> None:
+        """释放新会话下载的临时方案；内置和显式上传方案不受影响。"""
+        lock = getattr(self, "_solution_sync_lock", None)
+        staged = getattr(self, "_staged_solution_roots", None)
+        if lock is None or staged is None:
+            return
+        with lock:
+            staging_root = staged.pop(solution.source_dir, None)
+        if staging_root is not None:
+            shutil.rmtree(staging_root, ignore_errors=True)
 
     def reload_solution_registry(self) -> SolutionRegistry:
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
-            extra_roots=(self._user_solutions_root,),
         )
         self._solution_registry_generation += 1
         chat_orchestrator = getattr(self, "_chat_orchestrator", None)
@@ -94,7 +173,9 @@ class EngineSessionStateMixin:
 
         return maybe_bind_first_skill(self, session_id, skill_id)
 
-    def _sync_template_skills(self, skills_dir: Path, skill_ids: tuple[str, ...]) -> None:
+    def _sync_template_skills(
+        self, skills_dir: Path, skill_ids: tuple[str, ...]
+    ) -> None:
         if not skill_ids:
             return
         skills_dir.mkdir(parents=True, exist_ok=True)
@@ -115,7 +196,9 @@ class EngineSessionStateMixin:
     def update_session_model(self, session_id: str, model: str) -> None:
         self._session_manager.update_model(session_id, model)
 
-    def set_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
+    def set_session_env(
+        self, session_id: str, session_env: dict[str, str]
+    ) -> SessionInfo | None:
         return self._session_manager.update_session_env(session_id, session_env)
 
     def _resolve_session_user_id(self, session_id: str) -> str | None:
@@ -125,7 +208,9 @@ class EngineSessionStateMixin:
     def set_env_resolver(self, resolver: EnvResolver | None) -> None:
         self._env_resolver = resolver
 
-    def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
+    def set_session_access_host_resolver(
+        self, resolver: Callable[[str], Any | None] | None
+    ) -> None:
         self._session_access_host_resolver = resolver
         self._chat_orchestrator.set_session_access_host_resolver(
             self._resolve_session_access_host
@@ -149,13 +234,17 @@ class EngineSessionStateMixin:
             )
             return None
 
-    def _resolve_tool_env(self, session_id: str, skill_id: str | None) -> dict[str, str]:
+    def _resolve_tool_env(
+        self, session_id: str, skill_id: str | None
+    ) -> dict[str, str]:
         if self._env_resolver is None:
             return {}
         try:
             return self._env_resolver(session_id, skill_id)
         except Exception:
-            logger.warning("env resolver failed for session %s", session_id, exc_info=True)
+            logger.warning(
+                "env resolver failed for session %s", session_id, exc_info=True
+            )
             return {}
 
     def _is_session_memory_enabled(self, session_id: str) -> bool:
@@ -167,47 +256,155 @@ class EngineSessionStateMixin:
         if local is not None:
             return local
         info = self._session_manager.index.get(session_id)
-        if info is None or not info.solution_id:
+        if info is None or info.solution_identity is None:
             return None
 
-        session_root = self._session_manager.session_root(session_id)
         snapshot = self._session_manager.blade_meta_dir(session_id) / "session-solution"
         if snapshot.is_dir():
             try:
-                solution = self._solution_registry.load_from_session(
-                    info.solution_id,
-                    session_workspace=session_root,
+                solution_ref = info.solution_ref
+                solution = self._solution_registry.load_snapshot(
+                    info.solution_identity.solution_id,
+                    snapshot,
                     skill_registry=self._skill_registry,
-                    relative_path=Path(".blade") / "session-solution",
+                    solution_ref=solution_ref,
+                    # imported skills 已在建会话时复制到会话自己的固定运行目录；
+                    # 重启恢复不能再依赖可变的全局 SkillRegistry。
+                    validate_imported_skills=False,
                 )
-            except SolutionNotFound:
-                logger.warning(
-                    "persisted Solution snapshot is invalid for session %s",
-                    session_id,
-                    exc_info=True,
+                validate_session_solution_skills(
+                    target_root=self._session_manager.sandbox_skill_root(session_id),
+                    solution=solution,
+                    biz_role_id=info.biz_role_id,
                 )
-                return None
+            except (OSError, SolutionNotFound, SolutionLoadError) as exc:
+                raise CorruptedSessionError(
+                    f"会话 {session_id!r} 的 Solution 快照已损坏：{exc}。"
+                    "请从原会话重新导出，或使用 Hub 最新方案创建新会话。"
+                ) from exc
             self._session_local_solutions[session_id] = solution
             return solution
 
-        try:
-            return self._solution_registry.get(info.solution_id)
-        except SolutionNotFound:
+        if isinstance(info.solution_ref, BuiltinSolutionRef):
             try:
-                workspace = self._session_manager.sandbox_workspace_for_session(session_id)
-                solution = self._solution_registry.load_from_session(
-                    info.solution_id,
-                    session_workspace=workspace,
-                    skill_registry=self._skill_registry,
+                solution = self._solution_registry.get(info.solution_ref.name)
+                self._ensure_builtin_session_skill_snapshot(
+                    session_id,
+                    solution,
+                    info.biz_role_id,
                 )
-            except SolutionNotFound:
-                return None
-            self._session_local_solutions[session_id] = solution
-            return solution
+                return solution
+            except (KeyError, OSError, SolutionLoadError, SolutionNotFound) as exc:
+                if isinstance(exc, SolutionNotFound):
+                    return None
+                raise CorruptedSessionError(
+                    f"会话 {session_id!r} 的内置 Solution 技能快照已损坏：{exc}。"
+                    "请升级 Blade Agent 后重试，或创建新会话。"
+                ) from exc
+        raise CorruptedSessionError(
+            f"会话 {session_id!r} 缺少不可变的 Solution 快照。"
+            "请从原会话重新导出，或使用 Hub 最新方案创建新会话。"
+        )
+
+    def get_session_solution_snapshot(
+        self,
+        session_id: str,
+    ) -> CreateFromSessionSnapshot | None:
+        """Return one complete, validated runtime snapshot for session-derived work."""
+        info = self._session_manager.index.get(session_id)
+        if info is None:
+            raise ValueError(f"Session {session_id!r} not found")
+        identity = info.solution_identity
+        if identity is None:
+            return None
+        solution = self.get_session_solution(session_id)
+        if solution is None:
+            raise CorruptedSessionError(
+                f"会话 {session_id!r} 的 Solution 无法恢复。"
+                "请从原会话重新导出，或使用 Hub 最新方案创建新会话。"
+            )
+        skill_snapshot_root = self._session_manager.sandbox_skill_root(session_id)
+        try:
+            validate_session_solution_skills(
+                target_root=skill_snapshot_root,
+                solution=solution,
+                biz_role_id=info.biz_role_id,
+            )
+            return CreateFromSessionSnapshot(
+                solution=solution,
+                solution_identity=identity,
+                skill_snapshot_root=skill_snapshot_root,
+            )
+        except (KeyError, OSError, SolutionLoadError, ValueError) as exc:
+            raise CorruptedSessionError(
+                f"会话 {session_id!r} 的运行快照不完整：{exc}。"
+                "请从原会话重新导出，或使用 Hub 最新方案创建新会话。"
+            ) from exc
+
+    def _ensure_builtin_session_skill_snapshot(
+        self,
+        session_id: str,
+        solution: Solution,
+        biz_role_id: str | None,
+    ) -> None:
+        skill_root = self._session_manager.sandbox_skill_root(session_id)
+        try:
+            validate_session_solution_skills(
+                target_root=skill_root,
+                solution=solution,
+                biz_role_id=biz_role_id,
+            )
+            return
+        except (KeyError, OSError, SolutionLoadError):
+            # Current sessions always carry this marker. Its absence identifies
+            # the one-time migration path for old built-in sessions whose Skill
+            # tree was never materialized outside the image.
+            if (skill_root / ".sources.json").is_file():
+                raise
+
+        skill_root.parent.mkdir(parents=True, exist_ok=True)
+        staged_root = Path(
+            tempfile.mkdtemp(
+                prefix=".builtin-session-skills.new-", dir=skill_root.parent
+            )
+        )
+        backup_root = skill_root.with_name(f".{skill_root.name}.{uuid.uuid4().hex}.old")
+        replaced = False
+        try:
+            if skill_root.is_dir():
+                shutil.copytree(skill_root, staged_root, dirs_exist_ok=True)
+            sync_solution_skills(
+                target_root=staged_root,
+                solution=solution,
+                skill_registry=self._skill_registry,
+                biz_role_id=biz_role_id,
+            )
+            validate_session_solution_skills(
+                target_root=staged_root,
+                solution=solution,
+                biz_role_id=biz_role_id,
+            )
+            write_session_skill_sources_manifest(staged_root, [])
+            if skill_root.exists():
+                skill_root.rename(backup_root)
+            staged_root.rename(skill_root)
+            replaced = True
+        except Exception:
+            if backup_root.exists():
+                if skill_root.exists():
+                    shutil.rmtree(skill_root, ignore_errors=True)
+                backup_root.rename(skill_root)
+            raise
+        finally:
+            shutil.rmtree(staged_root, ignore_errors=True)
+            if replaced:
+                shutil.rmtree(backup_root, ignore_errors=True)
+        with contextlib.suppress(Exception):
+            self._skill_registry.invalidate_session_skills(skill_root)
 
     def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)
-        if not info or not info.solution_id:
+        if not info:
             return True
         solution = self.get_session_solution(session_id)
         if solution is None:
@@ -221,14 +418,14 @@ class EngineSessionStateMixin:
         template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
             limit=limit,
             offset=offset,
-            solution_id=solution_id,
+            solution_filter=solution_filter,
         )
 
     def count_sessions(
@@ -236,12 +433,12 @@ class EngineSessionStateMixin:
         *,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> int:
         return self._session_manager.index.count(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
-            solution_id=solution_id,
+            solution_filter=solution_filter,
         )
 
     def set_session_pinned(
@@ -288,7 +485,9 @@ class EngineSessionStateMixin:
         )
         if callable(cleanup_runtime_state):
             runtime_index = getattr(self, "_session_runtime_index", None)
-            binding = runtime_index.get(session_id) if runtime_index is not None else None
+            binding = (
+                runtime_index.get(session_id) if runtime_index is not None else None
+            )
             try:
                 await cleanup_runtime_state(
                     session_id,

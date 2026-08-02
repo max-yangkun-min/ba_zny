@@ -6,6 +6,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, Route, Switch, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
+import { solutionIdFromRoute } from "./lib/solution-route"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -326,7 +327,12 @@ function SolutionReplayRoute() {
     return <Redirect to="/chat" />
   }
 
-  return <ReplayRouteBridge sourceSessionId={sourceSessionId} solutionId={solutionId} />
+  return (
+    <ReplayRouteBridge
+      sourceSessionId={sourceSessionId}
+      solutionId={solutionIdFromRoute(solutionId)}
+    />
+  )
 }
 
 function DefaultReplayRoute() {

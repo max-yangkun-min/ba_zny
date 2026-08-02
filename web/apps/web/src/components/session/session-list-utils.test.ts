@@ -1,0 +1,65 @@
+import type { SessionInfo } from "@/agent"
+import { describe, expect, it } from "vitest"
+import {
+  filterSessionsBySelectedSolution,
+  getSelectedSolutionFromSession,
+  getSessionRoute,
+} from "./session-list-utils"
+
+function session(id: string, solutionId: string): SessionInfo {
+  return {
+    id,
+    intent: id,
+    status: "created",
+    created_at: "2026-08-01T00:00:00Z",
+    updated_at: "2026-08-01T00:00:00Z",
+    solution_id: solutionId,
+    solution_ref: {
+      source: "hub",
+      org: solutionId.split("/")[0],
+      name: solutionId.split("/")[1],
+    },
+  }
+}
+
+describe("selected Solution sessions", () => {
+  it("filters same-name packages by the full registry coordinate", () => {
+    const orgA = session("org-a-session", "org-a/foo")
+    const orgB = session("org-b-session", "org-b/foo")
+
+    expect(
+      filterSessionsBySelectedSolution(
+        [orgA, orgB],
+        getSelectedSolutionFromSession(orgB),
+      ),
+    ).toEqual([orgB])
+    expect(getSelectedSolutionFromSession(orgA)).toEqual({
+      kind: "published",
+      solutionId: "org-a/foo",
+      solutionRef: { source: "hub", org: "org-a", name: "foo" },
+    })
+    expect(getSessionRoute(orgA)).toBe("/sol/org-a%2Ffoo/sess/org-a-session")
+  })
+
+  it("does not mix a snapshot-only session into a Hub Solution scope", () => {
+    const published = session("published", "org-a/foo")
+    const temporaryUpload = { ...session("temporary", "org-a/foo"), solution_ref: null }
+
+    expect(
+      filterSessionsBySelectedSolution(
+        [published, temporaryUpload],
+        getSelectedSolutionFromSession(published),
+      ),
+    ).toEqual([published])
+  })
+
+  it("keeps a snapshot-only selection tied to its source session", () => {
+    const temporaryUpload = { ...session("temporary", "draft"), solution_ref: null }
+
+    expect(getSelectedSolutionFromSession(temporaryUpload)).toEqual({
+      kind: "snapshot",
+      solutionId: "draft",
+      snapshotSessionId: "temporary",
+    })
+  })
+})

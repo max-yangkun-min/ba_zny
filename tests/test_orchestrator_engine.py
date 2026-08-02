@@ -139,6 +139,7 @@ async def test_engine_fork_uses_runtime_filtered_builtin_skills(
     await engine._spawn_fork_agent(request)
 
     assert captured["builtin_skills"] == []
+    assert captured["session_solution_resolver"] == engine.get_session_solution
 
 
 @pytest.mark.asyncio
@@ -318,6 +319,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         get_session_config=lambda session_id: SimpleNamespace(
             model="session-model", enable_thinking=True
         ),
+        read_session_setup_snapshot=lambda session_id: None,
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
         workspace_display_path=lambda session_id: str(tmp_path),
@@ -430,6 +432,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         get_session_config=lambda session_id: SimpleNamespace(
             model="session-model", enable_thinking=True
         ),
+        read_session_setup_snapshot=lambda session_id: None,
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
         workspace_display_path=lambda session_id: str(tmp_path),

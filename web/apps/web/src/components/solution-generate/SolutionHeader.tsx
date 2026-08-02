@@ -1,7 +1,6 @@
-import { Bookmark, Upload } from "lucide-react"
+import { Upload } from "lucide-react"
 import { useState } from "react"
 import { SolutionPublishDialog } from "./SolutionPublishDialog"
-import { SolutionRegisterDialog } from "./SolutionRegisterDialog"
 
 type SolutionHeaderProps = {
   sessionId: string
@@ -9,7 +8,6 @@ type SolutionHeaderProps = {
 
 export function SolutionHeader({ sessionId }: SolutionHeaderProps) {
   const [showPublish, setShowPublish] = useState(false)
-  const [showRegister, setShowRegister] = useState(false)
 
   return (
     <>
@@ -21,7 +19,7 @@ export function SolutionHeader({ sessionId }: SolutionHeaderProps) {
               会话ID: {sessionId}
             </p>
           </div>
-          <div className="flex flex-col gap-1.5">
+          <div>
             <button
               type="button"
               onClick={() => setShowPublish(true)}
@@ -30,22 +28,11 @@ export function SolutionHeader({ sessionId }: SolutionHeaderProps) {
               <Upload size={12} />
               发布
             </button>
-            <button
-              type="button"
-              onClick={() => setShowRegister(true)}
-              className="flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-            >
-              <Bookmark size={12} />
-              注册
-            </button>
           </div>
         </div>
       </header>
       {showPublish && (
         <SolutionPublishDialog sessionId={sessionId} onClose={() => setShowPublish(false)} />
-      )}
-      {showRegister && (
-        <SolutionRegisterDialog sessionId={sessionId} onClose={() => setShowRegister(false)} />
       )}
     </>
   )

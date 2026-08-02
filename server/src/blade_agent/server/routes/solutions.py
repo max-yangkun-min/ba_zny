@@ -4,16 +4,24 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from blade_agent.host.solutions import Solution, SolutionNotFound
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    HubSolutionRef,
+    Solution,
+    SolutionNotFound,
+    SolutionRef,
+    solution_ref_manifest_id,
+    solution_ref_to_dict,
+)
 from blade_agent.server.auth import AuthenticatedUser, is_platform_admin_claims
 from blade_agent.server.deps import get_current_auth, get_engine, get_user_db
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -51,23 +59,45 @@ class EnsureFromRegistryRequest(BaseModel):
     registry_id: str  # 'org/name',如 'blade/smart_bid'
 
 
+class ReadLatestSolutionFileRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    solution_ref: BuiltinSolutionRef | HubSolutionRef = Field(
+        discriminator="source"
+    )
+    file_path: str
+
+
 @router.post("/ensure-from-registry")
 def ensure_solution_from_registry(
     req: EnsureFromRegistryRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
-) -> dict[str, str]:
-    """本地无此 solution 时,按 org/name 从 skill_registry 下载并热加载注册。
+) -> dict[str, Any]:
+    """按 org/name 从 Hub 临时读取最新版元数据，不写入 BA 全局 Registry。
 
-    返回本地 solution_id(= solution.yaml 的 id),前端据此建会话进对话页。
+    返回 canonical solution_id、结构化 solution_ref，并暂时保留完整 Hub
+    registry_id 作为旧 Web/SDK 的 wire 兼容字段；三者表达同一个 org/name。
     """
     from blade_agent.host.solutions.remote_sync import (
+        InvalidSolutionRefError,
         RemoteSolutionError,
         RemoteSolutionManifestError,
+        resolve_registry_coord,
     )
 
     engine = get_engine()
+    staged_solution: Solution | None = None
     try:
-        solution_id = engine.ensure_solution_from_registry(req.registry_id.strip())
+        registry_id = resolve_registry_coord(req.registry_id.strip())
+        solution, is_builtin = cast(
+            tuple[Solution, bool],
+            engine.solution_for_new_session(registry_id),
+        )
+        staged_solution = solution
+        if is_builtin:
+            raise RemoteSolutionError("Hub 坐标不能解析为 BA 内置 Solution")
+        if not isinstance(solution.ref, HubSolutionRef):
+            raise RemoteSolutionError("Hub 返回的 Solution 缺少来源信息")
+        roles = _available_roles_for_user(auth.user_id, solution, registry_id)
     except RemoteSolutionManifestError as exc:
         # 方案包内容不合法是可预期的校验失败,按 422 返回,不要作为服务端故障上报监控。
         logger.warning(
@@ -77,9 +107,19 @@ def ensure_solution_from_registry(
             exc.value,
         )
         raise HTTPException(422, exc.user_message) from exc
+    except InvalidSolutionRefError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except RemoteSolutionError as exc:
         raise HTTPException(502, str(exc)) from exc
-    return {"solution_id": solution_id}
+    finally:
+        if staged_solution is not None:
+            engine.release_staged_solution(staged_solution)
+    return {
+        "solution_id": solution.id,
+        "registry_id": registry_id,
+        "solution_ref": solution_ref_to_dict(solution.ref),
+        "roles": [_role_to_dict(solution, role) for role in roles],
+    }
 
 
 @router.get("")
@@ -97,27 +137,51 @@ def list_solutions(auth: AuthenticatedUser = Depends(get_current_auth)) -> dict[
     }
 
 
-@router.get("/{solution_id}/biz-roles")
+@router.get("/{solution_id:path}/biz-roles")
 def list_solution_biz_roles(
     solution_id: str,
     user_id: str | None = Query(None),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
-    solution = _get_solution(solution_id)
-    target_user_id = user_id or auth.user_id
-    if target_user_id != auth.user_id and not _is_admin(auth):
-        raise HTTPException(403, "Admin required")
-    roles = _available_roles_for_user(target_user_id, solution)
-    return {
-        "solution_id": solution.id,
-        "user_id": target_user_id,
-        "items": [_role_to_dict(solution, role) for role in roles],
-    }
+    engine, solution, solution_scope_id, staged = _resolve_solution_for_roles(solution_id)
+    try:
+        target_user_id = user_id or auth.user_id
+        if target_user_id != auth.user_id and not _is_admin(auth):
+            raise HTTPException(403, "Admin required")
+        roles = _available_roles_for_user(target_user_id, solution, solution_scope_id)
+        return {
+            "solution_id": solution.id,
+            "registry_id": solution_scope_id,
+            "user_id": target_user_id,
+            "items": [_role_to_dict(solution, role) for role in roles],
+        }
+    finally:
+        if staged:
+            engine.release_staged_solution(solution)
 
 
 @router.get("/{solution_id}/files/{file_path:path}")
 def get_solution_file(solution_id: str, file_path: str) -> PlainTextResponse:
     solution = _get_solution(solution_id)
+    return _read_solution_file(solution, file_path)
+
+
+@router.post("/latest-file")
+def read_latest_solution_file(
+    body: ReadLatestSolutionFileRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> PlainTextResponse:
+    """读取正式来源的最新文件；Hub 包只在本次请求内暂存。"""
+    del auth
+    engine, solution, staged = _resolve_latest_solution(body.solution_ref)
+    try:
+        return _read_solution_file(solution, body.file_path)
+    finally:
+        if staged:
+            engine.release_staged_solution(solution)
+
+
+def _read_solution_file(solution: Solution, file_path: str) -> PlainTextResponse:
     resolved = _resolve_solution_file_path(solution, file_path)
     try:
         media_type = "application/json" if resolved.suffix == ".json" else "text/plain"
@@ -172,13 +236,79 @@ def _effective_role_preview(solution: Solution, role: Any) -> dict[str, str] | N
     return role_preview if role_preview is not None else getattr(solution, "preview", None)
 
 
-def _available_roles_for_user(user_id: str, solution: Solution) -> list[Any]:
+def _available_roles_for_user(
+    user_id: str,
+    solution: Solution,
+    solution_scope_id: str | None = None,
+) -> list[Any]:
     roles = list(getattr(solution, "roles", ()))
-    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
+    whitelist = get_user_db().get_biz_role_whitelist(
+        user_id,
+        solution_scope_id or solution.id,
+    )
     if whitelist is None:
         return roles
     allowed = set(whitelist)
     return [role for role in roles if role.id in allowed]
+
+
+def _resolve_solution_for_roles(
+    solution_id: str,
+) -> tuple[Any, Solution, str, bool]:
+    """从内置或 Hub 读取角色元数据，并返回白名单使用的稳定作用域。"""
+    from blade_agent.host.solutions.remote_sync import (
+        InvalidSolutionRefError,
+        RemoteSolutionError,
+        RemoteSolutionManifestError,
+    )
+
+    engine = get_engine()
+    try:
+        solution, is_builtin = cast(
+            tuple[Solution, bool],
+            engine.solution_for_new_session(solution_id),
+        )
+    except SolutionNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except RemoteSolutionManifestError as exc:
+        raise HTTPException(422, exc.user_message) from exc
+    except InvalidSolutionRefError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RemoteSolutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    solution_scope_id = (
+        solution_ref_manifest_id(solution.ref)
+        if solution.ref is not None
+        else solution.id
+    )
+    return engine, solution, solution_scope_id, not is_builtin
+
+
+def _resolve_latest_solution(
+    solution_ref: SolutionRef,
+) -> tuple[Any, Solution, bool]:
+    """从结构化正式来源读取方案，并标记调用方是否负责释放暂存目录。"""
+    from blade_agent.host.solutions.remote_sync import (
+        InvalidSolutionRefError,
+        RemoteSolutionError,
+        RemoteSolutionManifestError,
+    )
+
+    engine = get_engine()
+    try:
+        solution, is_builtin = cast(
+            tuple[Solution, bool],
+            engine.solution_for_new_session(solution_ref),
+        )
+    except SolutionNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except RemoteSolutionManifestError as exc:
+        raise HTTPException(422, exc.user_message) from exc
+    except InvalidSolutionRefError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RemoteSolutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return engine, solution, not is_builtin
 
 
 def _is_admin(auth: AuthenticatedUser) -> bool:
@@ -193,11 +323,8 @@ def _is_admin(auth: AuthenticatedUser) -> bool:
 
 
 def _solution_source(solution: Solution) -> str:
-    try:
-        solution.source_dir.relative_to(get_engine().user_solutions_root)
-    except ValueError:
-        return "builtin"
-    return "personal"
+    del solution
+    return "builtin"
 
 
 def _resolve_solution_file_path(solution: Solution, file_path: str) -> Path:
@@ -253,7 +380,7 @@ def revoke_admin(user_id: str, auth: AuthenticatedUser = Depends(get_current_aut
     return {"ok": True}
 
 
-@admin_router.get("/users/{user_id}/solutions/{solution_id}/biz-roles")
+@admin_router.get("/users/{user_id}/solutions/{solution_id:path}/biz-roles")
 def get_user_biz_role_whitelist(
     user_id: str,
     solution_id: str,
@@ -261,17 +388,22 @@ def get_user_biz_role_whitelist(
 ):
     if not _is_admin(auth):
         raise HTTPException(403, "Admin required")
-    solution = _get_solution(solution_id)
-    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
-    return {
-        "user_id": user_id,
-        "solution_id": solution.id,
-        "biz_role_ids": whitelist,
-        "default_all": whitelist is None,
-    }
+    engine, solution, solution_scope_id, staged = _resolve_solution_for_roles(solution_id)
+    try:
+        whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_scope_id)
+        return {
+            "user_id": user_id,
+            "solution_id": solution.id,
+            "registry_id": solution_scope_id,
+            "biz_role_ids": whitelist,
+            "default_all": whitelist is None,
+        }
+    finally:
+        if staged:
+            engine.release_staged_solution(solution)
 
 
-@admin_router.put("/users/{user_id}/solutions/{solution_id}/biz-roles")
+@admin_router.put("/users/{user_id}/solutions/{solution_id:path}/biz-roles")
 def set_user_biz_role_whitelist(
     user_id: str,
     solution_id: str,
@@ -280,10 +412,18 @@ def set_user_biz_role_whitelist(
 ):
     if not _is_admin(auth):
         raise HTTPException(403, "Admin required")
-    solution = _get_solution(solution_id)
-    valid_ids = {role.id for role in getattr(solution, "roles", ())}
-    invalid = sorted(set(body.biz_role_ids) - valid_ids)
-    if invalid:
-        raise HTTPException(422, f"unknown biz_role_id(s): {', '.join(invalid)}")
-    get_user_db().set_biz_role_whitelist(user_id, solution.id, body.biz_role_ids)
-    return {"ok": True}
+    engine, solution, solution_scope_id, staged = _resolve_solution_for_roles(solution_id)
+    try:
+        valid_ids = {role.id for role in getattr(solution, "roles", ())}
+        invalid = sorted(set(body.biz_role_ids) - valid_ids)
+        if invalid:
+            raise HTTPException(422, f"unknown biz_role_id(s): {', '.join(invalid)}")
+        get_user_db().set_biz_role_whitelist(
+            user_id,
+            solution_scope_id,
+            body.biz_role_ids,
+        )
+        return {"ok": True}
+    finally:
+        if staged:
+            engine.release_staged_solution(solution)

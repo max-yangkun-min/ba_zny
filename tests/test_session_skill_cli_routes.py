@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pytest import MonkeyPatch
 
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import skills
@@ -76,7 +77,10 @@ def _client(engine: _FakeEngine, user_id: str = "user-1") -> TestClient:
     return TestClient(app)
 
 
-def test_session_skill_search_route_checks_owner_and_passes_registry_token() -> None:
+def test_session_skill_search_route_checks_owner_and_passes_registry_token(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(skills, "get_registry_pat_for_user", lambda *_args, **_kwargs: None)
     engine = _FakeEngine()
 
     with _client(engine) as client:

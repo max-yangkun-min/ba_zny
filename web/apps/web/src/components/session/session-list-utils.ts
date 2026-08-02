@@ -7,6 +7,7 @@ import {
   shouldShowSessionInHistory,
   type SessionGroupKey,
 } from "./session-utils"
+import { solutionRouteSegment } from "@/lib/solution-route"
 
 export interface SessionGroupView {
   key: "pinned" | SessionGroupKey | string
@@ -15,6 +16,15 @@ export interface SessionGroupView {
 }
 
 export const GENERAL_CHAT_SOLUTION_ID = "general_chat"
+
+export type SessionSolutionSelection =
+  | {
+      kind: "published"
+      solutionId: string
+      solutionRef: NonNullable<SessionInfo["solution_ref"]>
+    }
+  | { kind: "snapshot"; solutionId: string; snapshotSessionId: string }
+  | { kind: "legacy"; solutionId: string }
 
 export function isGeneralChatSolutionId(solutionId: string | null | undefined) {
   return solutionId?.trim() === GENERAL_CHAT_SOLUTION_ID
@@ -27,7 +37,27 @@ function formatMonthGroupLabel(timestamp: number): string {
   return `${year}-${month}`
 }
 
-export function sessionBelongsToSolution(session: SessionInfo, solutionId: string | null) {
+function solutionRefsMatch(
+  left: SessionInfo["solution_ref"],
+  right: SessionInfo["solution_ref"],
+) {
+  if (!left || !right || left.source !== right.source) return false
+  if (left.source === "builtin" && right.source === "builtin") {
+    return left.name === right.name
+  }
+  return (
+    left.source === "hub" &&
+    right.source === "hub" &&
+    left.org === right.org &&
+    left.name === right.name
+  )
+}
+
+export function sessionMatchesSelectedSolution(
+  session: SessionInfo,
+  selectedSolution: SessionSolutionSelection | null,
+) {
+  const solutionId = selectedSolution?.solutionId ?? null
   const sessionSolutionId = session.solution_id?.trim() || null
   const templateId = session.template_id?.trim() || null
 
@@ -38,27 +68,51 @@ export function sessionBelongsToSolution(session: SessionInfo, solutionId: strin
     )
   }
 
+  if (selectedSolution?.kind === "published") {
+    return solutionRefsMatch(session.solution_ref, selectedSolution.solutionRef)
+  }
+
+  if (selectedSolution?.kind === "snapshot") {
+    return session.solution_ref == null && sessionSolutionId === solutionId
+  }
+
   return sessionSolutionId === solutionId || (!sessionSolutionId && templateId === solutionId)
 }
 
-export function filterSessionsForList(sessions: SessionInfo[], solutionId: string | null) {
+export function filterSessionsBySelectedSolution(
+  sessions: SessionInfo[],
+  selectedSolution: SessionSolutionSelection | null,
+) {
   return sessions
     .filter(shouldShowSessionInHistory)
-    .filter((session) => sessionBelongsToSolution(session, solutionId))
+    .filter((session) => sessionMatchesSelectedSolution(session, selectedSolution))
 }
 
-export function getSessionListScope(session: SessionInfo | null | undefined) {
+export function getSelectedSolutionFromSession(
+  session: SessionInfo | null | undefined,
+): SessionSolutionSelection | null {
   const solutionId = session?.solution_id?.trim()
-  if (solutionId && !isGeneralChatSolutionId(solutionId)) {
-    return solutionId
+  if (session && solutionId && !isGeneralChatSolutionId(solutionId)) {
+    return createSolutionSelection(solutionId, session?.solution_ref, session.id)
   }
 
   const templateId = session?.template_id?.trim()
   if (templateId && templateId !== "default") {
-    return templateId
+    return { kind: "legacy", solutionId: templateId }
   }
 
   return null
+}
+
+export function createSolutionSelection(
+  solutionId: string,
+  solutionRef: SessionInfo["solution_ref"],
+  snapshotSessionId: string,
+): SessionSolutionSelection {
+  if (solutionRef) {
+    return { kind: "published", solutionId, solutionRef }
+  }
+  return { kind: "snapshot", solutionId, snapshotSessionId }
 }
 
 export function getSessionRoute(session: SessionInfo) {
@@ -70,16 +124,18 @@ export function getSolutionSessionRoute(
   sessionId: string,
 ) {
   return solutionId && !isGeneralChatSolutionId(solutionId)
-    ? `/sol/${solutionId}/sess/${sessionId}`
+    ? `/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}`
     : `/chat/${sessionId}`
 }
 
-export function findNextSessionInScope(
+export function findNextSessionForSelectedSolution(
   sessions: SessionInfo[],
   deletedSessionId: string,
-  solutionId: string | null,
+  selectedSolution: SessionSolutionSelection | null,
 ) {
-  return filterSessionsForList(sessions, solutionId).find((session) => session.id !== deletedSessionId)
+  return filterSessionsBySelectedSolution(sessions, selectedSolution).find(
+    (session) => session.id !== deletedSessionId,
+  )
 }
 
 export function groupSessionsByTime(

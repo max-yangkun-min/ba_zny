@@ -9,6 +9,7 @@ import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
 } from "@/components/layout/app-dev-board-project"
+import { solutionIdFromRoute } from "@/lib/solution-route"
 
 type FileSourceSolutionInfo = {
   solution_id?: string
@@ -31,7 +32,7 @@ type FileSourceSolutionInfo = {
 export function SolutionShell() {
   const params = useParams<{ solutionId: string; sessionId: string }>()
   const sessionId = params.sessionId ?? null
-  const routeSolutionId = params.solutionId ?? null
+  const routeSolutionId = params.solutionId ? solutionIdFromRoute(params.solutionId) : null
   const searchParams = new URLSearchParams(window.location.search)
   const fileFromSessionId = searchParams.get("file_from")
   const previewVersion = searchParams.get("v") ?? "0"
@@ -74,10 +75,10 @@ export function SolutionShell() {
     }
   }, [fileSourceSolution, session])
 
-  const dynamicManifestUrl =
-    fileFromSessionId && runtimeSession?.solution?.layout?.available
-      ? `/api/sessions/${encodeURIComponent(fileFromSessionId)}/solution-layout/manifest?v=${encodeURIComponent(previewVersion)}`
-      : undefined
+  const layoutSourceSessionId = fileFromSessionId ?? sessionId
+  const dynamicManifestUrl = runtimeSession?.solution?.layout?.available
+    ? `/api/sessions/${encodeURIComponent(layoutSourceSessionId)}/solution-layout/manifest?v=${encodeURIComponent(previewVersion)}`
+    : undefined
 
   useEffect(() => {
     if (runtimeSession) {

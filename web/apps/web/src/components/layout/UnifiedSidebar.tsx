@@ -21,7 +21,10 @@ import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
-import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
+import {
+  filterSessionsBySelectedSolution,
+  groupSessionsByTime,
+} from "../session/session-list-utils"
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
@@ -98,7 +101,7 @@ export function UnifiedSidebar({
     [data?.pages],
   )
   const sessions = useMemo(
-    () => filterSessionsForList(allLoadedSessions, null),
+    () => filterSessionsBySelectedSolution(allLoadedSessions, null),
     [allLoadedSessions],
   )
   const groupedSessions = useMemo(

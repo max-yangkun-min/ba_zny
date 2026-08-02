@@ -30,6 +30,7 @@ from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
     cleanup_task_workspace,
 )
+from blade_agent.host.solutions import BuiltinSolutionRef, SolutionSourceFilter
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
@@ -1562,7 +1563,12 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
 async def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     store = get_agent_board_store()
-    sessions = engine.list_sessions(user_id=user_id, solution_id=APP_DEV_SOLUTION_ID)
+    sessions = engine.list_sessions(
+        user_id=user_id,
+        solution_filter=SolutionSourceFilter(
+            BuiltinSolutionRef(APP_DEV_SOLUTION_ID)
+        ),
+    )
     return [
         {
             "session_id": session.id,

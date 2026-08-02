@@ -3,6 +3,7 @@ import { apiFetch, getClient } from "./client"
 export type {
   CreateSessionRequest,
   FileEntry,
+  ImportSessionOptions,
   PaginatedSessionsResult,
   SessionContextStats,
   SessionHistory,

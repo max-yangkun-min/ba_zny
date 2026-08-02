@@ -18,6 +18,7 @@ import {
 } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { factoryProjectSessionPath } from "@/lib/factory-project-navigation"
+import { solutionRouteSegment } from "@/lib/solution-route"
 import {
   apiFetchResponse,
   getSocket,
@@ -3357,7 +3358,7 @@ export function ServicePanel({ projectId }: { projectId: string }) {
                     const url = group.solutionId === "app-dev"
                       ? `/p/${projectId}/chat/${group.sessionId}`
                       : group.solutionId
-                        ? `/sol/${group.solutionId}/sess/${group.sessionId}`
+                        ? `/sol/${solutionRouteSegment(group.solutionId)}/sess/${group.sessionId}`
                         : `/chat/${group.sessionId}`
                     window.open(url, "_blank", "noopener,noreferrer")
                   }}

@@ -1,6 +1,11 @@
 import type { BackgroundTask } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
-import type { SessionDetail, SessionInfo, TemplateId } from "../schemas/session"
+import type {
+  PublishedSolutionRef,
+  SessionDetail,
+  SessionInfo,
+  TemplateId,
+} from "../schemas/session"
 import type { Task } from "../schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
 import type { AgentSession } from "../session/agent-session"
@@ -16,7 +21,12 @@ import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 export interface CreateSessionRequest {
   intent?: string
   template_id?: TemplateId
+  /** 正式 Solution 来源。Hub 使用 { source: "hub", org, name }。 */
+  solution_ref?: PublishedSolutionRef
+  /** @deprecated 请使用结构化的 solution_ref；继续支持以保证现有 SDK 调用无感升级。 */
   solution_id?: string
+  /** 从已有会话复制其不可变 Solution 与 Skill 运行快照。 */
+  solution_snapshot_session_id?: string
   biz_role_id?: string | null
   primary_skill_id?: string | null
   model?: string | null
@@ -90,6 +100,7 @@ interface ListSessionsPageParams {
   offset: number
   template_id_prefix?: string
   solution_id?: string
+  solution_registry_id?: string
   q?: string
 }
 
@@ -164,11 +175,20 @@ export interface ImportPreview {
   scenario: ImportPreviewScenario | null
 }
 
+export interface ImportSessionOptions {
+  /** 导入后改用这个正式 Solution 的最新版。 */
+  solution_ref?: PublishedSolutionRef
+  /** 导入后改用已有会话的完整运行快照。 */
+  solution_snapshot_session_id?: string
+}
+
 function toCreateSessionPayload(request: CreateSessionRequest) {
+  const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
     intent: request.intent ?? "",
     template_id: request.template_id,
-    solution_id: request.solution_id,
+    solution_id: solutionRef ? undefined : request.solution_id,
+    solution_ref: solutionRef,
     biz_role_id: request.biz_role_id ?? null,
     model: request.model ?? null,
     enable_thinking: request.enable_thinking ?? null,
@@ -177,10 +197,37 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     env: request.env,
     disable_tools: request.disable_tools ?? null,
     session_solution_asset_id: request.session_solution_asset_id ?? null,
+    solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
     ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
     ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
   }
+}
+
+const builtinSolutionIds = new Set([
+  "app-dev",
+  "general_chat",
+  "multica",
+  "night_build",
+  "skill_editor",
+  "smart_bid",
+  "solution_generate",
+])
+
+function externalSolutionRef(
+  solutionId: string | undefined,
+): PublishedSolutionRef | undefined {
+  if (!solutionId) return undefined
+  const normalized = solutionId === "default" ? "general_chat" : solutionId.trim()
+  if (builtinSolutionIds.has(normalized)) {
+    return { source: "builtin", name: normalized }
+  }
+  const parts = normalized.split("/")
+  if (parts.length === 2 && parts.every(Boolean)) {
+    return { source: "hub", org: parts[0], name: parts[1] }
+  }
+  // Let the Server compatibility adapter return the canonical, actionable error.
+  return undefined
 }
 
 export class SessionsResource {
@@ -305,13 +352,18 @@ export class SessionsResource {
     offset,
     template_id_prefix,
     solution_id,
+    solution_registry_id,
     q,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
     searchParams.set("offset", String(offset))
     if (template_id_prefix) searchParams.set("template_id_prefix", template_id_prefix)
-    if (solution_id) searchParams.set("solution_id", solution_id)
+    if (solution_registry_id) {
+      searchParams.set("solution_registry_id", solution_registry_id)
+    } else if (solution_id) {
+      searchParams.set("solution_id", solution_id)
+    }
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
@@ -334,6 +386,7 @@ export class SessionsResource {
     offset: number
     template_id_prefix?: string
     solution_id?: string
+    solution_registry_id?: string
     q?: string
   }): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)
@@ -691,12 +744,24 @@ export class SessionsResource {
   async importSession(
     file: File,
     name?: string,
-    solutionId?: string | null,
+    solutionOverride?: string | null | ImportSessionOptions,
   ): Promise<{ session_id: string }> {
     const form = new FormData()
     form.append("file", file)
     if (name) form.append("name", name)
-    if (solutionId) form.append("solution_id", solutionId)
+    if (typeof solutionOverride === "string") {
+      if (solutionOverride) form.append("solution_id", solutionOverride)
+    } else if (solutionOverride) {
+      if (solutionOverride.solution_ref) {
+        form.append("solution_ref", JSON.stringify(solutionOverride.solution_ref))
+      }
+      if (solutionOverride.solution_snapshot_session_id) {
+        form.append(
+          "solution_snapshot_session_id",
+          solutionOverride.solution_snapshot_session_id,
+        )
+      }
+    }
     const res = await this.client.formData("POST", "/api/sessions/import", form)
     return res.json()
   }

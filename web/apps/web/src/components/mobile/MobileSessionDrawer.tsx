@@ -6,7 +6,7 @@ import { useInView } from "react-intersection-observer"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { useLocation } from "wouter"
 import {
-  filterSessionsForList,
+  filterSessionsBySelectedSolution,
   getSessionRoute,
   groupSessionsByTime,
 } from "../session/session-list-utils"
@@ -49,7 +49,9 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   const groups = useMemo(() => {
     const items = data?.pages.flatMap((page) => page.items) ?? []
-    return groupSessionsByTime(filterSessionsForList(items, null), { includePinned: true })
+    return groupSessionsByTime(filterSessionsBySelectedSolution(items, null), {
+      includePinned: true,
+    })
   }, [data?.pages])
 
   const go = (path: string) => {

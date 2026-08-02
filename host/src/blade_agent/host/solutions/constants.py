@@ -1,6 +1,17 @@
 """Stable identifiers for platform-required solutions."""
 
 GENERAL_CHAT_SOLUTION_ID = "general_chat"
+BUILTIN_SOLUTION_IDS = frozenset(
+    {
+        "app-dev",
+        GENERAL_CHAT_SOLUTION_ID,
+        "multica",
+        "night_build",
+        "skill_editor",
+        "smart_bid",
+        "solution_generate",
+    }
+)
 REQUIRED_BUILTIN_SOLUTION_IDS = frozenset({GENERAL_CHAT_SOLUTION_ID})
 
 

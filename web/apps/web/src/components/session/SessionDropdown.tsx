@@ -34,15 +34,17 @@ import {
   isReplaySession,
 } from "./session-utils"
 import {
-  filterSessionsForList,
-  findNextSessionInScope,
+  createSolutionSelection,
+  filterSessionsBySelectedSolution,
+  findNextSessionForSelectedSolution,
   GENERAL_CHAT_SOLUTION_ID,
-  getSessionListScope,
+  getSelectedSolutionFromSession,
   getSessionRoute,
   getSolutionSessionRoute,
   groupSessionsByTime,
 } from "./session-list-utils"
 import { useSessionImport } from "./useSessionImport"
+import { publishedSolutionRefId } from "@/lib/solution-route"
 
 function focusTitleInputOnMount(element: HTMLInputElement | null) {
   element?.focus()
@@ -51,12 +53,16 @@ function focusTitleInputOnMount(element: HTMLInputElement | null) {
 type SessionDropdownProps = {
   compact?: boolean
   solutionId?: string | null
+  solutionRef?: SessionInfo["solution_ref"]
+  solutionSnapshotSessionId?: string
   menuPlacement?: "bottom" | "top"
 }
 
 export function SessionDropdown({
   compact = false,
   solutionId,
+  solutionRef,
+  solutionSnapshotSessionId,
   menuPlacement = "bottom",
 }: SessionDropdownProps) {
   const { sessions, activeSessionId, loading, deleteSession } = useSession()
@@ -77,9 +83,23 @@ export function SessionDropdown({
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
-  const currentSessionScope = solutionId?.trim() || getSessionListScope(activeSession)
-  const currentSolutionId = solutionId?.trim() || activeSession?.solution_id?.trim() || null
-  const sessionImport = useSessionImport({ solutionId: currentSolutionId })
+  const explicitSolutionId = solutionId?.trim() || null
+  const selectedSolution = useMemo(
+    () => {
+      if (!explicitSolutionId) return getSelectedSolutionFromSession(activeSession)
+      if (!solutionSnapshotSessionId) {
+        return { kind: "legacy" as const, solutionId: explicitSolutionId }
+      }
+      return createSolutionSelection(
+        explicitSolutionId,
+        solutionRef,
+        solutionSnapshotSessionId,
+      )
+    },
+    [activeSession, explicitSolutionId, solutionRef, solutionSnapshotSessionId],
+  )
+  const currentSolutionId = selectedSolution?.solutionId ?? null
+  const sessionImport = useSessionImport({ selectedSolution })
   const [, navigate] = useLocation()
 
   const close = useCallback(() => {
@@ -169,20 +189,23 @@ export function SessionDropdown({
 
   const groupedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
-    const visibleSessions = filterSessionsForList(sessions, currentSessionScope)
+    const visibleSessions = filterSessionsBySelectedSolution(sessions, selectedSolution)
     const filteredSessions = query
       ? visibleSessions.filter((session) => (session.intent ?? "").toLowerCase().includes(query))
       : visibleSessions
 
     return groupSessionsByTime(filteredSessions, { includePinned: true })
-  }, [currentSessionScope, searchQuery, sessions])
+  }, [searchQuery, selectedSolution, sessions])
 
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
 
   const createSolutionSession = async (bizRoleId: string | null) => {
-    if (!currentSolutionId) return
+    if (!currentSolutionId || !selectedSolution) return
+    if (selectedSolution.kind === "legacy") return
     const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-      solution_id: currentSolutionId,
+      ...(selectedSolution.kind === "published"
+        ? { solution_ref: selectedSolution.solutionRef }
+        : { solution_snapshot_session_id: selectedSolution.snapshotSessionId }),
       biz_role_id: bizRoleId,
     })
     const now = new Date().toISOString()
@@ -193,6 +216,8 @@ export function SessionDropdown({
       created_at: now,
       updated_at: now,
       solution_id: currentSolutionId,
+      solution_ref:
+        selectedSolution.kind === "published" ? selectedSolution.solutionRef : null,
       biz_role_id: bizRoleId,
     })
     useSessionStore.getState().setActiveSession(sessionId)
@@ -222,8 +247,15 @@ export function SessionDropdown({
         navigate(`/chat/${sessionId}`)
         return
       }
+      if (!selectedSolution || selectedSolution.kind === "legacy") return
+      if (selectedSolution.kind === "snapshot") {
+        await createSolutionSession(null)
+        return
+      }
 
-      const roles = await solutionsApi.fetchSolutionBizRoles(currentSolutionId)
+      const roles = await solutionsApi.fetchSolutionBizRoles(
+        publishedSolutionRefId(selectedSolution.solutionRef),
+      )
       if (roles.length === 1) {
         await createSolutionSession(roles[0]?.id ?? null)
         return
@@ -270,10 +302,10 @@ export function SessionDropdown({
         return
       }
 
-      const nextSession = findNextSessionInScope(
+      const nextSession = findNextSessionForSelectedSolution(
         useSessionStore.getState().sessions,
         sessionId,
-        currentSessionScope,
+        selectedSolution,
       )
       if (nextSession) {
         useSessionStore.getState().setActiveSession(nextSession.id)

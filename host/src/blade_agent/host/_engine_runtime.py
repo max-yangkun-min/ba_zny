@@ -479,6 +479,7 @@ class EngineRuntimeMixin:
                 request.context.session_id
             ),
             solution_registry=self._solution_registry,
+            session_solution_resolver=self.get_session_solution,
             prompt_builder=self._prompt_builder,
             llm=self._get_session_llm(request.context.session_id),
             event_handler=self._event_handler,

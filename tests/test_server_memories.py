@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from blade_agent.host.solutions import BuiltinSolutionRef, HubSolutionRef
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
@@ -44,7 +45,8 @@ def _seed(store, user_id: str = "u1") -> list[int]:
 
 def _install_solution_with_roles() -> None:
     solution = SimpleNamespace(
-        id="product-dev",
+        id="app-dev",
+        ref=BuiltinSolutionRef(name="app-dev"),
         roles=(
             SimpleNamespace(id="frontend", name="前端开发", description=""),
             SimpleNamespace(id="pm", name="产品经理", description=""),
@@ -56,7 +58,9 @@ def _install_solution_with_roles() -> None:
             return solution
         raise KeyError(solution_id)
 
-    get_engine()._solution_registry = SimpleNamespace(get=get_solution)
+    engine = get_engine()
+    engine._solution_registry = SimpleNamespace(get=get_solution)
+    engine.solution_for_new_session = lambda solution_id: (get_solution(solution_id), True)
 
 
 class TestListMemories:
@@ -319,13 +323,13 @@ class TestUpdateMemory:
     def test_update_rejects_unavailable_biz_role_owner(self, tmp_path: Path):
         client = _make_client(tmp_path)
         _install_solution_with_roles()
-        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+        get_user_db().set_biz_role_whitelist("u1", "app-dev", ["frontend"])
         store = get_engine().memory_store
         ids = _seed(store)
 
         resp = client.put(
             f"/api/memories/{ids[0]}",
-            json={"scope": "biz_role", "owner": "solution:product-dev/biz_role:pm"},
+            json={"scope": "biz_role", "owner": "solution:app-dev/biz_role:pm"},
             headers=_auth("u1"),
         )
 
@@ -603,7 +607,7 @@ class TestCreateMemory:
     def test_create_rejects_unavailable_biz_role_owner(self, tmp_path: Path):
         client = _make_client(tmp_path)
         _install_solution_with_roles()
-        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+        get_user_db().set_biz_role_whitelist("u1", "app-dev", ["frontend"])
 
         resp = client.post(
             "/api/memories",
@@ -611,7 +615,7 @@ class TestCreateMemory:
                 "content": "所有产品经理都要使用这条共享规范",
                 "type": "feedback",
                 "scope": "biz_role",
-                "owner": "solution:product-dev/biz_role:pm",
+                "owner": "solution:app-dev/biz_role:pm",
             },
             headers=_auth("u1"),
         )
@@ -621,7 +625,7 @@ class TestCreateMemory:
     def test_create_accepts_available_biz_role_owner(self, tmp_path: Path):
         client = _make_client(tmp_path)
         _install_solution_with_roles()
-        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+        get_user_db().set_biz_role_whitelist("u1", "app-dev", ["frontend"])
 
         resp = client.post(
             "/api/memories",
@@ -629,10 +633,39 @@ class TestCreateMemory:
                 "content": "前端开发都要先检查移动端布局",
                 "type": "feedback",
                 "scope": "biz_role",
-                "owner": "solution:product-dev/biz_role:frontend",
+                "owner": "solution:app-dev/biz_role:frontend",
             },
             headers=_auth("u1"),
         )
 
         assert resp.status_code == 201
-        assert resp.json()["owner"] == "solution:product-dev/biz_role:frontend"
+        assert resp.json()["owner"] == "solution:app-dev/biz_role:frontend"
+
+    def test_create_scopes_hub_biz_role_owner_by_registry_coordinate(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        solution = SimpleNamespace(
+            id="product-dev",
+            ref=HubSolutionRef(org="org-a", name="product-dev"),
+            roles=(SimpleNamespace(id="frontend"),),
+        )
+        engine = get_engine()
+        engine.solution_for_new_session = lambda _solution_id: (solution, False)
+        engine.release_staged_solution = lambda _solution: None
+        get_user_db().set_biz_role_whitelist(
+            "u1",
+            "org-a/product-dev",
+            ["frontend"],
+        )
+
+        resp = client.post(
+            "/api/memories",
+            json={
+                "content": "这个组织的前端都要遵守此规范",
+                "scope": "biz_role",
+                "owner": "solution:org-a/product-dev/biz_role:frontend",
+            },
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 201
+        assert resp.json()["owner"] == "solution:org-a/product-dev/biz_role:frontend"

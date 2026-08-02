@@ -8,17 +8,33 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    CreateWithLatestSolution,
+    CreateWithSolutionPackage,
+    HubSolutionRef,
+    SessionSolutionIdentity,
+    SolutionNotFound,
+    solution_ref_manifest_id,
+)
+from blade_agent.host.solutions.remote_sync import (
+    RemoteSolutionError,
+    RemoteSolutionManifestError,
+)
 from blade_agent.server import deps
 from blade_agent.server import deps_license
 from blade_agent.server.routes import sessions
 
 
 class _FakeSolutionRegistry:
+    def __init__(self, events: list[tuple[str, str]]) -> None:
+        self.events = events
+
     def get(self, solution_id: str):
-        if solution_id == "general_chat":
+        self.events.append(("get", solution_id))
+        if solution_id in {"general_chat", "remote-demo"}:
             return SimpleNamespace(
-                id="general_chat",
+                id=solution_id,
                 roles=(SimpleNamespace(id="default"),),
             )
         raise SolutionNotFound(f"solution {solution_id!r} not found")
@@ -27,11 +43,32 @@ class _FakeSolutionRegistry:
         return []
 
 
+def test_builtin_package_input_must_use_builtin_ref_resolution() -> None:
+    builtin_ref = BuiltinSolutionRef(name="general_chat")
+    with pytest.raises(ValueError, match="从镜像读取"):
+        CreateWithSolutionPackage(
+            solution=SimpleNamespace(id="general_chat", ref=builtin_ref),
+            solution_identity=SessionSolutionIdentity.from_source_ref(builtin_ref),
+        )
+
+
 class _FakeEngine:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
         self.create_kwargs: list[dict[str, object]] = []
-        self.solution_registry = _FakeSolutionRegistry()
+        self.solution_events: list[tuple[str, str]] = []
+        self.solution_registry = _FakeSolutionRegistry(self.solution_events)
+
+    def solution_for_new_session(self, solution_ref):
+        solution_id = solution_ref.name
+        self.solution_events.append(("refresh", solution_ref_manifest_id(solution_ref)))
+        solution = self.solution_registry.get(solution_id)
+        solution.ref = solution_ref
+        solution.id = solution_ref_manifest_id(solution_ref)
+        return solution, isinstance(solution_ref, BuiltinSolutionRef)
+
+    def staged_solution_registry_id(self, solution) -> str | None:
+        return "blade/remote-demo" if solution.id == "remote-demo" else None
 
     def create_session(
         self,
@@ -39,6 +76,7 @@ class _FakeEngine:
         *,
         user_id=None,
         model=None,
+        solution_ref=None,
         solution_id=None,
         template_id=None,
         primary_skill_id=None,
@@ -51,7 +89,7 @@ class _FakeEngine:
                 "intent": intent,
                 "user_id": user_id,
                 "model": model,
-                "solution_id": solution_id,
+                "solution_ref": solution_ref,
                 "template_id": template_id,
                 "primary_skill_id": primary_skill_id,
                 "memory_enabled": memory_enabled,
@@ -78,12 +116,15 @@ class _FakeSandboxPortPool:
 
 
 class _FakeUserDB:
+    def __init__(self) -> None:
+        self.whitelist_calls: list[tuple[str, str]] = []
+
     def get_preference(self, user_id: str, key: str) -> str | None:
         del user_id, key
         return None
 
     def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> None:
-        del user_id, solution_id
+        self.whitelist_calls.append((user_id, solution_id))
         return None
 
 
@@ -92,6 +133,7 @@ def _client(
     monkeypatch,
     *,
     port_pool: _FakeSandboxPortPool | None = None,
+    user_db: _FakeUserDB | None = None,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
@@ -102,7 +144,7 @@ def _client(
         "get_sandbox_port_pool",
         lambda: port_pool or _FakeSandboxPortPool(),
     )
-    monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
+    monkeypatch.setattr(sessions, "get_user_db", lambda: user_db or _FakeUserDB())
     monkeypatch.setattr(
         sessions, "validate_model_selection", lambda model, user_id=None: model.strip()
     )
@@ -122,7 +164,7 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
             "intent": "demo",
             "user_id": "user-1",
             "model": None,
-            "solution_id": None,
+            "solution_ref": None,
             "template_id": None,
             "primary_skill_id": None,
             "memory_enabled": True,
@@ -197,8 +239,7 @@ def test_create_daemon_session_persists_native_workspace(
     assert response.status_code == 200
     assert engine.create_kwargs[-1]["session_id"] == "session-1"
     assert (
-        engine.create_kwargs[-1]["workspace_path"]
-        == r"C:\Users\alice\Blade\session-1"
+        engine.create_kwargs[-1]["workspace_path"] == r"C:\Users\alice\Blade\session-1"
     )
     assert engine.create_kwargs[-1]["materialize_workspace"] is False
     assert engine.create_kwargs[-1]["defer_solution_init"] is True
@@ -273,7 +314,9 @@ def test_create_session_rejects_model_outside_effective_catalog(monkeypatch) -> 
         monkeypatch.setattr(
             sessions,
             "validate_model_selection",
-            lambda _model, _user_id=None: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+            lambda _model, _user_id=None: (_ for _ in ()).throw(
+                ValueError("模型当前不可用")
+            ),
         )
         response = client.post(
             "/api/sessions", json={"intent": "demo", "model": "unknown"}
@@ -308,8 +351,119 @@ def test_create_session_accepts_general_chat_alias_and_primary_skill(
         )
 
     assert response.status_code == 200
-    assert engine.calls[0]["solution_id"] == "general_chat"
+    solution_input = engine.create_kwargs[0]["solution_input"]
+    assert solution_input == CreateWithLatestSolution(
+        BuiltinSolutionRef("general_chat")
+    )
     assert engine.calls[0]["primary_skill_id"] == "demo/skill"
+    assert "session_solution" not in engine.create_kwargs[0]
+
+
+def test_create_session_refreshes_remote_solution_before_reading_roles(
+    monkeypatch,
+) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        first = client.post("/api/sessions", json={"solution_id": "blade/remote-demo"})
+        second = client.post("/api/sessions", json={"solution_id": "blade/remote-demo"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert engine.solution_events == [
+        ("refresh", "blade/remote-demo"),
+        ("get", "remote-demo"),
+        ("refresh", "blade/remote-demo"),
+        ("get", "remote-demo"),
+    ]
+    assert [call["solution_ref"] for call in engine.calls] == [None, None]
+    assert all(
+        isinstance(kwargs["solution_input"], CreateWithSolutionPackage)
+        and kwargs["solution_input"].solution.id == "blade/remote-demo"
+        for kwargs in engine.create_kwargs
+    )
+
+
+def test_create_session_accepts_structured_hub_ref(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={
+                "solution_ref": {
+                    "source": "hub",
+                    "org": "blade",
+                    "name": "remote-demo",
+                }
+            },
+        )
+
+    assert response.status_code == 200
+    assert engine.solution_events[:2] == [
+        ("refresh", "blade/remote-demo"),
+        ("get", "remote-demo"),
+    ]
+    solution_input = engine.create_kwargs[0]["solution_input"]
+    assert isinstance(solution_input, CreateWithSolutionPackage)
+    assert solution_input.solution_identity.source_ref == HubSolutionRef(
+        org="blade", name="remote-demo"
+    )
+
+
+def test_create_session_uses_hub_coordinate_for_biz_role_whitelist(monkeypatch) -> None:
+    engine = _FakeEngine()
+    user_db = _FakeUserDB()
+
+    with _client(engine, monkeypatch, user_db=user_db) as client:
+        response = client.post(
+            "/api/sessions", json={"solution_id": "blade/remote-demo"}
+        )
+
+    assert response.status_code == 200
+    assert user_db.whitelist_calls == [("user-1", "blade/remote-demo")]
+
+
+def test_create_session_reports_invalid_remote_update_as_content_error(
+    monkeypatch,
+) -> None:
+    engine = _FakeEngine()
+
+    def _raise(_solution_id: str) -> str:
+        raise RemoteSolutionManifestError(
+            "下载包缺 solution.yaml",
+            registry_id="blade/remote-demo",
+            field="solution.yaml",
+        )
+
+    engine.solution_for_new_session = _raise
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions", json={"solution_id": "blade/remote-demo"}
+        )
+
+    assert response.status_code == 422
+    assert "请联系方案作者更新后重新发布" in response.json()["detail"]
+    assert engine.calls == []
+
+
+def test_create_session_does_not_use_stale_solution_when_hub_is_unavailable(
+    monkeypatch,
+) -> None:
+    engine = _FakeEngine()
+
+    def _raise(_solution_id: str) -> str:
+        raise RemoteSolutionError("blade_hub 不可达: timeout")
+
+    engine.solution_for_new_session = _raise
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions", json={"solution_id": "blade/remote-demo"}
+        )
+
+    assert response.status_code == 502
+    assert "blade_hub 不可达" in response.json()["detail"]
+    assert engine.calls == []
 
 
 def test_create_session_primary_skill_delegates_default_solution_to_engine(
@@ -326,7 +480,7 @@ def test_create_session_primary_skill_delegates_default_solution_to_engine(
             "intent": "",
             "user_id": "user-1",
             "model": None,
-            "solution_id": None,
+            "solution_ref": None,
             "template_id": None,
             "primary_skill_id": "demo/skill",
             "memory_enabled": True,
@@ -341,4 +495,6 @@ def test_create_session_maps_unknown_solution_to_4xx(monkeypatch) -> None:
         response = client.post("/api/sessions", json={"solution_id": "missing"})
 
     assert response.status_code == 422
-    assert "missing" in response.json()["detail"]
+    assert "发布到 Hub" in response.json()["detail"]
+    assert "SDK 上传临时 Solution" in response.json()["detail"]
+    assert engine.solution_events == []

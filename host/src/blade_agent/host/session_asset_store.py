@@ -394,7 +394,7 @@ class SessionAssetStore:
             name=str(prompt_path),
         )
         return Solution(
-            id=manifest.id,
+            manifest_id=manifest.id,
             name=manifest.name,
             version=manifest.version,
             layout_type=manifest.layout_type,

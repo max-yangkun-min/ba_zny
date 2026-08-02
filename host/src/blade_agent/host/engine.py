@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -169,35 +170,19 @@ class Engine(
         self._builtin_skills = builtin_skill_metas(config)
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
-        # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
-        self._user_solutions_root = (
-            self._workspace / "users" / "system" / "智能体解决方案"
-        )
+        self._solution_sync_lock = threading.RLock()
+        self._staged_solution_roots: dict[Path, Path] = {}
         # session-scoped solutions:create_session(... session_solution=...) 写入,
         # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
         # 全局 registry 影响其他用户。key 是 session_id(就是新建出来的那个)。
         self._session_local_solutions: dict[str, Solution] = {}
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
-            extra_roots=(self._user_solutions_root,),
+        )
+        self._session_manager.migrate_solution_identities(
+            self._solution_registry.ids(),
         )
         mark_stage("solution_registry")
-        # 启动期一次性把已有 user session 的 solution_name/ 扫进 registry,让
-        # user-solution 跟 builtin-solution 一样「冷启动后就在 registry 里」,
-        # 不依赖任何运行时回退。
-        try:
-            all_sessions = self._session_manager.index.list_all()
-            logger.info("engine init session scan candidates=%d", len(all_sessions))
-            loaded = self._solution_registry.scan_user_sessions(
-                all_sessions,
-                workspace_resolver=self._session_manager.sandbox_workspace_for_session,
-                skill_registry=self._skill_registry,
-            )
-            if loaded:
-                logger.info("loaded %d user-solution(s) from existing sessions", loaded)
-        except Exception:
-            logger.exception("scan_user_sessions failed; continuing with builtin only")
-        mark_stage("scan_user_sessions")
         self._sandbox_skills_root = prepare_sandbox_skill_mount(
             self._workspace,
             self._skill_source_paths,

@@ -14,6 +14,7 @@ import yaml
 from fastapi import HTTPException
 
 from blade_agent.host.solutions.model import BizRole
+from blade_agent.host.solutions import SessionSolutionIdentity
 from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 
 log = logging.getLogger(__name__)
@@ -108,9 +109,7 @@ def load_test_session_solution_only(
     现在不写全局 registry:
     - 测试 session 的草稿走 session-local,跟其它用户隔离;
     - engine.create_session 的 reload 不会影响;
-    - 运行期 ``get_or_load_from_session(session_workspace=...)`` 仍能从
-      test session 的 workspace(已经由 copy_solution_name_before_setup 复制)
-      兜底加载。
+    - 创建后立即固化到 test session 自己的不可变快照，重启也不依赖草稿源目录。
 
     setup_dir 保持指向 source 即可:pre_workspace_hook 之后
     ``solution_name/`` 已经被复制到 test session 工作区,snapshot 从
@@ -122,7 +121,6 @@ def load_test_session_solution_only(
         solution = engine.solution_registry.load_from_dir(
             source_solution,
             skill_registry=engine.skill_registry,
-            register=False,
         )
         log.info("solution-test: loaded %r (strict)", solution.id)
         return solution
@@ -172,12 +170,9 @@ def resync_test_session_solution(
 ) -> bool:
     """Reset 时把编辑会话最新改动的 solution 重新挂到测试会话上。
 
-    test session 已经在创建时被 ``engine.create_session(solution_id=...)``
-    绑过 solution,reset 时不需要再次走完整 init,只要:
-    1. 重新加载并注册用户最新编辑的 Solution
-    2. 重新复制 solution_name/ 到 test session 工作区
-    3. 重新写 session-setup snapshot(新的 AGENTS.md.j2 prompt)
-    4. 重新同步 skills
+    test session 已经在创建时绑定过 Solution，reset 不再次运行 init；这里加载
+    最新草稿后，交给 Engine 一次性替换持久 Solution、Skill、setup 和索引绑定，
+    避免内存状态与重启后的磁盘快照不一致。
 
     多角色 solution 的 ``biz_role_id`` 从 source 会话的 ``.agent/SOLUTION_TEST_BIZ_ROLE_ID``
     文件读取(创建 test session 时写入的),不需要让用户重新选。
@@ -226,56 +221,21 @@ def resync_test_session_solution(
             biz_role_id, encoding="utf-8"
         )
 
-    # 刷新 session-local:重置 / reload 时如果用户改了顶层 solution.yaml
-    # (比如 skill_tools_enabled、layout_type、description),_session_local_solutions
-    # 里的旧值会盖住 apply_session_setup_snapshot 之后的字段。重新覆盖一次,
-    # 后续 _run_chat / 详情页 / fork 等都从 session-local 拿最新 Solution。
-    session_local = getattr(engine, "_session_local_solutions", None)
-    if isinstance(session_local, dict):
-        session_local[test_session_id] = solution
-
-    # solution 改名 / 用户切换 solution 之后,test session 的索引里
-    # 旧的 solution_id 可能过期,这里再写一次保证一致
+    solution_identity = SessionSolutionIdentity.from_snapshot(solution.id)
     try:
-        engine._session_manager.index.update_solution_binding(  # type: ignore[attr-defined]
+        engine.replace_session_solution_snapshot(
             test_session_id,
-            solution_id=solution.id,
+            solution,
+            solution_identity=solution_identity,
             biz_role_id=biz_role_id,
         )
     except Exception as exc:
         log.warning(
-            "Failed to update solution binding for test session %s: %s",
+            "Failed to replace Solution snapshot for test session %s: %s",
             test_session_id,
             exc,
         )
-
-    engine._write_session_setup_snapshot(  # type: ignore[attr-defined]
-        test_session_id,
-        solution,
-        biz_role_id,
-    )
-
-    try:
-        from blade_agent.host.solutions import sync_solution_skills
-
-        skill_root = engine._session_manager.sandbox_skill_root(
-            test_session_id
-        )  # type: ignore[attr-defined]
-        sync_solution_skills(
-            target_root=skill_root,
-            solution=solution,
-            skill_registry=engine.skill_registry,
-            biz_role_id=biz_role_id,
-        )
-        engine.skill_registry.invalidate_session_skills(
-            engine._session_manager.sandbox_skill_root(test_session_id)  # type: ignore[attr-defined]
-        )
-    except Exception as exc:
-        log.warning(
-            "Failed to sync solution skills during resync for %s: %s",
-            test_session_id,
-            exc,
-        )
+        return False
     return True
 
 

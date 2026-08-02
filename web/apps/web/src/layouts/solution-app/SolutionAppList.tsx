@@ -2,18 +2,26 @@ import type { SolutionAppUiConfig, SolutionAppState } from "@/agent"
 import { apiFetchText, sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation } from "wouter"
+import { solutionRouteSegment, solutionSessionListFilter } from "@/lib/solution-route"
 import { SolutionAppHeader } from "./SolutionAppHeader"
 
 type Props = {
   solutionId: string
+  registryId: string | null
+  navigationSuffix: string
   uiConfig: SolutionAppUiConfig
 }
 
-export function SolutionAppList({ solutionId, uiConfig }: Props) {
+export function SolutionAppList({ solutionId, registryId, navigationSuffix, uiConfig }: Props) {
   const [, navigate] = useLocation()
   const { data, isLoading } = useQuery({
-    queryKey: ["solution-app-sessions", solutionId],
-    queryFn: () => sessionsApi.listSessionsPaginated({ limit: 50, offset: 0, solution_id: solutionId }),
+    queryKey: ["solution-app-sessions", solutionId, registryId],
+    queryFn: () =>
+      sessionsApi.listSessionsPaginated({
+        limit: 50,
+        offset: 0,
+        ...solutionSessionListFilter(solutionId, registryId),
+      }),
   })
 
   const sessions = data?.items ?? []
@@ -27,7 +35,9 @@ export function SolutionAppList({ solutionId, uiConfig }: Props) {
           <div className="flex items-center gap-4">
             <button
               type="button"
-              onClick={() => navigate(`/sol/${solutionId}/new`)}
+              onClick={() =>
+                navigate(`/sol/${solutionRouteSegment(solutionId)}/new${navigationSuffix}`)
+              }
               className="flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90"
             >
               <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -46,7 +56,9 @@ export function SolutionAppList({ solutionId, uiConfig }: Props) {
             <p className="text-sm text-muted-foreground">暂无项目</p>
             <button
               type="button"
-              onClick={() => navigate(`/sol/${solutionId}/new`)}
+              onClick={() =>
+                navigate(`/sol/${solutionRouteSegment(solutionId)}/new${navigationSuffix}`)
+              }
               className="mt-4 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:bg-primary/90"
             >
               {uiConfig.list.create_button}
@@ -123,7 +135,7 @@ function SessionCard({
   return (
     <button
       type="button"
-      onClick={() => navigate(`/sol/${solutionId}/sess/${sessionId}`)}
+      onClick={() => navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}`)}
       className="block w-full cursor-pointer rounded-xl border border-border bg-card p-6 text-left transition hover:-translate-y-0.5 hover:shadow-lg"
     >
       <div className="mb-4 flex items-start justify-between">

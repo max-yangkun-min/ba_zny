@@ -13,7 +13,10 @@ import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
 import { BrandLogos } from "../layout/BrandLogos"
-import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
+import {
+  filterSessionsBySelectedSolution,
+  groupSessionsByTime,
+} from "../session/session-list-utils"
 import { useSessionImport } from "../session/useSessionImport"
 import { SidebarUserFooter } from "../layout/SidebarUserFooter"
 import { HomeSessionItem } from "./HomeSessionItem"
@@ -89,7 +92,7 @@ export function HomeSidebar() {
     [data?.pages, trimmedQuery],
   )
   const sessions = useMemo(
-    () => filterSessionsForList(allLoadedSessions, null),
+    () => filterSessionsBySelectedSolution(allLoadedSessions, null),
     [allLoadedSessions],
   )
   const groupedSessions = useMemo(() => groupSessionsByTime(sessions, { includePinned: true }), [sessions])

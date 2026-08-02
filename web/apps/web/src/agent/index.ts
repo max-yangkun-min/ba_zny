@@ -254,6 +254,7 @@ export type {
   PrimarySkillStepSpec,
   SessionDetail,
   SessionPortMapping,
+  PublishedSolutionRef,
   SkillEditorTemplateId,
   TemplateId,
 } from "./schemas/session"

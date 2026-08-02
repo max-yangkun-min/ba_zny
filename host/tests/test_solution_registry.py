@@ -64,18 +64,8 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
     assert registry.get("general_chat").discoverable is False
     assert registry.get("general_chat").skill_tools_enabled is True
     assert registry.list_invalid() == {}
-
-
-def test_required_builtin_solution_cannot_be_overridden_by_extra_root(tmp_path: Path) -> None:
-    _write_solution(tmp_path, "general_chat", prompt="overridden")
-
-    registry = SolutionRegistry.scan_builtin(
-        skill_registry=FakeSkillRegistry(),
-        extra_roots=(tmp_path,),
-    )
-
-    solution = registry.get("general_chat")
-    assert "builtin/general_chat" in solution.source_dir.as_posix()
+    assert registry.is_builtin("skill_editor") is True
+    assert registry.is_builtin("app-dev") is True
 
 
 def test_missing_required_builtin_solution_fails_startup(monkeypatch) -> None:
@@ -134,15 +124,12 @@ def test_invalid_error_preserves_failure_type(tmp_path: Path) -> None:
     assert registry.invalid_error("not-scanned") is None
 
 
-@pytest.mark.parametrize("lenient", [False, True])
-def test_broken_prompt_template_is_recorded_as_content_error(
-    tmp_path: Path, lenient: bool
-) -> None:
+def test_broken_prompt_template_is_recorded_as_content_error(tmp_path: Path) -> None:
     """提示词模板写错是方案包的内容问题，不能以 jinja 异常的形式冒出来当成环境故障。"""
     _write_solution(tmp_path, "broken", prompt="hello {{ solution.id }")
     registry = SolutionRegistry()
 
-    registry.scan(tmp_path, skill_registry=FakeSkillRegistry(), lenient=lenient)
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
 
     cause = registry.invalid_error("broken")
     assert isinstance(cause, SolutionLoadError)

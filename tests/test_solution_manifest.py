@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +10,7 @@ from blade_agent.host.solutions import (
     SolutionRegistry,
     load_manifest,
     sync_solution_skills,
+    validate_session_solution_skills,
 )
 
 
@@ -223,43 +225,50 @@ def test_solution_skill_sync_only_copies_role_declared_local_skills(tmp_path: Pa
     assert (session_skills / "draft" / "SKILL.md").is_file()
     assert not (session_skills / "review").exists()
 
+    validate_session_solution_skills(
+        target_root=session_skills,
+        solution=solution,
+        biz_role_id="writer",
+    )
+    (session_skills / "draft" / "SKILL.md").unlink()
+    with pytest.raises(SolutionLoadError, match="draft"):
+        validate_session_solution_skills(
+            target_root=session_skills,
+            solution=solution,
+            biz_role_id="writer",
+        )
 
-def test_solution_registry_scan_extra_roots_uses_lenient_loader(tmp_path: Path) -> None:
-    builtin_root = tmp_path / "builtin"
-    builtin_root.mkdir()
-    personal_root = tmp_path / "personal"
-    solution_dir = personal_root / "draft-folder"
-    (solution_dir / "roles" / "default").mkdir(parents=True)
-    (solution_dir / "solution.yaml").write_text(
-        "\n".join(
-            [
-                "id: personal-solution",
-                "name: 个人方案",
-                "manifest_version: 3",
-                "version: 0.1.0",
-                "layout_type: default",
-                "roles:",
-                "  - default",
-            ]
-        ),
+
+def test_solution_skill_snapshot_validation_covers_private_skills(
+    tmp_path: Path,
+) -> None:
+    solution_dir = tmp_path / "legacy"
+    private_skill = solution_dir / "skills" / "private-draft"
+    private_skill.mkdir(parents=True)
+    (private_skill / "SKILL.md").write_text(
+        "---\nname: private-draft\ndescription: 写草稿\n---\n",
         encoding="utf-8",
     )
-    (solution_dir / "roles" / "default" / "AGENTS.md.j2").write_text(
-        "你是个人方案助手。",
-        encoding="utf-8",
+    role = SimpleNamespace(
+        setup_dir=solution_dir,
+        private_skills_enabled=True,
+        local_skills=(),
+        imported_skills=(),
     )
-    (solution_dir / "roles" / "default" / "role.yaml").write_text(
-        "id: default\nname: Default\nversion: 0.1.0\n",
-        encoding="utf-8",
+    solution = SimpleNamespace(
+        id="legacy",
+        imported_skills=(),
+        role=lambda _biz_role_id: role,
     )
+    snapshot_root = tmp_path / "session-skills"
+    snapshot_root.mkdir()
 
-    registry = SolutionRegistry()
-    registry.scan(builtin_root, skill_registry=None)
-    registry.scan(personal_root, skill_registry=None, lenient=True)
-
-    solution = registry.get("personal-solution")
-    assert solution.source_dir == solution_dir
-    assert solution.name == "个人方案"
+    with pytest.raises(SolutionLoadError, match="private-draft"):
+        validate_session_solution_skills(
+            target_root=snapshot_root,
+            solution=solution,
+            biz_role_id="default",
+        )
 
 
 def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> None:

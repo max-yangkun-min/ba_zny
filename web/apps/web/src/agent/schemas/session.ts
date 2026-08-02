@@ -17,6 +17,10 @@ export type SkillEditorTemplateId = "skill_editor"
 
 export type ModeId = "planning" | "executing"
 
+export type PublishedSolutionRef =
+  | { source: "builtin"; name: string }
+  | { source: "hub"; org: string; name: string }
+
 export interface ReplayState {
   source_session_id?: string
   status?: "replay" | "autonomous"
@@ -56,6 +60,7 @@ export const SessionInfo = type({
   "model?": "string | null",
   "enable_thinking?": "boolean | null",
   "solution_id?": "string | null",
+  "solution_ref?": "unknown",
   "biz_role_id?": "string | null",
   "solution?": "unknown",
   "plan_summary?": "string | null",
@@ -87,6 +92,7 @@ export type SessionInfo = Omit<
   model?: string | null
   enable_thinking?: boolean | null
   solution_id?: string | null
+  solution_ref?: PublishedSolutionRef | null
   biz_role_id?: string | null
   solution?: Solution | null
   primary_skill_id?: string | null

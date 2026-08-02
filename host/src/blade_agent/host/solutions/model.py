@@ -8,6 +8,8 @@ from typing import Any
 
 import jinja2
 
+from .ref import SolutionRef
+
 
 @dataclass(frozen=True, slots=True)
 class BizRole:
@@ -43,7 +45,7 @@ class BizRoleManifest:
 
 @dataclass(frozen=True, slots=True)
 class Solution:
-    id: str
+    manifest_id: str
     name: str
     version: str
     layout_type: str
@@ -59,6 +61,18 @@ class Solution:
     roles: tuple[BizRole, ...] = ()
     data: dict[str, Any] | None = None
     ui_config: dict[str, Any] | None = None
+    # 正式 Solution 为 builtin/hub ref；编辑器草稿和历史快照可为 None。
+    ref: SolutionRef | None = None
+
+    @property
+    def id(self) -> str:
+        """Canonical Solution ID; Hub Solutions use the full ``org/name``."""
+        return self.manifest_id
+
+    @property
+    def package_name(self) -> str:
+        """Local package directory name, never a domain identity."""
+        return self.ref.name if self.ref is not None else self.manifest_id
 
     def role(self, biz_role_id: str | None) -> BizRole:
         resolved_id = biz_role_id or "default"

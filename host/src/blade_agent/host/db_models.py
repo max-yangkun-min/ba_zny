@@ -34,6 +34,7 @@ class SessionRow(Base):
     plan_summary = sa.Column(sa.Text, nullable=True)
     user_id = sa.Column(sa.Text, nullable=True)
     solution_id = sa.Column(sa.Text, nullable=True)
+    solution_identity_json = sa.Column(sa.Text, nullable=True)
     biz_role_id = sa.Column(sa.Text, nullable=True)
     template_id = sa.Column(sa.Text, nullable=True)
     entry_type = sa.Column(sa.Text, nullable=True)  # 遗留列，已被 template_id 取代

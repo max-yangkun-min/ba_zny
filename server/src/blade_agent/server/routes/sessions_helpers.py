@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionInfo
-from blade_agent.host.solutions import Solution
+from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
     get_agent_board_store_optional,
     get_engine,
@@ -114,13 +114,17 @@ def _solution_to_manifest_subset(
     solution: Solution,
     user_id: str,
     selected_biz_role_id: str | None = None,
+    solution_scope_id: str | None = None,
 ) -> dict[str, Any]:
     all_roles = list(getattr(solution, "roles", ()))
     selected_role = next((role for role in all_roles if role.id == selected_biz_role_id), None)
     selected_initial_message = getattr(selected_role, "initial_message", None)
     selected_preview = getattr(selected_role, "preview", None)
     roles = all_roles
-    whitelist = _get_biz_role_whitelist(user_id, solution.id)
+    whitelist = _get_biz_role_whitelist(
+        user_id,
+        solution_scope_id or solution.id,
+    )
     if whitelist is not None:
         allowed = set(whitelist)
         roles = [role for role in roles if role.id in allowed]
@@ -185,23 +189,24 @@ def _get_biz_role_whitelist(user_id: str, solution_id: str) -> list[str] | None:
     return user_db.get_biz_role_whitelist(user_id, solution_id)
 
 
-def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, str | None] | None:
-    solution_id = getattr(session, "solution_id", None)
-    if not solution_id:
-        return None
+def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, Any] | None:
     # 走 get_session_solution 而不是 registry.get:
     # - test session 的草稿 solution 只在 session-local,registry 里没有
+    # - SDK 临时上传的 solution 只有会话快照,没有正式 solution_ref
     # - 冷启动的草稿 session 也不在 registry,workspace 兜底由 chat 路径负责
     # 这里只覆盖 session-local + registry 两个快路径,够 session detail 渲染
     # 用(详情页要的是 id/name/version,缺失时允许返 None 而不是 422)。
     solution = engine.get_session_solution(session.id)
     if solution is None:
         return None
-    return _solution_to_manifest_subset(
+    solution_scope_id = session.solution_id or solution.id
+    result = _solution_to_manifest_subset(
         solution,
         user_id,
         getattr(session, "biz_role_id", None),
+        solution_scope_id,
     )
+    return result
 
 
 def _session_to_dict(
@@ -220,6 +225,11 @@ def _session_to_dict(
         "plan_summary": session.plan_summary,
         "user_id": session.user_id if is_owner else None,
         "solution_id": getattr(session, "solution_id", None),
+        "solution_ref": (
+            solution_ref_to_dict(session.solution_ref)
+            if getattr(session, "solution_ref", None) is not None
+            else None
+        ),
         "biz_role_id": getattr(session, "biz_role_id", None),
         "workspace_id": getattr(session, "workspace_id", None),
         "workspace_path": _session_workspace_path(session) if is_owner else None,

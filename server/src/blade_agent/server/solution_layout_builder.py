@@ -91,18 +91,15 @@ def build_solution_layout(
     metadata_path = build_root / "build.json"
     entry_file = dist_dir / "index.js"
 
-    if not force and entry_file.is_file() and metadata_path.is_file():
+    cached_build = _load_cached_layout_build(
+        solution,
+        layout_dir=layout_dir,
+        build_id=build_id,
+        build_root=build_root,
+    )
+    if not force and cached_build is not None:
         _emit_log(log, "info", "业务界面已编译，使用缓存。")
-        return SolutionLayoutBuild(
-            solution_id=solution.id,
-            build_id=build_id,
-            build_dir=build_root,
-            dist_dir=dist_dir,
-            entry_file=entry_file,
-            export_name=_read_export_name(layout_dir),
-            cached=True,
-            built_at=_metadata_built_at(metadata_path),
-        )
+        return cached_build
 
     _emit_log(log, "info", "准备业务界面构建目录。")
     if force and build_root.exists():
@@ -146,6 +143,45 @@ def build_solution_layout(
         export_name=_read_export_name(src_dir),
         cached=False,
         built_at=built_at,
+    )
+
+
+def get_cached_solution_layout(solution: Solution) -> SolutionLayoutBuild | None:
+    """Return an existing layout build without starting a build or writing files."""
+    if not solution_has_layout(solution):
+        raise SolutionLayoutBuildError(f"solution {solution.id!r} does not define a layout directory")
+    layout_dir = _layout_dir(solution)
+    build_id = _hash_layout_dir(layout_dir)
+    build_root = _safe_solution_dir(_build_root(), solution.id) / build_id
+    return _load_cached_layout_build(
+        solution,
+        layout_dir=layout_dir,
+        build_id=build_id,
+        build_root=build_root,
+    )
+
+
+def _load_cached_layout_build(
+    solution: Solution,
+    *,
+    layout_dir: Path,
+    build_id: str,
+    build_root: Path,
+) -> SolutionLayoutBuild | None:
+    dist_dir = build_root / "dist"
+    entry_file = dist_dir / "index.js"
+    metadata_path = build_root / "build.json"
+    if not entry_file.is_file() or not metadata_path.is_file():
+        return None
+    return SolutionLayoutBuild(
+        solution_id=solution.id,
+        build_id=build_id,
+        build_dir=build_root,
+        dist_dir=dist_dir,
+        entry_file=entry_file,
+        export_name=_read_export_name(layout_dir),
+        cached=True,
+        built_at=_metadata_built_at(metadata_path),
     )
 
 

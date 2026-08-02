@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+import io
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
+from blade_agent.host.solutions import (
+    HubSolutionRef,
+    SolutionManifestIdFilter,
+    SolutionSourceFilter,
+)
 from blade_agent.server.routes import sessions as sessions_routes
+from blade_agent.server.routes import solution_name as solution_name_routes
 from blade_agent.server.routes import sessions_helpers
 from blade_agent.server.routes.sessions import (
     _get_readable_session,
@@ -108,6 +117,205 @@ def test_session_to_dict_exposes_bound_skill_id_when_set() -> None:
 
     assert payload["bound_skill_id"] == "demo/skill"
     assert payload["primary_skill_id"] is None
+
+
+def test_list_sessions_filters_hub_coordinate_before_pagination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [
+        _make_session(
+            id="org-a-2",
+            solution_id="org-a/foo",
+            solution_ref=HubSolutionRef(org="org-a", name="foo"),
+            user_id="user-1",
+        ),
+    ]
+    list_calls: list[dict[str, object]] = []
+    engine = SimpleNamespace(
+        list_sessions=lambda **kwargs: list_calls.append(kwargs) or candidates,
+        count_sessions=lambda **_kwargs: 2,
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_user_db", lambda: object())
+    monkeypatch.setattr(
+        sessions_routes,
+        "ensure_user_examples_imported",
+        lambda **_kwargs: None,
+    )
+
+    payload = sessions_routes.list_sessions(
+        template_id_prefix=None,
+        solution_id="foo",
+        solution_registry_id="org-a/foo",
+        q=None,
+        limit=1,
+        offset=1,
+        user_id="user-1",
+    )
+
+    assert [item["id"] for item in payload["items"]] == ["org-a-2"]
+    assert payload["items"][0]["solution_id"] == "org-a/foo"
+    assert payload["items"][0]["solution_ref"] == {
+        "source": "hub",
+        "org": "org-a",
+        "name": "foo",
+    }
+    assert payload["total"] == 2
+    assert list_calls[0]["limit"] == 1
+    assert list_calls[0]["offset"] == 1
+    assert list_calls[0]["solution_filter"] == SolutionSourceFilter(
+        HubSolutionRef(org="org-a", name="foo")
+    )
+
+
+def test_list_sessions_accepts_snapshot_solution_id_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+    engine = SimpleNamespace(
+        list_sessions=lambda **kwargs: calls.append(kwargs) or [],
+        count_sessions=lambda **kwargs: calls.append(kwargs) or 0,
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_user_db", lambda: object())
+    monkeypatch.setattr(
+        sessions_routes,
+        "ensure_user_examples_imported",
+        lambda **_kwargs: None,
+    )
+
+    payload = sessions_routes.list_sessions(
+        template_id_prefix=None,
+        solution_id=" temporary-upload ",
+        solution_registry_id=None,
+        q=None,
+        limit=20,
+        offset=0,
+        user_id="user-1",
+    )
+
+    assert payload["total"] == 0
+    assert [call["solution_filter"] for call in calls] == [
+        SolutionManifestIdFilter("temporary-upload"),
+        SolutionManifestIdFilter("temporary-upload"),
+    ]
+
+
+def test_list_sessions_rejects_invalid_hub_solution_filter_with_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = SimpleNamespace(
+        list_sessions=lambda **_kwargs: pytest.fail("invalid filter reached storage"),
+        count_sessions=lambda **_kwargs: pytest.fail("invalid filter reached storage"),
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_user_db", lambda: object())
+    monkeypatch.setattr(
+        sessions_routes,
+        "ensure_user_examples_imported",
+        lambda **_kwargs: None,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes.list_sessions(
+            template_id_prefix=None,
+            solution_id=None,
+            solution_registry_id="malformed",
+            q=None,
+            limit=20,
+            offset=0,
+            user_id="user-1",
+        )
+
+    assert exc_info.value.status_code == 422
+    assert "组织/名称" in str(exc_info.value.detail)
+    assert "上传临时 Solution 文件" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_solution_publish_uses_package_name_as_archive_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    solution_dir = tmp_path / "solution_name"
+    solution_dir.mkdir()
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                'id: "expense-review-draft"',
+                'name: "费用审查"',
+                'description: "审查费用申请"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    uploaded: dict[str, object] = {}
+
+    async def _upload(url: str, **kwargs: object) -> dict[str, str]:
+        uploaded.update(url=url, **kwargs)
+        return {"message": "ok"}
+
+    monkeypatch.setattr(
+        solution_name_routes,
+        "normalized_registry_url",
+        lambda: "https://hub",
+    )
+    monkeypatch.setattr(solution_name_routes, "registry_enabled", lambda _url: True)
+    monkeypatch.setattr(
+        solution_name_routes,
+        "_resolve_session_solution_name",
+        lambda _session_id, _user_id: (object(), solution_dir),
+    )
+    monkeypatch.setattr(
+        solution_name_routes,
+        "build_registry_auth_headers",
+        lambda _user: {},
+    )
+    monkeypatch.setattr(solution_name_routes, "upload_zip_to_registry", _upload)
+
+    result = await solution_name_routes.solution_publish(
+        "session-1",
+        solution_name_routes.SolutionPublishRequest(
+            org="acme",
+            name="expense-review",
+        ),
+        SimpleNamespace(user_id="user-1"),
+    )
+
+    assert result["solution_id"] == "acme/expense-review"
+    with zipfile.ZipFile(io.BytesIO(uploaded["payload"])) as archive:
+        assert archive.namelist() == ["expense-review/solution.yaml"]
+        manifest = archive.read("expense-review/solution.yaml").decode()
+    assert yaml.safe_load(manifest)["id"] == "acme/expense-review"
+
+
+def test_solution_package_uses_package_name_for_canonical_hub_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    solution_dir = tmp_path / "solution_name"
+    solution_dir.mkdir()
+    (solution_dir / "solution.yaml").write_text(
+        'id: "acme/expense-review"\nname: "费用审查"\n',
+        encoding="utf-8",
+    )
+    archive_roots: list[str] = []
+    monkeypatch.setattr(
+        solution_name_routes,
+        "_resolve_session_solution_name",
+        lambda _session_id, _user_id: (object(), solution_dir),
+    )
+    monkeypatch.setattr(
+        solution_name_routes,
+        "_build_solution_zip_bytes",
+        lambda _solution_dir, archive_root: (
+            archive_roots.append(archive_root) or b"zip"
+        ),
+    )
+
+    solution_name_routes.solution_package("session-1", "user-1")
+
+    assert archive_roots == ["expense-review"]
 
 
 def test_session_to_dict_defaults_bound_skill_id_to_none() -> None:

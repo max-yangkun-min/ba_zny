@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,14 @@ import blade_agent.host._engine_fork_helper as fork_helper_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
 from blade_agent.host.sessions import SessionManager
-from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
+from blade_agent.host.solutions import (
+    BizRole,
+    BuiltinSolutionRef,
+    SessionSolutionIdentity,
+    Solution,
+    SolutionRegistry,
+    compile_template,
+)
 from blade_agent.host.tool_host.fork import ForkRequest
 
 _ = helpers_module
@@ -43,18 +51,81 @@ class _ToolRegistryStub:
     def resolve_from_llm(self, name: str) -> str:
         return name
 
+
+@pytest.mark.asyncio
+async def test_spawn_fork_agent_resolves_solution_from_session_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    session_manager = SessionManager(
+        tmp_path / "workspace", default_model="session-model"
+    )
+    session_id = "remote-session"
+    session_manager.create_session(
+        session_id,
+        "intent",
+        user_id="user-1",
+        solution_identity=SessionSolutionIdentity.from_snapshot("remote-demo"),
+        biz_role_id="default",
+    )
+    builtin = SolutionRegistry.scan_builtin().get("general_chat")
+    remote_solution = replace(builtin, manifest_id="remote-demo", ref=None)
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+    request = ForkRequest(
+        description="子任务",
+        prompt="检查远程方案",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(session_manager.user_workspace(session_id)),
+            mode="executing",
+        ),
+        tool_registry=_ToolRegistryStub(),
+    )
+
+    result = await fork_helper_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
+        solution_registry=SimpleNamespace(
+            get=lambda solution_id: (_ for _ in ()).throw(
+                AssertionError("fork must not read the global registry")
+            )
+        ),
+        session_solution_resolver=lambda resolved_session_id: (
+            remote_solution if resolved_session_id == session_id else None
+        ),
+        prompt_builder=_RecordingPromptBuilder(),
+        llm=object(),
+        event_handler=None,
+    )
+
+    assert result.output == "done"
+    assert captured["context"].session_id == session_id
+
+
 @pytest.mark.asyncio
 async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
+    session_manager = SessionManager(
+        tmp_path / "workspace", default_model="session-model"
+    )
     session_id = "session-1"
     session_manager.create_session(session_id, "intent", user_id="user-1")
     user_workspace = session_manager.user_workspace(session_id)
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
     captured: dict[str, Any] = {}
+
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
         return AgentLoopResult(output="done", turns_used=1)
@@ -79,7 +150,9 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
-        skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
+        skill_registry=type(
+            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
+        )(),
         solution_registry=SolutionRegistry.scan_builtin(),
         prompt_builder=prompt_builder,
         llm=object(),
@@ -97,7 +170,9 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert prompt_kwargs["is_child_agent"] is True
 
     child_context = captured["context"]
-    assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))
+    assert child_context.cwd == str(
+        session_manager.sandbox_workspace_for_session(session_id)
+    )
     assert child_context.max_turns == 7
 
 
@@ -166,18 +241,20 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
+    session_manager = SessionManager(
+        tmp_path / "workspace", default_model="session-model"
+    )
     session_id = "session-1"
     session_manager.create_session(
         session_id,
         "intent",
-        solution_id="product-dev",
+        solution_id="app-dev",
         biz_role_id="frontend",
     )
     session_manager.write_session_setup_snapshot(
         session_id,
         {
-            "solution_id": "product-dev",
+            "solution_ref": {"source": "builtin", "name": "app-dev"},
             "biz_role_id": "frontend",
             "biz_role_name": "前端开发",
             "role_setup_dir": str(tmp_path / "roles" / "frontend"),
@@ -185,7 +262,8 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
         },
     )
     solution = Solution(
-        id="product-dev",
+        manifest_id="app-dev",
+        ref=BuiltinSolutionRef(name="app-dev"),
         name="产品开发",
         version="0.1.0",
         layout_type="default",
@@ -196,7 +274,9 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
                 id="frontend",
                 name="前端开发",
                 setup_dir=tmp_path / "roles" / "frontend",
-                compiled_template=compile_template("live frontend prompt", name="frontend"),
+                compiled_template=compile_template(
+                    "live frontend prompt", name="frontend"
+                ),
             ),
         ),
     )
@@ -227,8 +307,14 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
     result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
-        skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
-        solution_registry=type("SolutionRegistryStub", (), {"get": staticmethod(lambda solution_id: solution)})(),
+        skill_registry=type(
+            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
+        )(),
+        solution_registry=type(
+            "SolutionRegistryStub",
+            (),
+            {"get": staticmethod(lambda solution_id: solution)},
+        )(),
         prompt_builder=prompt_builder,
         llm=object(),
         event_handler=None,
@@ -245,7 +331,9 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
+    session_manager = SessionManager(
+        tmp_path / "workspace", default_model="session-model"
+    )
     session_id = "session-1"
     session_manager.create_session(session_id, "intent", user_id="user-1")
     # 直接写 SQLite 模拟用户端口块。表已由 create_session 触发的共享
@@ -289,7 +377,9 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
-        skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
+        skill_registry=type(
+            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
+        )(),
         solution_registry=SolutionRegistry.scan_builtin(),
         prompt_builder=prompt_builder,
         llm=object(),

@@ -146,7 +146,7 @@ def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
 def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     builder = PromptBuilder()
     solution = Solution(
-        id="vibe-coding-v2",
+        manifest_id="vibe-coding-v2",
         name="应用开发 v2",
         version="0.1.0",
         layout_type="default",
@@ -212,7 +212,7 @@ def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
 
 def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:
     solution = Solution(
-        id="app-dev",
+        manifest_id="app-dev",
         name="应用开发",
         version="0.1.0",
         layout_type="default",
@@ -238,7 +238,7 @@ def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:
 def test_solution_prompt_extends_platform_prompt() -> None:
     builder = PromptBuilder()
     solution = Solution(
-        id="app-dev",
+        manifest_id="app-dev",
         name="应用开发",
         version="0.1.0",
         layout_type="default",

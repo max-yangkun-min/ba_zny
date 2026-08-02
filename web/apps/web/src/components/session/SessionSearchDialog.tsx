@@ -5,7 +5,10 @@ import { Loader2, MessageSquarePlus, MessagesSquare, Search, X } from "lucide-re
 import { useDeferredValue, useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import { HighlightedText } from "../home/HighlightedText"
-import { filterSessionsForList, groupSessionsByTime } from "./session-list-utils"
+import {
+  filterSessionsBySelectedSolution,
+  groupSessionsByTime,
+} from "./session-list-utils"
 import { formatRelativeTime, getSessionLabel, getSessionTimestamp } from "./session-utils"
 
 const SEARCH_PAGE_SIZE = 50
@@ -49,7 +52,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
 
   if (!open) return null
 
-  const sessions = filterSessionsForList(data?.items ?? [], null)
+  const sessions = filterSessionsBySelectedSolution(data?.items ?? [], null)
   const groups = groupSessionsByTime(sessions, { includePinned: true, monthGroupOlder: true })
   const truncated = Boolean(trimmedQuery) && Boolean(data?.content_match_truncated)
 

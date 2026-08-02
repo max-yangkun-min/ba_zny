@@ -34,6 +34,7 @@ class ChatSendPayload(TypedDict):
 class CreateSessionPayload(TypedDict, total=False):
     intent: str
     solution_id: str
+    solution_ref: dict[str, str]
     biz_role_id: str
     template_id: str
     primary_skill_id: str

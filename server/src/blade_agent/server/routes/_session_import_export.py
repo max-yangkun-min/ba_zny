@@ -4,29 +4,75 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
+import tempfile
 import urllib.parse
 import zipfile
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
+from blade_agent.host.sessions import SessionManager
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    CreateFromSessionSnapshot,
+    HubSolutionRef,
+    SessionSolutionIdentity,
+    SolutionRef,
+    SolutionRefError,
+    hub_solution_ref_from_id,
+    session_solution_identity_from_dict,
+    solution_ref_from_dict,
+    solution_ref_from_external_id,
+    solution_ref_manifest_id,
+)
+from blade_agent.host.solutions.constants import BUILTIN_SOLUTION_IDS
+
 
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
+_ARCHIVED_SKILL_SNAPSHOT_DIR = ".blade/session-skills"
 _SKILL_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
 
 # 这些扩展名的内容本身已是压缩格式，再做 DEFLATE 几乎不省体积却很烧 CPU
 # （比如 844MB 的 mp4 不能重新压缩），打包时直接 ZIP_STORED 存储。
 _STORED_EXTENSIONS = {
-    ".mp4", ".webm", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".m4v", ".ogv",
-    ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga",
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic",
-    ".zip", ".gz", ".xz", ".bz2", ".7z", ".rar", ".pdf",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".wmv",
+    ".flv",
+    ".m4v",
+    ".ogv",
+    ".mp3",
+    ".wav",
+    ".flac",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".oga",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".heic",
+    ".zip",
+    ".gz",
+    ".xz",
+    ".bz2",
+    ".7z",
+    ".rar",
+    ".pdf",
 }
+
 
 class _ZipStreamBuffer:
     """zipfile 把字节 write() 到这里；生成器每次 drain() 取走后清空。
@@ -56,8 +102,71 @@ class _ZipStreamBuffer:
         return data
 
 
+@dataclass(frozen=True, slots=True)
+class _SessionExportRoot:
+    source: Path
+    archive_path: str
+    required: bool = False
+
+
+def _collect_session_export_files(export_root: _SessionExportRoot) -> list[Path]:
+    source_root = export_root.source
+    try:
+        if source_root.is_symlink() or not source_root.is_dir():
+            if export_root.required:
+                raise RuntimeError(f"会话运行快照目录不存在：{source_root}")
+            return []
+    except OSError as exc:
+        if export_root.required:
+            raise RuntimeError(f"会话运行快照无法读取：{source_root}") from exc
+        return []
+
+    files: list[Path] = []
+    pending_directories = [source_root]
+    while pending_directories:
+        directory = pending_directories.pop()
+        try:
+            with os.scandir(directory) as directory_entries:
+                entries = sorted(directory_entries, key=lambda entry: entry.name)
+        except OSError as exc:
+            if export_root.required:
+                raise RuntimeError(f"会话运行快照无法读取：{directory}") from exc
+            continue
+        for entry in entries:
+            file_path = Path(entry.path)
+            if entry.name in _EXPORT_IGNORED_DIRS:
+                if export_root.required:
+                    raise RuntimeError(
+                        f"会话运行快照包含无法导出的目录：{file_path}"
+                    )
+                continue
+            try:
+                if entry.is_symlink():
+                    if export_root.required:
+                        raise RuntimeError(
+                            f"会话运行快照包含不允许的符号链接：{file_path}"
+                        )
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending_directories.append(file_path)
+                elif entry.is_file(follow_symlinks=False):
+                    files.append(file_path)
+            except OSError as exc:
+                if export_root.required:
+                    raise RuntimeError(
+                        f"会话运行快照无法读取：{file_path}"
+                    ) from exc
+    return sorted(files)
+
+
 def _iter_session_export_zip(
-    session_root: Path, root_name: str, metadata: dict[str, Any]
+    session_root: Path,
+    root_name: str,
+    metadata: dict[str, Any],
+    *,
+    session_metadata_root: Path | None = None,
+    skill_snapshot_root: Path | None = None,
+    require_solution_snapshot: bool = False,
 ) -> Iterator[bytes]:
     """边打包边产出 zip 字节流。
 
@@ -66,39 +175,87 @@ def _iter_session_export_zip(
     """
     buf = _ZipStreamBuffer()
     read_chunk = 1024 * 256
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(session_root.rglob("*")):
-            rel = file_path.relative_to(session_root)
-            if _EXPORT_IGNORED_DIRS.intersection(rel.parts):
-                continue
-            if not file_path.is_file():
-                continue
-            try:
-                src = file_path.open("rb")
-            except (FileNotFoundError, PermissionError):
-                # 文件在打包期间被会话改动删除/锁定——跳过，导出不应整体失败
-                continue
-            zinfo = zipfile.ZipInfo.from_file(file_path, f"{root_name}/{rel}")
-            zinfo.compress_type = (
-                zipfile.ZIP_STORED
-                if file_path.suffix.lower() in _STORED_EXTENSIONS
-                else zipfile.ZIP_DEFLATED
+    export_roots = [_SessionExportRoot(session_root, root_name)]
+    if session_metadata_root is not None:
+        export_roots.append(
+            _SessionExportRoot(
+                source=session_metadata_root,
+                archive_path=f"{root_name}/.blade",
+                required=require_solution_snapshot,
             )
-            try:
-                with zf.open(zinfo, "w") as dest:
-                    while True:
-                        block = src.read(read_chunk)
-                        if not block:
-                            break
-                        dest.write(block)
-                        chunk = buf.drain()
-                        if chunk:
-                            yield chunk
-            finally:
-                src.close()
-            chunk = buf.drain()
-            if chunk:
-                yield chunk
+        )
+    if skill_snapshot_root is not None:
+        export_roots.append(
+            _SessionExportRoot(
+                source=skill_snapshot_root,
+                archive_path=f"{root_name}/{_ARCHIVED_SKILL_SNAPSHOT_DIR}",
+                required=require_solution_snapshot,
+            )
+        )
+
+    # 在开始流式输出前先验证完整目录树，避免返回只有工作区数据、但缺少运行快照的半截 ZIP。
+    files_by_root = [
+        (export_root, _collect_session_export_files(export_root))
+        for export_root in export_roots
+    ]
+    explicit_sources = tuple(root.source.resolve() for root in export_roots[1:])
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for export_root, file_paths in files_by_root:
+            source_root = export_root.source
+            for file_path in file_paths:
+                try:
+                    resolved_file = file_path.resolve(strict=False)
+                except OSError as exc:
+                    if export_root.required:
+                        raise RuntimeError(
+                            f"会话运行快照无法读取：{file_path}"
+                        ) from exc
+                    continue
+                if export_root is export_roots[0] and any(
+                    resolved_file.is_relative_to(explicit_source)
+                    for explicit_source in explicit_sources
+                ):
+                    continue
+                rel = file_path.relative_to(source_root)
+                try:
+                    src = file_path.open("rb")
+                except OSError as exc:
+                    if export_root.required:
+                        raise RuntimeError(
+                            f"会话运行快照文件无法读取：{file_path}"
+                        ) from exc
+                    # 文件在打包期间被会话改动删除/锁定——跳过，导出不应整体失败
+                    continue
+                try:
+                    zinfo = zipfile.ZipInfo.from_file(
+                        file_path,
+                        f"{export_root.archive_path}/{rel}",
+                    )
+                    zinfo.compress_type = (
+                        zipfile.ZIP_STORED
+                        if file_path.suffix.lower() in _STORED_EXTENSIONS
+                        else zipfile.ZIP_DEFLATED
+                    )
+                    with zf.open(zinfo, "w") as dest:
+                        while True:
+                            block = src.read(read_chunk)
+                            if not block:
+                                break
+                            dest.write(block)
+                            chunk = buf.drain()
+                            if chunk:
+                                yield chunk
+                except OSError as exc:
+                    if export_root.required:
+                        raise RuntimeError(
+                            f"会话运行快照文件无法完整导出：{file_path}"
+                        ) from exc
+                    raise
+                finally:
+                    src.close()
+                chunk = buf.drain()
+                if chunk:
+                    yield chunk
 
         zf.writestr(
             f"{root_name}/session_metadata.json",
@@ -110,7 +267,13 @@ def _iter_session_export_zip(
 
 def build_session_export_response(engine, session_id: str) -> StreamingResponse:
     session_root = engine.get_session_sandbox(session_id).parent
+    session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
     session_info = engine.get_session(session_id)
+    solution_snapshot = (
+        engine.get_session_solution_snapshot(session_id)
+        if getattr(session_info, "solution_identity", None) is not None
+        else None
+    )
     root_name = session_id
 
     metadata: dict[str, Any] = {}
@@ -124,12 +287,22 @@ def build_session_export_response(engine, session_id: str) -> StreamingResponse:
     safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
     utf8_name = urllib.parse.quote(raw_name + ".zip")
     return StreamingResponse(
-        _iter_session_export_zip(session_root, root_name, metadata),
+        _iter_session_export_zip(
+            session_root,
+            root_name,
+            metadata,
+            session_metadata_root=session_metadata_root,
+            skill_snapshot_root=(
+                solution_snapshot.skill_snapshot_root
+                if solution_snapshot is not None
+                else engine.session_manager.sandbox_skill_root(session_id)
+            ),
+            require_solution_snapshot=solution_snapshot is not None,
+        ),
         media_type="application/zip",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="{safe_name}"; '
-                f"filename*=UTF-8''{utf8_name}"
+                f"attachment; filename=\"{safe_name}\"; filename*=UTF-8''{utf8_name}"
             ),
         },
     )
@@ -164,6 +337,8 @@ def import_session_archive(
     name: str,
     user_id: str,
     solution_id: str | None = None,
+    solution_snapshot: CreateFromSessionSnapshot | None = None,
+    solution_snapshot_biz_role_id: str | None = None,
 ) -> dict[str, str]:
     content = file.file.read()
     try:
@@ -177,6 +352,8 @@ def import_session_archive(
             name=name,
             user_id=user_id,
             solution_id=solution_id,
+            solution_snapshot=solution_snapshot,
+            solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
         )
     except Exception:
         zf.close()
@@ -190,6 +367,8 @@ def import_session_zip(
     user_id: str,
     name: str | None = None,
     solution_id: str | None = None,
+    solution_snapshot: CreateFromSessionSnapshot | None = None,
+    solution_snapshot_biz_role_id: str | None = None,
 ) -> dict[str, str]:
     try:
         zf = zipfile.ZipFile(zip_path)
@@ -202,6 +381,8 @@ def import_session_zip(
             name=name,
             user_id=user_id,
             solution_id=solution_id,
+            solution_snapshot=solution_snapshot,
+            solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
         )
     except Exception:
         zf.close()
@@ -215,7 +396,11 @@ def _import_session_zip_file(
     name: str | None,
     user_id: str,
     solution_id: str | None = None,
+    solution_snapshot: CreateFromSessionSnapshot | None = None,
+    solution_snapshot_biz_role_id: str | None = None,
 ) -> dict[str, str]:
+    if solution_id is not None and solution_snapshot is not None:
+        raise HTTPException(422, "导入时不能同时指定正式 Solution 和会话快照")
     all_names = zf.namelist()
     top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
     strip_prefix = list(top_dirs)[0] + "/" if len(top_dirs) == 1 else ""
@@ -229,38 +414,117 @@ def _import_session_zip_file(
             pass
 
     metadata_solution_id = metadata.get("solution_id")
-    imported_solution_id = solution_id or (
-        metadata_solution_id if isinstance(metadata_solution_id, str) else None
+    setup_snapshot = _read_zip_json(
+        zf,
+        f"{strip_prefix}.blade/session-setup.json",
+    )
+    archived_identity = _archived_solution_identity(setup_snapshot)
+    imported_solution_id = (
+        solution_snapshot.solution_identity.solution_id
+        if solution_snapshot is not None
+        else solution_id
+    ) or (
+        metadata_solution_id
+        if isinstance(metadata_solution_id, str)
+        else (archived_identity.solution_id if archived_identity is not None else None)
     )
     metadata_biz_role_id = metadata.get("biz_role_id")
+    archived_solution_marker = (setup_snapshot or {}).get("snapshot_manifest_id")
+    archive_has_solution = (
+        imported_solution_id is not None
+        or archived_identity is not None
+        or (
+            isinstance((setup_snapshot or {}).get("solution_ref"), dict)
+            or (
+                isinstance(archived_solution_marker, str)
+                and bool(archived_solution_marker.strip())
+            )
+        )
+    )
     imported_biz_role_id = (
-        metadata_biz_role_id
-        if isinstance(metadata_biz_role_id, str)
-        and imported_solution_id is not None
-        and (solution_id is None or solution_id == metadata_solution_id)
-        else None
+        solution_snapshot_biz_role_id
+        if solution_snapshot
+        else (
+            metadata_biz_role_id
+            if isinstance(metadata_biz_role_id, str)
+            and archive_has_solution
+            and _should_preserve_archived_biz_role(
+                solution_id,
+                metadata_solution_id,
+                setup_snapshot,
+            )
+            else None
+        )
     )
     template_id = None if imported_solution_id else metadata.get("template_id")
     metadata_intent = metadata.get("intent")
     imported_name = name if name is not None else metadata_intent
-    session_id = engine.create_session(
-        imported_name if isinstance(imported_name, str) else "",
-        user_id=user_id,
-        template_id=template_id,
-        solution_id=imported_solution_id,
-        biz_role_id=imported_biz_role_id,
-    )
+    with tempfile.TemporaryDirectory(prefix="blade-imported-solution-") as temp_dir:
+        snapshot_dir = Path(temp_dir) / "session-solution"
+        archived_skill_snapshot_dir = Path(temp_dir) / "session-skills"
+        _extract_zip_dir(
+            zf,
+            f"{strip_prefix}.blade/session-solution/",
+            snapshot_dir,
+        )
+        _extract_zip_dir(
+            zf,
+            f"{strip_prefix}{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",
+            archived_skill_snapshot_dir,
+        )
+        archived_solution = _load_archived_session_solution(
+            engine,
+            imported_solution_id,
+            snapshot_dir,
+            setup_snapshot,
+            enabled=solution_id is None and solution_snapshot is None,
+        )
+        archived_solution_input = _build_archived_session_input(
+            archived_solution,
+            imported_solution_id,
+            setup_snapshot,
+            archived_skill_snapshot_dir,
+        )
+        restored_solution_input = solution_snapshot or archived_solution_input
+        session_id = engine.create_session(
+            imported_name if isinstance(imported_name, str) else "",
+            user_id=user_id,
+            template_id=template_id,
+            solution_id=(
+                imported_solution_id if restored_solution_input is None else None
+            ),
+            biz_role_id=imported_biz_role_id,
+            solution_input=restored_solution_input,
+            defer_solution_init=restored_solution_input is not None,
+        )
 
     session_root = engine.get_session_sandbox(session_id).parent.resolve()
     session_root.mkdir(parents=True, exist_ok=True)
 
     try:
         for member in all_names:
-            rel = member[len(strip_prefix):] if strip_prefix and member.startswith(strip_prefix) else member
+            rel = (
+                member[len(strip_prefix) :]
+                if strip_prefix and member.startswith(strip_prefix)
+                else member
+            )
             rel = rel.replace("\\", "/")
             if not rel or rel.endswith("/"):
                 continue
             if rel == "session_metadata.json":
+                continue
+            if rel == _ARCHIVED_SKILL_SNAPSHOT_DIR or rel.startswith(
+                f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/"
+            ):
+                continue
+            if (
+                solution_id is not None
+                or solution_snapshot is not None
+                or archived_solution_input is not None
+            ) and (
+                rel == ".blade/session-setup.json"
+                or rel.startswith(".blade/session-solution/")
+            ):
                 continue
             if _EXPORT_IGNORED_DIRS.intersection(Path(rel).parts):
                 continue
@@ -276,6 +540,224 @@ def _import_session_zip_file(
     return {"session_id": session_id}
 
 
+def _should_preserve_archived_biz_role(
+    requested_solution_id: str | None,
+    metadata_solution_id: object,
+    setup_snapshot: dict[str, Any] | None,
+) -> bool:
+    if requested_solution_id is None:
+        return True
+    try:
+        requested_ref = solution_ref_from_external_id(
+            requested_solution_id,
+            builtin_names=BUILTIN_SOLUTION_IDS,
+        )
+    except SolutionRefError:
+        return False
+    identity = _archived_solution_identity(setup_snapshot)
+    if identity is not None:
+        return identity.source_ref == requested_ref
+    archived_solution_id = (
+        metadata_solution_id if isinstance(metadata_solution_id, str) else None
+    )
+    return (
+        _resolve_archived_solution_ref(
+            archived_solution_id,
+            setup_snapshot,
+        )
+        == requested_ref
+    )
+
+
+def _read_zip_json(zf: zipfile.ZipFile, name: str) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(zf.read(name).decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _extract_zip_dir(zf: zipfile.ZipFile, prefix: str, target_dir: Path) -> None:
+    for member in zf.namelist():
+        if not member.startswith(prefix):
+            continue
+        rel = member[len(prefix) :].replace("\\", "/")
+        if not rel or rel.endswith("/"):
+            continue
+        target = _resolve_import_target(target_dir, rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(member) as src, target.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def _load_archived_session_solution(
+    engine,
+    solution_id: str | None,
+    snapshot_dir: Path,
+    setup_snapshot: dict[str, Any] | None,
+    *,
+    enabled: bool = True,
+):
+    if not enabled:
+        return None
+    setup = setup_snapshot or {}
+    identity = _archived_solution_identity(setup_snapshot)
+    ref = (
+        identity.source_ref
+        if identity is not None
+        else _resolve_archived_solution_ref(solution_id, setup)
+    )
+    if not snapshot_dir.is_dir():
+        if isinstance(ref, BuiltinSolutionRef):
+            return engine.solution_registry.get(ref.name)
+        if _archived_solution_requires_snapshot(solution_id, setup_snapshot):
+            raise HTTPException(
+                400,
+                "归档声明了非内置 Solution，但缺少 Solution 快照，无法原样恢复。"
+                "请从原会话重新导出，或在会话导入时选择 Hub 最新方案。",
+            )
+        return None
+    registry_id = setup.get("solution_registry_id")
+    normalized_registry_id = (
+        registry_id.strip()
+        if isinstance(registry_id, str) and registry_id.strip()
+        else None
+    )
+    snapshot_manifest_id = setup.get("snapshot_manifest_id")
+    package_name = (
+        identity.solution_id
+        if identity is not None
+        else (
+            ref.name
+            if isinstance(ref, HubSolutionRef)
+            else (
+                snapshot_manifest_id.strip()
+                if isinstance(snapshot_manifest_id, str)
+                and snapshot_manifest_id.strip()
+                else solution_id
+            )
+        )
+    )
+    if not isinstance(package_name, str) or not package_name:
+        return None
+    if isinstance(ref, HubSolutionRef):
+        normalized_registry_id = solution_ref_manifest_id(ref)
+        if (
+            isinstance(solution_id, str)
+            and "/" not in solution_id
+            and ref.name != solution_id
+        ):
+            raise HTTPException(
+                400,
+                "归档中的 Solution 坐标与方案 ID 不一致",
+            )
+        SessionManager.upgrade_legacy_solution_snapshot_manifest(
+            snapshot_dir,
+            ref,
+            "import",
+        )
+    return engine.load_solution_snapshot(
+        package_name,
+        snapshot_dir,
+        registry_id=normalized_registry_id,
+        validate_imported_skills=False,
+    )
+
+
+def _archived_solution_requires_snapshot(
+    solution_id: str | None,
+    setup_snapshot: dict[str, Any] | None,
+) -> bool:
+    identity = _archived_solution_identity(setup_snapshot)
+    if identity is not None:
+        return not isinstance(identity.source_ref, BuiltinSolutionRef)
+    source_ref = _resolve_archived_solution_ref(solution_id, setup_snapshot)
+    if source_ref is not None:
+        return not isinstance(source_ref, BuiltinSolutionRef)
+    marker = (setup_snapshot or {}).get("snapshot_manifest_id")
+    if isinstance(marker, str) and marker.strip():
+        return True
+    return bool(solution_id and solution_id.strip() not in BUILTIN_SOLUTION_IDS)
+
+
+def _build_archived_session_input(
+    archived_solution: Any | None,
+    archived_solution_id: str | None,
+    setup_snapshot: dict[str, Any] | None,
+    archived_skill_snapshot_dir: Path,
+) -> CreateFromSessionSnapshot | None:
+    if archived_solution is None:
+        return None
+    if not archived_skill_snapshot_dir.is_dir():
+        raise HTTPException(
+            400,
+            "归档缺少会话 Skill 快照，无法原样恢复。"
+            "请从原会话重新导出，或在导入时选择 Hub 最新方案。",
+        )
+    identity = _archived_solution_identity(setup_snapshot)
+    if identity is None:
+        source_ref = _resolve_archived_solution_ref(
+            archived_solution_id,
+            setup_snapshot,
+        )
+        identity = (
+            SessionSolutionIdentity.from_source_ref(source_ref)
+            if source_ref is not None
+            else SessionSolutionIdentity.from_snapshot(archived_solution.id)
+        )
+    try:
+        return CreateFromSessionSnapshot(
+            solution=archived_solution,
+            solution_identity=identity,
+            skill_snapshot_root=archived_skill_snapshot_dir,
+        )
+    except (SolutionRefError, ValueError) as exc:
+        raise HTTPException(400, f"归档中的 Solution 运行快照无效：{exc}") from exc
+
+
+def _resolve_archived_solution_ref(
+    solution_id: str | None,
+    setup_snapshot: dict[str, Any] | None,
+) -> SolutionRef | None:
+    setup = setup_snapshot or {}
+    identity = _archived_solution_identity(setup_snapshot)
+    if identity is not None:
+        return identity.source_ref
+    ref = None
+    raw_ref = setup.get("solution_ref")
+    if isinstance(raw_ref, dict):
+        try:
+            ref = solution_ref_from_dict(raw_ref)
+        except SolutionRefError as exc:
+            raise HTTPException(400, f"归档包含非法 SolutionRef: {exc}") from exc
+    registry_id = setup.get("solution_registry_id")
+    normalized_registry_id = (
+        registry_id.strip()
+        if isinstance(registry_id, str) and registry_id.strip()
+        else None
+    )
+    if ref is None and normalized_registry_id is not None:
+        try:
+            ref = hub_solution_ref_from_id(normalized_registry_id)
+        except SolutionRefError as exc:
+            raise HTTPException(400, f"归档包含非法 Solution 坐标: {exc}") from exc
+    if ref is None and solution_id in BUILTIN_SOLUTION_IDS:
+        ref = BuiltinSolutionRef(name=solution_id)
+    return ref
+
+
+def _archived_solution_identity(
+    setup_snapshot: dict[str, Any] | None,
+) -> SessionSolutionIdentity | None:
+    raw_identity = (setup_snapshot or {}).get("solution_identity")
+    if not isinstance(raw_identity, dict):
+        return None
+    try:
+        return session_solution_identity_from_dict(raw_identity)
+    except SolutionRefError as exc:
+        raise HTTPException(400, f"归档包含非法 Solution 身份: {exc}") from exc
+
+
 def _zip_strip_prefix(zf: zipfile.ZipFile) -> str:
     all_names = zf.namelist()
     top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
@@ -285,7 +767,7 @@ def _zip_strip_prefix(zf: zipfile.ZipFile) -> str:
 
 
 def _zip_rel(name: str, prefix: str) -> str:
-    rel = name[len(prefix):] if prefix and name.startswith(prefix) else name
+    rel = name[len(prefix) :] if prefix and name.startswith(prefix) else name
     return rel.replace("\\", "/")
 
 
@@ -373,7 +855,7 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
         if skill_name:
             idx = rel.find("workspace/.agents/skills/")
             skill_path = (
-                rel[idx + len("workspace/.agents/skills/"):].rsplit("/SKILL.md", 1)[0]
+                rel[idx + len("workspace/.agents/skills/") :].rsplit("/SKILL.md", 1)[0]
                 if idx >= 0
                 else ""
             )
@@ -387,7 +869,9 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
     return skills
 
 
-def _extract_scenario_from_zip(zf: zipfile.ZipFile, prefix: str) -> dict[str, Any] | None:
+def _extract_scenario_from_zip(
+    zf: zipfile.ZipFile, prefix: str
+) -> dict[str, Any] | None:
     for name in zf.namelist():
         rel = _zip_rel(name, prefix)
         if rel.endswith("workspace/.agent/scenario/config.json"):

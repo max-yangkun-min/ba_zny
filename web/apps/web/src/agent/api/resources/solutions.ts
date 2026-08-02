@@ -1,6 +1,11 @@
 import type { BizRole, Solution } from "../../types/solution"
 import type { BladeClient } from "@blade-hq/agent-client"
-import type { ExistingSolutionRef, PreparedSolution, TextFile } from "@blade-hq/agent-client"
+import type {
+  ExistingSolutionRef,
+  PreparedSolution,
+  PublishedSolutionRef,
+  TextFile,
+} from "@blade-hq/agent-client"
 
 export type ExportedSolutionFile = {
   blob: Blob
@@ -28,18 +33,43 @@ export class SolutionsResource {
   }
 
   async ensureFromRegistry(registryId: string): Promise<ExistingSolutionRef> {
-    const payload = await this.client.json<{ solution_id?: string; solutionId?: string }>(
+    const payload = await this.client.json<{
+      solution_id?: string
+      solutionId?: string
+      registry_id?: string
+    }>(
       "POST",
       "/api/solutions/ensure-from-registry",
       { registry_id: registryId },
     )
-    return { kind: "existing", solutionId: payload.solutionId ?? payload.solution_id ?? "" }
+    return {
+      kind: "existing",
+      solutionId: payload.registry_id ?? registryId,
+    }
   }
 
   fetchSolutionFile(solutionId: string, filePath: string): Promise<string> {
     return this.client.text(
       "GET",
       `/api/solutions/${encodeURIComponent(solutionId)}/files/${encodeURIComponent(filePath)}`,
+    )
+  }
+
+  fetchLatestSolutionFile(
+    solutionRef: PublishedSolutionRef,
+    filePath: string,
+  ): Promise<string> {
+    return this.client.textFromInit("/api/solutions/latest-file", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ solution_ref: solutionRef, file_path: filePath }),
+    })
+  }
+
+  fetchSessionSolutionFile(sessionId: string, filePath: string): Promise<string> {
+    return this.client.text(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/solution-files/${encodeURIComponent(filePath)}`,
     )
   }
 

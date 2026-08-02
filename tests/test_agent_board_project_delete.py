@@ -1103,7 +1103,7 @@ def test_list_factory_drafts_excludes_linked_headless_and_other_users(
         session_id="general-chat",
         intent="普通聊天",
         user_id="u1",
-        solution_id="general-chat",
+        solution_id="general_chat",
         biz_role_id="default",
         is_persistent=True,
     )

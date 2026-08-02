@@ -961,10 +961,13 @@ async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
 
     session_manager = _RecordingSessionManager(tmp_path)
-    session_manager.index._session_info.solution_id = "custom_solution"
+    # SDK temporary uploads are snapshot-only and intentionally have no
+    # persisted formal SolutionRef / solution_id.
+    session_manager.index._session_info.solution_id = None
     session_manager.index._session_info.template_id = None
     solution = SimpleNamespace(
         id="custom_solution",
+        ref=None,
         skill_tools_enabled=False,
         compiled_template=None,
         role=lambda _role_id: SimpleNamespace(compiled_template=None),
@@ -979,9 +982,11 @@ async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
         skill_registry=_RecordingSkillRegistry(),
         memory_store=_RecordingMemoryStore(),
         solution_registry=SimpleNamespace(
-            get=lambda _solution_id: solution,
-            get_or_load_from_session=lambda _solution_id, **kwargs: solution,
+            get=lambda _solution_id: (_ for _ in ()).throw(
+                AssertionError("temporary upload must use its session snapshot")
+            ),
         ),
+        session_solution_resolver=lambda _session_id: solution,
     )
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))

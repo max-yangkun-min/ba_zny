@@ -17,13 +17,30 @@ from .. import db
 from ..db_models import LlmCallMetric, LlmPayload
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
-from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from ..solutions.constants import BUILTIN_SOLUTION_IDS, GENERAL_CHAT_SOLUTION_ID
+from ..solutions import (
+    BuiltinSolutionRef,
+    SessionSolutionIdentity,
+    SessionSolutionFilter,
+    SolutionRef,
+    SolutionManifestIdFilter,
+    SolutionSourceFilter,
+    session_solution_identity_json_prefix,
+    session_solution_identity_to_json,
+    solution_ref_from_external_id,
+)
 from . import _index_serialization, _index_title
 from ._index_migrations import (
     ensure_sqlite_legacy_columns,
     migrate_legacy_session_top_levels,
+    migrate_session_solution_identities,
 )
-from ._index_models import SessionExtraInfo, SessionInfo, SessionShareInfo, SessionStatus
+from ._index_models import (
+    SessionExtraInfo,
+    SessionInfo,
+    SessionShareInfo,
+    SessionStatus,
+)
 from ._index_serialization import (
     clean_optional as _clean_optional,
     dump_session_env as _dump_session_env,
@@ -50,6 +67,7 @@ _SELECT_COLUMNS = (
     SessionRow.plan_summary,
     SessionRow.user_id,
     SessionRow.solution_id,
+    SessionRow.solution_identity_json,
     SessionRow.biz_role_id,
     SessionRow.template_id,
     SessionRow.model,
@@ -107,6 +125,16 @@ class SessionIndex:
     ) -> None:
         self._legacy_checker = checker
 
+    def migrate_solution_identities(
+        self,
+        resolver: Callable[[str, str | None], SessionSolutionIdentity | None],
+    ) -> None:
+        migrate_session_solution_identities(
+            lock=self._lock,
+            sessionmaker=self._sessionmaker,
+            resolver=resolver,
+        )
+
     # ------------------------------------------------------------------
     # SQLite 存量库补列 / 数据迁移（PG 空库不需要，由 Alembic 全量建表）
     # ------------------------------------------------------------------
@@ -132,7 +160,9 @@ class SessionIndex:
             if not isinstance(extra, dict):
                 continue
             for task_id in sorted(_extract_task_ids(extra)):
-                index_rows.append((task_id, str(session_id), str(created_at), str(updated_at)))
+                index_rows.append(
+                    (task_id, str(session_id), str(created_at), str(updated_at))
+                )
         if index_rows:
             conn.exec_driver_sql(
                 "INSERT OR IGNORE INTO session_extra_task_index "
@@ -150,6 +180,8 @@ class SessionIndex:
         intent: str,
         user_id: str | None = None,
         solution_id: str | None = None,
+        solution_ref: SolutionRef | None = None,
+        solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None = None,
         template_id: str | None = None,
         model: str | None = None,
@@ -166,32 +198,53 @@ class SessionIndex:
         now = _now()
         now_str = now.isoformat()
         solution_id = _clean_optional(solution_id)
+        if solution_identity is not None and (
+            solution_ref is not None or solution_id is not None
+        ):
+            raise ValueError(
+                "solution_identity cannot be combined with legacy Solution arguments"
+            )
+        if solution_ref is not None and solution_id is not None:
+            raise ValueError("solution_ref and solution_id are mutually exclusive")
+        if solution_id is not None:
+            solution_ref = solution_ref_from_external_id(
+                solution_id,
+                builtin_names=BUILTIN_SOLUTION_IDS,
+            )
+            solution_id = None
+        if solution_identity is None and solution_ref is not None:
+            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
         biz_role_id = _clean_optional(biz_role_id)
         template_id = _clean_optional(template_id)
         if template_id is not None:
             template_id = coerce_template_id(template_id).value
-        if solution_id == TemplateId.DEFAULT.value:
-            solution_id = GENERAL_CHAT_SOLUTION_ID
-        if template_id == TemplateId.DEFAULT.value and solution_id in (
+        logical_solution_id = (
+            solution_identity.solution_id if solution_identity is not None else None
+        )
+        if template_id == TemplateId.DEFAULT.value and logical_solution_id in (
             None,
             GENERAL_CHAT_SOLUTION_ID,
         ):
-            solution_id = GENERAL_CHAT_SOLUTION_ID
+            solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
+            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
+            logical_solution_id = GENERAL_CHAT_SOLUTION_ID
             template_id = None
-        if solution_id is None and template_id is None:
-            solution_id = GENERAL_CHAT_SOLUTION_ID
-        if solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
+        if solution_identity is None and template_id is None:
+            solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
+            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
+            logical_solution_id = GENERAL_CHAT_SOLUTION_ID
+        if logical_solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
             biz_role_id = "default"
-        if solution_id and template_id:
-            raise ValueError("solution_id and template_id are mutually exclusive")
+        if solution_identity is not None and template_id:
+            raise ValueError("solution_identity and template_id are mutually exclusive")
         if (
-            solution_id
-            and solution_id != GENERAL_CHAT_SOLUTION_ID
+            logical_solution_id
+            and logical_solution_id != GENERAL_CHAT_SOLUTION_ID
             and primary_skill_id is not None
         ):
-            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
-        if biz_role_id and not solution_id:
-            raise ValueError("biz_role_id requires solution_id")
+            raise ValueError("solution_ref and primary_skill_id are mutually exclusive")
+        if biz_role_id and solution_identity is None:
+            raise ValueError("biz_role_id requires solution_identity")
         workspace_id = _clean_optional(workspace_id)
         workspace_path = _clean_optional(workspace_path)
         disable_tools_json = json.dumps(
@@ -208,7 +261,12 @@ class SessionIndex:
                     created_at=now_str,
                     updated_at=now_str,
                     user_id=user_id,
-                    solution_id=solution_id,
+                    solution_id=None,
+                    solution_identity_json=(
+                        session_solution_identity_to_json(solution_identity)
+                        if solution_identity is not None
+                        else None
+                    ),
                     biz_role_id=biz_role_id,
                     template_id=template_id,
                     model=model,
@@ -231,7 +289,7 @@ class SessionIndex:
             created_at=now,
             updated_at=now,
             user_id=user_id,
-            solution_id=solution_id,
+            solution_identity=solution_identity,
             biz_role_id=biz_role_id,
             template_id=template_id,
             model=model,
@@ -244,18 +302,21 @@ class SessionIndex:
             workspace_id=workspace_id,
             workspace_path=workspace_path,
             disable_tools=tuple(
-                str(item).strip()
-                for item in (disable_tools or [])
-                if str(item).strip()
+                str(item).strip() for item in (disable_tools or []) if str(item).strip()
             ),
         )
 
-    def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
+    def update_session_env(
+        self, session_id: str, session_env: dict[str, str]
+    ) -> SessionInfo | None:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.id == session_id)
-                .values(session_env=_dump_session_env(session_env), updated_at=_now().isoformat())
+                .values(
+                    session_env=_dump_session_env(session_env),
+                    updated_at=_now().isoformat(),
+                )
             )
             s.commit()
         if db.rowcount(result) == 0:
@@ -292,7 +353,11 @@ class SessionIndex:
         if plan_summary is not None:
             values["plan_summary"] = plan_summary
         with self._lock, self._sessionmaker() as s:
-            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(**values))
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(**values)
+            )
             s.commit()
 
     def update_template_id(self, session_id: str, template_id: str) -> None:
@@ -353,7 +418,8 @@ class SessionIndex:
         self,
         session_id: str,
         *,
-        solution_id: str | None,
+        solution_ref: SolutionRef | None = None,
+        solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None,
         template_id: str | None = None,
     ) -> None:
@@ -362,15 +428,25 @@ class SessionIndex:
         solution_id 和 template_id 互斥：传 solution_id 就要把 template_id
         置空。biz_role_id 跟着 solution 走，独立传也允许。
         """
-        if solution_id is not None and template_id is not None:
-            raise ValueError("solution_id and template_id are mutually exclusive")
+        if solution_identity is not None and solution_ref is not None:
+            raise ValueError(
+                "solution_identity cannot be combined with legacy Solution arguments"
+            )
+        if solution_ref is not None and template_id is not None:
+            raise ValueError("solution_ref and template_id are mutually exclusive")
+        if solution_identity is None and solution_ref is not None:
+            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
         clean_template_id = _clean_optional(template_id)
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.id == session_id)
                 .values(
-                    solution_id=_clean_optional(solution_id),
+                    solution_identity_json=(
+                        session_solution_identity_to_json(solution_identity)
+                        if solution_identity is not None
+                        else None
+                    ),
                     biz_role_id=_clean_optional(biz_role_id),
                     template_id=sa.func.coalesce(
                         sa.literal(clean_template_id), SessionRow.template_id
@@ -400,7 +476,9 @@ class SessionIndex:
     def set_example(self, session_id: str, is_example: bool) -> SessionInfo | None:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
-                sa.update(SessionRow).where(SessionRow.id == session_id).values(is_example=is_example)
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(is_example=is_example)
             )
             s.commit()
         if db.rowcount(result) == 0:
@@ -458,7 +536,10 @@ class SessionIndex:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
                 sa.update(SessionRow)
-                .where(SessionRow.id == session_id, SessionRow.bound_skill_id == expected_skill_id)
+                .where(
+                    SessionRow.id == session_id,
+                    SessionRow.bound_skill_id == expected_skill_id,
+                )
                 .values(bound_skill_id=None, intent=previous_intent, updated_at=now_str)
             )
             s.commit()
@@ -475,19 +556,44 @@ class SessionIndex:
             row = s.execute(
                 sa.select(*_SELECT_COLUMNS).where(SessionRow.id == session_id)
             ).first()
-        return None if row is None else _row_to_info(row, legacy_checker=self._legacy_checker)
+        return (
+            None
+            if row is None
+            else _row_to_info(row, legacy_checker=self._legacy_checker)
+        )
 
     @staticmethod
     def _build_filters(
         user_id: str | None = None,
         template_id_prefix: str | None = None,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> list[Any]:
         conditions: list[Any] = []
         if user_id is not None:
             conditions.append(SessionRow.user_id == user_id)
-        if solution_id is not None:
-            conditions.append(SessionRow.solution_id == solution_id)
+        if isinstance(solution_filter, SolutionSourceFilter):
+            source_identity = SessionSolutionIdentity.from_source_ref(
+                solution_filter.source_ref
+            )
+            conditions.append(
+                SessionRow.solution_identity_json
+                == session_solution_identity_to_json(source_identity)
+            )
+        elif isinstance(solution_filter, SolutionManifestIdFilter):
+            # The codec sorts keys, so every persisted identity starts with its
+            # manifest ID. This portable TEXT prefix query matches both formal
+            # sources and temporary snapshots without inferring source from '/'.
+            identity_prefix = session_solution_identity_json_prefix(
+                solution_filter.solution_id
+            )
+            conditions.append(
+                sa.func.substr(
+                    SessionRow.solution_identity_json,
+                    1,
+                    len(identity_prefix),
+                )
+                == identity_prefix
+            )
         normalized_prefix = normalize_template_prefix(template_id_prefix)
         if normalized_prefix is not None:
             escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
@@ -495,10 +601,15 @@ class SessionIndex:
                 conditions.append(
                     sa.or_(
                         SessionRow.template_id.like(escaped_prefix, escape="\\"),
-                        SessionRow.solution_id == normalized_prefix,
-                        SessionRow.solution_id == GENERAL_CHAT_SOLUTION_ID,
+                        SessionRow.solution_identity_json
+                        == session_solution_identity_to_json(
+                            SessionSolutionIdentity.from_source_ref(
+                                BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
+                            )
+                        ),
                         sa.and_(
-                            SessionRow.template_id.is_(None), SessionRow.solution_id.is_(None)
+                            SessionRow.template_id.is_(None),
+                            SessionRow.solution_identity_json.is_(None),
                         ),
                     )
                 )
@@ -506,11 +617,18 @@ class SessionIndex:
                 conditions.append(
                     sa.or_(
                         SessionRow.template_id.like(escaped_prefix, escape="\\"),
-                        SessionRow.solution_id == normalized_prefix,
+                        SessionRow.solution_identity_json
+                        == session_solution_identity_to_json(
+                            SessionSolutionIdentity.from_source_ref(
+                                BuiltinSolutionRef(TemplateId.SKILL_EDITOR.value)
+                            )
+                        ),
                     )
                 )
             else:
-                conditions.append(SessionRow.template_id.like(escaped_prefix, escape="\\"))
+                conditions.append(
+                    SessionRow.template_id.like(escaped_prefix, escape="\\")
+                )
         return conditions
 
     def list(
@@ -519,14 +637,18 @@ class SessionIndex:
         template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> list[SessionInfo]:
-        conditions = self._build_filters(user_id, template_id_prefix, solution_id=solution_id)
+        conditions = self._build_filters(
+            user_id, template_id_prefix, solution_filter=solution_filter
+        )
         stmt = sa.select(*_SELECT_COLUMNS)
         if conditions:
             stmt = stmt.where(sa.and_(*conditions))
         stmt = stmt.order_by(
-            SessionRow.is_pinned.desc(), SessionRow.pinned_at.desc(), SessionRow.created_at.desc()
+            SessionRow.is_pinned.desc(),
+            SessionRow.pinned_at.desc(),
+            SessionRow.created_at.desc(),
         )
         if limit is not None:
             stmt = stmt.limit(limit).offset(offset)
@@ -538,9 +660,11 @@ class SessionIndex:
         self,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> int:
-        conditions = self._build_filters(user_id, template_id_prefix, solution_id=solution_id)
+        conditions = self._build_filters(
+            user_id, template_id_prefix, solution_filter=solution_filter
+        )
         stmt = sa.select(sa.func.count()).select_from(SessionRow)
         if conditions:
             stmt = stmt.where(sa.and_(*conditions))
@@ -552,12 +676,12 @@ class SessionIndex:
         self,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
-        solution_id: str | None = None,
+        solution_filter: SessionSolutionFilter | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
-            solution_id=solution_id,
+            solution_filter=solution_filter,
         )
 
     def list_resumable(self) -> list[SessionInfo]:
@@ -596,7 +720,8 @@ class SessionIndex:
         with self._lock, self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(SessionRow.id).where(
-                    SessionRow.is_pinned.is_(False), SessionRow.updated_at < cutoff.isoformat()
+                    SessionRow.is_pinned.is_(False),
+                    SessionRow.updated_at < cutoff.isoformat(),
                 )
             ).all()
         return [str(row[0]) for row in rows]
@@ -621,7 +746,11 @@ class SessionIndex:
 
     def mark_headless(self, session_id: str) -> None:
         with self._lock, self._sessionmaker() as s:
-            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(is_headless=True))
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(is_headless=True)
+            )
             s.commit()
 
     def create_share(
@@ -632,9 +761,7 @@ class SessionIndex:
     ) -> str:
         now = _now()
         expires_at = (
-            now + timedelta(seconds=ttl_seconds)
-            if ttl_seconds is not None
-            else None
+            now + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
         )
         created_at_str = now.isoformat()
         expires_at_str = expires_at.isoformat() if expires_at is not None else None
@@ -731,7 +858,10 @@ class SessionIndex:
             )
             stmt = stmt.on_conflict_do_update(
                 index_elements=["session_id"],
-                set_={"extra_json": stmt.excluded.extra_json, "updated_at": stmt.excluded.updated_at},
+                set_={
+                    "extra_json": stmt.excluded.extra_json,
+                    "updated_at": stmt.excluded.updated_at,
+                },
             )
             s.execute(stmt)
             s.execute(
@@ -833,7 +963,9 @@ class SessionIndex:
             row = s.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.id == session_id)
-                .values(last_sequence=SessionRow.last_sequence + self._SEQUENCE_BLOCK_SIZE)
+                .values(
+                    last_sequence=SessionRow.last_sequence + self._SEQUENCE_BLOCK_SIZE
+                )
                 .returning(SessionRow.last_sequence)
             ).first()
             if row is None:
@@ -852,7 +984,9 @@ class SessionIndex:
                 return block[0] - 1
             with self._sessionmaker() as s:
                 row = s.execute(
-                    sa.select(SessionRow.last_sequence).where(SessionRow.id == session_id)
+                    sa.select(SessionRow.last_sequence).where(
+                        SessionRow.id == session_id
+                    )
                 ).first()
         if row is None:
             raise KeyError(f"Session '{session_id}' not found")
@@ -863,11 +997,17 @@ class SessionIndex:
             self._sequence_blocks.pop(session_id, None)
             db.lock_session_transaction(s, session_id)
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
-            s.execute(sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id))
-            result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))
-            s.execute(sa.delete(SessionShare).where(SessionShare.session_id == session_id))
             s.execute(
-                sa.delete(SessionExtraInfoRow).where(SessionExtraInfoRow.session_id == session_id)
+                sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)
+            )
+            result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))
+            s.execute(
+                sa.delete(SessionShare).where(SessionShare.session_id == session_id)
+            )
+            s.execute(
+                sa.delete(SessionExtraInfoRow).where(
+                    SessionExtraInfoRow.session_id == session_id
+                )
             )
             s.execute(
                 sa.delete(SessionExtraTaskIndex).where(

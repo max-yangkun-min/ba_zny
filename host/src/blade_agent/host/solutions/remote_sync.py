@@ -1,8 +1,8 @@
-"""按 ``org/name`` 从 blade_hub 下载 solution 包并落到用户态目录(阶段三)。
+"""按 ``org/name`` 从 Blade Hub 下载当次请求使用的 Solution 包。
 
-供 ``/open-solution?id=<org>/<name>`` 用:blade-agent 本地没有该 solution 时,凭
-``X-Service-Token`` 从 blade_hub 拉 zip → 解包到 ``user_solutions_root`` → 由
-``SolutionRegistry`` 热加载注册,然后建会话进对话页。
+供新会话和 ``/open-solution?id=<org>/<name>`` 使用：凭 ``X-Service-Token``
+从 blade_hub 拉取最新 zip → 解包到调用方提供的临时目录 → 加载后绑定到会话。
+调用方不得因本地已有同名目录而跳过下载，也不得把下载结果注册成 BA 全局来源。
 
 - 下载接口:``GET {registry}/api/solutions/{org}/{name}/download``(返回剥单顶层目录、
   剔敏感文件后的 zip);``X-Service-Token`` 头绕过 owner 门禁(服务间调用)。
@@ -20,11 +20,21 @@ from pathlib import Path
 import httpx
 
 from .manifest import SolutionLoadError, load_manifest
+from .ref import (
+    HubSolutionRef,
+    SolutionRefError,
+    hub_solution_ref_from_id,
+    solution_ref_manifest_id,
+)
 from ..skills.registry_url import normalized_registry_url
 
 
 class RemoteSolutionError(RuntimeError):
     """下载 / 解包 / 注册远端 solution 失败。"""
+
+
+class InvalidSolutionRefError(RemoteSolutionError):
+    """调用方提供的正式 Solution 引用不完整或有歧义。"""
 
 
 class RemoteSolutionManifestError(RemoteSolutionError):
@@ -85,17 +95,6 @@ def _service_token() -> str:
     ).strip()
 
 
-def parse_registry_id(registry_id: str) -> tuple[str, str]:
-    """``'blade/smart_bid'`` → ``('blade', 'smart_bid')``。"""
-    parts = [p for p in (registry_id or "").strip().strip("/").split("/") if p]
-    if len(parts) != 2:
-        raise RemoteSolutionError(f"registry_id 必须是 'org/name': {registry_id!r}")
-    for p in parts:
-        if p in ("..", ".") or "\\" in p:
-            raise RemoteSolutionError(f"非法 registry_id: {registry_id!r}")
-    return parts[0], parts[1]
-
-
 def resolve_registry_coord(
     name_or_coord: str,
     *,
@@ -103,42 +102,12 @@ def resolve_registry_coord(
     service_token: str | None = None,
     timeout: float = 10.0,
 ) -> str:
-    """``'org/name'`` 原样返回;只给 ``'name'`` 时到 blade_hub 列表按名反查出 ``'org/name'``。
-
-    让旧式纯路径链接 ``/open-solution/<name>``(无 org)也能定位到 registry 仓库去下载。
-    多个同名取第一个(列表已按确定序返回)。
-    """
-    s = (name_or_coord or "").strip().strip("/")
-    if "/" in s:
-        return s
-    if not s:
-        raise RemoteSolutionError("solution 标识为空")
-    url = (registry_url or normalized_registry_url()).rstrip("/")
-    if not url:
-        raise RemoteSolutionError("BLADE_HUB_URL 未配置,无法按名反查")
-    token = service_token if service_token is not None else _service_token()
-    headers = {"X-Service-Token": token} if token else {}
+    """Validate and normalize an already complete Hub ``org/name`` coordinate."""
+    del registry_url, service_token, timeout
     try:
-        resp = httpx.get(
-            f"{url}/api/solutions",
-            params={"limit": 1000},
-            headers=headers,
-            timeout=timeout,
-            trust_env=False,
-        )
-    except httpx.HTTPError as exc:
-        raise RemoteSolutionError(f"blade_hub 不可达: {exc}") from exc
-    if resp.status_code != 200:
-        raise RemoteSolutionError(f"查询 solution 列表失败 {resp.status_code}")
-    items = (resp.json() or {}).get("solutions", []) or []
-    matches = [
-        str(it.get("id", ""))
-        for it in items
-        if str(it.get("id", "")).rsplit("/", 1)[-1] == s
-    ]
-    if not matches:
-        raise RemoteSolutionError(f"blade_hub 中找不到名为 {s!r} 的 solution")
-    return matches[0]
+        return solution_ref_manifest_id(hub_solution_ref_from_id(name_or_coord))
+    except SolutionRefError as exc:
+        raise InvalidSolutionRefError(str(exc)) from exc
 
 
 def fetch_solution_archive(
@@ -146,10 +115,16 @@ def fetch_solution_archive(
 ) -> bytes:
     """从 blade_hub 下载 solution zip(bytes)。"""
     url = f"{registry_url.rstrip('/')}/api/solutions/{org}/{name}/download"
-    headers = {"X-Service-Token": service_token} if service_token else {}
+    headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
+    if service_token:
+        headers["X-Service-Token"] = service_token
     try:
         resp = httpx.get(
-            url, headers=headers, timeout=timeout, trust_env=False, follow_redirects=True
+            url,
+            headers=headers,
+            timeout=timeout,
+            trust_env=False,
+            follow_redirects=True,
         )
     except httpx.HTTPError as exc:
         raise RemoteSolutionError(f"blade_hub 不可达: {exc}") from exc
@@ -188,18 +163,23 @@ def _unpack_zip(data: bytes, dest: Path) -> None:
 
 
 def download_and_unpack(
-    registry_id: str,
+    registry_id: str | HubSolutionRef,
     *,
     user_solutions_root: Path,
     registry_url: str | None = None,
     service_token: str | None = None,
 ) -> str:
-    """下载 ``org/name`` 的 solution 包 → 解到 ``user_solutions_root/<name>`` →
-    返回其 ``solution.yaml`` 的 id(供注册后 ``get(id)`` 用)。
-
-    调用方在此之后应执行 ``reload_solution_registry()`` 让其生效。
-    """
-    org, name = parse_registry_id(registry_id)
+    """下载 ``org/name`` 并解到调用方提供的单次请求暂存目录。"""
+    try:
+        ref = (
+            registry_id
+            if isinstance(registry_id, HubSolutionRef)
+            else hub_solution_ref_from_id(registry_id)
+        )
+    except SolutionRefError as exc:
+        raise InvalidSolutionRefError(str(exc)) from exc
+    org, name = ref.org, ref.name
+    canonical_id = solution_ref_manifest_id(ref)
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
         raise RemoteSolutionError("BLADE_HUB_URL 未配置,无法下载 solution")
@@ -219,7 +199,9 @@ def download_and_unpack(
     if not (dest / "solution.yaml").is_file():
         shutil.rmtree(dest, ignore_errors=True)
         raise RemoteSolutionManifestError(
-            "下载包缺 solution.yaml", registry_id=registry_id, field="solution.yaml"
+            "下载包缺 solution.yaml",
+            registry_id=canonical_id,
+            field="solution.yaml",
         )
     try:
         manifest = load_manifest(dest)
@@ -227,12 +209,22 @@ def download_and_unpack(
         shutil.rmtree(dest, ignore_errors=True)
         raise RemoteSolutionManifestError(
             strip_package_path(str(exc), dest),
-            registry_id=registry_id,
+            registry_id=canonical_id,
             field=exc.field,
             value=exc.value,
             allowed=exc.allowed,
         ) from exc
-    return manifest.id
+    if manifest.id != canonical_id:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RemoteSolutionManifestError(
+            "solution.yaml 的 id 必须与完整 Hub 坐标一致: "
+            f"期望 {canonical_id!r}, 实际 {manifest.id!r}",
+            registry_id=canonical_id,
+            field="id",
+            value=manifest.id,
+            allowed=(canonical_id,),
+        )
+    return name
 
 
 def strip_package_path(message: str, dest: Path) -> str:

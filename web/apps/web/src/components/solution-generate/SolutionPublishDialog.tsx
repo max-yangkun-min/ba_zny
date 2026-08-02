@@ -44,7 +44,7 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
     // solution_name 是中文/带空格时,默认填它会被后端 400 拒掉,
     // 退到 solution_id(slug 形式)才安全。display name 当作只读上下文展示。
     if (!name && info?.solution_id) {
-      setName(info.solution_id)
+      setName(info.solution_id.split("/").at(-1) ?? "")
     }
   }, [info?.solution_id, name])
 

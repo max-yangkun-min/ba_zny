@@ -6,14 +6,16 @@ import asyncio
 import logging
 import shutil
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import PlainTextResponse
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
@@ -22,11 +24,34 @@ from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.agent_board import PortLeaseExhaustedError
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import TemplateId
-from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from blade_agent.host.solutions.constants import (
+    BUILTIN_SOLUTION_IDS,
+    GENERAL_CHAT_SOLUTION_ID,
+)
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.sandbox.daemon_provider import daemon_session_home
-from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    CorruptedSessionError,
+    CreateWithLatestSolution,
+    CreateWithSolutionPackage,
+    HubSolutionRef,
+    SessionSolutionIdentity,
+    SessionSolutionInput,
+    Solution,
+    SolutionManifestIdFilter,
+    SolutionNotFound,
+    SolutionRef,
+    SolutionRefError,
+    SolutionSourceFilter,
+    solution_ref_from_external_id,
+    solution_ref_manifest_id,
+)
+from blade_agent.host.solutions.remote_sync import (
+    RemoteSolutionError,
+    RemoteSolutionManifestError,
+)
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_current_auth,
@@ -79,11 +104,35 @@ def _registry_token(auth: AuthenticatedUser) -> str | None:
     )
 
 
+class BuiltinSolutionRefRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    source: Literal["builtin"]
+    name: str
+
+    def to_domain(self) -> BuiltinSolutionRef:
+        return BuiltinSolutionRef(name=self.name)
+
+
+class HubSolutionRefRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    source: Literal["hub"]
+    org: str
+    name: str
+
+    def to_domain(self) -> HubSolutionRef:
+        return HubSolutionRef(org=self.org, name=self.name)
+
+
 class CreateSessionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     intent: str = ""
+    solution_ref: BuiltinSolutionRefRequest | HubSolutionRefRequest | None = Field(
+        None,
+        discriminator="source",
+    )
     solution_id: str | None = None
     session_solution_asset_id: str | None = None
+    solution_snapshot_session_id: str | None = None
     biz_role_id: str | None = None
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
@@ -98,8 +147,12 @@ class CreateSessionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
+        if self.solution_ref and self.solution_id:
+            raise ValueError("solution_ref and solution_id are mutually exclusive")
         if self.solution_id and self.template_id:
             raise ValueError("solution_id and template_id are mutually exclusive")
+        if self.solution_ref and self.template_id:
+            raise ValueError("solution_ref and template_id are mutually exclusive")
         if (
             self.solution_id
             and self.solution_id
@@ -108,9 +161,13 @@ class CreateSessionRequest(BaseModel):
         ):
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
         if self.session_solution_asset_id:
-            if self.solution_id:
+            if (
+                self.solution_id
+                or self.solution_ref
+                or self.solution_snapshot_session_id
+            ):
                 raise ValueError(
-                    "session_solution_asset_id and solution_id are mutually exclusive"
+                    "session_solution_asset_id and other Solution inputs are mutually exclusive"
                 )
             if self.template_id:
                 raise ValueError(
@@ -120,13 +177,44 @@ class CreateSessionRequest(BaseModel):
                 raise ValueError(
                     "session_solution_asset_id and primary_skill_id are mutually exclusive"
                 )
+        if self.solution_snapshot_session_id:
+            if self.solution_id or self.solution_ref:
+                raise ValueError(
+                    "solution_snapshot_session_id and Solution reference are mutually exclusive"
+                )
+            if self.template_id:
+                raise ValueError(
+                    "solution_snapshot_session_id and template_id are mutually exclusive"
+                )
+            if self.primary_skill_id:
+                raise ValueError(
+                    "solution_snapshot_session_id and primary_skill_id are mutually exclusive"
+                )
         if self.biz_role_id and not (
-            self.solution_id or self.session_solution_asset_id
+            self.solution_id
+            or self.solution_ref
+            or self.session_solution_asset_id
+            or self.solution_snapshot_session_id
         ):
             raise ValueError(
-                "biz_role_id requires solution_id or session_solution_asset_id"
+                "biz_role_id requires a Solution reference or temporary upload"
             )
         return self
+
+
+def _create_request_solution_ref(
+    body: CreateSessionRequest,
+    *,
+    builtin_names: set[str] | frozenset[str],
+) -> SolutionRef | None:
+    if body.solution_ref is not None:
+        return body.solution_ref.to_domain()
+    if body.solution_id is None:
+        return None
+    return solution_ref_from_external_id(
+        body.solution_id,
+        builtin_names=builtin_names,
+    )
 
 
 RewindMode = Literal["both", "conversation", "code"]
@@ -254,8 +342,7 @@ async def _sandbox_listening_ports(session_id: str) -> set[int]:
     try:
         runtime = engine._execution_runtime.runtime_for_session(session_id)
         result = await runtime.run_command(
-            "cat /proc/net/tcp && "
-            "(test ! -e /proc/net/tcp6 || cat /proc/net/tcp6)",
+            "cat /proc/net/tcp && (test ! -e /proc/net/tcp6 || cat /proc/net/tcp6)",
             cwd=".",
             timeout=10,
             env={
@@ -416,6 +503,7 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
 def list_sessions(
     template_id_prefix: str | None = None,
     solution_id: str | None = Query(None),
+    solution_registry_id: str | None = Query(None),
     q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
@@ -429,6 +517,40 @@ def list_sessions(
         import_session_zip=import_session_zip,
     )
     normalized_q = (q or "").strip()
+    hub_solution_id = (solution_registry_id or "").strip()
+    if normalized_q and hub_solution_id:
+        raise HTTPException(422, "q and solution_registry_id cannot be combined")
+    snapshot_solution_id = (solution_id or "").strip() if not normalized_q else ""
+    formal_solution_ref = None
+    if hub_solution_id:
+        try:
+            formal_solution_ref = solution_ref_from_external_id(
+                hub_solution_id,
+                builtin_names=BUILTIN_SOLUTION_IDS,
+            )
+        except SolutionRefError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if hub_solution_id:
+        assert formal_solution_ref is not None
+        source_filter = SolutionSourceFilter(formal_solution_ref)
+        total = engine.count_sessions(
+            user_id=user_id,
+            template_id_prefix=template_id_prefix or None,
+            solution_filter=source_filter,
+        )
+        page = engine.list_sessions(
+            user_id=user_id,
+            template_id_prefix=template_id_prefix or None,
+            limit=limit,
+            offset=offset,
+            solution_filter=source_filter,
+        )
+        return {
+            "items": [_session_to_dict(session, user_id) for session in page],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
     if normalized_q:
         result = engine.search_sessions(
             q=normalized_q,
@@ -444,17 +566,20 @@ def list_sessions(
             "offset": offset,
             "content_match_truncated": result.content_match_truncated,
         }
+    snapshot_filter = (
+        SolutionManifestIdFilter(snapshot_solution_id) if snapshot_solution_id else None
+    )
     total = engine.count_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
-        solution_id=solution_id or None,
+        solution_filter=snapshot_filter,
     )
     sessions = engine.list_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
         limit=limit,
         offset=offset,
-        solution_id=solution_id or None,
+        solution_filter=snapshot_filter,
     )
     return {
         "items": [_session_to_dict(session, user_id) for session in sessions],
@@ -464,11 +589,173 @@ def list_sessions(
     }
 
 
+def _solution_scope_id(engine: Any, solution: Solution) -> str:
+    del engine
+    if solution.ref is not None:
+        return solution_ref_manifest_id(solution.ref)
+    return solution.id
+
+
+def _available_solution_roles(
+    engine: Any, user_id: str, solution: Solution
+) -> list[Any]:
+    roles = list(getattr(solution, "roles", ()))
+    whitelist = get_user_db().get_biz_role_whitelist(
+        user_id,
+        _solution_scope_id(engine, solution),
+    )
+    if whitelist is None:
+        return roles
+    allowed = set(whitelist)
+    return [role for role in roles if role.id in allowed]
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedSessionSolution:
+    session_input: SessionSolutionInput | None
+    biz_role_id: str | None
+    staged_solution: Solution | None = None
+
+
+async def _release_staged_solution(engine: Any, solution: Solution | None) -> None:
+    if solution is None:
+        return
+    release = getattr(engine, "release_staged_solution", None)
+    if callable(release):
+        await asyncio.to_thread(release, solution)
+
+
+def _validate_formal_solution_role(
+    engine: Any,
+    user_id: str,
+    solution: Solution,
+    requested_role_id: str | None,
+) -> str | None:
+    available_roles = _available_solution_roles(engine, user_id, solution)
+    if not available_roles:
+        raise HTTPException(403, "No available BizRole for this solution")
+    if requested_role_id is None and len(available_roles) == 1:
+        return available_roles[0].id
+    if requested_role_id is None:
+        raise HTTPException(422, "biz_role_id is required for this solution")
+    if requested_role_id not in {role.id for role in available_roles}:
+        raise HTTPException(403, "BizRole is not available for this user")
+    return requested_role_id
+
+
+def _validate_snapshot_solution_role(
+    solution: Solution,
+    requested_role_id: str | None,
+) -> str | None:
+    roles = list(getattr(solution, "roles", ()))
+    available_role_ids = {role.id for role in roles}
+    if roles and requested_role_id is None and len(roles) == 1:
+        return roles[0].id
+    if roles and requested_role_id is None:
+        raise HTTPException(422, "biz_role_id is required for this solution")
+    if (
+        requested_role_id is not None
+        and available_role_ids
+        and requested_role_id not in available_role_ids
+    ):
+        raise HTTPException(422, "BizRole does not exist in this solution")
+    return requested_role_id
+
+
+async def _resolve_session_solution_input(
+    engine: Any,
+    body: CreateSessionRequest,
+    user_id: str,
+) -> _ResolvedSessionSolution:
+    """Resolve one explicit Engine input and the BizRole validated for that input."""
+    solution_ref = _create_request_solution_ref(
+        body,
+        builtin_names=BUILTIN_SOLUTION_IDS,
+    )
+    requested_role_id = body.biz_role_id
+
+    if body.solution_snapshot_session_id:
+        source_session = engine.get_session(body.solution_snapshot_session_id)
+        if source_session is None or source_session.user_id != user_id:
+            raise HTTPException(404, "用于复制方案的会话不存在")
+        session_input = await asyncio.to_thread(
+            engine.get_session_solution_snapshot,
+            body.solution_snapshot_session_id,
+        )
+        if session_input is None:
+            raise HTTPException(422, "来源会话没有可复制的 Solution")
+        role_id = _validate_snapshot_solution_role(
+            session_input.solution,
+            (
+                requested_role_id
+                if requested_role_id is not None
+                else source_session.biz_role_id
+            ),
+        )
+        return _ResolvedSessionSolution(session_input, role_id)
+
+    if body.session_solution_asset_id:
+        solution = engine.session_asset_store.load_solution(
+            user_id,
+            body.session_solution_asset_id,
+        )
+        role_id = _validate_snapshot_solution_role(solution, requested_role_id)
+        return _ResolvedSessionSolution(
+            CreateWithSolutionPackage(
+                solution=solution,
+                solution_identity=SessionSolutionIdentity.from_snapshot(solution.id),
+            ),
+            role_id,
+        )
+
+    if solution_ref is None:
+        return _ResolvedSessionSolution(None, requested_role_id)
+
+    resolve_latest = getattr(engine, "solution_for_new_session", None)
+    if callable(resolve_latest):
+        solution, is_builtin_solution = cast(
+            tuple[Solution, bool],
+            await asyncio.to_thread(resolve_latest, solution_ref),
+        )
+        should_resolve_in_engine = is_builtin_solution
+    else:
+        solution = engine.solution_registry.get(solution_ref.name)
+        # Lightweight embedded Engines resolve the formal ref during create_session.
+        should_resolve_in_engine = True
+    staged_solution = (
+        solution if callable(resolve_latest) and not should_resolve_in_engine else None
+    )
+    try:
+        role_id = _validate_formal_solution_role(
+            engine,
+            user_id,
+            solution,
+            requested_role_id,
+        )
+        if should_resolve_in_engine:
+            return _ResolvedSessionSolution(
+                CreateWithLatestSolution(solution_ref),
+                role_id,
+            )
+        return _ResolvedSessionSolution(
+            CreateWithSolutionPackage(
+                solution=solution,
+                solution_identity=SessionSolutionIdentity.from_source_ref(solution_ref),
+            ),
+            role_id,
+            staged_solution=staged_solution,
+        )
+    except Exception:
+        await _release_staged_solution(engine, staged_solution)
+        raise
+
+
 @router.post("")
 async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
+    staged_solution: Solution | None = None
     try:
         default_resolver = getattr(engine, "resolve_default_model", None)
         selected_model = (
@@ -480,55 +767,18 @@ async def create_session(
             selected_model = await asyncio.to_thread(
                 validate_model_selection, body.model, user_id
             )
-        solution_id = (
-            GENERAL_CHAT_SOLUTION_ID
-            if body.solution_id == TemplateId.DEFAULT.value
-            else body.solution_id
+        resolved_solution = await _resolve_session_solution_input(
+            engine,
+            body,
+            user_id,
         )
-        session_solution = None
-        biz_role_id = body.biz_role_id
-        if body.session_solution_asset_id:
-            session_solution = engine.session_asset_store.load_solution(
-                user_id,
-                body.session_solution_asset_id,
-            )
-        if solution_id:
-            solution = engine.solution_registry.get(solution_id)
-            roles = list(getattr(solution, "roles", ()))
-            whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
-            available_roles = (
-                roles
-                if whitelist is None
-                else [role for role in roles if role.id in set(whitelist)]
-            )
-            if not available_roles:
-                raise HTTPException(403, "No available BizRole for this solution")
-            if biz_role_id is None and len(available_roles) == 1:
-                biz_role_id = available_roles[0].id
-            elif biz_role_id is None:
-                raise HTTPException(422, "biz_role_id is required for this solution")
-            if biz_role_id not in {role.id for role in available_roles}:
-                raise HTTPException(403, "BizRole is not available for this user")
-        elif session_solution is not None:
-            roles = list(getattr(session_solution, "roles", ()))
-            available_role_ids = {role.id for role in roles}
-            if roles and biz_role_id is None and len(roles) == 1:
-                biz_role_id = roles[0].id
-            elif roles and biz_role_id is None:
-                raise HTTPException(422, "biz_role_id is required for this solution")
-            if (
-                biz_role_id is not None
-                and available_role_ids
-                and biz_role_id not in available_role_ids
-            ):
-                raise HTTPException(422, "BizRole does not exist in this solution")
+        staged_solution = resolved_solution.staged_solution
         template_id = body.template_id
         enable_thinking = body.enable_thinking
         create_kwargs = {
             "user_id": user_id,
             "model": selected_model,
             "enable_thinking": enable_thinking,
-            "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
             "session_env": _validate_session_env(body.env)
             if body.env is not None
@@ -536,15 +786,15 @@ async def create_session(
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
         }
-        if session_solution is not None:
-            create_kwargs["session_solution"] = session_solution
+        if resolved_solution.session_input is not None:
+            create_kwargs["solution_input"] = resolved_solution.session_input
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
             pref = get_user_db().get_preference(user_id, "memory.enabled")
             memory_enabled = pref != "false"
         create_kwargs["memory_enabled"] = memory_enabled
-        if biz_role_id is not None:
-            create_kwargs["biz_role_id"] = biz_role_id
+        if resolved_solution.biz_role_id is not None:
+            create_kwargs["biz_role_id"] = resolved_solution.biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
         port_pool = get_sandbox_port_pool()
@@ -663,8 +913,18 @@ async def create_session(
                 )
             except Exception as exc:
                 log.warning("session_runtime bind failed: %s", exc)
+    except RemoteSolutionManifestError as exc:
+        log.warning(
+            "invalid remote solution manifest while creating session: registry_id=%s",
+            exc.registry_id,
+        )
+        raise HTTPException(422, exc.user_message) from exc
+    except RemoteSolutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
+    except CorruptedSessionError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except SessionAssetError as exc:
         raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
     except SandboxPortPoolExhausted as exc:
@@ -672,8 +932,62 @@ async def create_session(
     except ValueError as exc:
         # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
+    finally:
+        await _release_staged_solution(engine, staged_solution)
 
     return {"session_id": session_id}
+
+
+@router.get("/{session_id}/solution-files/{file_path:path}")
+def get_session_solution_file(
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id),
+) -> PlainTextResponse:
+    """从会话自己的 Solution 快照读取运行期配置文件。"""
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    solution = engine.get_session_solution(session_id)
+    if solution is None:
+        raise HTTPException(404, "session solution not found")
+    candidate = Path(file_path)
+    if candidate.is_absolute():
+        raise HTTPException(422, "solution file path must be relative")
+    resolved = (solution.source_dir / candidate).resolve()
+    try:
+        relative_path = resolved.relative_to(solution.source_dir.resolve()).as_posix()
+    except ValueError as exc:
+        raise HTTPException(
+            422, "solution file path must stay within the solution"
+        ) from exc
+    if getattr(session, "user_id", None) != user_id:
+        navigation_path = "workspace-nav.json"
+        solution_data = getattr(solution, "data", None)
+        if isinstance(solution_data, dict):
+            navigation = solution_data.get("navigation")
+            if isinstance(navigation, dict):
+                configured_path = navigation.get("path")
+                if isinstance(configured_path, str) and configured_path.strip():
+                    navigation_path = configured_path.strip()
+
+        public_paths = {"ui.json"}
+        configured_navigation = (solution.source_dir / navigation_path).resolve()
+        try:
+            public_paths.add(
+                configured_navigation.relative_to(
+                    solution.source_dir.resolve()
+                ).as_posix()
+            )
+        except ValueError:
+            pass
+        if relative_path not in public_paths:
+            raise HTTPException(403, "Access denied")
+    if not resolved.is_file():
+        raise HTTPException(404, f"solution file not found: {file_path}")
+    media_type = "application/json" if resolved.suffix == ".json" else "text/plain"
+    return PlainTextResponse(
+        resolved.read_text(encoding="utf-8"), media_type=media_type
+    )
 
 
 @router.get("/{session_id}")

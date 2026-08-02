@@ -17,6 +17,12 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from blade_agent.host.file_tags import read_file_tags, set_file_tags
+from blade_agent.host.solutions import (
+    CorruptedSessionError,
+    SolutionRefError,
+    solution_ref_from_dict,
+    solution_ref_manifest_id,
+)
 from blade_agent.server.deps import (
     get_current_user_id, get_current_user_id_with_query_token,
     get_engine,
@@ -737,17 +743,66 @@ def preview_import(
     return preview_session_import(file)
 
 
+def _parse_import_solution_ref(raw_ref: str) -> str:
+    try:
+        value = json.loads(raw_ref)
+        if not isinstance(value, dict):
+            raise SolutionRefError("Solution ref 必须是对象")
+        solution_ref = solution_ref_from_dict(value)
+    except (json.JSONDecodeError, SolutionRefError) as exc:
+        raise HTTPException(
+            422,
+            "solution_ref 无效；Hub 方案请传 "
+            '{"source":"hub","org":"组织","name":"名称"}，'
+            "内置方案请传 "
+            '{"source":"builtin","name":"名称"}',
+        ) from exc
+    return solution_ref_manifest_id(solution_ref)
+
+
 @router.post("/import")
 def import_session(
     file: UploadFile = File(...),
     name: str = Form(""),
     solution_id: str | None = Form(None),
+    solution_ref: str | None = Form(None),
+    solution_snapshot_session_id: str | None = Form(None),
     user_id: str = Depends(get_current_user_id),
 ):
     """从导出的 zip 创建新 session。"""
+    selected_sources = sum(
+        bool(value) for value in (solution_id, solution_ref, solution_snapshot_session_id)
+    )
+    if selected_sources > 1:
+        raise HTTPException(422, "导入时只能指定一个正式 Solution 或会话快照")
     engine = get_engine()
-    return import_session_archive(engine, file, name, user_id, solution_id=solution_id)
-
+    requested_solution_id = solution_id
+    if solution_ref:
+        requested_solution_id = _parse_import_solution_ref(solution_ref)
+    solution_snapshot = None
+    solution_snapshot_biz_role_id = None
+    if solution_snapshot_session_id:
+        source_session = engine.get_session(solution_snapshot_session_id)
+        if source_session is None or source_session.user_id != user_id:
+            raise HTTPException(404, "用于复制方案的会话不存在")
+        try:
+            solution_snapshot = engine.get_session_solution_snapshot(
+                solution_snapshot_session_id
+            )
+        except CorruptedSessionError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if solution_snapshot is None:
+            raise HTTPException(422, "来源会话没有可复制的 Solution")
+        solution_snapshot_biz_role_id = source_session.biz_role_id
+    return import_session_archive(
+        engine,
+        file,
+        name,
+        user_id,
+        solution_id=requested_solution_id,
+        solution_snapshot=solution_snapshot,
+        solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
+    )
 
 
 @router.get("/{session_id}/files/{file_path:path}")

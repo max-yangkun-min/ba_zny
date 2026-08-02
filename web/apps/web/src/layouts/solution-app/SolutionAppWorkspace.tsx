@@ -10,6 +10,7 @@ import { SolutionAppHeader } from "./SolutionAppHeader"
 import { PipelineBar } from "./PipelineBar"
 import { MetaPanel } from "./MetaPanel"
 import { useSolutionAppState } from "./hooks"
+import { solutionRouteSegment } from "@/lib/solution-route"
 
 type Props = {
   sessionId: string
@@ -105,7 +106,8 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
     )
   }
 
-  const solutionId = solution.id
+  const solutionId = session.solution_id || solution.id
+  const backParams = new URLSearchParams({ source_session_id: sessionId })
   const status = session.status === "running" ? "running" : "idle"
   const hasPipelineOrMeta = (appState?.pipeline?.length ?? 0) > 0 || Object.keys(appState?.meta ?? {}).length > 0
 
@@ -114,7 +116,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
       <SolutionAppHeader
         uiConfig={uiConfig}
         title={session.intent || uiConfig.branding.name}
-        backTo={`/sol/${solutionId}`}
+        backTo={`/sol/${solutionRouteSegment(solutionId)}?${backParams.toString()}`}
         status={status as "running" | "idle"}
       />
       <PanelGroup direction="horizontal" className="min-h-0 flex-1">

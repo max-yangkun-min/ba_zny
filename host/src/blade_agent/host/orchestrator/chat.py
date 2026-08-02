@@ -52,10 +52,10 @@ from ..sessions import (
 from ..skills import SkillRegistry
 from ..solutions import (
     Solution,
-    SolutionNotFound,
     SolutionRegistry,
     build_biz_role_owner,
     resolve_for_db,
+    solution_ref_manifest_id,
 )
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
@@ -118,21 +118,15 @@ def _resolve_session_solution(
     *,
     registry: SolutionRegistry,
     solution_id: str,
-    session_workspace: Path,
-    skill_registry: SkillRegistry | None,
     local_solution: Solution | None,
 ) -> Solution:
-    if local_solution is not None and local_solution.id == solution_id:
+    # The session resolver is authoritative for Hub and temporary-upload
+    # snapshots. Snapshot-only sessions intentionally have no formal ref, so
+    # their manifest ID does not have to equal the legacy/default fallback ID.
+    if local_solution is not None:
         return local_solution
 
-    try:
-        return registry.get(solution_id)
-    except SolutionNotFound:
-        return registry.get_or_load_from_session(
-            solution_id,
-            session_workspace=session_workspace,
-            skill_registry=skill_registry,
-        )
+    return registry.get(solution_id)
 
 
 logger = logging.getLogger(__name__)
@@ -478,18 +472,25 @@ class ChatOrchestrator:
             if self._solution_registry is None:
                 raise ValueError("solution registry is not configured")
             else:
-                # 解析顺序:进程内 session-local → 会话持久快照 → 全局 registry。
-                # 会话快照优先可防止重启后同 ID 的全局 Solution 错误接管。
+                # 已有会话只读取其不可变快照；内置 Solution 才回退到镜像 registry。
                 local_solution = (
                     self._session_solution_resolver(request.session_id)
                     if self._session_solution_resolver is not None
                     else None
                 )
+                if (
+                    local_solution is None
+                    and getattr(session_info, "solution_ref", None) is None
+                    and getattr(session_info, "solution_id", None) is None
+                    and getattr(session_info, "template_id", None) is None
+                ):
+                    raise ValueError(
+                        "该会话绑定的临时 Solution 快照不可用。"
+                        "请重新上传 Solution 并创建新会话；历史消息仍可查看。"
+                    )
                 solution = _resolve_session_solution(
                     registry=self._solution_registry,
                     solution_id=resolved_id,
-                    session_workspace=user_workspace,
-                    skill_registry=self._skill_registry,
                     local_solution=local_solution,
                 )
                 solution = apply_session_setup_snapshot(
@@ -1327,7 +1328,9 @@ class ChatOrchestrator:
                 self._memory_store, self._memory_service
             )
             biz_role_owner = build_biz_role_owner(
-                solution.id if solution is not None else None,
+                solution_ref_manifest_id(solution.ref)
+                if solution is not None and solution.ref is not None
+                else (solution.id if solution is not None else None),
                 biz_role_id,
             )
             injection_result = coordinator.inject_for_chat(

@@ -15,6 +15,8 @@ from .orchestrator.replay import (
     run_replay_slice,
     update_replay_speed,
 )
+
+
 class EngineReplayMixin:
     def create_replay_session(
         self,
@@ -31,10 +33,11 @@ class EngineReplayMixin:
             source_session_id,
             speed=speed,
         )
+        solution_input = self.get_session_solution_snapshot(source_session_id)
         session_id = self.create_session(
             intent=source.intent or "回放模式",
             user_id=user_id,
-            solution_id=source.solution_id,
+            solution_input=solution_input,
             biz_role_id=getattr(source, "biz_role_id", None),
             template_id=source.template_id,
             primary_skill_id=source.primary_skill_id,
@@ -79,7 +82,9 @@ class EngineReplayMixin:
             return None
         source_message = replay_slice.source_user_entry.get("message")
         expected_content = (
-            source_message.get("content", "") if isinstance(source_message, dict) else ""
+            source_message.get("content", "")
+            if isinstance(source_message, dict)
+            else ""
         )
         expected = replay_slice.source_user_text
         is_same = (

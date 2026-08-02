@@ -25,6 +25,24 @@ from starlette.responses import StreamingResponse
 from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
+from blade_agent.host.solutions import (
+    CreateFromSessionSnapshot,
+    HubSolutionRef,
+    SolutionNotFound,
+    SolutionRefError,
+    solution_ref_from_external_id,
+    solution_ref_manifest_id,
+    validate_session_solution_skills,
+)
+from blade_agent.host.solutions.manifest import SolutionLoadError
+from blade_agent.host.solutions.constants import BUILTIN_SOLUTION_IDS
+
+from ._session_import_export import (
+    _ARCHIVED_SKILL_SNAPSHOT_DIR,
+    _build_archived_session_input,
+    _load_archived_session_solution,
+    _resolve_archived_solution_ref,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +67,9 @@ _LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
 # ── Download token store ───────────────────────────────────────────────────
 
 _TOKEN_TTL_SECONDS = 300  # 5 minutes
-_token_store: dict[str, tuple[Path, str, float]] = {}  # token -> (path, filename, created_at)
+_token_store: dict[
+    str, tuple[Path, str, float]
+] = {}  # token -> (path, filename, created_at)
 _token_lock = threading.Lock()
 
 
@@ -99,9 +119,7 @@ def _count_files(directory: Path) -> int:
     runtime_names = _casefolded_names(PROJECT_RUNTIME_IGNORED_NAMES)
     for root, dirnames, filenames in os.walk(directory):
         # 在下钻前剪掉忽略目录（node_modules 等），避免遍历巨大依赖树
-        dirnames[:] = [
-            d for d in dirnames if d.casefold() not in ignored_dir_names
-        ]
+        dirnames[:] = [d for d in dirnames if d.casefold() not in ignored_dir_names]
         for name in filenames:
             if name.casefold() in runtime_names:
                 continue
@@ -187,6 +205,25 @@ def _add_dir_to_tar(
     return _DirAddResult(count, skipped, pruned)
 
 
+def _add_required_snapshot_dir_to_tar(
+    tf: tarfile.TarFile,
+    source_dir: Path,
+    arcname_prefix: str,
+) -> _DirAddResult:
+    """Archive a runtime snapshot completely or fail the whole export."""
+    if not source_dir.is_dir():
+        raise RuntimeError(f"会话运行快照目录不存在：{source_dir}")
+    result = _add_dir_to_tar(tf, source_dir, arcname_prefix)
+    if result.skipped or result.pruned_dirs:
+        problem_paths = [
+            *(str(item.get("path") or "") for item in result.skipped),
+            *result.pruned_dirs,
+        ]
+        details = "、".join(path for path in problem_paths if path) or str(source_dir)
+        raise RuntimeError(f"会话运行快照无法完整导出：{details}")
+    return result
+
+
 _SENTINEL = object()
 
 
@@ -220,16 +257,24 @@ def _export_in_thread(
         user_id = project.user_id
         root_name = f"{project.name}-export"
 
-        queue.put(_sse("progress", {"step": "project_meta", "message": "正在导出项目元数据..."}))
+        queue.put(
+            _sse(
+                "progress", {"step": "project_meta", "message": "正在导出项目元数据..."}
+            )
+        )
 
         sessions = store.list_sessions(project_id)
         agent_configs = store.list_agent_configs(project_id)
         tasks = store.list_tasks(project_id)
         task_events = store.list_all_task_events(project_id)
 
-        queue.put(_sse("progress", {"step": "board_data", "message": "正在导出看板数据..."}))
+        queue.put(
+            _sse("progress", {"step": "board_data", "message": "正在导出看板数据..."})
+        )
 
-        tmp = tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False, prefix="blade_export_")
+        tmp = tempfile.NamedTemporaryFile(
+            suffix=".tar.gz", delete=False, prefix="blade_export_"
+        )
         tmp_path = Path(tmp.name)
         tmp.close()
 
@@ -244,7 +289,9 @@ def _export_in_thread(
                     try:
                         ws_host_dirs.append((wp, _resolve_project_dir(wp, user_home)))
                     except Exception:
-                        logger.warning("解析工作空间路径 %s 失败，跳过", wp, exc_info=True)
+                        logger.warning(
+                            "解析工作空间路径 %s 失败，跳过", wp, exc_info=True
+                        )
 
                 merged = _merge_paths([d for _, d in ws_host_dirs])
                 merged_set = {p.resolve() for p in merged}
@@ -272,61 +319,169 @@ def _export_in_thread(
 
             with tarfile.open(tmp_path, "w:gz") as tf:
                 _add_json_to_tar(tf, manifest, f"{root_name}/manifest.json")
-                _add_json_to_tar(tf, [_sanitize_record(asdict(c)) for c in agent_configs], f"{root_name}/agent_configs.json")
-                _add_json_to_tar(tf, [_sanitize_record(asdict(s)) for s in sessions], f"{root_name}/board_sessions.json")
-                _add_json_to_tar(tf, [_sanitize_record(asdict(t)) for t in tasks], f"{root_name}/tasks.json")
-                _add_json_to_tar(tf, [_sanitize_record(asdict(e)) for e in task_events], f"{root_name}/task_events.json")
+                _add_json_to_tar(
+                    tf,
+                    [_sanitize_record(asdict(c)) for c in agent_configs],
+                    f"{root_name}/agent_configs.json",
+                )
+                _add_json_to_tar(
+                    tf,
+                    [_sanitize_record(asdict(s)) for s in sessions],
+                    f"{root_name}/board_sessions.json",
+                )
+                _add_json_to_tar(
+                    tf,
+                    [_sanitize_record(asdict(t)) for t in tasks],
+                    f"{root_name}/tasks.json",
+                )
+                _add_json_to_tar(
+                    tf,
+                    [_sanitize_record(asdict(e)) for e in task_events],
+                    f"{root_name}/task_events.json",
+                )
 
-                queue.put(_sse("progress", {"step": "project_files", "message": "正在打包项目文件..."}))
-                res = _add_dir_to_tar(tf, project_host_dir, f"{root_name}/project_files")
+                queue.put(
+                    _sse(
+                        "progress",
+                        {"step": "project_files", "message": "正在打包项目文件..."},
+                    )
+                )
+                res = _add_dir_to_tar(
+                    tf, project_host_dir, f"{root_name}/project_files"
+                )
                 all_skipped += res.skipped
                 all_pruned += res.pruned_dirs
-                queue.put(_sse("progress", {"step": "project_files", "message": f"项目文件打包完成（{res.file_count} 个文件）", "file_count": res.file_count}))
+                queue.put(
+                    _sse(
+                        "progress",
+                        {
+                            "step": "project_files",
+                            "message": f"项目文件打包完成（{res.file_count} 个文件）",
+                            "file_count": res.file_count,
+                        },
+                    )
+                )
 
                 if include_sessions and sessions:
                     total = len(sessions)
                     for i, bs in enumerate(sessions, 1):
-                        queue.put(_sse("progress", {"step": "session", "message": f"正在打包会话 {i}/{total}...", "current": i, "total": total}))
-                        try:
-                            session_meta = engine.session_manager.blade_meta_dir(bs.session_id)
+                        queue.put(
+                            _sse(
+                                "progress",
+                                {
+                                    "step": "session",
+                                    "message": f"正在打包会话 {i}/{total}...",
+                                    "current": i,
+                                    "total": total,
+                                },
+                            )
+                        )
+                        solution_snapshot = engine.get_session_solution_snapshot(
+                            bs.session_id
+                        )
+                        session_meta = engine.session_manager.blade_meta_dir(
+                            bs.session_id
+                        )
+                        session_meta_arcname = (
+                            f"{root_name}/sessions/{bs.session_id}/.blade"
+                        )
+                        if solution_snapshot is None:
                             if session_meta.is_dir():
-                                sres = _add_dir_to_tar(tf, session_meta, f"{root_name}/sessions/{bs.session_id}/.blade")
+                                sres = _add_dir_to_tar(
+                                    tf,
+                                    session_meta,
+                                    session_meta_arcname,
+                                )
                                 all_skipped += sres.skipped
                                 all_pruned += sres.pruned_dirs
-                        except Exception:
-                            logger.warning("导出会话 %s 失败，跳过", bs.session_id, exc_info=True)
+                            continue
+                        _add_required_snapshot_dir_to_tar(
+                            tf,
+                            session_meta,
+                            session_meta_arcname,
+                        )
+                        _add_required_snapshot_dir_to_tar(
+                            tf,
+                            solution_snapshot.skill_snapshot_root,
+                            f"{root_name}/sessions/{bs.session_id}/{_ARCHIVED_SKILL_SNAPSHOT_DIR}",
+                        )
 
                 # 导出合并后的工作空间目录
                 if effective_ws:
                     total_wp = len(effective_ws)
                     for i, (wp, host_dir) in enumerate(effective_ws, 1):
                         dir_name = wp.rsplit("/", 1)[-1] if "/" in wp else wp
-                        queue.put(_sse("progress", {"step": "workspace_files", "message": f"正在打包工作空间目录 {i}/{total_wp}: {dir_name}..."}))
+                        queue.put(
+                            _sse(
+                                "progress",
+                                {
+                                    "step": "workspace_files",
+                                    "message": f"正在打包工作空间目录 {i}/{total_wp}: {dir_name}...",
+                                },
+                            )
+                        )
                         try:
                             if host_dir.is_dir():
-                                wres = _add_dir_to_tar(tf, host_dir, f"{root_name}/workspace_files/{dir_name}")
+                                wres = _add_dir_to_tar(
+                                    tf,
+                                    host_dir,
+                                    f"{root_name}/workspace_files/{dir_name}",
+                                )
                                 all_skipped += wres.skipped
                                 all_pruned += wres.pruned_dirs
-                                queue.put(_sse("progress", {"step": "workspace_files", "message": f"工作空间目录 {dir_name} 打包完成（{wres.file_count} 个文件）"}))
+                                queue.put(
+                                    _sse(
+                                        "progress",
+                                        {
+                                            "step": "workspace_files",
+                                            "message": f"工作空间目录 {dir_name} 打包完成（{wres.file_count} 个文件）",
+                                        },
+                                    )
+                                )
                         except Exception:
-                            logger.warning("导出工作空间目录 %s 失败，跳过", wp, exc_info=True)
+                            logger.warning(
+                                "导出工作空间目录 %s 失败，跳过", wp, exc_info=True
+                            )
 
                 # 导出报告：留下跳过文件与剪枝目录的可追踪记录
-                _add_json_to_tar(tf, {
-                    "skipped_files": all_skipped,
-                    "pruned_dirs": sorted(set(all_pruned)),
-                    "note": "skipped_files：因无法访问被跳过的文件（常见于容器创建的 Linux 符号链接，"
-                            "宿主 Windows Python 无法跟随）；pruned_dirs：按规则忽略的目录。"
-                            "依赖目录可重新安装，PocketBase 运行态须由迁移和安全 seed 重建。",
-                }, f"{root_name}/export_report.json")
+                _add_json_to_tar(
+                    tf,
+                    {
+                        "skipped_files": all_skipped,
+                        "pruned_dirs": sorted(set(all_pruned)),
+                        "note": "skipped_files：因无法访问被跳过的文件（常见于容器创建的 Linux 符号链接，"
+                        "宿主 Windows Python 无法跟随）；pruned_dirs：按规则忽略的目录。"
+                        "依赖目录可重新安装，PocketBase 运行态须由迁移和安全 seed 重建。",
+                    },
+                    f"{root_name}/export_report.json",
+                )
 
             if all_skipped:
-                queue.put(_sse("progress", {"step": "skipped", "message": f"{len(all_skipped)} 个文件无法访问已跳过（详见包内 export_report.json）", "skipped_count": len(all_skipped)}))
+                queue.put(
+                    _sse(
+                        "progress",
+                        {
+                            "step": "skipped",
+                            "message": f"{len(all_skipped)} 个文件无法访问已跳过（详见包内 export_report.json）",
+                            "skipped_count": len(all_skipped),
+                        },
+                    )
+                )
 
             filename = f"{project.name}.tar.gz"
             size_bytes = tmp_path.stat().st_size
             token = _register_download(tmp_path, filename)
-            queue.put(_sse("done", {"download_token": token, "filename": filename, "size_bytes": size_bytes, "skipped_count": len(all_skipped)}))
+            queue.put(
+                _sse(
+                    "done",
+                    {
+                        "download_token": token,
+                        "filename": filename,
+                        "size_bytes": size_bytes,
+                        "skipped_count": len(all_skipped),
+                    },
+                )
+            )
 
         except Exception:
             tmp_path.unlink(missing_ok=True)
@@ -359,7 +514,13 @@ async def export_project_sse(
     loop.run_in_executor(
         None,
         _export_in_thread,
-        engine, store, project, include_sessions, workspace_paths or [], resolve_dir_path_fn, q,
+        engine,
+        store,
+        project,
+        include_sessions,
+        workspace_paths or [],
+        resolve_dir_path_fn,
+        q,
     )
 
     while True:
@@ -396,8 +557,7 @@ def build_download_response(token: str) -> StreamingResponse:
         media_type="application/gzip",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="{safe_name}"; '
-                f"filename*=UTF-8''{utf8_name}"
+                f"attachment; filename=\"{safe_name}\"; filename*=UTF-8''{utf8_name}"
             ),
             "Content-Length": str(tmp_path.stat().st_size),
         },
@@ -427,11 +587,15 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         agent_configs = _read_tar_json(tf, f"{prefix}agent_configs.json") or []
         # 提取 workspace_files/ 中的顶层目录名
         ws_prefix = f"{prefix}workspace_files/"
-        workspace_dir_names: list[str] = sorted({
-            m.name[len(ws_prefix):].split("/", 1)[0]
-            for m in tf.getmembers()
-            if m.name.startswith(ws_prefix) and m.isfile() and "/" in m.name[len(ws_prefix):]
-        })
+        workspace_dir_names: list[str] = sorted(
+            {
+                m.name[len(ws_prefix) :].split("/", 1)[0]
+                for m in tf.getmembers()
+                if m.name.startswith(ws_prefix)
+                and m.isfile()
+                and "/" in m.name[len(ws_prefix) :]
+            }
+        )
     finally:
         tf.close()
 
@@ -442,7 +606,9 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         "include_sessions": manifest.get("include_sessions", False),
         "session_count": len(sessions) if isinstance(sessions, list) else 0,
         "task_count": len(tasks) if isinstance(tasks, list) else 0,
-        "agent_config_count": len(agent_configs) if isinstance(agent_configs, list) else 0,
+        "agent_config_count": len(agent_configs)
+        if isinstance(agent_configs, list)
+        else 0,
         "workspace_dirs": workspace_dir_names,
         "workspace_paths": manifest.get("workspace_paths", []),
     }
@@ -464,7 +630,15 @@ def import_project(
         raise HTTPException(400, f"无效的归档文件: {exc}") from exc
 
     try:
-        return _import_from_tar(engine, store, tf, workspace_path, user_id, resolve_dir_path_fn, workspace_dir_mapping)
+        return _import_from_tar(
+            engine,
+            store,
+            tf,
+            workspace_path,
+            user_id,
+            resolve_dir_path_fn,
+            workspace_dir_mapping,
+        )
     finally:
         tf.close()
 
@@ -496,11 +670,32 @@ def _import_from_tar(
     board_sessions_data = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
     tasks_data = _read_tar_json(tf, f"{prefix}tasks.json") or []
     raw_task_events = _read_tar_json(tf, f"{prefix}task_events.json") or []
+    solution_id_migrations = _collect_archived_solution_id_migrations(
+        tf,
+        prefix,
+        board_sessions_data,
+    )
     (
         task_events_data,
         tasks_with_unavailable_changes,
         dropped_change_event_count,
     ) = _filter_importable_task_events(raw_task_events)
+
+    # Agent and task Solution references can create new sessions after import,
+    # so validate them before creating either the project row or its files.
+    _preflight_reusable_solution_ids(
+        agent_configs_data,
+        tasks_data,
+        solution_id_migrations,
+    )
+    archived_session_ids = _archived_project_session_ids(tf, prefix)
+    _validate_archived_session_snapshots(
+        engine,
+        tf,
+        prefix,
+        board_sessions_data,
+        archived_session_ids,
+    )
 
     # 1. Create project
     user_home = resolve_dir_path_fn(user_id)
@@ -533,7 +728,11 @@ def _import_from_tar(
             project_id=new_project_id,
             agent_key=cfg.get("agent_key", ""),
             alias=cfg.get("alias", ""),
-            solution_id=cfg.get("solution_id", ""),
+            solution_id=_normalize_imported_solution_id(
+                cfg.get("solution_id", ""),
+                solution_id_migrations,
+                "agent_configs.json",
+            ),
             biz_role_id=cfg.get("biz_role_id", ""),
             sort_order=cfg.get("sort_order", 0),
         )
@@ -542,20 +741,9 @@ def _import_from_tar(
 
     # 4. Import sessions (if present in archive)
     old_session_to_new: dict[str, str] = {}
-    session_members = [
-        m.name for m in tf.getmembers()
-        if m.name.startswith(f"{prefix}sessions/") and m.isfile()
-    ]
-    if session_members:
-        # Find unique session IDs in archive
-        archived_session_ids: set[str] = set()
+    imported_session_solution_ids: dict[str, str | None] = {}
+    if archived_session_ids:
         sessions_prefix = f"{prefix}sessions/"
-        for name in session_members:
-            rel = name[len(sessions_prefix):]
-            parts = rel.split("/", 1)
-            if parts:
-                archived_session_ids.add(parts[0])
-
         for old_sid in sorted(archived_session_ids):
             # Find metadata from board_sessions
             bs_entry = next(
@@ -566,18 +754,52 @@ def _import_from_tar(
             biz_role_id = (bs_entry or {}).get("biz_role_id") or None
             label = (bs_entry or {}).get("label", "")
 
-            new_sid = engine.create_session(
-                label or "导入的会话",
-                user_id=user_id,
-                solution_id=solution_id,
-                biz_role_id=biz_role_id,
-            )
+            archived_session_prefix = f"{sessions_prefix}{old_sid}/"
+            with tempfile.TemporaryDirectory(
+                prefix="blade-imported-solution-"
+            ) as temp_dir:
+                archived_solution_input = _load_project_session_solution_input(
+                    engine,
+                    tf,
+                    archived_session_prefix,
+                    solution_id,
+                    Path(temp_dir),
+                )
+                imported_solution_id = _restored_session_solution_id(
+                    archived_solution_input,
+                    solution_id,
+                    solution_id_migrations,
+                )
+                new_sid = engine.create_session(
+                    label or "导入的会话",
+                    user_id=user_id,
+                    solution_id=(
+                        None
+                        if archived_solution_input is not None
+                        else imported_solution_id
+                    ),
+                    biz_role_id=biz_role_id,
+                    solution_input=archived_solution_input,
+                    defer_solution_init=archived_solution_input is not None,
+                )
             old_session_to_new[old_sid] = new_sid
+            imported_session_solution_ids[old_sid] = imported_solution_id
 
             # Extract session metadata (.blade/ etc.)
             session_root = engine.session_manager.session_root(new_sid)
             session_root.mkdir(parents=True, exist_ok=True)
-            _extract_tar_dir(tf, f"{sessions_prefix}{old_sid}/", session_root)
+            preserved_snapshot_paths = (f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",)
+            if archived_solution_input is not None:
+                preserved_snapshot_paths += (
+                    ".blade/session-setup.json",
+                    ".blade/session-solution/",
+                )
+            _extract_tar_dir(
+                tf,
+                archived_session_prefix,
+                session_root,
+                excluded_prefixes=preserved_snapshot_paths,
+            )
 
     # 5. Import board sessions
     imported_session_count = 0
@@ -591,7 +813,7 @@ def _import_from_tar(
             session_id=new_sid,
             session_type=bs.get("session_type", ""),
             label=bs.get("label", ""),
-            solution_id=bs.get("solution_id", ""),
+            solution_id=imported_session_solution_ids.get(old_sid),
             biz_role_id=bs.get("biz_role_id", ""),
         )
         # 导入的会话共用项目文件夹，必须清掉建会话时写入的独立 workspace 路径，
@@ -624,9 +846,15 @@ def _import_from_tar(
             status=status,
             assignee_type=t.get("assignee_type", "user"),
             assignee_name=t.get("assignee_name", ""),
-            agent_config_id=old_config_to_new.get(old_config_id) if old_config_id else None,
+            agent_config_id=old_config_to_new.get(old_config_id)
+            if old_config_id
+            else None,
             session_id=old_session_to_new.get(old_sid) if old_sid else None,
-            solution_id=t.get("solution_id"),
+            solution_id=_normalize_imported_solution_id(
+                t.get("solution_id"),
+                solution_id_migrations,
+                "tasks.json",
+            ),
             biz_role_id=t.get("biz_role_id"),
         )
         if old_task_id is not None:
@@ -658,26 +886,34 @@ def _import_from_tar(
 
     # 8. Import workspace files (if present in archive)
     ws_prefix = f"{prefix}workspace_files/"
-    ws_members = [m.name for m in tf.getmembers() if m.name.startswith(ws_prefix) and m.isfile()]
+    ws_members = [
+        m.name for m in tf.getmembers() if m.name.startswith(ws_prefix) and m.isfile()
+    ]
     if ws_members:
         # 提取归档中的顶层目录名
         archived_ws_dirs: set[str] = set()
         for name in ws_members:
-            rel = name[len(ws_prefix):]
+            rel = name[len(ws_prefix) :]
             parts = rel.split("/", 1)
             if parts:
                 archived_ws_dirs.add(parts[0])
 
         mapping = workspace_dir_mapping or {}
-        original_project_dir = _normalize_container_path(str(project_meta.get("workspace_path", "")))
-        original_project_name = original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
+        original_project_dir = _normalize_container_path(
+            str(project_meta.get("workspace_path", ""))
+        )
+        original_project_name = (
+            original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
+        )
         workspace_paths = [
             _normalize_container_path(str(p))
             for p in manifest.get("workspace_paths", [])
             if isinstance(p, str)
         ]
         for dir_name in sorted(archived_ws_dirs):
-            original_ws_path = next((p for p in workspace_paths if p.rsplit("/", 1)[-1] == dir_name), "")
+            original_ws_path = next(
+                (p for p in workspace_paths if p.rsplit("/", 1)[-1] == dir_name), ""
+            )
             if original_ws_path == original_project_dir or (
                 not original_ws_path and dir_name == original_project_name
             ):
@@ -738,7 +974,7 @@ def _resolve_project_dir(workspace_path: str, user_home: Path) -> Path:
         return user_home
     if not workspace_path.startswith("/root/"):
         raise HTTPException(400, "路径必须以 /root 开头")
-    rel = workspace_path[len("/root/"):]
+    rel = workspace_path[len("/root/") :]
     resolved = (user_home / rel).resolve()
     if not resolved.is_relative_to(user_home.resolve()):
         raise HTTPException(403, "路径越界")
@@ -764,14 +1000,240 @@ def _read_tar_json(tf: tarfile.TarFile, name: str) -> Any:
         return None
 
 
-def _extract_tar_dir(tf: tarfile.TarFile, prefix: str, target_dir: Path) -> None:
+def _collect_archived_solution_id_migrations(
+    tf: tarfile.TarFile,
+    prefix: str,
+    board_sessions: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Recover legacy basename -> Hub coordinate mappings from session snapshots."""
+    migrations: dict[str, str] = {}
+    for session in board_sessions:
+        session_id = session.get("session_id")
+        raw_solution_id = session.get("solution_id")
+        if not isinstance(session_id, str) or not session_id:
+            continue
+        if not isinstance(raw_solution_id, str) or not raw_solution_id.strip():
+            continue
+        old_id = raw_solution_id.strip()
+        setup = _read_tar_json(
+            tf,
+            f"{prefix}sessions/{session_id}/.blade/session-setup.json",
+        )
+        ref = _resolve_archived_solution_ref(
+            old_id,
+            setup if isinstance(setup, dict) else None,
+        )
+        if not isinstance(ref, HubSolutionRef):
+            continue
+        if "/" not in old_id and old_id != ref.name:
+            raise HTTPException(
+                400,
+                "归档中的 Solution 坐标与方案 ID 不一致；"
+                "请在原环境修正方案关联后重新导出。",
+            )
+        canonical_id = solution_ref_manifest_id(ref)
+        previous = migrations.get(old_id)
+        if previous is not None and previous != canonical_id:
+            raise HTTPException(
+                400,
+                f"归档中的旧 Solution ID {old_id!r} 同时对应多个 Hub 坐标；"
+                "请在原环境将 Agent 和任务改为完整的 '组织/名称' 后重新导出。",
+            )
+        migrations[old_id] = canonical_id
+    return migrations
+
+
+def _normalize_imported_solution_id(
+    value: object,
+    migrations: dict[str, str],
+    source_file: str,
+) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(400, f"归档 {source_file} 中的 solution_id 必须是字符串")
+    raw = value.strip()
+    if not raw:
+        return ""
+    candidate = migrations.get(raw, raw)
+    try:
+        ref = solution_ref_from_external_id(
+            candidate,
+            builtin_names=BUILTIN_SOLUTION_IDS,
+        )
+    except SolutionRefError as exc:
+        raise HTTPException(
+            400,
+            f"归档 {source_file} 中的 Solution ID {raw!r} 无法自动迁移。"
+            "请先在原环境把方案发布到 Hub，并改用完整的 '组织/名称' 后重新导出。"
+            f"详情：{exc}",
+        ) from exc
+    return solution_ref_manifest_id(ref)
+
+
+def _restored_session_solution_id(
+    archived_solution_input: CreateFromSessionSnapshot | None,
+    archived_solution_id: object,
+    migrations: dict[str, str],
+) -> str | None:
+    if archived_solution_input is not None:
+        return archived_solution_input.solution_identity.solution_id
+    return _normalize_imported_solution_id(
+        archived_solution_id,
+        migrations,
+        "board_sessions.json",
+    )
+
+
+def _archived_project_session_ids(
+    tf: tarfile.TarFile,
+    prefix: str,
+) -> set[str]:
+    sessions_prefix = f"{prefix}sessions/"
+    session_ids: set[str] = set()
+    for member in tf.getmembers():
+        if not member.isfile() or not member.name.startswith(sessions_prefix):
+            continue
+        relative_name = member.name[len(sessions_prefix) :]
+        session_id, separator, _ = relative_name.partition("/")
+        if separator and session_id:
+            session_ids.add(session_id)
+    return session_ids
+
+
+def _validate_archived_session_snapshots(
+    engine,
+    tf: tarfile.TarFile,
+    prefix: str,
+    board_sessions: list[dict[str, Any]],
+    archived_session_ids: set[str],
+) -> None:
+    """Fully validate every archived runtime snapshot before mutating project state."""
+    sessions_prefix = f"{prefix}sessions/"
+    board_sessions_by_id: dict[str, dict[str, Any]] = {}
+    for board_session in board_sessions:
+        session_id = board_session.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            board_sessions_by_id[session_id] = board_session
+    for old_session_id in sorted(archived_session_ids):
+        board_session = board_sessions_by_id.get(old_session_id)
+        solution_id = (board_session or {}).get("solution_id", "app-dev")
+        biz_role_id = (board_session or {}).get("biz_role_id") or None
+        with tempfile.TemporaryDirectory(
+            prefix="blade-project-import-preflight-"
+        ) as temp_dir:
+            solution_input = _load_project_session_solution_input(
+                engine,
+                tf,
+                f"{sessions_prefix}{old_session_id}/",
+                solution_id,
+                Path(temp_dir),
+            )
+            if solution_input is not None:
+                try:
+                    validate_session_solution_skills(
+                        target_root=solution_input.skill_snapshot_root,
+                        solution=solution_input.solution,
+                        biz_role_id=biz_role_id,
+                    )
+                except (KeyError, SolutionLoadError) as exc:
+                    raise HTTPException(
+                        400,
+                        f"归档会话 {old_session_id!r} 的运行快照无效：{exc}",
+                    ) from exc
+
+
+def _load_project_session_solution_input(
+    engine,
+    tf: tarfile.TarFile,
+    archived_session_prefix: str,
+    solution_id: object,
+    temp_root: Path,
+) -> CreateFromSessionSnapshot | None:
+    normalized_solution_id = (
+        solution_id.strip()
+        if isinstance(solution_id, str) and solution_id.strip()
+        else None
+    )
+    snapshot_dir = temp_root / "session-solution"
+    skill_snapshot_dir = temp_root / "session-skills"
+    _extract_tar_dir(
+        tf,
+        f"{archived_session_prefix}.blade/session-solution/",
+        snapshot_dir,
+    )
+    _extract_tar_dir(
+        tf,
+        f"{archived_session_prefix}{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",
+        skill_snapshot_dir,
+    )
+    setup = _read_tar_json(
+        tf,
+        f"{archived_session_prefix}.blade/session-setup.json",
+    )
+    try:
+        archived_solution = _load_archived_session_solution(
+            engine,
+            normalized_solution_id,
+            snapshot_dir,
+            setup if isinstance(setup, dict) else None,
+        )
+        return _build_archived_session_input(
+            archived_solution,
+            normalized_solution_id,
+            setup if isinstance(setup, dict) else None,
+            skill_snapshot_dir,
+        )
+    except HTTPException:
+        raise
+    except (SolutionLoadError, SolutionNotFound, SolutionRefError, ValueError) as exc:
+        raise HTTPException(
+            400,
+            f"归档中的会话运行快照无效。请从原环境重新导出项目。详情：{exc}",
+        ) from exc
+
+
+def _preflight_reusable_solution_ids(
+    agent_configs: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    migrations: dict[str, str],
+) -> None:
+    """Reject unusable future-session references before import mutates state."""
+    for config in agent_configs:
+        if config.get("agent_key") == "default":
+            continue
+        _normalize_imported_solution_id(
+            config.get("solution_id", ""),
+            migrations,
+            "agent_configs.json",
+        )
+    for task in tasks:
+        _normalize_imported_solution_id(
+            task.get("solution_id"),
+            migrations,
+            "tasks.json",
+        )
+
+
+def _extract_tar_dir(
+    tf: tarfile.TarFile,
+    prefix: str,
+    target_dir: Path,
+    *,
+    excluded_prefixes: tuple[str, ...] = (),
+) -> None:
     """Extract files under a prefix in the tar to target_dir."""
     target_resolved = target_dir.resolve()
     for member in tf.getmembers():
         if not member.name.startswith(prefix):
             continue
-        rel = member.name[len(prefix):]
+        rel = member.name[len(prefix) :]
         if not rel or member.isdir():
+            continue
+        if any(
+            rel == excluded.rstrip("/") or rel.startswith(excluded)
+            for excluded in excluded_prefixes
+        ):
             continue
         # Security: prevent path traversal
         target_path = (target_resolved / rel).resolve()

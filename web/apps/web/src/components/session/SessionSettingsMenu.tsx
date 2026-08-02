@@ -7,6 +7,7 @@ import { Check, Download, Link2, Loader2, Play, Settings } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { isGeneralChatSolutionId } from "./session-list-utils"
+import { solutionRouteSegment } from "@/lib/solution-route"
 
 type ReplaySpeed = 1 | 2 | 5
 type PopoverSide = "top" | "right" | "bottom" | "left"
@@ -93,7 +94,7 @@ export function SessionSettingsMenu({
 
   async function copyReplayLink() {
     const path = session.solution_id && !isGeneralChatSolutionId(session.solution_id)
-      ? `/sol/${session.solution_id}/sess/${session.id}/replay/new`
+      ? `/sol/${solutionRouteSegment(session.solution_id)}/sess/${session.id}/replay/new`
       : `/sess/${session.id}/replay/new`
     const url = new URL(path, window.location.origin)
     url.searchParams.set("speed", String(replaySpeed))

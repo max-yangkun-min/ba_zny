@@ -2,6 +2,108 @@ import { describe, expect, it, vi } from "vitest"
 import { BladeClient, SessionSetupError, type AgentSession } from "../src"
 
 describe("声明式会话", () => {
+  it("保留正式 Solution 来源筛选参数", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      expect(url.searchParams.get("solution_registry_id")).toBe("acme/expense-review")
+      expect(url.searchParams.has("solution_id")).toBe(false)
+      return Response.json({ items: [], total: 0, limit: 20, offset: 0 })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.listSessionsPaginated({
+      limit: 20,
+      offset: 0,
+      solution_registry_id: "acme/expense-review",
+    })
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it("保持 solution_id 调用方式并在 wire 层发送结构化 Hub ref", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        solution_ref: { source: "hub", org: "acme", name: "expense-review" },
+      })
+      expect(JSON.parse(String(init?.body))).not.toHaveProperty("solution_id")
+      return Response.json({ session_id: "session-1" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.createSessionWithRequest({ solution_id: "acme/expense-review" })
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it("接受结构化 solution_ref 并原样发送", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        solution_ref: { source: "hub", org: "acme", name: "expense-review" },
+      })
+      expect(JSON.parse(String(init?.body))).not.toHaveProperty("solution_id")
+      return Response.json({ session_id: "session-1" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.createSessionWithRequest({
+      solution_ref: { source: "hub", org: "acme", name: "expense-review" },
+    })
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it("可从已有会话复制完整 Solution 运行快照", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        solution_snapshot_session_id: "source-session",
+      })
+      return Response.json({ session_id: "copied-session" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.createSessionWithRequest({
+      solution_snapshot_session_id: "source-session",
+    })
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it("导入会话时可显式沿用已有运行快照", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const form = init?.body as FormData
+      expect(form.get("solution_snapshot_session_id")).toBe("source-session")
+      expect(form.has("solution_id")).toBe(false)
+      return Response.json({ session_id: "imported-session" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.importSession(
+      new File(["zip"], "session.zip"),
+      "session",
+      { solution_snapshot_session_id: "source-session" },
+    )
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it("导入会话时使用结构化正式 Solution ref", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const form = init?.body as FormData
+      expect(form.get("solution_ref")).toBe(
+        JSON.stringify({ source: "hub", org: "acme", name: "review" }),
+      )
+      expect(form.has("solution_id")).toBe(false)
+      return Response.json({ session_id: "imported-session" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await client.sessions.importSession(new File(["zip"], "session.zip"), "session", {
+      solution_ref: { source: "hub", org: "acme", name: "review" },
+    })
+
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
   it("按 Solution → 会话 → Skill 的顺序准备完整会话", async () => {
     const calls: string[] = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

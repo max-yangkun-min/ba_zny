@@ -51,6 +51,7 @@ export type {
   AppCliAttachment,
   AppCliDefinition,
   FileEntry,
+  ImportSessionOptions,
   PaginatedSessionsResult,
   SessionContextStats,
   SessionHistory,
@@ -95,6 +96,7 @@ export type {
   PrimarySkillSnapshot,
   SessionDetail,
   SessionPortMapping,
+  PublishedSolutionRef,
   TemplateId,
 } from "./schemas/session"
 export { LayoutType } from "./schemas/solution"

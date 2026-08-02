@@ -7,7 +7,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    HubSolutionRef,
+    SolutionNotFound,
+)
 from blade_agent.server import deps
 from blade_agent.server.routes import sessions, sessions_helpers
 
@@ -87,6 +91,7 @@ def _session(**overrides):
         plan_summary=None,
         user_id="user-1",
         solution_id="skill_editor",
+        solution_ref=BuiltinSolutionRef(name="skill_editor"),
         biz_role_id="frontend",
         template_id=None,
         shared=False,
@@ -119,6 +124,7 @@ def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["solution_id"] == "skill_editor"
+    assert payload["solution_ref"] == {"source": "builtin", "name": "skill_editor"}
     assert payload["template_id"] is None
     assert payload["solution"] == {
         "id": "skill_editor",
@@ -163,6 +169,33 @@ def test_get_shared_session_hides_session_setup_from_viewer(monkeypatch) -> None
     assert payload["session_setup"] is None
 
 
+def test_get_shared_session_exposes_hub_coordinate_without_private_setup(monkeypatch) -> None:
+    engine = _FakeEngine(
+        _session(
+            shared=True,
+            solution_id="blade/skill_editor",
+            solution_ref=HubSolutionRef(org="blade", name="skill_editor"),
+        )
+    )
+    engine.session_manager.read_session_setup_snapshot = lambda _session_id: {
+        "solution_ref": {"source": "hub", "org": "blade", "name": "skill_editor"},
+        "prompt_source": "/private/prompt.md",
+    }
+
+    with _client(engine, monkeypatch, user_id="user-2") as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["solution_id"] == "blade/skill_editor"
+    assert payload["solution_ref"] == {
+        "source": "hub",
+        "org": "blade",
+        "name": "skill_editor",
+    }
+    assert payload["session_setup"] is None
+
+
 def test_get_shared_session_filters_solution_roles_for_viewer(monkeypatch) -> None:
     engine = _FakeEngine(_session(shared=True))
 
@@ -188,7 +221,9 @@ def test_get_shared_session_filters_solution_roles_for_viewer(monkeypatch) -> No
 
 
 def test_get_template_session_keeps_solution_empty(monkeypatch) -> None:
-    engine = _FakeEngine(_session(solution_id=None, template_id="vibe_coding"))
+    engine = _FakeEngine(
+        _session(solution_id=None, solution_ref=None, template_id="vibe_coding")
+    )
 
     with _client(engine, monkeypatch) as client:
         response = client.get("/api/sessions/session-1")

@@ -191,7 +191,7 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         )
 
     return Solution(
-        id=solution_id,
+        manifest_id=solution_id,
         name=solution_name,
         version=solution_version,
         layout_type=layout_type,

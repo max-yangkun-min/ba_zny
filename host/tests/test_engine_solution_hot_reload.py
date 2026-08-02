@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 from blade_agent.host.engine import Engine
@@ -15,14 +14,13 @@ class _Registry:
 def test_engine_reload_solution_registry_updates_chat(monkeypatch) -> None:
     calls: list[str] = []
 
-    def scan_builtin(*, skill_registry, extra_roots=()):
+    def scan_builtin(*, skill_registry):
         calls.append(skill_registry)
         return _Registry(f"registry-{len(calls)}")
 
     monkeypatch.setattr(SolutionRegistry, "scan_builtin", scan_builtin)
     engine = object.__new__(Engine)
     engine._skill_registry = "skills"
-    engine._user_solutions_root = Path("solutions")
     engine._solution_registry = _Registry("old")
     engine._solution_registry_generation = 0
     engine._chat_orchestrator = SimpleNamespace(_solution_registry=engine._solution_registry)

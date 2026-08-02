@@ -7,7 +7,15 @@ from datetime import datetime, timezone
 import json
 from typing import Any
 
-from ..solutions import CorruptedSessionError, resolve_for_db
+from ..solutions import (
+    BUILTIN_SOLUTION_IDS,
+    CorruptedSessionError,
+    SessionSolutionIdentity,
+    SolutionRefError,
+    resolve_for_db,
+    solution_ref_from_external_id,
+    session_solution_identity_from_json,
+)
 from ._index_models import SessionInfo, SessionShareInfo, SessionStatus
 from .templates import TemplateId, coerce_template_id
 
@@ -110,6 +118,7 @@ def row_to_info(
         summary,
         uid,
         solution_id,
+        solution_identity_json,
         biz_role_id,
         template_id,
         model,
@@ -130,8 +139,22 @@ def row_to_info(
         disable_tools_json,
     ) = row
     session_id = str(sid)
-    clean_solution_id = clean_optional(None if solution_id is None else str(solution_id))
-    clean_template_id = clean_optional(None if template_id is None else str(template_id))
+    solution_identity = None
+    if solution_identity_json not in (None, ""):
+        try:
+            solution_identity = session_solution_identity_from_json(
+                str(solution_identity_json)
+            )
+        except SolutionRefError as exc:
+            raise CorruptedSessionError(
+                f"session {session_id!r} has invalid solution_identity_json: {exc}"
+            ) from exc
+    clean_solution_id = clean_optional(
+        None if solution_id is None else str(solution_id)
+    )
+    clean_template_id = clean_optional(
+        None if template_id is None else str(template_id)
+    )
     if clean_solution_id and clean_template_id == TemplateId.DEFAULT.value:
         clean_template_id = None
     if clean_solution_id and clean_template_id:
@@ -144,16 +167,41 @@ def row_to_info(
             clean_template_id = coerce_template_id(clean_template_id).value
         except ValueError:
             pass
-    resolved = resolve_for_db(
-        solution_id=clean_solution_id,
-        template_id=clean_template_id,
-    )
-    clean_solution_id = resolved.id if resolved.kind == "solution" else None
-    clean_template_id = (
-        resolved.id
-        if resolved.kind == "template" and resolved.id != TemplateId.DEFAULT.value
-        else None
-    )
+    if solution_identity is not None:
+        if clean_template_id is not None:
+            raise CorruptedSessionError(
+                f"session {session_id!r} has both solution_identity and "
+                f"template_id={clean_template_id!r}"
+            )
+        clean_template_id = None
+    else:
+        solution_ref = None
+        if clean_solution_id is not None or clean_template_id is not None:
+            resolved = resolve_for_db(
+                solution_id=clean_solution_id,
+                template_id=clean_template_id,
+            )
+            clean_solution_id = resolved.id if resolved.kind == "solution" else None
+            if clean_solution_id is not None:
+                try:
+                    solution_ref = solution_ref_from_external_id(
+                        clean_solution_id,
+                        builtin_names=BUILTIN_SOLUTION_IDS,
+                    )
+                except SolutionRefError:
+                    # Before the one-time filesystem-aware migration runs, an
+                    # unqualified legacy ID is intentionally snapshot-only.
+                    solution_ref = None
+            clean_template_id = (
+                resolved.id
+                if resolved.kind == "template"
+                and resolved.id != TemplateId.DEFAULT.value
+                else None
+            )
+        if solution_ref is not None:
+            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
+        elif clean_solution_id is not None:
+            solution_identity = SessionSolutionIdentity.from_snapshot(clean_solution_id)
     return SessionInfo(
         id=session_id,
         intent=str(intent),
@@ -162,7 +210,7 @@ def row_to_info(
         updated_at=datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
         plan_summary=None if summary is None else str(summary),
         user_id=None if uid is None else str(uid),
-        solution_id=clean_solution_id,
+        solution_identity=solution_identity,
         template_id=clean_template_id,
         biz_role_id=None if biz_role_id is None else str(biz_role_id),
         model=None if model is None else str(model),

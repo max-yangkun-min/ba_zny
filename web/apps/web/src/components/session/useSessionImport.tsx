@@ -4,9 +4,12 @@ import { useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { getSessionRoute } from "./session-list-utils"
+import type { SessionSolutionSelection } from "./session-list-utils"
 import { ImportPreviewDialog } from "./SessionImportPreviewDialog"
 
-export function useSessionImport(options: { solutionId?: string | null } = {}) {
+export function useSessionImport(
+  options: { selectedSolution?: SessionSolutionSelection | null } = {},
+) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const importFileRef = useRef<HTMLInputElement | null>(null)
@@ -14,11 +17,17 @@ export function useSessionImport(options: { solutionId?: string | null } = {}) {
   const [previewing, setPreviewing] = useState(false)
   const [previewData, setPreviewData] = useState<sessionsApi.ImportPreview | null>(null)
   const [previewFile, setPreviewFile] = useState<File | null>(null)
-  const solutionId = options.solutionId ?? null
+  const selectedSolution = options.selectedSolution ?? null
 
   const importSessionFile = async (file: File) => {
     const name = file.name.replace(/\.zip$/i, "")
-    return sessionsApi.importSession(file, name, solutionId)
+    const solutionOverride =
+      selectedSolution?.kind === "published"
+        ? { solution_ref: selectedSolution.solutionRef }
+        : selectedSolution?.kind === "snapshot"
+          ? { solution_snapshot_session_id: selectedSolution.snapshotSessionId }
+          : undefined
+    return sessionsApi.importSession(file, name, solutionOverride)
   }
 
   const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
