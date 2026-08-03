@@ -3,6 +3,7 @@ import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspa
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { RightPanel } from "@/components/layout/RightPanel"
+import { useRightPanelReveal } from "@/components/layout/use-right-panel-reveal"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
   MobileFactoryNavigationLoading,
@@ -12,7 +13,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import { Files, PanelLeft, PanelRight } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -36,6 +37,9 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
   const [mobileSessionLoading, setMobileSessionLoading] = useState(false)
+  const revealRightPanel = useCallback(() => setShowRightPanel(true), [])
+
+  useRightPanelReveal(revealRightPanel)
 
   useEffect(() => {
     upsertSession(session)

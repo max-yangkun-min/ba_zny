@@ -80,6 +80,7 @@ import {
 } from "./agent-board-api"
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
+import { useRightPanelReveal } from "@/components/layout/use-right-panel-reveal"
 import {
   buildProjectHomeStats,
   getRepositoryState,
@@ -625,6 +626,7 @@ function ChatPanel({
     },
     [isNarrowScreen],
   )
+  const revealRightPanel = useCallback(() => setRightPanelOpen(true), [setRightPanelOpen])
   useEffect(() => {
     if (isNarrowScreen && showRightPanel) setShowLeftPanel(false)
   }, [isNarrowScreen, showRightPanel])
@@ -743,6 +745,10 @@ function ChatPanel({
     projectHome || projectView !== null
       ? null
       : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
+  useRightPanelReveal(
+    revealRightPanel,
+    Boolean(activeSession) && !projectHome && projectView === null,
+  )
   useEffect(() => {
     if (mobileOpeningSessionId && activeSession?.session_id === mobileOpeningSessionId) {
       setMobileOpeningSessionId(null)
