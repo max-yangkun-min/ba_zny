@@ -20,6 +20,7 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { FileDeliveryCards } from "./FileDeliveryCards"
 import { MessageActions } from "./MessageActions"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
+import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
@@ -265,7 +266,8 @@ function AssistantTurnBlockBase({
   const detailToolCalls = useMemo(
     () =>
       allToolCalls.filter(
-        (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+        (toolCall) =>
+          formatToolName(toolCall.name) !== "AskUserQuestion" && !isPlanUpdateTool(toolCall),
       ),
     [allToolCalls],
   )
@@ -499,11 +501,11 @@ function AssistantMessages({
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
           const reasoning = message.reasoning
           const hasReasoning = !!reasoning
-          const toolCalls = hideAskUserQuestions
-            ? (message.tool_calls ?? []).filter(
-                (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
-              )
-            : message.tool_calls ?? []
+          const toolCalls = (message.tool_calls ?? []).filter(
+            (toolCall) =>
+              !isPlanUpdateTool(toolCall) &&
+              (!hideAskUserQuestions || formatToolName(toolCall.name) !== "AskUserQuestion"),
+          )
           const hasToolCalls = toolCalls.length > 0
           const toolRenderItems = groupDetailedToolCalls(toolCalls)
 

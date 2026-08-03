@@ -1,5 +1,9 @@
 import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@/agent"
-import { ChatInput, type FileComposerAttachment } from "@/agent/components/chat"
+import {
+  ChatInput,
+  CurrentPlanPanel,
+  type FileComposerAttachment,
+} from "@/agent/components/chat"
 import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare, Plus } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
@@ -202,6 +206,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
 
       {/* Chat input */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
+        {sessionId ? <CurrentPlanPanel sessionId={sessionId} /> : null}
         <ChatInput
           onSend={handleSendWithWhatif}
           onStop={stop}

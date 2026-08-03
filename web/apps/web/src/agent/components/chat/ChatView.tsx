@@ -11,6 +11,7 @@ import {
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
+import { CurrentPlanPanel } from "./CurrentPlanPanel"
 import { MessageList } from "./MessageList"
 import type { ChatViewCustomization } from "./customization"
 
@@ -154,6 +155,11 @@ export function ChatView({
           </div>
         </div>
       )}
+      <CurrentPlanPanel
+        sessionId={sessionId}
+        className={isViewer ? "pb-3" : undefined}
+        innerClassName={classNames?.chatInputInner}
+      />
       {!isViewer && (
         <Composer
           onSend={(msg, options) =>

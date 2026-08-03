@@ -343,13 +343,43 @@ def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
     assert "避免技术术语、emoji" in guidance
 
 
+def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() -> None:
+    update_plan = ToolSpec(
+        name="builtin:update_plan",
+        display_name="更新任务进度",
+        description="更新当前任务的执行清单",
+        parameters={},
+    )
+
+    guidance = PromptBuilder.build_tool_guidance([update_plan])
+    unrelated_guidance = PromptBuilder.build_tool_guidance(
+        [
+            ToolSpec(
+                name="file_ops:Read",
+                display_name="读取文件",
+                description="读取文件",
+                parameters={},
+            )
+        ]
+    )
+
+    assert "`update_plan` 是执行过程中的任务清单，不是规划模式" in guidance
+    assert "简单或单步骤任务直接完成" in guidance
+    assert "最多一个步骤为 `in_progress`" in guidance
+    assert "不要在回复中完整复述" in guidance
+    assert "`update_plan`" not in unrelated_guidance
+
+
 def test_planning_mode_constraint_references_read_file() -> None:
-    constraint = MODES[ModeId.PLANNING].prompt
+    planning_mode = MODES[ModeId.PLANNING]
+    constraint = planning_mode.prompt
 
     assert "Read" in constraint
     assert "ReadSkill" in constraint
     assert "AskUserQuestion" in constraint
     assert "ExitPlanMode" in constraint
+    assert planning_mode.tool_filter.include_names is not None
+    assert "builtin:update_plan" not in planning_mode.tool_filter.include_names
 
 
 def test_build_cwd_info_uses_container_workspace() -> None:

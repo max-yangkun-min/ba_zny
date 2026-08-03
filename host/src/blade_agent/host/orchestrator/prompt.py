@@ -464,6 +464,16 @@ class PromptBuilder:
                 lines.append(f"- `{escaped_name}`: {escape(description, quote=False)}")
             else:
                 lines.append(f"- `{escaped_name}`")
+        if "update_plan" in llm_visible_names:
+            lines.extend(
+                [
+                    "- `update_plan` 是执行过程中的任务清单，不是规划模式，也不会代替你完成任务。",
+                    "- 仅在任务较复杂、包含多个有意义步骤、存在先后依赖或需要中间检查点时使用 `update_plan`；简单或单步骤任务直接完成，不要添加凑数步骤。",
+                    "- 创建计划时传入简短、可验证且顺序合理的完整步骤列表；保持最多一个步骤为 `in_progress`，其余步骤使用 `pending` 或 `completed`。",
+                    "- 步骤完成或执行方向变化时及时再次调用 `update_plan` 更新完整列表；调整计划时用 `explanation` 简要说明原因。",
+                    "- 工具调用后界面已经展示任务清单，不要在回复中完整复述同一份计划。",
+                ]
+            )
         if "Read" in llm_visible_names:
             lines.extend(
                 [

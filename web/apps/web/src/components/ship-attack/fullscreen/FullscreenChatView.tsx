@@ -1,5 +1,9 @@
 import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, useChat, useSessionStore } from "@/agent"
-import { ChatInput, type FileComposerAttachment } from "@/agent/components/chat"
+import {
+  ChatInput,
+  CurrentPlanPanel,
+  type FileComposerAttachment,
+} from "@/agent/components/chat"
 import { ArrowLeft, MessageSquare } from "lucide-react"
 import { useCallback } from "react"
 import { useChatDraftStore } from "../chat-draft-store"
@@ -153,6 +157,9 @@ export function FullscreenChatView({ onExit }: Props) {
 
       {/* 输入区（和顶栏、主区同宽，不缩放） */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
+        {sessionId ? (
+          <CurrentPlanPanel sessionId={sessionId} maxWidthClassName="max-w-4xl" />
+        ) : null}
         <ChatInput
           onSend={handleSendWithWhatif}
           onStop={stop}

@@ -22,7 +22,7 @@ from ._tool_providers_helpers import (
 
 
 @pytest.mark.asyncio
-async def test_builtin_tool_provider_excludes_artifact_and_reads_plan(tmp_path: Path) -> None:
+async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: Path) -> None:
     handler = CollectingHandler()
     provider = BuiltinToolProvider()
     (tmp_path / "PLAN.yaml").write_text("title: demo\n", encoding="utf-8")
@@ -48,10 +48,80 @@ async def test_builtin_tool_provider_excludes_artifact_and_reads_plan(tmp_path: 
     assert tool_names == [
         "AskUserQuestion",
         "ExitPlanMode",
+        "update_plan",
     ]
     assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
     assert handler.events == []
     assert json.loads(exit_result.output)["plan"] == "title: demo\n"
+
+
+@pytest.mark.asyncio
+async def test_builtin_update_plan_validates_and_returns_fixed_success(tmp_path: Path) -> None:
+    provider = BuiltinToolProvider()
+    valid_arguments = {
+        "explanation": "先完成后端，再接入界面",
+        "plan": [
+            {"step": "实现后端工具", "status": "completed"},
+            {"step": "接入前端卡片", "status": "in_progress"},
+            {"step": "验证历史加载", "status": "pending"},
+        ],
+    }
+
+    result = await provider.call_tool(
+        "update_plan",
+        valid_arguments,
+        context=_context(tmp_path),
+    )
+    duplicate_running = await provider.call_tool(
+        "update_plan",
+        {
+            "plan": [
+                {"step": "步骤一", "status": "in_progress"},
+                {"step": "步骤二", "status": "in_progress"},
+            ]
+        },
+        context=_context(tmp_path),
+    )
+    planning = await provider.call_tool(
+        "update_plan",
+        {"plan": []},
+        context=_context(tmp_path, mode="planning"),
+    )
+
+    assert result.output == "Plan updated"
+    assert result.is_error is False
+    assert duplicate_running.is_error is True
+    assert "最多只能有一个步骤" in json.loads(duplicate_running.output)["error"]
+    assert planning.is_error is True
+    assert "规划模式不可用" in json.loads(planning.output)["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "error_text"),
+    [
+        ({}, "plan 必须是数组"),
+        ({"plan": "[]"}, "plan 必须是数组"),
+        ({"plan": [{"step": "", "status": "pending"}]}, "缺少步骤文本"),
+        ({"plan": [{"step": "执行", "status": "running"}]}, "status 必须是"),
+        ({"plan": [{"step": "执行", "status": []}]}, "status 必须是"),
+        ({"plan": [{"step": "执行", "status": {}}]}, "status 必须是"),
+        ({"plan": [{"step": "执行", "status": "pending", "id": "1"}]}, "不支持的字段"),
+    ],
+)
+async def test_builtin_update_plan_rejects_invalid_arguments(
+    tmp_path: Path,
+    arguments: dict[str, object],
+    error_text: str,
+) -> None:
+    result = await BuiltinToolProvider().call_tool(
+        "update_plan",
+        arguments,
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert error_text in json.loads(result.output)["error"]
 
 
 @pytest.mark.asyncio

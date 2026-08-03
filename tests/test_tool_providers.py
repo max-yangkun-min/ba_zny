@@ -312,8 +312,11 @@ def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
 
     specs = [spec for provider in providers for spec in provider.list_tools()]
 
-    assert len(specs) == 14
+    assert len(specs) == 15
     for spec in specs:
+        if spec.name == "update_plan":
+            assert "description" not in spec.parameters["properties"]
+            continue
         description_schema = spec.parameters["properties"]["description"]
         assert description_schema["description"] == TOOL_INTENT_DESCRIPTION, spec.name
 

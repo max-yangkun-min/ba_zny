@@ -973,3 +973,82 @@ def test_projection_builder_streaming_and_history_final_state_match() -> None:
     historical = ProjectionBuilder().from_history(history)[0]
 
     assert strip_turn(final_streamed) == strip_turn(historical)
+
+
+def test_update_plan_streaming_and_history_final_state_match() -> None:
+    arguments = (
+        '{"explanation":"开始实现",'
+        '"plan":[{"step":"实现后端","status":"in_progress"},'
+        '{"step":"接入前端","status":"pending"}]}'
+    )
+    builder = ProjectionBuilder()
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1})
+    )
+    builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_calls": [
+                    {
+                        "id": "plan-1",
+                        "function": {
+                            "name": "update_plan",
+                            "arguments": arguments,
+                        },
+                    }
+                ],
+            },
+        )
+    )
+    streamed = builder.on_event(
+        event(
+            "tool:result:done",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "plan-1",
+                "content": "Plan updated",
+            },
+        )
+    )
+    assert isinstance(streamed, TurnProjection)
+
+    historical = ProjectionBuilder().from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": "a1",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "plan-1",
+                                "function": {
+                                    "name": "update_plan",
+                                    "arguments": arguments,
+                                },
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "t1",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "tool",
+                        "tool_call_id": "plan-1",
+                        "content": "Plan updated",
+                    },
+                },
+            ]
+        )
+    )[0]
+
+    assert strip_turn(streamed) == strip_turn(historical)

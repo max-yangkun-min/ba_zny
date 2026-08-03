@@ -135,6 +135,43 @@ def _normalize_questions(questions: list[Any]) -> tuple[list[dict[str, Any]] | N
     return normalized, None
 
 
+_PLAN_STEP_STATUSES = {"pending", "in_progress", "completed"}
+
+
+def _validate_plan_update(arguments: dict[str, Any]) -> str | None:
+    unknown_arguments = set(arguments) - {"explanation", "plan"}
+    if unknown_arguments:
+        return f"不支持的参数: {', '.join(sorted(unknown_arguments))}"
+
+    explanation = arguments.get("explanation")
+    if explanation is not None and not isinstance(explanation, str):
+        return "explanation 必须是字符串"
+
+    plan = arguments.get("plan")
+    if not isinstance(plan, list):
+        return "plan 必须是数组"
+
+    in_progress_count = 0
+    for index, item in enumerate(plan, start=1):
+        if not isinstance(item, dict):
+            return f"第 {index} 个步骤格式不正确"
+        unknown_fields = set(item) - {"step", "status"}
+        if unknown_fields:
+            return f"第 {index} 个步骤包含不支持的字段: {', '.join(sorted(unknown_fields))}"
+        step = item.get("step")
+        if not isinstance(step, str) or not step.strip():
+            return f"第 {index} 个步骤缺少步骤文本"
+        status = item.get("status")
+        if not isinstance(status, str) or status not in _PLAN_STEP_STATUSES:
+            return f"第 {index} 个步骤的 status 必须是 pending、in_progress 或 completed"
+        if status == "in_progress":
+            in_progress_count += 1
+
+    if in_progress_count > 1:
+        return "同一时间最多只能有一个步骤处于 in_progress 状态"
+    return None
+
+
 class BuiltinToolProvider:
     name = "builtin"
 
@@ -216,6 +253,45 @@ class BuiltinToolProvider:
                     "required": ["description"],
                 },
             ),
+            ToolSpec(
+                name="update_plan",
+                display_name="更新任务进度",
+                description=(
+                    "更新当前任务的执行清单。提供可选说明和完整步骤列表；"
+                    "每个步骤包含文本和状态，同一时间最多一个步骤正在进行。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "explanation": {
+                            "type": "string",
+                            "description": "可选：说明本次为什么调整任务进度。",
+                        },
+                        "plan": {
+                            "type": "array",
+                            "description": "当前完整任务步骤列表。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "step": {
+                                        "type": "string",
+                                        "description": "任务步骤文本。",
+                                    },
+                                    "status": {
+                                        "type": "string",
+                                        "enum": ["pending", "in_progress", "completed"],
+                                        "description": "步骤状态。",
+                                    },
+                                },
+                                "required": ["step", "status"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    "required": ["plan"],
+                    "additionalProperties": False,
+                },
+            ),
         ]
         if self._enable_html_render_tool:
             tools.append(make_html_render_tool_spec())
@@ -266,6 +342,14 @@ class BuiltinToolProvider:
                     ensure_ascii=False,
                 )
             )
+
+        if local_name == "update_plan":
+            if context.mode == "planning":
+                return _json_error("update_plan 是执行期任务清单工具，规划模式不可用")
+            error = _validate_plan_update(arguments)
+            if error is not None:
+                return _json_error(error)
+            return ToolResult(output="Plan updated")
 
         if local_name == HTML_RENDER_TOOL_NAME:
             if not self._enable_html_render_tool:
