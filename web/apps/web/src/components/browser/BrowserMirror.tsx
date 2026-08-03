@@ -6,6 +6,7 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl } from "@/agent"
+import { Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -89,14 +90,12 @@ function mergeTabs(prev: TabInfo[], incoming: TabInfo[]): TabInfo[] {
   return out
 }
 
-// Chrome 式标签：默认 150px，标签多时同比收窄（ellipsis），不出横向滚动条。
+// 标签栏折叠成摘要行，展开后是一个纵向下拉列表；每一项占满宽度、不再横向收窄。
 const tabBtn = (active: boolean): React.CSSProperties => ({
   display: "flex",
   alignItems: "center",
   gap: 6,
-  flex: "1 1 150px",
-  maxWidth: 170,
-  minWidth: 42,
+  width: "100%",
   height: 28,
   padding: "0 8px",
   borderRadius: 6,
@@ -110,16 +109,29 @@ const tabBtn = (active: boolean): React.CSSProperties => ({
 
 export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const imgRef = useRef<HTMLImageElement>(null)
+  // 当前 img.src 指向的 blob URL：连接跨越多次 reconnect（同一 session 内切标签/掉线
+  // 重连），只在被"更新的一帧"取代时才撤销；reconnect 的 cleanup 不碰它，
+  // 否则会撤销一个 img 正冻结显示着的 URL——某些时机（比如面板尺寸随之调整）
+  // 浏览器要重新按新尺寸取这张图，撤销过的 URL 已经失效，就会渲染成碎裂图标。
+  const objURLRef = useRef<string | null>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const sizeRef = useRef({ w: 1280, h: 800 })
   const [connected, setConnected] = useState(false)
+  // 只在"这个面板实例从没收到过一帧"时显示加载态；收到过第一帧之后，重连/切标签的
+  // 空档改成冻结上一帧（不清 img.src），而不是每次都黑屏/闪一下——碎裂图标就是之前
+  // 清 src 时短暂出现的加载失败态，冻结画面从根上不会再触发它。
+  const [hasFrame, setHasFrame] = useState(false)
   const [healthMsg, setHealthMsg] = useState("")
   const [url, setUrl] = useState("")
   const addrFocused = useRef(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
   const tabsRef = useRef<TabInfo[]>([])
   const [target, setTarget] = useState("")
+  // 标签栏默认折叠成一行摘要（"浏览器 · N 个页面"），点击展开成下拉列表才看到/切换
+  // 具体标签；新开标签页时不自动展开——保持"agent 自己切页面，用户默认不用管"的默认态。
+  const [tabListExpanded, setTabListExpanded] = useState(false)
+  const tabListRef = useRef<HTMLDivElement>(null)
   // 用户接管暂停跟随：手动切标签 / 在页面里操作时暂停自动跟随，避免 agent 一动就把
   // 面板从用户正看/操作的标签强行拽回 agent 的活跃标签。用 ref 供 WS 消息回调读取
   // （避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃标签，供"恢复跟随"跳回。
@@ -268,6 +280,34 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       toast.error((e as Error).message)
     }
   }
+  // 下拉列表展开时：点击列表外或按 Esc 收起（标准下拉菜单行为）。
+  useEffect(() => {
+    if (!tabListExpanded) return
+    const onDocClick = (e: MouseEvent) => {
+      if (tabListRef.current && !tabListRef.current.contains(e.target as Node)) {
+        setTabListExpanded(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTabListExpanded(false)
+    }
+    document.addEventListener("mousedown", onDocClick)
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", onDocClick)
+      document.removeEventListener("keydown", onKeyDown)
+    }
+  }, [tabListExpanded])
+
+  // 兜底：只在这个 BrowserMirror 实例真正卸载（换 session，因为有 key 会整个重新
+  // 挂载；或所在面板整体关闭）时才撤销当前冻结帧的 blob URL，避免内存泄漏——
+  // 中途 reconnect 不走这里，见上面 WS effect 的 cleanup 注释。
+  useEffect(() => {
+    return () => {
+      if (objURLRef.current) URL.revokeObjectURL(objURLRef.current)
+    }
+  }, [])
+
   const closeTab = async (id: string) => {
     // 关掉的是正在观看的标签时，先把 target 切到 MRU 里上一个操作过的标签：让镜像流
     // 立刻改连新目标，旧连接的 onclose 因 target 已变（wsRef 不再指向它）走"有意关闭"
@@ -385,7 +425,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
     lastEmuRef.current = ""
-    let objURL: string | null = null
     ws.onopen = () => {
       if (wsRef.current !== ws) return // 目标已切换，这条连接已经过期
       reconnectAttemptsRef.current = 0
@@ -428,9 +467,10 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         sizeRef.current = { w: w || 1280, h: h || 800 }
         bytesRef.current += buf.byteLength
         framesRef.current++
-        if (objURL) URL.revokeObjectURL(objURL)
-        objURL = URL.createObjectURL(new Blob([new Uint8Array(buf, 6)], { type: "image/jpeg" }))
-        imgRef.current.src = objURL
+        if (objURLRef.current) URL.revokeObjectURL(objURLRef.current)
+        objURLRef.current = URL.createObjectURL(new Blob([new Uint8Array(buf, 6)], { type: "image/jpeg" }))
+        imgRef.current.src = objURLRef.current
+        setHasFrame(true)
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ack", n: seq }))
         return
       }
@@ -486,7 +526,12 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       clearInterval(ping)
       clearInterval(meter)
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      if (objURL) URL.revokeObjectURL(objURL)
+      // 这里故意不撤销 objURLRef：它可能就是 img 当前冻结显示着的那一帧
+      // （比如这个 tab 刚连上时 browserd 先给了个 home 页占位帧，agent 随即
+      // 开了真正的目标页、前端跟着切 target 触发这次 reconnect）。撤销之后
+      // 虽然已解码的画面当下还看得见，但面板尺寸稍后一变需要重新按新尺寸取图时，
+      // 这个 URL 已经失效，就会渲染成碎裂图标——只在被"更新的一帧"取代时才撤销
+      // （见 onmessage），组件真正卸载时的兜底撤销见下面单独的 effect。
       ws.close()
     }
     // sessionId/target 变化触发正常重连；reconnectGen 是 onclose 里退避定时器
@@ -698,57 +743,108 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         className="browser-mirror-tab-row"
         style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 0", flex: "0 0 auto" }}
       >
-        {/* Chrome 式：标签随数量收窄；缩到下限仍放不下时滚动兜底 */}
-        <div style={{ display: "flex", gap: 4, overflowX: "auto", scrollbarWidth: "thin", flex: 1, minWidth: 0 }}>
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              // biome-ignore lint/a11y/useSemanticElements: 标签内含独立的关闭 button，不能整体用 button（button 不可嵌套）
-              role="button"
-              tabIndex={0}
-              onClick={() => onUserTabClick(tab.id)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") onUserTabClick(tab.id)
-              }}
-              title={tab.url}
-              style={tabBtn(tab.id === target)}
-            >
-              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {tab.title || tab.url || "about:blank"}
-              </span>
-              <button
-                type="button"
-                aria-label="关闭标签页"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  closeTab(tab.id)
-                }}
-                onMouseDown={(e) => e.stopPropagation()}
-                style={{
-                  flex: "0 0 auto",
-                  width: 16,
-                  height: 16,
-                  lineHeight: "15px",
-                  textAlign: "center",
-                  borderRadius: 4,
-                  border: "none",
-                  background: "transparent",
-                  color: "inherit",
-                  cursor: "pointer",
-                }}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+        {/* 默认折叠成一行摘要，不直接罗列每个标签；点开才是纵向下拉列表 */}
+        <div ref={tabListRef} style={{ position: "relative", flex: 1, minWidth: 0 }}>
           <button
             type="button"
-            onClick={newTab}
-            title="新建标签页"
-            style={{ ...toolBtn, border: "none", width: 28, height: 28, fontSize: 16 }}
+            onClick={() => setTabListExpanded((v) => !v)}
+            style={{
+              ...toolBtn,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              width: "100%",
+              maxWidth: 220,
+              height: 28,
+              justifyContent: "flex-start",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
           >
-            +
+            <span style={{ fontSize: 9 }}>{tabListExpanded ? "▾" : "▸"}</span>
+            浏览器 · {tabs.length} 个页面
           </button>
+          {tabListExpanded ? (
+            <div
+              style={{
+                position: "absolute",
+                top: "calc(100% + 4px)",
+                left: 0,
+                zIndex: 20,
+                width: 260,
+                maxHeight: 280,
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 2,
+                padding: 4,
+                borderRadius: 8,
+                // 这几个 token 存的是裸 HSL 三元组（见 app.css :root），必须 hsl(var(...)) 包一层
+                // 才是合法颜色值；直接 var(--x, fallback) 会因为 --x 本身"有定义但不是颜色"而判定
+                // 无效值，兜底色不生效——background 摔回初始值透明，边框/文字凑巧靠继承没露馅。
+                border: "1px solid hsl(var(--border))",
+                background: "hsl(var(--popover))",
+                boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+              }}
+            >
+              {tabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  // biome-ignore lint/a11y/useSemanticElements: 标签内含独立的关闭 button，不能整体用 button（button 不可嵌套）
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    onUserTabClick(tab.id)
+                    setTabListExpanded(false)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      onUserTabClick(tab.id)
+                      setTabListExpanded(false)
+                    }
+                  }}
+                  title={tab.url}
+                  style={tabBtn(tab.id === target)}
+                >
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {tab.title || tab.url || "about:blank"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭标签页"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      closeTab(tab.id)
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    style={{
+                      flex: "0 0 auto",
+                      width: 16,
+                      height: 16,
+                      lineHeight: "15px",
+                      textAlign: "center",
+                      borderRadius: 4,
+                      border: "none",
+                      background: "transparent",
+                      color: "inherit",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={newTab}
+                title="新建标签页"
+                style={{ ...toolBtn, border: "none", width: "100%", height: 28, fontSize: 14 }}
+              >
+                + 新建标签页
+              </button>
+            </div>
+          ) : null}
         </div>
         {followPaused ? (
           <button
@@ -798,11 +894,15 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
               <span>·</span>
             </>
           ) : null}
-          <span>{latency == null ? "—" : `${latency}ms`}</span>
+          <span style={{ display: "inline-block", minWidth: "3em", textAlign: "right" }}>
+            {latency == null ? "—" : `${latency}ms`}
+          </span>
           <span>·</span>
-          <span>{fmtRate(bw)}</span>
+          <span style={{ display: "inline-block", minWidth: "5.5em", textAlign: "right" }}>
+            {fmtRate(bw)}
+          </span>
           <span>·</span>
-          <span>{fps}fps</span>
+          <span style={{ display: "inline-block", minWidth: "2.5em", textAlign: "right" }}>{fps}fps</span>
         </div>
       </div>
       {/* 地址栏 */}
@@ -926,6 +1026,27 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             transform: "translate(-50%, -50%)",
           }}
         />
+        {/* 这个面板实例还没收到过任何一帧时才显示——收到第一帧之后哪怕重连也保持
+            冻结上一帧，不会再露出这个加载态 */}
+        {!hasFrame ? (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              color: "#9aa4ae",
+              fontSize: 13,
+              pointerEvents: "none",
+            }}
+          >
+            <Loader2 size={20} className="animate-spin" />
+            <span>正在连接浏览器…</span>
+          </div>
+        ) : null}
         <textarea
           ref={imeRef}
           aria-label="键盘输入代理（承接输入法组合）"

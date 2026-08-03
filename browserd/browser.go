@@ -293,8 +293,11 @@ func launchArgs(exe, profile string) []string {
 		"--no-first-run", "--no-default-browser-check",
 		// 容器适配：无 user namespace 给 Chrome 套自带沙箱；shm 仅 64MB 必须绕开
 		"--no-sandbox", "--no-zygote", "--disable-dev-shm-usage",
-		// 进程裁剪：无头下软件光栅化即可；站点隔离在沙盒单用户场景无收益
-		"--disable-gpu", "--disable-site-isolation-trials", "--renderer-process-limit=2",
+		// 进程裁剪：站点隔离在沙盒单用户场景无收益
+		// 不能加 --disable-gpu：会连带禁掉 WebGL2（Cesium/deck.gl 等地图库的高亮/特效层依赖），
+		// 只留 WebGL1 靠一条已弃用的自动降级路径能跑；--enable-unsafe-swiftshader 显式选择软件
+		// 渲染（沙盒容器本就没有直通的硬件 GPU），WebGL1/2 都走纯软件光栅化，不会去找硬件 GPU。
+		"--enable-unsafe-swiftshader", "--disable-site-isolation-trials", "--renderer-process-limit=2",
 		"--disable-extensions", "--disable-background-networking", "--disable-sync",
 		"--disable-crash-reporter", "--mute-audio",
 		// 渲染密度默认 1（dpr=2 像素缓冲 ×4）；前端「高清」档经 emulate 消息按需覆盖

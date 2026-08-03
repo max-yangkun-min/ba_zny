@@ -747,6 +747,15 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 前端 → CDP：导航任何模式都允许；鼠标/键盘仅 control 模式转发
 	defer shutdown()
+	// 双击/三击识别：CDP 的 Input.dispatchMouseEvent 不会像真实操作系统那样按时间间隔
+	// 自动把连续两次 mousePressed 合成 dblclick——clickCount 必须由调用方显式声明，
+	// 否则页面上绑定的 dblclick 处理器永远收不到事件（本连接单 goroutine 处理，
+	// 用普通局部变量即可，无需加锁）。agent 侧走 playwright 走独立 CDP 会话，
+	// 自己会正确传 clickCount，不受此影响。
+	var lastClickAt int64
+	var lastClickX, lastClickY float64
+	var lastClickButton string
+	clickStreak := 0
 	for {
 		_, data, err := front.ReadMessage()
 		if err != nil {
@@ -919,10 +928,33 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				// 左键按着，画布/滑块类拖拽组件的释放逻辑判断错误。
 				if ev.Sub == "down" {
 					p["buttons"] = 1
+					// 只在 down 时推进/重置连击计数：同一位置附近、500ms 内的连续
+					// down 才算一次连击；up 复用同一次 down 算出的值，保证同一次
+					// 点击的 down/up 两个事件 clickCount 一致。
+					now := nowMs()
+					dx, dy := ev.X-lastClickX, ev.Y-lastClickY
+					if dx < 0 {
+						dx = -dx
+					}
+					if dy < 0 {
+						dy = -dy
+					}
+					if btn == lastClickButton && now-lastClickAt <= 500 && dx <= 24 && dy <= 24 {
+						clickStreak++
+						if clickStreak > 3 {
+							clickStreak = 1
+						}
+					} else {
+						clickStreak = 1
+					}
+					lastClickAt, lastClickX, lastClickY, lastClickButton = now, ev.X, ev.Y, btn
 				} else {
 					p["buttons"] = 0
 				}
-				p["clickCount"] = 1
+				if clickStreak == 0 {
+					clickStreak = 1
+				}
+				p["clickCount"] = clickStreak
 			} else {
 				// 移动时带住按下的键位（1=左键），否则 Chrome 当成悬停 → 拖滑块/画布/拖拽都失效
 				p["buttons"] = ev.Buttons

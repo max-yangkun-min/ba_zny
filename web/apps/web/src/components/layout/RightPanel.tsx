@@ -156,7 +156,7 @@ function AppWorkspacePanel({
         ) : mode === "test" ? (
           hasBrowserMirror ? (
             <Suspense fallback={<PanelLoading label="加载测试过程..." />}>
-              <BrowserMirror sessionId={sessionId} />
+              <BrowserMirror key={sessionId} sessionId={sessionId} />
             </Suspense>
           ) : (
             <EmptyState
@@ -738,7 +738,7 @@ export function RightPanel({
             <PlanPanel sessionId={activeSessionId} />
           ) : activePlainTab === "browser" ? (
             <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-              <BrowserMirror sessionId={activeSessionId} />
+              <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
             </Suspense>
           ) : (
             <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
@@ -813,7 +813,7 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "browser" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-            <BrowserMirror sessionId={activeSessionId} />
+            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
           </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
