@@ -58,6 +58,35 @@ function renderQuestion({
   )
 }
 
+function renderFileWrite(isStreaming: boolean) {
+  const queryClient = new QueryClient()
+  const message: ChatMessage = {
+    role: "assistant",
+    content: "文件已经更新。",
+    status: isStreaming ? "streaming" : "completed",
+    tool_calls: [
+      {
+        id: "write-1",
+        name: "Write",
+        arguments: JSON.stringify({ file_path: "report.md", content: "# Report" }),
+        status: "done",
+      },
+    ],
+  }
+
+  return renderToStaticMarkup(
+    <QueryClientProvider client={queryClient}>
+      <AssistantTurnBlock
+        turnKey="turn-with-file"
+        sessionId="session-1"
+        messages={[message]}
+        isStreaming={isStreaming}
+        sessionStatus={isStreaming ? "running" : "completed"}
+      />
+    </QueryClientProvider>,
+  )
+}
+
 describe("AssistantTurnBlock AskUserQuestion", () => {
   it("流式生成和生成停止后都保持展示题卡", () => {
     const streaming = renderQuestion({
@@ -118,5 +147,12 @@ describe("AssistantTurnBlock AskUserQuestion", () => {
 
     expect(questions).toHaveLength(1)
     expect(questions[0]?.toolCall.arguments).toContain("请选择部署方式")
+  })
+})
+
+describe("AssistantTurnBlock 文件交付卡片", () => {
+  it("流式生成和历史加载时都不展示文件交付卡片", () => {
+    expect(renderFileWrite(true)).not.toContain("file-delivery-card")
+    expect(renderFileWrite(false)).not.toContain("file-delivery-card")
   })
 })

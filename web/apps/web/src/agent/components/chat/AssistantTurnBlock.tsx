@@ -50,6 +50,9 @@ const EMPTY_MESSAGES: ChatMessage[] = []
 
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
+// 暂时隐藏轮次底部的文件交付卡片；保留组件，待交互方案优化后恢复。
+const SHOW_FILE_DELIVERY_CARDS = false
+
 function toolCallAnswered(
   toolCall: ToolCallInfo,
   sessionStatus: string | undefined,
@@ -449,7 +452,7 @@ function AssistantTurnBlockBase({
           />
         ),
       )}
-      {level === 1 && (
+      {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
         // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
         <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
       )}
