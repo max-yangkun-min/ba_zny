@@ -188,6 +188,7 @@ async def test_deploy_reuses_existing_session_port_and_removes_old_after_success
     call = client.containers.run_calls[0]
     assert call["ports"] == {"3000/tcp": 25010}
     assert call["labels"][LABEL_DEPLOY] == "true"
+    assert call["pids_limit"] == 512
     assert call["labels"][LABEL_SESSION] == "s1"
     assert call["labels"][LABEL_USER_ID] == "u1"
     # 重启策略延迟到健康检查通过后设置，避免启动失败的容器无限重启

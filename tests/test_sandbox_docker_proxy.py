@@ -84,3 +84,8 @@ def test_engine_config_passes_configured_registries_to_sandbox(
 
     assert config.pip_index_url == "http://mirror.example.com/pypi/simple"
     assert config.npm_config_registry == "http://mirror.example.com/npm/"
+
+
+def test_default_sandbox_pids_limit_supports_fullstack_workloads() -> None:
+    assert SandboxConfig().pids_limit == 2048
+    assert build_sandbox_config(EngineConfig()).pids_limit == 2048

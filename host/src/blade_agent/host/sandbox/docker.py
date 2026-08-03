@@ -163,7 +163,7 @@ class SandboxConfig:
     persistent_mem_limit: str = "4g"
     persistent_cpu_shares: int = 1024
     persistent_storage_size: str = "8G"
-    pids_limit: int = 512
+    pids_limit: int = 2048
     #: 浏览器镜像功能总开关（默认关）。开启后：沙盒创建时注入并启动 browserd，
     #: 并按 browser_seccomp 放宽 seccomp（沙盒内 headless Chrome 才能起线程）。
     browser_mirror_enabled: bool = False
@@ -500,6 +500,7 @@ class DockerSandboxProvider(
             created_and_initialized = False
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
+                await self._ensure_persistent_pids_limit(container)
                 # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
@@ -583,6 +584,7 @@ class DockerSandboxProvider(
                 )
 
             if not created_and_initialized:
+                await self._ensure_persistent_pids_limit(container)
                 await self._install_blade_cli_binary(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
@@ -624,6 +626,37 @@ class DockerSandboxProvider(
         for key in list(_persistent_deps_installed):
             if key[0] == container_id:
                 _persistent_deps_installed.remove(key)
+
+    async def _ensure_persistent_pids_limit(
+        self,
+        container: docker.models.containers.Container,
+    ) -> None:
+        """Apply the configured PID limit to a reused persistent container."""
+        current_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
+        if current_limit == self._config.pids_limit:
+            return
+
+        container_id = container.id or container.short_id or "unknown"
+        try:
+            await _to_thread(container.update, pids_limit=self._config.pids_limit)
+            await _to_thread(container.reload)
+        except Exception as exc:
+            raise SandboxCreateError(
+                f"更新持久沙盒容器 {container_id} 的 PID 上限失败"
+            ) from exc
+
+        applied_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
+        if applied_limit != self._config.pids_limit:
+            raise SandboxCreateError(
+                f"持久沙盒容器 {container_id} 的 PID 上限未生效: "
+                f"expected={self._config.pids_limit}, actual={applied_limit}"
+            )
+        logger.info(
+            "已将持久沙盒容器 %s 的 PID 上限从 %s 更新为 %s",
+            container_id,
+            current_limit,
+            applied_limit,
+        )
 
     def _needs_browserd_port_rebuild(
         self,

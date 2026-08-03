@@ -195,7 +195,12 @@ async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
         session_id="session-alive-fastpath",
         config=SandboxConfig(image="blade-sandbox:default", browser_mirror_enabled=True),
     )
-    cached = SimpleNamespace(id="cid-fast-1", short_id="cid-fast-1", status="running")
+    cached = SimpleNamespace(
+        id="cid-fast-1",
+        short_id="cid-fast-1",
+        status="running",
+        attrs={"HostConfig": {"PidsLimit": 2048}},
+    )
     provider._containers["default"] = cached
     checked: list[Any] = []
 

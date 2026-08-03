@@ -142,7 +142,7 @@ def build_sandbox_config(
         persistent_storage_size=getattr(
             host_config, "sandbox_persistent_storage_size", "8G"
         ),
-        pids_limit=getattr(host_config, "sandbox_pids_limit", 512),
+        pids_limit=getattr(host_config, "sandbox_pids_limit", 2048),
         browser_mirror_enabled=getattr(host_config, "sandbox_browser_mirror_enabled", False),
         browser_seccomp=getattr(host_config, "sandbox_browser_seccomp", "unconfined"),
         browser_persist_profile=getattr(

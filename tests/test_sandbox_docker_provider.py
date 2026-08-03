@@ -56,10 +56,14 @@ class _FakeContainer:
         self.labels: dict[str, str] = {}
         self.put_archive_calls = []
         self.fail_put_archive = False
-        self.attrs = {"Mounts": []}
+        self.attrs = {
+            "HostConfig": {"PidsLimit": 512},
+            "Mounts": [],
+        }
         self.removed = False
         self.started = False
         self.reload_calls = 0
+        self.update_calls: list[dict[str, int]] = []
 
     def reload(self) -> None:
         self.reload_calls += 1
@@ -67,6 +71,10 @@ class _FakeContainer:
     def start(self) -> None:
         self.started = True
         self.status = "running"
+
+    def update(self, *, pids_limit: int) -> None:
+        self.update_calls.append({"pids_limit": pids_limit})
+        self.attrs["HostConfig"] = {"PidsLimit": pids_limit}
 
     def remove(self, force: bool = False) -> None:
         del force

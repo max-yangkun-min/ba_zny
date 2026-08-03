@@ -39,7 +39,10 @@ class FakeContainer:
         self.short_id = f"{name[:12]}-short"
         self.status = status
         self.labels: dict[str, str] = {}
-        self.attrs: dict[str, object] = {"Mounts": []}
+        self.attrs: dict[str, object] = {
+            "HostConfig": {"PidsLimit": 512},
+            "Mounts": [],
+        }
         self.image = SimpleNamespace(attrs={"RepoDigests": ["image@sha256:test"]}, id="image-id")
         self.client = SimpleNamespace(api=Mock())
         self.remove = Mock()
@@ -56,8 +59,18 @@ class FakeContainer:
     def _stop(self, timeout: int = 10) -> None:
         self.status = "exited"
 
-    def _update(self, *, labels: dict[str, str]) -> None:
-        self.labels = dict(labels)
+    def _update(
+        self,
+        *,
+        labels: dict[str, str] | None = None,
+        pids_limit: int | None = None,
+    ) -> None:
+        if labels is not None:
+            self.labels = dict(labels)
+        if pids_limit is not None:
+            host_config = self.attrs["HostConfig"]
+            assert isinstance(host_config, dict)
+            host_config["PidsLimit"] = pids_limit
 
 
 class FakeContainers:
@@ -72,6 +85,7 @@ class FakeContainers:
         self.run_calls.append(kwargs)
         container = FakeContainer(name=str(kwargs["name"]))
         container.labels = dict(kwargs["labels"])  # type: ignore[arg-type]
+        container.attrs["HostConfig"] = {"PidsLimit": kwargs["pids_limit"]}
         self.by_name[container.name] = container
         return container
 
@@ -131,7 +145,7 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
     assert run_kwargs["name"] == "blade-user-user-1-default"
     assert run_kwargs["mem_limit"] == "4g"
     assert run_kwargs["cpu_shares"] == 1024
-    assert run_kwargs["pids_limit"] == 512
+    assert run_kwargs["pids_limit"] == 2048
     assert run_kwargs["storage_opt"] == {"size": "8G"}
     assert run_kwargs["volumes"]["blade-home-user-1"] == {"bind": "/root", "mode": "rw"}  # type: ignore[index]
     labels = run_kwargs["labels"]
@@ -180,7 +194,27 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
 
     assert container is existing
     existing.start.assert_called_once()
+    existing.update.assert_called_once_with(pids_limit=2048)
     client.containers.run.assert_not_called()
+
+
+def test_persistent_cached_container_updates_pid_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    p = provider(tmp_path, client)
+    existing = FakeContainer(name="blade-user-user-1-default")
+    p._containers["default"] = existing
+    p._ensure_browserd_alive = AsyncMock()  # type: ignore[method-assign]
+
+    container = asyncio.run(p._ensure_container("default"))
+
+    assert container is existing
+    existing.update.assert_called_once_with(pids_limit=2048)
+    assert existing.attrs["HostConfig"] == {"PidsLimit": 2048}
+    p._ensure_browserd_alive.assert_awaited_once_with(existing, "default")
 
 
 def test_persistent_rebuilds_stopped_container_with_deleted_workdir(

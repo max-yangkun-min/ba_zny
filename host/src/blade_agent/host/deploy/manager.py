@@ -159,7 +159,7 @@ class DeployManager:
         port_range: tuple[int, int] = (DEPLOY_PORT_START, DEPLOY_PORT_END),
         mem_limit: str = "1536m",
         cpu_shares: int = 1024,
-        pids_limit: int | None = None,
+        pids_limit: int = 512,
         startup_probe_delay_sec: float = 1.5,
         port_ready_timeout_sec: float = 30.0,
         port_ready_interval_sec: float = 1.0,
@@ -173,7 +173,7 @@ class DeployManager:
         self._port_start, self._port_end = port_range
         self._mem_limit = mem_limit
         self._cpu_shares = cpu_shares
-        self._pids_limit = pids_limit if pids_limit is not None else self._config.pids_limit
+        self._pids_limit = pids_limit
         self._startup_probe_delay_sec = startup_probe_delay_sec
         self._port_ready_timeout_sec = port_ready_timeout_sec
         self._port_ready_interval_sec = port_ready_interval_sec
