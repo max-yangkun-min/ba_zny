@@ -94,7 +94,7 @@ class SocketSessionRouteProxy:
         payload: dict[str, Any],
         session_id: str,
         service_url: str,
-    ) -> None:
+    ) -> Any:
         route = await self._ensure_route(
             sio=sio,
             sid=sid,
@@ -103,7 +103,7 @@ class SocketSessionRouteProxy:
         )
         async with route.lock:
             await self._ensure_subscribed_locked(route)
-            await route.client.emit("chat:send", payload)
+            return await route.client.call("chat:send", payload, timeout=30)
 
     async def chat_append(
         self,

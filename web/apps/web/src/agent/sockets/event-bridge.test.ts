@@ -63,7 +63,11 @@ function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
 function fakeClient(
   fetchTurns: () => Promise<TurnProjection[]>,
   isRunning = false,
-  onTimedEmit?: (event: string, payload: unknown) => void,
+  onTimedEmit?: (
+    event: string,
+    payload: unknown,
+    respond: (error: Error | null, response: unknown) => void,
+  ) => boolean | undefined,
   handlers = new Map<string, (...args: unknown[]) => void>(),
 ): BladeClient {
   const socket = {
@@ -84,8 +88,13 @@ function fakeClient(
         payload: unknown,
         callback: (error: Error | null, response: unknown) => void,
       ) => {
-        onTimedEmit?.(event, payload)
-        callback(null, { ok: true, is_running: isRunning })
+        if (onTimedEmit?.(event, payload, callback) === true) return
+        callback(
+          null,
+          event === "chat:send"
+            ? { status: "accepted" }
+            : { ok: true, is_running: isRunning },
+        )
       },
     })),
   }
@@ -173,6 +182,113 @@ describe("AgentSocket running state recovery", () => {
 
     expect(useChatStore.getState().isStreaming[sessionId]).toBe(true)
     expect(fetchTurns).not.toHaveBeenCalled()
+  })
+
+  it("对话整理事件只更新整理卡片并拒绝新消息，不修改回复运行状态", async () => {
+    const sessionId = "session-compaction"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    const client = fakeClient(async () => [], false, undefined, handlers)
+    const agentSocket = new AgentSocket(client)
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "compaction:start",
+          payload: {
+            loop_name: "root",
+            compaction_id: "cmp-1",
+            trigger: "manual",
+            tokens_before: 12_000,
+          },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+    expect(useChatStore.getState().activeCompactions[sessionId]?.status).toBe("streaming")
+
+    await agentSocket.send(sessionId, "整理期间不能发送")
+    expect(client.socket().emit).not.toHaveBeenCalledWith("chat:send", expect.anything())
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "error",
+      content: expect.stringContaining("正在整理"),
+    })
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "compaction:end",
+          payload: {
+            loop_name: "root",
+            compaction_id: "cmp-1",
+            trigger: "manual",
+            tokens_before: 12_000,
+            tokens_after: 4_000,
+          },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+    expect(useChatStore.getState().activeCompactions[sessionId]).toBeNull()
+    expect(useChatStore.getState().turns[sessionId]?.at(-1)).toMatchObject({
+      kind: "compaction",
+      status: "completed",
+      compaction_id: "cmp-1",
+    })
+  })
+
+  it("点击整理后立即占位，并在服务端拒绝并发发送时保留消息", async () => {
+    const sessionId = "session-pending-compaction"
+    let finishCompaction:
+      | ((error: Error | null, response: unknown) => void)
+      | undefined
+    const client = fakeClient(
+      async () => [],
+      false,
+      (event, _payload, respond) => {
+        if (event !== "chat:compact") return
+        finishCompaction = respond
+        return true
+      },
+    )
+    const agentSocket = new AgentSocket(client)
+
+    const compaction = agentSocket.compact(sessionId)
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(true)
+    await expect(agentSocket.send(sessionId, "不能丢失的草稿")).resolves.toBe(false)
+    expect(client.socket().emit).not.toHaveBeenCalledWith("chat:send", expect.anything())
+
+    finishCompaction?.(null, { status: "completed" })
+    await expect(compaction).resolves.toMatchObject({ status: "completed" })
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
+  })
+
+  it("服务端未接受发送时回滚乐观消息并返回失败", async () => {
+    const sessionId = "session-server-rejected"
+    const client = fakeClient(
+      async () => [],
+      false,
+      (event, _payload, respond) => {
+        if (event !== "chat:send") return
+        respond(null, { status: "error", message: "Session is being compacted" })
+        return true
+      },
+    )
+    const agentSocket = new AgentSocket(client)
+
+    await expect(agentSocket.send(sessionId, "不能丢失的草稿")).resolves.toBe(false)
+    expect(
+      useChatStore.getState().turns[sessionId]?.some((turn) => turn.role === "user"),
+    ).toBe(false)
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "error",
+      content: "Session is being compacted",
+    })
   })
 })
 

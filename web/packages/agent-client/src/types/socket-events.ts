@@ -394,6 +394,20 @@ export namespace AgentBoardFileOpPayloadSchema {
 }
 export type AgentBoardFileOpPayload = AgentBoardFileOpPayloadSchema.AgentBoardFileOpPayload
 
+export namespace ChatSendAckSchema {
+  export type Status = string
+  export type Message = (string | null)
+  export type Code = (string | number | null)
+
+  export interface ChatSendAck {
+  status: Status
+  message?: Message
+  code?: Code
+  [k: string]: unknown
+  }
+}
+export type ChatSendAck = ChatSendAckSchema.ChatSendAck
+
 export namespace ChatStopAckSchema {
   export type Status = string
   export type Message = (string | null)
@@ -423,7 +437,7 @@ export namespace ChatCompactAckSchema {
 export type ChatCompactAck = ChatCompactAckSchema.ChatCompactAck
 
 export interface ClientToServerEvents {
-  "chat:send": (payload: ChatSendPayload) => void
+  "chat:send": (payload: ChatSendPayload, ack: (response: ChatSendAck) => void) => void
   "chat:stop": (payload: ChatStopPayload, ack: (response: ChatStopAck) => void) => void
   "chat:append": (payload: ChatAppendPayload) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void

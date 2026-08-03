@@ -1,16 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { ChatInput } from "../src/components/ChatInput"
 
 /** 受控包装：把内部 value 状态补上，专注测交互行为。 */
 function Harness({
-  onSend = () => {},
+  onSend = () => true,
   onStop = () => {},
   isStreaming = false,
   initial = "",
 }: {
-  onSend?: (t: string) => void
+  onSend?: (t: string) => boolean | Promise<boolean>
   onStop?: () => void
   isStreaming?: boolean
   initial?: string
@@ -28,8 +28,8 @@ function Harness({
 }
 
 describe("ChatInput", () => {
-  it("Enter 触发发送并清空输入框", () => {
-    const onSend = vi.fn()
+  it("Enter 触发发送并清空输入框", async () => {
+    const onSend = vi.fn(() => true)
     render(<Harness onSend={onSend} />)
 
     const textarea = screen.getByLabelText("聊天输入") as HTMLTextAreaElement
@@ -38,7 +38,7 @@ describe("ChatInput", () => {
 
     expect(onSend).toHaveBeenCalledTimes(1)
     expect(onSend).toHaveBeenCalledWith("你好")
-    expect(textarea.value).toBe("")
+    await waitFor(() => expect(textarea.value).toBe(""))
   })
 
   it("Shift+Enter 换行不发送", () => {
@@ -62,14 +62,26 @@ describe("ChatInput", () => {
     expect(onSend).not.toHaveBeenCalled()
   })
 
-  it("外部注入的内容（attach/insertText）显示在输入框且可发送", () => {
-    const onSend = vi.fn()
+  it("外部注入的内容（attach/insertText）显示在输入框且可发送", async () => {
+    const onSend = vi.fn(() => true)
     render(<Harness onSend={onSend} initial="[选中点位]\n{lng:1}" />)
 
     const textarea = screen.getByLabelText("聊天输入") as HTMLTextAreaElement
     expect(textarea.value).toContain("选中点位")
     fireEvent.keyDown(textarea, { key: "Enter" })
     expect(onSend).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(textarea.value).toBe(""))
+  })
+
+  it("服务端未接受发送时保留输入内容", async () => {
+    const onSend = vi.fn(async () => false)
+    render(<Harness onSend={onSend} initial="不能丢失的草稿" />)
+
+    const textarea = screen.getByLabelText("聊天输入") as HTMLTextAreaElement
+    fireEvent.keyDown(textarea, { key: "Enter" })
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+    expect(textarea.value).toBe("不能丢失的草稿")
   })
 
   it("流式中展示停止按钮并触发 onStop", () => {

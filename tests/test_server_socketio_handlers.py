@@ -114,6 +114,21 @@ class _FakeEngine:
             call["reasoning_level_override"] = reasoning_level_override
         self.chat_calls.append(call)
 
+    def _chat_operation(self, session_id: str):
+        del session_id
+        return contextlib.nullcontext()
+
+    async def _chat(
+        self,
+        session_id: str,
+        message: object,
+        *,
+        _operation_reserved: bool = False,
+        **kwargs: object,
+    ) -> None:
+        assert _operation_reserved is True
+        await self.chat(session_id, message, **kwargs)
+
     def take_pending_session_title(self, session_id: str) -> None:
         del session_id
         return None
@@ -513,6 +528,63 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_chat_send_reserves_before_mode_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine(mode="planning")
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    def reject_compacting(_session_id: str):
+        raise RuntimeError("Session 'session01' is being compacted")
+
+    engine._chat_operation = reject_compacting  # type: ignore[method-assign]
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "继续执行",
+            "mode": "executing",
+            "whatif": {"from_step": 1, "quotes": [], "deprecate_entry_ids": []},
+        },
+    )
+
+    assert response == {
+        "status": "error",
+        "message": "Session 'session01' is being compacted",
+        "code": 409,
+    }
+    assert engine.switch_mode_calls == []
+    assert engine.chat_calls == []
+    assert background_sessions == {}
+    assert emitted == []
 
 
 @pytest.mark.asyncio

@@ -60,6 +60,8 @@ state?.isStreaming  // 是否正在流式回复
 await session?.send("你好")
 ```
 
+`send()` 在服务端接受消息后返回 `true`；整理中或其他冲突被拒绝时返回 `false`，内置 `ChatView` 会保留输入内容。
+
 返回值见 `UseAgentSessionResult`。语义要点：
 
 - 优先级：`sessionId`（连接既有会话）> `createOptions`（按配置新建）> 默认新建。

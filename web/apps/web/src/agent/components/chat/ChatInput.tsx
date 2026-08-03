@@ -116,10 +116,11 @@ export interface EnsureSessionResult {
 }
 
 interface Props {
-  onSend: (message: MessageContent, options?: ChatSendOptions) => void | Promise<void>
+  onSend: (message: MessageContent, options?: ChatSendOptions) => boolean | Promise<boolean>
   onAppend?: (message: string) => void
   onStop: () => void | Promise<void>
   isStreaming: boolean
+  isCompacting?: boolean
   isStopping?: boolean
   mode?: SessionMode
   onToggleMode?: () => void
@@ -1017,6 +1018,7 @@ export function ChatInput({
   onAppend,
   onStop,
   isStreaming,
+  isCompacting = false,
   isStopping = false,
   mode = "executing",
   onToggleMode,
@@ -1045,6 +1047,7 @@ export function ChatInput({
   initialDraft,
   initialDraftKey,
 }: Props) {
+  const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
   const [input, setInputInternal] = useState(initialInput)
@@ -1708,10 +1711,10 @@ export function ChatInput({
   voiceStopRef.current = voice.stop
 
   useEffect(() => {
-    if (isStreaming && isRecording) {
+    if (isBusy && isRecording) {
       void voiceStopRef.current()
     }
-  }, [isStreaming, isRecording])
+  }, [isBusy, isRecording])
 
   const prevSessionIdRef = useRef(activeSessionId)
   useEffect(() => {
@@ -1725,6 +1728,10 @@ export function ChatInput({
 
   const handleSubmit = async () => {
     if (connectionStatus !== "connected") {
+      return
+    }
+    if (isCompacting) {
+      toast.info("对话正在整理中，请稍后再发送")
       return
     }
     // During streaming, append the message as a supplement instead of starting a new chat
@@ -1883,11 +1890,8 @@ export function ChatInput({
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
-      if (activeSessionId && activePendingContexts.length > 0) {
-        consumePendingContexts(activeSessionId)
-      }
       try {
-        await onSend(nextPayload, {
+        const accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
           model: selectedModel || null,
           thinkingOverride:
@@ -1895,6 +1899,10 @@ export function ChatInput({
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         })
+        if (!accepted) return
+        if (activeSessionId && activePendingContexts.length > 0) {
+          consumePendingContexts(activeSessionId)
+        }
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")
         return
@@ -1944,6 +1952,7 @@ export function ChatInput({
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
   const isSendDisabled =
     connectionStatus !== "connected" ||
+    isCompacting ||
     isModelLoading ||
     !hasAvailableModel ||
     isSubmitting ||
@@ -2213,10 +2222,14 @@ export function ChatInput({
                             actionMenuRef.current?.removeAttribute("open")
                             void onCommand("compact")
                           }}
-                          disabled={isStreaming}
+                          disabled={isBusy}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {isStreaming ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />}
+                          {isCompacting ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Scissors size={13} />
+                          )}
                           整理对话
                         </button>
                         <button
@@ -2274,14 +2287,14 @@ export function ChatInput({
                           actionMenuRef.current?.removeAttribute("open")
                           onToggleMode()
                         }}
-                        disabled={isStreaming}
+                        disabled={isBusy}
                       />
                     ) : null}
                     {thinkingAvailable && reasoningLevels.length > 0 ? (
                       <ReasoningModeSelect
                         level={selectedReasoningLevel}
                         levels={reasoningLevels}
-                        disabled={isStreaming}
+                        disabled={isBusy}
                         onChange={setReasoningLevelPreference}
                       />
                     ) : null}
@@ -2332,7 +2345,7 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-                  disabled={isStreaming}
+                  disabled={isBusy}
                   aria-label={
                     !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
                   }
@@ -2370,6 +2383,16 @@ export function ChatInput({
                     ) : (
                       <Square size={16} />
                     )}
+                  </button>
+                ) : isCompacting ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-label="正在整理对话"
+                    title="正在整理对话"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] opacity-50"
+                  >
+                    <Loader2 size={16} className="animate-spin" />
                   </button>
                 ) : (
                   <button

@@ -1677,12 +1677,14 @@ function SoftwareFactoryTemplateCenter({
         if (!target || target.sessionId !== sessionId) {
           throw new Error("会话准备失败")
         }
-        getSocket().send(sessionId, message, "executing", undefined, {
+        const accepted = await getSocket().send(sessionId, message, "executing", undefined, {
           model: options?.model || undefined,
           thinkingOverride: options?.thinkingOverride,
           reasoningLevel: options?.reasoningLevel,
         })
+        if (!accepted) return false
         navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
+        return true
       } catch (error) {
         preparedTargetRef.current = null
         throw error instanceof Error ? error : new Error("创建项目对话失败")

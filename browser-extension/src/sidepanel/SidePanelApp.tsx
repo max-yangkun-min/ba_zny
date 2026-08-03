@@ -85,8 +85,8 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   }, [refreshShellState])
 
   const sendFirstMessage = useCallback(async (message: MessageContent, options: BrowserSendOptions = {}) => {
-    if (isSendingFirstMessage) return
-    if (isEmptyMessageContent(message)) return
+    if (isSendingFirstMessage) return false
+    if (isEmptyMessageContent(message)) return false
     setIsSendingFirstMessage(true)
     let optimisticSessionId: string | null = null
     try {
@@ -127,6 +127,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       await sendBrowserExtensionMessage(session.id, message, { model: options.model })
       await refreshShellState()
       setNotice("已连接当前网页")
+      return true
     } catch (error) {
       if (optimisticSessionId) {
         setStreaming(optimisticSessionId, false)
@@ -134,6 +135,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
         addErrorMessage(optimisticSessionId, error instanceof Error ? error.message : "发送失败")
       }
       setNotice(error instanceof Error ? error.message : "发送失败")
+      return false
     } finally {
       setIsSendingFirstMessage(false)
     }
@@ -294,7 +296,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
           <PendingTabChat
             page={pendingGroupContext}
             isBusy={isSendingFirstMessage}
-            onSubmit={(message, options) => void sendFirstMessage(message, options)}
+            onSubmit={sendFirstMessage}
           />
         ) : sessionId && isCurrentPageBound ? (
           <ChatView
@@ -525,7 +527,7 @@ function PendingTabChat({
 }: {
   page: GroupAssistantContext
   isBusy: boolean
-  onSubmit: (message: MessageContent, options?: BrowserSendOptions) => void
+  onSubmit: (message: MessageContent, options?: BrowserSendOptions) => Promise<boolean>
 }) {
   const label = page.domain || page.title || "当前网页"
   return (
@@ -537,7 +539,7 @@ function PendingTabChat({
         </div>
       </div>
       <ChatInput
-        onSend={(message, options) => onSubmit(message, options)}
+        onSend={onSubmit}
         onStop={() => undefined}
         isStreaming={isBusy}
         isStopping={false}

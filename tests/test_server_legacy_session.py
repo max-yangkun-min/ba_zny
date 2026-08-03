@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -129,6 +130,21 @@ class _LegacyChatEngine:
     ) -> None:
         del message, askuser_answer, event_handler, model_override, registry_token, headless, output_schema
         raise LegacySessionLayoutError(session_id)
+
+    def _chat_operation(self, session_id: str):
+        del session_id
+        return contextlib.nullcontext()
+
+    async def _chat(
+        self,
+        session_id: str,
+        message: object,
+        *,
+        _operation_reserved: bool = False,
+        **kwargs: object,
+    ) -> None:
+        assert _operation_reserved is True
+        await self.chat(session_id, message, **kwargs)
 
     def take_pending_session_title(self, session_id: str) -> None:
         del session_id

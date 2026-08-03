@@ -176,7 +176,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
     """
 
     @sio.on("chat:send")  # type: ignore[misc]
-    async def chat_send(sid: str, data: dict[str, Any]) -> None:
+    async def chat_send(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
         started = time.monotonic()
         setup_timing: dict[str, float] = {}
         raw_session_id = data.get("session_id") if isinstance(data, dict) else None
@@ -253,7 +253,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 return
             try:
-                await get_socket_session_route_proxy().chat_send(
+                return await get_socket_session_route_proxy().chat_send(
                     sio=sio,
                     sid=sid,
                     payload=data,
@@ -281,7 +281,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     },
                     to=sid,
                 )
-            return
+            return {"status": "error", "message": "Session owner service unavailable"}
         log_socket_session_route(
             event="chat:send",
             session_id=session_id,
@@ -452,7 +452,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             if mismatch_payload is not None:
                 await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
                 _untrack_pending_chat_send(session_id, request_task)
-                return
+                return {"status": "accepted"}
 
         # Serialize the wait/check/claim sequence. Multiple clients may submit
         # while the same previous turn is finalizing; only one may claim the
@@ -788,7 +788,12 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     else:
                         store.clear(session_id)
                 try:
-                    await engine.chat(session_id, message, **chat_kwargs)
+                    await engine._chat(
+                        session_id,
+                        message,
+                        _operation_reserved=True,
+                        **chat_kwargs,
+                    )
                 finally:
                     if store is not None:
                         store.clear(session_id)
@@ -927,9 +932,62 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                                 _finalizing_chat_tasks.discard(current_task)
                             if bg.get(session_id) is current_task:
                                 bg.pop(session_id, None)
+        reservation_ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        run_allowed = asyncio.Event()
 
-        task = asyncio.create_task(_run())
+        async def _run_reserved() -> None:
+            try:
+                with engine._chat_operation(session_id):
+                    reservation_ready.set_result(None)
+                    await run_allowed.wait()
+                    await _run()
+            except RuntimeError as exc:
+                if not reservation_ready.done():
+                    reservation_ready.set_exception(exc)
+                    return
+                raise
+
+        task = asyncio.create_task(_run_reserved())
         bg[session_id] = task
+
+        def _settle_reservation_if_task_stops(done_task: asyncio.Task[None]) -> None:
+            if reservation_ready.done():
+                return
+            if done_task.cancelled():
+                reservation_ready.set_exception(
+                    RuntimeError(f"Session '{session_id}' was cancelled before chat started")
+                )
+                return
+            reservation_ready.set_exception(
+                done_task.exception()
+                or RuntimeError(f"Session '{session_id}' stopped before chat started")
+            )
+
+        task.add_done_callback(_settle_reservation_if_task_stops)
+        try:
+            await asyncio.shield(reservation_ready)
+        except asyncio.CancelledError:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            if bg.get(session_id) is task:
+                bg.pop(session_id, None)
+            if _active_socket_bridges.get(session_id) is bridge:
+                _active_socket_bridges.pop(session_id, None)
+            _untrack_pending_chat_send(session_id, request_task)
+            raise
+        except RuntimeError as exc:
+            message = str(exc)
+            if bg.get(session_id) is task:
+                bg.pop(session_id, None)
+            if _active_socket_bridges.get(session_id) is bridge:
+                _active_socket_bridges.pop(session_id, None)
+            _untrack_pending_chat_send(session_id, request_task)
+            return {"status": "error", "message": message, "code": 409}
+        run_allowed.set()
         _untrack_pending_chat_send(session_id, request_task)
+        return {"status": "accepted"}
 
     return chat_send

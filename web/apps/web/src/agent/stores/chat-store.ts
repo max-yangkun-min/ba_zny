@@ -36,6 +36,7 @@ interface ChatState extends ClientAwareState {
   isStreaming: Record<string, boolean>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
   activeCompactions: Record<string, ActiveCompactionState | null>
+  pendingCompactions: Record<string, boolean>
 
   addUserMessage: (
     sessionId: string,
@@ -50,6 +51,7 @@ interface ChatState extends ClientAwareState {
   markInterrupted: (sessionId: string) => void
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
+  setCompactionPending: (sessionId: string, pending: boolean) => void
   setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
   clearMessages: (sessionId: string) => void
 }
@@ -482,6 +484,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   isStreaming: {},
   agentLoops: {},
   activeCompactions: {},
+  pendingCompactions: {},
 
   addUserMessage: (sessionId, content, clientRequestId) => {
     set((state) => {
@@ -636,6 +639,12 @@ export const useChatStore = create<ChatState>()((set) => ({
     }))
   },
 
+  setCompactionPending: (sessionId, pending) => {
+    set((state) => ({
+      pendingCompactions: { ...state.pendingCompactions, [sessionId]: pending },
+    }))
+  },
+
   setAskAnswers: (sessionId, answers) => {
     set((state) => ({
       askAnswers: {
@@ -652,12 +661,15 @@ export const useChatStore = create<ChatState>()((set) => ({
       const { [sessionId]: _answers, ...restAnswers } = state.askAnswers
       const { [sessionId]: _loops, ...restLoops } = state.agentLoops
       const { [sessionId]: _compaction, ...restCompactions } = state.activeCompactions
+      const { [sessionId]: _pendingCompaction, ...restPendingCompactions } =
+        state.pendingCompactions
       return {
         turns: restTurns,
         messages: restMessages,
         askAnswers: restAnswers,
         agentLoops: restLoops,
         activeCompactions: restCompactions,
+        pendingCompactions: restPendingCompactions,
       }
     })
   },

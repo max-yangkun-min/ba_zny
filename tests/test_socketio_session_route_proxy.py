@@ -138,12 +138,6 @@ async def test_proxy_serializes_forwarded_send_before_stop() -> None:
     class FakeClient:
         connected = True
 
-        async def emit(self, event: str, _payload: dict[str, Any]) -> None:
-            assert event == "chat:send"
-            send_started.set()
-            await release_send.wait()
-            call_order.append("send")
-
         async def call(
             self,
             event: str,
@@ -151,6 +145,12 @@ async def test_proxy_serializes_forwarded_send_before_stop() -> None:
             *,
             timeout: int,
         ) -> dict[str, str]:
+            if event == "chat:send":
+                assert timeout == 30
+                send_started.set()
+                await release_send.wait()
+                call_order.append("send")
+                return {"status": "accepted"}
             assert event == "chat:stop"
             assert timeout == 30
             call_order.append("stop")
@@ -190,6 +190,6 @@ async def test_proxy_serializes_forwarded_send_before_stop() -> None:
     assert call_order == []
 
     release_send.set()
-    await send_task
+    assert await send_task == {"status": "accepted"}
     assert await stop_task == {"status": "interrupted"}
     assert call_order == ["send", "stop"]

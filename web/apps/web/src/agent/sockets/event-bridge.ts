@@ -439,6 +439,13 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   return null
 }
 
+function hasChatRunEvent(events: RawEvent[]): boolean {
+  return events.some(
+    (event) =>
+      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
+  )
+}
+
 function isGisTargetListPayload(value: unknown): value is { targets: unknown[] } {
   return isRecord(value) && Array.isArray(value.targets)
 }
@@ -653,12 +660,9 @@ export class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
-      const followupOnly = data.events.every(
-        (event) => event.type === "session:post_chat_followup",
-      )
       if (
         !terminalChatEndStatus &&
-        !followupOnly &&
+        hasChatRunEvent(data.events) &&
         !useChatStore.getState().isStreaming[sessionId]
       ) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
@@ -831,13 +835,23 @@ export class AgentSocket {
         const mode = this.pendingReplayModes.get(sessionId)
         this.pendingReplayMessages.delete(sessionId)
         this.pendingReplayModes.delete(sessionId)
-        this.socket.emit("chat:send", {
-          session_id: sessionId,
-          message,
-          mode,
-          client_request_id: this.pendingChatRequestIds.get(sessionId),
-          replay_decision: keepReplay ? "keep_replay" : "continue_replay",
-        })
+        this.socket.emit(
+          "chat:send",
+          {
+            session_id: sessionId,
+            message,
+            mode,
+            client_request_id: this.pendingChatRequestIds.get(sessionId),
+            replay_decision: keepReplay ? "keep_replay" : "continue_replay",
+          },
+          (response: { status: string; message?: string | null }) => {
+            if (response.status === "accepted") return
+            useChatStore.getState().setStreaming(sessionId, false)
+            useChatStore
+              .getState()
+              .addErrorMessage(sessionId, response.message || "消息未被服务端接受")
+          },
+        )
       },
     )
 
@@ -1624,16 +1638,26 @@ export class AgentSocket {
       }
       replay_decision?: "keep_replay" | "continue_replay"
     },
-  ) {
+  ): Promise<boolean> {
     this._ensureConnected()
-    if (useChatStore.getState().isStreaming[sessionId]) {
-      useChatStore.getState().addErrorMessage(sessionId, "当前回复尚未结束，请稍后再发送。")
-      return
+    const initialChatState = useChatStore.getState()
+    if (
+      initialChatState.isStreaming[sessionId] ||
+      initialChatState.activeCompactions[sessionId] != null ||
+      initialChatState.pendingCompactions[sessionId] === true
+    ) {
+      initialChatState.addErrorMessage(sessionId, "当前回复尚未结束或对话正在整理，请稍后再发送。")
+      return false
     }
     await this._ensureSessionIdleBeforeSend(sessionId)
-    if (useChatStore.getState().isStreaming[sessionId]) {
-      useChatStore.getState().addErrorMessage(sessionId, "当前回复尚未结束，请稍后再发送。")
-      return
+    const currentChatState = useChatStore.getState()
+    if (
+      currentChatState.isStreaming[sessionId] ||
+      currentChatState.activeCompactions[sessionId] != null ||
+      currentChatState.pendingCompactions[sessionId] === true
+    ) {
+      currentChatState.addErrorMessage(sessionId, "当前回复尚未结束或对话正在整理，请稍后再发送。")
+      return false
     }
     const clientRequestId = createClientRequestId()
     this.pendingChatRequestIds.set(sessionId, clientRequestId)
@@ -1671,24 +1695,41 @@ export class AgentSocket {
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
     }
-    const sendPayload = () => {
-      this.socket.emit("chat:send", payload)
-    }
-    if (this._shouldWaitForJoinBeforeSend(sessionId)) {
-      void this._ensureJoined(sessionId)
-        .then(sendPayload)
-        .catch((error: Error) => {
-          if (this.pendingChatRequestIds.get(sessionId) === clientRequestId) {
-            this.pendingChatRequestIds.delete(sessionId)
-          }
-          useChatStore.getState().setStreaming(sessionId, false)
-          useSessionStore.getState().updateSessionStatus(sessionId, "failed")
-          useChatStore
-            .getState()
-            .addErrorMessage(sessionId, error.message || "会话订阅失败，消息未发送")
-        })
-    } else {
-      sendPayload()
+    try {
+      if (this._shouldWaitForJoinBeforeSend(sessionId)) {
+        await this._ensureJoined(sessionId)
+      }
+      const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        this.socket.timeout(30_000).emit(
+          "chat:send",
+          payload,
+          (error: Error | null, ack: Record<string, unknown> | undefined) => {
+            if (error) {
+              reject(error)
+              return
+            }
+            resolve(ack ?? {})
+          },
+        )
+      })
+      if (response.status !== "accepted") {
+        throw new Error(
+          typeof response.message === "string" ? response.message : "消息未被服务端接受",
+        )
+      }
+    } catch (error) {
+      if (this.pendingChatRequestIds.get(sessionId) === clientRequestId) {
+        this.pendingChatRequestIds.delete(sessionId)
+      }
+      useChatStore.getState().removeOptimisticUserMessages(sessionId, [clientRequestId])
+      useChatStore.getState().setStreaming(sessionId, false)
+      useChatStore
+        .getState()
+        .addErrorMessage(
+          sessionId,
+          error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
+        )
+      return false
     }
     const skillId = extractSkillIdForAnalytics(message)
     trackEvent("message_sent", {
@@ -1701,6 +1742,7 @@ export class AgentSocket {
         skill_id: skillId,
       })
     }
+    return true
   }
 
   private async _ensureSessionIdleBeforeSend(sessionId: string) {
@@ -1752,15 +1794,29 @@ export class AgentSocket {
   }
 
   compact(sessionId: string) {
+    const chatStore = useChatStore.getState()
+    if (
+      chatStore.isStreaming[sessionId] ||
+      chatStore.activeCompactions[sessionId] != null ||
+      chatStore.pendingCompactions[sessionId] === true
+    ) {
+      return Promise.resolve<Record<string, unknown>>({
+        status: "error",
+        message: "当前回复尚未结束或对话正在整理，请稍后再试。",
+      })
+    }
+    chatStore.setCompactionPending(sessionId, true)
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.socket.timeout(30_000).emit(
         "chat:compact",
         { session_id: sessionId },
         (err: Error | null, response: Record<string, unknown> | undefined) => {
           if (err) {
+            useChatStore.getState().setCompactionPending(sessionId, false)
             reject(err)
             return
           }
+          useChatStore.getState().setCompactionPending(sessionId, false)
           resolve(response ?? {})
         },
       )

@@ -21,10 +21,10 @@ export function useChat(sessionId: string) {
       mode?: string,
       askuserAnswer?: Record<string, unknown>,
       options?: { model?: string; thinkingOverride?: boolean; reasoningLevel?: string },
-    ) => {
+    ): Promise<boolean> => {
       const synthesizedAnswer =
         askuserAnswer ?? buildPendingAskUserAnswer(sessionId, msg)
-      void getSocket().send(sessionId, msg, mode, synthesizedAnswer, options)
+      return getSocket().send(sessionId, msg, mode, synthesizedAnswer, options)
     },
     [sessionId],
   )

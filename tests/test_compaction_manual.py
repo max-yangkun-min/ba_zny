@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from blade_agent.host._checkpoint_helpers import CheckpointHelperMixin
 from blade_agent.host.orchestrator import ChatOrchestrator
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionStatus, TemplateId
@@ -214,6 +215,24 @@ async def test_run_manual_compaction_returns_409_when_same_session_is_already_co
 
     gate.set()
     await first_task
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_new_run_while_manual_compaction_is_active(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    compactor = _ManualCompactor(gate=gate)
+    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
+
+    compaction_task = asyncio.create_task(orchestrator.run_manual_compaction("session-1"))
+    await compactor.started.wait()
+
+    engine = SimpleNamespace(_chat_orchestrator=orchestrator)
+    with pytest.raises(RuntimeError, match="is being compacted"):
+        with CheckpointHelperMixin._chat_operation(engine, "session-1"):
+            pytest.fail("chat preparation must not start during compaction")
+
+    gate.set()
+    await compaction_task
 
 
 @pytest.mark.asyncio

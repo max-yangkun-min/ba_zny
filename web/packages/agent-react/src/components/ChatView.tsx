@@ -188,9 +188,9 @@ function ChatSessionView({
       : null
   const errorMessage = connectError ?? state?.errorMessage ?? null
 
-  const handleSend = (text: string) => {
+  const handleSend = (text: string): Promise<boolean> => {
     setStopRequested(false)
-    void session?.send(text, { mode: state?.mode ?? undefined })
+    return session?.send(text, { mode: state?.mode ?? undefined }) ?? Promise.resolve(false)
   }
 
   const handleStop = () => {

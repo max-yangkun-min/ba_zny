@@ -15,7 +15,9 @@ class FakeSocket {
   emitted: Array<{ event: string; data: unknown }> = []
   ackResponses: Record<string, Record<string, unknown>> = {
     "session:subscribe": { ok: true, is_running: false },
+    "chat:send": { status: "accepted" },
     "chat:stop": { status: "idle" },
+    "chat:compact": { status: "completed" },
   }
   ackErrors: Record<string, Error | undefined> = {}
   beforeAck: ((event: string, data: unknown) => void) | null = null
@@ -476,6 +478,76 @@ describe("AgentSession + SessionHub", () => {
 
   })
 
+  it("对话整理事件不会把空闲会话标成回复运行中", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "compaction:start",
+          payload: {
+            loop_name: "root",
+            compaction_id: "cmp-1",
+            trigger: "manual",
+            tokens_before: 12_000,
+          },
+        },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().activeCompaction?.status).toBe("streaming")
+
+    await session.send("整理期间不能发送")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "error",
+      content: expect.stringContaining("正在整理"),
+    })
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "compaction:end",
+          payload: {
+            loop_name: "root",
+            compaction_id: "cmp-1",
+            trigger: "manual",
+            tokens_before: 12_000,
+            tokens_after: 4_000,
+          },
+        },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(session.getState().turns.at(-1)).toMatchObject({
+      kind: "compaction",
+      status: "completed",
+      compaction_id: "cmp-1",
+    })
+  })
+
+  it("手动整理调用会立即占位并拒绝并发发送", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    const compacting = session.compact()
+    expect(session.getState().activeCompaction).toMatchObject({
+      status: "streaming",
+      trigger: "manual",
+    })
+    await session.send("整理期间不能发送")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+
+    await expect(compacting).resolves.toMatchObject({ status: "completed" })
+    expect(session.getState().activeCompaction).toBeNull()
+  })
+
   it("chat:end status=interrupted 时把 streaming turn 收尾为 interrupted", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -582,6 +654,48 @@ describe("AgentSession + SessionHub", () => {
       session_id: "s1",
       message: "你好",
       mode: "executing",
+    })
+  })
+
+  it("服务端未接受发送时回滚乐观用户消息", async () => {
+    const socket = new FakeSocket()
+    socket.ackResponses["chat:send"] = {
+      status: "error",
+      message: "Session is being compacted",
+    }
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.beforeAck = (event) => {
+      if (event !== "chat:send") return
+      socket.connected = false
+      socket.fire("disconnect")
+      socket.fire("turn:events", {
+        session_id: "s1",
+        events: [
+          {
+            type: "compaction:start",
+            payload: {
+              loop_name: "root",
+              compaction_id: "cmp-concurrent",
+              trigger: "manual",
+              tokens_before: 12_000,
+            },
+          },
+        ],
+      })
+    }
+
+    await session.send("不能丢失的草稿")
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().connection).toBe("disconnected")
+    expect(session.getState().activeCompaction).toMatchObject({
+      compaction_id: "cmp-concurrent",
+      status: "streaming",
+    })
+    expect(session.getState().messages.some((message) => message.role === "user")).toBe(false)
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "error",
+      content: "Session is being compacted",
     })
   })
 

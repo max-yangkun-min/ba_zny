@@ -185,7 +185,7 @@ export function useShipAttackSend() {
           const reason = error instanceof Error ? error.message : String(error)
           alert(`创建对话失败: ${reason}`)
           setCreating(false)
-          return
+          return false
         } finally {
           setCreating(false)
         }
@@ -196,11 +196,10 @@ export function useShipAttackSend() {
         ? { model: model || undefined, thinkingOverride, reasoningLevel, whatif }
         : undefined
       if (targetId === sessionId && !whatif) {
-        send(outboundMessage, mode, undefined, extras)
-      } else {
-        const { getSocket } = await import("@/agent")
-        getSocket().send(targetId, outboundMessage, mode, undefined, extras)
+        return send(outboundMessage, mode, undefined, extras)
       }
+      const { getSocket } = await import("@/agent")
+      return getSocket().send(targetId, outboundMessage, mode, undefined, extras)
     },
     [sessionId, send, mode, localMode, migrateToNewSession],
   )

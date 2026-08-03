@@ -74,10 +74,13 @@ class CheckpointHelperMixin:
 
         active_files = self._chat_orchestrator._file_checkpoint_operations
         active_chats = self._chat_orchestrator._chat_entry_operations
+        compaction_state = self._chat_orchestrator._compaction_tasks.get(session_id)
         if session_id in active_files:
             raise RuntimeError(f"Session '{session_id}' is restoring a checkpoint")
         if session_id in active_chats:
             raise RuntimeError(f"Session '{session_id}' is already running")
+        if compaction_state is not None and not compaction_state.task.done():
+            raise RuntimeError(f"Session '{session_id}' is being compacted")
         active_chats.add(session_id)
         try:
             yield

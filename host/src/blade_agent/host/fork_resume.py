@@ -36,6 +36,8 @@ class _PendingHistoryPause:
 def _reserve_chat_operation(func):
     @wraps(func)
     async def _wrapped(self, session_id: str, *args: Any, **kwargs: Any):
+        if kwargs.pop("_operation_reserved", False):
+            return await func(self, session_id, *args, **kwargs)
         with self._chat_operation(session_id):
             return await func(self, session_id, *args, **kwargs)
 

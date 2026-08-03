@@ -72,6 +72,7 @@ class _FakeOrchestrator:
         self.running_tasks: dict = {}
         self._chat_entry_operations: set[str] = set()
         self._file_checkpoint_operations: set[str] = set()
+        self._compaction_tasks: dict = {}
         self.compaction_settled: list[str] = []
 
     async def cancel_pending_compaction(self, session_id: str) -> None:

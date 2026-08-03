@@ -135,6 +135,13 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   return null
 }
 
+function hasChatRunEvent(events: RawEvent[]): boolean {
+  return events.some(
+    (event) =>
+      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
+  )
+}
+
 interface UiMetaLike {
   target?: string
   title?: string
@@ -176,6 +183,7 @@ export class AgentSession {
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
+  private manualCompactionPending = false
 
   private readonly deliveredCommandKeys = new Set<string>()
   private readonly deliveredToolPreviews = new Map<string, string>()
@@ -291,25 +299,34 @@ export class AgentSession {
   }
 
   /** 发送一条消息。字符串或多模态内容均可。 */
-  async send(content: MessageContent, options: SendOptions = {}): Promise<void> {
+  async send(content: MessageContent, options: SendOptions = {}): Promise<boolean> {
     this.runtime.ensureConnected()
-    if (this.state.isStreaming || this.sendPending) {
-      this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
-      return
+    if (
+      this.state.isStreaming ||
+      this.state.activeCompaction ||
+      this.sendPending ||
+      this.manualCompactionPending
+    ) {
+      this.update((s) =>
+        addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
+      )
+      return false
     }
     this.sendPending = true
     try {
-      await this.sendUnlocked(content, options)
+      return await this.sendUnlocked(content, options)
     } finally {
       this.sendPending = false
     }
   }
 
-  private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<void> {
+  private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<boolean> {
     await this.ensureIdleBeforeSend()
-    if (this.state.isStreaming) {
-      this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
-      return
+    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionPending) {
+      this.update((s) =>
+        addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
+      )
+      return false
     }
     let appContext: Record<string, unknown> | undefined
     if (this.getAppContext) {
@@ -333,19 +350,28 @@ export class AgentSession {
             ? `读取应用上下文失败：${error.message}`
             : "读取应用上下文失败，消息未发送"
         this.update((s) => addErrorMessage(s, message))
-        return
+        return false
       }
     }
     const askUserAnswer = options.askUserAnswer
+    let optimisticTurnId: string | null = null
+    let optimisticAskAnswer: AskUserAnswerData | undefined
+    let previousAskAnswer: AskUserAnswerData | undefined
     if (!(askUserAnswer && typeof askUserAnswer.tool_call_id === "string")) {
-      this.update((s) => addUserMessage(s, content))
+      this.update((state) => {
+        const next = addUserMessage(state, content)
+        optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
+        return next
+      })
     }
     this.update((s) => ({ ...s, isStreaming: true }))
     if (askUserAnswer && typeof askUserAnswer.tool_call_id === "string") {
       const { tool_call_id, ...rest } = askUserAnswer
+      previousAskAnswer = this.state.askAnswers[tool_call_id]
+      optimisticAskAnswer = rest as unknown as AskUserAnswerData
       this.update((s) => ({
         ...s,
-        askAnswers: { ...s.askAnswers, [tool_call_id as string]: rest as unknown as AskUserAnswerData },
+        askAnswers: { ...s.askAnswers, [tool_call_id as string]: optimisticAskAnswer! },
       }))
     }
     if (!options.replayDecision) {
@@ -366,15 +392,68 @@ export class AgentSession {
     try {
       await this.ensureJoined()
     } catch (error) {
-      this.update((s) =>
-        addErrorMessage(
-          { ...s, isStreaming: false, status: "failed" },
-          error instanceof Error && error.message ? error.message : "会话订阅失败，消息未发送",
-        ),
+      this.rollbackOptimisticSend(
+        optimisticTurnId,
+        askUserAnswer,
+        optimisticAskAnswer,
+        previousAskAnswer,
+        error instanceof Error && error.message ? error.message : "会话订阅失败，消息未发送",
       )
-      return
+      return false
     }
-    this.runtime.emitEvent("chat:send", payload)
+    try {
+      const response = await this.runtime.emitWithAck("chat:send", payload, 30_000)
+      if (response?.status !== "accepted") {
+        throw new Error(
+          typeof response?.message === "string"
+            ? response.message
+            : "消息未被服务端接受",
+        )
+      }
+      return true
+    } catch (error) {
+      this.rollbackOptimisticSend(
+        optimisticTurnId,
+        askUserAnswer,
+        optimisticAskAnswer,
+        previousAskAnswer,
+        error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
+      )
+      return false
+    }
+  }
+
+  private rollbackOptimisticSend(
+    optimisticTurnId: string | null,
+    askUserAnswer: Record<string, unknown> | undefined,
+    optimisticAskAnswer: AskUserAnswerData | undefined,
+    previousAskAnswer: AskUserAnswerData | undefined,
+    message: string,
+  ): void {
+    this.pendingReplayMessage = null
+    this.pendingReplayMode = undefined
+    this.update((current) => {
+      let next = optimisticTurnId
+        ? withTurns(
+            current,
+            current.turns.filter((turn) => turn.turn_id !== optimisticTurnId),
+          )
+        : current
+      const toolCallId =
+        askUserAnswer && typeof askUserAnswer.tool_call_id === "string"
+          ? askUserAnswer.tool_call_id
+          : null
+      if (toolCallId && next.askAnswers[toolCallId] === optimisticAskAnswer) {
+        const askAnswers = { ...next.askAnswers }
+        if (previousAskAnswer === undefined) {
+          delete askAnswers[toolCallId]
+        } else {
+          askAnswers[toolCallId] = previousAskAnswer
+        }
+        next = { ...next, askAnswers }
+      }
+      return addErrorMessage({ ...next, isStreaming: false }, message)
+    })
   }
 
   /** 智能体运行期间追加补充说明（不打断当前回复）。 */
@@ -393,9 +472,31 @@ export class AgentSession {
 
   /** 手动触发上下文压缩。 */
   compact(): Promise<Record<string, unknown>> {
+    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionPending) {
+      return Promise.resolve({
+        status: "error",
+        message: "当前回复尚未结束或对话正在整理，请稍后再试。",
+      })
+    }
+    this.manualCompactionPending = true
+    this.update((state) => ({
+      ...state,
+      activeCompaction: {
+        turn_id: "pending-manual-compaction",
+        compaction_id: "pending-manual-compaction",
+        status: "streaming",
+        trigger: "manual",
+      },
+    }))
     return this.runtime
       .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
       .then((response) => response ?? {})
+      .finally(() => {
+        this.manualCompactionPending = false
+        if (this.state.activeCompaction?.compaction_id === "pending-manual-compaction") {
+          this.update((state) => ({ ...state, activeCompaction: null }))
+        }
+      })
   }
 
   /**
@@ -501,10 +602,7 @@ export class AgentSession {
   _handleTurnEvents(events: RawEvent[]): void {
     if (!events.length) return
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
-    const followupOnly = events.every(
-      (event) => event.type === "session:post_chat_followup",
-    )
-    if (!terminalChatEndStatus && !followupOnly) {
+    if (!terminalChatEndStatus && hasChatRunEvent(events)) {
       this.markRunningIfIdle()
     }
     if (this.state.turns.length) {
@@ -592,12 +690,36 @@ export class AgentSession {
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
-      this.runtime.emitEvent("chat:send", {
-        session_id: this.sessionId,
-        message,
-        mode,
-        replay_decision: decision,
-      })
+      void this.runtime
+        .emitWithAck(
+          "chat:send",
+          {
+            session_id: this.sessionId,
+            message,
+            mode,
+            replay_decision: decision,
+          },
+          30_000,
+        )
+        .then((response) => {
+          if (response?.status === "accepted") return
+          this.update((state) =>
+            addErrorMessage(
+              { ...state, isStreaming: false },
+              typeof response?.message === "string"
+                ? response.message
+                : "消息未被服务端接受",
+            ),
+          )
+        })
+        .catch((error) => {
+          this.update((state) =>
+            addErrorMessage(
+              { ...state, isStreaming: false },
+              error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
+            ),
+          )
+        })
     }
     const handled = this.emitter.emitFirst("replayMismatch", {
       actualMessage: data.actual_message,

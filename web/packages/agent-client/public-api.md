@@ -49,7 +49,7 @@ listDir: (dirPath?: string) => Promise<FileEntry[]>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
-send: (content: MessageContent, options?: SendOptions) => Promise<void>
+send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sessionId: string
 stop: () => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void

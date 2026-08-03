@@ -6,7 +6,7 @@ interface Props {
   /** 受控输入内容（由 ChatView 持有，便于 attach/insertText 注入）。 */
   value: string
   onValueChange: (value: string) => void
-  onSend: (text: string) => void
+  onSend: (text: string) => boolean | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
   isStopping?: boolean
@@ -32,9 +32,10 @@ export function ChatInput({
   const trimmed = value.trim()
   const canSend = trimmed.length > 0 && !isStreaming
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!canSend) return
-    onSend(trimmed)
+    const accepted = await onSend(trimmed)
+    if (!accepted) return
     onValueChange("")
   }
 
@@ -42,7 +43,7 @@ export function ChatInput({
     // 输入法组合中回车用于选字，不能触发发送
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
-      handleSend()
+      void handleSend()
     }
   }
 

@@ -187,13 +187,22 @@ export class HeadlessResource {
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
       socket.emit("session:subscribe", { session_id, event_format: "raw" })
-      socket.emit("chat:send", {
-        session_id,
-        message: prompt as unknown as ChatSendPayload["message"],
-        headless: true,
-        output_schema: options.schema ?? null,
-        model: options.model ?? null,
-      })
+      socket.emit(
+        "chat:send",
+        {
+          session_id,
+          message: prompt as unknown as ChatSendPayload["message"],
+          headless: true,
+          output_schema: options.schema ?? null,
+          model: options.model ?? null,
+        },
+        (response) => {
+          if (response.status === "accepted") return
+          rejectAfterChatEnd(
+            new HeadlessError(response.message ?? "headless run was not accepted", response),
+          )
+        },
+      )
     })
   }
 }

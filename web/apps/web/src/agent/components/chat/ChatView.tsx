@@ -71,6 +71,10 @@ export function ChatView({
   const sessionStatus = session?.status
   const isViewer = session?.viewer_role === "viewer"
   const turns = useChatStore((s) => s.turns[sessionId])
+  const isCompacting = useChatStore(
+    (s) =>
+      s.activeCompactions[sessionId] != null || s.pendingCompactions[sessionId] === true,
+  )
   const postChatFollowup = useMemo(
     () => latestPostChatFollowup(turns ?? []),
     [turns],
@@ -172,6 +176,7 @@ export function ChatView({
           onAppend={append}
           onStop={stop}
           isStreaming={isStreaming}
+          isCompacting={isCompacting}
           isStopping={isStopping}
           mode={mode}
           onToggleMode={toggleMode}

@@ -1,4 +1,4 @@
-import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@/agent"
+import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useChatStore, useRuntimeStore, useSessionStore } from "@/agent"
 import {
   ChatInput,
   CurrentPlanPanel,
@@ -44,6 +44,11 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
   } = useShipAttackSend()
   const effectiveSessionId = sessionId ?? ""
   const { messages, send } = useChat(effectiveSessionId)
+  const isCompacting = useChatStore((s) =>
+    sessionId
+      ? s.activeCompactions[sessionId] != null || s.pendingCompactions[sessionId] === true
+      : false,
+  )
 
   const [resultListCollapsed, setResultListCollapsed] = useState(false)
 
@@ -88,14 +93,12 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
       const sid = targetSessionIdHint ?? sessionId
       const quotes = sid ? useQuoteDraftStore.getState().drafts[sid] : undefined
       if (!quotes || quotes.length === 0) {
-        await handleSend(message, options)
-        return
+        return handleSend(message, options)
       }
       const fromStep = Math.min(...quotes.map((q) => q.step_number))
       const lastStep = steps.length > 0 ? steps[steps.length - 1].stepNumber : fromStep
       const deprecateEntryIds = deriveDeprecateEntryIds(stepRanges, messages, fromStep)
-      markRerunning(fromStep, lastStep)
-      await handleSend(message, {
+      const accepted = await handleSend(message, {
         ...options,
         whatif: {
           from_step: fromStep,
@@ -103,7 +106,9 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
           deprecate_entry_ids: deprecateEntryIds,
         },
       })
-      if (sid) useQuoteDraftStore.getState().clear(sid)
+      if (accepted) markRerunning(fromStep, lastStep)
+      if (accepted && sid) useQuoteDraftStore.getState().clear(sid)
+      return accepted
     },
     [handleSend, markRerunning, messages, sessionId, stepRanges, steps],
   )
@@ -211,6 +216,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
           onSend={handleSendWithWhatif}
           onStop={stop}
           isStreaming={isStreaming}
+          isCompacting={isCompacting}
           mode={mode}
           onToggleMode={toggleMode}
           ensureSession={ensureSessionForUpload}
