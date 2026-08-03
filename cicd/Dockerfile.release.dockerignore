@@ -8,6 +8,8 @@
 
 !coding_templates/
 !coding_templates/**
+!builtin/
+!builtin/**
 !core/
 !core/**
 !host/

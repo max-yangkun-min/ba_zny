@@ -585,7 +585,7 @@ class DockerSandboxProvider(
 
             if not created_and_initialized:
                 await self._ensure_persistent_pids_limit(container)
-                await self._install_blade_cli_binary(container)
+                await self._install_sandbox_cli_assets(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
                 await install_agent_home(
@@ -721,22 +721,24 @@ class DockerSandboxProvider(
                 return await _to_thread(client.containers.get, name), False
             raise
 
-    async def _install_blade_cli_binary(
+    async def _install_sandbox_cli_assets(
         self, container: docker.models.containers.Container
     ) -> None:
-        source = self._resolve_blade_cli_binary()
-        if source is None:
-            return
         from ..skills import legacy_mcp_adapter
 
-        files = (
-            ("bin/blade", source.read_bytes(), 0o755),
+        langchain2cli = self._resolve_builtin_cli_asset("langchain2cli.py")
+        files = [
             (
                 "lib/blade/legacy_skill_mcp.py",
                 Path(legacy_mcp_adapter.__file__).read_bytes(),
                 0o555,
             ),
-        )
+            ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
+        ]
+        blade_source = self._resolve_blade_cli_binary()
+        if blade_source is not None:
+            files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
+
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:
             for name, data, mode in files:
@@ -746,15 +748,28 @@ class DockerSandboxProvider(
                 tar.addfile(info, io.BytesIO(data))
         archive.seek(0)
         try:
-            with docker_operation_source("containers.put_archive", "install_blade_cli"):
+            with docker_operation_source(
+                "containers.put_archive", "install_sandbox_cli_assets"
+            ):
                 await _to_thread(
                     container.put_archive,
                     "/usr/local",
                     archive.getvalue(),
                 )
         except Exception as exc:
-            raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc
-        logger.info("已安装最新 Blade CLI 到沙盒: source=%s", source)
+            raise SandboxCreateError(f"安装沙盒内置 CLI 失败: {exc}") from exc
+        logger.info(
+            "已安装最新沙盒内置 CLI: blade=%s langchain2cli=%s",
+            blade_source,
+            langchain2cli,
+        )
+
+    def _resolve_builtin_cli_asset(self, filename: str) -> Path:
+        for parent in Path(__file__).resolve().parents:
+            candidate = parent / "builtin" / "cli" / filename
+            if candidate.is_file():
+                return candidate
+        raise SandboxCreateError(f"内置 CLI 资产不存在: builtin/cli/{filename}")
 
     def _resolve_blade_cli_binary(self) -> Path | None:
         default_path = resolve_blade_cli_binary()

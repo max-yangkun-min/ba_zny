@@ -112,6 +112,7 @@ FROM python-base AS python-build
 ARG TARGETARCH
 
 COPY coding_templates ./coding_templates
+COPY builtin ./builtin
 COPY core ./core
 COPY host ./host
 COPY server ./server
@@ -230,6 +231,7 @@ RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(
 # ── 易变层（每次发版都会变） ──
 # host 取自 python-final-slim（已剥离 tokenizer data），避免 60MB 数据重复进入易变层
 COPY --from=python-final /app/coding_templates /app/coding_templates
+COPY --from=python-final /app/builtin /app/builtin
 COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host

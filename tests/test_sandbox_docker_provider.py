@@ -773,7 +773,7 @@ async def test_create_temp_container_runs_prepared_initializers_concurrently(
 
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
     monkeypatch.setattr(docker_create_module, "install_agent_home", install_home)
-    monkeypatch.setattr(provider, "_install_blade_cli_binary", install_cli)
+    monkeypatch.setattr(provider, "_install_sandbox_cli_assets", install_cli)
     monkeypatch.setattr(provider, "_ensure_daemon_started", start_daemon)
 
     task = asyncio.create_task(provider._create_container("default"))
@@ -949,7 +949,7 @@ async def test_create_container_uses_root_by_default(
         return None
 
     monkeypatch.setattr(docker_create_module, "install_agent_home", noop)
-    monkeypatch.setattr(provider, "_install_blade_cli_binary", noop)
+    monkeypatch.setattr(provider, "_install_sandbox_cli_assets", noop)
     monkeypatch.setattr(provider, "_ensure_daemon_started", noop)
     monkeypatch.setattr(provider, "_ensure_browserd", noop)
 
@@ -1182,7 +1182,7 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
 
 
 @pytest.mark.asyncio
-async def test_create_container_installs_blade_cli_binary(
+async def test_create_container_installs_sandbox_cli_assets(
     tmp_path: Path, monkeypatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
@@ -1217,6 +1217,33 @@ async def test_create_container_installs_blade_cli_binary(
     assert path == "/usr/local"
     assert b"echo blade" in archive
     assert b"legacy_skill_mcp.py" in archive
+    assert b"bin/langchain2cli" in archive
+
+
+@pytest.mark.asyncio
+async def test_builtin_cli_is_installed_without_blade_binary(tmp_path: Path) -> None:
+    user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-cli",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    provider._resolve_blade_cli_binary = lambda: None  # type: ignore[method-assign]
+    container = _FakeContainer()
+
+    await provider._install_sandbox_cli_assets(container)
+
+    path, archive_bytes = container.put_archive_calls[0]
+    assert path == "/usr/local"
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r") as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        script = archive.extractfile("bin/langchain2cli")
+        assert script is not None
+        assert script.read().startswith(b"#!/usr/bin/env python3")
+    assert "bin/blade" not in members
+    assert members["bin/langchain2cli"].mode == 0o555
 
 
 @pytest.mark.asyncio
@@ -1261,7 +1288,7 @@ async def test_create_container_mounts_workspace_staged_builtin_skills(
         return None
 
     monkeypatch.setattr(docker_create_module, "install_agent_home", noop)
-    monkeypatch.setattr(provider, "_install_blade_cli_binary", noop)
+    monkeypatch.setattr(provider, "_install_sandbox_cli_assets", noop)
     monkeypatch.setattr(provider, "_ensure_daemon_started", noop)
     monkeypatch.setattr(provider, "_ensure_browserd", noop)
 
@@ -1379,7 +1406,7 @@ def test_default_blade_cli_binary_path_ignores_host_platform_blade(
 
 
 @pytest.mark.asyncio
-async def test_ensure_persistent_container_installs_blade_cli_on_reused_container(
+async def test_ensure_persistent_container_installs_builtin_cli_on_reused_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-persist" / "workspace"
@@ -1397,12 +1424,12 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
     )
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
+    provider._docker_client = fake_client
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
     fake_client.containers.by_name[provider._build_container_name("default")] = (
         container
     )
-    provider._docker_client = fake_client
 
     async def _noop_heartbeat(_container: _FakeContainer) -> None:
         return None
@@ -1417,10 +1444,11 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
     assert path == "/usr/local"
     assert b"echo reused" in archive
     assert b"legacy_skill_mcp.py" in archive
+    assert b"bin/langchain2cli" in archive
 
 
 @pytest.mark.asyncio
-async def test_ensure_persistent_container_retries_blade_cli_install_after_failure(
+async def test_ensure_persistent_container_retries_cli_install_after_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-retry" / "workspace"
@@ -1438,20 +1466,20 @@ async def test_ensure_persistent_container_retries_blade_cli_install_after_failu
     )
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
+    provider._docker_client = fake_client
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
     container.fail_put_archive = True
     fake_client.containers.by_name[provider._build_container_name("default")] = (
         container
     )
-    provider._docker_client = fake_client
 
     async def _noop_heartbeat(_container: _FakeContainer) -> None:
         return None
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
-    with pytest.raises(Exception, match="安装 Blade CLI 到沙盒失败"):
+    with pytest.raises(Exception, match="安装沙盒内置 CLI 失败"):
         await provider._ensure_persistent_container("default")
 
     assert "default" not in provider._containers

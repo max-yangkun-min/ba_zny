@@ -83,6 +83,15 @@ def test_core_host_and_server_modules_are_protected(path: str) -> None:
     assert native_build.source_exclusion_reason(Path(path)) is None
 
 
+def test_builtin_cli_remains_plain_source_outside_protected_roots() -> None:
+    cli_path = REPO_ROOT / "builtin" / "cli" / "langchain2cli.py"
+
+    assert cli_path.read_bytes().startswith(b"#!/usr/bin/env python3")
+    modules, _ = native_build.discover_modules(REPO_ROOT)
+    protected_paths = {module.repo_relative.as_posix() for module in modules}
+    assert "builtin/cli/langchain2cli.py" not in protected_paths
+
+
 def test_discovery_covers_all_three_source_roots() -> None:
     modules, _ = native_build.discover_modules(REPO_ROOT)
     protected_paths = {module.repo_relative.as_posix() for module in modules}

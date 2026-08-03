@@ -292,7 +292,7 @@ class DockerContainerCreateMixin:
                     f"容器创建后状态刷新失败 (image={image}): {exc}"
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
-        await self._install_blade_cli_binary(container)
+        await self._install_sandbox_cli_assets(container)
         await install_agent_home(
             container,
             user_id=self._user_id,
