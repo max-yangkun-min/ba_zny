@@ -72,6 +72,8 @@ cd cli && make build-all                        # 沙盒镜像用 linux amd64/ar
 cd cli && make test                             # go test ./...
 ```
 
+> 本机 Box 通过 bind mount 调试源码时，只映射 `core/host/server/web` 不会更新镜像内的 `/app/cli/dist/blade`。修改 `cli/` 后必须为 Box 的 Linux 架构重新构建 `cli/dist/blade`（同架构环境可用 `make build-all`），将 `cli/dist` 挂载到 `/app/cli/dist`，并重建 `box-ba`；仅重启或重建沙盒仍会注入旧 CLI。
+
 ### Python 测试性能与并行约定
 
 - Python 默认测试集的 CI 目标是每个分片不超过 30 秒。CI 使用 6 个基于 `.test_durations` 的耗时均衡分片，每个分片固定 `-n 4 --dist loadfile`；不要改为全局 pytest `addopts`，也不要随意改成 `load`、`worksteal` 或 `loadscope`。
