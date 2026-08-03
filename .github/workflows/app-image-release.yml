@@ -76,8 +76,11 @@ jobs:
           fi
 
           # 断点判断只看 major.minor.patch，预发布后缀不参与比较。
+          # 维护线不受此限制：release/X.Y 上的正式 hotfix 递增 patch，版本号必然低于
+          # 断点，套用断点会让 v1.1.1 之前的版本线彻底失去发布通道。
           IFS=. read -r major minor patch <<< "${package_version%%-*}"
-          if (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
+          if [ "${is_maintenance}" != "true" ] && \
+             (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
             echo "::error::Releases containing the breaking SDK change must use v1.1.1 or newer."
             exit 1
           fi
