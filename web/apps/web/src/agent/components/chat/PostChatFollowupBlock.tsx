@@ -1,0 +1,52 @@
+import { ArrowRight, Sparkles } from "lucide-react"
+import type { PostChatFollowup } from "../../schemas/projection"
+import { useUiBridgeStore } from "../../stores/ui-bridge-store"
+
+interface Props {
+  sessionId: string
+  followup: PostChatFollowup | null
+  isViewer: boolean
+}
+
+export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) {
+  if (!followup || (!followup.recaption && followup.suggestions.length === 0)) return null
+
+  return (
+    <div className="flex flex-col gap-2">
+      {followup.recaption ? (
+        <div className="w-full rounded-xl border border-[hsl(var(--border)/0.75)] bg-[hsl(var(--muted)/0.38)] px-3 py-2.5 sm:w-fit sm:min-w-[340px] sm:max-w-[680px]">
+          <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
+            <Sparkles size={13} aria-hidden="true" />
+            本轮小结
+          </div>
+          <p className="text-[13px] leading-5 text-[hsl(var(--foreground)/0.9)]">
+            {followup.recaption}
+          </p>
+        </div>
+      ) : null}
+      {followup.suggestions.length > 0 ? (
+        <div className="flex flex-col items-start gap-1.5">
+            {followup.suggestions.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                disabled={isViewer}
+                onClick={() =>
+                  useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
+                }
+                className="group flex min-h-10 w-full items-center gap-3 rounded-[14px] bg-[hsl(var(--muted)/0.62)] px-4 py-2 text-left text-[13px] font-normal leading-5 text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-[hsl(var(--muted)/0.88)] sm:w-auto sm:min-w-[340px] sm:max-w-full disabled:cursor-default disabled:opacity-60"
+              >
+                <span className="min-w-0 flex-1">{suggestion}</span>
+                <ArrowRight
+                  size={17}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-[hsl(var(--foreground)/0.82)] transition-transform group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}

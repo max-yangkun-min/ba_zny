@@ -157,6 +157,7 @@ export function StickyStatusBar({
 
   return (
     <button
+      data-sticky-status-bar="true"
       type="button"
       onClick={onJumpToLatest}
       className="sticky top-0 z-20 mb-4 flex w-full items-center gap-3 rounded-2xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--background)/0.92)] px-4 py-3 text-left shadow-[0_12px_32px_-24px_hsl(var(--foreground)/0.6)] backdrop-blur"

@@ -303,7 +303,7 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
         </div>
       ) : null}
 
-      <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20">
+      <div className="file-edit-preview overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20">
         <div className="border-b border-[hsl(var(--border))] px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
           {normalizedName === "Write" ? "内容预览" : "变更预览"}
         </div>
@@ -320,15 +320,19 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
                 <div
                   key={`${line.type}-${line.oldLine}-${line.newLine}-${index}`}
                   className={cn(
-                    "grid grid-cols-[3rem_3rem_minmax(0,1fr)] gap-0 px-3",
+                    normalizedName === "Write"
+                      ? "grid grid-cols-[2.25rem_minmax(0,1fr)] gap-0 px-2"
+                      : "grid grid-cols-[2.25rem_2.25rem_minmax(0,1fr)] gap-0 px-2",
                     line.type === "added" && "bg-emerald-500/10 text-emerald-200",
                     line.type === "removed" && "bg-red-500/10 text-red-200",
                     line.type === "unchanged" && "text-[hsl(var(--foreground))]",
                   )}
                 >
-                  <span className="select-none py-0.5 text-right text-[10px] text-[hsl(var(--muted-foreground))]">
-                    {line.oldLine ?? ""}
-                  </span>
+                  {normalizedName === "Write" ? null : (
+                    <span className="select-none py-0.5 text-right text-[10px] text-[hsl(var(--muted-foreground))]">
+                      {line.oldLine ?? ""}
+                    </span>
+                  )}
                   <span className="select-none py-0.5 text-right text-[10px] text-[hsl(var(--muted-foreground))]">
                     {line.newLine ?? ""}
                   </span>

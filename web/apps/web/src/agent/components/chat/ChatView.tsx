@@ -1,6 +1,5 @@
-import { CircleAlert } from "lucide-react"
-import { Eye } from "lucide-react"
-import { useCallback, useMemo, type ReactNode } from "react"
+import { CircleAlert, Eye } from "lucide-react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
@@ -8,8 +7,7 @@ import {
   latestPostChatFollowup,
   useChatStore,
 } from "../../stores/chat-store"
-import { useUiBridgeStore } from "../../stores/ui-bridge-store"
-import { ChatInput } from "./ChatInput"
+import { ChatInput, type ChatSendOptions } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
 import { MessageList } from "./MessageList"
@@ -64,6 +62,7 @@ export function ChatView({
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
+  const [newUserMessageKey, setNewUserMessageKey] = useState(0)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
@@ -88,6 +87,28 @@ export function ChatView({
       }
     },
     [send],
+  )
+  const sendNewUserMessage = useCallback(
+    async (
+      message: MessageContent,
+      options?: ChatSendOptions,
+    ) => {
+      const accepted = await send(message, mode, undefined, {
+        model: options?.model || undefined,
+        thinkingOverride: options?.thinkingOverride,
+        reasoningLevel: options?.reasoningLevel,
+      })
+      if (accepted) setNewUserMessageKey((key) => key + 1)
+      return accepted
+    },
+    [mode, send],
+  )
+  const appendNewUserMessage = useCallback(
+    (message: string) => {
+      setNewUserMessageKey((key) => key + 1)
+      append(message)
+    },
+    [append],
   )
 
   const customization = useMemo(
@@ -130,35 +151,10 @@ export function ChatView({
         customization={customization}
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
+        newUserMessageKey={newUserMessageKey}
+        postChatFollowup={postChatFollowup}
+        isViewer={isViewer}
       />
-      {postChatFollowup && (
-        <div className="border-t border-[hsl(var(--border)/0.6)] px-4 py-3">
-          <div className="mx-auto flex max-w-[748px] flex-col gap-2">
-            {postChatFollowup.recaption && (
-              <p className="text-sm leading-6 text-[hsl(var(--foreground))]">
-                {postChatFollowup.recaption}
-              </p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {postChatFollowup.suggestions.map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  disabled={isViewer}
-                  onClick={() =>
-                    useUiBridgeStore
-                      .getState()
-                      .addDraftAppend(sessionId, suggestion, true)
-                  }
-                  className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))] disabled:cursor-default disabled:opacity-70"
-                >
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
       <CurrentPlanPanel
         sessionId={sessionId}
         className={isViewer ? "pb-3" : undefined}
@@ -166,14 +162,8 @@ export function ChatView({
       />
       {!isViewer && (
         <Composer
-          onSend={(msg, options) =>
-            send(msg, mode, undefined, {
-              model: options?.model || undefined,
-              thinkingOverride: options?.thinkingOverride,
-              reasoningLevel: options?.reasoningLevel,
-            })
-          }
-          onAppend={append}
+          onSend={sendNewUserMessage}
+          onAppend={appendNewUserMessage}
           onStop={stop}
           isStreaming={isStreaming}
           isCompacting={isCompacting}

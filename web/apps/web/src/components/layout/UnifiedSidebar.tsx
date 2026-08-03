@@ -10,6 +10,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   CalendarClock,
   Code2,
+  ListTodo,
   Import,
   Loader2,
   MessageSquarePlus,
@@ -17,7 +18,7 @@ import {
   Pin,
   Search,
 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
@@ -31,6 +32,7 @@ import { HomeSessionItem } from "../home/HomeSessionItem"
 import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
+import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -60,6 +62,10 @@ export function UnifiedSidebar({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
+  const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
+  const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
+  const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const historyOpen = historyPreviewOpen || historyPinnedOpen
   const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
@@ -95,6 +101,28 @@ export function UnifiedSidebar({
     }
     void fetchNextPage()
   }, [fetchNextPage, hasNextPage, inView, isFetchingNextPage])
+
+  useEffect(
+    () => () => {
+      if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    },
+    [],
+  )
+
+  const keepHistoryOpen = () => {
+    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    setHistoryPreviewOpen(true)
+  }
+
+  const scheduleHistoryClose = () => {
+    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    historyCloseTimerRef.current = setTimeout(() => setHistoryPreviewOpen(false), 120)
+  }
+
+  const closeHistory = () => {
+    setHistoryPinnedOpen(false)
+    setHistoryPreviewOpen(false)
+  }
 
   const allLoadedSessions = useMemo(
     () => data?.pages.flatMap((page) => page.items) ?? [],
@@ -161,44 +189,138 @@ export function UnifiedSidebar({
 
   if (mode === "rail") {
     const railButtonClass =
-      "grid h-9 w-9 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+      "flex h-9 w-full items-center justify-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
 
     const openSearchDialog = () => setSearchDialogOpen(true)
 
     return (
-      <aside className="flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-1.5 py-3">
+      <aside className="flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-2 py-3">
         <Link href="/chat" className="mb-2 grid h-9 w-9 place-items-center" title="Blade AI">
-          <span className="block h-7 w-7 overflow-hidden" aria-hidden="true">
-            <BrandLogos className="h-7 max-w-none" compact />
+          <span className="block h-6 w-6 overflow-hidden" aria-hidden="true">
+            <BrandLogos className="h-6 max-w-none" compact />
           </span>
         </Link>
-        <button
-          type="button"
-          onClick={onToggleMode}
-          className={railButtonClass}
-          title="展开侧边栏"
-          aria-label="展开侧边栏"
+        <div className="flex w-full flex-col items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onToggleMode}
+            className={railButtonClass}
+            title="展开侧边栏"
+            aria-label="展开侧边栏"
+          >
+            <PanelLeft size={16} aria-hidden="true" />
+          </button>
+          <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
+            <MessageSquarePlus size={17} aria-hidden="true" />
+          </Link>
+          <button
+            type="button"
+            onClick={openSearchDialog}
+            className={railButtonClass}
+            title="搜索历史"
+            aria-label="搜索历史"
+          >
+            <Search size={16} aria-hidden="true" />
+          </button>
+          <Link href="/projects" className={railButtonClass} title="软件工厂" aria-label="软件工厂">
+            <Code2 size={16} aria-hidden="true" />
+          </Link>
+          <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
+            <CalendarClock size={16} aria-hidden="true" />
+          </Link>
+        </div>
+        <div className="my-3 w-full border-t border-sidebar-border" aria-hidden="true" />
+        <Popover
+          open={historyOpen}
+          onOpenChange={(open) => {
+            if (!open) closeHistory()
+          }}
         >
-          <PanelLeft size={16} aria-hidden="true" />
-        </button>
-        <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
-          <MessageSquarePlus size={17} aria-hidden="true" />
-        </Link>
-        <button
-          type="button"
-          onClick={openSearchDialog}
-          className={railButtonClass}
-          title="搜索历史"
-          aria-label="搜索历史"
-        >
-          <Search size={16} aria-hidden="true" />
-        </button>
-        <Link href="/projects" className={railButtonClass} title="软件工厂" aria-label="软件工厂">
-          <Code2 size={16} aria-hidden="true" />
-        </Link>
-        <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
-          <CalendarClock size={16} aria-hidden="true" />
-        </Link>
+          <PopoverAnchor asChild>
+            <button
+              type="button"
+              onMouseEnter={keepHistoryOpen}
+              onMouseLeave={scheduleHistoryClose}
+              onFocus={keepHistoryOpen}
+              onBlur={scheduleHistoryClose}
+              onClick={() => {
+                if (historyPinnedOpen) {
+                  setHistoryPinnedOpen(false)
+                  setHistoryPreviewOpen(false)
+                } else {
+                  setHistoryPinnedOpen(true)
+                }
+              }}
+              className={cn(railButtonClass, historyOpen && "bg-sidebar-item-active")}
+              title="历史会话"
+              aria-label="历史会话"
+              aria-expanded={historyOpen}
+            >
+              <ListTodo size={17} aria-hidden="true" />
+            </button>
+          </PopoverAnchor>
+          <PopoverContent
+            side="right"
+            align="start"
+            sideOffset={2}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onMouseEnter={keepHistoryOpen}
+            onMouseLeave={scheduleHistoryClose}
+            className="max-h-[min(72vh,640px)] w-[336px] gap-0 overflow-hidden p-0"
+          >
+            <div className="min-h-0 overflow-y-auto p-2">
+              {isPending ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-sm text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={15} className="animate-spin" />
+                  正在加载会话…
+                </div>
+              ) : isError ? (
+                <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                  历史会话暂时无法读取
+                </p>
+              ) : visibleSessionCount === 0 ? (
+                <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                  暂无历史会话
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {groupedSessions.map((group) => (
+                    <div key={group.key}>
+                      <div className="flex items-center gap-1 px-2 pb-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+                        {group.key === "pinned" ? <Pin size={11} aria-hidden="true" /> : null}
+                        {group.label}
+                      </div>
+                      <div className="space-y-0.5">
+                        {group.sessions.map((session) => (
+                          <HomeSessionItem
+                            key={session.id}
+                            session={session}
+                            isActive={location === `/chat/${session.id}`}
+                            isEditing={editingSessionId === session.id}
+                            titleDraft={titleDraft}
+                            titleSaving={titleSaving}
+                            onNavigate={() => {
+                              closeHistory()
+                              void navigate(`/chat/${session.id}`)
+                            }}
+                            onBeginEdit={() => beginEditTitle(session)}
+                            onCancelEdit={cancelEditTitle}
+                            onDraftChange={setTitleDraft}
+                            onSaveTitle={() => saveTitle(session)}
+                            onTogglePin={() => handleTogglePin(session)}
+                            onConfirmDelete={(deleteWorkspace) =>
+                              handleConfirmDelete(session, deleteWorkspace)
+                            }
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </PopoverContent>
+        </Popover>
         <div className="flex-1" />
         <SidebarUserFooter variant="rail" />
         <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
@@ -366,7 +488,7 @@ export function UnifiedSidebar({
         </div>
       </section>
 
-      <div className="mt-2 border-t border-sidebar-border pt-2">
+      <div className="mt-2 pt-2">
         <SidebarUserFooter />
       </div>
 

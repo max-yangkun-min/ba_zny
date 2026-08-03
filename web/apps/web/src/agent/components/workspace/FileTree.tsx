@@ -28,7 +28,7 @@ type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
-  "group flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/50"
+  "group flex h-7 w-full items-center gap-1 overflow-hidden rounded-md px-1.5 text-left transition-colors hover:bg-muted/50"
 const FOLDER_PATH_MAX_LENGTH = 36
 
 interface FileTreeProps {
@@ -991,7 +991,7 @@ function TreeActionButton({
         onClick()
       }}
       title={title}
-      className="flex items-center rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
     >
       {children}
     </button>

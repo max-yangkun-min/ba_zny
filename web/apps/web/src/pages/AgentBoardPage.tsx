@@ -75,13 +75,6 @@ async function listDir(dirPath: string): Promise<DirEntry[]> {
 
 // ── Shared constants ───────────────────────────────────────────────────────
 
-const PROJECT_COLORS = [
-  "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] dark:bg-[hsl(var(--primary))] dark:text-white",
-  "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-600 dark:text-white",
-  "bg-amber-500/10 text-amber-600 dark:bg-amber-500 dark:text-white",
-  "bg-violet-500/10 text-violet-600 dark:bg-violet-600 dark:text-white",
-]
-
 const STATUS_MAP: Record<string, { label: string; className: string }> = {
   running: {
     label: "服务运行中",
@@ -537,10 +530,8 @@ export function AgentBoardPage() {
             ) : null}
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {projects.map((project, idx) => {
-                const color = PROJECT_COLORS[idx % PROJECT_COLORS.length]
+              {projects.map((project) => {
                 const status = STATUS_MAP[project.status] ?? STATUS_MAP.stopped
-                const initial = project.name.charAt(0).toUpperCase()
                 return (
                   <button
                     key={project.id}
@@ -549,8 +540,8 @@ export function AgentBoardPage() {
                     onClick={() => navigate(factoryProjectPath(project.id))}
                   >
                     <div className="mb-4 flex w-full items-center justify-between">
-                      <span className={`grid h-10 w-10 place-items-center rounded-full text-sm font-extrabold ${color}`}>
-                        {initial}
+                      <span className="grid h-10 w-10 place-items-center rounded-lg bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]">
+                        <Folder size={18} />
                       </span>
                       <div className="flex items-center gap-1.5">
                         <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${status.className}`}>

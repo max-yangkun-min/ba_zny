@@ -37,11 +37,19 @@ export function UnifiedShell({
   const sidebarMode = controlledSidebarMode ?? internalSidebarMode
   const sidebarCollapsed = sidebarMode === "rail"
   const isCompactScreen = useMediaQuery("(max-width: 767px)")
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
+  const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
   const wasCompactScreenRef = useRef(false)
   const desktopSidebarWasCollapsedRef = useRef(false)
   // 程序化 collapse/expand（模式同步、窄屏适配）期间置位，
   // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"。
   const isSyncingPanelRef = useRef(false)
+
+  useEffect(() => {
+    const updateViewportWidth = () => setViewportWidth(window.innerWidth)
+    window.addEventListener("resize", updateViewportWidth)
+    return () => window.removeEventListener("resize", updateViewportWidth)
+  }, [])
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current
@@ -106,7 +114,7 @@ export function UnifiedShell({
           defaultSize={isCompactScreen ? 82 : 18}
           minSize={isCompactScreen ? 72 : 14}
           maxSize={isCompactScreen ? 90 : 34}
-          collapsedSize={4}
+          collapsedSize={collapsedSidebarSize}
           collapsible
           onCollapse={() => {
             if (controlledSidebarMode === undefined) {
@@ -145,11 +153,11 @@ export function UnifiedShell({
         <button
           type="button"
           className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 text-[hsl(var(--muted-foreground))] shadow-lg backdrop-blur transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          title={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
-          aria-label={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
+          title="展开左侧栏"
+          aria-label="展开左侧栏"
           onClick={toggleSidebar}
         >
-          <PanelLeft size={16} />
+          <PanelLeft size={17} />
         </button>
       )}
     </div>

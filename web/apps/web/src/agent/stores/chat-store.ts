@@ -476,6 +476,14 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
   }
 }
 
+function preserveMemoryRefs(
+  next: TurnProjection,
+  previous: TurnProjection | undefined,
+): TurnProjection {
+  if (next.memory_refs?.length || !previous?.memory_refs?.length) return next
+  return { ...next, memory_refs: previous.memory_refs }
+}
+
 export const useChatStore = create<ChatState>()((set) => ({
   ...createClientActions(set),
   turns: {},
@@ -525,7 +533,15 @@ export const useChatStore = create<ChatState>()((set) => ({
   },
 
   setTurns: (sessionId, turns) => {
-    set((state) => updateSessionState(state, sessionId, [...turns]))
+    set((state) => {
+      const previousById = new Map(
+        (state.turns[sessionId] ?? []).map((turn) => [turn.turn_id, turn]),
+      )
+      const mergedTurns = turns.map((turn) =>
+        preserveMemoryRefs(turn, previousById.get(turn.turn_id)),
+      )
+      return updateSessionState(state, sessionId, mergedTurns)
+    })
   },
 
   upsertTurn: (sessionId, turn) => {
@@ -536,7 +552,7 @@ export const useChatStore = create<ChatState>()((set) => ({
       }
       const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
       if (index >= 0) {
-        existing[index] = turn
+        existing[index] = preserveMemoryRefs(turn, existing[index])
       } else {
         existing.push(turn)
       }
@@ -563,7 +579,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         sequence: patch.sequence,
       }
       if (index >= 0) {
-        existing[index] = nextTurn
+        existing[index] = preserveMemoryRefs(nextTurn, existing[index])
       } else {
         existing.push(nextTurn)
       }

@@ -767,18 +767,18 @@ export function HomeInput({
             )}
 
             {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) && (
-              <div className="home-input-mode-chip flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
+              <div className="home-input-status-chip home-input-mode-chip home-input-thinking-chip flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 text-xs font-medium text-violet-700 dark:text-violet-300">
                 <Brain size={13} aria-hidden="true" />
                 <span className="home-input-mode-label">思考 · {reasoningLevelLabel(selectedReasoningLevel)}</span>
               </div>
             )}
 
-            {skillStoreConnected && (
-              <span className="hidden h-6 shrink-0 items-center gap-1.5 rounded-full bg-[hsl(var(--muted))]/60 px-2.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
+            {skillStoreConnected ? (
+              <span className="home-input-status-chip hidden shrink-0 items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 text-xs text-[hsl(var(--muted-foreground))] sm:inline-flex">
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 已安装 {skillStats.installed_skill_count} 个技能
               </span>
-            )}
+            ) : null}
 
             {isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-cyan-500/12 px-2.5 py-[5px] text-xs font-medium text-cyan-700 dark:text-cyan-300">

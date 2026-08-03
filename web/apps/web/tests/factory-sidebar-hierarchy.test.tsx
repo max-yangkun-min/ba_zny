@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest"
 vi.mock("@/agent", () => ({
   apiFetchResponse: vi.fn(),
   appDevTemplatesApi: { list: vi.fn() },
+  useAuthStore: (selector: (state: { user: { id: string } }) => unknown) =>
+    selector({ user: { id: "user-1" } }),
   useSessionStore: (
     selector: (state: { sessions: Array<{ id: string; intent?: string }> }) => unknown,
   ) => selector({ sessions: [] }),
@@ -75,5 +77,25 @@ describe("软件工厂侧栏层级", () => {
     expect(html.slice(projectsStart, draftsStart)).toContain("图书管理系统")
     expect(html.slice(projectsStart, draftsStart)).not.toContain("草稿")
     expect(html.slice(draftsStart)).toContain("我要做一个图书管理系统")
+  })
+
+  it("折叠后只保留一个历史项目入口", () => {
+    const html = renderToStaticMarkup(
+      <FactoryWorkspaceSidebar
+        currentProject={null}
+        currentSessions={[]}
+        activeSessionId={null}
+        collapsed
+        creatingConversation={false}
+        onToggle={() => undefined}
+        onCreateConversation={() => undefined}
+        onSelectSession={() => undefined}
+        onRenameSession={async () => undefined}
+        onRemoveSession={() => undefined}
+      />,
+    )
+
+    expect(html.match(/aria-label="历史项目"/g)).toHaveLength(1)
+    expect(html).not.toContain("图书管理系统")
   })
 })

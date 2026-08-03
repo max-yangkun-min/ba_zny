@@ -69,9 +69,9 @@ export function BrandLogos({
   const failedUrls = failed.configIdentity === configIdentity ? failed.urls : new Set<string>()
   const availableUrls = configuredUrls.filter((url) => !failedUrls.has(url))
   const visibleUrls = (compact ? availableUrls.slice(0, 1) : availableUrls)
-  const usesDefault = visibleUrls.length === 0
+  const usesDefault = compact || visibleUrls.length === 0
   const urls = usesDefault
-    ? [effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"]
+    ? [compact || effectiveTheme !== "dark" ? "/images/logo.png" : "/images/logo-dark.png"]
     : visibleUrls
   const isCoBranded = urls.length > 1
 
@@ -91,12 +91,18 @@ export function BrandLogos({
               aria-hidden="true"
             />
           ) : null}
-          <span className="flex min-w-0 shrink items-center justify-center">
+          <span
+            className={cn(
+              "flex min-w-0 items-center justify-center",
+              compact ? "shrink-0" : "shrink",
+            )}
+          >
             <img
               src={url}
               alt={usesDefault ? "Blade AI" : `品牌 Logo ${index + 1}`}
               className={cn(
-                "block w-auto shrink object-contain",
+                "block w-auto object-contain",
+                compact ? "max-w-none shrink-0 object-left" : "shrink",
                 logoSizeClasses[variant],
                 className,
               )}

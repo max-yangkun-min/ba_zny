@@ -31,6 +31,7 @@ import {
   ChevronRight,
   Download,
   FileText,
+  Folder,
   FolderOpen,
   GitBranch,
   Home,
@@ -433,11 +434,6 @@ function projectSlug(project: AppDevProject) {
   return folder || `project-${project.id}`
 }
 
-function projectInitial(name: string) {
-  return Array.from(name.trim())[0] ?? "项"
-}
-
-
 interface FactoryTemplate {
   id: string
   badge: string
@@ -534,17 +530,6 @@ function compactText(items: Array<string | undefined | null>, fallback = "模板
 }
 
 const TEMPLATE_PROMPT_CHIPS = ["值班排班系统", "巡检工单", "客户管理 CRM", "数据看板"]
-
-const CARD_ACCENTS = [
-  "bg-blue-600 text-white",
-  "bg-indigo-600 text-white",
-  "bg-orange-600 text-white",
-  "bg-emerald-600 text-white",
-  "bg-violet-600 text-white",
-  "bg-sky-600 text-white",
-  "bg-slate-400 text-white",
-  "bg-green-500 text-white",
-]
 
 async function fetchProjectHistoryItems(projectId: number): Promise<AppDevProjectHistoryItem[]> {
   const sessions = (await fetchProjectSessions(projectId)).filter(
@@ -1319,8 +1304,8 @@ export function AppDevPage() {
           )}
 
           {showProjectPage ? (
-          <section id="factory-projects-section" className="min-h-full scroll-mt-4 bg-background px-6 py-6">
-            <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
+          <section id="factory-projects-section" className="factory-projects-section min-h-full scroll-mt-4 bg-background px-6 py-6">
+            <div className="factory-projects-header mb-4 flex flex-wrap items-end justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2.5">
                   <h2 className="text-xl font-semibold tracking-normal text-foreground">项目</h2>
@@ -1341,8 +1326,8 @@ export function AppDevPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <label className="flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+              <div className="factory-projects-toolbar flex flex-wrap items-center gap-2.5">
+                <label className="factory-project-search flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
                   <Search size={15} />
                   <input
                     type="search"
@@ -1402,13 +1387,12 @@ export function AppDevPage() {
               <EmptyProjects onCreate={openFactoryHome} />
             ) : null}
             {visibleProjects.length > 0 ? (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-                {visibleProjects.map((project, index) => (
+              <div className="factory-project-grid grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+                {visibleProjects.map((project) => (
                   <ProjectCard
                     key={project.id}
                     project={project}
                     tasks={tasksByProjectId.get(project.id)}
-                    accentClass={CARD_ACCENTS[index % CARD_ACCENTS.length]}
                     currentUserId={currentUserId}
                     menuOpen={openMenuProjectId === project.id}
                     onOpen={() => openProjectHome(project.id)}
@@ -1714,14 +1698,14 @@ function SoftwareFactoryTemplateCenter({
   return (
     <section
       id="factory-hero-section"
-      className="mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-16 sm:px-4 sm:pb-[90px] sm:pt-[72px]"
+      className="factory-home-section mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-16 sm:px-4 sm:pb-[90px] sm:pt-[72px]"
     >
       <div className="text-center">
           <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-[#eaf1ff] px-3 py-1 text-[11px] font-semibold text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff] sm:text-xs">
             <span className="h-1.5 w-1.5 rounded-full bg-[#2f6df6]" />
             由智能体驱动 · 描述即生成
           </div>
-          <h1 className="mt-4 text-[30px] font-bold leading-[1.15] tracking-[-0.02em] text-foreground sm:mt-5 sm:text-[40px]">
+          <h1 className="mt-4 text-[30px] font-semibold leading-[1.15] tracking-[-0.02em] text-foreground sm:mt-5 sm:text-[40px]">
             你想搭建什么？
           </h1>
           <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
@@ -1746,7 +1730,7 @@ function SoftwareFactoryTemplateCenter({
           />
         </div>
 
-        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2.5">
+        <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -1803,19 +1787,19 @@ function SoftwareFactoryTemplateCenter({
         {drafts.length > 0 ? (
           <div className="mt-14">
             <div className="mb-4">
-              <h2 className="text-[19px] font-bold tracking-tight text-foreground">继续草稿</h2>
+              <h2 className="text-[19px] font-medium tracking-tight text-foreground">继续草稿</h2>
               <p className="mt-1 text-sm text-muted-foreground">尚未长期保存的工作会保留在这里。</p>
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               {drafts.slice(0, 6).map((draft) => (
                 <div key={draft.id} className="rounded-xl border border-border bg-card p-4 shadow-sm">
                   <button type="button" className="block w-full text-left" onClick={() => onOpenDraft(draft.id)}>
-                    <span className="block truncate text-sm font-semibold text-foreground">{draft.title}</span>
+                    <span className="block truncate text-sm font-medium text-foreground">{draft.title}</span>
                     <span className="mt-1 block text-xs text-muted-foreground">{formatRelativeTime(draft.createdAt)}</span>
                   </button>
                   <div className="mt-4 flex gap-2">
-                    <button type="button" className="rounded-lg bg-[#2f6df6] px-3 py-1.5 text-xs font-semibold text-white" onClick={() => onOpenDraft(draft.id)}>继续</button>
-                    <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold" onClick={() => onSaveDraft(draft.id)}>保存为项目</button>
+                    <button type="button" className="rounded-lg bg-[#2f6df6] px-3 py-1.5 text-xs font-medium text-white" onClick={() => onOpenDraft(draft.id)}>继续</button>
+                    <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium" onClick={() => onSaveDraft(draft.id)}>保存为项目</button>
                     <button type="button" className="ml-auto rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:bg-red-50 hover:text-red-600" onClick={() => void onDeleteDraft(draft.id)}>删除</button>
                   </div>
                 </div>
@@ -1824,13 +1808,13 @@ function SoftwareFactoryTemplateCenter({
           </div>
         ) : null}
 
-        <div className="mt-14">
+        <div className="factory-home-block mt-14">
           <div className="mb-4 flex items-center justify-between gap-4">
-            <h2 className="text-[19px] font-bold tracking-tight text-foreground">等待我处理</h2>
+            <h2 className="text-[19px] font-medium tracking-tight text-foreground">等待我处理</h2>
             <button
               type="button"
               onClick={onOpenProjects}
-              className="text-sm font-semibold text-[#2f6df6] hover:text-[#245ee4]"
+              className="text-sm font-medium text-[#2f6df6] hover:text-[#245ee4]"
             >
               查看全部
             </button>
@@ -1848,20 +1832,20 @@ function SoftwareFactoryTemplateCenter({
                       key={project.id}
                       type="button"
                       onClick={() => navigate(`/p/${project.id}/tasks/my-todos`)}
-                      className="group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                      className="factory-review-card group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
                     >
                       <span className="flex w-full items-start gap-3">
                         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/10">
                           <CalendarClock size={17} />
                         </span>
                         <span className="min-w-0 flex-1 pt-0.5">
-                          <span className="block truncate text-sm font-semibold text-foreground">{project.name}</span>
+                          <span className="block truncate text-sm font-medium text-foreground">{project.name}</span>
                           <span className="mt-1 block text-xs text-muted-foreground">
                             {summaryParts.join(" · ")}
                           </span>
                         </span>
                       </span>
-                      <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-semibold text-[#2f6df6]">
+                      <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-medium text-[#2f6df6]">
                         去处理 <ChevronRight size={14} />
                       </span>
                     </button>
@@ -1875,23 +1859,23 @@ function SoftwareFactoryTemplateCenter({
           )}
         </div>
 
-        <div className="mt-12">
+        <div className="factory-home-block mt-12">
           <div className="mb-4 flex items-end justify-between gap-4">
             <div>
-              <h2 className="text-[19px] font-bold tracking-tight text-foreground">最近项目</h2>
+              <h2 className="text-[19px] font-medium tracking-tight text-foreground">最近项目</h2>
               <p className="mt-1 text-sm text-muted-foreground">继续上次的工作</p>
             </div>
             <button
               type="button"
               onClick={onOpenProjects}
-              className="text-sm font-semibold text-[#2f6df6] hover:text-[#245ee4]"
+              className="text-sm font-medium text-[#2f6df6] hover:text-[#245ee4]"
             >
               查看全部
             </button>
           </div>
           {recentProjects.length > 0 ? (
             <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
-              {recentProjects.map((project, index) => {
+              {recentProjects.map((project) => {
                 const openTaskCount = tasksByProjectId.get(project.id)?.filter(
                   (task) => !["done", "archive"].includes(task.status),
                 ).length ?? 0
@@ -1900,19 +1884,17 @@ function SoftwareFactoryTemplateCenter({
                     key={project.id}
                     type="button"
                     onClick={() => onOpenProject(project.id)}
-                    className="group min-h-[132px] w-[292px] shrink-0 snap-start rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                    className="factory-recent-card group min-h-[132px] w-[292px] shrink-0 snap-start rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
                   >
                     <span className="flex items-start justify-between gap-3">
-                      <span
-                        className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm font-bold ${CARD_ACCENTS[index % CARD_ACCENTS.length]}`}
-                      >
-                        {projectInitial(project.name)}
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+                        <Folder size={18} />
                       </span>
                       <span className="text-xs text-muted-foreground">
                         {formatRelativeTime(project.updated_at || project.created_at)}
                       </span>
                     </span>
-                    <span className="mt-3 block truncate text-sm font-semibold text-foreground">{project.name}</span>
+                    <span className="mt-3 block truncate text-sm font-medium text-foreground">{project.name}</span>
                     <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span>{openTaskCount > 0 ? `${openTaskCount} 项正在进行` : "最近更新"}</span>
                       <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" />
@@ -1928,10 +1910,10 @@ function SoftwareFactoryTemplateCenter({
           )}
         </div>
 
-        <div id="factory-templates-section" className="mt-12 scroll-mt-4">
+        <div id="factory-templates-section" className="factory-home-block mt-12 scroll-mt-4">
           <div className="mb-5 flex items-end justify-between gap-4">
             <div>
-              <h2 className="text-[19px] font-bold tracking-tight text-foreground">从模板开始</h2>
+              <h2 className="text-[19px] font-medium tracking-tight text-foreground">从模板开始</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 挑一个改一改，让智能体帮你补齐剩下的。
               </p>
@@ -1966,7 +1948,7 @@ function SoftwareFactoryTemplateCenter({
                     onSelectTemplate(template.id)
                     onOpenTemplateDetail(template)
                   }}
-                  className={`block overflow-hidden rounded-[14px] border bg-card text-left shadow-sm transition-all hover:-translate-y-[3px] hover:border-input hover:shadow-lg ${
+                  className={`factory-template-card block overflow-hidden rounded-[14px] border bg-card text-left shadow-sm transition-all hover:-translate-y-[3px] hover:border-input hover:shadow-lg ${
                     selected ? "border-[#2f6df6]/40" : "border-border"
                   }`}
                 >
@@ -2406,8 +2388,8 @@ function SoftwareFactoryLayout({
           <button
             type="button"
             onClick={() => setSidebarVisible(true)}
-            title="展开项目侧栏"
-            aria-label="展开项目侧栏"
+            title="展开左侧栏"
+            aria-label="展开左侧栏"
             className="absolute left-2 top-2 z-40 grid h-10 w-10 place-items-center rounded-xl border border-border bg-card/95 text-foreground shadow-sm backdrop-blur"
           >
             <PanelLeft size={18} />
@@ -2474,7 +2456,7 @@ function SoftwareFactoryLayout({
               {matchedProjects.length > 0 ? (
                 <SearchResultGroupHeader icon="▣" label="项目" count={matchedProjects.length} />
               ) : null}
-              {matchedProjects.map((project, index) => (
+              {matchedProjects.map((project) => (
                 <button
                   key={project.id}
                   type="button"
@@ -2484,8 +2466,8 @@ function SoftwareFactoryLayout({
                   }}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted"
                 >
-                  <span className={`grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${index === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
-                    {projectInitial(project.name)}
+                  <span className="grid h-[22px] w-[22px] shrink-0 place-items-center text-muted-foreground">
+                    <Folder size={15} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{project.name}</span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">项目</span>
@@ -2546,7 +2528,7 @@ function SoftwareFactoryLayout({
             <span className="text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">最近项目</span>
           </div>
           <div className="space-y-1">
-            {recentProjects.length > 0 ? recentProjects.map((project, index) => {
+            {recentProjects.length > 0 ? recentProjects.map((project) => {
               const allSessions = projectHistoryItems.get(project.id) ?? []
               const isExpanded = expandedProjectIds.has(project.id)
               const visibleSessions = isExpanded ? allSessions : allSessions.slice(0, 5)
@@ -2558,9 +2540,12 @@ function SoftwareFactoryLayout({
                     onClick={() => onOpenProject(project.id)}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-[7px] text-left hover:bg-muted"
                   >
-                    <ChevronRight size={11} className="rotate-90 text-muted-foreground" />
-                    <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${index === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
-                      {projectInitial(project.name)}
+                    <ChevronRight
+                      size={11}
+                      className={`text-muted-foreground transition-transform ${isExpanded ? "rotate-90" : ""}`}
+                    />
+                    <span className="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground">
+                      {isExpanded ? <FolderOpen size={14} /> : <Folder size={14} />}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{project.name}</span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">
@@ -2697,7 +2682,7 @@ function TemplateIllustration({ template }: { template: FactoryTemplate }) {
   const kind = templatePreviewKind(template)
   const accent = template.badgeColor || "#2f6df6"
   return (
-    <div className="relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted/70">
+    <div className="factory-template-illustration relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted/70">
       {template.coverUrl ? (
         <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover" />
       ) : null}
@@ -2855,7 +2840,6 @@ function TemplatePreview({ kind, accent }: { kind: TemplatePreviewKind; accent: 
 function ProjectCard({
   project,
   tasks,
-  accentClass,
   currentUserId,
   menuOpen,
   onOpen,
@@ -2868,7 +2852,6 @@ function ProjectCard({
 }: {
   project: AppDevProject
   tasks: AppDevTask[] | undefined
-  accentClass: string
   currentUserId?: string
   menuOpen: boolean
   onOpen: () => void
@@ -2885,13 +2868,13 @@ function ProjectCard({
   const badgeLabel = summary.label.includes("待评审") ? summary.label : openTasks > 0 ? `${openTasks} 个进行中` : summary.label
   return (
     <article
-      className="group relative flex min-h-[180px] flex-col rounded-xl border border-border bg-card p-5 text-left shadow-sm outline-none transition hover:-translate-y-0.5 hover:shadow-md focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
+      className="factory-project-card group relative flex min-h-[180px] flex-col rounded-xl border border-border bg-card p-5 text-left shadow-sm outline-none transition hover:-translate-y-0.5 hover:shadow-md focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
     >
       <button type="button" aria-label={`打开${project.name}`} onClick={onOpen} className="absolute inset-0 z-0 rounded-xl" />
       <div className="pointer-events-none relative z-10 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm font-semibold ${accentClass}`}>
-            {projectInitial(project.name)}
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+            <Folder size={18} />
           </span>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-foreground">{project.name}</h2>

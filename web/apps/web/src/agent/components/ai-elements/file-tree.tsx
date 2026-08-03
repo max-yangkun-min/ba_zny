@@ -170,7 +170,7 @@ export const FileTreeFolder = ({
         >
           <div
             className={cn(
-              "flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50",
+              "flex h-7 w-full items-center gap-1 overflow-hidden rounded px-2 text-left transition-colors hover:bg-muted/50",
               isSelected && "bg-muted"
             )}
           >
@@ -258,7 +258,7 @@ export const FileTreeFile = ({
       <button
         type="button"
         className={cn(
-          "flex w-full cursor-pointer items-center gap-1 rounded border-none bg-transparent px-2 py-1 text-left text-inherit transition-colors hover:bg-muted/50",
+          "flex h-7 w-full cursor-pointer items-center gap-1 overflow-hidden rounded border-none bg-transparent px-2 text-left text-inherit transition-colors hover:bg-muted/50",
           isSelected && "bg-muted",
           className
         )}

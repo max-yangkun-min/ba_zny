@@ -1,13 +1,17 @@
 import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
   ChevronRight,
   FileText,
+  Folder,
   FolderOpen,
   Loader2,
+  ListTodo,
   MessageSquare,
   MessageSquarePlus,
   PanelLeft,
@@ -18,11 +22,34 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 
 const API = "/api/agent-board"
+const FACTORY_SIDEBAR_WIDTH_KEY = "factory-sidebar-width"
+const FACTORY_SIDEBAR_DEFAULT_WIDTH = 300
+const FACTORY_SIDEBAR_MIN_WIDTH = 240
+const FACTORY_SIDEBAR_MAX_WIDTH = 480
+
+function clampFactorySidebarWidth(width: number) {
+  return Math.min(FACTORY_SIDEBAR_MAX_WIDTH, Math.max(FACTORY_SIDEBAR_MIN_WIDTH, width))
+}
+
+function readFactorySidebarWidth() {
+  if (typeof window === "undefined") return FACTORY_SIDEBAR_DEFAULT_WIDTH
+  const stored = Number(window.localStorage.getItem(FACTORY_SIDEBAR_WIDTH_KEY))
+  return Number.isFinite(stored)
+    ? clampFactorySidebarWidth(stored)
+    : FACTORY_SIDEBAR_DEFAULT_WIDTH
+}
+
+function saveFactorySidebarWidth(width: number) {
+  window.localStorage.setItem(
+    FACTORY_SIDEBAR_WIDTH_KEY,
+    String(Math.round(clampFactorySidebarWidth(width))),
+  )
+}
 
 interface SidebarProject {
   id: number
@@ -104,12 +131,47 @@ export function FactoryWorkspaceSidebar({
   onRemoveSession,
 }: FactoryWorkspaceSidebarProps) {
   const [, navigate] = useLocation()
+  const isMobile = useMediaQuery("(max-width: 1024px)")
   const storeSessions = useSessionStore((state) => state.sessions)
   const currentUserId = useAuthStore((state) => state.user?.id)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(
     () => new Set(currentProject ? [currentProject.id] : []),
   )
   const [draftsExpanded, setDraftsExpanded] = useState(true)
+  const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
+  const [sidebarResizing, setSidebarResizing] = useState(false)
+  const resizeStartRef = useRef({ pointerX: 0, width: FACTORY_SIDEBAR_DEFAULT_WIDTH })
+
+  function resizeSidebar(width: number, persist = false) {
+    const nextWidth = clampFactorySidebarWidth(width)
+    setSidebarWidth(nextWidth)
+    if (persist) saveFactorySidebarWidth(nextWidth)
+  }
+
+  function handleResizePointerDown(event: import("react").PointerEvent<HTMLDivElement>) {
+    event.preventDefault()
+    resizeStartRef.current = { pointerX: event.clientX, width: sidebarWidth }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setSidebarResizing(true)
+  }
+
+  function handleResizePointerMove(event: import("react").PointerEvent<HTMLDivElement>) {
+    if (!sidebarResizing) return
+    resizeSidebar(resizeStartRef.current.width + event.clientX - resizeStartRef.current.pointerX)
+  }
+
+  function finishSidebarResize(event: import("react").PointerEvent<HTMLDivElement>) {
+    if (!sidebarResizing) return
+    const finalWidth = clampFactorySidebarWidth(
+      resizeStartRef.current.width + event.clientX - resizeStartRef.current.pointerX,
+    )
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    setSidebarWidth(finalWidth)
+    setSidebarResizing(false)
+    saveFactorySidebarWidth(finalWidth)
+  }
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   // 每个项目下默认只显示本人会话，其他成员会话折叠；集合内的项目展开全部
   const [showAllSessionProjectIds, setShowAllSessionProjectIds] = useState<Set<number>>(
@@ -122,6 +184,20 @@ export function FactoryWorkspaceSidebar({
   const [sessionTitleDraft, setSessionTitleDraft] = useState("")
   const [sessionTitleSaving, setSessionTitleSaving] = useState(false)
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
+  const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
+  const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
+  const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const historyOpen = historyPreviewOpen || historyPinnedOpen
+
+  const keepHistoryOpen = () => {
+    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    setHistoryPreviewOpen(true)
+  }
+
+  const scheduleHistoryClose = () => {
+    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    historyCloseTimerRef.current = setTimeout(() => setHistoryPreviewOpen(false), 120)
+  }
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
@@ -162,6 +238,7 @@ export function FactoryWorkspaceSidebar({
       staleTime: 30_000,
       enabled:
         searchOpen ||
+        historyOpen ||
         (!collapsed &&
           project.id !== currentProject?.id &&
           expandedProjectIds.has(project.id)),
@@ -200,6 +277,13 @@ export function FactoryWorkspaceSidebar({
     window.addEventListener("keydown", closeOnEscape)
     return () => window.removeEventListener("keydown", closeOnEscape)
   }, [searchOpen])
+
+  useEffect(
+    () => () => {
+      if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
+    },
+    [],
+  )
 
   const getSessionTitle = (session: SidebarSession) => {
     const intent = storeSessions.find((item) => item.id === session.session_id)?.intent?.trim()
@@ -353,13 +437,41 @@ export function FactoryWorkspaceSidebar({
 
   return (
     <aside
-      className={`relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground transition-[width] duration-200 ${
-        collapsed ? "w-[68px]" : "w-[300px]"
+      className={`relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground ${
+        sidebarResizing ? "select-none transition-none" : "transition-[width] duration-200"
       }`}
+      style={{ width: isMobile ? "100%" : collapsed ? 68 : sidebarWidth }}
     >
+      {!collapsed && !isMobile ? (
+        <hr
+          aria-label="调整软件工厂侧栏宽度"
+          aria-orientation="vertical"
+          aria-valuemin={FACTORY_SIDEBAR_MIN_WIDTH}
+          aria-valuemax={FACTORY_SIDEBAR_MAX_WIDTH}
+          aria-valuenow={Math.round(sidebarWidth)}
+          tabIndex={0}
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={finishSidebarResize}
+          onPointerCancel={finishSidebarResize}
+          onDoubleClick={() => resizeSidebar(FACTORY_SIDEBAR_DEFAULT_WIDTH, true)}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+            event.preventDefault()
+            resizeSidebar(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16), true)
+          }}
+          className={`absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] touch-none border-0 bg-transparent outline-none after:absolute after:left-1/2 after:top-0 after:h-full after:w-px after:-translate-x-1/2 after:content-[''] ${
+            sidebarResizing
+              ? "after:bg-[hsl(var(--ring)/0.7)]"
+              : "after:bg-transparent hover:after:bg-[hsl(var(--ring)/0.6)] focus-visible:after:bg-[hsl(var(--ring)/0.6)]"
+          }`}
+          style={{ cursor: "ew-resize" }}
+          title="拖动调整侧栏宽度，双击恢复默认"
+        />
+      ) : null}
       <div
         className={`flex shrink-0 items-center ${
-          collapsed ? "h-[102px] flex-col gap-3 pt-3" : "h-14 px-3"
+          collapsed ? "h-12 justify-center" : "h-14 px-3"
         }`}
       >
         <button
@@ -373,47 +485,55 @@ export function FactoryWorkspaceSidebar({
               <polygon points="13,2 4,14 11,14 9,22 20,9 12,9" fill="currentColor" />
             </svg>
           </span>
-          {!collapsed ? <span className="truncate text-[15px] font-bold">软件工厂</span> : null}
+          {!collapsed ? <span className="truncate text-[15px] font-semibold">软件工厂</span> : null}
         </button>
         {!collapsed ? <div className="ml-auto" /> : null}
         {!collapsed ? (
           <button
             type="button"
             onClick={() => setSearchOpen(true)}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="搜索"
+            aria-label="搜索"
           >
             <Search size={16} />
           </button>
         ) : null}
-        <button
-          type="button"
-          onClick={onToggle}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-          title={collapsed ? "展开侧边栏" : "折叠侧边栏"}
-        >
-          <PanelLeft size={16} />
-        </button>
+        {!collapsed ? (
+          <button
+            type="button"
+            onClick={onToggle}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            title="折叠侧边栏"
+          >
+            <PanelLeft size={16} />
+          </button>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
-        {collapsed && currentProject ? (
-          <button
-            type="button"
-            onClick={() => void createConversationForProject(currentProject.id)}
-            disabled={creatingConversation || creatingProjectId !== null}
-            className="flex h-10 w-full items-center justify-center rounded-lg hover:bg-sidebar-item-hover disabled:opacity-60"
-            title="新建对话"
-          >
-            {creatingProjectId === currentProject.id ? (
-              <Loader2 size={17} className="animate-spin" />
-            ) : (
-              <MessageSquarePlus size={17} />
-            )}
-          </button>
-        ) : null}
-
         <nav className="mt-1 space-y-0.5">
+          {collapsed ? (
+            <>
+              <SidebarAction collapsed icon={<PanelLeft size={16} />} label="展开侧边栏" onClick={onToggle} />
+              <SidebarAction collapsed icon={<Search size={16} />} label="搜索" onClick={() => setSearchOpen(true)} />
+              {currentProject ? (
+                <button
+                  type="button"
+                  onClick={() => void createConversationForProject(currentProject.id)}
+                  disabled={creatingConversation || creatingProjectId !== null}
+                  className="flex h-9 w-full items-center justify-center rounded-lg hover:bg-sidebar-item-hover disabled:opacity-60"
+                  title="新建对话"
+                >
+                  {creatingProjectId === currentProject.id ? (
+                    <Loader2 size={17} className="animate-spin" />
+                  ) : (
+                    <MessageSquarePlus size={17} />
+                  )}
+                </button>
+              ) : null}
+            </>
+          ) : null}
           <SidebarAction
             collapsed={collapsed}
             icon={<FolderOpen size={17} />}
@@ -456,12 +576,146 @@ export function FactoryWorkspaceSidebar({
           </div>
         ) : null}
 
+        {collapsed ? (
+          <Popover
+            open={historyOpen}
+            onOpenChange={(open) => {
+              if (!open) {
+                setHistoryPinnedOpen(false)
+                setHistoryPreviewOpen(false)
+              }
+            }}
+          >
+            <PopoverAnchor asChild>
+              <button
+                type="button"
+                onMouseEnter={keepHistoryOpen}
+                onMouseLeave={scheduleHistoryClose}
+                onFocus={keepHistoryOpen}
+                onBlur={scheduleHistoryClose}
+                onClick={() => {
+                  if (historyPinnedOpen) {
+                    setHistoryPinnedOpen(false)
+                    setHistoryPreviewOpen(false)
+                  } else {
+                    setHistoryPinnedOpen(true)
+                  }
+                }}
+                className={`grid h-10 w-full place-items-center rounded-lg transition-colors hover:bg-sidebar-item-hover ${
+                  historyOpen ? "bg-sidebar-item-active text-[hsl(var(--foreground))]" : ""
+                }`}
+                title="历史项目"
+                aria-label="历史项目"
+                aria-expanded={historyOpen}
+              >
+                <ListTodo size={18} />
+              </button>
+            </PopoverAnchor>
+            <PopoverContent
+              side="right"
+              align="start"
+              sideOffset={2}
+              onMouseEnter={keepHistoryOpen}
+              onMouseLeave={scheduleHistoryClose}
+              className="max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
+            >
+              <div className="min-h-0 overflow-y-auto p-2">
+                {projectsQuery.isLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-8 text-sm text-[hsl(var(--muted-foreground))]">
+                    <Loader2 size={15} className="animate-spin" />
+                    正在加载项目…
+                  </div>
+                ) : projectsQuery.isError ? (
+                  <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                    历史项目暂时无法读取
+                  </p>
+                ) : visibleProjects.length === 0 ? (
+                  <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                    还没有历史项目
+                  </p>
+                ) : (
+                  visibleProjects.map((project) => {
+                    const expanded = expandedProjectIds.has(project.id)
+                    const sessions = sessionsByProjectId.get(project.id) ?? []
+                    return (
+                      <div key={project.id} className="mb-1">
+                        <div className="flex items-center rounded-lg hover:bg-sidebar-item-hover">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedProjectIds((current) => {
+                                const next = new Set(current)
+                                if (next.has(project.id)) next.delete(project.id)
+                                else next.add(project.id)
+                                return next
+                              })
+                            }}
+                            className="grid h-9 w-8 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]"
+                            title={expanded ? "收起历史对话" : "展开历史对话"}
+                            aria-label={expanded ? "收起历史对话" : "展开历史对话"}
+                          >
+                            <ChevronRight
+                              size={13}
+                              className={expanded ? "rotate-90 transition-transform" : "transition-transform"}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHistoryPinnedOpen(false)
+                              setHistoryPreviewOpen(false)
+                              navigate(factoryProjectPath(project.id))
+                            }}
+                            className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2 text-left"
+                            title={project.name}
+                          >
+                            <span className="grid h-6 w-6 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]">
+                              {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                              {project.name}
+                            </span>
+                          </button>
+                        </div>
+                        {expanded ? (
+                          <div className="ml-4 border-l border-sidebar-border pl-3">
+                            {sessions.length > 0 ? (
+                              sessions.map((session) => (
+                                <button
+                                  key={session.session_id}
+                                  type="button"
+                                  onClick={() => {
+                                    setHistoryPinnedOpen(false)
+                                    setHistoryPreviewOpen(false)
+                                    onSelectSession(project.id, session.session_id)
+                                  }}
+                                  className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                                  title={getSessionTitle(session)}
+                                >
+                                  <MessageSquare size={12} className="shrink-0" />
+                                  <span className="min-w-0 flex-1 truncate">{getSessionTitle(session)}</span>
+                                </button>
+                              ))
+                            ) : sessionQueries[projects.findIndex((item) => item.id === project.id)]?.isLoading ? (
+                              <p className="px-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">正在加载对话…</p>
+                            ) : (
+                              <p className="px-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无历史对话</p>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : (
         <section
-          aria-label={collapsed ? "项目" : undefined}
-          aria-labelledby={collapsed ? undefined : "factory-sidebar-projects-heading"}
+          aria-labelledby="factory-sidebar-projects-heading"
           className="space-y-1"
         >
-          {visibleProjects.map((project, projectIndex) => {
+          {visibleProjects.map((project) => {
             const expanded = expandedProjectIds.has(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
             const showAllSessions = showAllSessionProjectIds.has(project.id)
@@ -488,7 +742,10 @@ export function FactoryWorkspaceSidebar({
                       className="grid h-8 w-7 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]"
                       title={expanded ? "收起对话" : "展开对话"}
                     >
-                      {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <ChevronRight
+                        size={13}
+                        className={expanded ? "rotate-90 transition-transform" : "transition-transform"}
+                      />
                     </button>
                   ) : null}
                   <button
@@ -503,10 +760,10 @@ export function FactoryWorkspaceSidebar({
                     className={`flex h-9 min-w-0 flex-1 items-center text-left ${collapsed ? "justify-center" : "gap-2 pr-2"}`}
                     title={project.name}
                   >
-                    <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${projectIndex % 2 === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
-                      {projectInitial(project.name)}
+                    <span className="grid h-5 w-5 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]">
+                      {expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
                     </span>
-                    {!collapsed ? <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">{project.name}</span> : null}
+                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{project.name}</span>
                   </button>
                   {!collapsed ? (
                     <button
@@ -571,6 +828,7 @@ export function FactoryWorkspaceSidebar({
             )
           })}
         </section>
+        )}
 
         {!collapsed && visibleDrafts.length > 0 ? (
           <section aria-labelledby="factory-sidebar-drafts-heading" className="mb-3">
@@ -617,7 +875,7 @@ export function FactoryWorkspaceSidebar({
 
       </div>
 
-      <div className={`shrink-0 border-t border-sidebar-border p-2 ${collapsed ? "flex justify-center" : ""}`}>
+      <div className={`shrink-0 p-2 ${collapsed ? "flex justify-center" : ""}`}>
         <SidebarUserFooter variant={collapsed ? "rail" : "expanded"} />
       </div>
 
@@ -663,8 +921,8 @@ export function FactoryWorkspaceSidebar({
                       }}
                       className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >
-                      <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#eaf1ff] text-xs font-bold text-[#2f6df6]">
-                        {projectInitial(project.name)}
+                      <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
+                        <Folder size={17} />
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">{project.name}</span>
                     </button>
@@ -684,8 +942,8 @@ export function FactoryWorkspaceSidebar({
                   }}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                 >
-                  <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#eaf1ff] text-xs font-bold text-[#2f6df6]">
-                    {projectInitial(project.name)}
+                  <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
+                    <Folder size={17} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{getSessionTitle(session)}</span>

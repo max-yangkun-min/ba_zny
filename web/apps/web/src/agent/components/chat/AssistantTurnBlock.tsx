@@ -1,4 +1,4 @@
-import { AlertCircle, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
+import { AlertCircle, ArrowUpRight, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
@@ -24,6 +24,7 @@ import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
+import { collectMemoryRefs } from "./memory-refs"
 import {
   extractToolFilePath,
   formatToolName,
@@ -325,7 +326,13 @@ function AssistantTurnBlockBase({
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
 
-  const memoryRefs = Array.isArray(messages[0]?.memory_refs) ? messages[0].memory_refs : []
+  const observedMemoryRefs = useMemo(() => collectMemoryRefs(messages), [messages])
+  const [cachedMemoryRefs, setCachedMemoryRefs] = useState<MemoryRefInfo[]>([])
+  useEffect(() => {
+    if (observedMemoryRefs.length > 0) setCachedMemoryRefs(observedMemoryRefs)
+  }, [observedMemoryRefs])
+  const memoryRefs =
+    observedMemoryRefs.length > 0 ? observedMemoryRefs : cachedMemoryRefs
 
   return (
     <div
@@ -888,11 +895,11 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
   const label = hasSkill ? "参考了该技能的历史经验" : "参考了历史经验"
 
   return (
-    <div className="ml-4">
+    <div className="relative z-[1] ml-1 w-[calc(100%-0.25rem)] max-w-[680px] self-start">
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.08)] px-2.5 py-1 text-[11px] text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary)/0.12)]"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary)/0.22)] bg-[hsl(var(--primary)/0.07)] px-3 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary)/0.12)]"
       >
         <BookOpen size={12} />
         <span>{label}（{refs.length}）</span>
@@ -902,13 +909,17 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
         />
       </button>
       {expanded && (
-        <div className="mt-1.5 flex flex-col gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] px-3 py-2">
+        <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--muted)/0.28)] p-2.5 shadow-sm">
           {refs.map((ref) => (
-            <div key={ref.id} className="flex items-start gap-2 text-[11px] text-[hsl(var(--foreground)/0.82)]">
-              <span className="mt-0.5 shrink-0 text-[hsl(var(--primary)/0.75)]">•</span>
-              <span className="line-clamp-1">{ref.content_preview}</span>
+            <div
+              key={ref.id}
+              className="rounded-lg border border-[hsl(var(--border)/0.55)] bg-[hsl(var(--background)/0.72)] px-3 py-2.5"
+            >
+              <p className="line-clamp-2 break-words text-xs leading-5 text-[hsl(var(--foreground)/0.86)]">
+                {ref.content_preview}
+              </p>
               {ref.skill_name && (
-                <span className="ml-auto shrink-0 rounded bg-[hsl(var(--primary)/0.12)] px-1.5 py-0.5 text-[10px] text-[hsl(var(--primary))]">
+                <span className="mt-1.5 inline-flex rounded-md bg-[hsl(var(--primary)/0.09)] px-2 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
                   {ref.skill_name}
                 </span>
               )}
@@ -916,9 +927,12 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
           ))}
           <a
             href={MEMORIES_ROUTE}
-            className="mt-1 self-start text-[10px] text-[hsl(var(--primary))] transition-colors hover:opacity-80"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 self-start items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary)/0.08)]"
           >
-            查看全部经验 →
+            查看全部经验
+            <ArrowUpRight size={12} aria-hidden="true" />
           </a>
         </div>
       )}

@@ -15,12 +15,14 @@ import {
 } from "use-stick-to-bottom"
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
+import type { PostChatFollowup } from "../../schemas/projection"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
+import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
@@ -32,7 +34,13 @@ import {
 } from "./UserMessageBubble"
 import { formatToolName } from "./display-utils"
 import type { ChatViewCustomization } from "./customization"
-import { calculateAnchoredScrollTop, normalizeScrollEntryKey } from "./scroll-anchor"
+import {
+  calculateAnchoredScrollTop,
+  calculateStickyAwareMargin,
+  calculateTrailingSpacerHeight,
+  normalizeScrollEntryKey,
+  resolveNewUserMessageKey,
+} from "./scroll-anchor"
 
 type AssistantTurnRenderBlock = {
   type: "assistant_turn"
@@ -162,6 +170,9 @@ interface Props {
   customization?: ChatViewCustomization
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
+  newUserMessageKey?: number
+  postChatFollowup?: PostChatFollowup | null
+  isViewer?: boolean
 }
 
 export function MessageList({
@@ -173,6 +184,9 @@ export function MessageList({
   customization,
   scrollToStartKey,
   scrollToEntryKey,
+  newUserMessageKey = 0,
+  postChatFollowup = null,
+  isViewer = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -360,6 +374,21 @@ export function MessageList({
   const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
   const shouldAnchorEntry = Boolean(scrollEntryId)
   const hasMessages = messages.length > 0
+  const latestUserBlock = useMemo(() => {
+    for (let index = renderBlocks.length - 1; index >= 0; index -= 1) {
+      const block = renderBlocks[index]
+      if (block.type === "message" && isUserMessage(block.message)) {
+        return block
+      }
+    }
+    return null
+  }, [renderBlocks])
+  const latestUserAnchorId = latestUserBlock?.anchorId ?? null
+  const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
+  const effectiveNewUserMessageKey = resolveNewUserMessageKey({
+    requestedKey: newUserMessageKey,
+    latestEntryId: latestUserBlock?.message.entry_id,
+  })
 
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLElement | null>(null)
@@ -370,12 +399,40 @@ export function MessageList({
   const entryScrollTimeoutRefs = useRef<number[]>([])
   const appliedStartScrollKeyRef = useRef<string | null>(null)
   const appliedEntryScrollKeyRef = useRef<string | null>(null)
+  const newTurnSpacerRef = useRef<HTMLDivElement>(null)
+  const newTurnScrollFrameRef = useRef<number | null>(null)
+  const newTurnScrollTimeoutRef = useRef<number | null>(null)
+  const newTurnSpacerFrameRef = useRef<number | null>(null)
+  const appliedNewUserMessageKeyRef = useRef(0)
+  const observedLatestUserAnchorRef = useRef<string | null>(
+    latestUserIsOptimistic ? null : latestUserAnchorId,
+  )
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
 
   const layoutSignature = useMemo(
-    () => getMessagesMeasureSignature(messages),
-    [messages],
+    () =>
+      `${getMessagesMeasureSignature(messages)}|${
+        postChatFollowup
+          ? `${postChatFollowup.assistant_entry_id}:${postChatFollowup.recaption ?? ""}:${postChatFollowup.suggestions.join("\u0001")}`
+          : ""
+      }`,
+    [messages, postChatFollowup],
   )
+
+  const followupTurnId = useMemo(() => {
+    if (!postChatFollowup) return null
+    if (postChatFollowup?.assistant_entry_id) {
+      const exactBlock = renderBlocks.find(
+        (block): block is AssistantTurnRenderBlock =>
+          block.type === "assistant_turn" &&
+          block.messages.some(
+            (message) => message.entry_id === postChatFollowup.assistant_entry_id,
+          ),
+      )
+      if (exactBlock) return exactBlock.anchorId
+    }
+    return lastTurnId
+  }, [lastTurnId, postChatFollowup, renderBlocks])
 
   const measureActiveTurn = useEffectEvent(() => {
     const container = scrollContainerRef.current
@@ -444,6 +501,108 @@ export function MessageList({
     container.scrollTo({ top: 0, behavior: "auto" })
     setActiveTurnId(null)
   })
+
+  const updateNewTurnSpacer = useEffectEvent((anchorId: string) => {
+    const root = containerRef.current
+    const spacer = newTurnSpacerRef.current
+    if (!root || !spacer) return null
+    const target = Array.from(root.querySelectorAll<HTMLElement>("[id]")).find(
+      (element) => element.id === anchorId,
+    )
+    if (!target) return null
+    const container = scrollContainerRef.current ?? findScrollContainer(root)
+    if (!container) return null
+
+    const containerRect = container.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const stickyStatus = root.querySelector<HTMLElement>("[data-sticky-status-bar='true']")
+    const stickyStyle = stickyStatus ? getComputedStyle(stickyStatus) : null
+    const margin = calculateStickyAwareMargin(
+      stickyStatus?.getBoundingClientRect().height ?? 0,
+      stickyStyle ? Number.parseFloat(stickyStyle.marginBottom) || 0 : 0,
+    )
+    const targetScrollTop = calculateAnchoredScrollTop({
+      scrollTop: container.scrollTop,
+      containerTop: containerRect.top,
+      targetTop: targetRect.top,
+      margin,
+    })
+    const spacerHeight = calculateTrailingSpacerHeight({
+      targetScrollTop,
+      scrollHeight: container.scrollHeight - spacer.getBoundingClientRect().height,
+      clientHeight: container.clientHeight,
+    })
+    spacer.style.height = `${spacerHeight}px`
+    return { container, targetScrollTop }
+  })
+
+  const placeLatestUserAtTop = useEffectEvent((anchorId: string) => {
+    const placement = updateNewTurnSpacer(anchorId)
+    if (!placement) return false
+    stickContextRef.current?.stopScroll()
+    placement.container.scrollTo({ top: placement.targetScrollTop, behavior: "auto" })
+    setActiveTurnId(null)
+    return true
+  })
+
+  useEffect(() => {
+    if (effectiveNewUserMessageKey <= 0) {
+      observedLatestUserAnchorRef.current = latestUserAnchorId
+      return
+    }
+    if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
+      observedLatestUserAnchorRef.current = latestUserAnchorId
+      return
+    }
+    if (!latestUserAnchorId || observedLatestUserAnchorRef.current === latestUserAnchorId) return
+
+    appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
+    observedLatestUserAnchorRef.current = latestUserAnchorId
+    if (newTurnScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnScrollFrameRef.current)
+    }
+    if (newTurnScrollTimeoutRef.current != null) {
+      window.clearTimeout(newTurnScrollTimeoutRef.current)
+    }
+    newTurnScrollFrameRef.current = window.requestAnimationFrame(() => {
+      newTurnScrollFrameRef.current = null
+      if (placeLatestUserAtTop(latestUserAnchorId)) return
+      newTurnScrollTimeoutRef.current = window.setTimeout(() => {
+        newTurnScrollTimeoutRef.current = null
+        placeLatestUserAtTop(latestUserAnchorId)
+      }, 80)
+    })
+    return () => {
+      if (newTurnScrollFrameRef.current != null) {
+        window.cancelAnimationFrame(newTurnScrollFrameRef.current)
+        newTurnScrollFrameRef.current = null
+      }
+      if (newTurnScrollTimeoutRef.current != null) {
+        window.clearTimeout(newTurnScrollTimeoutRef.current)
+        newTurnScrollTimeoutRef.current = null
+      }
+    }
+  }, [effectiveNewUserMessageKey, latestUserAnchorId, placeLatestUserAtTop])
+
+  // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature intentionally triggers spacer re-measurement
+  useEffect(() => {
+    const anchorId = observedLatestUserAnchorRef.current
+    if (appliedNewUserMessageKeyRef.current <= 0 || !anchorId) return
+    if (newTurnSpacerFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
+    }
+    newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
+      newTurnSpacerFrameRef.current = null
+      updateNewTurnSpacer(anchorId)
+    })
+    return () => {
+      if (newTurnSpacerFrameRef.current != null) {
+        window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
+        newTurnSpacerFrameRef.current = null
+      }
+    }
+  }, [layoutSignature, updateNewTurnSpacer])
 
   useEffect(() => {
     if (!scrollToStartKey || !hasMessages) return
@@ -604,7 +763,11 @@ export function MessageList({
             sessionStatus={sessionStatus}
             stickyTurn={stickyTurn}
             customization={customization}
+            followupTurnId={followupTurnId}
+            postChatFollowup={postChatFollowup}
+            isViewer={isViewer}
           />
+          <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
         <ScrollToBottomButton />
       </StickToBottom>
@@ -625,6 +788,9 @@ function MessageListContent({
   sessionStatus,
   stickyTurn,
   customization,
+  followupTurnId,
+  postChatFollowup,
+  isViewer,
 }: {
   askAnswers?: Record<string, AskUserAnswerData>
   hasInterruptedTurn: boolean
@@ -638,6 +804,9 @@ function MessageListContent({
   sessionStatus?: string
   stickyTurn: AssistantTurnRenderBlock | null
   customization?: ChatViewCustomization
+  followupTurnId: string | null
+  postChatFollowup: PostChatFollowup | null
+  isViewer: boolean
 }) {
   const { scrollToBottom } = useStickToBottomContext()
 
@@ -779,6 +948,13 @@ function MessageListContent({
                         onConfirmPlan={onConfirmPlan}
                       />
                     </RenderErrorBoundary>
+                  ) : null}
+                  {block.anchorId === followupTurnId ? (
+                    <PostChatFollowupBlock
+                      sessionId={sessionId}
+                      followup={postChatFollowup}
+                      isViewer={isViewer}
+                    />
                   ) : null}
                 </div>
               )

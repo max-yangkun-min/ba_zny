@@ -1003,8 +1003,8 @@ function ChatPanel({
         setShowRightPanel(false)
         setShowLeftPanel(true)
       }}
-      title="展开项目侧栏"
-      aria-label="展开项目侧栏"
+      title="展开左侧栏"
+      aria-label="展开左侧栏"
     >
       <PanelLeft size={17} />
     </button>
@@ -2638,10 +2638,10 @@ export function GitChangesPanel({
   }
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden bg-[hsl(var(--card))]">
+    <div className="factory-git-panel flex h-full min-h-0 overflow-hidden bg-[hsl(var(--card))]">
       {/* 左：提交表单 + 文件列表 */}
-      <div className="flex w-72 min-w-0 shrink-0 flex-col border-r border-[hsl(var(--border))]">
-        <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
+      <div className="factory-git-changes flex w-72 min-w-0 shrink-0 flex-col border-r border-[hsl(var(--border))]">
+        <div className="factory-git-section-header flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
           {gitStatus?.is_git ? (
             <>
               <span className="min-w-0 truncate font-mono text-xs text-[hsl(var(--muted-foreground))]" title={gitStatus.project_repo || undefined}>
@@ -2778,7 +2778,7 @@ export function GitChangesPanel({
       </div>
 
       {/* 右：diff 详情 */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="factory-git-diff flex min-h-0 min-w-0 flex-1 flex-col">
         {selectedDiffPath ? (
           <>
             <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3 py-2">

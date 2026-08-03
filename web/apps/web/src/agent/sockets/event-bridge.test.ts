@@ -341,3 +341,34 @@ describe("AgentSocket session room switching", () => {
     expect(latestPostChatFollowup([assistant, user])).toBeNull()
   })
 })
+
+describe("历史经验完成态保留", () => {
+  it("完成投影和历史同步缺少字段时保留已收到的经验引用", () => {
+    const sessionId = "session-memory-refs"
+    const streaming: TurnProjection = {
+      ...askTurn("cancelled"),
+      id: "memory-turn",
+      turn_id: "memory-turn",
+      status: "streaming",
+      memory_refs: [
+        { id: 7, content_preview: "保留这条经验", skill_name: "报告分析" },
+      ],
+    }
+    const completed: TurnProjection = {
+      ...streaming,
+      status: "completed",
+      memory_refs: null,
+    }
+
+    useChatStore.getState().setTurns(sessionId, [streaming])
+    useChatStore.getState().upsertTurn(sessionId, completed)
+    expect(useChatStore.getState().turns[sessionId][0].memory_refs).toEqual(
+      streaming.memory_refs,
+    )
+
+    useChatStore.getState().setTurns(sessionId, [completed])
+    expect(useChatStore.getState().turns[sessionId][0].memory_refs).toEqual(
+      streaming.memory_refs,
+    )
+  })
+})
