@@ -98,6 +98,7 @@ const MonacoCodeView = lazy(async () => ({
 
 interface AgentBoardProject {
   id: number
+  user_id?: string
   name: string
   description: string
   workspace_path: string

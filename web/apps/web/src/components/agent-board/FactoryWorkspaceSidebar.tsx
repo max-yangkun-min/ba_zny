@@ -1,9 +1,16 @@
 import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
-import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { useMediaQuery } from "@/hooks/use-media-query"
-import { useQueries, useQuery } from "@tanstack/react-query"
+import { factoryProjectPath } from "@/lib/factory-project-navigation"
+import * as AlertDialog from "@radix-ui/react-alert-dialog"
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +21,7 @@ import {
   ListTodo,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   PanelLeft,
   Pencil,
   Plus,
@@ -55,6 +63,8 @@ interface SidebarProject {
   id: number
   name: string
   description: string
+  user_id?: string
+  workspace_path?: string
   is_favorite?: boolean
   created_at: string
   updated_at: string
@@ -106,6 +116,41 @@ async function fetchFactoryDrafts(): Promise<SidebarSession[]> {
   return response.json()
 }
 
+class ProjectDeleteError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function deleteProject(projectId: number): Promise<void> {
+  const response = await apiFetchResponse(`${API}/projects/${projectId}`, { method: "DELETE" })
+  if (response.ok) return
+  const body = await response.json().catch(() => null)
+  const detail =
+    body && typeof body === "object" && "detail" in body && typeof body.detail === "string"
+      ? body.detail
+      : ""
+  throw new ProjectDeleteError(
+    response.status,
+    detail || (response.status === 404 ? "项目不存在或你无权删除" : "项目删除失败，请重试"),
+  )
+}
+
+export function canDeleteFactoryProject(ownerUserId?: string, currentUserId?: string) {
+  return Boolean(ownerUserId && currentUserId && ownerUserId === currentUserId)
+}
+
+export function isFactoryProjectQuery(queryKey: readonly unknown[], projectId: number) {
+  return (
+    queryKey[0] === "agent-board" &&
+    queryKey[1] !== "projects" &&
+    queryKey.slice(2).some((value) => String(value) === String(projectId))
+  )
+}
+
 function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
@@ -131,8 +176,11 @@ export function FactoryWorkspaceSidebar({
   onRemoveSession,
 }: FactoryWorkspaceSidebarProps) {
   const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const storeSessions = useSessionStore((state) => state.sessions)
+  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
+  const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(
     () => new Set(currentProject ? [currentProject.id] : []),
@@ -184,6 +232,7 @@ export function FactoryWorkspaceSidebar({
   const [sessionTitleDraft, setSessionTitleDraft] = useState("")
   const [sessionTitleSaving, setSessionTitleSaving] = useState(false)
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
+  const [deletingProject, setDeletingProject] = useState<SidebarProject | null>(null)
   const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
   const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
   const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -346,6 +395,42 @@ export function FactoryWorkspaceSidebar({
       setCreatingProjectId(null)
     }
   }
+
+  const deleteProjectMutation = useMutation({
+    mutationFn: (project: SidebarProject) => deleteProject(project.id),
+    onSuccess: (_result, project) => {
+      setDeletingProject(null)
+      setExpandedProjectIds((current) => {
+        const next = new Set(current)
+        next.delete(project.id)
+        return next
+      })
+      setShowAllSessionProjectIds((current) => {
+        const next = new Set(current)
+        next.delete(project.id)
+        return next
+      })
+      queryClient.setQueryData<SidebarProject[]>(["agent-board", "projects"], (current) =>
+        current?.filter((item) => item.id !== project.id),
+      )
+      queryClient.removeQueries({
+        predicate: (query) => isFactoryProjectQuery(query.queryKey, project.id),
+      })
+      void queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      void fetchAllSessions().catch(() => {})
+      if (currentProject?.id === project.id) {
+        clearActiveSession()
+        navigate("/projects")
+      }
+      toast.success("项目已删除")
+    },
+    onError: (error) => {
+      if (error instanceof ProjectDeleteError && error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      }
+      toast.error(error instanceof Error ? error.message : "项目删除失败，请重试")
+    },
+  })
 
   const renderSessionRow = (project: SidebarProject, session: SidebarSession) => {
     const active = project.id === currentProject?.id && session.session_id === activeSessionId
@@ -766,27 +851,52 @@ export function FactoryWorkspaceSidebar({
                     <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{project.name}</span>
                   </button>
                   {!collapsed ? (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void createConversationForProject(project.id)
-                      }}
-                      disabled={creatingConversation || creatingProjectId !== null}
-                      className={`mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 disabled:pointer-events-none ${
-                        creatingProjectId === project.id
-                          ? "opacity-100"
-                          : "opacity-0 group-hover/project:opacity-100"
-                      }`}
-                      title="新建对话"
-                      aria-label="新建对话"
-                    >
-                      {creatingProjectId === project.id ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <MessageSquarePlus size={14} />
-                      )}
-                    </button>
+                    <div className="mr-1 flex shrink-0 items-center">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void createConversationForProject(project.id)
+                        }}
+                        disabled={creatingConversation || creatingProjectId !== null}
+                        className={`grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 disabled:pointer-events-none ${
+                          creatingProjectId === project.id
+                            ? "opacity-100"
+                            : "opacity-0 group-hover/project:opacity-100"
+                        }`}
+                        title="新建对话"
+                        aria-label="新建对话"
+                      >
+                        {creatingProjectId === project.id ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <MessageSquarePlus size={14} />
+                        )}
+                      </button>
+                      {canDeleteFactoryProject(project.user_id, currentUserId) ? (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] opacity-70 transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 lg:opacity-0 lg:group-hover/project:opacity-100 data-[state=open]:opacity-100"
+                              title="项目操作"
+                              aria-label={`${project.name} 项目操作`}
+                            >
+                              <MoreHorizontal size={14} />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="min-w-32">
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onSelect={() => setDeletingProject(project)}
+                            >
+                              <Trash2 size={14} />
+                              删除项目
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 
@@ -878,6 +988,62 @@ export function FactoryWorkspaceSidebar({
       <div className={`shrink-0 p-2 ${collapsed ? "flex justify-center" : ""}`}>
         <SidebarUserFooter variant={collapsed ? "rail" : "expanded"} />
       </div>
+
+      <AlertDialog.Root
+        open={deletingProject !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteProjectMutation.isPending) setDeletingProject(null)
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+          <AlertDialog.Content
+            onEscapeKeyDown={(event) => {
+              if (deleteProjectMutation.isPending) event.preventDefault()
+            }}
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-2xl focus:outline-none"
+          >
+            <AlertDialog.Title className="text-lg font-bold text-[hsl(var(--foreground))]">
+              删除项目“{deletingProject?.name}”？
+            </AlertDialog.Title>
+            <AlertDialog.Description className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+              删除后会移除项目记录、关联对话和看板任务。工作目录中的文件会原样保留。
+            </AlertDialog.Description>
+            {deletingProject?.workspace_path ? (
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs leading-5 text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/25 dark:text-emerald-100">
+                保留工作目录：
+                <span className="ml-1 break-all font-mono">{deletingProject.workspace_path}</span>
+              </div>
+            ) : null}
+            <div className="mt-6 flex justify-end gap-2">
+              <AlertDialog.Cancel asChild>
+                <button
+                  type="button"
+                  disabled={deleteProjectMutation.isPending}
+                  className="inline-flex h-9 items-center rounded-md border border-[hsl(var(--border))] px-4 text-sm font-semibold hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                >
+                  取消
+                </button>
+              </AlertDialog.Cancel>
+              <button
+                type="button"
+                disabled={!deletingProject || deleteProjectMutation.isPending}
+                onClick={() => {
+                  if (deletingProject) deleteProjectMutation.mutate(deletingProject)
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[hsl(var(--destructive))] px-4 text-sm font-semibold text-[hsl(var(--destructive-foreground))] disabled:opacity-50"
+              >
+                {deleteProjectMutation.isPending ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Trash2 size={14} />
+                )}
+                {deleteProjectMutation.isPending ? "删除中" : "删除项目"}
+              </button>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
 
       {searchOpen ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩点击关闭，关闭按钮提供键盘操作

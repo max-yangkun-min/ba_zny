@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest"
+import {
+  canDeleteFactoryProject,
+  isFactoryProjectQuery,
+} from "./FactoryWorkspaceSidebar"
+
+describe("canDeleteFactoryProject", () => {
+  it("只允许项目创建者使用删除入口", () => {
+    expect(canDeleteFactoryProject("owner-1", "owner-1")).toBe(true)
+    expect(canDeleteFactoryProject("owner-1", "member-1")).toBe(false)
+  })
+
+  it("身份字段缺失时默认隐藏删除入口", () => {
+    expect(canDeleteFactoryProject(undefined, "owner-1")).toBe(false)
+    expect(canDeleteFactoryProject("owner-1", undefined)).toBe(false)
+  })
+})
+
+describe("isFactoryProjectQuery", () => {
+  it("识别数字或字符串项目 ID 的项目级缓存", () => {
+    expect(isFactoryProjectQuery(["agent-board", "project", "42"], 42)).toBe(true)
+    expect(isFactoryProjectQuery(["agent-board", "sessions", 42], 42)).toBe(true)
+    expect(isFactoryProjectQuery(["agent-board", "project-history", 42, "sidebar"], 42)).toBe(
+      true,
+    )
+  })
+
+  it("保留项目列表和其他项目缓存", () => {
+    expect(isFactoryProjectQuery(["agent-board", "projects"], 42)).toBe(false)
+    expect(isFactoryProjectQuery(["agent-board", "sessions", 41], 42)).toBe(false)
+    expect(isFactoryProjectQuery(["sessions", "home-sidebar", 42], 42)).toBe(false)
+  })
+})
