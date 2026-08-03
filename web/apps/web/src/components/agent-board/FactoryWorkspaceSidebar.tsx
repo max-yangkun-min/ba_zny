@@ -203,7 +203,7 @@ export function FactoryWorkspaceSidebar({
 
   const getSessionTitle = (session: SidebarSession) => {
     const intent = storeSessions.find((item) => item.id === session.session_id)?.intent?.trim()
-    return intent || session.label || "新对话"
+    return intent || session.label || "未命名"
   }
 
   // 本人会话：无拥有者信息（老会话）或拥有者就是当前用户

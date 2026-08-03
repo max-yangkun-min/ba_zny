@@ -23,7 +23,11 @@ from blade_agent.server.bridge import (
     shared_viewer_room,
     status_room,
 )
-from blade_agent.server.deps import get_runtime_env_store, validate_model_selection
+from blade_agent.server.deps import (
+    get_agent_board_store_optional,
+    get_runtime_env_store,
+    validate_model_selection,
+)
 from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
 from blade_agent.server.routes.app_cli import (
     app_context_snapshot_id,
@@ -38,6 +42,7 @@ from blade_agent.server.routes.app_cli import (
     take_app_cli_generation,
     write_app_context,
 )
+from blade_agent.server.routes._agent_board_bootstrap import rename_unnamed_project
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
@@ -89,7 +94,22 @@ async def _finalize_post_chat_followup(
         new_intent = await engine.finalize_pending_session_title(session_id, pending)
         if not isinstance(new_intent, str) or not new_intent.strip():
             return
-        intent_payload = {"session_id": session_id, "intent": new_intent}
+        intent_payload: dict[str, object] = {
+            "session_id": session_id,
+            "intent": new_intent,
+        }
+        store = get_agent_board_store_optional()
+        if store is not None:
+            project = store.get_by_session(session_id)
+            if project is not None:
+                renamed_project = rename_unnamed_project(store, project, new_intent)
+                if renamed_project is not None:
+                    intent_payload.update(
+                        {
+                            "project_id": project.id,
+                            "project_name": renamed_project.name,
+                        }
+                    )
         await sio.emit("session:updated", intent_payload, room=session_id)
         await sio.emit(
             "session:updated",

@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from blade_agent.host.agent_board.models import AgentBoardProject
+from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.server.bridge import create_socket_bridge, status_room
 
 from ..deps import (
@@ -19,6 +19,21 @@ from ..deps import (
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
 
 logger = logging.getLogger(__name__)
+UNNAMED_TITLE = "未命名"
+
+
+def rename_unnamed_project(
+    store: AgentBoardStore,
+    project: AgentBoardProject,
+    generated_title: str,
+) -> AgentBoardProject | None:
+    """Apply an AI-generated title only while the project is still unnamed."""
+    return store.update_name_if_matches(
+        project.id,
+        project.user_id,
+        expected_name=UNNAMED_TITLE,
+        name=generated_title,
+    )
 
 
 def resolve_bootstrap_model(user_id: str) -> str | None:
@@ -39,7 +54,6 @@ async def start_project_bootstrap(
     has_include: bool = False,
     model: str | None = None,
     enable_thinking: bool | None = None,
-    auto_name: bool = False,
     bind_runtime: Callable[[str], None] | None = None,
     workspace_path: str | None = None,
     materialize_workspace: bool = True,
@@ -73,7 +87,7 @@ async def start_project_bootstrap(
             project_id=project.id,
             session_id=session_id,
             session_type="conversation",
-            label="项目初始化",
+            label=UNNAMED_TITLE,
             solution_id=solution_id,
             biz_role_id=biz_role_id,
         )
@@ -116,22 +130,18 @@ async def start_project_bootstrap(
                         "session_id": session_id,
                         "intent": generated_title,
                     }
-                    fresh_project = store.get_for_member(project.id, user_id)
-                    if (
-                        auto_name
-                        and fresh_project is not None
-                        and fresh_project.name == project.name
-                    ):
-                        renamed_project = store.update_fields(
-                            project.id, user_id, name=generated_title
+                    renamed_project = rename_unnamed_project(
+                        store,
+                        project,
+                        generated_title,
+                    )
+                    if renamed_project is not None:
+                        intent_payload.update(
+                            {
+                                "project_id": project.id,
+                                "project_name": renamed_project.name,
+                            }
                         )
-                        if renamed_project is not None:
-                            intent_payload.update(
-                                {
-                                    "project_id": project.id,
-                                    "project_name": renamed_project.name,
-                                }
-                            )
                     await sio.emit(
                         "session:updated", intent_payload, room=session_id
                     )

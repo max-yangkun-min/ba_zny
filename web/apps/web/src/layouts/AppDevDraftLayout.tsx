@@ -195,7 +195,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
                 草稿
               </span>
               <h1 className={`min-w-0 truncate font-semibold ${isMobile ? "text-xs" : "text-sm"}`}>
-                {session.intent?.trim() || "未命名草稿"}
+                {session.intent?.trim() || "未命名"}
               </h1>
             </div>
             <p

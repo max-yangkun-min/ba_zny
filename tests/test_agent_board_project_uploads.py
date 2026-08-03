@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import zipfile
-from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -49,11 +48,15 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _project(workspace_path: str = "/root/upload-app") -> AgentBoardProject:
+def _project(
+    workspace_path: str = "/root/upload-app",
+    *,
+    name: str = "Upload App",
+) -> AgentBoardProject:
     return AgentBoardProject(
         id=42,
         user_id="u1",
-        name="Upload App",
+        name=name,
         description="",
         workspace_path=workspace_path,
         create_mode="blank",
@@ -88,6 +91,31 @@ def test_project_creation_upload_rejects_reserved_directory() -> None:
 
     with pytest.raises(HTTPException, match="平台保留目录"):
         upload_routes.validate_project_uploads([upload])
+
+
+def test_ai_title_does_not_overwrite_manual_project_rename() -> None:
+    project = _project(name="未命名")
+
+    class Store:
+        def update_name_if_matches(
+            self,
+            _project_id: int,
+            _user_id: str,
+            *,
+            expected_name: str,
+            name: str,
+        ) -> None:
+            assert expected_name == "未命名"
+            assert name == "AI 生成名称"
+            return None
+
+    renamed = bootstrap_routes.rename_unnamed_project(
+        Store(),  # type: ignore[arg-type]
+        project,
+        "AI 生成名称",
+    )
+
+    assert renamed is None
 
 
 @pytest.mark.parametrize(
@@ -204,24 +232,29 @@ def test_create_project_route_keeps_uploaded_relative_path(
         has_include: bool = False,
         model: str | None = None,
         enable_thinking: bool | None = None,
-        auto_name: bool = False,
         runtime: object | None = None,
     ) -> str:
-        del has_include, model, enable_thinking, auto_name, runtime
+        del has_include, model, enable_thinking, runtime
         bootstrap_uploads.extend(uploaded_files or [])
         return "bootstrap-session"
 
     monkeypatch.setattr(
         agent_board_routes, "_start_project_bootstrap", fake_start_bootstrap
     )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_new_project_workspace_name",
+        lambda: "project-internal-id",
+    )
 
     response = client.post(
         "/api/agent-board/projects",
         headers=_auth(),
         data={
-            "name": "Upload App",
+            "name": "客户端不能指定首名",
             "description": "",
             "create_mode": "blank",
+            "auto_name": "false",
         },
         files={"files": ("docs/需求说明.md", "# 需求\n".encode(), "text/markdown")},
     )
@@ -233,7 +266,8 @@ def test_create_project_route_keeps_uploaded_relative_path(
         user_home / relative_root / "docs" / "需求说明.md"
     ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
-    assert response.json()["workspace_path"] == "/root/projects/Upload-App"
+    assert response.json()["name"] == "未命名"
+    assert response.json()["workspace_path"] == "/root/projects/project-internal-id"
 
 
 def test_create_project_rejects_reserved_directory_in_import_zip(
@@ -276,16 +310,15 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
     monkeypatch.setattr(
         agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
-    bootstrap_options: list[tuple[str | None, bool | None, bool]] = []
+    bootstrap_options: list[tuple[str | None, bool | None]] = []
 
     async def fake_start(
         *_args,
         model: str | None = None,
         enable_thinking: bool | None = None,
-        auto_name: bool = False,
         **_kwargs,
     ) -> str:
-        bootstrap_options.append((model, enable_thinking, auto_name))
+        bootstrap_options.append((model, enable_thinking))
         return "bootstrap-session"
 
     monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fake_start)
@@ -300,13 +333,14 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
             "create_mode": "blank",
             "model": "factory-model",
             "enable_thinking": "true",
-            "auto_name": "true",
+            "auto_name": "false",
         },
     )
 
     assert response.status_code == 200
+    assert response.json()["name"] == "未命名"
     assert response.json()["initialization_session_id"] == "bootstrap-session"
-    assert bootstrap_options == [("factory-model", True, True)]
+    assert bootstrap_options == [("factory-model", True)]
 
 
 def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
@@ -316,6 +350,7 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
     monkeypatch.setattr(
         agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
+    monkeypatch.setattr(agent_board_routes, "_new_project_workspace_name", lambda: "p-1")
 
     def fail_bootstrap(*_args, **_kwargs) -> str:
         raise RuntimeError("session creation failed")
@@ -347,6 +382,11 @@ def test_create_project_route_rolls_back_when_project_insert_fails(
     monkeypatch.setattr(
         agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
     )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_new_project_workspace_name",
+        lambda: "insert-failure",
+    )
 
     class FailingStore:
         def list_for_user(self, _user_id: str) -> list[object]:
@@ -376,7 +416,7 @@ def test_create_project_route_rolls_back_when_project_insert_fails(
     assert not (
         get_engine().session_manager.local_user_home("u1")
         / "projects"
-        / "Insert-Failure"
+        / "insert-failure"
     ).exists()
 
 
@@ -589,17 +629,17 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
         def add_session(self, **_kwargs: object) -> None:
             return None
 
-        def get_for_member(
-            self, project_id: int, user_id: str
+        def update_name_if_matches(
+            self,
+            project_id: int,
+            user_id: str,
+            *,
+            expected_name: str,
+            name: str,
         ) -> AgentBoardProject:
-            assert (project_id, user_id) == (42, "u1")
-            return _project()
-
-        def update_fields(
-            self, project_id: int, user_id: str, *, name: str
-        ) -> AgentBoardProject:
+            assert expected_name == "未命名"
             renamed_projects.append((project_id, user_id, name))
-            return replace(_project(), name=name)
+            return _project(name=name)
 
     class FakeSocket:
         async def emit(self, event: str, payload: object, **_kwargs: object) -> None:
@@ -626,10 +666,9 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     )
 
     session_id = await agent_board_routes._start_project_bootstrap(
-        _project(),
+        _project(name="未命名"),
         "u1",
         uploaded_files=["docs/需求说明.md"],
-        auto_name=True,
         runtime=ProjectRuntime(
             runtime_type="sandbox", home_path="/root", host_home=user_home
         ),

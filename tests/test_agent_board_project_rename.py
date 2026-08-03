@@ -62,6 +62,40 @@ def test_rename_project_keeps_physical_directory(tmp_path: Path) -> None:
     assert stored.workspace_path == "/root/旧项目"
 
 
+def test_ai_rename_only_updates_project_while_it_is_unnamed(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="未命名",
+        description="",
+        workspace_path="/root/projects/project-1",
+        create_mode="blank",
+    )
+
+    renamed = store.update_name_if_matches(
+        project.id,
+        "u1",
+        expected_name="未命名",
+        name="AI 项目名",
+    )
+    assert renamed is not None
+    assert renamed.name == "AI 项目名"
+
+    store.update_fields(project.id, "u1", name="用户项目名")
+    skipped = store.update_name_if_matches(
+        project.id,
+        "u1",
+        expected_name="未命名",
+        name="另一个 AI 项目名",
+    )
+
+    assert skipped is None
+    stored = store.get_for_user(project.id, "u1")
+    assert stored is not None
+    assert stored.name == "用户项目名"
+
+
 def test_project_files_hide_git_directory(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")

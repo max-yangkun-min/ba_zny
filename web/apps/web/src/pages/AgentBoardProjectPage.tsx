@@ -840,7 +840,7 @@ function ChatPanel({
           await registerSession(targetProjectId, {
             session_id: sessionId,
             session_type: "conversation",
-            label: "新对话",
+            label: "未命名",
             solution_id: solutionId,
             biz_role_id: bizRoleId,
           })
@@ -859,7 +859,7 @@ function ChatPanel({
             project_id: Number(targetProjectId),
             session_id: sessionId,
             session_type: "conversation",
-            label: "新对话",
+            label: "未命名",
             solution_id: solutionId,
             biz_role_id: bizRoleId,
             created_at: now,

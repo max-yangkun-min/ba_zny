@@ -35,7 +35,6 @@ async function fetchProjects(): Promise<AgentBoardProject[]> {
 }
 
 interface CreatePayload {
-  name: string
   description: string
   create_mode: string
   source_path?: string
@@ -43,7 +42,6 @@ interface CreatePayload {
 
 async function createProject(payload: CreatePayload): Promise<AgentBoardProject> {
   const formData = new FormData()
-  formData.append("name", payload.name)
   formData.append("description", payload.description)
   formData.append("create_mode", payload.create_mode)
   if (payload.source_path) formData.append("source_path", payload.source_path)
@@ -255,7 +253,6 @@ function CreateBlankDialog({
   onClose: () => void
   onCreated: (p: AgentBoardProject) => void | Promise<void>
 }) {
-  const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [error, setError] = useState("")
 
@@ -265,21 +262,11 @@ function CreateBlankDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit = name.trim().length > 0 && !createMutation.isPending
+  const canSubmit = !createMutation.isPending
 
   return (
     <DialogShell title="新建" onClose={onClose}>
       <div className="grid gap-4">
-        <label className="block">
-          <span className={labelClass}>项目名称</span>
-          <input
-            className={inputClass}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="例如：政企项目管理门户"
-          />
-        </label>
-
         <label className="block">
           <span className={labelClass}>描述</span>
           <textarea
@@ -305,7 +292,6 @@ function CreateBlankDialog({
           disabled={!canSubmit}
           onClick={() =>
             createMutation.mutate({
-              name: name.trim(),
               description: description.trim(),
               create_mode: "blank",
             })
@@ -328,14 +314,11 @@ function CreateLocalDialog({
   onCreated: (p: AgentBoardProject) => void | Promise<void>
 }) {
   const [selectedDir, setSelectedDir] = useState("")
-  const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [error, setError] = useState("")
 
   const handleDirSelect = useCallback((path: string) => {
     setSelectedDir(path)
-    const dirName = path.split("/").pop() ?? ""
-    setName((prev) => (prev ? prev : dirName))
   }, [])
 
   const createMutation = useMutation({
@@ -344,24 +327,11 @@ function CreateLocalDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit =
-    name.trim().length > 0 &&
-    selectedDir.length > 0 &&
-    !createMutation.isPending
+  const canSubmit = selectedDir.length > 0 && !createMutation.isPending
 
   return (
     <DialogShell title="从本地目录新建" onClose={onClose}>
       <div className="grid gap-4">
-        <label className="block">
-          <span className={labelClass}>项目名称</span>
-          <input
-            className={inputClass}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="从目录名自动填充"
-          />
-        </label>
-
         <label className="block">
           <span className={labelClass}>描述</span>
           <textarea
@@ -397,7 +367,6 @@ function CreateLocalDialog({
           disabled={!canSubmit}
           onClick={() =>
             createMutation.mutate({
-              name: name.trim(),
               description: description.trim(),
               create_mode: "local",
               source_path: selectedDir,

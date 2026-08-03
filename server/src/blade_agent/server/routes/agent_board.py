@@ -6,9 +6,9 @@ import asyncio
 import base64
 import json
 import logging
-import re
 import shlex
 import shutil
+import uuid
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -33,7 +33,11 @@ from blade_agent.host.agent_board.task_workspace import (
 from blade_agent.host.solutions import BuiltinSolutionRef, SolutionSourceFilter
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
-from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
+from ._agent_board_bootstrap import (
+    UNNAMED_TITLE,
+    resolve_bootstrap_model,
+    start_project_bootstrap,
+)
 from ._agent_board_messages import ProjectBootstrapOrigin
 from ._agent_board_notify import notify_origin_session
 from ._daemon_session_assets import materialize_daemon_session_assets
@@ -272,6 +276,11 @@ def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     return project
 
 
+def _new_project_workspace_name() -> str:
+    """Return a unique internal folder name independent of the display title."""
+    return f"project-{uuid.uuid4().hex[:12]}"
+
+
 async def _start_project_bootstrap(
     project: AgentBoardProject,
     user_id: str,
@@ -279,7 +288,6 @@ async def _start_project_bootstrap(
     has_include: bool = False,
     model: str | None = None,
     enable_thinking: bool | None = None,
-    auto_name: bool = False,
     runtime: ProjectRuntime | None = None,
     origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
     git_url: str = "",
@@ -308,7 +316,6 @@ async def _start_project_bootstrap(
         has_include=has_include,
         model=model,
         enable_thinking=enable_thinking,
-        auto_name=auto_name,
         bind_runtime=_bind,
         workspace_path=project.workspace_path,
         materialize_workspace=selected_runtime.runtime_type != "daemon",
@@ -594,11 +601,9 @@ async def check_path(
 
 
 class CreateProjectRequest(BaseModel):
-    name: str
     description: str = ""
     create_mode: str  # "blank" | "local"
     source_path: str = ""  # local 模式的一次性复制来源
-    auto_name: bool = False
     model: str = ""
     enable_thinking: bool | None = None
     member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
@@ -611,14 +616,12 @@ class CreateProjectFromSessionRequest(BaseModel):
 
 class ImportLocalProjectRequest(BaseModel):
     workspace_path: str
-    name: str = ""
     description: str = ""
 
 
 class ImportGitProjectRequest(BaseModel):
     repo_url: str
     parent_path: str
-    name: str = ""
     description: str = ""
 
 
@@ -827,11 +830,9 @@ async def create_project(
         if isinstance(raw_import, (UploadFile, StarletteUploadFile)):
             import_zip = raw_import
         req = CreateProjectRequest(
-            name=str(form.get("name") or ""),
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
             source_path=str(form.get("source_path") or ""),
-            auto_name=str(form.get("auto_name") or "").lower() == "true",
             model=str(form.get("model") or ""),
             enable_thinking=str(form.get("enable_thinking") or "").lower() == "true"
             if form.get("enable_thinking") is not None
@@ -852,7 +853,6 @@ async def create_project(
         selected_model = await asyncio.to_thread(resolve_bootstrap_model, user_id)
     runtime = default_project_runtime(user_id)
     store = get_agent_board_store()
-    project_name = req.name.strip() or "新建项目"
     created_project_dir = False
     resolved: Path | None = None
     if req.create_mode == "local":
@@ -871,13 +871,12 @@ async def create_project(
             if not resolved.is_dir():
                 raise HTTPException(404, "所选文件夹不存在")
     else:
-        readable_name = re.sub(r"[\\\\/]+", "-", project_name).strip(" .-")
-        readable_name = re.sub(r"\s+", "-", readable_name) or "new-project"
+        workspace_name = _new_project_workspace_name()
         projects_path = _join_runtime_path(runtime, runtime.home_path, "projects")
         workspace_path = _join_runtime_path(
             runtime,
             projects_path,
-            readable_name,
+            workspace_name,
         )
         if runtime.runtime_type == "daemon":
             await daemon_request(
@@ -892,7 +891,7 @@ async def create_project(
             workspace_path = _join_runtime_path(
                 runtime,
                 projects_path,
-                readable_name,
+                workspace_name,
             )
             path_info = await daemon_request(
                 runtime, "path_info", {"path": workspace_path}
@@ -915,7 +914,7 @@ async def create_project(
     try:
         project = store.create(
             user_id=user_id,
-            name=project_name,
+            name=UNNAMED_TITLE,
             description=req.description,
             workspace_path=workspace_path,
             create_mode=req.create_mode,
@@ -1050,7 +1049,6 @@ async def create_project(
             has_include=has_include,
             model=selected_model,
             enable_thinking=req.enable_thinking,
-            auto_name=req.auto_name,
             runtime=runtime,
         )
     except Exception as exc:
@@ -1183,20 +1181,19 @@ async def create_project_from_session(
         )
         normalized_target = str(path_type(target_path))
         same_path = normalized_target == str(path_type(from_path))
-        project_name = path_type(normalized_target).name
+        folder_name = path_type(normalized_target).name
         if not same_path:
             canonical_parent = await _canonical_daemon_directory(
                 runtime,
                 str(path_type(normalized_target).parent),
             )
-            normalized_target = str(path_type(canonical_parent) / project_name)
+            normalized_target = str(path_type(canonical_parent) / folder_name)
     else:
         assert runtime.host_home is not None
         current_root = manager.sandbox_workspace_for_session(req.session_id).resolve()
         target_root = _resolve_dir_path(target_path, runtime.host_home).resolve()
         normalized_target = _to_user_visible_path(target_root, runtime.host_home)
         same_path = target_root == current_root
-        project_name = target_root.name
     _reject_platform_state_workspace(runtime, normalized_target)
     created_target = False
     project: AgentBoardProject | None = None
@@ -1257,7 +1254,7 @@ async def create_project_from_session(
         )
         project = store.create(
             user_id=user_id,
-            name=project_name or session.intent or "新建项目",
+            name=session.intent.strip() or UNNAMED_TITLE,
             description=session.intent or "",
             workspace_path=normalized_target,
             create_mode="local",
@@ -1269,7 +1266,7 @@ async def create_project_from_session(
             project_id=project.id,
             session_id=req.session_id,
             session_type="conversation",
-            label=session.intent or project.name,
+            label=session.intent.strip() or UNNAMED_TITLE,
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )
@@ -1331,7 +1328,6 @@ async def _create_imported_project(
     *,
     user_id: str,
     workspace_path: str,
-    name: str,
     description: str,
     runtime: ProjectRuntime,
     origin: ProjectBootstrapOrigin,
@@ -1341,7 +1337,7 @@ async def _create_imported_project(
     try:
         project = store.create(
             user_id=user_id,
-            name=name,
+            name=UNNAMED_TITLE,
             description=description,
             workspace_path=workspace_path,
             create_mode="local",
@@ -1377,23 +1373,15 @@ async def import_local_project(
     _reject_platform_state_workspace(runtime, path)
     if runtime.runtime_type == "daemon":
         normalized = await _canonical_daemon_directory(runtime, path)
-        path_type = (
-            PureWindowsPath
-            if (runtime.daemon_os or "").lower().startswith("windows")
-            else PurePosixPath
-        )
-        folder_name = path_type(normalized).name
     else:
         assert runtime.host_home is not None
         resolved = _resolve_dir_path(path, runtime.host_home)
         if not resolved.is_dir():
             raise HTTPException(404, "所选文件夹不存在")
         normalized = _to_user_visible_path(resolved, runtime.host_home)
-        folder_name = resolved.name
     return await _create_imported_project(
         user_id=user_id,
         workspace_path=normalized,
-        name=req.name.strip() or folder_name or "导入项目",
         description=req.description.strip(),
         runtime=runtime,
         origin=ProjectBootstrapOrigin.LOCAL,
@@ -1451,7 +1439,6 @@ async def import_git_project(
             return await _create_imported_project(
                 user_id=user_id,
                 workspace_path=target_path,
-                name=req.name.strip() or folder_name,
                 description=req.description.strip(),
                 runtime=runtime,
                 origin=ProjectBootstrapOrigin.GIT,
@@ -1485,7 +1472,6 @@ async def import_git_project(
         return await _create_imported_project(
             user_id=user_id,
             workspace_path=normalized,
-            name=req.name.strip() or folder_name,
             description=req.description.strip(),
             runtime=runtime,
             origin=ProjectBootstrapOrigin.GIT,
@@ -1573,7 +1559,7 @@ async def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
         {
             "session_id": session.id,
             "session_type": "draft",
-            "label": (session.intent or "").strip() or "未命名草稿",
+            "label": (session.intent or "").strip() or UNNAMED_TITLE,
             "biz_role_id": session.biz_role_id or APP_DEV_DEFAULT_ROLE_ID,
             "created_at": (session.updated_at or session.created_at).isoformat(),
         }

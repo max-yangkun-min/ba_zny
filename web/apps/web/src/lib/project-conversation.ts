@@ -3,19 +3,13 @@ import { apiFetchResponse, sessionsApi } from "@/agent"
 const API = "/api/agent-board"
 const APP_DEV_SOLUTION_ID = "app-dev"
 
-function projectPromptTitle(prompt: string) {
-  const text = prompt.trim().replace(/\s+/g, " ")
-  return text ? text.slice(0, 36) : "新对话"
-}
-
 /** Create a conversation and attach it to a software factory project. */
 export async function createProjectConversation(
   projectId: number,
-  prompt: string,
+  _prompt: string,
 ): Promise<string> {
   const solutionId = APP_DEV_SOLUTION_ID
   const bizRoleId = "default"
-  const title = projectPromptTitle(prompt)
   const sessionResp = await apiFetchResponse("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -33,7 +27,7 @@ export async function createProjectConversation(
     body: JSON.stringify({
       session_id: sessionId,
       session_type: "conversation",
-      label: title,
+      label: "未命名",
       solution_id: solutionId,
       biz_role_id: bizRoleId,
     }),

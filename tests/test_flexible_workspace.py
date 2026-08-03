@@ -2399,9 +2399,13 @@ def test_local_and_git_import_create_project_with_first_session(
     local_response = client.post(
         "/api/agent-board/projects/import-local",
         headers=headers,
-        json={"workspace_path": "/root/projects/existing"},
+        json={
+            "workspace_path": "/root/projects/existing",
+            "name": "客户端导入名",
+        },
     )
     assert local_response.status_code == 200, local_response.text
+    assert local_response.json()["name"] == "未命名"
     assert local_response.json()["initialization_session_id"] == "import-session-1"
     assert local_response.json()["workspace_path"] == "/root/projects/existing"
     assert bootstrap_calls[0]["origin"] == ProjectBootstrapOrigin.LOCAL
@@ -2432,9 +2436,14 @@ def test_local_and_git_import_create_project_with_first_session(
     git_response = client.post(
         "/api/agent-board/projects/import-git",
         headers=headers,
-        json={"repo_url": str(source), "parent_path": "/root/imports"},
+        json={
+            "repo_url": str(source),
+            "parent_path": "/root/imports",
+            "name": "客户端 Git 名",
+        },
     )
     assert git_response.status_code == 200, git_response.text
+    assert git_response.json()["name"] == "未命名"
     assert git_response.json()["initialization_session_id"] == "import-session-2"
     assert git_response.json()["workspace_path"] == "/root/imports/source-repo"
     assert (git_parent / "source-repo" / ".git").is_dir()

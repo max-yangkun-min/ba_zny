@@ -547,6 +547,29 @@ class AgentBoardStore(
             s.commit()
         return self.get_for_member(project_id, viewer_user_id)
 
+    def update_name_if_matches(
+        self,
+        project_id: int,
+        viewer_user_id: str,
+        *,
+        expected_name: str,
+        name: str,
+    ) -> AgentBoardProject | None:
+        """Atomically rename a project only while its current name matches."""
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBoardProjectRow)
+                .where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.name == expected_name,
+                )
+                .values(name=name, updated_at=_now_iso())
+            )
+            s.commit()
+        if result.rowcount != 1:
+            return None
+        return self.get_for_member(project_id, viewer_user_id)
+
     def get_runtime(self, project_id: int) -> AgentBoardProjectRuntime | None:
         with self._sessionmaker() as s:
             row = s.execute(

@@ -13,7 +13,7 @@ from blade_agent.core.events import emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.server.bridge import shared_viewer_room
+from blade_agent.server.bridge import shared_viewer_room, status_room
 from blade_agent.server import socketio_handlers
 from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.deps import RuntimeEnvStore
@@ -132,6 +132,71 @@ class _FakeEngine:
 
 async def _async_result(value):
     return value
+
+
+@pytest.mark.asyncio
+async def test_ai_session_title_renames_linked_unnamed_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[tuple[str, dict[str, object], str | None]] = []
+    project = SimpleNamespace(id=42, user_id="user-1", name="未命名")
+
+    class Store:
+        def get_by_session(self, session_id: str):
+            assert session_id == "session01"
+            return project
+
+        def update_name_if_matches(
+            self,
+            project_id: int,
+            user_id: str,
+            *,
+            expected_name: str,
+            name: str,
+        ):
+            assert (project_id, user_id, name) == (42, "user-1", "合同审核系统")
+            assert expected_name == "未命名"
+            return SimpleNamespace(**{**vars(project), "name": name})
+
+    class Engine(_FakeEngine):
+        async def finalize_pending_session_title(self, session_id: str, pending):
+            assert session_id == "session01"
+            assert pending == {"first_user_input": "开发合同审核系统"}
+            return "合同审核系统"
+
+    class Socket:
+        async def emit(
+            self,
+            event: str,
+            payload: dict[str, object],
+            *,
+            room: str | None = None,
+        ) -> None:
+            emitted.append((event, payload, room))
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "get_agent_board_store_optional",
+        lambda: Store(),
+    )
+
+    await socketio_chat_handlers._finalize_post_chat_followup(
+        Socket(),
+        Engine(),
+        "session01",
+        {"first_user_input": "开发合同审核系统"},
+    )
+
+    expected = {
+        "session_id": "session01",
+        "intent": "合同审核系统",
+        "project_id": 42,
+        "project_name": "合同审核系统",
+    }
+    assert emitted == [
+        ("session:updated", expected, "session01"),
+        ("session:updated", expected, status_room("session01")),
+    ]
 
 
 @pytest.fixture(autouse=True)

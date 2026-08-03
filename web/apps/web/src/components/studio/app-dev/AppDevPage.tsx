@@ -224,10 +224,8 @@ async function fetchAssignableUsers(): Promise<AssignableUser[]> {
 
 async function createAppDevProject(
   payload: {
-    name: string
     description: string
     create_mode: "blank"
-    auto_name?: boolean
     model?: string
     enable_thinking?: boolean
     member_user_ids?: string[]
@@ -236,10 +234,8 @@ async function createAppDevProject(
   importZip?: File,
 ): Promise<AppDevProject> {
   const formData = new FormData()
-  formData.append("name", payload.name)
   formData.append("description", payload.description)
   formData.append("create_mode", payload.create_mode)
-  if (payload.auto_name != null) formData.append("auto_name", String(payload.auto_name))
   if (payload.model) formData.append("model", payload.model)
   if (payload.enable_thinking != null) {
     formData.append("enable_thinking", String(payload.enable_thinking))
@@ -285,11 +281,6 @@ async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppD
   const project = toProject(await resp.json())
   if (!project) throw new Error("项目状态读取失败")
   return project
-}
-
-function projectPromptTitle(prompt: string) {
-  const text = prompt.trim().replace(/\s+/g, " ")
-  return text ? text.slice(0, 36) : "新对话"
 }
 
 function markFactorySessionInitializing(sessionId: string) {
@@ -673,7 +664,6 @@ export function AppDevPage() {
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
   const [infoProject, setInfoProject] = useState<AppDevProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
-  const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
   const [memberUserIds, setMemberUserIds] = useState<string[]>([])
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
@@ -689,7 +679,6 @@ export function AppDevPage() {
   const [isParsingUpload, setIsParsingUpload] = useState(false)
   const [importZipFile, setImportZipFile] = useState<File | null>(null)
   const [importDialogOpen, setImportDialogOpen] = useState(false)
-  const [importProjectName, setImportProjectName] = useState("")
   const [isDragOver, setIsDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -870,7 +859,7 @@ export function AppDevPage() {
       (draftSessionsQuery.data ?? [])
         .map((session) => ({
           id: session.session_id,
-          title: session.label?.trim() || "未命名草稿",
+          title: session.label?.trim() || "未命名",
           createdAt: session.created_at,
         }))
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
@@ -913,10 +902,7 @@ export function AppDevPage() {
     return map
   }, [sidebarProjects, sidebarHistoryQueries])
 
-  const projectName =
-    projectNameInput.trim() || projectPromptTitle(projectRequirement).replace(/^新对话$/, "") || "新建项目"
   const resetCreateForm = useCallback(() => {
-    setProjectNameInput("")
     setProjectRequirement("")
     setMemberUserIds([])
     setUploadedFiles([])
@@ -949,10 +935,8 @@ export function AppDevPage() {
       setSubmitError("")
       return createAppDevProject(
         {
-          name: projectName,
           description: projectRequirement.trim(),
           create_mode: "blank",
-          auto_name: !projectNameInput.trim(),
           member_user_ids: memberUserIds,
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
@@ -994,9 +978,8 @@ export function AppDevPage() {
   const importMutation = useMutation({
     mutationFn: async () => {
       if (!importZipFile) throw new Error("请选择文件")
-      const name = importProjectName.trim() || "导入项目"
       return createAppDevProject(
-        { name, description: "", create_mode: "blank", auto_name: false },
+        { description: "", create_mode: "blank" },
         undefined,
         importZipFile,
       )
@@ -1013,7 +996,6 @@ export function AppDevPage() {
       }
       setImportDialogOpen(false)
       setImportZipFile(null)
-      setImportProjectName("")
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
       navigate(
         project.initialization_session_id
@@ -1076,10 +1058,8 @@ export function AppDevPage() {
       const file = new File([blob], `${template.id}.zip`, { type: "application/zip" })
       return createAppDevProject(
         {
-          name: template.title,
           description: template.tagline,
           create_mode: "blank",
-          auto_name: false,
         },
         undefined,
         file,
@@ -1223,7 +1203,7 @@ export function AppDevPage() {
                       project_id: projectId,
                       session_id: sessionId,
                       session_type: "conversation",
-                      label: "新对话",
+                      label: "未命名",
                       solution_id: APP_DEV_SOLUTION_ID,
                       biz_role_id: "default",
                       created_at: now,
@@ -1308,7 +1288,7 @@ export function AppDevPage() {
               onDeleteDraft={async (sessionId) => {
                 const draft = drafts.find((item) => item.id === sessionId)
                 const confirmed = window.confirm(
-                  `删除草稿「${draft?.title ?? "未命名草稿"}」会同时删除它的全部文件，且无法恢复。确认删除吗？`,
+                  `删除草稿「${draft?.title ?? "未命名"}」会同时删除它的全部文件，且无法恢复。确认删除吗？`,
                 )
                 if (!confirmed) return
                 try {
@@ -1333,7 +1313,6 @@ export function AppDevPage() {
               draftRequirement={projectRequirement}
               onDraftRequirementChange={setProjectRequirement}
               onPromptChip={(text) => {
-                setProjectNameInput(text)
                 setProjectRequirement(`帮我做一个${text}，先搭好可运行版本，再根据使用反馈继续完善。`)
               }}
             />
@@ -1477,7 +1456,6 @@ export function AppDevPage() {
 
       {createOpen ? (
         <CreateProjectDialog
-          projectNameInput={projectNameInput}
           projectRequirement={projectRequirement}
           assignableUsers={assignableUsersQuery.data ?? []}
           currentUserId={currentUserId}
@@ -1492,7 +1470,6 @@ export function AppDevPage() {
           isPending={createMutation.isPending}
           fileInputRef={fileInputRef}
           folderInputRef={folderInputRef}
-          onProjectNameChange={setProjectNameInput}
           onProjectRequirementChange={setProjectRequirement}
           onStartFileSelection={startUploadSelection}
           onAddFiles={addFiles}
@@ -1564,10 +1541,8 @@ export function AppDevPage() {
       {importDialogOpen && importZipFile ? (
         <ImportProjectZipDialog
           fileName={importZipFile.name}
-          projectName={importProjectName}
           isPending={importMutation.isPending}
-          onNameChange={setImportProjectName}
-          onClose={() => { setImportDialogOpen(false); setImportZipFile(null); setImportProjectName("") }}
+          onClose={() => { setImportDialogOpen(false); setImportZipFile(null) }}
           onSubmit={() => importMutation.mutate()}
         />
       ) : null}
@@ -1657,13 +1632,12 @@ function SoftwareFactoryTemplateCenter({
 
   const ensureFactorySession = useCallback(
     async (
-      draftText: string,
+      _draftText: string,
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
       if (preparedTargetRef.current) return preparedTargetRef.current.sessionId
-      const title = projectPromptTitle(draftText)
       const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-        intent: title,
+        intent: "",
         solution_id: APP_DEV_SOLUTION_ID,
         biz_role_id: "default",
         model: options?.model || undefined,
@@ -1673,7 +1647,7 @@ function SoftwareFactoryTemplateCenter({
       useSessionStore.getState().registerCreatedSession(
         {
           id: sessionId,
-          intent: title,
+          intent: "",
           status: "created",
           created_at: now,
           updated_at: now,
@@ -3004,7 +2978,6 @@ function ProjectCard({
 }
 
 function CreateProjectDialog({
-  projectNameInput,
   projectRequirement,
   assignableUsers,
   currentUserId,
@@ -3019,7 +2992,6 @@ function CreateProjectDialog({
   isPending,
   fileInputRef,
   folderInputRef,
-  onProjectNameChange,
   onProjectRequirementChange,
   onStartFileSelection,
   onAddFiles,
@@ -3030,7 +3002,6 @@ function CreateProjectDialog({
   onSubmit,
   onImportClick,
 }: {
-  projectNameInput: string
   projectRequirement: string
   assignableUsers: AssignableUser[]
   currentUserId?: string
@@ -3045,7 +3016,6 @@ function CreateProjectDialog({
   isPending: boolean
   fileInputRef: React.RefObject<HTMLInputElement | null>
   folderInputRef: React.RefObject<HTMLInputElement | null>
-  onProjectNameChange: (value: string) => void
   onProjectRequirementChange: (value: string) => void
   onStartFileSelection: () => void
   onAddFiles: (files: FileList | File[]) => void | Promise<void>
@@ -3098,16 +3068,6 @@ function CreateProjectDialog({
           </div>
 
           <div className="mt-5 grid gap-4">
-            <label className="grid gap-2">
-              <span className="text-sm font-medium text-foreground">项目名称</span>
-              <input
-                value={projectNameInput}
-                onChange={(event) => onProjectNameChange(event.target.value)}
-                placeholder=""
-                className="min-h-11 rounded-lg border border-input bg-transparent px-3.5 text-base text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
-              />
-            </label>
-
             <label className="grid gap-2">
               <span className="text-sm font-medium text-foreground">项目描述</span>
               <textarea
@@ -3669,16 +3629,12 @@ function SessionLink({ label, time, onClick }: { label: string; time: string; on
 
 function ImportProjectZipDialog({
   fileName,
-  projectName,
   isPending,
-  onNameChange,
   onClose,
   onSubmit,
 }: {
   fileName: string
-  projectName: string
   isPending: boolean
-  onNameChange: (v: string) => void
   onClose: () => void
   onSubmit: () => void
 }) {
@@ -3698,21 +3654,7 @@ function ImportProjectZipDialog({
 
         <h2 className="text-lg font-semibold text-foreground">导入项目</h2>
         <p className="mt-1 text-sm text-muted-foreground">{fileName}</p>
-
-        <div className="mt-5">
-          <label className="text-sm font-medium text-foreground">
-            项目名称
-            <input
-              type="text"
-              value={projectName}
-              onChange={(e) => onNameChange(e.target.value)}
-              placeholder="输入项目名称"
-              disabled={isPending}
-              className="mt-1.5 block w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm font-normal text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
-              onKeyDown={(e) => { if (e.key === "Enter" && !isPending) onSubmit() }}
-            />
-          </label>
-        </div>
+        <p className="mt-5 text-sm text-muted-foreground">项目创建后，智能体会根据内容生成名称。</p>
 
         <div className="mt-6 flex justify-end gap-3">
           <button
@@ -3725,7 +3667,7 @@ function ImportProjectZipDialog({
           </button>
           <button
             type="button"
-            disabled={isPending || !projectName.trim()}
+            disabled={isPending}
             onClick={onSubmit}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-5 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
           >
