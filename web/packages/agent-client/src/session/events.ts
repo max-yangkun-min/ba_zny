@@ -66,7 +66,21 @@ export interface AgentSessionEvents {
     id: string
     command: string
     description?: string
-    status: "running" | "done" | "failed"
+    /**
+     * 与 REST 一致的真实状态。不要在客户端合并这些值：把 cancelled / lost
+     * 显示成"完成"会让订阅方拿到与 REST 相反的结论。
+     * lost 表示平台跟丢了这个进程，不代表它失败，也可能仍在运行。
+     */
+    status:
+      | "starting"
+      | "running"
+      | "cancelling"
+      | "succeeded"
+      | "failed"
+      | "cancelled"
+      | "lost"
+    /** failed 时说明原因，如 start_failed、log_budget_exceeded。 */
+    failureReason?: string | null
     exitCode?: number | null
     elapsedSeconds: number
     output?: string

@@ -79,23 +79,47 @@ class DepsInstallProvider(Protocol):
 
 @runtime_checkable
 class BackgroundProvider(Protocol):
+    """Launch and address background processes inside a sandbox.
+
+    The provider owns only what needs the sandbox: starting a detached wrapper,
+    proving that a recorded pgid is still that wrapper, and signalling it. All
+    status lives in the control directory, so there is no status method here.
+    """
+
     async def start_background(
         self,
         bg_id: str,
         command: str,
         *,
         cwd: str,
+        run_nonce: str,
+        description: str = "",
+        owner: str | None = None,
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> None: ...
 
-    async def stop_background(
+    async def probe_background_identities(
         self,
-        bg_id: str,
+        specs: Mapping[int, str],
         *,
         sandbox_type: str = "default",
-    ) -> None: ...
+    ) -> dict[int, Any]:
+        """Map each pgid to MATCH / MISMATCH / UNKNOWN.
 
-    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None: ...
+        UNKNOWN means the probe could not run. It must never be collapsed into
+        MISMATCH: that turns a transient sandbox outage into a permanent `lost`.
+        """
+        ...
+
+    async def signal_background_group(
+        self,
+        pgid: int,
+        *,
+        sig: str = "TERM",
+        sandbox_type: str = "default",
+    ) -> bool: ...
+
+    def background_host_root(self) -> Path: ...
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str: ...

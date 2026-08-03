@@ -734,6 +734,9 @@ class Sandbox:
         command: str,
         *,
         cwd: str | None = None,
+        run_nonce: str,
+        description: str = "",
+        owner: str | None = None,
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> None:
@@ -743,24 +746,42 @@ class Sandbox:
             bg_id,
             command,
             cwd=self._normalize_background_cwd(cwd),
+            run_nonce=run_nonce,
+            description=description,
+            owner=owner,
             env=env,
             sandbox_type=sandbox_type,
         )
 
-    async def stop_background(
+    async def probe_background_identities(
         self,
-        bg_id: str,
+        specs: Mapping[int, str],
         *,
         sandbox_type: str = "default",
-    ) -> None:
+    ) -> dict[int, Any]:
         if not isinstance(self._provider, BackgroundProvider):
             raise NotImplementedError("Provider does not support background execution")
-        await self._provider.stop_background(bg_id, sandbox_type=sandbox_type)
+        return await self._provider.probe_background_identities(
+            specs, sandbox_type=sandbox_type
+        )
 
-    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+    async def signal_background_group(
+        self,
+        pgid: int,
+        *,
+        sig: str = "TERM",
+        sandbox_type: str = "default",
+    ) -> bool:
         if not isinstance(self._provider, BackgroundProvider):
             raise NotImplementedError("Provider does not support background execution")
-        return await self._provider.read_background_status(bg_id)
+        return await self._provider.signal_background_group(
+            pgid, sig=sig, sandbox_type=sandbox_type
+        )
+
+    def background_host_root(self) -> Path:
+        if not isinstance(self._provider, BackgroundProvider):
+            raise NotImplementedError("Provider does not support background execution")
+        return self._provider.background_host_root()
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
         if not isinstance(self._provider, BackgroundProvider):

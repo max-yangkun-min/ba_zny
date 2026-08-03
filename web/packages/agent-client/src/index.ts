@@ -108,7 +108,7 @@ export type {
   SolutionAppUiConfig,
 } from "./schemas/solution"
 export { Task, TaskStatus } from "./schemas/task"
-export type { BackgroundTask } from "./schemas/background"
+export type { BackgroundTask, BackgroundTaskStopResult } from "./schemas/background"
 
 // 低层通道（apps/web 等高级集成用；一般第三方不需要）
 export { ClientProjectionBuilder } from "./shared/projection"

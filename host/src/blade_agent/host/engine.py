@@ -210,6 +210,7 @@ class Engine(
                         session_id=session_id,
                     )
                 ),
+                bg_root_resolver=self._session_manager.bg_logs_dir,
                 sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
             )
         )

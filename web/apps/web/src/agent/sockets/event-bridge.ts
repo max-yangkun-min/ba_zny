@@ -9,7 +9,6 @@ import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import type { SessionStatus } from "../schemas/session"
 import { useAuthStore } from "../stores/auth-store"
-import { useBackgroundStore } from "../stores/background-store"
 import { useCardStateStore } from "../stores/card-state-store"
 import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
@@ -155,6 +154,12 @@ function invalidateFileTree(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
 }
 
+
+function invalidateBackgroundTasks(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["background-tasks", sessionId] })
+}
 
 function invalidateSkillStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
@@ -1003,40 +1008,16 @@ export class AgentSocket {
     s.on("bg:started", (data: BackgroundTaskEvent & { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
-      const taskId = typeof data.task_id === "string" ? data.task_id : typeof data.id === "string" ? data.id : ""
-      if (!taskId) return
-      useBackgroundStore.getState().upsertTask(sessionId, {
-        id: taskId,
-        command: typeof data.command === "string" ? data.command : "",
-        description: typeof data.description === "string" ? data.description : undefined,
-        status: "running",
-        elapsed_seconds: typeof data.elapsed_seconds === "number" ? data.elapsed_seconds : 0,
-        started_at: Date.now() / 1000,
-      })
+      invalidateBackgroundTasks(sessionId)
     })
     s.on("bg:tasks_completed", (data: BackgroundCompletedEvent) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
-      for (const task of data.tasks ?? []) {
-        const taskId =
-          typeof task.id === "string" ? task.id : typeof task.task_id === "string" ? task.task_id : ""
-        if (!taskId) continue
-        useBackgroundStore.getState().upsertTask(sessionId, {
-          id: taskId,
-          command: typeof task.command === "string" ? task.command : "",
-          description: typeof task.description === "string" ? task.description : undefined,
-          status:
-            task.status === "running" || task.status === "failed" ? task.status : "done",
-          exit_code: typeof task.exit_code === "number" || task.exit_code === null ? task.exit_code : undefined,
-          elapsed_seconds: typeof task.elapsed_seconds === "number" ? task.elapsed_seconds : 0,
-          output_lines_count:
-            typeof task.output_lines_count === "number" ? task.output_lines_count : undefined,
-          output:
-            Array.isArray(task.output_preview) && task.output_preview.length > 0
-              ? task.output_preview.join("\n")
-              : undefined,
-        })
-      }
+      // Refetch rather than patching a local copy. The server is the only
+      // source of truth, so there is no event ordering to reconcile, and the
+      // real status (cancelled / lost / failed) arrives unmodified instead of
+      // being flattened into "done".
+      invalidateBackgroundTasks(sessionId)
     })
     s.on("skills:changed", (data?: { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
@@ -1390,22 +1371,9 @@ export class AgentSocket {
     }
 
     const taskId = typeof notification.metadata.task_id === "string" ? notification.metadata.task_id : ""
-    const command =
-      typeof notification.metadata.command === "string" ? notification.metadata.command : ""
-    const description =
-      typeof notification.metadata.description === "string"
-        ? notification.metadata.description
-        : undefined
     if (!taskId) return
 
-    useBackgroundStore.getState().upsertTask(sessionId, {
-      id: taskId,
-      command,
-      description,
-      status: "running",
-      elapsed_seconds: 0,
-      started_at: Date.now() / 1000,
-    })
+    invalidateBackgroundTasks(sessionId)
   }
 
   subscribe(sessionId: string) {

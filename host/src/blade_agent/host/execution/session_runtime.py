@@ -25,6 +25,8 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.sandbox.local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from blade_agent.host.sandbox.protocol import SandboxProvider
 
+from .bg_state import Probe
+from .bg_store import BgStore
 from .local import LocalExecutionRuntime
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         workspace_display_resolver: WorkspaceDisplayResolver | None = None,
         runtime_state_dir_resolver: SessionDirResolver | None = None,
         sandbox_provider_factory: SandboxProviderFactory | None = None,
+        bg_root_resolver: SessionDirResolver | None = None,
         sandbox_max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         self._workspace_root = Path(workspace_root).resolve()
@@ -79,6 +82,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._workspace_display_resolver = workspace_display_resolver
         self._runtime_state_dir_resolver = runtime_state_dir_resolver
         self._sandbox_provider_factory = sandbox_provider_factory
+        self._bg_root_resolver = bg_root_resolver
         self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
         self._session_locks: dict[str, threading.Lock] = {}
@@ -182,26 +186,66 @@ class SessionExecutionRuntime(ExecutionRuntime):
         """Release a cached runtime after chat when no background state must be retained."""
         with self._lock_for(session_id):
             runtime = self._runtimes.get(session_id)
-            if runtime is None:
-                return True
-            if self._has_background_state(runtime):
+        if runtime is None:
+            return True
+        if await self._has_background_state(runtime):
+            return False
+        with self._lock_for(session_id):
+            if self._runtimes.get(session_id) is not runtime:
                 return False
             self._runtimes.pop(session_id, None)
         await self._disconnect_sandbox_safe(runtime)
         return True
 
+    def scan_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        """Read background tasks straight off disk, with no runtime assembled.
+
+        Runtimes are created lazily, so after a restart a session nobody has
+        touched has none. Returning an empty list there is what made a
+        restarted server claim it had no background tasks at all.
+        """
+        if self._bg_root_resolver is None:
+            return []
+        try:
+            store = BgStore(Path(self._bg_root_resolver(session_id)))
+        except Exception:
+            return []
+        now = time.time()
+        tasks: list[dict[str, Any]] = []
+        for task_id, _meta in store.iter_meta():
+            snapshot = store.snapshot(task_id, Probe.UNKNOWN, now=now)
+            if snapshot is None:
+                continue
+            tasks.append(
+                {
+                    "id": snapshot.meta.id,
+                    "task_id": snapshot.meta.id,
+                    "command": snapshot.meta.command,
+                    "description": snapshot.meta.description,
+                    "status": str(snapshot.status),
+                    "failure_reason": (
+                        str(snapshot.failure_reason)
+                        if snapshot.failure_reason is not None
+                        else None
+                    ),
+                    "exit_code": snapshot.exit_code,
+                    "started_at": snapshot.meta.created_at or None,
+                    "finished_at": (
+                        snapshot.result.ended_at if snapshot.result is not None else None
+                    ),
+                }
+            )
+        return tasks
+
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
 
-    def has_running_backgrounds(self, session_id: str) -> bool:
+    async def has_running_backgrounds(self, session_id: str) -> bool:
         runtime = self._runtimes.get(session_id)
         if runtime is None:
             return False
-        has_running = getattr(runtime.background_manager, "has_running", None)
-        if not callable(has_running):
-            return False
         try:
-            return bool(has_running())
+            return await runtime.background_manager.has_running()
         except Exception:
             logger.warning(
                 "background running check failed for session %s",
@@ -370,7 +414,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._remove_session_lock(session_id)
         if runtime is None:
             return
-        runtime.background_manager.stop_all()
         # Fire-and-forget sandbox cleanup if an event loop is running.
         try:
             loop = asyncio.get_running_loop()
@@ -400,18 +443,21 @@ class SessionExecutionRuntime(ExecutionRuntime):
             logger.warning("sandbox stop 失败 (non-fatal)", exc_info=True)
 
     @staticmethod
-    def _has_background_state(runtime: LocalExecutionRuntime) -> bool:
+    async def _has_background_state(runtime: LocalExecutionRuntime) -> bool:
         manager = runtime.background_manager
-        for attr in ("has_running", "has_completed"):
-            fn = getattr(manager, attr, None)
-            if callable(fn):
-                try:
-                    if bool(fn()):
-                        return True
-                except Exception:
-                    logger.warning("background %s check failed", attr, exc_info=True)
-                    return True
-        return False
+        try:
+            if await manager.has_running():
+                return True
+        except Exception:
+            logger.warning("background has_running check failed", exc_info=True)
+            return True
+        # An unconsumed completion is state too: dropping the runtime here would
+        # lose a notification the agent has not seen yet.
+        try:
+            return bool(manager.take_agent_notifications())
+        except Exception:
+            logger.warning("background notification check failed", exc_info=True)
+            return True
 
     @staticmethod
     async def _disconnect_sandbox_safe(runtime: LocalExecutionRuntime) -> None:

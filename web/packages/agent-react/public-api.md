@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 130 个公开声明。
+共 131 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -66,7 +66,7 @@ export type AgentSessionEventName = keyof AgentSessionEvents
 ```ts
 artifact: { filePath: string; contentType: string; title: string; content: string; oldString?: string; newString?: string; kind: "created" | "updated"; }
 attachRequested: { label: string; content: string; }
-backgroundTask: { id: string; command: string; description?: string; status: "running" | "done" | "failed"; exitCode?: number | null; elapsedSeconds: number; output?: string; }
+backgroundTask: { id: string; command: string; description?: string; status: "starting" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled" | "lost"; failureReason?: string | null; exitCode?: number | null; elapsedSeconds: number; output?: string; }
 chatEnd: { status: string; }
 command: { action: string; payload: unknown; toolCallId?: string; }
 error: { message: string; }
@@ -161,16 +161,24 @@ command: string
 description: string | undefined
 elapsed_seconds: number
 exit_code: number | null | undefined
+failure_reason: string | null | undefined
 finished_at: number | null | undefined
-heartbeat_at: number | null | undefined
 id: string
-legacy_status: "failed" | "running" | "done" | undefined
 log_path: string | null | undefined
 output: string | undefined
 output_lines_count: number | undefined
 output_preview: string[] | undefined
 started_at: number | null | undefined
-status: "failed" | "running" | "done" | "cancelled" | "queued" | "starting" | "succeeded" | "timeout" | "lost"
+status: "failed" | "running" | "cancelled" | "starting" | "cancelling" | "succeeded" | "lost"
+```
+
+## `BackgroundTaskStopResult` (interface)
+
+```ts
+message: string
+ok: boolean
+reason: string | null | undefined
+task: BackgroundTask | null | undefined
 ```
 
 ## `BizRole` (interface)
@@ -1009,7 +1017,7 @@ rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
 startReplaySession: (sourceSessionId: string, speed?: 1 | 2 | 5) => Promise<{ session_id: string; }>
-stopBackgroundTask: (sessionId: string, taskId: string) => Promise<{ message: string; task?: BackgroundTask | null; }>
+stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>
 switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string; leaf_id: string; }>
 tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?: string; add_generation_prompt?: boolean; enable_thinking?: boolean | null; tools?: Array<Record<string, unknown>>; }) => Promise<TokenizeResult>
 tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>

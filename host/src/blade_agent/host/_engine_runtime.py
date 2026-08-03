@@ -508,26 +508,41 @@ class EngineRuntimeMixin:
         task = self._chat_orchestrator.running_tasks.get(session_id)
         return task is not None and not task.done()
 
-    def _build_background_completion_message(self, status: dict[str, Any]) -> str:
-        task_id = (
-            str(status.get("id") or status.get("task_id") or "").strip() or "unknown"
-        )
-        state = str(status.get("status") or "").strip() or "done"
-        exit_code = status.get("exit_code")
-        description = str(status.get("description") or "").strip()
-        command = str(status.get("command") or "").strip()
-        summary = description or command or task_id
-        exit_suffix = f"，退出码 {exit_code}" if exit_code is not None else ""
-        return (
-            "<system-notification>"
-            f"后台任务 {task_id} 已完成，状态 {state}{exit_suffix}。"
-            f"任务：{summary}"
-            "</system-notification>"
-        )
+    def _background_wake_prompt(self, tasks: list[dict[str, Any]]) -> str:
+        """Text for the run that a background completion wakes up.
+
+        Built from the same `take_agent_notifications()` list the agent loop
+        uses, and paired with `mark_notified`. Previously this path composed its
+        own message without touching the delivery markers, so the loop then
+        picked the same task up again and appended a second notification for one
+        completion.
+        """
+        lines = ["<system-notification>", "以下后台任务已完成："]
+        for task in tasks:
+            task_id = str(task.get("id") or task.get("task_id") or "").strip() or "unknown"
+            status = str(task.get("status") or "").strip() or "done"
+            reason = str(task.get("failure_reason") or "").strip()
+            exit_code = task.get("exit_code")
+            summary = (
+                str(task.get("description") or "").strip()
+                or str(task.get("command") or "").strip()
+                or task_id
+            )
+            detail = status if not reason else f"{status}: {reason}"
+            if exit_code is not None:
+                detail = f"{detail}，退出码 {exit_code}"
+            line = f"- {task_id}: {summary}（{detail}）"
+            log_path = str(task.get("log_path") or "").strip()
+            if log_path:
+                line = f"{line} 日志: {log_path}"
+            lines.append(line)
+        lines.append("</system-notification>")
+        return "\n".join(lines)
 
     def _on_background_task_completed(
         self, session_id: str, status: dict[str, Any]
     ) -> None:
+        del status  # the authoritative list comes from the registry, not the callback
         if self.get_session(session_id) is None:
             return
         if self._has_running_chat(session_id):
@@ -542,11 +557,37 @@ class EngineRuntimeMixin:
                     session_id
                 ):
                     return
-                await self.chat(
-                    session_id,
-                    self._build_background_completion_message(status),
-                    event_handler=self._event_handler_for_session(session_id),
-                )
+                manager = self._get_bg_manager(session_id)
+                if manager is None:
+                    return
+                # Claim the notifications here so the loop does not also
+                # deliver them. One completion, one message.
+                pending = manager.take_agent_notifications()
+                if not pending:
+                    return
+                claimed = [
+                    task_id
+                    for task in pending
+                    if (task_id := str(task.get("id") or task.get("task_id") or "").strip())
+                ]
+                # Claim BEFORE starting the chat. The agent loop takes pending
+                # notifications at the top of the turn, so marking afterwards
+                # let it deliver the very same tasks a second time — one
+                # completion produced both this wake prompt and a reminder.
+                for task_id in claimed:
+                    manager.mark_notified(task_id)
+                try:
+                    await self.chat(
+                        session_id,
+                        self._background_wake_prompt(pending),
+                        event_handler=self._event_handler_for_session(session_id),
+                    )
+                except BaseException:
+                    # The prompt never made it into the history, so un-claim and
+                    # let the next turn deliver it rather than losing it.
+                    for task_id in claimed:
+                        manager.unmark_notified(task_id)
+                    raise
                 pending_title = self.take_pending_session_title(session_id)
                 pending_memory = self.take_pending_memory_extraction(session_id)
                 await self.finalize_pending_session_title(session_id, pending_title)

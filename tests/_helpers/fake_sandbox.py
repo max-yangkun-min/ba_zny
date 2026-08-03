@@ -7,7 +7,6 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.sandbox import LocalSandboxProvider
@@ -63,25 +62,13 @@ class FakeSandboxRuntimeProvider(LocalSandboxProvider):
     async def install_requirements(self, **kwargs: object) -> None:
         del kwargs
 
-    async def start_background(
-        self,
-        bg_id: str,
-        command: str,
-        *,
-        cwd: str,
-        env: dict[str, str] | None = None,
-        sandbox_type: str = "default",
-    ) -> None:
-        await super().start_background(bg_id, command, cwd=cwd, env=env, sandbox_type=sandbox_type)
-
-    async def stop_background(self, bg_id: str, *, sandbox_type: str = "default") -> None:
-        await super().stop_background(bg_id, sandbox_type=sandbox_type)
-
-    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
-        return await super().read_background_status(bg_id)
-
-    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
-        return await super().read_background_log(bg_id, tail=tail)
+    # Background execution is inherited from LocalSandboxProvider unchanged.
+    #
+    # This fake deliberately does NOT shortcut the lifecycle: signalling a task
+    # does not mark it terminal, and status always comes from the control
+    # directory. The previous fake moved tasks to a terminal state on stop,
+    # which hid every real split-brain between "we asked it to stop" and "it
+    # actually stopped".
 
 
 def fake_runtime_provider(root: Path) -> FakeSandboxRuntimeProvider:

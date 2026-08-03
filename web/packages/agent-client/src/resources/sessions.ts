@@ -1,4 +1,4 @@
-import type { BackgroundTask } from "../schemas/background"
+import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
 import type {
   PublishedSolutionRef,
@@ -578,7 +578,7 @@ export class SessionsResource {
   stopBackgroundTask(
     sessionId: string,
     taskId: string,
-  ): Promise<{ message: string; task?: BackgroundTask | null }> {
+  ): Promise<BackgroundTaskStopResult> {
     return this.client.json("POST", `/api/sessions/${sessionId}/background-tasks/${taskId}/stop`)
   }
 

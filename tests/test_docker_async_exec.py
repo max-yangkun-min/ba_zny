@@ -84,7 +84,7 @@ async def test_foreground_wrapper_honors_cancel_before_command(
         encoding="utf-8",
     )
     (execution_dir / "cancel").touch()
-    wrapper = Path(docker_exec_module.__file__).with_name("_bg_wrapper.sh")
+    wrapper = Path(docker_exec_module.__file__).with_name("_fg_wrapper.sh")
 
     process = await asyncio.create_subprocess_exec(
         str(wrapper),
@@ -113,7 +113,7 @@ async def test_foreground_wrapper_honors_cancel_after_command_starts_without_str
         f'while :; do printf x >> "{marker}"; sleep 0.02; done',
         encoding="utf-8",
     )
-    wrapper = Path(docker_exec_module.__file__).with_name("_bg_wrapper.sh")
+    wrapper = Path(docker_exec_module.__file__).with_name("_fg_wrapper.sh")
 
     process = await asyncio.create_subprocess_exec(
         str(wrapper),
@@ -153,7 +153,7 @@ async def test_foreground_wrapper_does_not_expose_control_prefix_to_command(
         f'printf %s "${{BLADE_FOREGROUND_CONTROL_PREFIX-unset}}" > "{result}"',
         encoding="utf-8",
     )
-    wrapper = Path(docker_exec_module.__file__).with_name("_bg_wrapper.sh")
+    wrapper = Path(docker_exec_module.__file__).with_name("_fg_wrapper.sh")
 
     process = await asyncio.create_subprocess_exec(
         str(wrapper),
@@ -193,7 +193,7 @@ async def test_foreground_wrapper_uses_non_login_shell(
         f'printf %s "$BLADE_ENV_PROBE" > "{result}"',
         encoding="utf-8",
     )
-    wrapper = Path(docker_exec_module.__file__).with_name("_bg_wrapper.sh")
+    wrapper = Path(docker_exec_module.__file__).with_name("_fg_wrapper.sh")
 
     process = await asyncio.create_subprocess_exec(
         str(wrapper),
@@ -764,7 +764,7 @@ async def test_foreground_cancel_uses_engine_exec_target_after_control_dir_remov
     assert execution.terminated is True
     assert cancel_calls
     assert cancel_calls[0][-1] == execution.execution_id
-    assert "_bg_wrapper.sh" in cancel_calls[0][2]
+    assert "_fg_wrapper.sh" in cancel_calls[0][2]
 
 
 @pytest.mark.asyncio

@@ -1,50 +1,27 @@
 import { create } from "zustand"
-import type { BackgroundTask } from "../schemas/background"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 
+/**
+ * Client-only view state for background tasks.
+ *
+ * Task data itself is NOT here: React Query owns it. Keeping a second copy in
+ * Zustand meant socket updates and REST refetches wrote to different caches and
+ * drifted apart.
+ *
+ * Dismissal stays client-side on purpose — in a shared session, one viewer
+ * closing a completion notice must not close it for everyone.
+ */
 interface BackgroundState extends ClientAwareState {
-  tasks: Record<string, BackgroundTask[]>
   selectedTaskId: Record<string, string | null>
   dismissedTaskIds: Record<string, string[]>
-  setTasks: (sessionId: string, tasks: BackgroundTask[]) => void
-  upsertTask: (sessionId: string, task: BackgroundTask) => void
   selectTask: (sessionId: string, taskId: string | null) => void
   dismissTask: (sessionId: string, taskId: string) => void
 }
 
 export const useBackgroundStore = create<BackgroundState>()((set) => ({
   ...createClientActions(set),
-  tasks: {},
   selectedTaskId: {},
   dismissedTaskIds: {},
-
-  setTasks: (sessionId, tasks) =>
-    set((state) => ({
-      tasks: { ...state.tasks, [sessionId]: tasks },
-      selectedTaskId: {
-        ...state.selectedTaskId,
-        [sessionId]: state.selectedTaskId[sessionId] ?? tasks[0]?.id ?? null,
-      },
-    })),
-
-  upsertTask: (sessionId, task) =>
-    set((state) => {
-      const existing = state.tasks[sessionId] ?? []
-      const index = existing.findIndex((item) => item.id === task.id)
-      const next = [...existing]
-      if (index >= 0) {
-        next[index] = { ...next[index], ...task }
-      } else {
-        next.unshift(task)
-      }
-      return {
-        tasks: { ...state.tasks, [sessionId]: next },
-        selectedTaskId: {
-          ...state.selectedTaskId,
-          [sessionId]: state.selectedTaskId[sessionId] ?? task.id,
-        },
-      }
-    }),
 
   selectTask: (sessionId, taskId) =>
     set((state) => ({
@@ -56,7 +33,10 @@ export const useBackgroundStore = create<BackgroundState>()((set) => ({
       const existing = state.dismissedTaskIds[sessionId] ?? []
       if (existing.includes(taskId)) return state
       return {
-        dismissedTaskIds: { ...state.dismissedTaskIds, [sessionId]: [...existing, taskId] },
+        dismissedTaskIds: {
+          ...state.dismissedTaskIds,
+          [sessionId]: [...existing, taskId],
+        },
       }
     }),
 }))

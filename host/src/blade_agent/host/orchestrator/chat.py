@@ -971,6 +971,17 @@ class ChatOrchestrator:
                     return current.tool_cwd
                 return str(current.host_path)
 
+            _background_delivery = (
+                self._background_task_drainer(request.session_id)
+                if self._background_task_drainer is not None
+                else None
+            )
+            _background_take, _background_confirm, _background_wait = (
+                _background_delivery
+                if _background_delivery is not None
+                else (None, None, None)
+            )
+
             workspace_context = self._workspace_context(request.session_id)
             return await agent_loop(
                 llm=session_llm,
@@ -1001,11 +1012,9 @@ class ChatOrchestrator:
                         if turn_number == 1
                         else f"turn:root:{turn_number}:{uuid.uuid4().hex}"
                     ),
-                    drain_background_tasks=(
-                        self._background_task_drainer(request.session_id)
-                        if self._background_task_drainer is not None
-                        else None
-                    ),
+                    take_background_notifications=_background_take,
+                    confirm_background_notified=_background_confirm,
+                    wait_for_background_completion=_background_wait,
                     on_background_task_completed=self._on_bg_complete,
                     drain_pending_user_messages=(
                         self._pending_user_message_drainer(request.session_id)

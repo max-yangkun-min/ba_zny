@@ -25,7 +25,6 @@ from .types import (
 )
 from .response_patches import apply_response_patches
 
-_BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
 _MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 # Shown to the model when the host cancels an in-flight tool (user stop). Keep in
@@ -428,7 +427,15 @@ def _append_background_completion_reminder(
     conversation: list[Entry],
     completed_tasks: list[dict[str, Any]],
     on_entry: Callable[[Entry], None] | None,
+    confirm_notified: Callable[[str], None] | None = None,
 ) -> None:
+    """Append the completion reminder, then confirm delivery.
+
+    Order matters and cannot be swapped. Confirming first would drop the
+    notification entirely if the append never happened; confirming afterwards
+    can at worst repeat it once after a crash, and a repeat is harmless while a
+    silent loss leaves the agent waiting forever.
+    """
     if not completed_tasks:
         return
 
@@ -436,15 +443,31 @@ def _append_background_completion_reminder(
     for task in completed_tasks:
         task_id = str(task.get("task_id") or task.get("id") or "").strip() or "unknown"
         status = str(task.get("status") or "").strip() or "done"
+        reason = str(task.get("failure_reason") or "").strip()
+        exit_code = task.get("exit_code")
         description = str(task.get("description") or "").strip()
         summary = description or str(task.get("command") or "").strip() or task_id
-        lines.append(f"- {task_id}: {summary} ({status})")
+        detail = status if not reason else f"{status}: {reason}"
+        if exit_code is not None:
+            detail = f"{detail}, 退出码 {exit_code}"
+        line = f"- {task_id}: {summary} ({detail})"
+        log_path = str(task.get("log_path") or "").strip()
+        if log_path:
+            line = f"{line} 日志: {log_path}"
+        lines.append(line)
     lines.append("</system-reminder>")
     _append_entry(
         conversation,
         {"role": "user", "content": "\n".join(lines)},
         on_entry,
     )
+
+    if confirm_notified is None:
+        return
+    for task in completed_tasks:
+        task_id = str(task.get("task_id") or task.get("id") or "").strip()
+        if task_id:
+            confirm_notified(task_id)
 
 
 def _merge_adjacent_user_messages(messages: list[Entry]) -> list[Entry]:
@@ -466,36 +489,22 @@ def _merge_adjacent_user_messages(messages: list[Entry]) -> list[Entry]:
     return merged
 
 
-def _get_background_follow_up_manager(
-    drain_background_tasks: Callable[[], list[dict[str, Any]]] | None,
-) -> Any | None:
-    if drain_background_tasks is None:
-        return None
-    manager = getattr(drain_background_tasks, "__self__", None)
-    if manager is None:
-        return None
-    if callable(getattr(manager, "has_running", None)) and callable(
-        getattr(manager, "wait_for_completion", None)
-    ):
-        return manager
-    return None
-
-
 async def _append_background_follow_up_if_needed(
     *,
     context: ToolCallContext,
     conversation: list[Entry],
     on_entry: Callable[[Entry], None] | None,
 ) -> bool:
-    drain_background_tasks = context.drain_background_tasks
-    if drain_background_tasks is None:
+    take = context.take_background_notifications
+    if take is None:
         return False
 
-    completed_tasks = drain_background_tasks()
-    manager = _get_background_follow_up_manager(drain_background_tasks)
-    if not completed_tasks and manager is not None and manager.has_running():
-        await manager.wait_for_completion(timeout=_BG_TASK_COMPLETION_WAIT_SECONDS)
-        completed_tasks = drain_background_tasks()
+    completed_tasks = take()
+    if not completed_tasks and context.wait_for_background_completion is not None:
+        # A task started this turn often finishes moments later; waiting a beat
+        # here avoids ending the run only to immediately start another one.
+        await context.wait_for_background_completion()
+        completed_tasks = take()
     if not completed_tasks:
         return False
 
@@ -503,6 +512,7 @@ async def _append_background_follow_up_if_needed(
         conversation=conversation,
         completed_tasks=completed_tasks,
         on_entry=on_entry,
+        confirm_notified=context.confirm_background_notified,
     )
     return True
 
@@ -602,11 +612,12 @@ async def agent_loop(
                     return
                 streamed_blocks.append({"type": block_type, content_key: text})
 
-            if context.drain_background_tasks is not None:
+            if context.take_background_notifications is not None:
                 _append_background_completion_reminder(
                     conversation=conversation,
-                    completed_tasks=context.drain_background_tasks(),
+                    completed_tasks=context.take_background_notifications(),
                     on_entry=on_entry,
+                    confirm_notified=context.confirm_background_notified,
                 )
             emit(
                 handler,

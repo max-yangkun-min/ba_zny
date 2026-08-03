@@ -600,3 +600,45 @@ def test_agent_board_project_lookup_is_cached_per_session(monkeypatch) -> None:
         )
 
     assert store.calls == 1
+
+
+def _event(event_type: str, **payload) -> Event:
+    return Event(type=event_type, session_id="session-1", payload=payload)
+
+
+def test_bridge_accepts_chat_end_for_each_run() -> None:
+    """A reused bridge must not swallow the second run's terminal event.
+
+    Background completions wake a session by starting another run on the same
+    handler. The old one-way `chat_ended` latch dropped that run's `chat:end`,
+    leaving the UI stuck on "running" forever.
+    """
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    assert bridge._already_ended(_event("chat:end", chat_run_id="run-1")) is False
+    bridge._mark_chat_ended(_event("chat:end", chat_run_id="run-1"))
+    assert bridge._already_ended(_event("chat:end", chat_run_id="run-1")) is True
+
+    # Second run on the same bridge.
+    assert bridge._already_ended(_event("chat:end", chat_run_id="run-2")) is False
+    bridge._mark_chat_ended(_event("chat:end", chat_run_id="run-2"))
+    assert bridge._already_ended(_event("chat:end", chat_run_id="run-2")) is True
+
+
+def test_bridge_reopens_the_gate_on_chat_start() -> None:
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    bridge._mark_chat_ended(_event("chat:end", chat_run_id="run-1"))
+    assert bridge.chat_ended is True
+
+    bridge._reset_chat_end_guard()
+
+    assert bridge.chat_ended is False
+
+
+def test_bridge_keeps_single_shot_guard_without_run_id() -> None:
+    """Events with no run id keep the old behaviour, not unbounded forwarding."""
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    assert bridge._already_ended(_event("chat:end")) is False
+    bridge._mark_chat_ended(_event("chat:end"))
+    assert bridge._already_ended(_event("chat:end")) is True

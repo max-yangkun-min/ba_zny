@@ -776,15 +776,7 @@ export class AgentSession {
   }
 
   /** @internal */
-  _handleBackgroundTask(task: {
-    id: string
-    command: string
-    description?: string
-    status: "running" | "done" | "failed"
-    exitCode?: number | null
-    elapsedSeconds: number
-    output?: string
-  }): void {
+  _handleBackgroundTask(task: AgentSessionEvents["backgroundTask"]): void {
     this.emitter.emit("backgroundTask", task)
   }
 

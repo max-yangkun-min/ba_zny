@@ -502,7 +502,7 @@ async def test_local_execution_runtime_random_bg_id(
     try:
         assert task_id.startswith("bg-")
         assert len(task_id) == 11  # "bg-" + 8 hex chars
-        assert runtime._background_manager.get_status(task_id) is not None
+        assert await runtime._background_manager.get_status(task_id) is not None
     finally:
         await runtime.stop_all_backgrounds()
 
@@ -1030,10 +1030,13 @@ async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> No
         sandbox_provider_factory=lambda root, sid: provider,
     )
     local_runtime = runtime.runtime_for_session("session-a")
-    local_runtime.background_manager.has_completed = lambda: True  # type: ignore[method-assign]
-    assert runtime.has_running_backgrounds("session-a") is False
-    local_runtime.background_manager.has_running = lambda: True  # type: ignore[method-assign]
-    assert runtime.has_running_backgrounds("session-a") is True
+
+    async def _running() -> bool:
+        return True
+
+    assert await runtime.has_running_backgrounds("session-a") is False
+    local_runtime.background_manager.has_running = _running  # type: ignore[method-assign]
+    assert await runtime.has_running_backgrounds("session-a") is True
 
     released = await runtime.release_idle_runtime_async("session-a")
 

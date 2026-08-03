@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from blade_agent.core.protocols.execution import BackgroundTaskManager
@@ -13,27 +12,55 @@ class EngineBackgroundMixin:
         return self._execution_runtime.background_manager_for_session(session_id)
 
     def _build_background_task_drainer(self):
+        """Return a factory of (take, confirm, wait) bound to one session.
+
+        Two callables rather than one: taking must not consume, or a crash
+        between "the agent was told" and "we wrote it down" silently eats the
+        notification.
+        """
+
         def _get_drainer(session_id: str):
             manager = self._get_bg_manager(session_id)
             if manager is None:
                 return None
-            return manager.drain_completed
+            return (
+                manager.take_agent_notifications,
+                manager.mark_notified,
+                manager.wait_for_completion,
+            )
 
         return _get_drainer
 
-    def list_background_tasks(
+    async def list_background_tasks(
         self,
         session_id: str,
         *,
         debug: bool = False,
     ) -> list[dict[str, Any]]:
+        """List a session's background tasks.
+
+        Falls back to a read-only disk scan when no runtime is assembled, so a
+        restarted server still shows tasks instead of an empty list.
+        """
         manager = self._get_bg_manager(session_id)
         if manager is None:
-            return []
+            return [
+                self._public_background_task(session_id, dict(task), debug=debug)
+                for task in self._scan_background_tasks(session_id)
+            ]
         return [
             self._public_background_task(session_id, dict(task), debug=debug)
-            for task in manager.list_tasks()
+            for task in await manager.list_tasks()
         ]
+
+    def _scan_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        scanner = getattr(self._execution_runtime, "scan_background_tasks", None)
+        if not callable(scanner):
+            return []
+        try:
+            return scanner(session_id)
+        except Exception:
+            return []
 
     async def start_background_task(
         self,
@@ -48,12 +75,12 @@ class EngineBackgroundMixin:
         if manager is None:
             return None
         task_id = await manager.run(command, cwd=cwd, description=description)
-        status = manager.get_status(task_id)
+        status = await manager.get_status(task_id)
         if status is None:
             return {"id": task_id, "command": command, "description": description or ""}
         return self._public_background_task(session_id, dict(status), debug=debug)
 
-    def get_background_task_output(
+    async def get_background_task_output(
         self,
         session_id: str,
         task_id: str,
@@ -64,12 +91,14 @@ class EngineBackgroundMixin:
         manager = self._get_bg_manager(session_id)
         if manager is None:
             return None
-        internal_id = self._resolve_background_task_id(session_id, task_id)
-        if internal_id is None:
+        internal_id = task_id.strip()
+        if not internal_id:
             return None
-        status = manager.get_status(internal_id)
+        status = await manager.get_status(internal_id)
         if status is None:
             return None
+        # Reading the log is deliberately stateless: it must never count as the
+        # agent having been told the task finished.
         output = manager.get_output(internal_id, tail=tail)
         public = self._public_background_task(session_id, dict(status), debug=debug)
         lines = [] if output is None else output.splitlines()
@@ -78,17 +107,6 @@ class EngineBackgroundMixin:
         public["recent_output"] = lines
         public["tail"] = tail
         return public
-
-    def _resolve_background_task_id(self, session_id: str, task_id: str) -> str | None:
-        manager = self._get_bg_manager(session_id)
-        if manager is None:
-            return None
-        value = task_id.strip()
-        if not value:
-            return None
-        if manager.get_status(value) is not None:
-            return value
-        return None
 
     def _public_background_task(
         self,
@@ -104,10 +122,14 @@ class EngineBackgroundMixin:
         public: dict[str, Any] = {
             "id": internal_id,
             "description": str(status.get("description") or ""),
+            # REST is now the frontend's only source, so the normal projection
+            # has to carry everything the UI renders — not just the debug view.
+            "command": status.get("command"),
+            "log_path": status.get("log_path"),
+            # Real status passes through. Collapsing cancelled/lost into a
+            # generic "done" is what made the UI lie about outcomes.
             "status": status.get("status"),
-            "legacy_status": status.get("legacy_status"),
-            "pid": status.get("pid"),
-            "pgid": status.get("pgid"),
+            "failure_reason": status.get("failure_reason"),
             "elapsed_seconds": status.get("elapsed_seconds"),
             "exit_code": status.get("exit_code"),
             "started_at": status.get("started_at"),
@@ -119,16 +141,13 @@ class EngineBackgroundMixin:
             public.update(
                 {
                     "task_id": internal_id,
-                    "command": status.get("command"),
-                    "log_path": status.get("log_path"),
-                    "heartbeat_at": status.get("heartbeat_at"),
-                    "extra": status.get("extra"),
+                    "owner": status.get("owner"),
                 }
             )
         return {
             key: value
             for key, value in public.items()
-            if value is not None or key in {"pid", "pgid", "exit_code", "finished_at"}
+            if value is not None or key in {"exit_code", "finished_at"}
         }
 
     async def stop_background_task(
@@ -138,22 +157,29 @@ class EngineBackgroundMixin:
         *,
         debug: bool = False,
     ) -> dict[str, Any] | None:
+        """Stop one task and report exactly what was confirmed.
+
+        `ok=False` is a real outcome, not an error to paper over: the previous
+        implementation forced a terminal state on timeout and told everyone the
+        task had stopped while the process was still running.
+        """
         manager = self._get_bg_manager(session_id)
         if manager is None:
             return None
-        internal_id = self._resolve_background_task_id(session_id, task_id)
-        if internal_id is None:
+        internal_id = task_id.strip()
+        if not internal_id:
             return None
-        task = manager.get_status(internal_id)
-        if task is None:
+        result = await manager.stop(internal_id)
+        if result.get("reason") == "not_found":
             return None
-        message = await manager.stop(internal_id)
-        status = manager.get_status(internal_id)
+        task = result.get("task")
         return {
-            "message": message,
+            "ok": bool(result.get("ok")),
+            "message": result.get("message"),
+            "reason": result.get("reason"),
             "task": (
-                self._public_background_task(session_id, dict(status), debug=debug)
-                if status is not None
+                self._public_background_task(session_id, dict(task), debug=debug)
+                if isinstance(task, dict)
                 else None
             ),
         }
@@ -163,10 +189,4 @@ class EngineBackgroundMixin:
         manager = self._get_bg_manager(session_id)
         if manager is None:
             return
-        task_ids = [
-            str(task.get("id") or task.get("task_id") or "").strip()
-            for task in manager.list_tasks()
-        ]
-        await asyncio.gather(
-            *(manager.stop(task_id) for task_id in task_ids if task_id),
-        )
+        await manager.stop_all()

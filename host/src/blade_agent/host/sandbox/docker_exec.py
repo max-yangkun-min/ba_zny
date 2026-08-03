@@ -27,7 +27,7 @@ from ._docker_stats import docker_operation_source, record_docker_client_call
 from .docker_bg import (
     BACKGROUND_MOUNT_PATH,
     HEARTBEAT_FILE,
-    WRAPPER_CONTAINER_PATH,
+    FG_WRAPPER_CONTAINER_PATH,
 )
 from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
 from .protocol import SandboxExecChunk
@@ -353,7 +353,7 @@ class DockerExecMixin:
                 'ppid=$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null); '
                 '[ "$ppid" = 0 ] || continue; '
                 'cmdline="/proc/$pid/cmdline"; '
-                'grep -aqF "_bg_wrapper.sh" "$cmdline" 2>/dev/null || continue; '
+                'grep -aqF "_fg_wrapper.sh" "$cmdline" 2>/dev/null || continue; '
                 'grep -aqF "$1" "$cmdline" 2>/dev/null || continue; '
                 'kill -TERM "$pid" 2>/dev/null && exit 0; '
                 'done; exit 1'
@@ -489,7 +489,7 @@ class DockerExecMixin:
         assert container.client is not None, "Container has no Docker client"
         api = container.client.api
         exec_command = [
-            WRAPPER_CONTAINER_PATH,
+            FG_WRAPPER_CONTAINER_PATH,
             execution.execution_id,
             workdir,
             "-c",

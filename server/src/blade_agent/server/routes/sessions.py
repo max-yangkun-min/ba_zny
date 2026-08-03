@@ -1612,14 +1612,14 @@ def update_session_memory(
 
 
 @router.get("/{session_id}/background-tasks")
-def list_background_tasks(
+async def list_background_tasks(
     session_id: str,
     debug: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    return engine.list_background_tasks(session_id, debug=debug)
+    return await engine.list_background_tasks(session_id, debug=debug)
 
 
 @router.get("/{session_id}/skill-stats")
@@ -1644,7 +1644,7 @@ async def list_session_skills(
 
 
 @router.get("/{session_id}/background-tasks/{task_id}")
-def get_background_task(
+async def get_background_task(
     session_id: str,
     task_id: str,
     tail: int = 100,
@@ -1657,7 +1657,7 @@ def get_background_task(
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    task = engine.get_background_task_output(
+    task = await engine.get_background_task_output(
         session_id, task_id, tail=tail, debug=debug
     )
     if not task:

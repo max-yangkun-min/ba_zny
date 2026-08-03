@@ -5,8 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from blade_agent.host.execution.bg_state import Probe
 from blade_agent.host.sandbox.docker import DockerSandboxProvider
-from blade_agent.host.sandbox.docker_bg import BgStreamState, read_last_active
+from blade_agent.host.sandbox.docker_bg import (
+    BG_WRAPPER_CONTAINER_PATH,
+    read_last_active,
+)
+
+NONCE = "c" * 32
 
 
 @pytest.mark.asyncio
@@ -21,6 +27,7 @@ async def test_background_exec_uses_current_session_workdir(
         session_id="session-bg-workdir",
     )
     exec_create_calls: list[dict] = []
+    exec_start_calls: list[dict] = []
 
     class FakeApi:
         def exec_create(self, container_id: str, **kwargs):
@@ -28,12 +35,8 @@ async def test_background_exec_uses_current_session_workdir(
             return {"Id": "exec-bg-workdir"}
 
         def exec_start(self, exec_id: str, **kwargs):
-            del exec_id, kwargs
-            return iter(())
-
-        def exec_inspect(self, exec_id: str):
-            del exec_id
-            return {"Running": False, "ExitCode": 0}
+            exec_start_calls.append({"exec_id": exec_id, **kwargs})
+            return None
 
     container = SimpleNamespace(
         id="container-bg-workdir",
@@ -45,14 +48,26 @@ async def test_background_exec_uses_current_session_workdir(
 
     monkeypatch.setattr(provider, "_ensure_container", fake_ensure_container)
 
-    await provider.start_background("bg-workdir", "echo ok", cwd=".")
-    provider._bg_streams["bg-workdir"]._reader_thread.join(timeout=1)
+    await provider.start_background(
+        "bg-workdir", "echo ok", cwd=".", run_nonce=NONCE
+    )
 
     assert exec_create_calls[0]["workdir"] == provider.CONTAINER_SESSION_DIR
+    # setsid makes the wrapper the process-group leader, and both the id and the
+    # nonce must be on the command line so identity checks can find them later.
+    assert exec_create_calls[0]["cmd"] == [
+        "setsid",
+        BG_WRAPPER_CONTAINER_PATH,
+        "bg-workdir",
+        NONCE,
+        ".",
+    ]
+    # Detached: the host keeps no stream and no reader thread.
+    assert exec_start_calls[0]["detach"] is True
 
 
 @pytest.mark.asyncio
-async def test_background_control_execs_use_current_session_workdir(
+async def test_identity_probe_uses_current_session_workdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -60,7 +75,78 @@ async def test_background_control_execs_use_current_session_workdir(
     provider = DockerSandboxProvider(
         root=workspace,
         image="blade-sandbox:default",
-        session_id="session-bg-stop-workdir",
+        session_id="session-bg-probe",
+    )
+    exec_calls: list[dict] = []
+
+    def exec_run(**kwargs):
+        exec_calls.append(kwargs)
+        return 0, f"123\tsh /var/blade/_bg_wrapper.sh bg-1 {NONCE} .\n".encode()
+
+    provider._containers["default"] = SimpleNamespace(exec_run=exec_run)
+
+    result = await provider.probe_background_identities({123: f"bg-1 {NONCE}"})
+
+    assert result == {123: Probe.MATCH}
+    assert exec_calls[0]["workdir"] == provider.CONTAINER_SESSION_DIR
+
+
+@pytest.mark.asyncio
+async def test_identity_probe_reports_mismatch_for_recycled_pid(
+    tmp_path: Path,
+) -> None:
+    """PID reuse must not look like our task."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-bg-recycle",
+    )
+
+    def exec_run(**kwargs):
+        del kwargs
+        return 0, b"123\t/usr/bin/some-unrelated-process\n"
+
+    provider._containers["default"] = SimpleNamespace(exec_run=exec_run)
+
+    assert await provider.probe_background_identities({123: f"bg-1 {NONCE}"}) == {
+        123: Probe.MISMATCH
+    }
+
+
+@pytest.mark.asyncio
+async def test_identity_probe_reports_unknown_when_exec_fails(
+    tmp_path: Path,
+) -> None:
+    """A Docker outage is not evidence that the process is gone."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-bg-unknown",
+    )
+
+    def exec_run(**kwargs):
+        del kwargs
+        raise RuntimeError("docker unreachable")
+
+    provider._containers["default"] = SimpleNamespace(exec_run=exec_run)
+
+    assert await provider.probe_background_identities({123: f"bg-1 {NONCE}"}) == {
+        123: Probe.UNKNOWN
+    }
+
+
+@pytest.mark.asyncio
+async def test_signal_group_uses_current_session_workdir(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-bg-signal",
     )
     exec_calls: list[dict] = []
 
@@ -68,30 +154,12 @@ async def test_background_control_execs_use_current_session_workdir(
         exec_calls.append(kwargs)
         return 0, b""
 
-    container = SimpleNamespace(exec_run=exec_run)
+    provider._containers["default"] = SimpleNamespace(exec_run=exec_run)
 
-    async def fake_require_container(_sandbox_type: str):
-        return container
+    assert await provider.signal_background_group(123, sig="TERM") is True
 
-    async def no_sleep(_delay: float) -> None:
-        return None
-
-    monkeypatch.setattr(provider, "_require_container", fake_require_container)
-    monkeypatch.setattr("blade_agent.host.sandbox.docker_bg.asyncio.sleep", no_sleep)
-    pgid_path = provider._background_pgid_path("bg-stop-workdir")
-    pgid_path.parent.mkdir(parents=True, exist_ok=True)
-    pgid_path.write_text("123")
-    provider._bg_streams["bg-stop-workdir"] = BgStreamState(
-        bg_id="bg-stop-workdir",
-        command="sleep 300",
-    )
-
-    await provider.stop_background("bg-stop-workdir")
-
-    assert [call["cmd"][1] for call in exec_calls] == ["-TERM", "-0", "-9"]
-    assert all(
-        call["workdir"] == provider.CONTAINER_SESSION_DIR for call in exec_calls
-    )
+    assert exec_calls[0]["cmd"] == ["kill", "-TERM", "--", "-123"]
+    assert exec_calls[0]["workdir"] == provider.CONTAINER_SESSION_DIR
 
 
 @pytest.mark.asyncio

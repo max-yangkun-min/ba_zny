@@ -21,7 +21,11 @@ from ._docker_persistent import (
 )
 from ._docker_browserd import BROWSERD_PORT
 from .container_spec import build_sandbox_container_spec
-from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
+from .docker_bg import (
+    BACKGROUND_MOUNT_PATH,
+    BG_WRAPPER_CONTAINER_PATH,
+    SUPERVISOR_CONTAINER_PATH,
+)
 from .docker_runtime import resolve_host_bind_path
 
 if TYPE_CHECKING:
@@ -100,6 +104,12 @@ class DockerContainerCreateMixin:
                     running_in_container=running_in_container,
                 )
             ): {"bind": SUPERVISOR_CONTAINER_PATH, "mode": "ro"},
+            str(
+                self._bg_wrapper_mount_source(
+                    current_mounts=current_mounts,
+                    running_in_container=running_in_container,
+                )
+            ): {"bind": BG_WRAPPER_CONTAINER_PATH, "mode": "ro"},
             str(builtin_skills_source): {"bind": GLOBAL_SKILLS_DIR, "mode": "ro"},
         }
         if self._user_home_host_path is None:

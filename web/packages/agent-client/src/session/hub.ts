@@ -4,12 +4,32 @@ import type { RawEvent } from "../shared/projection"
 import { AgentSession, type SessionRuntime } from "./agent-session"
 import type { ConnectionStatus } from "./state"
 
+const BACKGROUND_STATUSES = [
+  "starting",
+  "running",
+  "cancelling",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "lost",
+] as const
+
+type BackgroundStatus = (typeof BACKGROUND_STATUSES)[number]
+
+/** Keep an unknown status honest instead of guessing success. */
+function normalizeBackgroundStatus(value: unknown): BackgroundStatus {
+  return (BACKGROUND_STATUSES as readonly string[]).includes(value as string)
+    ? (value as BackgroundStatus)
+    : "running"
+}
+
 type BackgroundTaskEvent = {
   id?: string
   task_id?: string
   command?: string
   description?: string
   status?: string
+  failure_reason?: string | null
   exit_code?: number | null
   elapsed_seconds?: number
   output_lines_count?: number
@@ -312,7 +332,12 @@ export class SessionHub {
               id: taskId,
               command: typeof task.command === "string" ? task.command : "",
               description: typeof task.description === "string" ? task.description : undefined,
-              status: task.status === "running" || task.status === "failed" ? task.status : "done",
+              // Pass the server's status through unchanged. Collapsing it here
+              // made subscribers see a successful-looking "done" for tasks the
+              // REST API correctly reported as cancelled or lost.
+              status: normalizeBackgroundStatus(task.status),
+              failureReason:
+                typeof task.failure_reason === "string" ? task.failure_reason : undefined,
               exitCode:
                 typeof task.exit_code === "number" || task.exit_code === null
                   ? task.exit_code

@@ -1203,7 +1203,9 @@ async def test_agent_loop_waits_for_background_follow_up_before_returning() -> N
             loop_name="root",
             cwd="/tmp/workspace",
             event_handler=recorder,
-            drain_background_tasks=bg_manager.drain_completed,
+            take_background_notifications=bg_manager.take,
+            confirm_background_notified=bg_manager.confirm,
+            wait_for_background_completion=bg_manager.wait_for_completion,
         ),
         on_entry=entries.append,
         event_handler=recorder,
@@ -1250,7 +1252,7 @@ async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_r
             session_id="session-1",
             loop_name="root",
             cwd="/tmp/workspace",
-            drain_background_tasks=_drain_background_tasks,
+            take_background_notifications=_drain_background_tasks,
         ),
         on_entry=entries.append,
     )
@@ -1775,7 +1777,7 @@ async def test_agent_loop_injects_background_completion_reminder_before_next_tur
             loop_name="root",
             cwd="/tmp/workspace",
             event_handler=recorder,
-            drain_background_tasks=_drain_background_tasks,
+            take_background_notifications=_drain_background_tasks,
         ),
     )
 

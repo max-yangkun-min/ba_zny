@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from ..container_paths import container_workspace_path
 from ._docker_file_daemon import DAEMON_MOUNT_PATH
 from ._docker_agent_home import GLOBAL_SKILLS_DIR
-from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
+from .docker_bg import (
+    BACKGROUND_MOUNT_PATH,
+    BG_WRAPPER_CONTAINER_PATH,
+    SUPERVISOR_CONTAINER_PATH,
+)
 from .docker_runtime import (
     current_container_id,
     load_current_container_mounts,
@@ -118,6 +122,12 @@ def expected_persistent_mount_sources(
         GLOBAL_SKILLS_DIR: str(builtin_skills_source),
         SUPERVISOR_CONTAINER_PATH: str(
             provider._supervisor_mount_source(
+                current_mounts=current_mounts,
+                running_in_container=running_in_container,
+            )
+        ),
+        BG_WRAPPER_CONTAINER_PATH: str(
+            provider._bg_wrapper_mount_source(
                 current_mounts=current_mounts,
                 running_in_container=running_in_container,
             )

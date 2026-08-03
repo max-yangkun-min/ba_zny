@@ -211,8 +211,11 @@ async def test_general_chat_fork_inherits_solution_and_background_tools(
     root_tool_names = {tool.name for tool in root_registry.list_tools()}
     assert {"fork:Agent", "bash:BgBash"} <= root_tool_names
 
-    def drain_background_tasks() -> list[dict[str, Any]]:
+    def take_background_notifications() -> list[dict[str, Any]]:
         return []
+
+    def confirm_background_notified(_task_id: str) -> None:
+        return None
 
     def on_background_task_completed(
         _session_id: str,
@@ -230,7 +233,8 @@ async def test_general_chat_fork_inherits_solution_and_background_tools(
             mode="executing",
             max_turns=3,
             tool_registry=root_registry,
-            drain_background_tasks=drain_background_tasks,
+            take_background_notifications=take_background_notifications,
+            confirm_background_notified=confirm_background_notified,
             on_background_task_completed=on_background_task_completed,
         ),
     )
@@ -242,7 +246,8 @@ async def test_general_chat_fork_inherits_solution_and_background_tools(
     assert "BgBash" in child_tool_names
     assert "Agent" not in child_tool_names
     child_context = captured["context"]
-    assert child_context.drain_background_tasks is drain_background_tasks
+    assert child_context.take_background_notifications is take_background_notifications
+    assert child_context.confirm_background_notified is confirm_background_notified
     assert child_context.on_background_task_completed is on_background_task_completed
 
 
@@ -1142,27 +1147,41 @@ async def test_engine_background_completion_triggers_chat_when_idle(
     monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_finalize)
     monkeypatch.setattr(engine, "finalize_pending_memory_extraction", _noop_finalize)
 
-    engine._on_background_task_completed(
-        session_id,
-        {
-            "id": "task-1",
-            "task_id": "task-1",
-            "status": "done",
-            "exit_code": 0,
-            "command": "sleep 20",
-            "description": "长任务",
-        },
+    # The wake path deliberately reads the pending list from the registry and
+    # marks it delivered, rather than composing its own message from the
+    # callback payload. Two independent producers meant one completion produced
+    # two notifications in the history.
+    marked: list[str] = []
+    monkeypatch.setattr(
+        engine,
+        "_get_bg_manager",
+        lambda _sid: SimpleNamespace(
+            take_agent_notifications=lambda: [
+                {
+                    "id": "task-1",
+                    "status": "succeeded",
+                    "exit_code": 0,
+                    "description": "长任务",
+                    "command": "sleep 20",
+                }
+            ],
+            mark_notified=marked.append,
+        ),
     )
+
+    engine._on_background_task_completed(session_id, {"id": "task-1"})
 
     await asyncio.sleep(0)
 
-    assert calls == [
-        (
-            session_id,
-            "<system-notification>后台任务 task-1 已完成，状态 done，退出码 0。任务：长任务</system-notification>",
-            handler,
-        )
-    ]
+    assert len(calls) == 1
+    called_session, message, called_handler = calls[0]
+    assert called_session == session_id
+    assert called_handler is handler
+    assert "task-1" in message
+    assert "长任务" in message
+    assert "succeeded" in message
+    # Marked delivered here, so the agent loop will not append it a second time.
+    assert marked == ["task-1"]
 
 
 @pytest.mark.asyncio
@@ -1209,16 +1228,18 @@ async def test_engine_background_completion_respects_memory_review_gate(
     monkeypatch.setattr(
         engine, "finalize_pending_memory_extraction", fake_finalize_memory
     )
-
-    engine._on_background_task_completed(
-        session_id,
-        {
-            "id": "task-1",
-            "task_id": "task-1",
-            "status": "done",
-            "command": "sleep 20",
-        },
+    monkeypatch.setattr(
+        engine,
+        "_get_bg_manager",
+        lambda _sid: SimpleNamespace(
+            take_agent_notifications=lambda: [
+                {"id": "task-1", "status": "succeeded", "command": "sleep 20"}
+            ],
+            mark_notified=lambda _task_id: None,
+        ),
     )
+
+    engine._on_background_task_completed(session_id, {"id": "task-1"})
 
     await engine._background_wakeup_tasks[session_id]
 

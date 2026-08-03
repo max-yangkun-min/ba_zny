@@ -175,7 +175,12 @@ class SocketBridge(EventHandler):
         self._on_background_started = on_background_started
         self._on_background_completed = on_background_completed
         self.chat_started = False
-        self.chat_ended = False
+        # Which run's `chat:end` we have already forwarded. A plain boolean
+        # latched forever, so when a background completion reused this handler
+        # to start a second run, that run's `chat:end` was dropped and the UI
+        # stayed stuck on "running".
+        self._ended_chat_run_id: str | None = None
+        self._ended_without_run_id = False
         self.last_chat_end_payload: dict[str, Any] | None = None
         self._agent_board_file_op_offsets: dict[str, int] = {}
         self._agent_board_tool_call_arguments: dict[str, list[str]] = {}
@@ -197,8 +202,37 @@ class SocketBridge(EventHandler):
             return self._session_shared
         return self._is_session_shared(self.session_id)
 
+    @property
+    def chat_ended(self) -> bool:
+        """Whether the most recent run has ended.
+
+        Kept as a property so existing readers do not change; the underlying
+        state is now per-run rather than a one-way latch.
+        """
+        return self._ended_chat_run_id is not None or self._ended_without_run_id
+
+    def _already_ended(self, event: Event) -> bool:
+        run_id = str(event.payload.get("chat_run_id") or "").strip()
+        if run_id:
+            return self._ended_chat_run_id == run_id
+        # No run id: fall back to the old single-shot guard rather than
+        # forwarding an unbounded number of terminal events.
+        return self._ended_without_run_id
+
+    def _mark_chat_ended(self, event: Event) -> None:
+        run_id = str(event.payload.get("chat_run_id") or "").strip()
+        if run_id:
+            self._ended_chat_run_id = run_id
+            self._ended_without_run_id = False
+        else:
+            self._ended_without_run_id = True
+
+    def _reset_chat_end_guard(self) -> None:
+        self._ended_chat_run_id = None
+        self._ended_without_run_id = False
+
     def on_event(self, event: Event) -> None:
-        if event.type == "chat:end" and self.chat_ended:
+        if event.type == "chat:end" and self._already_ended(event):
             return
         session_id = event.session_id or self.session_id
         observe_chat_event(event.type, session_id, event.payload)
@@ -216,8 +250,11 @@ class SocketBridge(EventHandler):
             return
         if event.type == "chat:start":
             self.chat_started = True
+            # A new run reopens the gate: this handler is reused across runs
+            # when a background completion wakes the session.
+            self._reset_chat_end_guard()
         elif event.type == "chat:end":
-            self.chat_ended = True
+            self._mark_chat_ended(event)
             self.last_chat_end_payload = {
                 **event.payload,
                 "session_id": event.session_id or self.session_id,

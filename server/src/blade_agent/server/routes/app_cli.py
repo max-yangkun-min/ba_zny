@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -657,11 +658,15 @@ async def _ensure_cli_update_is_idle(engine: Any, session_id: str) -> None:
     if task is not None and not task.done():
         raise HTTPException(409, "Application CLI cannot be updated during an active chat")
     checker = getattr(engine._execution_runtime, "has_running_backgrounds", None)
-    if callable(checker) and checker(session_id):
-        raise HTTPException(
-            409,
-            "Application CLI cannot be updated while background commands are running",
-        )
+    if callable(checker):
+        result = checker(session_id)
+        if inspect.isawaitable(result):
+            result = await result
+        if result:
+            raise HTTPException(
+                409,
+                "Application CLI cannot be updated while background commands are running",
+            )
     if referenced_app_cli_generations(engine, session_id):
         raise HTTPException(
             409,

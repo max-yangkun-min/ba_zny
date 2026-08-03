@@ -5,17 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
-    "BackgroundManager",
+    "BgTaskRegistry",
     "LocalExecutionRuntime",
     "SessionExecutionRuntime",
 ]
 
 
 def __getattr__(name: str) -> Any:
-    if name == "BackgroundManager":
-        from .background import BackgroundManager
+    if name == "BgTaskRegistry":
+        from .bg_registry import BgTaskRegistry
 
-        return BackgroundManager
+        return BgTaskRegistry
     if name == "LocalExecutionRuntime":
         from .local import LocalExecutionRuntime
 

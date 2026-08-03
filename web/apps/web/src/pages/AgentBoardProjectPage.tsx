@@ -3293,7 +3293,9 @@ export function ServicePanel({ projectId }: { projectId: string }) {
     const title = storeSession?.intent && storeSession.intent !== typeLabel
       ? storeSession.intent
       : fs.label || typeLabel || "对话"
-    const runningTasks = tasks.filter((t) => t.status === "running" || t.status === "done" || t.status === "succeeded")
+    // Ports belong to tasks that got far enough to bind one; a task that was
+    // cancelled or lost may still be holding it, so include those too.
+    const runningTasks = tasks.filter((t) => t.status !== "failed")
     return ports.flatMap((port) => {
       const matchedTask = runningTasks.find((t) => t.command?.includes(String(port.container_port)))
       if (!matchedTask) return []

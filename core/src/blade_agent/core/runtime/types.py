@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
@@ -70,7 +70,15 @@ class ToolCallContext:
     multimodal_policy: Any | None = None
     persist_entry: Callable[[str, Entry], str] | None = None
     turn_id_factory: Callable[[int], str] | None = None
-    drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
+    # Peek at finished background tasks the agent has not been told about.
+    # Peeking must not consume: the task is only marked once the reminder is
+    # durably in the conversation, which is what makes delivery at-least-once.
+    take_background_notifications: Callable[[], list[dict[str, Any]]] | None = None
+    confirm_background_notified: Callable[[str], None] | None = None
+    #: Briefly await a completion so the agent can react in the same run
+    #: instead of paying for a whole new one. Returning False just means
+    #: "nothing yet".
+    wait_for_background_completion: Callable[[], Awaitable[bool]] | None = None
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
     drain_pending_user_messages: Callable[[], list[str]] | None = None
     model: str | None = None

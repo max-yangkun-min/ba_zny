@@ -1,44 +1,36 @@
-import { sessionsApi, useBackgroundStore } from "@/agent"
-import { useQuery } from "@tanstack/react-query"
+import { sessionsApi, useBackgroundStore, useBackgroundTasks } from "@/agent"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, SquareTerminal } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"
 
-const EMPTY_TASKS: Array<{
-  id: string
-  command: string
-  status: "running" | "done" | "failed"
-  exit_code?: number | null
-  elapsed_seconds: number
-  output_lines_count?: number
-  output?: string
-}> = []
+const RUNNING_STATUSES = new Set(["starting", "running", "cancelling"])
 
 export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
-  const tasks = useBackgroundStore((s) => s.tasks[sessionId] ?? EMPTY_TASKS)
+  const queryClient = useQueryClient()
+  const { data: tasks, loading, error: fetchError } = useBackgroundTasks(sessionId)
   const selectedTaskId = useBackgroundStore((s) => s.selectedTaskId[sessionId] ?? null)
-  const setTasks = useBackgroundStore((s) => s.setTasks)
-  const upsertTask = useBackgroundStore((s) => s.upsertTask)
   const selectTask = useBackgroundStore((s) => s.selectTask)
-  const { isLoading: loading, error: fetchError } = useQuery({
-    queryKey: ["background-tasks", sessionId],
-    queryFn: ({ signal }) =>
-      sessionsApi.listBackgroundTasks(sessionId, { signal }).then((items) => {
-        setTasks(sessionId, items)
-        return items
-      }),
-  })
 
   const activeTask = tasks.find((task) => task.id === selectedTaskId) ?? tasks[0] ?? null
   const activeTaskId = activeTask?.id ?? null
 
-  useQuery({
+  // Detail (with output) is its own query rather than being merged back into
+  // the list cache — one server-owned cache per endpoint, no local mirroring.
+  const { data: activeDetail } = useQuery({
     queryKey: ["background-task-detail", sessionId, activeTaskId],
     queryFn: ({ signal }) =>
-      sessionsApi.getBackgroundTask(sessionId, activeTaskId!, 100, { signal }).then((task) => {
-        upsertTask(sessionId, task)
-        return task
-      }),
+      sessionsApi.getBackgroundTask(sessionId, activeTaskId!, 100, { signal }),
     enabled: activeTaskId != null,
+  })
+
+  const stopTask = useMutation({
+    mutationFn: (taskId: string) => sessionsApi.stopBackgroundTask(sessionId, taskId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["background-tasks", sessionId] })
+      void queryClient.invalidateQueries({
+        queryKey: ["background-task-detail", sessionId, activeTaskId],
+      })
+    },
   })
 
   if (loading && tasks.length === 0) {
@@ -56,6 +48,8 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
       </div>
     )
   }
+
+  const detail = activeDetail?.id === activeTaskId ? activeDetail : null
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -98,22 +92,24 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
                   {activeTask.command}
                 </pre>
               </div>
-              <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                 <StatusBadge status={activeTask.status} />
+                {activeTask.failure_reason && <span>原因：{activeTask.failure_reason}</span>}
+                {activeTask.status === "lost" && <span>进程可能仍在运行</span>}
                 <span>耗时：{activeTask.elapsed_seconds}s</span>
-                {activeTask.status === "running" && (
+                {RUNNING_STATUSES.has(activeTask.status) && (
                   <button
                     type="button"
-                    onClick={async () => {
-                      const result = await sessionsApi.stopBackgroundTask(sessionId, activeTask.id)
-                      if (result.task) {
-                        upsertTask(sessionId, result.task)
-                      }
-                    }}
-                    className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))]"
+                    disabled={stopTask.isPending}
+                    onClick={() => stopTask.mutate(activeTask.id)}
+                    className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))] disabled:opacity-50"
                   >
-                    停止
+                    {stopTask.isPending ? "停止中" : "停止"}
                   </button>
+                )}
+                {/* Stop can legitimately fail; saying so beats silently pretending it worked. */}
+                {stopTask.data && stopTask.data.ok === false && (
+                  <span className="text-[hsl(var(--destructive))]">{stopTask.data.message}</span>
                 )}
               </div>
               <div>
@@ -121,7 +117,7 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
                   输出
                 </div>
                 <pre className="mt-1 min-h-48 overflow-x-auto whitespace-pre-wrap rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs text-[hsl(var(--foreground))]">
-                  {activeTask.output || "暂无输出"}
+                  {detail?.output || "暂无输出"}
                 </pre>
               </div>
             </div>

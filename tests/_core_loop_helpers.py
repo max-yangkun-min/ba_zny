@@ -202,23 +202,35 @@ def _context(event_handler: _EventRecorder | None = None) -> ToolCallContext:
 
 
 class _BackgroundFollowUpManager:
+    """Fake delivery side with the real two-step semantics.
+
+    `take` peeks and `confirm` marks. Nothing is consumed by peeking, so a test
+    that forgets to confirm sees the notification again — which is exactly the
+    at-least-once behaviour the production registry has.
+    """
+
     def __init__(self, completed_tasks: list[dict[str, Any]]) -> None:
         self._completed_tasks = list(completed_tasks)
         self._pending: list[dict[str, Any]] = []
-        self._running = True
         self.wait_calls = 0
+        self.confirmed: list[str] = []
 
-    def drain_completed(self) -> list[dict[str, Any]]:
-        completed = list(self._pending)
-        self._pending.clear()
-        return completed
+    def take(self) -> list[dict[str, Any]]:
+        return [
+            task
+            for task in self._pending
+            if str(task.get("task_id") or task.get("id") or "") not in self.confirmed
+        ]
 
-    def has_running(self) -> bool:
-        return self._running
+    def confirm(self, task_id: str) -> None:
+        self.confirmed.append(task_id)
 
-    async def wait_for_completion(self, *, timeout: float | None = None) -> bool:
-        del timeout
+    async def wait_for_completion(self) -> bool:
+        # Mirrors the registry: once nothing is left running, waiting is a
+        # no-op rather than a repeated stall on every later turn.
+        if not self._completed_tasks:
+            return False
         self.wait_calls += 1
-        self._running = False
         self._pending = list(self._completed_tasks)
-        return True
+        self._completed_tasks = []
+        return bool(self._pending)

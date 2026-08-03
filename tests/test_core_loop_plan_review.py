@@ -9,6 +9,7 @@ import pytest
 from blade_agent.core.hooks import HookResult, HookRunner
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from tests._core_loop_helpers import _BackgroundFollowUpManager
 
 
 # ---------------------------------------------------------------------------
@@ -115,29 +116,6 @@ class _StopDenyOnceHookRunner(HookRunner):
         if self.calls == 1:
             return HookResult(decision="deny", reason=self._reason)
         return HookResult()
-
-
-class _BackgroundFollowUpManager:
-    def __init__(self, completed_tasks: list[dict[str, Any]]) -> None:
-        self._completed_tasks = list(completed_tasks)
-        self._pending: list[dict[str, Any]] = []
-        self._running = True
-        self.wait_calls = 0
-
-    def drain_completed(self) -> list[dict[str, Any]]:
-        completed = list(self._pending)
-        self._pending.clear()
-        return completed
-
-    def has_running(self) -> bool:
-        return self._running
-
-    async def wait_for_completion(self, *, timeout: float | None = None) -> bool:
-        del timeout
-        self.wait_calls += 1
-        self._running = False
-        self._pending = list(self._completed_tasks)
-        return True
 
 
 def _context() -> ToolCallContext:
@@ -267,7 +245,9 @@ async def test_agent_loop_schedules_plan_review_before_background_follow_up_cont
             session_id="session-1",
             loop_name="root",
             cwd="/tmp/workspace",
-            drain_background_tasks=bg_manager.drain_completed,
+            take_background_notifications=bg_manager.take,
+            confirm_background_notified=bg_manager.confirm,
+            wait_for_background_completion=bg_manager.wait_for_completion,
         ),
         plan_progress_tracker=tracker,
         max_turns=2,

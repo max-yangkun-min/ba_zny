@@ -28,7 +28,12 @@ from blade_agent.host.sandbox._background_ids import validate_background_id
 from ..sandbox import DEFAULT_MAX_PIPE_CAPTURE_BYTES, Sandbox, SandboxProvider
 from ..tool_host.file_ops import scrub_host_path
 
-from .sandbox_bg import SandboxBgTracker
+from .bg_registry import (
+    COMPLETION_WAIT_SECONDS,
+    BackgroundLimitExceeded,
+    BgTaskRegistry,
+)
+from .bg_state import StopReason
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +79,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 "Docker sandbox provider is required for production execution; "
                 "local execution fallback has been removed."
             )
-        self._sandbox_background_manager = SandboxBgTracker(self._sandbox, emit_event=None)
+        self._sandbox_background_manager = BgTaskRegistry(self._sandbox.provider)
         self._background_manager = _RuntimeBackgroundManager(self)
 
     @property
@@ -86,7 +91,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         return self._sandbox
 
     @property
-    def background_manager(self) -> SandboxBgTracker:
+    def background_manager(self) -> _RuntimeBackgroundManager:
         return self._background_manager
 
     def rebind_workspace(self, root: Path, workspace_path: str) -> None:
@@ -103,17 +108,27 @@ class LocalExecutionRuntime(ExecutionRuntime):
         """Return the path visible to commands in this session runtime."""
         return self._container_path(host_path)
 
-    def background_manager_for_session(self, session_id: str) -> SandboxBgTracker:
+    def background_manager_for_session(self, session_id: str) -> _RuntimeBackgroundManager:
         del session_id
         return self._background_manager
 
     def drop_session(self, session_id: str) -> None:
         del session_id
-        self._background_manager.stop_all()
 
     async def drop_session_async(self, session_id: str) -> None:
-        del session_id
-        await self.stop_all_backgrounds()
+        unconfirmed = await self.stop_all_backgrounds()
+        if unconfirmed:
+            # Do not silently drop these. Their control directories still hold
+            # the identity and stop request needed to recognise the process, and
+            # they are deliberately left on disk rather than deleted with the
+            # session.
+            logger.warning(
+                "session %s dropped with %d background task(s) whose stop was not "
+                "confirmed; control state retained: %s",
+                session_id,
+                len(unconfirmed),
+                [item.get("reason") for item in unconfirmed],
+            )
         await self._sandbox.stop()
 
     async def _restore_host_workspace_ownership(self) -> None:
@@ -185,6 +200,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        owner: str | None = None,
         env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
@@ -197,23 +213,60 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 raise ValueError(f"invalid task_id: {exc}") from exc
         else:
             bg_id = self._next_bg_id()
-        await self._sandbox.start_background(bg_id, command, cwd=cwd, env=env)
-        self._sandbox_background_manager.register(
+
+        # Budgets are a platform invariant; which task to stop is the agent's call.
+        # Checked twice on purpose: the count and the launch are not atomic, so
+        # two sessions sharing one container could both pass a pre-check. The
+        # second check runs once this task's control directory exists, which is
+        # what makes it visible to everyone else's count.
+        await self._sandbox_background_manager.check_admission()
+
+        await self._sandbox.start_background(
             bg_id,
             command,
-            description,
-            on_complete=on_complete,
+            cwd=cwd,
+            run_nonce=uuid.uuid4().hex,
+            description=description,
+            owner=owner,
+            env=env,
         )
+        # The registry poller is what notices completion, but the callback is
+        # still the only immediate path to `bg:tasks_completed` and the agent
+        # wake-up. A task that outlives its parent run — the user stops the
+        # foreground chat, the command keeps going — has nothing else to
+        # announce it until the next unrelated interaction.
+        if on_complete is not None:
+            self._sandbox_background_manager.watch(bg_id, on_complete)
+        self._sandbox_background_manager.register(bg_id)
+        try:
+            await self._sandbox_background_manager.check_admission(exclude=bg_id)
+        except BackgroundLimitExceeded:
+            # Lost the race. Roll this one back rather than let the container
+            # quietly exceed the limit it is supposed to enforce.
+            await self._sandbox_background_manager.stop(
+                bg_id, reason=StopReason.SESSION_TEARDOWN
+            )
+            raise
         return bg_id
 
     async def get_background_status(self, task_id: str) -> dict[str, Any] | None:
-        return self._background_manager.get_status(task_id)
+        return await self._sandbox_background_manager.get_status(task_id)
 
     async def stop_background(self, task_id: str) -> str:
-        return await self._background_manager.stop(task_id)
+        result = await self._sandbox_background_manager.stop(task_id)
+        return str(result.get("message") or "")
 
-    async def stop_all_backgrounds(self) -> None:
-        await self._sandbox_background_manager.stop_all_async()
+    async def stop_all_backgrounds(self) -> list[dict[str, Any]]:
+        """Stop everything and report what could not be confirmed.
+
+        The caller must not treat this as fire-and-forget: session deletion
+        removes the control directory, and with it the identity and stop request
+        that are the only way to recognise a surviving process later. Anything
+        still unconfirmed is returned so deletion can keep its directory.
+        """
+        results = await self._sandbox_background_manager.stop_all()
+        await self._sandbox_background_manager.aclose()
+        return [result for result in results if not result.get("ok")]
 
     async def read_file(
         self,
@@ -531,8 +584,14 @@ class LocalExecutionRuntime(ExecutionRuntime):
 
 
 class _RuntimeBackgroundManager:
+    """Thin async facade over the registry for Engine-level callers."""
+
     def __init__(self, runtime: LocalExecutionRuntime) -> None:
         self._runtime = runtime
+
+    @property
+    def _registry(self) -> BgTaskRegistry:
+        return self._runtime._sandbox_background_manager
 
     async def run(
         self,
@@ -540,6 +599,7 @@ class _RuntimeBackgroundManager:
         *,
         cwd: str | None = None,
         description: str | None = None,
+        owner: str | None = None,
         timeout: float | None = None,
         env: dict[str, str] | None = None,
     ) -> str:
@@ -548,31 +608,44 @@ class _RuntimeBackgroundManager:
             command,
             cwd=cwd or ".",
             description=description or "",
+            owner=owner,
         )
 
-    def get_status(self, task_id: str) -> dict[str, object] | None:
-        return self._runtime._sandbox_background_manager.get_status(task_id)
+    async def get_status(self, task_id: str) -> dict[str, object] | None:
+        return await self._registry.get_status(task_id)
 
     def get_output(self, task_id: str, *, tail: int | None = None) -> str | None:
-        return self._runtime._sandbox_background_manager.get_output(task_id, tail=tail)
+        return self._registry.get_output(task_id, tail=tail)
 
-    def drain_completed(self) -> list[dict[str, object]]:
-        return self._runtime._sandbox_background_manager.drain_completed()
+    def take_agent_notifications(self) -> list[dict[str, object]]:
+        return self._registry.take_agent_notifications()
 
-    def list_tasks(self) -> list[dict[str, object]]:
-        return self._runtime._sandbox_background_manager.list_tasks()
+    def mark_notified(self, task_id: str) -> None:
+        self._registry.mark_notified(task_id)
 
-    def has_running(self) -> bool:
-        return self._runtime._sandbox_background_manager.has_running()
+    def unmark_notified(self, task_id: str) -> None:
+        self._registry.unmark_notified(task_id)
 
-    def has_completed(self) -> bool:
-        return self._runtime._sandbox_background_manager.has_completed()
+    async def list_tasks(self) -> list[dict[str, object]]:
+        return await self._registry.list_tasks()
 
-    async def stop(self, task_id: str) -> str:
-        return await self._runtime._sandbox_background_manager.stop(task_id)
+    async def has_running(self) -> bool:
+        return await self._registry.has_running()
 
-    def stop_all(self) -> None:
-        self._runtime._sandbox_background_manager.stop_all()
+    async def wait_for_completion(
+        self, *, timeout: float = COMPLETION_WAIT_SECONDS
+    ) -> bool:
+        # Must stay bounded. Passing None through here would make the registry's
+        # asyncio.wait_for unbounded, so one stuck background command would hold
+        # the whole run open and never emit chat:end.
+        return await self._registry.wait_for_completion(timeout=timeout)
 
-    async def wait_for_completion(self, *, timeout: float | None = None) -> bool:
-        return await self._runtime._sandbox_background_manager.wait_for_completion(timeout=timeout)
+    async def stop(self, task_id: str) -> dict[str, object]:
+        return await self._registry.stop(task_id)
+
+    async def stop_all(self) -> None:
+        await self._registry.stop_all(reason=StopReason.SESSION_TEARDOWN)
+
+    async def stop_owned_by(self, owner: str) -> None:
+        await self._registry.stop_owned_by(owner)
+
