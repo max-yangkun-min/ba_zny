@@ -30,11 +30,22 @@ def build_project_initial_message(
     has_include: bool = False,
     origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
     git_url: str = "",
+    template_name: str = "",
+    original_requirement: str = "",
 ) -> str:
     git_url = display_git_url(git_url)
     formatted_uploads = _format_uploaded_files(uploaded_files)
     description = (project.description or "").strip()
-    if origin == ProjectBootstrapOrigin.GIT:
+    template_name = template_name.strip()
+    original_requirement = original_requirement.strip()
+    if template_name:
+        parts = [
+            f"用户选择了“{template_name}”模板，相关代码已经复制到工作区。"
+            "请先查看工作区中的现有代码。"
+        ]
+        if original_requirement:
+            parts.append(f"用户的原始需求如下：\n{original_requirement}")
+    elif origin == ProjectBootstrapOrigin.GIT:
         parts = [
             "Git 项目已克隆完成",
             f"Git 地址：{git_url}\n工作目录：{project.workspace_path}",
@@ -46,11 +57,11 @@ def build_project_initial_message(
         ]
     else:
         parts = [description or project.name.strip()]
-    if origin != ProjectBootstrapOrigin.NEW and description:
+    if not template_name and origin != ProjectBootstrapOrigin.NEW and description:
         parts.append(description)
     if formatted_uploads:
         parts.append(f"已上传资料：\n{formatted_uploads}")
-    if has_include:
+    if has_include and not template_name:
         parts.append("已导入项目文件")
     return "\n\n".join(part for part in parts if part)
 

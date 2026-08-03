@@ -230,6 +230,8 @@ async function createAppDevProject(
     model?: string
     enable_thinking?: boolean
     member_user_ids?: string[]
+    template_name?: string
+    original_requirement?: string
   },
   files?: File[],
   importZip?: File,
@@ -243,6 +245,10 @@ async function createAppDevProject(
   }
   if (payload.member_user_ids && payload.member_user_ids.length > 0) {
     formData.append("member_user_ids", JSON.stringify(payload.member_user_ids))
+  }
+  if (payload.template_name) formData.append("template_name", payload.template_name)
+  if (payload.original_requirement) {
+    formData.append("original_requirement", payload.original_requirement)
   }
   if (files) {
     for (const file of files) {
@@ -1031,7 +1037,13 @@ export function AppDevPage() {
   })
 
   const useTemplateCreateMutation = useMutation({
-    mutationFn: async (template: FactoryTemplate) => {
+    mutationFn: async ({
+      template,
+      originalRequirement,
+    }: {
+      template: FactoryTemplate
+      originalRequirement: string
+    }) => {
       const response = await apiFetchResponse(
         `/api/app-dev/templates/${encodeURIComponent(template.id)}/download`,
       )
@@ -1045,6 +1057,8 @@ export function AppDevPage() {
         {
           description: template.tagline,
           create_mode: "blank",
+          template_name: template.title,
+          original_requirement: originalRequirement,
         },
         undefined,
         file,
@@ -1095,8 +1109,12 @@ export function AppDevPage() {
   )
 
   const openTemplateCreate = useCallback(
-    (template: FactoryTemplate) => useTemplateCreateMutation.mutate(template),
-    [useTemplateCreateMutation],
+    (template: FactoryTemplate) =>
+      useTemplateCreateMutation.mutate({
+        template,
+        originalRequirement: projectRequirement.trim(),
+      }),
+    [projectRequirement, useTemplateCreateMutation],
   )
 
   const visibleProjects = useMemo(() => {

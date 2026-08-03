@@ -291,6 +291,8 @@ async def _start_project_bootstrap(
     runtime: ProjectRuntime | None = None,
     origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
     git_url: str = "",
+    template_name: str = "",
+    original_requirement: str = "",
 ) -> str:
     selected_runtime = runtime or default_project_runtime(user_id)
 
@@ -326,6 +328,8 @@ async def _start_project_bootstrap(
         ),
         origin=origin,
         git_url=git_url,
+        template_name=template_name,
+        original_requirement=original_requirement,
     )
 
 
@@ -607,6 +611,8 @@ class CreateProjectRequest(BaseModel):
     model: str = ""
     enable_thinking: bool | None = None
     member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
+    template_name: str = ""
+    original_requirement: str = ""
 
 
 class CreateProjectFromSessionRequest(BaseModel):
@@ -838,6 +844,8 @@ async def create_project(
             if form.get("enable_thinking") is not None
             else None,
             member_user_ids=_parse_member_ids_form(form.get("member_user_ids")),
+            template_name=str(form.get("template_name") or ""),
+            original_requirement=str(form.get("original_requirement") or ""),
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
@@ -1050,6 +1058,8 @@ async def create_project(
             model=selected_model,
             enable_thinking=req.enable_thinking,
             runtime=runtime,
+            template_name=req.template_name,
+            original_requirement=req.original_requirement,
         )
     except Exception as exc:
         store.delete_for_user(project.id, user_id)

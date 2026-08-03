@@ -45,6 +45,37 @@ def test_project_initial_message_has_no_factory_private_prompt() -> None:
     assert "start-app" not in message
 
 
+def test_template_initial_message_names_template_and_points_to_workspace() -> None:
+    message = build_project_initial_message(
+        _project(description="这是模板的宣传摘要"),
+        has_include=True,
+        template_name="智能排班",
+    )
+
+    assert message == (
+        "用户选择了“智能排班”模板，相关代码已经复制到工作区。"
+        "请先查看工作区中的现有代码。"
+    )
+    assert "宣传摘要" not in message
+    assert "已导入项目文件" not in message
+
+
+def test_template_initial_message_includes_original_requirement() -> None:
+    message = build_project_initial_message(
+        _project(description="这是模板的宣传摘要"),
+        has_include=True,
+        template_name="智能排班",
+        original_requirement="做一个支持夜班规则的护士排班系统。",
+    )
+
+    assert message == (
+        "用户选择了“智能排班”模板，相关代码已经复制到工作区。"
+        "请先查看工作区中的现有代码。\n\n"
+        "用户的原始需求如下：\n"
+        "做一个支持夜班规则的护士排班系统。"
+    )
+
+
 def test_git_import_bootstrap_reports_completed_clone() -> None:
     project = _project(description="")
     git_url = "https://example.com/blade-agent.git"

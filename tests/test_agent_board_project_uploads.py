@@ -233,8 +233,17 @@ def test_create_project_route_keeps_uploaded_relative_path(
         model: str | None = None,
         enable_thinking: bool | None = None,
         runtime: object | None = None,
+        template_name: str = "",
+        original_requirement: str = "",
     ) -> str:
-        del has_include, model, enable_thinking, runtime
+        del (
+            has_include,
+            model,
+            enable_thinking,
+            runtime,
+            template_name,
+            original_requirement,
+        )
         bootstrap_uploads.extend(uploaded_files or [])
         return "bootstrap-session"
 
@@ -268,6 +277,35 @@ def test_create_project_route_keeps_uploaded_relative_path(
     assert bootstrap_uploads == ["docs/需求说明.md"]
     assert response.json()["name"] == "未命名"
     assert response.json()["workspace_path"] == "/root/projects/project-internal-id"
+
+
+def test_create_project_route_passes_template_context_to_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    bootstrap_context: list[tuple[str, str]] = []
+
+    async def fake_start(*_args, **kwargs) -> str:
+        bootstrap_context.append(
+            (kwargs["template_name"], kwargs["original_requirement"])
+        )
+        return "bootstrap-session"
+
+    monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fake_start)
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "description": "模板宣传摘要",
+            "create_mode": "blank",
+            "template_name": "智能排班",
+            "original_requirement": "做一个支持夜班规则的护士排班系统。",
+        },
+    )
+
+    assert response.status_code == 200
+    assert bootstrap_context == [("智能排班", "做一个支持夜班规则的护士排班系统。")]
 
 
 def test_create_project_rejects_reserved_directory_in_import_zip(

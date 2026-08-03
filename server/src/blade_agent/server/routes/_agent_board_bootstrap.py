@@ -60,6 +60,8 @@ async def start_project_bootstrap(
     prepare_runtime_assets: Callable[[str], Awaitable[None]] | None = None,
     origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
     git_url: str = "",
+    template_name: str = "",
+    original_requirement: str = "",
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -109,6 +111,8 @@ async def start_project_bootstrap(
         has_include=has_include,
         origin=origin,
         git_url=git_url,
+        template_name=template_name,
+        original_requirement=original_requirement,
     )
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, session_id)
