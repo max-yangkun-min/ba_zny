@@ -140,34 +140,33 @@ export function FileCardComponent({
   return (
     <span
       {...props}
-      className={cn("not-prose my-2 flex max-w-full items-stretch", className)}
+      className={cn(
+        "not-prose my-1 mr-2 inline-flex max-w-full items-stretch align-middle",
+        className,
+      )}
     >
       <button
         type="button"
         onClick={handleOpen}
         disabled={disabled || opening}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-l-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-left text-[hsl(var(--card-foreground))] shadow-sm transition-colors hover:border-[hsl(var(--primary))]/45 hover:bg-[hsl(var(--accent))]/45 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex min-w-0 items-center gap-1.5 rounded-l-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-1.5 pl-2 pr-2.5 text-left text-[hsl(var(--card-foreground))] shadow-sm transition-colors hover:border-[hsl(var(--primary))]/45 hover:bg-[hsl(var(--accent))]/45 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         aria-label={`打开文件：${name}`}
+        title={`点击预览：${name}`}
       >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[hsl(var(--muted))] text-[hsl(var(--primary))]">
-          {opening ? <Loader2 size={18} className="animate-spin" /> : <Icon size={18} />}
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-[hsl(var(--primary))]">
+          {opening ? <Loader2 size={15} className="animate-spin" /> : <Icon size={15} />}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium leading-5">{name}</span>
-          <span className="block truncate text-xs leading-4 text-[hsl(var(--muted-foreground))]">
-            点击预览文件
-          </span>
-        </span>
+        <span className="max-w-[15rem] truncate text-xs font-medium leading-5">{name}</span>
       </button>
       <button
         type="button"
         onClick={handleDownload}
         disabled={disabled}
-        className="flex w-11 shrink-0 items-center justify-center rounded-r-lg border border-l-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex w-7 shrink-0 items-center justify-center rounded-r-md border border-l-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         aria-label={`下载文件：${name}`}
         title="下载"
       >
-        <Download size={16} />
+        <Download size={13} />
       </button>
     </span>
   )
