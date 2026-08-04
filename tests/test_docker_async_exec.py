@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from blade_agent.host.execution.bg_state import Probe
+from blade_agent.host.sandbox import docker_bg as docker_bg_module
 from blade_agent.host.sandbox import docker_exec as docker_exec_module
 
 from blade_agent.host.sandbox._docker_async_exec import (
@@ -875,3 +877,116 @@ async def test_daemon_command_failure_is_not_replayed_with_docker_exec() -> None
         ),
         ("end", "", 1),
     ]
+
+
+# --- probing after a restart -------------------------------------------------
+
+
+class _AdoptContainer:
+    def __init__(self, name: str, status: str = "running") -> None:
+        self.name = name
+        self.status = status
+        self.exec_calls: list[list[str]] = []
+
+    def exec_run(self, cmd, workdir=None):
+        del workdir
+        self.exec_calls.append(cmd)
+        return 0, b""
+
+
+def _adopt_provider(container: _AdoptContainer | None, *, raises: bool = False):
+    class Provider(docker_bg_module.DockerBackgroundMixin):
+        CONTAINER_SESSION_DIR = "/workspace"
+
+        def __init__(self) -> None:
+            self._containers = {}
+            self._user_id = "u-1"
+            self.lookups = 0
+
+        def _build_container_name(self, sandbox_type: str) -> str:
+            return f"blade-user-u-1-{sandbox_type}"
+
+        def _get_client(self):
+            provider = self
+
+            class _Containers:
+                def get(self, name: str):
+                    provider.lookups += 1
+                    if raises:
+                        raise RuntimeError("docker unreachable")
+                    if container is None:
+                        raise RuntimeError("no such container")
+                    assert name == "blade-user-u-1-default"
+                    return container
+
+            return SimpleNamespace(containers=_Containers())
+
+    return Provider()
+
+
+@pytest.mark.asyncio
+async def test_probe_adopts_persistent_container_after_restart() -> None:
+    """The cache is per-process; the tasks are not.
+
+    Reading `_containers` directly made every probe answer UNKNOWN after a
+    restart, which left tasks pinned at `running` because UNKNOWN may never
+    decide a terminal state.
+    """
+    container = _AdoptContainer("blade-user-u-1-default")
+    provider = _adopt_provider(container)
+
+    result = await provider.probe_background_identities({123: "bg-1 nonce"})
+
+    assert provider.lookups == 1
+    assert result == {123: Probe.MISMATCH}  # exec returned no cmdline
+    assert provider._containers["default"] is container
+
+
+@pytest.mark.asyncio
+async def test_probe_reports_unknown_when_container_cannot_be_resolved() -> None:
+    """A daemon we cannot reach must not read as "the process is gone"."""
+    provider = _adopt_provider(None, raises=True)
+
+    result = await provider.probe_background_identities({123: "bg-1 nonce"})
+
+    assert result == {123: Probe.UNKNOWN}
+
+
+@pytest.mark.asyncio
+async def test_stopped_container_means_the_process_group_is_definitively_gone() -> None:
+    """A stopped container is evidence, not uncertainty.
+
+    Everything inside it has been torn down, so answering UNKNOWN would leave
+    those tasks stuck at `running` forever — UNKNOWN may never decide a
+    terminal state.
+    """
+    provider = _adopt_provider(_AdoptContainer("blade-user-u-1-default", status="exited"))
+
+    result = await provider.probe_background_identities({123: "bg-1 nonce"})
+
+    assert result == {123: Probe.MISMATCH}
+    assert "default" not in provider._containers
+
+
+@pytest.mark.asyncio
+async def test_signal_refuses_when_the_container_is_not_running() -> None:
+    provider = _adopt_provider(_AdoptContainer("blade-user-u-1-default", status="exited"))
+
+    assert await provider.signal_background_group(321, sig="TERM") is False
+
+
+@pytest.mark.asyncio
+async def test_signal_adopts_persistent_container_after_restart() -> None:
+    container = _AdoptContainer("blade-user-u-1-default")
+    provider = _adopt_provider(container)
+
+    assert await provider.signal_background_group(321, sig="TERM") is True
+    assert container.exec_calls == [["kill", "-TERM", "--", "-321"]]
+
+
+@pytest.mark.asyncio
+async def test_adopt_never_creates_a_container() -> None:
+    """A fresh container cannot hold the process group being asked about."""
+    provider = _adopt_provider(None)
+
+    assert await provider._adopt_container("default") is Probe.UNKNOWN

@@ -44,7 +44,7 @@ class FakeContainer:
             "Mounts": [],
         }
         self.image = SimpleNamespace(attrs={"RepoDigests": ["image@sha256:test"]}, id="image-id")
-        self.client = SimpleNamespace(api=Mock())
+        self.client = SimpleNamespace(api=FakeEngineApi(self))
         self.remove = Mock()
         self.start = Mock(side_effect=self._start)
         self.stop = Mock(side_effect=self._stop)
@@ -63,14 +63,39 @@ class FakeContainer:
         self,
         *,
         labels: dict[str, str] | None = None,
-        pids_limit: int | None = None,
     ) -> None:
+        # No pids_limit here on purpose: docker-py's update_container has a
+        # fixed keyword whitelist without it, so a fake that accepted it would
+        # green-light a call that raises TypeError against the real client.
         if labels is not None:
             self.labels = dict(labels)
-        if pids_limit is not None:
-            host_config = self.attrs["HostConfig"]
+
+
+class FakeEngineApi:
+    """Enough of docker-py's APIClient for the raw PidsLimit endpoint."""
+
+    def __init__(self, container: FakeContainer) -> None:
+        self._container = container
+        self.pids_limit_calls: list[int] = []
+        self.fail = False
+
+    def _url(self, template: str, *args: object) -> str:
+        return template.format(*args)
+
+    def _post_json(self, url: str, data: dict[str, object]) -> dict[str, object]:
+        del url
+        if self.fail:
+            raise RuntimeError("engine rejected the update")
+        limit = data.get("PidsLimit")
+        if isinstance(limit, int):
+            self.pids_limit_calls.append(limit)
+            host_config = self._container.attrs["HostConfig"]
             assert isinstance(host_config, dict)
-            host_config["PidsLimit"] = pids_limit
+            host_config["PidsLimit"] = limit
+        return {"status": 200}
+
+    def _raise_for_status(self, response: dict[str, object]) -> None:
+        return None
 
 
 class FakeContainers:
@@ -194,7 +219,7 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
 
     assert container is existing
     existing.start.assert_called_once()
-    existing.update.assert_called_once_with(pids_limit=2048)
+    assert existing.client.api.pids_limit_calls == [2048]
     client.containers.run.assert_not_called()
 
 
@@ -212,7 +237,7 @@ def test_persistent_cached_container_updates_pid_limit(
     container = asyncio.run(p._ensure_container("default"))
 
     assert container is existing
-    existing.update.assert_called_once_with(pids_limit=2048)
+    assert existing.client.api.pids_limit_calls == [2048]
     assert existing.attrs["HostConfig"] == {"PidsLimit": 2048}
     p._ensure_browserd_alive.assert_awaited_once_with(existing, "default")
 

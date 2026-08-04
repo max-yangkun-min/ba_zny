@@ -679,3 +679,84 @@ async def test_summaries_do_not_read_the_whole_log(provider: FakeProvider) -> No
     assert status is not None
     assert status["output_preview"] == [f"line-{i}" for i in range(199_995, 200_000)]
     assert status["output_lines_count"] == 200_000
+
+
+# --- polling survives a restart ----------------------------------------------
+
+
+async def test_query_starts_polling_for_tasks_left_by_a_previous_process(
+    provider: FakeProvider,
+) -> None:
+    """A restart loses every in-memory entry but not the running tasks.
+
+    Without a poll loop, an absent entry means an UNKNOWN probe, and UNKNOWN is
+    forbidden from deciding a terminal state — so a task whose process died
+    while the server was down would report `running` forever.
+    """
+    seed(provider)
+    registry = make_registry(provider)
+    provider.probe_result = Probe.MISMATCH  # process is gone
+
+    # A plain query is the only thing that happens when a user reopens the page.
+    await registry.list_tasks()
+    await registry.sweep()
+
+    snapshot = await registry.snapshot("bg-1")
+    assert snapshot is not None
+    assert snapshot.status is BgStatus.LOST
+    await registry.aclose()
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["list_tasks", "get_status", "running_count"],
+    ids=["list", "detail", "count"],
+)
+async def test_poll_loop_is_created_by_every_query_not_only_by_launches(
+    provider: FakeProvider, query: str
+) -> None:
+    """The detail endpoint reaches the registry without listing anything.
+
+    A session recovering through that path alone would otherwise never get a
+    sweep loop, and its inherited tasks would stay `running` forever.
+    """
+    seed(provider)
+    registry = make_registry(provider)
+
+    assert registry._poll_task is None
+    if query == "get_status":
+        await registry.get_status("bg-1")
+    else:
+        await getattr(registry, query)()
+    assert registry._poll_task is not None
+
+    await registry.aclose()
+
+
+async def test_poll_loop_stops_once_everything_is_finished_and_delivered(
+    provider: FakeProvider,
+) -> None:
+    """An idle session must not keep a timer alive forever."""
+    task_dir = seed(provider)
+    finish(task_dir)
+    registry = make_registry(provider)
+
+    await registry.list_tasks()
+    registry.mark_notified("bg-1")
+    assert registry._has_unfinished() is False
+
+    await registry.aclose()
+
+
+async def test_unfinished_while_a_terminal_result_is_still_undelivered(
+    provider: FakeProvider,
+) -> None:
+    """Polling must outlive completion until the agent has been told."""
+    task_dir = seed(provider)
+    finish(task_dir)
+    registry = make_registry(provider)
+
+    await registry.list_tasks()
+    assert registry._has_unfinished() is True
+
+    await registry.aclose()

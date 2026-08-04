@@ -627,30 +627,67 @@ class DockerSandboxProvider(
             if key[0] == container_id:
                 _persistent_deps_installed.remove(key)
 
+    def _post_pids_limit(
+        self,
+        container: docker.models.containers.Container,
+        limit: int,
+    ) -> None:
+        """Set PidsLimit through the Engine API.
+
+        docker-py's ``update_container`` filters keyword arguments against a
+        fixed whitelist that has no ``pids_limit``, so passing it raises
+        TypeError before any request goes out. The Engine endpoint itself
+        accepts the field, so the payload goes there directly.
+        """
+        client = container.client
+        if client is None:
+            raise SandboxCreateError("容器缺少 Docker 客户端，无法更新 PID 上限")
+        api: Any = client.api
+        api._raise_for_status(
+            api._post_json(
+                api._url("/containers/{0}/update", container.id),
+                data={"PidsLimit": limit},
+            )
+        )
+
     async def _ensure_persistent_pids_limit(
         self,
         container: docker.models.containers.Container,
     ) -> None:
-        """Apply the configured PID limit to a reused persistent container."""
+        """Apply the configured PID limit to a reused persistent container.
+
+        A limit we fail to raise is a weaker resource guard, not a broken
+        sandbox: the container keeps its previous limit and stays usable, and
+        tenant isolation does not depend on this value. Refusing to hand out
+        the sandbox instead would take every command down with it, which is
+        what happened to deployments whose containers predate a limit change.
+        """
         current_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
         if current_limit == self._config.pids_limit:
             return
 
         container_id = container.id or container.short_id or "unknown"
         try:
-            await _to_thread(container.update, pids_limit=self._config.pids_limit)
+            await _to_thread(self._post_pids_limit, container, self._config.pids_limit)
             await _to_thread(container.reload)
-        except Exception as exc:
-            raise SandboxCreateError(
-                f"更新持久沙盒容器 {container_id} 的 PID 上限失败"
-            ) from exc
+        except Exception:
+            logger.warning(
+                "更新持久沙盒容器 %s 的 PID 上限失败，继续使用当前上限 %s",
+                container_id,
+                current_limit,
+                exc_info=True,
+            )
+            return
 
         applied_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
         if applied_limit != self._config.pids_limit:
-            raise SandboxCreateError(
-                f"持久沙盒容器 {container_id} 的 PID 上限未生效: "
-                f"expected={self._config.pids_limit}, actual={applied_limit}"
+            logger.warning(
+                "持久沙盒容器 %s 的 PID 上限未生效: expected=%s, actual=%s",
+                container_id,
+                self._config.pids_limit,
+                applied_limit,
             )
+            return
         logger.info(
             "已将持久沙盒容器 %s 的 PID 上限从 %s 更新为 %s",
             container_id,

@@ -134,6 +134,10 @@ class BgTaskRegistry:
         return sorted(set(self._entries) | set(self._store.task_ids()))
 
     async def snapshot(self, task_id: str, *, probe: Probe | None = None) -> BgSnapshot | None:
+        # Every read path lands here, so this is the one place that guarantees
+        # a recovering session gets a sweep loop — including the single-task
+        # detail endpoint, which reaches the registry without listing anything.
+        self._ensure_poll_task()
         entry = self._entries.get(task_id)
         if entry is not None and entry.terminal is not None:
             if entry.terminal.status is not BgStatus.LOST:
@@ -266,6 +270,7 @@ class BgTaskRegistry:
         through here, which is what keeps a completion from being announced
         twice by two different paths.
         """
+        self._ensure_poll_task()
         pending: list[dict[str, Any]] = []
         for task_id in self._known_task_ids():
             entry = self._entries.get(task_id)
@@ -471,6 +476,14 @@ class BgTaskRegistry:
     # --- poll loop -----------------------------------------------------------
 
     def _ensure_poll_task(self) -> None:
+        """Guarantee a sweep loop exists whenever something needs watching.
+
+        Every query path calls this, not just task launch. After a restart the
+        in-memory entries are gone, so nothing would otherwise probe the tasks
+        left running in the sandbox: they would report `running` forever
+        because an absent entry means an UNKNOWN probe, and UNKNOWN may never
+        decide a terminal state.
+        """
         if self._closed or (self._poll_task is not None and not self._poll_task.done()):
             return
         try:
@@ -479,12 +492,26 @@ class BgTaskRegistry:
             return
         self._poll_task = loop.create_task(self._run_poll(), name="bg-registry-poll")
 
+    def _has_unfinished(self) -> bool:
+        """Whether any task still needs probing or still owes a notification."""
+        for task_id in self._known_task_ids():
+            entry = self._entries.get(task_id)
+            if entry is None or entry.terminal is None:
+                return True
+            if not self._store.is_notified(task_id):
+                return True
+        return False
+
     async def _run_poll(self) -> None:
         while not self._closed:
             try:
                 await self.sweep()
             except Exception:
                 logger.exception("Background registry sweep failed")
+            if not self._has_unfinished():
+                # Nothing left to watch. Any later query or launch starts a
+                # fresh loop, so an idle session stops costing a timer.
+                return
             await asyncio.sleep(self._poll_interval)
 
     async def sweep(self) -> None:

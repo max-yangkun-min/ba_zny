@@ -44,6 +44,53 @@ class _FakeImage:
         self.tags = tags or []
 
 
+class _FakeApi:
+    """Stands in for docker-py's APIClient.
+
+    ``update_container`` mirrors the real signature, which has a fixed keyword
+    whitelist with no ``pids_limit``. A fake that accepted it would report
+    success for a call that raises TypeError against the real client.
+    """
+
+    def __init__(self) -> None:
+        self.update_payloads: list[dict[str, object]] = []
+        self.fail_update = False
+
+    def update_container(
+        self,
+        container: str,
+        blkio_weight: int | None = None,
+        cpu_period: int | None = None,
+        cpu_quota: int | None = None,
+        cpu_shares: int | None = None,
+        cpuset_cpus: str | None = None,
+        cpuset_mems: str | None = None,
+        mem_limit: int | None = None,
+        mem_reservation: int | None = None,
+        memswap_limit: int | None = None,
+        kernel_memory: int | None = None,
+        restart_policy: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        raise AssertionError("PidsLimit must not go through update_container")
+
+    def _url(self, template: str, *args: object) -> str:
+        return template.format(*args)
+
+    def _post_json(self, url: str, data: dict[str, object]) -> dict[str, object]:
+        if self.fail_update:
+            raise RuntimeError("engine rejected the update")
+        self.update_payloads.append({"url": url, **data})
+        return {"status": 200}
+
+    def _raise_for_status(self, response: dict[str, object]) -> None:
+        return None
+
+
+class _FakeContainerClient:
+    def __init__(self) -> None:
+        self.api = _FakeApi()
+
+
 class _FakeContainer:
     id = "cid-1"
     short_id = "cid-1"
@@ -63,18 +110,25 @@ class _FakeContainer:
         self.removed = False
         self.started = False
         self.reload_calls = 0
-        self.update_calls: list[dict[str, int]] = []
+        self.client = _FakeContainerClient()
+
+    @property
+    def update_payloads(self) -> list[dict[str, object]]:
+        return self.client.api.update_payloads
 
     def reload(self) -> None:
         self.reload_calls += 1
+        for payload in self.client.api.update_payloads:
+            limit = payload.get("PidsLimit")
+            if limit is not None:
+                self.attrs["HostConfig"] = {"PidsLimit": limit}
 
     def start(self) -> None:
         self.started = True
         self.status = "running"
 
-    def update(self, *, pids_limit: int) -> None:
-        self.update_calls.append({"pids_limit": pids_limit})
-        self.attrs["HostConfig"] = {"PidsLimit": pids_limit}
+    def update(self, **kwargs: object) -> None:
+        self.client.api.update_container("cid-1", **kwargs)  # type: ignore[arg-type]
 
     def remove(self, force: bool = False) -> None:
         del force
@@ -1703,3 +1757,60 @@ def test_current_container_id_returns_none_on_host_even_if_hostname_looks_like_i
     monkeypatch.setattr(docker_runtime_module, "Path", _FakePath)
 
     assert docker_runtime_module.current_container_id() is None
+
+
+def _pids_limit_provider(tmp_path: Path, limit: int) -> DockerSandboxProvider:
+    provider = DockerSandboxProvider(tmp_path, session_id="s-pids", user_id="u-pids")
+    provider._config = SimpleNamespace(pids_limit=limit)  # type: ignore[assignment]
+    return provider
+
+
+def test_persistent_pids_limit_goes_through_engine_api(tmp_path: Path) -> None:
+    """docker-py rejects pids_limit as a keyword, so it must use the raw endpoint."""
+    provider = _pids_limit_provider(tmp_path, 2048)
+    container = _FakeContainer()
+
+    asyncio.run(provider._ensure_persistent_pids_limit(container))
+
+    assert container.update_payloads == [
+        {"url": "/containers/cid-1/update", "PidsLimit": 2048}
+    ]
+    assert container.attrs["HostConfig"]["PidsLimit"] == 2048
+
+
+def test_persistent_pids_limit_skips_when_already_matching(tmp_path: Path) -> None:
+    provider = _pids_limit_provider(tmp_path, 512)
+    container = _FakeContainer()
+
+    asyncio.run(provider._ensure_persistent_pids_limit(container))
+
+    assert container.update_payloads == []
+
+
+def test_persistent_pids_limit_failure_keeps_sandbox_usable(tmp_path: Path) -> None:
+    """A limit we cannot raise must not take every sandbox command down with it.
+
+    Containers created before the configured limit changed would otherwise fail
+    every command after an upgrade, which is a total outage for a guard that is
+    only defence in depth.
+    """
+    provider = _pids_limit_provider(tmp_path, 2048)
+    container = _FakeContainer()
+    container.client.api.fail_update = True
+
+    asyncio.run(provider._ensure_persistent_pids_limit(container))
+
+    assert container.attrs["HostConfig"]["PidsLimit"] == 512
+
+
+def test_persistent_pids_limit_tolerates_engine_ignoring_the_field(
+    tmp_path: Path,
+) -> None:
+    """Some engines accept the request but leave the limit alone."""
+    provider = _pids_limit_provider(tmp_path, 2048)
+    container = _FakeContainer()
+    container.reload = lambda: None  # type: ignore[method-assign]
+
+    asyncio.run(provider._ensure_persistent_pids_limit(container))
+
+    assert container.attrs["HostConfig"]["PidsLimit"] == 512

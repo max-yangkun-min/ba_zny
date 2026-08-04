@@ -501,6 +501,10 @@ jobs:
       - name: Prepare NPM publish artifacts
         if: needs.build-web.outputs.has_js_sdk == 'true'
         shell: bash
+        # prepare-sdk-publish.mjs 要求 PACKAGE_VERSION，此前没有传，
+        # 该步骤一直因 has_js_sdk 为 false 被跳过而没暴露。
+        env:
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
         run: |
           BLADE_SOURCE_ROOT="${GITHUB_WORKSPACE}" \
             node .release-tooling/scripts/prepare-sdk-publish.mjs

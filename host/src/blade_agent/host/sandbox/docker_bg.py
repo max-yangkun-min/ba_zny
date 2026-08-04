@@ -109,6 +109,48 @@ class DockerBackgroundMixin:
     _bg_logs_root: Path
     _containers: dict[str, docker.models.containers.Container]
 
+    async def _adopt_container(
+        self,
+        sandbox_type: str,
+    ) -> docker.models.containers.Container | Probe:
+        """Resolve the sandbox for probing and signalling, never creating one.
+
+        ``_containers`` is a per-process cache. After a restart it is empty
+        until some command happens to build a sandbox, so probes that read it
+        directly answered UNKNOWN forever and left tasks stuck at `running`.
+        Looking the persistent container up by name recovers it.
+
+        Returns the container when usable, otherwise the verdict its absence
+        justifies:
+
+        - ``MISMATCH`` when the container exists but is not running. Every
+          process group inside it is then definitively gone, so answering
+          UNKNOWN would strand those tasks at `running` forever.
+        - ``UNKNOWN`` when the lookup itself failed, which cannot tell a
+          deleted container from an unreachable daemon.
+
+        Creating is deliberately not an option here: a fresh container cannot
+        hold the process group being asked about, so its emptiness would read
+        as MISMATCH and turn a live task into a bogus `lost`.
+        """
+        cached = self._containers.get(sandbox_type)
+        if cached is not None:
+            return cached
+        build_name = getattr(self, "_build_container_name", None)
+        get_client = getattr(self, "_get_client", None)
+        if build_name is None or get_client is None or getattr(self, "_user_id", None) is None:
+            return Probe.UNKNOWN
+        try:
+            container = await asyncio.to_thread(
+                get_client().containers.get, build_name(sandbox_type)
+            )
+        except Exception:
+            return Probe.UNKNOWN
+        if container.status != "running":
+            return Probe.MISMATCH
+        self._containers[sandbox_type] = container
+        return container
+
     # --- paths ---------------------------------------------------------------
 
     def _background_container_root(self) -> str:
@@ -330,9 +372,10 @@ class DockerBackgroundMixin:
         if not specs:
             return {}
 
-        container = self._containers.get(sandbox_type)
-        if container is None:
-            return dict.fromkeys(specs, Probe.UNKNOWN)
+        adopted = await self._adopt_container(sandbox_type)
+        if isinstance(adopted, Probe):
+            return dict.fromkeys(specs, adopted)
+        container = adopted
 
         pids = list(specs)
         try:
@@ -363,9 +406,12 @@ class DockerBackgroundMixin:
         sandbox_type: str = "default",
     ) -> bool:
         """Signal a whole process group. Callers must verify identity first."""
-        container = self._containers.get(sandbox_type)
-        if container is None or pgid <= 0:
+        if pgid <= 0:
             return False
+        adopted = await self._adopt_container(sandbox_type)
+        if isinstance(adopted, Probe):
+            return False
+        container = adopted
         try:
             exit_code, _ = await asyncio.to_thread(
                 container.exec_run,
