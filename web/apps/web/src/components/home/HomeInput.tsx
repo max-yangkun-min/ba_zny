@@ -314,6 +314,8 @@ export function HomeInput({
         gapcursor: false,
         heading: false,
         horizontalRule: false,
+        // 输入框是纯文本输入区，关掉自动识别链接，避免点击输入的网址直接跳转
+        link: false,
         listItem: false,
         orderedList: false,
       }),
