@@ -1,0 +1,517 @@
+// @vitest-environment jsdom
+
+import { act, createElement, createContext, useContext, useLayoutEffect, useRef } from "react"
+import type { ReactNode } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ChatMessage } from "../../schemas/message"
+import type { ChatViewCustomization } from "./customization"
+
+vi.hoisted(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+      clear: () => values.clear(),
+    },
+  })
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (media: string) => ({
+      matches: false,
+      media,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  })
+})
+
+const virtualState = vi.hoisted(() => ({
+  indexes: [] as number[],
+  scrollToIndex: vi.fn(),
+  measureElement: vi.fn(),
+  requireScrollElement: false,
+}))
+
+vi.mock("@tanstack/react-virtual", () => ({
+  useVirtualizer: (options: {
+    count: number
+    estimateSize: (index: number) => number
+    getScrollElement: () => HTMLElement | null
+  }) => ({
+    getVirtualItems: () =>
+      virtualState.indexes
+        .filter((index) => index < options.count)
+        .map((index) => ({
+          key: index,
+          index,
+          start: index * options.estimateSize(index),
+          end: (index + 1) * options.estimateSize(index),
+          size: options.estimateSize(index),
+          lane: 0,
+        })),
+    getTotalSize: () =>
+      Array.from({ length: options.count }, (_, index) => options.estimateSize(index)).reduce(
+        (total, size) => total + size,
+        0,
+      ),
+    scrollToIndex: (...args: Parameters<typeof virtualState.scrollToIndex>) => {
+      if (!virtualState.requireScrollElement || options.getScrollElement()) {
+        virtualState.scrollToIndex(...args)
+      }
+    },
+    measureElement: virtualState.measureElement,
+  }),
+}))
+
+vi.mock("use-stick-to-bottom", () => {
+  const contextValue = {
+    isAtBottom: true,
+    scrollToBottom: vi.fn(),
+    stopScroll: vi.fn(),
+  }
+  const StickContext = createContext(contextValue)
+  type ContextRef = {
+    current: null | (typeof contextValue & { scrollRef: { current: HTMLDivElement | null } })
+  }
+  const StickToBottom = Object.assign(
+    ({ children, contextRef }: { children: ReactNode; contextRef?: ContextRef }) => {
+      const scrollRef = useRef<HTMLDivElement>(null)
+      useLayoutEffect(() => {
+        if (contextRef) contextRef.current = { ...contextValue, scrollRef }
+      }, [contextRef])
+      return createElement(
+        StickContext.Provider,
+        { value: contextValue },
+        createElement("div", { ref: scrollRef, "data-test-scroll-container": "true" }, children),
+      )
+    },
+    {
+      Content: ({ children }: { children: ReactNode }) =>
+        createElement("div", { "data-test-scroll-content": "true" }, children),
+    },
+  )
+  return {
+    StickToBottom,
+    useStickToBottomContext: () => useContext(StickContext),
+  }
+})
+
+vi.mock("../plan/PlanSummaryCard", () => ({
+  PlanSummaryCard: () => <div data-plan-card="true">规划摘要</div>,
+}))
+
+import { MessageList } from "./MessageList"
+import { useChatStore } from "../../stores/chat-store"
+
+class FakeIntersectionObserver implements IntersectionObserver {
+  static instances: FakeIntersectionObserver[] = []
+
+  readonly root: Element | Document | null
+  readonly rootMargin: string
+  readonly scrollMargin = "0px"
+  readonly thresholds: readonly number[]
+  readonly observed = new Set<Element>()
+  private readonly callback: IntersectionObserverCallback
+
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.callback = callback
+    this.root = options?.root ?? null
+    this.rootMargin = options?.rootMargin ?? "0px"
+    this.thresholds = [typeof options?.threshold === "number" ? options.threshold : 0]
+    FakeIntersectionObserver.instances.push(this)
+  }
+
+  observe(target: Element) {
+    this.observed.add(target)
+  }
+
+  unobserve(target: Element) {
+    this.observed.delete(target)
+  }
+
+  disconnect() {
+    this.observed.clear()
+  }
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return []
+  }
+
+  trigger(targets: Element[]) {
+    this.callback(
+      targets.map(
+        (target) =>
+          ({
+            target,
+            isIntersecting: true,
+            intersectionRatio: 1,
+          }) as IntersectionObserverEntry,
+      ),
+      this,
+    )
+  }
+}
+
+class FakeResizeObserver implements ResizeObserver {
+  readonly observed = new Set<Element>()
+
+  observe(target: Element) {
+    this.observed.add(target)
+  }
+
+  unobserve(target: Element) {
+    this.observed.delete(target)
+  }
+
+  disconnect() {
+    this.observed.clear()
+  }
+}
+
+function rect(top: number, bottom: number): DOMRect {
+  return {
+    x: 0,
+    y: top,
+    top,
+    bottom,
+    left: 0,
+    right: 748,
+    width: 748,
+    height: bottom - top,
+    toJSON: () => ({}),
+  }
+}
+
+function message(
+  role: ChatMessage["role"],
+  entryId: string,
+  extra: Partial<ChatMessage> = {},
+): ChatMessage {
+  return {
+    role,
+    content: entryId,
+    entry_id: entryId,
+    status: "completed",
+    loop_name: "root",
+    ...extra,
+  }
+}
+
+function completeTurns(count: number): ChatMessage[] {
+  return Array.from({ length: count }, (_, index) => [
+    message("user", `user-${index + 1}`),
+    message("assistant", `assistant-${index + 1}`),
+  ]).flat()
+}
+
+const customization: ChatViewCustomization = {
+  components: {
+    UserMessage: ({ message: item }) => (
+      <div data-user-view="true">{String(item.content)}</div>
+    ),
+    AssistantTurn: ({ messages }) => (
+      <div data-assistant-view="true">
+        {messages.map((item) => String(item.content)).join("|")}
+      </div>
+    ),
+    ErrorMessage: ({ message: item }) => (
+      <div data-error-view="true">{String(item.content)}</div>
+    ),
+  },
+}
+
+function renderMessageList(messages: ChatMessage[], props: Record<string, unknown> = {}) {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  const render = (nextMessages = messages, nextProps = props) => {
+    act(() => {
+      root.render(
+        <MessageList
+          sessionId="message-list-test"
+          messages={nextMessages}
+          customization={customization}
+          {...nextProps}
+        />,
+      )
+    })
+  }
+  render()
+  return { container, root, render }
+}
+
+let mountedRoots: Array<{ root: Root; container: HTMLElement }> = []
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  virtualState.indexes = []
+  virtualState.scrollToIndex.mockReset()
+  virtualState.measureElement.mockReset()
+  virtualState.requireScrollElement = false
+  FakeIntersectionObserver.instances = []
+  vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver)
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+    window.setTimeout(() => callback(performance.now()), 0),
+  )
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((handle) =>
+    window.clearTimeout(handle),
+  )
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value(options: ScrollToOptions) {
+      if (typeof options.top === "number") this.scrollTop = options.top
+    },
+  })
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  })
+})
+
+afterEach(() => {
+  for (const item of mountedRoots) {
+    act(() => item.root.unmount())
+    item.container.remove()
+  }
+  mountedRoots = []
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe("MessageList hybrid rendering", () => {
+  it("只挂载虚拟器返回的稳定前缀，并永久挂载常驻尾部", () => {
+    virtualState.indexes = [0]
+    const view = renderMessageList(completeTurns(10))
+    mountedRoots.push(view)
+
+    expect(view.container.textContent).toContain("user-1")
+    expect(
+      Array.from(view.container.querySelectorAll("[data-assistant-view='true']")).some(
+        (element) => element.textContent === "assistant-1",
+      ),
+    ).toBe(false)
+    expect(
+      Array.from(view.container.querySelectorAll("[data-user-view='true']")).some(
+        (element) => element.textContent === "user-2",
+      ),
+    ).toBe(false)
+    expect(view.container.textContent).toContain("assistant-3")
+    expect(view.container.textContent).toContain("assistant-10")
+    expect(view.container.querySelector("[data-virtual-prefix='true']")).not.toBeNull()
+  })
+
+  it("虚拟前缀与常驻尾部调用同一业务 renderer，并使用全局 nextBlock", () => {
+    virtualState.indexes = [0, 1, 2, 3, 4, 5]
+    const messages = completeTurns(10)
+    messages.splice(
+      2,
+      0,
+      message("assistant", "planning-exit-1", {
+        kind: "mode_change",
+        content: JSON.stringify({ from: "planning", to: "executing" }),
+      }),
+    )
+    messages.splice(
+      messages.findIndex((item) => item.entry_id === "user-10"),
+      0,
+      message("assistant", "planning-exit-2", {
+        kind: "mode_change",
+        content: JSON.stringify({ from: "planning", to: "executing" }),
+      }),
+    )
+    const view = renderMessageList(messages, {
+      sessionStatus: "waiting_for_input",
+      onConfirmPlan: vi.fn(),
+    })
+    mountedRoots.push(view)
+
+    const assistantViews = view.container.querySelectorAll("[data-assistant-view='true']")
+    expect(assistantViews).toHaveLength(10)
+    expect(assistantViews[0].tagName).toBe(assistantViews[2].tagName)
+    expect(view.container.querySelectorAll("[data-plan-card='true']")).toHaveLength(2)
+  })
+
+  it("后续 assistant entry 与 TurnNav 都先按全局 blockIndex 粗定位", () => {
+    virtualState.indexes = [0]
+    const messages = completeTurns(10)
+    messages.splice(2, 0, message("assistant", "assistant-1-followup"))
+    const view = renderMessageList(messages, { scrollToEntryKey: "assistant-1-followup" })
+    mountedRoots.push(view)
+
+    expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
+    virtualState.scrollToIndex.mockClear()
+    const firstTurnButton = view.container.querySelector("nav button") as HTMLButtonElement
+    act(() => firstTurnButton.click())
+    expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
+  })
+
+  it("滚动元素后挂载时仍能粗定位虚拟前缀锚点", () => {
+    virtualState.indexes = [0]
+    virtualState.requireScrollElement = true
+    const view = renderMessageList(completeTurns(10), { scrollToEntryKey: "assistant-1" })
+    mountedRoots.push(view)
+
+    expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
+  })
+
+  it("父级自定义 gap 不与行间距叠加，虚拟行继承同一 gap", () => {
+    virtualState.indexes = [0]
+    const view = renderMessageList(completeTurns(10), {
+      customization: {
+        ...customization,
+        classNames: { messageListInner: "gap-[17px]" },
+      },
+    })
+    mountedRoots.push(view)
+
+    const inner = view.container.querySelector(".gap-\\[17px\\]") as HTMLElement
+    const virtualPrefix = inner.querySelector("[data-virtual-prefix='true']") as HTMLElement
+    const virtualRow = virtualPrefix.querySelector("[data-global-block-index]") as HTMLElement
+    const residentRow = Array.from(
+      inner.querySelectorAll<HTMLElement>("[data-global-block-index]"),
+    ).find((element) => element.parentElement !== virtualPrefix)
+
+    expect(inner.classList.contains("gap-9")).toBe(true)
+    expect(virtualPrefix.style.rowGap).toBe("inherit")
+    expect(virtualRow.style.paddingBottom).toBe("")
+    expect(virtualRow.style.rowGap).toBe("inherit")
+    expect(virtualRow.lastElementChild?.getAttribute("aria-hidden")).toBe("true")
+    expect(residentRow?.style.paddingBottom).toBe("")
+  })
+
+  it("流式完成后的业务 DOM 与直接加载历史完成态一致", () => {
+    const streamingSessionId = "message-list-streaming"
+    const historySessionId = "message-list-history"
+    const streamingMessages = [
+      message("user", "user-final"),
+      message("assistant", "assistant-final", { status: "streaming" }),
+    ]
+    const completedMessages = streamingMessages.map((item) => ({
+      ...item,
+      status: "completed" as const,
+    }))
+    act(() => useChatStore.getState().setStreaming(streamingSessionId, true))
+    const streamingView = renderMessageList(streamingMessages, {
+      sessionId: streamingSessionId,
+    })
+    mountedRoots.push(streamingView)
+
+    act(() => useChatStore.getState().setStreaming(streamingSessionId, false))
+    streamingView.render(completedMessages, { sessionId: streamingSessionId })
+    const streamingBusinessDom = Array.from(
+      streamingView.container.querySelectorAll(
+        "[data-user-view='true'], [data-assistant-view='true']",
+      ),
+      (element) => element.outerHTML,
+    )
+
+    act(() => useChatStore.getState().setStreaming(historySessionId, false))
+    const historyView = renderMessageList(completedMessages, { sessionId: historySessionId })
+    mountedRoots.push(historyView)
+    const historyBusinessDom = Array.from(
+      historyView.container.querySelectorAll(
+        "[data-user-view='true'], [data-assistant-view='true']",
+      ),
+      (element) => element.outerHTML,
+    )
+
+    expect(streamingBusinessDom).toEqual(historyBusinessDom)
+  })
+})
+
+describe("MessageList active turn observer", () => {
+  it("连续滚动时保持 15% 语义，并在虚拟项卸载时注销旧元素", () => {
+    virtualState.indexes = [0, 1, 2, 3]
+    const positions = new Map([
+      ["chat-turn-1", rect(-400, 700)],
+      ["chat-turn-2", rect(210, 900)],
+    ])
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 1000)
+      const turnId = this.dataset.turnId
+      return (turnId && positions.get(turnId)) || rect(2000, 2100)
+    })
+
+    const view = renderMessageList(completeTurns(10))
+    mountedRoots.push(view)
+    act(() => vi.runAllTimers())
+    const observer = FakeIntersectionObserver.instances.at(-1)
+    const turn1 = view.container.querySelector("[data-turn-id='chat-turn-1']") as HTMLElement
+    const turn2 = view.container.querySelector("[data-turn-id='chat-turn-2']") as HTMLElement
+    expect(observer).toBeDefined()
+
+    act(() => {
+      observer?.trigger([turn1, turn2])
+      vi.runAllTimers()
+    })
+    let buttons = view.container.querySelectorAll("nav button")
+    expect(buttons[1].getAttribute("aria-current")).toBe("true")
+
+    positions.set("chat-turn-1", rect(80, 1180))
+    positions.set("chat-turn-2", rect(620, 1320))
+    act(() => {
+      const scrollContainer = view.container.querySelector(
+        "[data-test-scroll-container='true']",
+      ) as HTMLElement
+      scrollContainer.dispatchEvent(new Event("scroll"))
+      vi.runAllTimers()
+    })
+    buttons = view.container.querySelectorAll("nav button")
+    expect(Array.from(buttons, (button) => button.getAttribute("aria-current"))).toEqual([
+      "true",
+      ...Array.from({ length: 9 }, () => null),
+    ])
+
+    virtualState.indexes = [0, 2, 3]
+    view.render()
+    act(() => vi.runAllTimers())
+    expect(observer?.observed.has(turn1)).toBe(false)
+    expect(observer?.observed.has(turn2)).toBe(true)
+  })
+})
+
+describe("MessageList resident-to-virtual anchor", () => {
+  it.each([
+    ["折叠工具结果", 30],
+    ["展开工具结果", 80],
+  ])("%s 的边界交接把 viewport offset 恢复到 1px 内", (_label, offsetChange) => {
+    virtualState.indexes = [0, 1, 2, 3]
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 1000)
+      if (this.dataset.globalBlockIndex === "3") {
+        const isVirtual = this.parentElement?.dataset.virtualPrefix === "true"
+        const top = isVirtual ? 100 + offsetChange : 100
+        return rect(top, top + 320)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList(completeTurns(9))
+    mountedRoots.push(view)
+    act(() => vi.runAllTimers())
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    scrollContainer.scrollTop = 500
+
+    view.render(completeTurns(10))
+    act(() => vi.runAllTimers())
+
+    expect(Math.abs(scrollContainer.scrollTop - (500 + offsetChange))).toBeLessThanOrEqual(1)
+  })
+})

@@ -1,11 +1,14 @@
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
+import { type VirtualItem, useVirtualizer } from "@tanstack/react-virtual"
 import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type RefObject,
 } from "react"
 import {
   StickToBottom,
@@ -13,7 +16,6 @@ import {
   type StickToBottomContext,
   useStickToBottomContext,
 } from "use-stick-to-bottom"
-import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import { useChatStore } from "../../stores/chat-store"
@@ -41,66 +43,17 @@ import {
   normalizeScrollEntryKey,
   resolveNewUserMessageKey,
 } from "./scroll-anchor"
+import {
+  type AssistantTurnRenderBlock,
+  type RenderBlock,
+  buildMessageListBlockIndexes,
+  buildMessageListBlocks,
+  findStablePrefixEnd,
+  getRenderBlockPersistentId,
+  selectActiveTurnAtViewportPosition,
+} from "./message-list-blocks"
 
-type AssistantTurnRenderBlock = {
-  type: "assistant_turn"
-  messages: ChatMessage[]
-  key: string
-  anchorId: string
-  isStreaming: boolean
-  railTitle: string
-}
-
-type RenderBlock =
-  | { type: "message"; message: ChatMessage; key: string; anchorId: string | null }
-  | AssistantTurnRenderBlock
-  | { type: "compaction"; message: ChatMessage; key: string }
-  | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
-
-export function shouldAppendPendingAssistantTurn(
-  sessionIsStreaming: boolean,
-  lastMessage: ChatMessage | undefined,
-) {
-  return sessionIsStreaming && lastMessage !== undefined && isUserMessage(lastMessage)
-}
-
-function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
-  if (message.kind !== "mode_change" || typeof message.content !== "string") {
-    return null
-  }
-  try {
-    const parsed = JSON.parse(message.content) as { from?: unknown; to?: unknown }
-    if (typeof parsed.from === "string" && typeof parsed.to === "string") {
-      return { from: parsed.from, to: parsed.to }
-    }
-  } catch {}
-  return null
-}
-
-function getPlanningDividerKind(message: ChatMessage): "enter" | "exit" | null {
-  const modeChange = parseModeChange(message)
-  if (modeChange?.to === "planning") {
-    return "enter"
-  }
-  if (modeChange?.from === "planning") {
-    return "exit"
-  }
-  return null
-}
-
-function getMessagePreview(message: ChatMessage) {
-  return contentPreview(message.content, 42)
-}
-
-function getAssistantTurnPreview(messages: ChatMessage[]) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const preview = getMessagePreview(messages[index])
-    if (preview) {
-      return preview
-    }
-  }
-  return "本轮回复"
-}
+export { shouldAppendPendingAssistantTurn } from "./message-list-blocks"
 
 function getMessageMeasureSignature(message: ChatMessage) {
   const contentSize =
@@ -141,6 +94,13 @@ function getMessageResetSignature(message: ChatMessage) {
 
 function getMessagesResetSignature(messages: ChatMessage[]) {
   return messages.map((message) => getMessageResetSignature(message)).join("|")
+}
+
+function estimateRenderBlockSize(block: RenderBlock) {
+  if (block.type === "assistant_turn") return 320
+  if (block.type === "compaction") return 96
+  if (block.type === "planning_divider") return 64
+  return 120
 }
 
 function findScrollContainer(start: HTMLElement | null) {
@@ -200,123 +160,23 @@ export function MessageList({
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
   const renderBlocks = useMemo(() => {
-    const stableAssistantMessages = (key: string, buffer: ChatMessage[]) => {
-      const previous = assistantMessagesCacheRef.current.get(key)
-      if (
-        previous &&
-        previous.length === buffer.length &&
-        previous.every((message, index) => message === buffer[index])
-      ) {
-        return previous
-      }
-      const next = [...buffer]
-      assistantMessagesCacheRef.current.set(key, next)
-      return next
-    }
-
-    const visible = messages.filter((message) => {
-      const loopName = message.loop_name ?? "root"
-      if (loopName !== "root") return false
-      if (agentLoopNameSet.has(loopName)) return false
-      if (isHiddenInternalMessage(message)) return false
-      if (message.kind === "compaction") return true
-      return message.role !== "tool" || getPlanningDividerKind(message) !== null
+    const blocks = buildMessageListBlocks({
+      messages,
+      agentLoopNames: agentLoopNameSet,
+      sessionIsStreaming,
     })
 
-    const blocks: RenderBlock[] = []
-    let assistantBuffer: ChatMessage[] = []
-    let assistantTurnCount = 0
-    let lastUserPreview = ""
-
-    const flushAssistant = () => {
-      if (assistantBuffer.length === 0) return
-
-      assistantTurnCount += 1
-      const first = assistantBuffer[0]
-      const isStreaming = assistantBuffer.some((message) => message.status === "streaming")
-      const key = first.entry_id ?? `assistant-${assistantTurnCount}`
-      const stableMessages = stableAssistantMessages(key, assistantBuffer)
-
-      blocks.push({
-        type: "assistant_turn",
-        messages: stableMessages,
-        key,
-        anchorId: `chat-turn-${assistantTurnCount}`,
-        isStreaming,
-        railTitle: lastUserPreview || getAssistantTurnPreview(stableMessages),
-      })
-      assistantBuffer = []
-    }
-
-    for (const message of visible) {
-      const dividerKind = getPlanningDividerKind(message)
-      if (dividerKind) {
-        flushAssistant()
-        blocks.push({
-          type: "planning_divider",
-          kind: dividerKind,
-          key: message.entry_id ?? `${dividerKind}-${blocks.length}`,
-        })
-        continue
-      }
-
-      if (message.kind === "compaction") {
-        flushAssistant()
-        blocks.push({
-          type: "compaction",
-          message,
-          key: message.entry_id ?? `compaction-${blocks.length}`,
-        })
-        continue
-      }
-
-      if (message.role === "assistant") {
-        assistantBuffer.push(message)
-        continue
-      }
-
-      flushAssistant()
-      if (isUserMessage(message)) {
-        lastUserPreview = getMessagePreview(message)
-      }
-      blocks.push({
-        type: "message",
-        message,
-        key: message.entry_id ?? `${message.role}-${blocks.length}`,
-        anchorId: message.entry_id ? `chat-entry-${message.entry_id}` : null,
-      })
-    }
-
-    flushAssistant()
-
-    if (sessionIsStreaming) {
-      const last = blocks[blocks.length - 1]
-      if (last?.type === "assistant_turn") {
-        ;(last as AssistantTurnRenderBlock).isStreaming = true
-      } else if (
-        shouldAppendPendingAssistantTurn(
-          sessionIsStreaming,
-          last?.type === "message" ? last.message : undefined,
-        )
+    for (const block of blocks) {
+      if (block.type !== "assistant_turn") continue
+      const previous = assistantMessagesCacheRef.current.get(block.key)
+      if (
+        previous &&
+        previous.length === block.messages.length &&
+        previous.every((message, index) => message === block.messages[index])
       ) {
-        assistantTurnCount += 1
-        const pendingKey = `pending-assistant-${last.key}`
-        blocks.push({
-          type: "assistant_turn",
-          messages: [
-            {
-              role: "assistant",
-              content: "",
-              entry_id: pendingKey,
-              status: "streaming",
-              loop_name: "root",
-            },
-          ],
-          key: pendingKey,
-          anchorId: `chat-turn-${assistantTurnCount}`,
-          isStreaming: true,
-          railTitle: lastUserPreview || "本轮回复",
-        })
+        block.messages = previous
+      } else {
+        assistantMessagesCacheRef.current.set(block.key, block.messages)
       }
     }
 
@@ -395,6 +255,26 @@ export function MessageList({
 
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLElement | null>(null)
+  const virtualPrefixRef = useRef<HTMLDivElement>(null)
+  const visibleTurnsRef = useRef(new Map<string, HTMLElement>())
+  const visibleBlockRowsRef = useRef(new Map<string, HTMLElement>())
+  const mountedTurnElementsRef = useRef(new Map<string, HTMLElement>())
+  const turnRefCallbacksRef = useRef(
+    new Map<string, (element: HTMLDivElement | null) => void>(),
+  )
+  const intersectionObserverRef = useRef<IntersectionObserver | null>(null)
+  const measuredSizeByKeyRef = useRef(new Map<string, number>())
+  const measuredRowElementsRef = useRef(new Map<string, HTMLElement>())
+  const rowRefCallbacksRef = useRef(
+    new Map<string, (element: HTMLDivElement | null) => void>(),
+  )
+  const rowResizeObserverRef = useRef<ResizeObserver | null>(null)
+  const boundaryAnchorRef = useRef<{
+    persistentId: string
+    globalBlockIndex: number
+    viewportOffset: number
+  } | null>(null)
+  const previousStablePrefixEndRef = useRef<number | null>(null)
   const frameRef = useRef<number | null>(null)
   const startScrollFrameRef = useRef<number | null>(null)
   const startScrollTimeoutRef = useRef<number | null>(null)
@@ -411,6 +291,40 @@ export function MessageList({
     latestUserIsOptimistic ? null : latestUserAnchorId,
   )
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
+  const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
+  const [scrollContainerElement, setScrollContainerElement] = useState<HTMLElement | null>(null)
+
+  const stablePrefixEnd = useMemo(() => findStablePrefixEnd(renderBlocks), [renderBlocks])
+  const stablePrefix = useMemo(
+    () => renderBlocks.slice(0, stablePrefixEnd),
+    [renderBlocks, stablePrefixEnd],
+  )
+  const { entryIdToBlockIndex, turnIdToBlockIndex } = useMemo(
+    () => buildMessageListBlockIndexes(renderBlocks),
+    [renderBlocks],
+  )
+  const virtualizer = useVirtualizer({
+    count: stablePrefix.length,
+    getScrollElement: () => scrollContainerElement,
+    getItemKey: (index) => {
+      const persistentId = stablePrefix[index]
+        ? getRenderBlockPersistentId(stablePrefix[index])
+        : null
+      if (!persistentId) throw new Error("虚拟前缀包含缺少持久 ID 的消息块")
+      return persistentId
+    },
+    estimateSize: (index) => {
+      const block = stablePrefix[index]
+      if (!block) return 120
+      const persistentId = getRenderBlockPersistentId(block)
+      return (
+        (persistentId ? measuredSizeByKeyRef.current.get(persistentId) : undefined) ??
+        estimateRenderBlockSize(block)
+      )
+    },
+    overscan: 6,
+    scrollMargin: virtualScrollMargin,
+  })
 
   const layoutSignature = useMemo(
     () =>
@@ -437,34 +351,48 @@ export function MessageList({
     return lastTurnId
   }, [lastTurnId, postChatFollowup, renderBlocks])
 
+  const captureBoundaryAnchor = useCallback(() => {
+    const scrollContainer = scrollContainerRef.current
+    if (!scrollContainer) return null
+    const containerRect = scrollContainer.getBoundingClientRect()
+    const visibleRows = visibleBlockRowsRef.current
+    const mountedRows = measuredRowElementsRef.current
+    const candidates = Array.from(
+      visibleRows.size > 0 ? visibleRows.values() : mountedRows.values(),
+      (element) => ({ element, rect: element.getBoundingClientRect() }),
+    )
+      .filter(({ rect }) => rect.bottom >= containerRect.top && rect.top <= containerRect.bottom)
+      .sort((left, right) => left.rect.top - right.rect.top)
+    const first = candidates[0]
+    const persistentId = first?.element.dataset.blockId
+    const globalBlockIndex = Number(first?.element.dataset.globalBlockIndex)
+    if (!first || !persistentId || !Number.isInteger(globalBlockIndex)) return null
+    return {
+      persistentId,
+      globalBlockIndex,
+      viewportOffset: first.rect.top - containerRect.top,
+    }
+  }, [])
+
   const measureActiveTurn = useEffectEvent(() => {
     const container = scrollContainerRef.current
-    const root = containerRef.current
-    if (!container || !root) {
-      setActiveTurnId(lastTurnId)
-      return
-    }
-    const turnElements = Array.from(root.querySelectorAll<HTMLElement>("[data-turn-id]"))
-    if (turnElements.length === 0) {
+    if (!container) {
       setActiveTurnId(lastTurnId)
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const targetY = containerRect.top + containerRect.height * 0.15
-    let bestId = lastTurnId
-    let bestDistance = Number.POSITIVE_INFINITY
-    for (const el of turnElements) {
-      const rect = el.getBoundingClientRect()
-      if (rect.bottom < containerRect.top || rect.top > containerRect.bottom) continue
-      const turnId = el.dataset.turnId
-      if (!turnId) continue
-      const distance = Math.abs(rect.top - targetY)
-      if (distance < bestDistance) {
-        bestDistance = distance
-        bestId = turnId
-      }
-    }
-    setActiveTurnId(bestId)
+    setActiveTurnId(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: Array.from(visibleTurnsRef.current, ([turnId, element]) => {
+          const rect = element.getBoundingClientRect()
+          return { turnId, top: rect.top, bottom: rect.bottom }
+        }),
+        containerTop: containerRect.top,
+        containerBottom: containerRect.bottom,
+        fallbackTurnId: lastTurnId,
+      }),
+    )
+    boundaryAnchorRef.current = captureBoundaryAnchor()
   })
 
   const scheduleMeasure = useEffectEvent(() => {
@@ -475,15 +403,52 @@ export function MessageList({
     })
   })
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event；只在滚动元素因 entry key 重建时重绑。
   useEffect(() => {
     scrollContainerRef.current =
       stickContextRef.current?.scrollRef.current ?? findScrollContainer(containerRef.current)
     const sc = scrollContainerRef.current
     if (!sc) return
+    setScrollContainerElement(sc)
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const element = entry.target as HTMLElement
+          const turnId = element.dataset.turnId
+          if (turnId && entry.isIntersecting) {
+            visibleTurnsRef.current.set(turnId, element)
+          } else if (turnId && visibleTurnsRef.current.get(turnId) === element) {
+            visibleTurnsRef.current.delete(turnId)
+          }
+          const persistentId = element.dataset.blockId
+          if (persistentId && entry.isIntersecting) {
+            visibleBlockRowsRef.current.set(persistentId, element)
+          } else if (
+            persistentId &&
+            visibleBlockRowsRef.current.get(persistentId) === element
+          ) {
+            visibleBlockRowsRef.current.delete(persistentId)
+          }
+        }
+        scheduleMeasure()
+      },
+      { root: sc, threshold: 0, rootMargin: "0px" },
+    )
+    intersectionObserverRef.current = observer
+    for (const element of mountedTurnElementsRef.current.values()) observer.observe(element)
+    for (const element of measuredRowElementsRef.current.values()) observer.observe(element)
+
     sc.addEventListener("scroll", scheduleMeasure, { passive: true })
     window.addEventListener("resize", scheduleMeasure)
     scheduleMeasure()
     return () => {
+      observer.disconnect()
+      if (intersectionObserverRef.current === observer) {
+        intersectionObserverRef.current = null
+      }
+      visibleTurnsRef.current.clear()
+      visibleBlockRowsRef.current.clear()
       sc.removeEventListener("scroll", scheduleMeasure)
       window.removeEventListener("resize", scheduleMeasure)
       if (frameRef.current != null) {
@@ -491,7 +456,152 @@ export function MessageList({
         frameRef.current = null
       }
     }
-  }, [scheduleMeasure])
+  }, [scrollEntryId])
+
+  const getTurnElementRef = useCallback(
+    (turnId: string) => {
+      const existing = turnRefCallbacksRef.current.get(turnId)
+      if (existing) return existing
+      const callback = (element: HTMLDivElement | null) => {
+        const previous = mountedTurnElementsRef.current.get(turnId)
+        if (previous && previous !== element) {
+          intersectionObserverRef.current?.unobserve(previous)
+          if (visibleTurnsRef.current.get(turnId) === previous) {
+            visibleTurnsRef.current.delete(turnId)
+          }
+        }
+        if (element) {
+          mountedTurnElementsRef.current.set(turnId, element)
+          intersectionObserverRef.current?.observe(element)
+        } else {
+          mountedTurnElementsRef.current.delete(turnId)
+          visibleTurnsRef.current.delete(turnId)
+          turnRefCallbacksRef.current.delete(turnId)
+        }
+        scheduleMeasure()
+      }
+      turnRefCallbacksRef.current.set(turnId, callback)
+      return callback
+    },
+    [scheduleMeasure],
+  )
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event，尺寸变化时只触发一次合并测量。
+  useEffect(() => {
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement
+        const persistentId = element.dataset.blockId
+        if (!persistentId) continue
+        measuredSizeByKeyRef.current.set(
+          persistentId,
+          element.getBoundingClientRect().height,
+        )
+      }
+      scheduleMeasure()
+    })
+    rowResizeObserverRef.current = observer
+    for (const element of measuredRowElementsRef.current.values()) observer.observe(element)
+    return () => {
+      observer.disconnect()
+      if (rowResizeObserverRef.current === observer) rowResizeObserverRef.current = null
+    }
+  }, [])
+
+  const getMeasuredRowRef = useCallback(
+    (block: RenderBlock, globalBlockIndex: number, isVirtual: boolean) => {
+      const persistentId = getRenderBlockPersistentId(block)
+      const callbackKey = `${persistentId ?? block.key}:${globalBlockIndex}:${isVirtual ? "virtual" : "resident"}`
+      const existing = rowRefCallbacksRef.current.get(callbackKey)
+      if (existing) return existing
+
+      const callback = (element: HTMLDivElement | null) => {
+        const previous = persistentId
+          ? measuredRowElementsRef.current.get(persistentId)
+          : undefined
+        if (previous && previous !== element) rowResizeObserverRef.current?.unobserve(previous)
+        if (previous && previous !== element) {
+          intersectionObserverRef.current?.unobserve(previous)
+          visibleBlockRowsRef.current.delete(persistentId ?? "")
+        }
+        if (isVirtual) virtualizer.measureElement(element)
+
+        if (persistentId && element) {
+          measuredRowElementsRef.current.set(persistentId, element)
+          measuredSizeByKeyRef.current.set(
+            persistentId,
+            element.getBoundingClientRect().height,
+          )
+          rowResizeObserverRef.current?.observe(element)
+          intersectionObserverRef.current?.observe(element)
+        } else if (persistentId) {
+          measuredRowElementsRef.current.delete(persistentId)
+          visibleBlockRowsRef.current.delete(persistentId)
+          rowRefCallbacksRef.current.delete(callbackKey)
+        }
+      }
+      rowRefCallbacksRef.current.set(callbackKey, callback)
+      return callback
+    },
+    [virtualizer],
+  )
+
+  // StickyStatusBar 位于虚拟前缀之前，虚拟定位必须计入它的真实偏移。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurn 会改变前缀的实际顶部偏移。
+  useLayoutEffect(() => {
+    const prefix = virtualPrefixRef.current
+    const scrollContainer = scrollContainerElement
+    if (!prefix || !scrollContainer || stablePrefixEnd === 0) {
+      setVirtualScrollMargin(0)
+      return
+    }
+    const nextMargin =
+      prefix.getBoundingClientRect().top -
+      scrollContainer.getBoundingClientRect().top +
+      scrollContainer.scrollTop
+    setVirtualScrollMargin((current) =>
+      Math.abs(current - nextMargin) > 0.5 ? nextMargin : current,
+    )
+  }, [layoutSignature, scrollContainerElement, stablePrefixEnd, stickyTurn])
+
+  const restoreBoundaryAnchor = useEffectEvent(
+    (anchor: NonNullable<typeof boundaryAnchorRef.current>) => {
+      const root = containerRef.current
+      const scrollContainer = scrollContainerRef.current
+      if (!root || !scrollContainer) return
+
+      const adjust = () => {
+        const target = Array.from(
+          root.querySelectorAll<HTMLElement>("[data-block-id]"),
+        ).find((element) => element.dataset.blockId === anchor.persistentId)
+        if (!target) return false
+        const currentOffset =
+          target.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top
+        scrollContainer.scrollTop += currentOffset - anchor.viewportOffset
+        return true
+      }
+
+      if (adjust()) return
+      if (anchor.globalBlockIndex < stablePrefixEnd) {
+        virtualizer.scrollToIndex(anchor.globalBlockIndex, { align: "start" })
+      }
+      window.requestAnimationFrame(adjust)
+    },
+  )
+
+  // 边界移动前保存逻辑锚点，移动后用同一持久 block 恢复阅读位置。
+  useLayoutEffect(() => {
+    const previousStablePrefixEnd = previousStablePrefixEndRef.current
+    if (
+      previousStablePrefixEnd !== null &&
+      previousStablePrefixEnd !== stablePrefixEnd &&
+      boundaryAnchorRef.current
+    ) {
+      restoreBoundaryAnchor(boundaryAnchorRef.current)
+    }
+    previousStablePrefixEndRef.current = stablePrefixEnd
+    boundaryAnchorRef.current = captureBoundaryAnchor()
+  }, [captureBoundaryAnchor, restoreBoundaryAnchor, stablePrefixEnd])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: lastTurnId and layoutSignature are intentional triggers to re-measure
   useEffect(() => {
@@ -642,7 +752,16 @@ export function MessageList({
   const scrollToEntry = useEffectEvent((entryId: string) => {
     const root = containerRef.current
     if (!root) return false
-    const target = findEntryAnchor(root, entryId)
+    const blockIndex = entryIdToBlockIndex.get(entryId)
+    const target =
+      findEntryAnchor(root, entryId) ??
+      (blockIndex === undefined
+        ? null
+        : Array.from(
+            root.querySelectorAll<HTMLElement>("[data-global-block-index]"),
+          ).find(
+            (element) => Number(element.dataset.globalBlockIndex) === blockIndex,
+          ) ?? null)
     if (!target) return false
     stickContextRef.current?.stopScroll()
     const container = scrollContainerRef.current ?? findScrollContainer(root)
@@ -683,6 +802,13 @@ export function MessageList({
   useEffect(() => {
     if (!scrollEntryId || !hasMessages) return
     const entryId = scrollEntryId
+    const blockIndex = entryIdToBlockIndex.get(entryId)
+    const isVirtualTarget = blockIndex !== undefined && blockIndex < stablePrefixEnd
+    // 虚拟器尚未拿到当前滚动元素时 scrollToIndex 是空操作，等挂载完成后再消费这个 key。
+    if (
+      isVirtualTarget &&
+      (!scrollContainerElement || scrollContainerElement !== scrollContainerRef.current)
+    ) return
     const applyKey = scrollEntryId
     if (appliedEntryScrollKeyRef.current === applyKey) return
     appliedEntryScrollKeyRef.current = applyKey
@@ -693,6 +819,9 @@ export function MessageList({
       window.clearTimeout(timeoutId)
     }
     entryScrollTimeoutRefs.current = []
+    if (isVirtualTarget) {
+      virtualizer.scrollToIndex(blockIndex, { align: "start" })
+    }
     entryScrollFrameRef.current = window.requestAnimationFrame(() => {
       entryScrollFrameRef.current = null
       const attempts = [0, 60, 160, 360, 700, 1200]
@@ -721,11 +850,27 @@ export function MessageList({
       }
       entryScrollTimeoutRefs.current = []
     }
-  }, [hasMessages, scrollEntryId, scrollToEntry, scrollToSessionStart])
+  }, [
+    entryIdToBlockIndex,
+    hasMessages,
+    scrollContainerElement,
+    scrollEntryId,
+    scrollToEntry,
+    scrollToSessionStart,
+    stablePrefixEnd,
+    virtualizer,
+  ])
 
   const handleSelectTurn = useCallback((turnId: string) => {
-    document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
-  }, [])
+    const blockIndex = turnIdToBlockIndex.get(turnId)
+    if (blockIndex === undefined) return
+    if (blockIndex < stablePrefixEnd) {
+      virtualizer.scrollToIndex(blockIndex, { align: "start" })
+    }
+    window.requestAnimationFrame(() => {
+      document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
+    })
+  }, [stablePrefixEnd, turnIdToBlockIndex, virtualizer])
 
   return (
     <div
@@ -770,6 +915,13 @@ export function MessageList({
             postChatFollowup={postChatFollowup}
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
+            stablePrefixEnd={stablePrefixEnd}
+            virtualItems={virtualizer.getVirtualItems()}
+            virtualTotalSize={virtualizer.getTotalSize()}
+            virtualScrollMargin={virtualScrollMargin}
+            virtualPrefixRef={virtualPrefixRef}
+            getMeasuredRowRef={getMeasuredRowRef}
+            getTurnElementRef={getTurnElementRef}
           />
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
@@ -796,6 +948,13 @@ function MessageListContent({
   postChatFollowup,
   isViewer,
   isLoadingHistory,
+  stablePrefixEnd,
+  virtualItems,
+  virtualTotalSize,
+  virtualScrollMargin,
+  virtualPrefixRef,
+  getMeasuredRowRef,
+  getTurnElementRef,
 }: {
   askAnswers?: Record<string, AskUserAnswerData>
   hasInterruptedTurn: boolean
@@ -813,6 +972,17 @@ function MessageListContent({
   postChatFollowup: PostChatFollowup | null
   isViewer: boolean
   isLoadingHistory: boolean
+  stablePrefixEnd: number
+  virtualItems: VirtualItem[]
+  virtualTotalSize: number
+  virtualScrollMargin: number
+  virtualPrefixRef: RefObject<HTMLDivElement | null>
+  getMeasuredRowRef: (
+    block: RenderBlock,
+    globalBlockIndex: number,
+    isVirtual: boolean,
+  ) => (element: HTMLDivElement | null) => void
+  getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
   const { scrollToBottom } = useStickToBottomContext()
 
@@ -823,6 +993,176 @@ function MessageListContent({
     }
     scrollToBottom()
   }, [lastTurnId, scrollToBottom])
+
+  const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
+    if (block.type === "message") {
+      return (
+        <div
+          id={block.anchorId ?? undefined}
+          data-entry-id={block.message.entry_id}
+          className="msg-animate scroll-mt-6"
+        >
+          {isUserMessage(block.message) ? (
+            customization?.components?.UserMessage ? (
+              <customization.components.UserMessage
+                message={block.message}
+                className={customization.classNames?.userMessage}
+              />
+            ) : (
+              <UserMessageBubble
+                message={block.message}
+                className={customization?.classNames?.userMessage}
+              />
+            )
+          ) : isErrorMessage(block.message) ? (
+            customization?.components?.ErrorMessage ? (
+              <customization.components.ErrorMessage
+                message={block.message}
+                className={customization.classNames?.errorMessage}
+              />
+            ) : (
+              <ErrorMessageBlock
+                message={block.message}
+                className={customization?.classNames?.errorMessage}
+              />
+            )
+          ) : null}
+        </div>
+      )
+    }
+
+    if (block.type === "assistant_turn") {
+      // 必须使用全局索引；局部虚拟索引会把规划退出卡与错误的 nextBlock 配对。
+      const nextBlock = renderBlocks[globalBlockIndex + 1]
+      const hasExitPlan = block.messages.some((message) =>
+        message.tool_calls?.some(
+          (toolCall) =>
+            formatToolName(toolCall.name) === "ExitPlanMode" &&
+            toolCall.status !== "error" &&
+            toolCall.status !== "cancelled",
+        ),
+      )
+      const isFollowedByPlanningExit =
+        nextBlock?.type === "planning_divider" && nextBlock.kind === "exit"
+      const showPlanCard =
+        (hasExitPlan || isFollowedByPlanningExit) &&
+        onConfirmPlan &&
+        sessionStatus === "waiting_for_input"
+
+      return (
+        <div
+          ref={getTurnElementRef(block.anchorId)}
+          id={block.anchorId}
+          data-turn-id={block.anchorId}
+          data-entry-id={block.messages[0]?.entry_id}
+          className="msg-animate flex scroll-mt-6 flex-col gap-4"
+        >
+          <RenderErrorBoundary
+            label="助手消息"
+            details={block.key}
+            resetKey={getMessagesResetSignature(block.messages)}
+          >
+            {customization?.components?.AssistantTurn ? (
+              <customization.components.AssistantTurn
+                turnKey={block.key}
+                sessionId={sessionId}
+                messages={block.messages}
+                isStreaming={block.isStreaming}
+                isLastTurn={block.anchorId === lastTurnId}
+                askAnswers={askAnswers}
+                onAnswer={onAnswer}
+                sessionStatus={sessionStatus}
+                customization={customization}
+              />
+            ) : (
+              <AssistantTurnBlock
+                turnKey={block.key}
+                sessionId={sessionId}
+                messages={block.messages}
+                isStreaming={block.isStreaming}
+                isLastTurn={block.anchorId === lastTurnId}
+                askAnswers={askAnswers}
+                onAnswer={onAnswer}
+                sessionStatus={sessionStatus}
+                customization={customization}
+              />
+            )}
+          </RenderErrorBoundary>
+          {showPlanCard ? (
+            <RenderErrorBoundary
+              label="规划摘要"
+              details={block.key}
+              resetKey={`${sessionStatus ?? ""}:${layoutSignature}`}
+            >
+              <PlanSummaryCard
+                messages={extractLatestPlanMessages(messages)}
+                sessionStatus={sessionStatus}
+                onConfirmPlan={onConfirmPlan}
+              />
+            </RenderErrorBoundary>
+          ) : null}
+          {block.anchorId === followupTurnId ? (
+            <PostChatFollowupBlock
+              sessionId={sessionId}
+              followup={postChatFollowup}
+              isViewer={isViewer}
+            />
+          ) : null}
+        </div>
+      )
+    }
+
+    if (block.type === "compaction") {
+      return (
+        <div className="msg-animate">
+          <CompactionCard
+            sessionId={sessionId}
+            compaction={block.message.compaction}
+            status={block.message.status}
+          />
+        </div>
+      )
+    }
+
+    return <PlanningDivider kind={block.kind} />
+  }
+
+  const renderMeasuredRow = (
+    block: RenderBlock,
+    globalBlockIndex: number,
+    virtualItem?: VirtualItem,
+  ) => {
+    const persistentId = getRenderBlockPersistentId(block)
+    const isVirtual = virtualItem !== undefined
+    return (
+      <div
+        key={block.key}
+        ref={getMeasuredRowRef(block, globalBlockIndex, isVirtual)}
+        className={isVirtual ? "flex flex-col" : undefined}
+        data-index={virtualItem?.index}
+        data-block-id={persistentId ?? undefined}
+        data-global-block-index={globalBlockIndex}
+        style={{
+          ...(virtualItem
+            ? {
+                position: "absolute" as const,
+                top: 0,
+                left: 0,
+                width: "100%",
+                rowGap: "inherit",
+                transform: `translateY(${virtualItem.start - virtualScrollMargin}px)`,
+              }
+            : {}),
+        }}
+      >
+        {RenderBlockView(block, globalBlockIndex)}
+        {/* 绝对定位项不参与父级 flex gap，用零高子项继承同一 gap 并纳入测量。 */}
+        {isVirtual && globalBlockIndex < stablePrefixEnd - 1 ? (
+          <div aria-hidden="true" className="h-0 shrink-0" />
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div className={`mx-auto max-w-[748px] ${customization?.classNames?.messageListContent ?? ""}`}>
@@ -843,147 +1183,38 @@ function MessageListContent({
           customization?.components?.EmptyState ? (
             <customization.components.EmptyState />
           ) : (
-            <div className={`flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))] ${customization?.classNames?.emptyState ?? ""}`}>
+            <div
+              className={`flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))] ${customization?.classNames?.emptyState ?? ""}`}
+            >
               <MessageSquare size={40} strokeWidth={1.5} />
               <span className="text-base font-medium">开始对话</span>
               <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
             </div>
           )
         ) : (
-          renderBlocks.map((block, blockIndex) => {
-            if (block.type === "message") {
-              return (
-                <div
-                  key={block.key}
-                  id={block.anchorId ?? undefined}
-                  data-entry-id={block.message.entry_id}
-                  className="msg-animate scroll-mt-6"
-                >
-                  {isUserMessage(block.message) ? (
-                    customization?.components?.UserMessage ? (
-                      <customization.components.UserMessage
-                        message={block.message}
-                        className={customization.classNames?.userMessage}
-                      />
-                    ) : (
-                      <UserMessageBubble
-                        message={block.message}
-                        className={customization?.classNames?.userMessage}
-                      />
-                    )
-                  ) : isErrorMessage(block.message) ? (
-                    customization?.components?.ErrorMessage ? (
-                      <customization.components.ErrorMessage
-                        message={block.message}
-                        className={customization.classNames?.errorMessage}
-                      />
-                    ) : (
-                      <ErrorMessageBlock
-                        message={block.message}
-                        className={customization?.classNames?.errorMessage}
-                      />
-                    )
-                  ) : null}
-                </div>
-              )
-            }
-
-            if (block.type === "assistant_turn") {
-              const nextBlock = renderBlocks[blockIndex + 1]
-              const hasExitPlan = block.messages.some((message) =>
-                message.tool_calls?.some(
-                  (toolCall) =>
-                    formatToolName(toolCall.name) === "ExitPlanMode" &&
-                    toolCall.status !== "error" &&
-                    toolCall.status !== "cancelled",
-                ),
-              )
-              const isFollowedByPlanningExit =
-                nextBlock?.type === "planning_divider" && nextBlock.kind === "exit"
-              const showPlanCard =
-                (hasExitPlan || isFollowedByPlanningExit) &&
-                onConfirmPlan &&
-                sessionStatus === "waiting_for_input"
-
-              return (
-                <div
-                  key={block.key}
-                  id={block.anchorId}
-                  data-turn-id={block.anchorId}
-                  data-entry-id={block.messages[0]?.entry_id}
-                  className="msg-animate flex scroll-mt-6 flex-col gap-4"
-                >
-                  <RenderErrorBoundary
-                    label="助手消息"
-                    details={block.key}
-                    resetKey={getMessagesResetSignature(block.messages)}
-                  >
-                    {customization?.components?.AssistantTurn ? (
-                      <customization.components.AssistantTurn
-                        turnKey={block.key}
-                        sessionId={sessionId}
-                        messages={block.messages}
-                        isStreaming={block.isStreaming}
-                        isLastTurn={block.anchorId === lastTurnId}
-                        askAnswers={askAnswers}
-                        onAnswer={onAnswer}
-                        sessionStatus={sessionStatus}
-                        customization={customization}
-                      />
-                    ) : (
-                    <AssistantTurnBlock
-                      turnKey={block.key}
-                      sessionId={sessionId}
-                      messages={block.messages}
-                      isStreaming={block.isStreaming}
-                      isLastTurn={block.anchorId === lastTurnId}
-                      askAnswers={askAnswers}
-                      onAnswer={onAnswer}
-                      sessionStatus={sessionStatus}
-                      customization={customization}
-                    />
-                    )}
-                  </RenderErrorBoundary>
-                  {showPlanCard ? (
-                    <RenderErrorBoundary
-                      label="规划摘要"
-                      details={block.key}
-                      resetKey={`${sessionStatus ?? ""}:${layoutSignature}`}
-                    >
-                      <PlanSummaryCard
-                        messages={extractLatestPlanMessages(messages)}
-                        sessionStatus={sessionStatus}
-                        onConfirmPlan={onConfirmPlan}
-                      />
-                    </RenderErrorBoundary>
-                  ) : null}
-                  {block.anchorId === followupTurnId ? (
-                    <PostChatFollowupBlock
-                      sessionId={sessionId}
-                      followup={postChatFollowup}
-                      isViewer={isViewer}
-                    />
-                  ) : null}
-                </div>
-              )
-            }
-
-            if (block.type === "compaction") {
-              return (
-                <div key={block.key} className="msg-animate">
-                  <CompactionCard
-                    sessionId={sessionId}
-                    compaction={block.message.compaction}
-                    status={block.message.status}
-                  />
-                </div>
-              )
-            }
-
-            return <PlanningDivider key={block.key} kind={block.kind} />
-          })
+          <>
+            {stablePrefixEnd > 0 ? (
+              <div
+                ref={virtualPrefixRef}
+                data-virtual-prefix="true"
+                className="relative w-full"
+                style={{ height: virtualTotalSize, rowGap: "inherit" }}
+              >
+                {virtualItems.map((virtualItem) => {
+                  const block = renderBlocks[virtualItem.index]
+                  return block
+                    ? renderMeasuredRow(block, virtualItem.index, virtualItem)
+                    : null
+                })}
+              </div>
+            ) : null}
+            {renderBlocks
+              .slice(stablePrefixEnd)
+              .map((block, residentIndex) =>
+                renderMeasuredRow(block, stablePrefixEnd + residentIndex),
+              )}
+          </>
         )}
-
         {sessionStatus === "interrupted" && !hasInterruptedTurn ? (
           <div className="flex">
             <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">

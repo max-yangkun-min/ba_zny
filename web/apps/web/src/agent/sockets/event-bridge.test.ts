@@ -1,6 +1,10 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
+import {
+  buildMessageListBlocks,
+  snapshotMessageListRenderPlan,
+} from "../components/chat/message-list-blocks"
 import { isAppDevApplicationPreview } from "../lib/ui-meta"
 import {
   latestPostChatFollowup,
@@ -369,6 +373,97 @@ describe("历史经验完成态保留", () => {
     useChatStore.getState().setTurns(sessionId, [completed])
     expect(useChatStore.getState().turns[sessionId][0].memory_refs).toEqual(
       streaming.memory_refs,
+    )
+  })
+})
+
+describe("流式与历史加载渲染等价", () => {
+  it("setTurns 与 upsertTurn/applyTurnPatch 生成相同消息和 render plan", () => {
+    const historySessionId = "session-render-history"
+    const streamingSessionId = "session-render-streaming"
+    const userTurn: TurnProjection = {
+      id: "user-1",
+      sequence: 1,
+      turn_id: "user-1",
+      loop_id: "root",
+      role: "user",
+      status: "completed",
+      blocks: [{ type: "text", content: "请给出方案" }],
+      tool_calls: [],
+    }
+    const completedAssistant: TurnProjection = {
+      id: "assistant-1",
+      sequence: 3,
+      turn_id: "assistant-1",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [{ type: "text", content: "这是最终方案" }],
+      tool_calls: [
+        {
+          id: "exit-plan-1",
+          tool_name: "ExitPlanMode",
+          display_name: "结束规划",
+          arguments: "{}",
+          status: "done",
+          result: "ok",
+        },
+      ],
+    }
+    const planningExit: TurnProjection = {
+      id: "planning-exit",
+      sequence: 4,
+      turn_id: "planning-exit",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [
+        {
+          type: "mode_change",
+          content: { from: "planning", to: "executing" },
+        },
+      ],
+      tool_calls: [],
+    }
+
+    useChatStore
+      .getState()
+      .setTurns(historySessionId, [userTurn, completedAssistant, planningExit])
+
+    useChatStore.getState().upsertTurn(streamingSessionId, userTurn)
+    useChatStore.getState().upsertTurn(streamingSessionId, {
+      ...completedAssistant,
+      sequence: 2,
+      status: "streaming",
+      blocks: [{ type: "text", content: "这是" }],
+      tool_calls: [],
+    })
+    useChatStore.getState().applyTurnPatch(streamingSessionId, {
+      sequence: completedAssistant.sequence,
+      turn_id: completedAssistant.turn_id,
+      loop_id: completedAssistant.loop_id,
+      patch_type: "sync",
+      data: { turn: completedAssistant },
+    })
+    useChatStore.getState().upsertTurn(streamingSessionId, planningExit)
+
+    const historyState = useChatStore.getState()
+    const historyMessages = historyState.messages[historySessionId]
+    const streamingMessages = historyState.messages[streamingSessionId]
+    expect(streamingMessages).toEqual(historyMessages)
+
+    const historyPlan = buildMessageListBlocks({
+      messages: historyMessages,
+      agentLoopNames: new Set(Object.keys(historyState.agentLoops[historySessionId] ?? {})),
+      sessionIsStreaming: false,
+    })
+    const streamingPlan = buildMessageListBlocks({
+      messages: streamingMessages,
+      agentLoopNames: new Set(Object.keys(historyState.agentLoops[streamingSessionId] ?? {})),
+      sessionIsStreaming: false,
+    })
+    expect(snapshotMessageListRenderPlan(streamingPlan)).toEqual(
+      snapshotMessageListRenderPlan(historyPlan),
     )
   })
 })
