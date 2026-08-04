@@ -943,6 +943,13 @@ function ChatPanel({
           />
         ),
       })
+    }
+    // 「版本记录」的有无取决于工作目录里到底有没有 .git，而不是"这是不是一个项目"。
+    // 没有 .git 时它只能是一张空面板，纯噪音；「文件变更」不一样，它在没有 .git 时
+    // 仍然列出未跟踪文件、并提供初始化入口，所以照常显示。
+    // 只有明确查出来「没有 .git」才隐藏：状态还没回来或请求失败时保持显示，
+    // 否则一次 status 超时就会让真有仓库的项目丢掉整个版本记录入口和它的重试界面。
+    if (project && gitStatus?.is_git !== false) {
       tabs.push({
         id: "git-history",
         label: "版本记录",
@@ -966,6 +973,7 @@ function ChatPanel({
     activeSession,
     activeSessionId,
     boardTasks.length,
+    gitStatus?.is_git,
     initialBoardView,
     projectId,
     project,

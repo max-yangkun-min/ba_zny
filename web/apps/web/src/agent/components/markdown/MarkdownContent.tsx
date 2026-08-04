@@ -412,7 +412,17 @@ function decodeMarkdownPath(src: string): string {
 
 const MARKDOWN_IMAGE_PATTERN =
   /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
-const MEDIA_LINE_RE = /^[ \t]*[`"']?MEDIA:[ \t]*(\S+?)[`"']?[ \t]*$/gm
+/**
+ * MEDIA 行。模型经常给这一行加点装饰——写成列表项、加粗、包引号、末尾补句号，
+ * 这些都还是同一个意思，识别不了就会把内部标记裸露给用户，所以一并放宽。
+ *
+ * 尾部的包裹符用反向引用要求和开头那组一模一样：没写开头装饰就一个字符都不剥，
+ * 否则 `draft_`、`报表*` 这种本来就以这些字符结尾的文件名会被削掉最后一位，
+ * 卡片指向一个不存在的路径。行尾标点同理只认中文标点和逗号分号——英文句点是
+ * 扩展名分隔符，不能碰。
+ */
+const MEDIA_LINE_RE =
+  /^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+)?(?<wrap>[`"'*_]*)MEDIA:[ \t]*(?<path>\S+?)\k<wrap>[ \t]*[。，、；;,]?[ \t]*$/gm
 
 function resolveSessionImageMarkdown(children: string, sessionId: string): string {
   return children.replace(
@@ -473,14 +483,17 @@ function escapeAttribute(value: string): string {
 }
 
 export function collapseMediaTags(children: string, sessionId: string): string {
-  return children.replace(MEDIA_LINE_RE, (match, absPath: string) => {
+  return children.replace(MEDIA_LINE_RE, (match: string, _wrap: string, absPath: string) => {
     const normalizedPath = unwrapMediaPath(absPath)
     if (!normalizedPath) {
+      // 流式输出里尖括号还没闭合，等后续 token 到齐再判断，先原样留着。
       return match
     }
     const relPath = stripWorkspacePrefix(normalizedPath, sessionId)
     if (!relPath) {
-      return match
+      // 路径不属于本会话工作区（模型写错了会话、指到了工作区外），卡片点开也是 404。
+      // 但 MEDIA: 是内部标记，不能就这么摆给用户看——退化成文件名。
+      return `\`${basename(normalizedPath)}\``
     }
     const name = basename(relPath)
     return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}">${escapeAttribute(name)}</${FILE_CARD_TAG}>`
