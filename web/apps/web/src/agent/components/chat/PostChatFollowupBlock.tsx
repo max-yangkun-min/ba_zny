@@ -27,25 +27,32 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
       {followup.suggestions.length > 0 ? (
         <div className="flex flex-col items-start gap-1.5">
           <div className="px-1 text-xs text-[hsl(var(--muted-foreground))]">下一步可以：</div>
-          {followup.suggestions.map((suggestion) => (
-            <button
-              key={suggestion}
-              type="button"
-              disabled={isViewer}
-              onClick={() =>
-                useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
-              }
-              className="group flex max-w-full items-center gap-2.5 rounded-[14px] bg-[hsl(var(--muted)/0.62)] px-3.5 py-2 text-left text-[13px] font-normal leading-5 text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-[hsl(var(--muted)/0.88)] disabled:cursor-default disabled:opacity-60"
-            >
-              <span className="min-w-0">{suggestion}</span>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.75}
-                className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-hover:translate-x-0.5"
-                aria-hidden="true"
-              />
-            </button>
-          ))}
+          {/*
+            grid + w-fit：列宽取最长那条建议，每个 chip 拉伸到同一宽度。chip 各自
+            自适应时右边缘参差，箭头竖排对不齐；等宽后箭头 ml-auto 就整齐了，同时
+            仍然不会撑满整个聊天区。
+          */}
+          <div className="grid w-fit max-w-full gap-1.5 sm:max-w-[680px]">
+            {followup.suggestions.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                disabled={isViewer}
+                onClick={() =>
+                  useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
+                }
+                className="group flex w-full items-center gap-2.5 rounded-[14px] bg-[hsl(var(--muted)/0.62)] px-3.5 py-2 text-left text-[13px] font-normal leading-5 text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-[hsl(var(--muted)/0.88)] disabled:cursor-default disabled:opacity-60"
+              >
+                <span className="min-w-0">{suggestion}</span>
+                <ArrowRight
+                  size={14}
+                  strokeWidth={1.75}
+                  className="ml-auto shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
     </div>

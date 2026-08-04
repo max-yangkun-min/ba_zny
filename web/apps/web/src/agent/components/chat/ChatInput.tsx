@@ -1974,11 +1974,8 @@ export function ChatInput({
     <>
       <div className={`bg-[hsl(var(--background))] px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          {activeSessionId || statusBarAddon ? (
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
-              {statusBarAddon}
-            </div>
+          {statusBarAddon ? (
+            <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
           ) : null}
           {!isModelLoading && !hasAvailableModel ? (
             <div className="mb-2 rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
@@ -2346,6 +2343,7 @@ export function ChatInput({
                     ) : null}
                   </div>
                 </details>
+                {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
                 {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) ? (
                   <div className="flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
                     <Brain size={13} aria-hidden="true" />

@@ -28,7 +28,6 @@ function statusLabel(status: string) {
 }
 
 function statusClass(status: string) {
-  if (status === "running") return "border-amber-500/35 bg-amber-500/10 text-amber-500"
   if (status === "failed") return "border-rose-500/35 bg-rose-500/10 text-rose-500"
   return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 text-[hsl(var(--muted-foreground))]"
 }
@@ -91,7 +90,17 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
   return (
     <>
       {logTask ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setLogTask(null)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setLogTask(null)
+          }}
+          role="presentation"
+          tabIndex={-1}
+        >
           <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl">
             <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
               <div className="min-w-0">
@@ -114,23 +123,33 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           </div>
         </div>
       ) : null}
-      <div className="relative flex justify-start">
+      {/*
+        输入框里的常驻入口：只在有后台任务时出现，全程灰色不抢主对话的注意力。
+        鼠标移上来展开、移开收起（面板是本容器的子元素，指针移到面板上不算移开）；
+        触屏没有 hover，点图标切换。
+      */}
+      <div
+        className="relative flex justify-start"
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+      >
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
-          className={cn(
-            "inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium shadow-sm transition-colors",
-            runningCount > 0
-              ? "border-amber-500/35 bg-amber-500/10 text-amber-600"
-              : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]",
-          )}
+          aria-label={`后台任务 ${visibleTasks.length} 个${runningCount > 0 ? `，运行中 ${runningCount} 个` : ""}`}
+          title={`后台任务 ${visibleTasks.length} 个${runningCount > 0 ? `，运行中 ${runningCount} 个` : ""}`}
+          className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
         >
-          <Terminal size={13} />
-          后台任务 {visibleTasks.length}
-          {runningCount > 0 ? <span>运行中 {runningCount}</span> : null}
+          <Terminal size={16} />
+          <span className="absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[hsl(var(--muted))] px-1 text-[9px] font-medium leading-none text-[hsl(var(--muted-foreground))]">
+            {visibleTasks.length}
+          </span>
         </button>
         {open ? (
-          <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-xl">
+          // before 那层透明桥接盖住浮层和按钮之间 mb-2 的空隙：没有它，鼠标从按钮
+          // 移向浮层会先穿过一段"两者都不在"的空白，onMouseLeave 立刻收起浮层，
+          // 里面的日志/停止按钮根本点不到。
+          <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-xl before:absolute before:inset-x-0 before:top-full before:h-2 before:content-['']">
             <div className="max-h-72 space-y-2 overflow-y-auto">
               {visibleTasks.map((task) => (
                 <div key={task.id} className="rounded-lg border border-[hsl(var(--border))] p-2">
@@ -175,7 +194,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
                         className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
                       >
                         <Check size={11} />
-                        确认
+                        知道了
                       </button>
                     ) : null}
                   </div>

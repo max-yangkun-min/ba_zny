@@ -116,7 +116,9 @@ function AppWorkspacePanel({
     ["access", "访问地址", Link2],
   ]
   if (hasBrowserMirror) {
-    options.splice(1, 0, ["test", "测试过程", Globe])
+    // 「应用体验」是用户自己上手用，这一栏是智能体在操作的那台浏览器的实时画面——
+    // 名字必须把这层「谁在用」的区别说清楚，原来叫「测试过程」看不出是什么。
+    options.splice(1, 0, ["test", "智能体操作", Globe])
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -155,13 +157,13 @@ function AppWorkspacePanel({
           </Suspense>
         ) : mode === "test" ? (
           hasBrowserMirror ? (
-            <Suspense fallback={<PanelLoading label="加载测试过程..." />}>
+            <Suspense fallback={<PanelLoading label="加载智能体操作画面..." />}>
               <BrowserMirror key={sessionId} sessionId={sessionId} />
             </Suspense>
           ) : (
             <EmptyState
               icon={Globe}
-              title="测试过程暂不可用"
+              title="智能体操作画面暂不可用"
               description="当前运行环境没有浏览器镜像，应用体验仍可正常使用。"
             />
           )
