@@ -255,11 +255,14 @@ export function MemoriesPage() {
     })
   }
 
+  // 只读的共享记忆不参与批量操作：选中了也删不掉，只会让"删除 N 条"和实际结果对不上。
+  const editableItems = items.filter((m) => m.editable !== false)
+
   const toggleSelectAll = () => {
-    if (selectedIds.size === items.length) {
+    if (selectedIds.size === editableItems.length) {
       setSelectedIds(new Set())
     } else {
-      setSelectedIds(new Set(items.map((m) => m.id)))
+      setSelectedIds(new Set(editableItems.map((m) => m.id)))
     }
   }
 
@@ -437,15 +440,21 @@ export function MemoriesPage() {
                 <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
-                    checked={selectedIds.size === items.length && items.length > 0}
+                    checked={
+                      selectedIds.size === editableItems.length && editableItems.length > 0
+                    }
                     onChange={toggleSelectAll}
-                    className="rounded border-border"
+                    disabled={editableItems.length === 0}
+                    className="rounded border-border disabled:opacity-40"
                   />
                   <span>全选当前页</span>
                 </div>
                 {items.map((mem) => {
                   const isEditing = editingId === mem.id
                   const isExpanded = expandedIds.has(mem.id)
+                  // 角色/技能记忆所有人都能查看，但只有写入者能改；别人看到编辑按钮
+                  // 点下去只会失败，不如不显示。
+                  const canEdit = mem.editable !== false
 
                   return (
                     <article
@@ -460,7 +469,8 @@ export function MemoriesPage() {
                             type="checkbox"
                             checked={selectedIds.has(mem.id)}
                             onChange={() => toggleSelect(mem.id)}
-                            className="rounded border-border"
+                            disabled={!canEdit}
+                            className="rounded border-border disabled:opacity-40"
                           />
                         </div>
 
@@ -532,6 +542,7 @@ export function MemoriesPage() {
                             {mem.owner && mem.scope !== "user" ? (
                               <span className="truncate">负责人 {mem.owner}</span>
                             ) : null}
+                            {canEdit ? null : <span>他人共享 · 只读</span>}
                           </div>
                         </div>
 
@@ -546,7 +557,7 @@ export function MemoriesPage() {
                             {mem.disabled ? "已停用" : "启用中"}
                           </span>
 
-                          {!isEditing && (
+                          {!isEditing && canEdit && (
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 type="button"

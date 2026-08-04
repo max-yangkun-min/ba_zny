@@ -669,3 +669,50 @@ class TestCreateMemory:
 
         assert resp.status_code == 201
         assert resp.json()["owner"] == "solution:org-a/product-dev/biz_role:frontend"
+
+
+def test_list_memories_includes_shared_role_and_skill_memories(tmp_path: Path) -> None:
+    """角色/技能记忆是公共的：别人写的也要能在记忆页看到，只是不可编辑。
+
+    检索侧本来就跨用户召回它们，列表侧却按 user_id 过滤，于是出现"对话里引用了
+    历史经验、点进记忆页却是 0 条"。
+    """
+    client = _make_client(tmp_path)
+    store = get_engine().memory_store
+
+    store.add(
+        "experience",
+        "别人写的角色经验",
+        "s-other",
+        user_id="u2",
+        record_type="memory",
+        scope="biz_role",
+        owner="solution:app-dev/biz_role:frontend",
+    )
+    store.add(
+        "feedback",
+        "别人写的技能备注",
+        "s-other",
+        user_id="u2",
+        skill_name="skillX",
+        record_type="skill_comment",
+        scope="skill_comment",
+        owner="skillX",
+    )
+    store.add("feedback", "别人的私人记忆", "s-other", user_id="u2")
+    own_id = store.add("feedback", "我自己的记忆", "s-mine", user_id="u1")
+
+    resp = client.get("/api/memories", headers=_auth("u1"))
+    assert resp.status_code == 200
+    body = resp.json()
+    contents = {item["content"]: item for item in body["items"]}
+
+    assert "别人写的角色经验" in contents
+    assert "别人写的技能备注" in contents
+    assert "别人的私人记忆" not in contents
+    assert body["total"] == 3
+
+    assert contents["别人写的角色经验"]["editable"] is False
+    assert contents["别人写的技能备注"]["editable"] is False
+    assert contents["我自己的记忆"]["editable"] is True
+    assert contents["我自己的记忆"]["id"] == own_id

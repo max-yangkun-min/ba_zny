@@ -46,6 +46,8 @@ class MemoryResponse(BaseModel):
     last_hit_at: str | None
     disabled: bool
     source_session: str
+    # 角色/技能记忆是公共的，所有人都能查看，但只有写入者能改。
+    editable: bool = True
 
 
 class MemoryListResponse(BaseModel):
@@ -95,8 +97,14 @@ class BatchBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _to_response(mem: dict[str, Any]) -> MemoryResponse:
+# 角色记忆和技能记忆写给所有人用，检索侧本来就跨用户召回，所以记忆页也必须让所有人
+# 看得到——否则用户在对话里看到「参考了历史经验」，点进来却是 0 条。
+SHARED_SCOPES = ("biz_role", "skill_comment")
+
+
+def _to_response(mem: dict[str, Any], *, user_id: str | None = None) -> MemoryResponse:
     return MemoryResponse(
+        editable=user_id is None or mem.get("user_id") == user_id,
         id=mem["id"],
         type=mem["type"],
         content=mem["content"],
@@ -280,6 +288,7 @@ def list_memories(
     kwargs: dict[str, Any] = {
         "offset": offset,
         "limit": limit,
+        "shared_scopes": SHARED_SCOPES,
     }
     if keyword:
         kwargs["keyword"] = keyword
@@ -301,7 +310,7 @@ def list_memories(
 
     items, total = store.list_page(user_id, **kwargs)
     return MemoryListResponse(
-        items=[_to_response(m) for m in items],
+        items=[_to_response(m, user_id=user_id) for m in items],
         total=total,
     )
 

@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import threading
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -603,6 +604,7 @@ class MemoryStore:
         user_id: str | None,
         *,
         include_all_users: bool = False,
+        shared_scopes: Sequence[str] = (),
         skill_name: str | _Sentinel = _UNSET,
         type: str | None = None,
         record_type: str | None = None,
@@ -619,13 +621,20 @@ class MemoryStore:
         Args:
             skill_name: Filter by skill. Pass None to match general-only,
                 pass a string to match that skill. Omit (sentinel) for all.
+            shared_scopes: Scopes that everyone can read regardless of who
+                wrote them (role / skill memories are shared by design).
             status: 'active' (disabled=0), 'disabled' (disabled=1), or None (all).
         """
         conditions: list[Any] = []
         if not include_all_users:
-            conditions.append(
+            own_rows = (
                 MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
             )
+            if shared_scopes:
+                # 角色记忆和技能记忆是公共的：谁写的都会被召回，那就得谁都能查看。
+                # 否则用户在对话里看到「参考了历史经验」，点进记忆页却是 0 条。
+                own_rows = sa.or_(own_rows, MemoryRow.scope.in_(tuple(shared_scopes)))
+            conditions.append(own_rows)
         if not isinstance(skill_name, _Sentinel):
             conditions.append(
                 MemoryRow.skill_name.is_(None) if skill_name is None else MemoryRow.skill_name == skill_name

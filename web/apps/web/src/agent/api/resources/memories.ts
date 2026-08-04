@@ -18,6 +18,8 @@ export interface Memory {
   last_hit_at: string | null
   disabled: boolean
   source_session: string
+  /** 角色/技能记忆所有人都能看，但只有写入者能改。 */
+  editable?: boolean
 }
 
 export interface MemoryListResponse {
