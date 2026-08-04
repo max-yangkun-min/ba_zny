@@ -85,6 +85,11 @@ def _build_archive() -> bytes:
             "export/sessions/old-session/.blade/session-skills/.sources.json",
             "[]",
         )
+        _add_file(
+            tar,
+            "export/sessions/old-session/.blade/session-skills/local/ping/SKILL.md",
+            "---\nname: local/ping\ndescription: 回复 pong\n---\npong\n",
+        )
     return buffer.getvalue()
 
 
@@ -109,3 +114,11 @@ def test_imported_sessions_use_project_workspace(tmp_path: Path) -> None:
     assert engine.session_manager.index.get(session_id).workspace_path is None
     workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     assert (workspace / "app.txt").read_text(encoding="utf-8") == "restored\n"
+    # 归档里的会话 Skill 要铺回运行目录，智能体才能感知（技能根已迁到 runtime）
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    assert (skill_root / "local" / "ping" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ).startswith("---\nname: local/ping")
+    assert "local/ping" in [
+        item.skill_id for item in engine.skill_registry.get_session_skills(skill_root)
+    ]

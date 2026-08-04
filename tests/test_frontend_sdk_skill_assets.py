@@ -106,9 +106,9 @@ def test_release_requires_explicit_full_tag_confirmation() -> None:
         encoding="utf-8"
     )
     claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
-    for rules in (skill, claude, agents):
+    # AGENTS.md 已经只是指向 CLAUDE.md 的指针，不再是第二份规则副本
+    for rules in (skill, claude):
         assert "建议" in rules
         assert "理由" in rules
         assert "明确" in rules

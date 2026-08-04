@@ -69,6 +69,31 @@ async def _sync_directory(
         )
 
 
+async def sync_daemon_session_skill(
+    runtime: ProjectRuntime,
+    session_id: str,
+    skill_root: Path,
+    skill_dir: Path,
+) -> None:
+    """Copy one newly uploaded Skill to an already-materialized daemon session.
+
+    目标目录必须与建会话时 ``materialize_daemon_session_assets()`` 铺设的技能根
+    一致，否则智能体在 daemon 上找不到服务端已经登记的技能。
+    """
+    await _sync_directory(
+        runtime,
+        skill_dir,
+        daemon_native_path(
+            runtime.home_path,
+            ".blade",
+            "runtime",
+            session_id,
+            "skills",
+            *skill_dir.relative_to(skill_root).parts,
+        ),
+    )
+
+
 async def materialize_daemon_session_assets(
     engine: Any,
     session_id: str,

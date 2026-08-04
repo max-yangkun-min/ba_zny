@@ -118,6 +118,17 @@ class SkillPathConflictError(ValueError):
         )
 
 
+def _is_skipped_skill_dir(name: str) -> bool:
+    """会话技能目录里不参与发现的条目。
+
+    `.` 开头的是上传、快照替换等操作的中间目录（如 `.foo.incoming.<token>`）。
+    技能名规则不允许以 `.` 开头，所以跳过它们不会漏掉真实技能；不跳过则会在文件
+    还没写完时把半成品当成技能列出来，失败或进程退出后残留的中间目录也会一直被
+    当作技能。
+    """
+    return name == "_common" or name.startswith(".")
+
+
 class SkillRegistry:
     """Discover local skills and bridge remote registry lookup."""
 
@@ -564,7 +575,7 @@ class SkillRegistry:
         for child_dir in sorted(
             entry for entry in skills_dir.iterdir() if entry.is_dir()
         ):
-            if child_dir.name == "_common":
+            if _is_skipped_skill_dir(child_dir.name):
                 continue
             child_meta = self._session_skill_meta_from_dir(skills_dir, child_dir)
             if child_meta is not None:
@@ -573,7 +584,10 @@ class SkillRegistry:
             for dir_path in sorted(
                 entry for entry in child_dir.iterdir() if entry.is_dir()
             ):
-                if dir_path.name == "_common" or dir_path.resolve() in seen_dirs:
+                if (
+                    _is_skipped_skill_dir(dir_path.name)
+                    or dir_path.resolve() in seen_dirs
+                ):
                     continue
                 meta = self._session_skill_meta_from_dir(skills_dir, dir_path)
                 if meta is None:

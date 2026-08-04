@@ -730,3 +730,120 @@ def test_import_session_archive_rejects_missing_solution_snapshot(
 
     with pytest.raises(HTTPException, match="缺少 Solution 快照"):
         import_session_zip(object(), archive_path, user_id="user-1")
+
+
+def test_import_session_archive_restores_skills_without_solution(
+    tmp_path: Path,
+) -> None:
+    """没有 Solution 的普通会话，归档里的会话 Skill 也必须铺回技能根目录。"""
+    archive_path = tmp_path / "general-session.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"普通会话"}')
+        zf.writestr(
+            "session/.blade/session-skills/local/ping/SKILL.md",
+            "---\nname: local/ping\n---\npong\n",
+        )
+
+    skill_root = tmp_path / "runtime" / "imported-general" / "skills"
+    invalidated: list[Path] = []
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.session_manager = SimpleNamespace(
+                sandbox_skill_root=lambda session_id: skill_root
+            )
+            self.skill_registry = SimpleNamespace(
+                invalidate_session_skills=invalidated.append
+            )
+
+        def create_session(self, intent: str, **kwargs):
+            assert kwargs["solution_input"] is None
+            # 建会话时会按当前环境的 skill 源铺一遍，导入必须整根替换掉它
+            (skill_root / "local" / "from-this-env").mkdir(parents=True)
+            (skill_root / "local" / "from-this-env" / "SKILL.md").write_text(
+                "---\nname: local/from-this-env\n---\nbody\n", encoding="utf-8"
+            )
+            return "imported-general"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    result = import_session_zip(_Engine(), archive_path, user_id="user-1")
+
+    assert result == {"session_id": "imported-general"}
+    assert (skill_root / "local" / "ping" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ) == "---\nname: local/ping\n---\npong\n"
+    # 归档里没有的技能不能残留，否则导入结果不是导出时那套运行环境
+    assert not (skill_root / "local" / "from-this-env").exists()
+    assert invalidated == [skill_root]
+
+
+def test_import_session_archive_keeps_selected_solution_skills(
+    tmp_path: Path,
+) -> None:
+    """显式选定 Solution 时，归档里的旧技能不能覆盖刚装好的这一套。"""
+    archive_path = tmp_path / "with-solution.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"选定方案"}')
+        zf.writestr(
+            "session/.blade/session-skills/local/stale/SKILL.md",
+            "archived stale skill",
+        )
+
+    skill_root = tmp_path / "runtime" / "imported-selected" / "skills"
+    invalidated: list[Path] = []
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.session_manager = SimpleNamespace(
+                sandbox_skill_root=lambda session_id: skill_root
+            )
+            self.skill_registry = SimpleNamespace(
+                invalidate_session_skills=invalidated.append
+            )
+            self.solution_registry = SimpleNamespace(get=lambda solution_id: None)
+
+        def create_session(self, intent: str, **kwargs):
+            assert kwargs["solution_id"] == "hub-package"
+            return "imported-selected"
+
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return tmp_path / "workspace" / session_id / "workspace"
+
+    result = import_session_zip(
+        _Engine(), archive_path, user_id="user-1", solution_id="hub-package"
+    )
+
+    assert result == {"session_id": "imported-selected"}
+    assert not skill_root.exists()
+    assert invalidated == []
+
+
+def test_preview_detects_skills_from_runtime_snapshot(tmp_path: Path) -> None:
+    """技能归档在 .blade/session-skills 下，导入预览也要能识别出来。"""
+    from blade_agent.server.routes._session_import_export import preview_session_import
+
+    archive_path = tmp_path / "preview.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"预览"}')
+        zf.writestr(
+            "session/.blade/session-skills/local/ping/SKILL.md",
+            "---\nname: local/ping\ndescription: 回复 pong\n---\npong\n",
+        )
+        # 老包里的位置也要继续识别
+        zf.writestr(
+            "session/workspace/.agents/skills/legacy/old/SKILL.md",
+            "---\nname: legacy/old\ndescription: 旧位置\n---\nbody\n",
+        )
+
+    class _Upload:
+        filename = "preview.zip"
+
+        def __init__(self, path: Path) -> None:
+            self.file = path.open("rb")
+
+    result = preview_session_import(_Upload(archive_path))
+
+    found = {item["name"]: item["path"] for item in result["skills"]}
+    assert found == {"local/ping": "local/ping", "legacy/old": "legacy/old"}

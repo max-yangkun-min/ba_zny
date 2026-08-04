@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.host.skills import (
@@ -65,12 +68,11 @@ def _request(
 
 
 def test_install_partner_skill_rejects_invalid_name(tmp_path: Path) -> None:
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     try:
         install_partner_skill(
-            session_workspace,
+            skill_root,
             _request(name="partner-demo"),
         )
     except PartnerSkillValidationError as exc:
@@ -80,12 +82,11 @@ def test_install_partner_skill_rejects_invalid_name(tmp_path: Path) -> None:
 
 
 def test_install_partner_skill_rejects_missing_skill_md(tmp_path: Path) -> None:
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     try:
         install_partner_skill(
-            session_workspace,
+            skill_root,
             _request(files=[{"path": "tools.py", "content": "print('hi')\n"}]),
         )
     except PartnerSkillValidationError as exc:
@@ -95,12 +96,11 @@ def test_install_partner_skill_rejects_missing_skill_md(tmp_path: Path) -> None:
 
 
 def test_install_partner_skill_rejects_parent_traversal(tmp_path: Path) -> None:
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     try:
         install_partner_skill(
-            session_workspace,
+            skill_root,
             _request(
                 files=[
                     {
@@ -118,12 +118,11 @@ def test_install_partner_skill_rejects_parent_traversal(tmp_path: Path) -> None:
 
 
 def test_install_partner_skill_rejects_absolute_path(tmp_path: Path) -> None:
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     try:
         install_partner_skill(
-            session_workspace,
+            skill_root,
             _request(
                 files=[
                     {
@@ -141,11 +140,10 @@ def test_install_partner_skill_rejects_absolute_path(tmp_path: Path) -> None:
 
 
 def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path: Path) -> None:
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     first = install_partner_skill(
-        session_workspace,
+        skill_root,
         _request(
             files=[
                 {
@@ -157,7 +155,7 @@ def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path
         ),
     )
 
-    skill_dir = session_workspace / ".agents" / "skills" / make_skill_disk_path("partner", "demo")
+    skill_dir = skill_root / make_skill_disk_path("partner", "demo")
     assert first.overwritten is False
     assert first.file_count == 2
     assert first.skill_dir == str(skill_dir.resolve())
@@ -165,7 +163,7 @@ def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path
     assert (skill_dir / "scripts" / "run.py").read_text(encoding="utf-8") == "print('v1')\n"
 
     second = install_partner_skill(
-        session_workspace,
+        skill_root,
         _request(
             files=[
                 {
@@ -186,11 +184,10 @@ def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path
 
 def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path: Path) -> None:
     """路径冲突（a 与 a/b.txt）会触发中途写失败；既有 skill 目录必须完整保留。"""
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
 
     install_partner_skill(
-        session_workspace,
+        skill_root,
         _request(
             files=[
                 {"path": "SKILL.md", "content": "# v1\n"},
@@ -199,13 +196,13 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
         ),
     )
 
-    skill_dir = session_workspace / ".agents" / "skills" / make_skill_disk_path("partner", "demo")
+    skill_dir = skill_root / make_skill_disk_path("partner", "demo")
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
 
     # 下一次 install 内部冲突（先写 a，再想写 a/b.txt）
     try:
         install_partner_skill(
-            session_workspace,
+            skill_root,
             _request(
                 files=[
                     {"path": "SKILL.md", "content": "# v2\n"},
@@ -224,7 +221,7 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
     # 临时 staging 目录也不应残留
     staging_candidates = list(
-        (session_workspace / ".agents" / "skills" / "partner").glob(".demo.incoming*")
+        (skill_root / "partner").glob(".demo.incoming*")
     )
     assert staging_candidates == []
 
@@ -232,12 +229,11 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
 def test_install_partner_skill_is_discoverable_via_get_session_skills(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir()
-    session_workspace = tmp_path / "session"
-    session_workspace.mkdir()
+    skill_root = tmp_path / "skills"
     registry = SkillRegistry(builtin_dir, registry_url="")
 
     install_partner_skill(
-        session_workspace,
+        skill_root,
         _request(
             files=[
                 {
@@ -248,7 +244,7 @@ def test_install_partner_skill_is_discoverable_via_get_session_skills(tmp_path: 
         ),
     )
 
-    session_skills = registry.get_session_skills(session_workspace)
+    session_skills = registry.get_session_skills(skill_root)
 
     assert [item.skill_id for item in session_skills] == ["partner/demo"]
     assert session_skills[0].display_name == "合作伙伴演示"
@@ -278,7 +274,7 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
     engine = get_engine()
     user_id, username = _create_user()
     session_id = engine.create_session("partner install", user_id=user_id)
-    sandbox = engine.get_session_sandbox(session_id)
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
 
     response = client.post(
         f"/api/sessions/{session_id}/skills/install",
@@ -299,16 +295,16 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
     assert response.json() == {
         "name": "partner/demo",
         "skill_dir": str(
-            (sandbox / ".agents" / "skills" / make_skill_disk_path("partner", "demo")).resolve()
+            (skill_root / make_skill_disk_path("partner", "demo")).resolve()
         ),
         "file_count": 2,
         "overwritten": False,
     }
     assert (
-        sandbox / ".agents" / "skills" / make_skill_disk_path("partner", "demo") / "tools.py"
+        skill_root / make_skill_disk_path("partner", "demo") / "tools.py"
     ).read_text(encoding="utf-8") == "def main():\n    return 'ok'\n"
 
-    session_skills = engine.skill_registry.get_session_skills(sandbox)
+    session_skills = engine.skill_registry.get_session_skills(skill_root)
     assert "partner/demo" in [item.skill_id for item in session_skills]
 
     messages = engine.get_messages(session_id)
@@ -318,3 +314,182 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
         "action": "installSkill",
         "payload": {"name": "partner/demo", "file_count": 2},
     }
+
+
+def test_upload_skill_api_appears_in_session_skill_list(tmp_path: Path) -> None:
+    """上传的 Skill 必须进入会话技能注册表，否则智能体感知不到（issue #1524）。"""
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    session_id = engine.create_session("skill upload", user_id=user_id)
+    headers = _auth(user_id, username)
+
+    upload = client.post(
+        f"/api/sessions/{session_id}/skills:upload",
+        headers=headers,
+        json={
+            "name": "cli-chat-test/ping-skill",
+            "files": [
+                {
+                    "path": "SKILL.md",
+                    "content": (
+                        "---\nname: cli-chat-test/ping-skill\n"
+                        "description: 回复 pong\n---\npong\n"
+                    ),
+                }
+            ],
+        },
+    )
+    assert upload.status_code == 200
+
+    listed = client.get(f"/api/sessions/{session_id}/skills", headers=headers)
+    assert listed.status_code == 200
+    assert "cli-chat-test/ping-skill" in [item["skill_id"] for item in listed.json()]
+
+
+@dataclass(frozen=True)
+class _DaemonBinding:
+    runtime_type: str = "daemon"
+    daemon_id: str = "dmi_test"
+
+
+class _DaemonRuntimeIndex:
+    def get(self, session_id: str) -> _DaemonBinding:
+        return _DaemonBinding()
+
+
+def _upload_ping_skill(
+    client: TestClient,
+    session_id: str,
+    headers: dict[str, str],
+    *,
+    body: str = "pong",
+):
+    return client.post(
+        f"/api/sessions/{session_id}/skills:upload",
+        headers=headers,
+        json={
+            "name": "local/ping",
+            "files": [
+                {
+                    "path": "SKILL.md",
+                    "content": f"---\nname: local/ping\ndescription: 回复 pong\n---\n{body}\n",
+                }
+            ],
+        },
+    )
+
+
+def test_upload_skill_syncs_to_daemon_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """「我的电脑」会话的技能副本在 daemon 上，上传必须一并送过去。"""
+    from blade_agent.server.routes import skills as skills_routes
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    session_id = engine.create_session("daemon upload", user_id=user_id)
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    synced: list[tuple[str, Path, Path]] = []
+
+    async def _fake_sync(runtime, sid, root, skill_dir):
+        synced.append((sid, root, skill_dir))
+
+    monkeypatch.setattr(
+        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
+    )
+    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _fake_sync)
+
+    headers = _auth(user_id, username)
+    response = _upload_ping_skill(client, session_id, headers)
+
+    assert response.status_code == 200
+    assert synced == [
+        (session_id, skill_root, skill_root / make_skill_disk_path("local", "ping"))
+    ]
+    listed = client.get(f"/api/sessions/{session_id}/skills", headers=headers)
+    assert "local/ping" in [item["skill_id"] for item in listed.json()]
+
+
+def test_upload_skill_reports_daemon_sync_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同步不到「我的电脑」时如实报错，并说清技能已在服务端。"""
+    from blade_agent.server.routes import skills as skills_routes
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    session_id = engine.create_session("daemon upload", user_id=user_id)
+
+    async def _failing_sync(runtime, sid, root, skill_dir):
+        raise HTTPException(409, "daemon「我的电脑」当前离线，请先启动")
+
+    monkeypatch.setattr(
+        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
+    )
+    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _failing_sync)
+
+    response = _upload_ping_skill(client, session_id, _auth(user_id, username))
+
+    assert response.status_code == 409
+    assert "同步到「我的电脑」失败" in response.json()["detail"]
+    assert "当前离线" in response.json()["detail"]
+
+
+def test_upload_skill_reports_daemon_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """传输中途掉线抛的是 DaemonDisconnected，也要给出可操作的提示而不是 500。"""
+    from blade_agent.server.daemon_registry import DaemonDisconnected
+    from blade_agent.server.routes import skills as skills_routes
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    session_id = engine.create_session("daemon upload", user_id=user_id)
+
+    async def _disconnecting_sync(runtime, sid, root, skill_dir):
+        raise DaemonDisconnected("daemon RPC timeout: write_file")
+
+    monkeypatch.setattr(
+        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
+    )
+    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(
+        skills_routes, "sync_daemon_session_skill", _disconnecting_sync
+    )
+
+    response = _upload_ping_skill(client, session_id, _auth(user_id, username))
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "技能已上传到服务端" in detail
+    assert "daemon RPC timeout" in detail
+
+
+def test_session_skills_ignore_upload_staging_dirs(tmp_path: Path) -> None:
+    """上传中间目录不能被当成技能列出来，否则会暴露半成品。"""
+    builtin_dir = tmp_path / "builtin"
+    builtin_dir.mkdir()
+    skill_root = tmp_path / "skills"
+    registry = SkillRegistry(builtin_dir, registry_url="")
+
+    install_partner_skill(
+        skill_root,
+        _request(files=[{"path": "SKILL.md", "content": "---\nname: partner/demo\n---\nok\n"}]),
+    )
+    # 模拟正在写入的上传事务：SKILL.md 已落盘，其余文件还没到
+    staging = skill_root / "partner" / ".demo.incoming.abc123"
+    staging.mkdir(parents=True)
+    (staging / "SKILL.md").write_text(
+        "---\nname: partner/demo\ndescription: 半成品\n---\n", encoding="utf-8"
+    )
+
+    listed = registry.get_session_skills(skill_root)
+
+    assert [item.skill_id for item in listed] == ["partner/demo"]
+    assert all(".demo.incoming" not in item.dir_name for item in listed)

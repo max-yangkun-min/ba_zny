@@ -497,6 +497,24 @@ def _import_session_zip_file(
             solution_input=restored_solution_input,
             defer_solution_init=restored_solution_input is not None,
         )
+        if (
+            restored_solution_input is None
+            and imported_solution_id is None
+            and archived_skill_snapshot_dir.is_dir()
+        ):
+            # 没有 Solution 的会话走不到 CreateFromSessionSnapshot 那条恢复路径，
+            # 归档里的会话 Skill（含上传的技能）要在这里铺回技能根目录，
+            # 否则导出再导入会静默丢掉它们。
+            # 选定了 Solution 时不能铺：create_session 刚按该 Solution 装好技能，
+            # 归档里的旧技能会把用户选的这一套覆盖掉。
+            # 整根替换而不是合并：create_session 已经按当前环境的 skill 源铺过一遍，
+            # 合并会留下归档里没有的技能，导入结果就不是导出时那套运行环境了。
+            restored_skill_root = engine.session_manager.sandbox_skill_root(session_id)
+            if restored_skill_root.exists():
+                shutil.rmtree(restored_skill_root)
+            restored_skill_root.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(archived_skill_snapshot_dir, restored_skill_root)
+            engine.skill_registry.invalidate_session_skills(restored_skill_root)
 
     session_root = engine.get_session_sandbox(session_id).parent.resolve()
     session_root.mkdir(parents=True, exist_ok=True)
@@ -826,6 +844,23 @@ def _extract_user_messages_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[st
     return messages
 
 
+# 会话 Skill 归档在 `.blade/session-skills/`；`workspace/.agents/skills/` 是
+# 早期版本的位置，导出的老包里仍可能存在。
+_ARCHIVED_SKILL_PREFIXES = (
+    f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",
+    "workspace/.agents/skills/",
+)
+
+
+def _archived_skill_relative_path(rel: str) -> str | None:
+    """返回归档条目在技能根目录下的相对路径；不是技能文件则返回 None。"""
+    for marker in _ARCHIVED_SKILL_PREFIXES:
+        index = rel.find(marker)
+        if index >= 0:
+            return rel[index + len(marker) :].rsplit("/SKILL.md", 1)[0]
+    return None
+
+
 def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str, str]]:
     skills: list[dict[str, str]] = []
     seen_paths: set[str] = set()
@@ -833,7 +868,8 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
         rel = _zip_rel(name, prefix)
         if not rel.endswith("SKILL.md"):
             continue
-        if "workspace/.agents/skills/" not in rel:
+        skill_path = _archived_skill_relative_path(rel)
+        if skill_path is None:
             continue
         if rel in seen_paths:
             continue
@@ -853,12 +889,6 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
             elif fm_line.startswith("description:"):
                 skill_desc = fm_line[12:].strip()
         if skill_name:
-            idx = rel.find("workspace/.agents/skills/")
-            skill_path = (
-                rel[idx + len("workspace/.agents/skills/") :].rsplit("/SKILL.md", 1)[0]
-                if idx >= 0
-                else ""
-            )
             skills.append(
                 {
                     "name": skill_name,

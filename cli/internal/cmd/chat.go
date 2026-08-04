@@ -187,7 +187,7 @@ blade chat run "后台生成报告" -d --jq '.session_id'`,
 	command.Flags().StringVar(&options.solution, "solution", "", "上传并使用本地 Solution 目录")
 	command.Flags().StringVar(&options.solutionID, "solution-id", "", "使用服务端已有 Solution")
 	command.Flags().StringVar(&options.bizRole, "biz-role", "", "选择 Solution BizRole")
-	command.Flags().StringArrayVar(&options.skills, "skill", nil, "上传本地 Skill 目录（可重复）")
+	command.Flags().StringArrayVar(&options.skills, "skill", nil, "上传本地 Skill 目录，本会话智能体可直接使用（可重复）")
 	command.Flags().StringArrayVar(&options.files, "file", nil, "上传 workspace 文件 LOCAL[=WORKSPACE_PATH]（可重复）")
 	command.Flags().StringVar(&options.model, "model", "", "本轮使用的模型")
 	command.Flags().StringVar(&options.mode, "mode", "", "本轮模式：planning 或 executing")

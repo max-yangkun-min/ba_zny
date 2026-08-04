@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pydantic import BaseModel
@@ -108,22 +109,25 @@ def _ensure_within_target(target_dir: Path, path: Path, *, detail_path: Path) ->
 
 
 def upload_session_skill(
-    session_workspace: Path,
+    session_skill_root: Path,
     req: SessionSkillUploadRequest,
 ) -> SessionSkillUploadResult:
-    """原子性上传：先写入 `{name}.incoming.{pid}` 临时目录，全部成功后再替换
-    已有 target。任何中途失败都不会破坏既有 session skill。"""
+    """原子性上传：先写入 `{name}.incoming.{token}` 临时目录，全部成功后再替换
+    已有 target。任何中途失败都不会破坏既有 session skill。
+
+    ``session_skill_root`` 必须是会话 Skill 注册表扫描的同一个根目录
+    （``SessionManager.sandbox_skill_root``），否则上传的 Skill 写进去了也不会
+    出现在会话技能列表里，智能体感知不到。"""
     _validate_name(req.name)
     normalized_files = _validate_files(req.files)
     org_name, skill_name = req.name.split("/", 1)
 
-    skills_root = session_workspace / ".agents" / "skills"
+    skills_root = session_skill_root
     skills_root.mkdir(parents=True, exist_ok=True)
     target = (skills_root / org_name / skill_name).resolve()
-    # 临时目录放在同一父目录下以保证 rename 是同盘原子操作
-    staging = skills_root / org_name / f".{skill_name}.incoming.{os.getpid()}"
-    if staging.exists() or staging.is_symlink():
-        _remove_existing_target(staging)
+    # 临时目录放在同一父目录下以保证 rename 是同盘原子操作；后缀每次上传唯一，
+    # 同一技能并发上传时不会互相删掉对方的临时目录。
+    staging = skills_root / org_name / f".{skill_name}.incoming.{uuid.uuid4().hex[:12]}"
     staging.mkdir(parents=True)
 
     try:
