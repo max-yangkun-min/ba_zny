@@ -52,6 +52,11 @@ from blade_agent.server.routes._session_office_preview import (
     convert_to_pdf_in_sandbox,
     get_cached_pdf,
 )
+from blade_agent.server.routes._session_sqlite import (
+    SqliteReadError,
+    list_tables,
+    read_table,
+)
 from blade_agent.server.routes.sessions_helpers import (
     EXCEL_EXTENSIONS,
     EXCEL_MIME_TYPES,
@@ -925,6 +930,39 @@ async def preview_as_pdf(
     local_runtime = session_runtime(session_id)
     pdf_path = await convert_to_pdf_in_sandbox(resolved, workspace, local_runtime.sandbox)
     return FileResponse(pdf_path, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/{session_id}/sqlite/{file_path:path}")
+def preview_sqlite(
+    session_id: str,
+    file_path: str,
+    table: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """只读读取工作区里的 SQLite 文件：不带 table 只返回表清单，带 table 再取一页数据。
+
+    快速搭建默认用 PocketBase，业务数据都在 `pb_data/data.db` 里；不给文件预览开这条路，
+    用户想确认数据有没有写进去就只能让智能体跑命令行。
+
+    定义成同步函数：sqlite3 的读取是阻塞调用，FastAPI 会把它放进线程池，不会占住
+    事件循环。工作区数据库属于不可信输入，一次昂贵查询不能拖垮整个服务。
+    """
+    if daemon_session_files(session_id, user_id) is not None:
+        raise HTTPException(409, "桌面工作区暂不支持数据库预览")
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
+    if not resolved.exists() or resolved.is_dir():
+        raise HTTPException(404, "File not found")
+    try:
+        tables = list_tables(resolved)
+        payload: dict = {"tables": tables}
+        if table:
+            payload.update(read_table(resolved, table, offset=offset, limit=limit))
+    except SqliteReadError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return JSONResponse(payload, headers={"Cache-Control": "no-cache"})
 
 
 @router.put("/{session_id}/files/{file_path:path}")

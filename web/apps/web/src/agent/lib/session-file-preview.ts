@@ -6,6 +6,8 @@ const DOCX_EXTS = new Set(["docx", "doc"])
 const EXCEL_EXTS = new Set(["xlsx", "xls", "xlsm", "xlsb"])
 const PPT_EXTS = new Set(["pptx", "ppt"])
 const CSV_EXTS = new Set(["csv"])
+// PocketBase 的 pb_data/data.db 也走这条：快速搭建默认用它，业务数据全在里面。
+const SQLITE_EXTS = new Set(["db", "sqlite", "sqlite3", "db3"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
@@ -26,6 +28,15 @@ export function getSessionFilePath(sessionId: string, filePath: string): string 
 
 function getSessionPreviewPdfPath(sessionId: string, filePath: string): string {
   return `/api/sessions/${sessionId}/preview-pdf/${encodeURIComponent(filePath)}`
+}
+
+export function getSessionSqlitePath(sessionId: string, filePath: string): string {
+  return `/api/sessions/${sessionId}/sqlite/${encodeURIComponent(filePath)}`
+}
+
+/** 是否是 SQLite 数据库文件。二进制，绝不能按文本打开——那样保存会直接写坏它。 */
+export function isSqlitePreviewable(fileName: string): boolean {
+  return SQLITE_EXTS.has(getExt(fileName))
 }
 
 function getSessionFileDownloadUrl(sessionId: string, filePath: string): string {
@@ -94,9 +105,21 @@ export function buildSessionBinaryPreviewTarget(
   const common = buildBinaryPreviewTarget(fileUrl, downloadUrl, filePath, fileName)
   if (common) return common
 
-  // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等）
   const resolvedFileName = getDisplayFileName(filePath, fileName)
   const ext = getExt(resolvedFileName)
+
+  // SQLite 是二进制，不能整体读进内存渲染；交给后端只读解析出表和行。
+  if (SQLITE_EXTS.has(ext)) {
+    return {
+      type: "sqlite",
+      content: getSessionSqlitePath(sessionId, filePath),
+      sourceUrl: downloadUrl,
+      title: resolvedFileName,
+      key: filePath,
+    }
+  }
+
+  // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等）
   if (OFFICE_PDF_EXTS.has(ext)) {
     const pdfUrl = getAuthedUrl(getSessionPreviewPdfPath(sessionId, filePath))
     return { type: "pdf", content: pdfUrl, title: resolvedFileName, key: filePath }

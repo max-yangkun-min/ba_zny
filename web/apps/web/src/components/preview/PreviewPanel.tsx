@@ -17,6 +17,7 @@ function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName ext
 const CardPreview = lazyNamed(() => import("./CardPreview"), "CardPreview")
 const CapturePreview = lazyNamed(() => import("./CapturePreview"), "CapturePreview")
 const CsvPreview = lazyNamed(() => import("./CsvPreview"), "CsvPreview")
+const SqlitePreview = lazyNamed(() => import("./SqlitePreview"), "SqlitePreview")
 const DiffPreview = lazyNamed(() => import("./DiffPreview"), "DiffPreview")
 const DocxPreview = lazyNamed(() => import("./DocxPreview"), "DocxPreview")
 const FilePreview = lazyNamed(() => import("./FilePreview"), "FilePreview")
@@ -161,6 +162,14 @@ function PreviewContent({
         return <ExcelPreview src={target.content} title={target.title} />
       case "csv":
         return <CsvPreview content={target.content} title={target.title} />
+      case "sqlite":
+        return (
+          <SqlitePreview
+            apiPath={target.content}
+            downloadUrl={target.sourceUrl}
+            title={target.title}
+          />
+        )
       case "card":
         return <CardPreview content={target.content} />
       case "capture":

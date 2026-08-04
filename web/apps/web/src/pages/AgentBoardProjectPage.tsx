@@ -30,7 +30,9 @@ import {
   type MessageContent,
   resolveTextPreviewType,
   buildBinaryPreviewTarget,
+  getSessionSqlitePath,
   isOfficePdfPreviewable,
+  isSqlitePreviewable,
   getAuthedUrl,
   type PreviewTarget,
 } from "@/agent"
@@ -2127,6 +2129,21 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         : `/api/agent-board/projects/${projectId}/files-raw/${encodedPath}`
       const downloadUrl = getAuthedUrl(fileUrl)
       let binaryTarget = buildBinaryPreviewTarget(fileUrl, downloadUrl, path, fileName)
+
+      // SQLite（PocketBase 的 pb_data/data.db 就是它）是二进制，绝不能落到下面的
+      // 文本分支——编辑器里一保存就把数据库写坏了。有会话时走只读的数据库预览，
+      // 没有会话时至少退成下载。
+      if (!binaryTarget && isSqlitePreviewable(fileName)) {
+        binaryTarget = sessionIdForWorkspace
+          ? {
+              type: "sqlite",
+              content: getSessionSqlitePath(sessionIdForWorkspace, path),
+              sourceUrl: downloadUrl,
+              title: fileName,
+              key: path,
+            }
+          : { type: "download", content: downloadUrl, title: fileName, key: path }
+      }
 
       // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等），仅在 session 关联时可用
       if (!binaryTarget && sessionIdForWorkspace && isOfficePdfPreviewable(fileName)) {

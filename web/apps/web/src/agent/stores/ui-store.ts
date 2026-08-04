@@ -49,6 +49,7 @@ export interface PreviewTarget {
     | "excel"
     | "csv"
     | "ppt"
+    | "sqlite"
     | "capture"
   content: string
   title?: string

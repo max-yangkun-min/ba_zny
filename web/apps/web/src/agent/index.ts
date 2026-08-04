@@ -161,7 +161,9 @@ export {
 export {
   buildBinaryPreviewTarget,
   buildSessionBinaryPreviewTarget,
+  getSessionSqlitePath,
   isOfficePdfPreviewable,
+  isSqlitePreviewable,
   resolveSessionFilePreviewTarget,
   resolveTextPreviewType,
 } from "./lib/session-file-preview"
