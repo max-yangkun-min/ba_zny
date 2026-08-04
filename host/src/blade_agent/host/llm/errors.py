@@ -19,6 +19,10 @@ class LLMError(RuntimeError):
     """Base error for host-side LLM failures."""
 
 
+class IncompleteStreamError(LLMError):
+    """LLM stream ended before the provider supplied a finish reason."""
+
+
 class ContextLengthExceeded(LLMError):
     """Raised when the upstream model rejects a request for exceeding context limits."""
 

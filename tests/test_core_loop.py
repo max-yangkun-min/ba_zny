@@ -1538,6 +1538,72 @@ async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_discards_previous_attempt_after_stream_retry() -> None:
+    class _RetryingThenFailingLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del messages, tools, config
+            assert on_delta is not None
+            assert on_reasoning_delta is not None
+            assert on_tool_call_created is not None
+            on_delta({"content": "第一次未完成"})
+            on_reasoning_delta("第一次推理")
+            on_tool_call_created(
+                {
+                    "index": 0,
+                    "id": "partial-call",
+                    "function": {
+                        "name": "Write",
+                        "arguments_delta": '{"file_path":',
+                    },
+                }
+            )
+            on_delta({"_stream_reset": True})
+            on_reasoning_delta("第二次推理")
+            on_delta({"content": "第二次仍失败"})
+            raise RuntimeError("upstream disconnected")
+
+    recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
+
+    with pytest.raises(RuntimeError, match="upstream disconnected"):
+        await agent_loop(
+            llm=_RetryingThenFailingLLM([]),
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "继续处理"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=_context(recorder),
+            event_handler=recorder,
+            on_entry=entries.append,
+        )
+
+    assert entries == [
+        {
+            "role": "assistant",
+            "content": "第二次仍失败",
+            "_reasoning": "第二次推理",
+            "_blocks": [
+                {"type": "thinking", "thinking": "第二次推理"},
+                {"type": "text", "text": "第二次仍失败"},
+            ],
+            "_error": True,
+        }
+    ]
+    assert sum(event.type == "llm:stream:reset" for event in recorder.events) == 1
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_persists_streamed_reasoning_when_llm_fails() -> None:
     class _FailingReasoningLLM(_FakeLLM):
         async def complete(

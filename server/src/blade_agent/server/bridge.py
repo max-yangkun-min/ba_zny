@@ -65,6 +65,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "plan:status:update",
         "llm:thinking:delta",
         "llm:content:delta",
+        "llm:stream:reset",
         "llm:tool_call:created",
         "llm:response:done",
         "tool:result:delta",
@@ -278,6 +279,8 @@ class SocketBridge(EventHandler):
             if task_ids:
                 self._on_background_completed(task_ids)
 
+        if event.type == "llm:stream:reset":
+            self._drop_agent_board_partial_state(session_id)
         self._maybe_emit_agent_board_file_op(event)
 
         if event.type in _FORWARDED_CONTROL_EVENTS:
@@ -652,7 +655,10 @@ class SocketBridge(EventHandler):
             return []
         self._agent_board_file_op_offsets[key] = len(content)
         payload["content_preview"] = content[previous_len:]
-        payload["content_delta"] = True
+        # 偏移为 0 时这一片就是完整内容，语义是"替换"而不是"追加"，与 is_final 那条
+        # 路径保持一致。断流重试清空偏移后，前端可能还留着上一次尝试的同 key 预览，
+        # 只有替换语义才能盖掉它；固定发 True 会让两次内容拼在一起。
+        payload["content_delta"] = previous_len > 0
         payload["is_final"] = False
         return [payload]
 
@@ -694,6 +700,21 @@ class SocketBridge(EventHandler):
             final_payloads.append(payload)
         self._clear_partial_argument_accumulators(event)
         return final_payloads
+
+    def _drop_agent_board_partial_state(self, session_id: str) -> None:
+        """断流重试丢弃上一次尝试的 tool call，Agent Board 的累积器必须跟着丢。
+
+        参数累积器的键是 f"{session_id}:{index}"，失败尝试没有 `llm:response:done`
+        来清理它；重试的同 index 参数会拼到上一次的碎片后面，面板拿到的是拼接出来的
+        非法 JSON。偏移表同理会让重试的第一段预览被按旧长度截掉。
+        键里没有 loop 维度（与既有累积逻辑一致），所以按 session 前缀整体清理。
+        """
+        prefix = f"{session_id}:"
+        for key in [key for key in self._agent_board_tool_call_arguments if key.startswith(prefix)]:
+            self._agent_board_tool_call_arguments.pop(key, None)
+            self._agent_board_partial_emit_at.pop(key, None)
+        for key in [key for key in self._agent_board_file_op_offsets if key.startswith(prefix)]:
+            self._agent_board_file_op_offsets.pop(key, None)
 
     def _clear_partial_argument_accumulators(self, event: Event) -> None:
         tool_calls = event.payload.get("tool_calls")

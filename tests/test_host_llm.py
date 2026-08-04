@@ -1472,18 +1472,50 @@ async def test_complete_consumes_dict_stream_without_model_construction(
 
 
 @pytest.mark.asyncio
-async def test_complete_raises_when_stream_ends_without_finish_reason(
+async def test_complete_retries_when_stream_ends_without_finish_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     create_calls: list[dict[str, Any]] = []
     client_headers: list[dict[str, Any]] = []
-    _install_fake_openai(
-        monkeypatch,
+    observed_deltas: list[Any] = []
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("blade_agent.host.llm.client.asyncio.sleep", fake_sleep)
+    streams = iter(
         [
-            _fake_chunk(content="<think>我需要先读取这两个"),
-        ],
-        create_calls,
-        client_headers,
+            [
+                _fake_chunk(content="未完成"),
+                _fake_tool_chunk(
+                    tool_call_id="partial-call",
+                    name="Write",
+                    arguments='{"path":',
+                ),
+            ],
+            [
+                _fake_chunk(content="已恢复", finish_reason="stop"),
+            ],
+        ]
+    )
+
+    class FakeCompletions:
+        async def create(self, **kwargs: Any) -> FakeStream:
+            create_calls.append(kwargs)
+            return FakeStream(next(streams))
+
+    class FakeChat:
+        def __init__(self) -> None:
+            self.completions = FakeCompletions()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            client_headers.append(kwargs)
+            self.chat = FakeChat()
+
+    monkeypatch.setattr(
+        "blade_agent.host.llm.client.AsyncOpenAI",
+        FakeAsyncOpenAI,
     )
     _install_fake_async_client(monkeypatch)
     monkeypatch.setattr(
@@ -1500,8 +1532,52 @@ async def test_complete_raises_when_stream_ends_without_finish_reason(
         )
     )
 
-    with pytest.raises(RuntimeError, match="finish_reason"):
-        await client.complete([{"role": "user", "content": "hi"}])
+    result = await client.complete(
+        [{"role": "user", "content": "hi"}],
+        on_delta=observed_deltas.append,
+    )
+
+    assert len(create_calls) == 2
+    assert observed_deltas[1] == {"_stream_reset": True}
+    assert result["content"] == "已恢复"
+    assert "tool_calls" not in result
+
+
+@pytest.mark.asyncio
+async def test_complete_raises_after_incomplete_stream_retries_are_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    observed_deltas: list[Any] = []
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("blade_agent.host.llm.client.asyncio.sleep", fake_sleep)
+    _install_fake_openai(
+        monkeypatch,
+        [_fake_chunk(content="始终未完成")],
+        create_calls,
+        [],
+    )
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="mock", api_base="http://mock/v1", api_key="k")
+    )
+
+    with pytest.raises(llm_client.IncompleteStreamError, match="finish_reason"):
+        await client.complete(
+            [{"role": "user", "content": "hi"}],
+            on_delta=observed_deltas.append,
+        )
+
+    assert len(create_calls) == 4
+    assert sum(delta == {"_stream_reset": True} for delta in observed_deltas) == 3
 
 
 @pytest.mark.asyncio

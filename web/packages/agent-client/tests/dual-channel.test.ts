@@ -56,6 +56,42 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("重试流会清除上一次的文本和半截工具调用", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "retry-turn" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "第一次未完成" },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "partial-call",
+          function: { name: "Write", arguments: '{"file_path":' },
+        },
+      },
+      { type: "llm:stream:reset", payload: { loop_name: "root" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "第二次已恢复" },
+      },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", content: "第二次已恢复" },
+      },
+    ])
+    const final = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "retry-turn",
+    )
+
+    if (!final || final.kind !== "upsert") throw new Error("missing retried turn")
+    expect(final.turn.tool_calls).toEqual([])
+    expect(final.turn.blocks.map((block) => [block.type, block.content])).toEqual([
+      ["text", "第二次已恢复"],
+    ])
+  })
+
   it("失败的流式 turn 不保留无法进入历史的半截工具调用", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "failed-turn" } },

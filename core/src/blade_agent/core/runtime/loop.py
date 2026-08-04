@@ -632,6 +632,17 @@ async def agent_loop(
 
             def _on_delta(delta: Any) -> None:
                 payload = _to_payload(delta)
+                if payload.pop("_stream_reset", False):
+                    streamed_content_parts.clear()
+                    streamed_reasoning_parts.clear()
+                    streamed_blocks.clear()
+                    emit(
+                        handler,
+                        "llm:stream:reset",
+                        context.session_id,
+                        loop_name=context.loop_name,
+                    )
+                    return
                 content = payload.get("content")
                 if isinstance(content, str):
                     streamed_content_parts.append(content)

@@ -367,6 +367,86 @@ def test_projection_builder_streams_tool_call_argument_delta() -> None:
     assert turn["blocks"][0]["content"] == '{"file_path":"demo.py","content":"print(1)"}'
 
 
+def test_projection_builder_resets_partial_stream_before_retry() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=0,
+            payload={"loop_name": "root", "turn_id": "retry-turn"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={"loop_name": "root", "content": "第一次未完成"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "id": "partial-call",
+                "function": {"name": "Write", "arguments": '{"file_path":'},
+            },
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:stream:reset",
+            seconds=3,
+            payload={"loop_name": "root"},
+        )
+    )
+
+    patch = builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=4,
+            payload={"loop_name": "root", "content": "第二次已恢复"},
+        )
+    )
+
+    assert isinstance(patch, PatchEnvelope)
+    turn = patch.data["turn"]
+    assert turn["tool_calls"] == []
+    assert [
+        (block["type"], block["content"])
+        for block in turn["blocks"]
+    ] == [("text", "第二次已恢复")]
+
+
+def test_projection_builder_reset_drops_deltas_still_inside_flush_window() -> None:
+    """节流窗口里还压着 delta 时收到 reset，这段碎片也不能留到重试的投影里。
+
+    非 delta 事件进入 on_event 时会先把缓冲合并进 TurnState，reset 紧接着清空，
+    所以 _sync_patch 里的再次合并拿不到东西。这条用例把这个顺序钉住。
+    """
+    clock = 1000.0
+    builder = ProjectionBuilder(delta_flush_interval=0.05, clock=lambda: clock)
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn_id": "retry-turn"})
+    )
+    builder.on_event(
+        event("llm:content:delta", seconds=1, payload={"loop_name": "root", "content": "第一片"})
+    )
+    buffered = builder.on_event(
+        event("llm:content:delta", seconds=2, payload={"loop_name": "root", "content": "窗口内第二片"})
+    )
+    assert buffered is None, "第二片必须还压在节流缓冲里，否则这条用例没覆盖到目标场景"
+
+    patch = builder.on_event(
+        event("llm:stream:reset", seconds=3, payload={"loop_name": "root"})
+    )
+
+    assert isinstance(patch, PatchEnvelope)
+    assert patch.data["turn"]["blocks"] == []
+    assert builder.has_pending_deltas() is False
+
+
 def test_projection_builder_marks_last_turn_interrupted_on_chat_end() -> None:
     builder = ProjectionBuilder()
 

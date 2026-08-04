@@ -296,6 +296,13 @@ class ProjectionBuilder:
                 )
             return None
 
+        if event_type == "llm:stream:reset":
+            state.blocks.clear()
+            state.tool_calls.clear()
+            state.usage = None
+            state.response_done = False
+            return self._sync_patch(state)
+
         if event_type == "llm:thinking:delta":
             return self._buffer_stream_delta(state, "thinking", "", str(payload.get("content") or ""))
 

@@ -34,6 +34,7 @@ from .errors import (
     ContextLengthExceeded,
     EmptyResponseError,
     ImageInputUnsupported,
+    IncompleteStreamError,
     LLMError,
     _extract_error_details,
     _raise_if_context_length_exceeded,
@@ -54,6 +55,7 @@ __all__ = [
     "ContextLengthExceeded",
     "EmptyResponseError",
     "ImageInputUnsupported",
+    "IncompleteStreamError",
     "LLMError",
     "OpenAICompatLLMClient",
     "RuntimeLLMClient",
@@ -576,7 +578,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         )
         return prepare_messages_for_request(messages, resolution.compat)
 
-    _EMPTY_RESPONSE_MAX_RETRIES = 3
+    # 空响应和断流共用同一份重试预算：两者都是"这次请求没拿到可用回复"，
+    # 分开计数会让循环上界和分支判断不一致，改动其一就会静默走到另一条错误路径。
+    _RESPONSE_MAX_RETRIES = 3
 
     async def complete(
         self,
@@ -615,7 +619,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             }
         )
 
-        for attempt in range(1 + self._EMPTY_RESPONSE_MAX_RETRIES):
+        for attempt in range(1 + self._RESPONSE_MAX_RETRIES):
             try:
                 result = await self._do_stream(
                     profile, compat, kwargs, request_options, prepared_messages,
@@ -626,6 +630,23 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             except asyncio.CancelledError:
                 capture_provider_response(None, "cancelled")
                 raise
+            except IncompleteStreamError as exc:
+                capture_provider_response(None, str(exc))
+                if attempt < self._RESPONSE_MAX_RETRIES:
+                    delay = 2 ** attempt
+                    logger.warning(
+                        "LLM stream ended without finish_reason, retry %d/%d after %ds. "
+                        "model=%s",
+                        attempt + 1,
+                        self._RESPONSE_MAX_RETRIES,
+                        delay,
+                        profile.model,
+                    )
+                    if on_delta:
+                        on_delta({"_stream_reset": True})
+                    await asyncio.sleep(delay)
+                    continue
+                raise
             except Exception as exc:
                 capture_provider_response(None, str(exc))
                 raise
@@ -635,11 +656,11 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 capture_provider_response(None)
             if result is not None:
                 return result
-            if attempt < self._EMPTY_RESPONSE_MAX_RETRIES:
+            if attempt < self._RESPONSE_MAX_RETRIES:
                 delay = 2 ** attempt
                 logger.warning(
                     "LLM returned empty response, retry %d/%d after %ds. model=%s",
-                    attempt + 1, self._EMPTY_RESPONSE_MAX_RETRIES, delay, profile.model,
+                    attempt + 1, self._RESPONSE_MAX_RETRIES, delay, profile.model,
                 )
                 await asyncio.sleep(delay)
 
@@ -651,7 +672,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             )
         raise EmptyResponseError(
             f"模型 {profile.model} 返回了空响应（无文本内容也无工具调用），"
-            f"已重试 {self._EMPTY_RESPONSE_MAX_RETRIES} 次仍为空。"
+            f"已重试 {self._RESPONSE_MAX_RETRIES} 次仍为空。"
             "请稍后重试，或检查该模型的服务路由与流式回复兼容性。"
         )
 
@@ -824,7 +845,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 sum(len(part) for part in content_parts),
                 len(tool_calls_acc),
             )
-            raise RuntimeError(
+            raise IncompleteStreamError(
                 f"模型 {profile.model} 流式响应未正常结束（未收到 finish_reason），"
                 "可能是服务端断流或网关超时，请重试。"
             )

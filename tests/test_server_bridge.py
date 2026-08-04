@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -454,6 +455,134 @@ async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() ->
             "stream_sequence": 1,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_forwards_stream_reset_after_partial_content() -> None:
+    """断流重试的 reset 必须到达前端，否则上一次的半截文本会和重试结果拼在一起。"""
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"loop_name": "root", "content": "partial"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:stream:reset",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    turn_events = [item for item in sio.emitted if item[0] == "turn:events"]
+    assert len(turn_events) == 1
+    forwarded = [event["type"] for event in turn_events[0][1]["events"]]
+    assert forwarded == ["llm:content:delta", "llm:stream:reset"]
+
+
+def test_socket_bridge_stream_reset_drops_agent_board_partial_state() -> None:
+    """断流重试后，Agent Board 的参数累积器不能留着上一次尝试的碎片。
+
+    失败的尝试没有 `llm:response:done` 来清理累积器，重试的同 index 参数会拼到碎片
+    后面，面板拿到的是拼接出来的非法 JSON；偏移表则会把重试的第一段预览截掉。
+    """
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    bridge._agent_board_tool_call_arguments["session-1:0"] = ['{"file_path": "a.py", "cont']
+    bridge._agent_board_partial_emit_at["session-1:0"] = 1.0
+    bridge._agent_board_file_op_offsets["session-1:call-1:Write"] = 27
+    bridge._agent_board_tool_call_arguments["other-session:0"] = ["keep me"]
+
+    bridge.on_event(
+        Event(
+            type="llm:stream:reset",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+
+    assert bridge._agent_board_tool_call_arguments == {"other-session:0": ["keep me"]}
+    assert bridge._agent_board_partial_emit_at == {}
+    assert bridge._agent_board_file_op_offsets == {}
+
+
+def _write_tool_call_event(arguments_delta: str, tool_call_id: str) -> Event:
+    return Event(
+        type="llm:tool_call:created",
+        session_id="session-1",
+        payload={
+            "loop_name": "root",
+            "index": 0,
+            "id": tool_call_id,
+            "function": {"name": "Write", "arguments": ""},
+            "arguments_delta": arguments_delta,
+        },
+    )
+
+
+def test_agent_board_partial_preview_replaces_instead_of_appending_after_reset(
+    monkeypatch,
+) -> None:
+    """断流重试后，同一个 tool call id 的第一段预览必须是替换语义。
+
+    前端按 session:tool_call_id:action 判断是追加还是替换（RightPanel 的 isSameOp）。
+    重置清空偏移后这一段带的是完整内容，若仍标成 delta，provider 复用同一个
+    tool call id 时就会把两次尝试的内容拼在一起。
+    """
+    import blade_agent.server.bridge as bridge_module
+
+    monkeypatch.setattr(
+        bridge_module, "_agent_board_path_ready_for_partial", lambda project, payload: True
+    )
+    project = SimpleNamespace(id=7, user_id="user-1", workspace_path="/tmp/project")
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    first = bridge._agent_board_file_op_payloads_from_partial(
+        _write_tool_call_event('{"file_path": "a.py", "content": "attempt one', "call-1"),
+        project,
+    )
+    assert first[0]["content_delta"] is False
+    assert first[0]["content_preview"] == "attempt one"
+
+    bridge.on_event(
+        Event(type="llm:stream:reset", session_id="session-1", payload={"loop_name": "root"})
+    )
+
+    retried = bridge._agent_board_file_op_payloads_from_partial(
+        _write_tool_call_event('{"file_path": "a.py", "content": "attempt two', "call-1"),
+        project,
+    )
+    assert retried[0]["content_delta"] is False
+    assert retried[0]["content_preview"] == "attempt two"
+
+
+def test_agent_board_partial_preview_stays_delta_within_one_attempt(monkeypatch) -> None:
+    """同一次尝试内的后续分片仍然是增量，不能退化成整段重发。"""
+    import blade_agent.server.bridge as bridge_module
+
+    monkeypatch.setattr(
+        bridge_module, "_agent_board_path_ready_for_partial", lambda project, payload: True
+    )
+    project = SimpleNamespace(id=7, user_id="user-1", workspace_path="/tmp/project")
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    bridge._agent_board_file_op_payloads_from_partial(
+        _write_tool_call_event('{"file_path": "a.py", "content": "hello', "call-1"),
+        project,
+    )
+    bridge._agent_board_partial_emit_at.clear()
+    later = bridge._agent_board_file_op_payloads_from_partial(
+        _write_tool_call_event(" world", "call-1"),
+        project,
+    )
+
+    assert later[0]["content_delta"] is True
+    assert later[0]["content_preview"] == " world"
 
 
 @pytest.mark.asyncio

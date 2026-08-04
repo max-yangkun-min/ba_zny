@@ -134,6 +134,12 @@ export class ClientProjectionBuilder {
     }
 
     switch (event.type) {
+      case "llm:stream:reset":
+        state.blocks = []
+        state.toolCalls = []
+        state.usage = null
+        state.responseDone = false
+        return this.syncPatch(state)
       case "llm:thinking:delta":
         return this.onDelta(state, "thinking", "", String(payload.content ?? ""))
       case "llm:content:delta":
