@@ -211,7 +211,6 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
 
       {/* Chat input */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
-        {sessionId ? <CurrentPlanPanel sessionId={sessionId} /> : null}
         <ChatInput
           onSend={handleSendWithWhatif}
           onStop={stop}
@@ -225,6 +224,14 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
             value: attachmentsValue,
             setValue: setAttachmentsValue,
           }}
+          planPanel={
+            sessionId ? (
+              <CurrentPlanPanel
+                sessionId={sessionId}
+                className="border-b border-[hsl(var(--border))] px-4"
+              />
+            ) : null
+          }
           slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
         />
       </div>

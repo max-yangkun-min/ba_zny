@@ -67,14 +67,15 @@ export function CurrentPlanPanelContent({ messages }: { messages: ChatMessage[] 
 
 export function CurrentPlanPanel({
   sessionId,
-  maxWidthClassName = "max-w-3xl",
   className,
-  innerClassName,
 }: {
   sessionId: string
-  maxWidthClassName?: string
+  /**
+   * Wrapper classes applied only when there is a plan to show, so callers can
+   * add chrome (e.g. the composer's bottom divider) without leaving an empty
+   * bordered strip behind when the session never called `update_plan`.
+   */
   className?: string
-  innerClassName?: string
 }) {
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
   const hasPlanUpdate = useMemo(
@@ -85,10 +86,8 @@ export function CurrentPlanPanel({
   if (!hasPlanUpdate) return null
 
   return (
-    <div className={cn("bg-[hsl(var(--background))] px-5 pt-3", className)}>
-      <div className={cn("mx-auto", maxWidthClassName, innerClassName)}>
-        <CurrentPlanPanelContent messages={messages} />
-      </div>
+    <div className={className}>
+      <CurrentPlanPanelContent messages={messages} />
     </div>
   )
 }

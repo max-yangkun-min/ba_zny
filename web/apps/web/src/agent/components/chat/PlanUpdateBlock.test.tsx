@@ -22,7 +22,6 @@ describe("parsePlanUpdate", () => {
     expect(
       parsePlanUpdate(
         JSON.stringify({
-          explanation: "  调整执行顺序  ",
           plan: [
             { step: " 完成后端 ", status: "completed" },
             { step: "接入前端", status: "in_progress" },
@@ -31,7 +30,6 @@ describe("parsePlanUpdate", () => {
         }),
       ),
     ).toEqual({
-      explanation: "调整执行顺序",
       plan: [
         { step: "完成后端", status: "completed" },
         { step: "接入前端", status: "in_progress" },
@@ -132,12 +130,11 @@ describe("update plan tool selection", () => {
 })
 
 describe("PlanUpdateBlock", () => {
-  it("展示业务化进度、说明和步骤状态", async () => {
+  it("展示业务化进度和步骤状态", async () => {
     const { PlanUpdateBlock } = await import("./PlanUpdateBlock")
     const html = renderToStaticMarkup(
       <PlanUpdateBlock
         toolCall={toolCall("update_plan", {
-          explanation: "开始前端联调",
           plan: [
             { step: "完成后端", status: "completed" },
             { step: "联调界面", status: "in_progress" },
@@ -149,7 +146,6 @@ describe("PlanUpdateBlock", () => {
     expect(html).toContain("任务进度")
     expect(html).toContain("1/2")
     expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain("开始前端联调")
     expect(html).toContain("完成后端")
     expect(html).toContain("联调界面")
   })

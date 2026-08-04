@@ -162,9 +162,6 @@ export function FullscreenChatView({ onExit }: Props) {
 
       {/* 输入区（和顶栏、主区同宽，不缩放） */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
-        {sessionId ? (
-          <CurrentPlanPanel sessionId={sessionId} maxWidthClassName="max-w-4xl" />
-        ) : null}
         <ChatInput
           onSend={handleSendWithWhatif}
           onStop={stop}
@@ -178,6 +175,14 @@ export function FullscreenChatView({ onExit }: Props) {
             value: attachmentsValue,
             setValue: setAttachmentsValue,
           }}
+          planPanel={
+            sessionId ? (
+              <CurrentPlanPanel
+                sessionId={sessionId}
+                className="border-b border-[hsl(var(--border))] px-4"
+              />
+            ) : null
+          }
           slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
           maxWidthClassName="max-w-4xl"
         />

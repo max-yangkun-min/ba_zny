@@ -139,13 +139,9 @@ _PLAN_STEP_STATUSES = {"pending", "in_progress", "completed"}
 
 
 def _validate_plan_update(arguments: dict[str, Any]) -> str | None:
-    unknown_arguments = set(arguments) - {"explanation", "plan"}
+    unknown_arguments = set(arguments) - {"plan"}
     if unknown_arguments:
         return f"不支持的参数: {', '.join(sorted(unknown_arguments))}"
-
-    explanation = arguments.get("explanation")
-    if explanation is not None and not isinstance(explanation, str):
-        return "explanation 必须是字符串"
 
     plan = arguments.get("plan")
     if not isinstance(plan, list):
@@ -257,16 +253,12 @@ class BuiltinToolProvider:
                 name="update_plan",
                 display_name="更新任务进度",
                 description=(
-                    "更新当前任务的执行清单。提供可选说明和完整步骤列表；"
+                    "更新当前任务的执行清单。提供完整步骤列表；"
                     "每个步骤包含文本和状态，同一时间最多一个步骤正在进行。"
                 ),
                 parameters={
                     "type": "object",
                     "properties": {
-                        "explanation": {
-                            "type": "string",
-                            "description": "可选：说明本次为什么调整任务进度。",
-                        },
                         "plan": {
                             "type": "array",
                             "description": "当前完整任务步骤列表。",

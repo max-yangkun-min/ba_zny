@@ -32,6 +32,17 @@ SDK 与 Server 的兼容性只保留 `1.1.1` 这一次破坏性变更规则：Se
 
 首次搭建开发环境请参考 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
+### 本机 Box 容器部署的源码映射开发（重要）
+
+本机（ly 这台机器）的 Blade 全家桶跑在 Docker 容器里（`box-ba` 等），**不是**本地 dev server（8020/5927）。本仓库源码已通过 bind mount 映射进 `box-ba` 容器，配置文件 `/opt/box-deploy/agent/blade-agent/docker-compose.dev.yaml`（含机密，权限 600）：
+
+- **映射清单**：本仓库 `core/src`、`host/src`、`server/src`、`web` → 容器 `/app` 对应位置。Python 直接跑源码 `.py`（正式镜像内是编译的 `.so`，挂载后以本地源码为准）
+- **改后端 Python 代码**：`/opt/box-deploy/agent/blade-agent/dev-ba.sh restart`（等约 15-20 秒就绪）；首次或增删挂载后 `dev-ba.sh up`
+- **改前端 `web/src` 后必须先重新构建**：`cd web && pnpm build`，再 `dev-ba.sh restart`。容器只服务 `web/apps/web/dist` 构建产物，只改源码不生效；"改完重启没变化"最常见原因就是忘了 build
+- **数据安全**：会话 DB 在 `/app/workspace/.sessions.db`（bind mount），用户目录、`frontend_config` volume 均持久化，重启/重建不丢数据
+- **版本漂移**：容器镜像为 `v1.2.1-alpha.1`（build commit `7c3b32f8`），本地代码更新（含未打 tag 的 `update_plan` 等改动）；挂载后容器跑的是本地源码
+- 若重跑 `deploy.sh` 发版，dev 挂载会被替换，需重新 `dev-ba.sh up` 应用
+
 ## 常用命令
 
 ```bash

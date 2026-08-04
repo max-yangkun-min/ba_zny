@@ -7,7 +7,6 @@ import { formatToolName } from "./display-utils"
 export type PlanStepStatus = "pending" | "in_progress" | "completed"
 
 export interface PlanUpdateData {
-  explanation?: string
   plan: Array<{
     step: string
     status: PlanStepStatus
@@ -50,10 +49,8 @@ export function parsePlanUpdate(argumentsJson: string): PlanUpdateData | null {
     const raw: unknown = JSON.parse(argumentsJson)
     if (!raw || typeof raw !== "object") return null
 
-    const candidate = raw as { explanation?: unknown; plan?: unknown }
+    const candidate = raw as { plan?: unknown }
     if (!Array.isArray(candidate.plan)) return null
-    const explanation = candidate.explanation
-    if (explanation != null && typeof explanation !== "string") return null
 
     const plan = candidate.plan.map((item: unknown) => {
       if (!item || typeof item !== "object") return null
@@ -73,12 +70,21 @@ export function parsePlanUpdate(argumentsJson: string): PlanUpdateData | null {
     if (plan.filter((item) => item?.status === "in_progress").length > 1) return null
 
     return {
-      ...(explanation?.trim() ? { explanation: explanation.trim() } : {}),
       plan: plan as PlanUpdateData["plan"],
     }
   } catch {
     return null
   }
+}
+
+function PlanStepIcon({ status, size = 17 }: { status: PlanStepStatus; size?: number }) {
+  if (status === "completed") {
+    return <Check size={size} strokeWidth={2.2} className="shrink-0 text-emerald-500" />
+  }
+  if (status === "in_progress") {
+    return <Loader2 size={size} className="shrink-0 animate-spin text-blue-500" />
+  }
+  return <Circle size={size} className="shrink-0 text-[hsl(var(--muted-foreground))]/60" />
 }
 
 export function PlanUpdateBlock({ toolCall }: { toolCall: ToolCallInfo }) {
@@ -88,73 +94,66 @@ export function PlanUpdateBlock({ toolCall }: { toolCall: ToolCallInfo }) {
   if (!data) return null
 
   const completed = data.plan.filter((item) => item.status === "completed").length
+  const lastTask = data.plan[data.plan.length - 1] ?? null
 
   return (
-    <section className="overflow-hidden rounded-[18px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm">
+    <section className="overflow-hidden">
       <button
         type="button"
         aria-expanded={!collapsed}
         onClick={() => setCollapsed((value) => !value)}
         className={cn(
-          "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[hsl(var(--muted)/0.35)]",
+          "flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--muted)/0.3)]",
           !collapsed && "border-b border-[hsl(var(--border))]",
         )}
       >
-        <ListChecks size={17} className="shrink-0 text-blue-500" aria-hidden="true" />
-        <h3 className="min-w-0 flex-1 text-sm font-semibold text-[hsl(var(--foreground))]">
-          任务进度
-        </h3>
-        <span className="shrink-0 text-sm tabular-nums text-[hsl(var(--muted-foreground))]">
+        {collapsed && lastTask ? (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-[hsl(var(--foreground))]">
+            <PlanStepIcon status={lastTask.status} size={14} />
+            <span className="truncate">{lastTask.step}</span>
+          </span>
+        ) : (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <ListChecks size={13} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">任务进度</span>
+          </span>
+        )}
+        <span className="shrink-0 text-[11px] tabular-nums text-[hsl(var(--muted-foreground))]">
           {completed}/{data.plan.length}
         </span>
         {collapsed ? (
-          <ChevronDown size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+          <ChevronDown size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
         ) : (
-          <ChevronUp size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+          <ChevronUp size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
         )}
       </button>
 
       {!collapsed ? (
-        <>
-          {data.explanation ? (
-            <p className="border-b border-[hsl(var(--border))] px-4 py-2.5 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              {data.explanation}
-            </p>
-          ) : null}
-
-          <div className="flex max-h-56 flex-col gap-1 overflow-y-auto px-4 py-3">
-            {data.plan.length === 0 ? (
-              <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无任务步骤</span>
-            ) : (
-              data.plan.map((item, index) => (
-                <div key={`${index}-${item.step}`} className="flex items-start gap-2.5 py-1.5">
-                  {item.status === "completed" ? (
-                    <Check size={17} strokeWidth={2.2} className="mt-0.5 shrink-0 text-emerald-500" />
-                  ) : item.status === "in_progress" ? (
-                    <Loader2 size={17} className="mt-0.5 shrink-0 animate-spin text-blue-500" />
-                  ) : (
-                    <Circle
-                      size={17}
-                      className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]/60"
-                    />
+        <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto px-3 py-2">
+          {data.plan.length === 0 ? (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无任务步骤</span>
+          ) : (
+            data.plan.map((item, index) => (
+              <div key={`${index}-${item.step}`} className="flex items-start gap-2 py-0.5">
+                <span className="mt-[3px] flex shrink-0">
+                  <PlanStepIcon status={item.status} size={14} />
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 break-words text-[13px] leading-5",
+                    item.status === "completed"
+                      ? "text-[hsl(var(--muted-foreground))]"
+                      : item.status === "in_progress"
+                        ? "font-medium text-[hsl(var(--foreground))]"
+                        : "text-[hsl(var(--muted-foreground))]",
                   )}
-                  <span
-                    className={cn(
-                      "text-sm leading-5",
-                      item.status === "completed"
-                        ? "text-[hsl(var(--muted-foreground))] line-through"
-                        : item.status === "in_progress"
-                          ? "font-medium text-[hsl(var(--foreground))]"
-                          : "text-[hsl(var(--muted-foreground))]",
-                    )}
-                  >
-                    {item.step}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </>
+                >
+                  {item.step}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
       ) : null}
     </section>
   )

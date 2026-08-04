@@ -59,7 +59,6 @@ async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: 
 async def test_builtin_update_plan_validates_and_returns_fixed_success(tmp_path: Path) -> None:
     provider = BuiltinToolProvider()
     valid_arguments = {
-        "explanation": "先完成后端，再接入界面",
         "plan": [
             {"step": "实现后端工具", "status": "completed"},
             {"step": "接入前端卡片", "status": "in_progress"},

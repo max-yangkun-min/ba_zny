@@ -147,6 +147,14 @@ interface Props {
   /** Optional business context rendered immediately before the send button. */
   slotBeforeSend?: ReactNode
   /**
+   * Optional task progress panel rendered at the top of the composer frame
+   * (below the border, above any file-pill bar), so it shares the same
+   * rounded border as the input box. It is rendered as-is: the panel itself
+   * must render nothing when there is no progress to show, and owns its own
+   * padding and bottom divider.
+   */
+  planPanel?: ReactNode
+  /**
    * Optional external draft channel. When provided, the composer initializes
    * from `value` on mount and mirrors every internal `setInput` call into
    * `setValue`. Intended for ship-attack's cross-view draft sharing (R3.8),
@@ -1029,6 +1037,7 @@ export function ChatInput({
   canShareSession = false,
   slotAboveTextarea,
   slotBeforeSend,
+  planPanel,
   externalDraft,
   externalAttachments,
   maxWidthClassName = "max-w-3xl",
@@ -1963,7 +1972,7 @@ export function ChatInput({
 
   return (
     <>
-      <div className={`bg-[hsl(var(--background))] px-5 py-3 ${className ?? ""}`}>
+      <div className={`bg-[hsl(var(--background))] px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           {activeSessionId || statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -2038,6 +2047,7 @@ export function ChatInput({
                 </span>
               </div>
             )}
+            {planPanel}
             {composerAttachments.length > 0 && (
               <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
                 {imageAttachments.length > 0 && (

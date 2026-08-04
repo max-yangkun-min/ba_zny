@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
+import { cn } from "../../lib/utils"
 import {
   latestPostChatFollowup,
   useChatStore,
@@ -155,11 +156,12 @@ export function ChatView({
         postChatFollowup={postChatFollowup}
         isViewer={isViewer}
       />
-      <CurrentPlanPanel
-        sessionId={sessionId}
-        className={isViewer ? "pb-3" : undefined}
-        innerClassName={classNames?.chatInputInner}
-      />
+      {isViewer ? (
+        <CurrentPlanPanel
+          sessionId={sessionId}
+          className={cn("mx-auto w-full max-w-3xl px-5 pb-3", classNames?.chatInputInner)}
+        />
+      ) : null}
       {!isViewer && (
         <Composer
           onSend={sendNewUserMessage}
@@ -174,6 +176,14 @@ export function ChatView({
           onBeforeSend={onBeforeSend}
           onCommand={onCommand}
           canShareSession={canShareSession}
+          planPanel={
+            sessionId ? (
+              <CurrentPlanPanel
+                sessionId={sessionId}
+                className="border-b border-[hsl(var(--border))] px-4"
+              />
+            ) : null
+          }
           className={classNames?.chatInputRoot}
           innerClassName={classNames?.chatInputInner}
           SkillStatusBarComponent={SkillStatus}
