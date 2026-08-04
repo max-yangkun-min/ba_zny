@@ -52,6 +52,34 @@ def test_assignable_users_lists_registered_users(
     assert all({"id", "username", "avatar_url"} <= set(u) for u in resp.json())
 
 
+def test_assignable_users_filters_to_same_org(tmp_path: Path) -> None:
+    # 有组织时按同组织过滤（无需 BLADE_ASSIGNABLE_USERS_ENABLED）：
+    # alice/bob 在 pla，carol 在 other-army，dave 未归属 → alice 只看到 pla 的人。
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob", "carol", "dave"):
+        _ensure_user(uid)
+    get_user_db().set_org_ids(
+        {"alice": "pla", "bob": "pla", "carol": "other-army"}  # dave: 空
+    )
+    resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
+    assert resp.status_code == 200
+    ids = {u["id"] for u in resp.json()}
+    assert ids == {"alice", "bob"}  # 含自己；别的组织与未归属的不可见
+
+
+def test_assignable_users_empty_when_unassigned_and_flag_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 未归属组织 + 开关关闭 → 空（未归属者互不可见，也不回落成全量）。
+    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "false")
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob"):
+        _ensure_user(uid)
+    resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
 def test_project_members_and_visibility(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):

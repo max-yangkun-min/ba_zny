@@ -91,6 +91,13 @@ from ._project_import_export import (
     preview_project_import,
 )
 
+from ..auth_setup import get_auth
+from ._org_directory import (
+    all_users_view,
+    fetch_bo_roster,
+    same_org_users,
+    sync_mock_org_ids,
+)
 from ..deps import (
     get_background_sessions,
     get_current_auth,
@@ -677,26 +684,47 @@ def _assignable_users_enabled() -> bool:
 @router.get("/assignable-users")
 async def list_assignable_users(
     scope: str = "all",
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     """List users that can be invited to a project or assigned tasks.
 
-    ``scope`` is reserved for future narrowing (org/team/recent collaborators).
-    当前没有组织边界，返回全量用户有越权风险，故由
-    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 控制，默认关闭时返回空列表。
+    只返回与当前用户**同一非空组织**的人（空组织与空组织不算同组织，未归属者互不可见）。
+    组织来源：mock 模式读 ``mock_users[].properties.org_id``，真实模式用调用者令牌查
+    bo 的 ``/me/org/members``；两者都把 org 落到本地 ``users.org_id``。
+
+    回落：当前用户未归属组织（或真实模式取不到 bo 组织）时，退回旧的
+    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 开关——可信单组织环境可开启返回全量，否则返回空。
     """
-    del scope, user_id  # authenticated gate only; no filtering yet
-    if not _assignable_users_enabled():
-        return []
-    return [
-        {
-            "id": u.id,
-            "username": u.username,
-            "display_name": u.display_name,
-            "avatar_url": u.avatar_url,
-        }
-        for u in get_user_db().list_users()
-    ]
+    del scope
+    user_db = get_user_db()
+    auth = get_auth()
+    user_id = auth_user.user_id
+
+    if auth.config.oauth.mock:
+        # mock：把 mock_users 的 org 同步到本地，再按同组织过滤。
+        sync_mock_org_ids(user_db, auth)
+        me = user_db.get_by_id(user_id)
+        my_org = (me.org_id if me else "") or ""
+        if my_org.strip():
+            return same_org_users(user_db, my_org)
+        return all_users_view(user_db) if _assignable_users_enabled() else []
+
+    # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
+    roster = await fetch_bo_roster(auth, auth_user.token)
+    if roster is not None and roster.org_id:
+        user_db.set_org_ids(
+            {**{m.id: roster.org_id for m in roster.items}, user_id: roster.org_id}
+        )
+        return [
+            {
+                "id": m.id,
+                "username": m.username,
+                "display_name": m.display_name,
+                "avatar_url": m.avatar_url,
+            }
+            for m in roster.items
+        ]
+    return all_users_view(user_db) if _assignable_users_enabled() else []
 
 
 @router.get("/projects/{project_id}")

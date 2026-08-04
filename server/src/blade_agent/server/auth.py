@@ -95,6 +95,7 @@ class User(BaseModel):
     username: str
     avatar_url: str | None = None
     display_name: str | None = None
+    org_id: str = ""  # 组织归属，从 bo 同步；空串=未归属
     created_at: datetime
 
 
@@ -147,6 +148,7 @@ class UserDB:
             for table, column, decl in (
                 ("users", "avatar_url", "TEXT"),
                 ("users", "display_name", "TEXT"),
+                ("users", "org_id", "TEXT"),
                 ("user_api_keys", "plaintext", "TEXT"),
             ):
                 try:
@@ -394,6 +396,7 @@ class UserDB:
                     AuthUser.avatar_url,
                     AuthUser.created_at,
                     AuthUser.display_name,
+                    AuthUser.org_id,
                 ).order_by(AuthUser.created_at.asc())
             ).all()
         return [
@@ -403,6 +406,7 @@ class UserDB:
                 avatar_url=r[2],
                 created_at=datetime.fromisoformat(r[3]),
                 display_name=r[4],
+                org_id=r[5] or "",
             )
             for r in rows
         ]
@@ -416,6 +420,7 @@ class UserDB:
                     AuthUser.avatar_url,
                     AuthUser.created_at,
                     AuthUser.display_name,
+                    AuthUser.org_id,
                 ).where(AuthUser.username == username)
             ).first()
         if not row:
@@ -426,6 +431,7 @@ class UserDB:
             avatar_url=row[2],
             created_at=datetime.fromisoformat(row[3]),
             display_name=row[4],
+            org_id=row[5] or "",
         )
 
     def set_display_name(self, user_id: str, display_name: str | None) -> None:
@@ -456,6 +462,7 @@ class UserDB:
                 AuthUser.avatar_url,
                 AuthUser.created_at,
                 AuthUser.display_name,
+                AuthUser.org_id,
             ).where(AuthUser.id == user_id)
         ).first()
         if not row:
@@ -466,7 +473,39 @@ class UserDB:
             avatar_url=row[2],
             created_at=datetime.fromisoformat(row[3]),
             display_name=row[4],
+            org_id=row[5] or "",
         )
+
+    def set_org_ids(self, org_by_user_id: dict[str, str]) -> None:
+        """Persist org_id for a batch of users (from a bo org sync).
+
+        Only updates users that already exist locally and whose org_id changed.
+        Empty string means "no organization". Missing users are skipped silently
+        (they simply haven't been provisioned locally yet).
+        """
+        if not org_by_user_id:
+            return
+        with self._session() as s:
+            existing = {
+                str(r[0]): (r[1] or "")
+                for r in s.execute(
+                    sa.select(AuthUser.id, AuthUser.org_id).where(
+                        AuthUser.id.in_(list(org_by_user_id))
+                    )
+                ).all()
+            }
+            changed = False
+            for uid, org_id in org_by_user_id.items():
+                normalized = (org_id or "").strip()
+                if uid in existing and existing[uid] != normalized:
+                    s.execute(
+                        sa.update(AuthUser)
+                        .where(AuthUser.id == uid)
+                        .values(org_id=normalized)
+                    )
+                    changed = True
+            if changed:
+                s.commit()
 
     def create_oauth_user(
         self, username: str, avatar_url: str | None = None, *, user_id: str | None = None

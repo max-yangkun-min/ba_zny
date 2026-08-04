@@ -31,6 +31,8 @@ class AuthUser(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     avatar_url = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
     display_name = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+    # 组织归属，从 bo 的组织接口同步（空串=未归属）。用于「同组织才可互相指派」。
+    org_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
 
 
 class DaemonInstanceRow(Base):
