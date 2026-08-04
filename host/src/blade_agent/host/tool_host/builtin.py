@@ -255,6 +255,7 @@ class BuiltinToolProvider:
                 description=(
                     "更新当前任务的执行清单。提供完整步骤列表；"
                     "每个步骤包含文本和状态，同一时间最多一个步骤正在进行。"
+                    "用户转向新任务时，用新任务的步骤整体覆盖，不要保留上一个任务的步骤。"
                 ),
                 parameters={
                     "type": "object",

@@ -82,3 +82,41 @@ addEventListener("beforeunload", () => clearInterval(fileTimer))
 ```
 
 Context 按钮使用固定、可理解的名称：`session.attach("求职目标", { role: contextInput.value })`。
+
+## BA 地址来自运行时配置时
+
+应用部署后由用户浏览器打开，`BA_URL` 必须是那台浏览器能解析的地址。沙盒里的 `BLADE_API_URL`（`host.docker.internal`、`127.0.0.1`）只给沙盒内的命令用，写进前端配置会让登录授权页打不开。没有确定的对外地址时，按当前页面主机名推导：
+
+```js
+const configured = window.__APP_AGENT_CONFIG__?.baseUrl || ""
+const baUrl = (() => {
+  if (!configured) throw new Error("未配置 Agent 服务地址")
+  const url = new URL(configured)
+  // 沙盒内部主机名在用户浏览器里解析不到：换成当前页面的主机名，端口保持不变。
+  if (["host.docker.internal", "localhost", "127.0.0.1"].includes(url.hostname)) {
+    url.hostname = location.hostname
+    // 页面是 https 时，http 的 SDK 和接口会被浏览器按混合内容拦掉，协议也要跟上。
+    if (location.protocol === "https:") url.protocol = "https:"
+  }
+  return url.origin
+})()
+```
+
+SDK 地址只能在运行时拼出来时，先建就绪 Promise，业务代码 `await` 它再用；不要 `async` 注入后立刻读 `window.BladeAgent`：
+
+```html
+<script>
+  window.__BLADE_SDK_READY__ = new Promise((resolve, reject) => {
+    const sdk = document.createElement("script")
+    sdk.src = baUrl + "/sdk/blade-agent.js"
+    sdk.onload = () => resolve(window.BladeAgent)
+    sdk.onerror = () => reject(new Error("Agent SDK 加载失败"))
+    document.head.appendChild(sdk)
+  })
+</script>
+<script type="module">
+  const BladeAgent = await window.__BLADE_SDK_READY__
+</script>
+```
+
+加载失败、未登录、授权被拒、会话创建失败都要把原因显示在页面上并留重试入口。不要写"本地规则助手"这类兜底分支——它会把真实故障伪装成正常。
