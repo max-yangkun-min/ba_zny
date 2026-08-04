@@ -237,9 +237,9 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       # ── 在 runner 上预编译原生扩展（ccache 加速）──
-      # 编译从 Docker 内搬到 runner：ccache 目录存 GitHub Actions Cache（与 runner 同机房），
-      # 未变模块跳过 gcc，把编译从冷缓存 ~18 分钟降到热缓存 ~1 分钟。编译在源码树上就地把
-      # .py 替换为 .so；Docker 内的编译步骤随后发现无 .py 可编会自动跳过（仍作为兜底）。
+      # 编译从 Docker 内搬到 runner：未变模块跳过 gcc，把编译从冷缓存 ~16 分钟降到
+      # 热缓存 ~1 分钟（实测 gcc 占编译总时间 94%，Cython 转译只占 6%）。编译在源码树上
+      # 就地把 .py 替换为 .so；Docker 内的编译步骤随后发现无 .py 可编会自动跳过（仍作为兜底）。
       - name: Install ccache
         shell: bash
         run: |
@@ -271,16 +271,49 @@ jobs:
             echo "LDSHARED=cc -shared"
           } >> "${GITHUB_ENV}"
 
-      - name: Restore native compile cache
-        uses: actions/cache@v4
+      # GHCR 登录提前到编译之前：ccache 存在 GHCR，恢复缓存就要凭据。
+      # 后面的镜像推送和 buildx registry cache 继续复用这次登录。
+      - name: Login to GHCR (ccache + image push + buildx cache)
+        uses: docker/login-action@v3
         with:
-          path: ~/.ccache
-          key: native-ccache-${{ matrix.arch }}-cython3.2.9-${{ hashFiles('scripts/build_native_extensions.py', 'uv.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            native-ccache-${{ matrix.arch }}-cython3.2.9-${{ hashFiles('scripts/build_native_extensions.py', 'uv.lock') }}-
-            native-ccache-${{ matrix.arch }}-cython3.2.9-
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup oras
+        uses: oras-project/setup-oras@v1
+
+      - name: Login to GHCR for oras
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "${GHCR_TOKEN}" | oras login "${GHCR_REGISTRY}" \
+            --username "${{ github.actor }}" --password-stdin
+
+      # ccache 不能用 actions/cache：这个 workflow 由 release 事件触发，GITHUB_REF 是每次
+      # 都不同的 tag，缓存被存进 tag 作用域，下次发版换了 tag 就永远读不到（实测 374/374
+      # 全部 miss，等于每次都冷编译）。GHCR 没有 ref 作用域，和镜像的 buildx registry
+      # cache 一样跨 tag 生效，而且只在发版时读写，不给日常 push 增加编译负担。
+      - name: Restore ccache from GHCR
+        continue-on-error: true
+        shell: bash
+        env:
+          CCACHE_REF: ${{ needs.prepare.outputs.ghcr_image }}:ccache-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${CCACHE_DIR}"
+          work="$(mktemp -d)"
+          if ! oras pull "${CCACHE_REF}" --output "${work}"; then
+            echo "::notice::${CCACHE_REF} 不存在，本次冷编译并在结束后建立缓存。"
+            exit 0
+          fi
+          tar --zstd -xf "${work}/ccache.tar.zst" -C "${CCACHE_DIR}"
+          rm -rf "${work}"
+          echo "恢复的 ccache 体积: $(du -sh "${CCACHE_DIR}" | cut -f1)"
 
       - name: Compile native extensions on runner
+        id: compile
         shell: bash
         env:
           BUILD_PYTHON: ${{ steps.buildpy.outputs.python }}
@@ -292,16 +325,35 @@ jobs:
           if ! python3 scripts/build_native_extensions.py --help 2>/dev/null \
               | grep -q -- '--build-dir'; then
             echo "::notice::checked-out source lacks --build-dir; skipping runner precompile (Docker fallback compiles)."
+            echo "compiled=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           mkdir -p "${CCACHE_DIR}"
-          ccache -M 2G
+          # 一代产物约 35 MB。上限压到 500M：既够 LRU 保留十几代，也避免缓存包无限膨胀
+          # 拖慢每次发版的上传下载。
+          ccache -M 500M
           ccache -z
           uv tool run --python "${BUILD_PYTHON}" \
             --from cython==3.2.9 --with setuptools==80.9.0 \
             python scripts/build_native_extensions.py \
               --build-dir "${GITHUB_WORKSPACE}/.native-build-cache"
           ccache -s
+          echo "compiled=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Save ccache to GHCR
+        if: steps.compile.outputs.compiled == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          CCACHE_REF: ${{ needs.prepare.outputs.ghcr_image }}:ccache-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          tar --zstd -cf "${work}/ccache.tar.zst" -C "${CCACHE_DIR}" .
+          cd "${work}"
+          oras push "${CCACHE_REF}" \
+            --artifact-type application/vnd.blade.ccache.v1 \
+            ccache.tar.zst:application/vnd.blade.ccache.layer.v1.tar+zstd
 
       - name: Set up Buildx on GitHub hosted amd64
         if: matrix.arch == 'amd64'
@@ -331,13 +383,6 @@ jobs:
           done
           echo "::error::Aliyun registry login failed after 3 attempts."
           exit 1
-
-      - name: Login to GHCR (for image push + buildx cache)
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.GHCR_REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure Node.js on GitHub hosted amd64
         if: matrix.arch == 'amd64'
