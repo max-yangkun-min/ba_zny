@@ -792,6 +792,44 @@ def _hook_dialogs(ctx):
         pass
 
 
+# outerHTML 和 page.content() 都不含 Shadow DOM：Web Component（`<blade-chat>` 这类）
+# 的内部结构在输出里整个是空的。看不到就写不出选择器，agent 于是改用 eval 手动给
+# value 赋值再派发 input 事件——那进不去组件内部状态，「填不进去」多半是这么来的。
+# 这里把 open shadow root 按 declarative shadow DOM 的 <template shadowrootmode>
+# 形式一并序列化；click/fill/press 的 CSS 选择器本来就穿透 open shadow root，
+# 结构看得见，选择器就写得出来。closed shadow root 拿不到，跳过。
+DEEP_HTML_JS = """(root) => {
+  const VOID = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"])
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  const out = []
+  const walk = (node, raw) => {
+    if (node.nodeType === 3) { out.push(raw ? node.textContent : esc(node.textContent)); return }
+    if (node.nodeType !== 1) return
+    const tag = node.localName
+    let attrs = ""
+    for (const a of node.attributes) attrs += ' ' + a.name + '="' + esc(a.value).replace(/"/g, "&quot;") + '"'
+    out.push("<" + tag + attrs + ">")
+    if (VOID.has(tag)) return
+    if (tag === "template") {
+      // <template> 的子节点挂在 content 这个 DocumentFragment 上，childNodes 是空的。
+      for (const child of node.content.childNodes) walk(child, false)
+      out.push("</template>")
+      return
+    }
+    if (node.shadowRoot) {
+      out.push('<template shadowrootmode="open">')
+      for (const child of node.shadowRoot.childNodes) walk(child, false)
+      out.push("</template>")
+    }
+    const rawText = tag === "script" || tag === "style"
+    for (const child of node.childNodes) walk(child, rawText)
+    out.push("</" + tag + ">")
+  }
+  walk(root, false)
+  return out.join("")
+}"""
+
+
 def execute_verb(browser, verb, flags, pos, timeout_ms):
     """对共享 Chrome 执行一条动词。tabs 列表每次现取（daemon 下页面会变），
     且只含本会话的 tab（--tab 序号、--url 匹配都在会话视图内寻址）。"""
@@ -1187,7 +1225,10 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         log(pick().get_attribute(pos[0], pos[1], timeout=timeout_ms))
     elif verb == "html":
         p = pick()
-        log(p.locator(pos[0]).first.evaluate("e => e.outerHTML") if pos else p.content())
+        if pos:
+            log(p.locator(pos[0]).first.evaluate(DEEP_HTML_JS))
+        else:
+            log(p.evaluate(f"() => ({DEEP_HTML_JS})(document.documentElement)"))
     elif verb == "eval":
         r = pick().evaluate(pos[0])
         log("undefined" if r is None else r)

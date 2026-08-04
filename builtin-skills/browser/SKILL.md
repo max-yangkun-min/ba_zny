@@ -133,7 +133,7 @@ chrome fill  <选择器> <文本>     填表单（直接设值）
 chrome type  <选择器> <文本>     逐字键入（触发每个 keydown）
 chrome press [选择器] <键>       按键：Enter、Tab、Control+a ...
 chrome text  [选择器]            取可见文本（默认 body）→ stdout
-chrome html  [选择器]            取 HTML（默认整页）
+chrome html  [选择器]            取 HTML（默认整页，含 Web Component 内部结构）
 chrome attr  <选择器> <属性>     取属性值
 chrome eval  "<js>"              页面里执行 JS，返回值以 JSON 打印
 chrome wait  <选择器>            等元素出现（默认超时 15s）
@@ -298,3 +298,12 @@ chrome click "li:has-text('G1377') >> text=抢票"     # 容器不是 tr 时换�
     chrome eval "JSON.stringify([...document.querySelectorAll('input,textarea,button')].filter(e=>{const r=e.getBoundingClientRect();return r.width>40&&r.height>10}).map(e=>({tag:e.tagName,id:e.id,name:e.name,text:(e.value||e.textContent||'').slice(0,20)})))"
     ```
 - 页面空白 → dev server 可能没起来：`curl -sf http://localhost:<端口>` 先验活。
+- 自定义元素（Web Component / Shadow DOM，如 `<blade-chat>`、SDK 提供的聊天输入框）
+  **填不进去** → 几乎都是选择器写错了，不是能力不支持：
+  - `chrome html` 会把 open shadow root 按 `<template shadowrootmode="open">` 一并输出，
+    组件内部结构照样看得到——照里面那个真实的 `input`/`textarea` 写选择器就行；
+  - `click`/`fill`/`type`/`press`/`attr` 的 CSS 选择器**自动穿透** open shadow root，
+    不需要先取 shadowRoot、也不用写什么特殊语法：`chrome fill "#inner" "你好"` 直接就进去了；
+  - **不要用 `chrome eval` 手动给 `value` 赋值再派发 `input` 事件**——那绕过了组件自己的
+    输入通道，进不去内部状态，正是"看起来填了却没生效"的成因；
+  - 填完用 `chrome attr <选择器> value` 核对值真的进去了，再按 Enter 或点发送。

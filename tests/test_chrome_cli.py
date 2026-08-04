@@ -210,3 +210,21 @@ def test_chrome_cli_help_documents_reload_and_default_tab() -> None:
     )
     assert "chrome reload" in result.stdout
     assert "当前操作的 tab" in result.stdout
+
+
+def test_chrome_cli_html_serializes_shadow_dom() -> None:
+    """`chrome html` 必须带上 Web Component 内部结构。
+
+    outerHTML / page.content() 都不含 Shadow DOM，agent 看不到内部元素就写不出
+    选择器，只能改用 eval 手动赋 value——那进不去组件状态。序列化逻辑本身在真实
+    Chromium 上验证过（open shadow root → <template shadowrootmode="open">），
+    这里只守住它没被改回 outerHTML。
+    """
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    assert "DEEP_HTML_JS" in source
+    assert "shadowrootmode" in source
+    assert "node.shadowRoot" in source
+    assert "e => e.outerHTML" not in source
+    # <template> 的子节点挂在 content 上，漏了它会比 outerHTML 少输出内容。
+    assert "node.content.childNodes" in source
