@@ -1,6 +1,7 @@
 import { CircleAlert, Eye } from "lucide-react"
 import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
+import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { cn } from "../../lib/utils"
@@ -62,6 +63,7 @@ export function ChatView({
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
+  const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const [newUserMessageKey, setNewUserMessageKey] = useState(0)
   const toggleMode = useCallback(
@@ -155,6 +157,7 @@ export function ChatView({
         newUserMessageKey={newUserMessageKey}
         postChatFollowup={postChatFollowup}
         isViewer={isViewer}
+        isLoadingHistory={isLoadingHistory}
       />
       {isViewer ? (
         <CurrentPlanPanel

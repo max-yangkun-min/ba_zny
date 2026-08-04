@@ -102,7 +102,10 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
           try {
             const session = await sessionsApi.getSession(sessionId)
             if (!cancelled) {
-              useSessionStore.getState().registerCreatedSession(session)
+              // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
+              useSessionStore.getState().registerCreatedSession(session, undefined, {
+                fresh: false,
+              })
               hasSession = true
             }
           } catch {

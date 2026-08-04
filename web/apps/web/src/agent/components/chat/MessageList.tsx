@@ -173,6 +173,8 @@ interface Props {
   newUserMessageKey?: number
   postChatFollowup?: PostChatFollowup | null
   isViewer?: boolean
+  /** 历史消息还在加载中（大会话要等几秒）。 */
+  isLoadingHistory?: boolean
 }
 
 export function MessageList({
@@ -187,6 +189,7 @@ export function MessageList({
   newUserMessageKey = 0,
   postChatFollowup = null,
   isViewer = false,
+  isLoadingHistory = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -766,6 +769,7 @@ export function MessageList({
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
             isViewer={isViewer}
+            isLoadingHistory={isLoadingHistory}
           />
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
@@ -791,6 +795,7 @@ function MessageListContent({
   followupTurnId,
   postChatFollowup,
   isViewer,
+  isLoadingHistory,
 }: {
   askAnswers?: Record<string, AskUserAnswerData>
   hasInterruptedTurn: boolean
@@ -807,6 +812,7 @@ function MessageListContent({
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
   isViewer: boolean
+  isLoadingHistory: boolean
 }) {
   const { scrollToBottom } = useStickToBottomContext()
 
@@ -831,7 +837,9 @@ function MessageListContent({
           />
         ) : null}
 
-        {renderBlocks.length === 0 ? (
+        {renderBlocks.length === 0 && isLoadingHistory ? (
+          <HistoryLoadingPlaceholder />
+        ) : renderBlocks.length === 0 ? (
           customization?.components?.EmptyState ? (
             <customization.components.EmptyState />
           ) : (
@@ -984,6 +992,30 @@ function MessageListContent({
           </div>
         ) : null}
       </div>
+    </div>
+  )
+}
+
+/** 历史消息还在路上时的占位：大会话要等几秒，空白页面会被误认为是空对话。 */
+function HistoryLoadingPlaceholder() {
+  return (
+    <div className="flex flex-col gap-9" aria-busy="true" aria-live="polite">
+      <div className="flex items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+        <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+        <span>正在加载对话记录…</span>
+      </div>
+      {[0, 1].map((index) => (
+        <div key={index} className="flex flex-col gap-4">
+          <div className="flex justify-end">
+            <div className="h-10 w-2/5 animate-pulse rounded-2xl bg-[hsl(var(--muted))]" />
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <div className="h-4 w-1/3 animate-pulse rounded bg-[hsl(var(--muted))]" />
+            <div className="h-4 w-4/5 animate-pulse rounded bg-[hsl(var(--muted))]" />
+            <div className="h-4 w-3/5 animate-pulse rounded bg-[hsl(var(--muted))]" />
+          </div>
+        </div>
+      ))}
     </div>
   )
 }

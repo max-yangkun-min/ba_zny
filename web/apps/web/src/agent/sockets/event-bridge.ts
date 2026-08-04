@@ -948,8 +948,8 @@ export class AgentSocket {
       const { [sessionId]: _, ...restModes } = modes
       useSessionStore.setState({ ...rest, modes: restModes })
       useSessionStore.getState().clearErrorMessage(sessionId)
-      // Re-load session state
-      useSessionStore.getState().setActiveSession(sessionId)
+      // 历史已被改写：作废在途的旧加载并重新拉一次
+      useSessionStore.getState().reloadSessionHistory(sessionId)
       useRuntimeStore.getState().addEvent(sessionId, {
         type: "session:rewind",
         title: "Conversation rewound",

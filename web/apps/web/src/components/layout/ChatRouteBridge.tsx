@@ -55,7 +55,10 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
             if (routeSolutionSession(sessionDetail.solution_id)) {
               return
             }
-            useSessionStore.getState().registerCreatedSession(sessionDetail)
+            // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
+            useSessionStore.getState().registerCreatedSession(sessionDetail, undefined, {
+              fresh: false,
+            })
             hasSession = true
           }
         } catch {

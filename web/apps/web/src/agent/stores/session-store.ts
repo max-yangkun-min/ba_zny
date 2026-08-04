@@ -1,8 +1,10 @@
+import type { QueryClient } from "@tanstack/react-query"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
+import type { Task } from "../schemas/task"
 import { setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 import { useTaskStore } from "./task-store"
@@ -10,8 +12,9 @@ import { useTaskStore } from "./task-store"
 export type SessionMode = ModeId
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
 
-type QueryClientLike = {
-  invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
+/** main.tsx 建好 QueryClient 后挂到 globalThis，非 React 上下文（store、socket）都从这里取。 */
+function getQueryClient(): QueryClient | undefined {
+  return (globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient
 }
 
 interface SessionState extends ClientAwareState {
@@ -32,8 +35,11 @@ interface SessionState extends ClientAwareState {
     options?: { fresh?: boolean },
   ) => void
   upsertSession: (session: SessionInfo) => void
+  /** 本地刚创建、还没有历史可等的会话；从服务端读到的既有会话不算。 */
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
+  /** 历史被 rewind / checkout 改写后重新加载：作废在途的旧结果，强制重新请求。 */
+  reloadSessionHistory: (id: string) => void
   clearActiveSession: () => void
   deleteSession: (id: string, options?: { deleteWorkspace?: boolean }) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
@@ -62,9 +68,118 @@ export function setOnSessionChange(fn: (sessionId: string | null) => void) {
 
 /** 侧栏等使用 React Query 拉取会话列表时，与 zustand patch 同步失效。 */
 export function invalidateHomeSidebarSessions() {
-  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  const queryClient = getQueryClient()
   if (!queryClient) return
   void queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+}
+
+/**
+ * 会话历史加载的 query key 前缀；每次加载在后面追加一个世代号。
+ * UI 侧用 `useIsSessionHistoryLoading` 按这个前缀读加载态。
+ */
+export function sessionHistoryQueryKey(sessionId: string) {
+  return ["session-history", sessionId] as const
+}
+
+/**
+ * 每个会话的历史加载世代，不变量：**只有当前世代的加载结果可以写入 store**。
+ *
+ * 打开会话共用当前世代，因此并发打开（路由 + socket 重连 + Factory 的多个面板）
+ * 落在同一个 query key 上，由 React Query 合并成一次请求。
+ *
+ * 只有 rewind / checkout 改写历史时才推进世代：此时在途的加载带回来的是改写前的
+ * 消息，必须作废并重新请求。世代在发起时同步取，与请求返回的先后无关。
+ */
+const historyGenerations = new Map<string, number>()
+
+function currentHistoryGeneration(sessionId: string): number {
+  return historyGenerations.get(sessionId) ?? 0
+}
+
+function advanceHistoryGeneration(sessionId: string): number {
+  const generation = currentHistoryGeneration(sessionId) + 1
+  historyGenerations.set(sessionId, generation)
+  return generation
+}
+
+interface SessionHistoryData {
+  turns: TurnProjection[]
+  /** 任务是附带拉的，失败不影响消息展示。 */
+  tasks: Task[] | null
+}
+
+type SessionSet = (
+  partial: Partial<SessionState> | ((state: SessionState) => Partial<SessionState> | SessionState),
+) => void
+
+/**
+ * 拉一个会话的历史并灌进 chat-store / task-store，之后完全由 WebSocket 增量维护。
+ *
+ * 走 React Query 是为了把加载态放进 query cache（UI 侧不用再维护一份布尔状态），
+ * 顺带合并并发的重复请求。历史一落库就归 chat-store 管，所以 query cache 用完即
+ * 弃（gcTime: 0），不当渲染数据源。
+ */
+async function loadSessionHistory(
+  set: SessionSet,
+  get: () => SessionState,
+  sessionId: string,
+  generation: number,
+): Promise<void> {
+  const load = async (): Promise<SessionHistoryData> => {
+    const [turns, tasks] = await Promise.all([
+      sessionsApi.getSessionTurns(sessionId),
+      sessionsApi.getSessionTasks(sessionId).catch(() => null),
+    ])
+    return { turns, tasks }
+  }
+  const queryClient = getQueryClient()
+  const history = queryClient
+    ? await queryClient.fetchQuery({
+        queryKey: [...sessionHistoryQueryKey(sessionId), generation],
+        queryFn: load,
+        gcTime: 0,
+      })
+    : await load()
+  // 历史在加载期间被改写（rewind / checkout），这份结果已经过期
+  if (currentHistoryGeneration(sessionId) !== generation) return
+  applySessionHistory(set, get, sessionId, history)
+}
+
+function startHistoryLoad(
+  set: SessionSet,
+  get: () => SessionState,
+  sessionId: string,
+  generation: number,
+): void {
+  loadSessionHistory(set, get, sessionId, generation).catch((error) => {
+    if (isSessionAccessRevoked(error)) {
+      handleUnreadableSession(set, get, sessionId)
+      return
+    }
+    console.error("Failed to load session data", error)
+  })
+}
+
+/**
+ * 切换会话时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的 status
+ * 还停留在旧值（running / waiting_for_input 混乱）。异步拉一次 detail 合回
+ * sessions 数组，保证 AskUser 卡片的 answered 判定正确。
+ */
+function refreshSessionDetail(set: SessionSet, sessionId: string): void {
+  sessionsApi
+    .getSession(sessionId)
+    .then((detail) => {
+      set((state) => ({
+        sessions: state.sessions.some((s) => s.id === sessionId)
+          ? state.sessions.map((s) =>
+              s.id === sessionId
+                ? { ...s, status: detail.status, updated_at: detail.updated_at }
+                : s,
+            )
+          : [detail, ...state.sessions],
+      }))
+    })
+    .catch(() => {})
 }
 
 function isSessionAccessRevoked(error: unknown) {
@@ -175,6 +290,51 @@ function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswe
   return answers
 }
 
+/** 把拉回来的历史灌进各个 store：任务、AskUser 作答、模式、消息。 */
+function applySessionHistory(
+  set: (
+    partial:
+      | Partial<SessionState>
+      | ((state: SessionState) => Partial<SessionState> | SessionState),
+  ) => void,
+  get: () => SessionState,
+  sessionId: string,
+  { turns, tasks }: SessionHistoryData,
+) {
+  if (tasks) useTaskStore.getState().setTasks(sessionId, tasks)
+  useChatStore.getState().setAskAnswers(sessionId, extractAskAnswers(turns))
+
+  let inferredMode: SessionMode = DEFAULT_SESSION_MODE
+  for (const turn of turns) {
+    const nextMode = extractModeFromBlocks(turn.blocks)
+    if (nextMode) {
+      inferredMode = nextMode
+    }
+  }
+  set((state) => {
+    if (state.modes[sessionId] == null) {
+      return { modes: { ...state.modes, [sessionId]: inferredMode } }
+    }
+    return state
+  })
+
+  // 刚创建的会话：本地乐观消息才是对的，空历史不能覆盖它，否则 create 到
+  // 历史返回之间发出的消息会消失。
+  const isFresh = get()._freshSessions.has(sessionId)
+  if (!isFresh) {
+    useChatStore.getState().setTurns(sessionId, turns)
+    return
+  }
+  set((state) => {
+    const next = new Set(state._freshSessions)
+    next.delete(sessionId)
+    return { _freshSessions: next }
+  })
+  if (turns.length > 0) {
+    useChatStore.getState().setTurns(sessionId, turns)
+  }
+}
+
 function registerCreatedSessionState(
   set: (
     partial:
@@ -183,6 +343,8 @@ function registerCreatedSessionState(
   ) => void,
   session: SessionInfo,
   mode: SessionMode = DEFAULT_SESSION_MODE,
+  /** fresh：本地刚创建的新会话。直接打开 URL 时从服务端读到的既有会话要传 false，
+   *  否则它会被当成没有历史，加载期间不显示加载态。 */
   options: { fresh?: boolean } = {},
 ) {
   const fresh = options.fresh ?? true
@@ -327,67 +489,13 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   setActiveSession: (id) => {
     set({ activeSessionId: id })
     onSessionChange?.(id)
-    // 切换 session 时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的
-    // status 还停留在旧值（running/waiting_for_input 混乱）。异步拉一次 detail
-    // 合回 sessions 数组，保证 AskUser 卡片的 answered 判定正确。
-    sessionsApi
-      .getSession(id)
-      .then((detail) => {
-        set((state) => ({
-          sessions: state.sessions.some((s) => s.id === id)
-            ? state.sessions.map((s) =>
-                s.id === id
-                  ? { ...s, status: detail.status, updated_at: detail.updated_at }
-                  : s,
-              )
-            : [detail, ...state.sessions],
-        }))
-      })
-      .catch(() => {})
-    const tasksPromise = sessionsApi.getSessionTasks(id).catch(() => null)
-    Promise.all([sessionsApi.getSessionTurns(id), tasksPromise])
-      .then(([turns, tasks]) => {
-        if (tasks) useTaskStore.getState().setTasks(id, tasks)
-        useChatStore.getState().setAskAnswers(id, extractAskAnswers(turns))
-        let inferredMode: SessionMode = DEFAULT_SESSION_MODE
-        for (const turn of turns) {
-          const nextMode = extractModeFromBlocks(turn.blocks)
-          if (nextMode) {
-            inferredMode = nextMode
-          }
-        }
-        set((state) => {
-          if (state.modes[id] == null) {
-            return { modes: { ...state.modes, [id]: inferredMode } }
-          }
-          return state
-        })
+    refreshSessionDetail(set, id)
+    startHistoryLoad(set, get, id, currentHistoryGeneration(id))
+  },
 
-        // Skip overwriting messages for fresh sessions — the optimistic seed is
-        // correct and the history response is empty; overwriting would erase any
-        // message that was sent between create and this response arriving.
-        const isFresh = get()._freshSessions.has(id)
-        if (isFresh) {
-          set((state) => {
-            const next = new Set(state._freshSessions)
-            next.delete(id)
-            return { _freshSessions: next }
-          })
-          // Only apply if history is non-empty (e.g. resumed session)
-          if (turns.length > 0) {
-            useChatStore.getState().setTurns(id, turns)
-          }
-        } else {
-          useChatStore.getState().setTurns(id, turns)
-        }
-      })
-      .catch((error) => {
-        if (isSessionAccessRevoked(error)) {
-          handleUnreadableSession(set, get, id)
-          return
-        }
-        console.error("Failed to load session data", error)
-      })
+  reloadSessionHistory: (id) => {
+    refreshSessionDetail(set, id)
+    startHistoryLoad(set, get, id, advanceHistoryGeneration(id))
   },
 
   clearActiveSession: () => {

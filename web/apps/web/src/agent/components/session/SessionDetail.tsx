@@ -80,7 +80,7 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null)
   const isStreaming = useChatStore((state) => state.isStreaming[session.id] ?? false)
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
-  const setActiveSession = useSessionStore((state) => state.setActiveSession)
+  const reloadSessionHistory = useSessionStore((state) => state.reloadSessionHistory)
   const queryClient = useQueryClient()
   const { data: tree } = useQuery({
     queryKey: ["checkpoints", session.id],
@@ -119,7 +119,7 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
         // turn_end: clear input by setting empty string (null = no-op in ChatInput)
         setRewindDraft(session.id, "")
       }
-      setActiveSession(session.id)
+      reloadSessionHistory(session.id)
       await queryClient.invalidateQueries({ queryKey: ["checkpoints", session.id] })
     } finally {
       setPendingNodeId(null)

@@ -47,7 +47,7 @@ function previewSource(node: CheckpointNode): string {
 export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewindPickerProps) {
   const queryClient = useQueryClient()
   const setRewindDraft = useSessionStore((s) => s.setRewindDraft)
-  const setActiveSession = useSessionStore((s) => s.setActiveSession)
+  const reloadSessionHistory = useSessionStore((s) => s.reloadSessionHistory)
   // Block restore while the agent is running — it edits skill_data/ live, so a
   // concurrent restore would race the agent's writes (mirrors SessionDetail).
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
@@ -88,7 +88,7 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
         // Put the rewound message back in the composer to re-send/edit.
         const draft = previewSource(node)
         setRewindDraft(sessionId, draft)
-        setActiveSession(sessionId)
+        reloadSessionHistory(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
       }
       // Only refresh files when the backend actually restored them (a session
