@@ -753,7 +753,7 @@ export function HomeInput({
             </details>
 
             {isPlanningMode && (
-              <div className="home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 py-[5px] text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
+              <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
                 <Lightbulb size={13} aria-hidden="true" />
                 <span className="home-input-mode-label">规划模式</span>
                 <button
