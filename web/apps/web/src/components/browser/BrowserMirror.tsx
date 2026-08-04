@@ -1024,6 +1024,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             height: Math.round((stage.w * vp.h) / vp.w),
             objectFit: "contain",
             transform: "translate(-50%, -50%)",
+            // 还没收到过第一帧时 src 是空的，裸 <img> 会露出浏览器自己的"图片裂开"占位图标
+            // （光有 alt 文字撑不住）；先藏起来，只让下面的加载态展示，第一帧一到就正常显形。
+            visibility: hasFrame ? "visible" : "hidden",
           }}
         />
         {/* 这个面板实例还没收到过任何一帧时才显示——收到第一帧之后哪怕重连也保持
