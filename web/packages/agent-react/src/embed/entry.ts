@@ -38,6 +38,10 @@ declare global {
 }
 
 window.BladeAgent = BladeAgent
+// 就绪信号：本文件约 1MB，被 async 注入时业务脚本往往先执行、读到 undefined。
+// 业务代码先同步读 window.BladeAgent，没有再监听本事件即可——两步都在同一个
+// 同步块里，不存在中间窗口。
+window.dispatchEvent(new CustomEvent("blade-agent:ready", { detail: BladeAgent }))
 
 export type { AgentSession }
 export { BladeAgent }

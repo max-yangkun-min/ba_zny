@@ -447,12 +447,44 @@ export interface UploadProgress {
   percent?: number
 }
 
+/** Docker 给容器用的宿主机别名。浏览器里没有这条 DNS，怎么都解析不到。 */
+const SANDBOX_ONLY_HOST = "host.docker.internal"
+
 function normalizeBaseUrl(baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, "")
-  if (normalized || typeof window === "undefined") {
+  if (typeof window === "undefined") {
+    // 沙盒里的 Node SDK 就该用 host.docker.internal，那是它唯一能连到宿主的地址。
     return normalized
   }
-  return window.location.origin
+  if (!normalized) {
+    return window.location.origin
+  }
+  assertBrowserReachable(normalized)
+  return normalized
+}
+
+/**
+ * 浏览器里拿到 `host.docker.internal` 就当场报错，不猜、不改、不静默降级。
+ *
+ * 智能体在沙盒里开发应用时，手边的后端地址是 `BLADE_API_URL`
+ * （`http://host.docker.internal:8020`），很容易被原样写进前端配置。这个地址只有
+ * 容器里解析得到，用户浏览器打不开——登录授权页会直接白屏，而 `client_origin` 却是
+ * 真实 IP，故障看起来毫无头绪。与其替换主机名去猜一个"可能对"的地址，不如立刻把
+ * 原因说清楚：这类配置错误必须在开发阶段就暴露出来。
+ */
+function assertBrowserReachable(baseUrl: string): void {
+  let hostname: string
+  try {
+    hostname = new URL(baseUrl, window.location.href).hostname
+  } catch {
+    return
+  }
+  if (hostname !== SANDBOX_ONLY_HOST) {
+    return
+  }
+  throw new Error(
+    `Blade Agent 地址 ${baseUrl} 只有沙盒内部解析得到，浏览器打不开。请把它改成用户浏览器能访问的地址（通常是访问这个应用时用的主机名 + Blade Server 端口）。`,
+  )
 }
 
 function isFormData(value: BodyInit): boolean {
