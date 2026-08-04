@@ -5,6 +5,7 @@ import {
   getPlanUpdateDisplayState,
   isPlanUpdateTool,
   parsePlanUpdate,
+  pickCurrentPlanStep,
 } from "./PlanUpdateBlock"
 import { CurrentPlanPanelContent } from "./CurrentPlanPanel"
 
@@ -94,8 +95,13 @@ describe("update plan tool selection", () => {
     expect(getPlanUpdateDisplayState(messages)).toEqual({
       current: latestUpdate,
       latestAttempt: latestUpdate,
+      latestAttemptStreaming: false,
     })
-    expect(getPlanUpdateDisplayState([])).toEqual({ current: null, latestAttempt: null })
+    expect(getPlanUpdateDisplayState([])).toEqual({
+      current: null,
+      latestAttempt: null,
+      latestAttemptStreaming: false,
+    })
   })
 
   it("失败或损坏的更新不替换最后一次成功快照", () => {
@@ -125,7 +131,40 @@ describe("update plan tool selection", () => {
     expect(getPlanUpdateDisplayState(messages)).toEqual({
       current: successful,
       latestAttempt: malformed,
+      latestAttemptStreaming: false,
     })
+  })
+})
+
+describe("pickCurrentPlanStep", () => {
+  it("优先返回正在进行的步骤而不是最后一条", () => {
+    expect(
+      pickCurrentPlanStep([
+        { step: "完成后端", status: "completed" },
+        { step: "联调界面", status: "in_progress" },
+        { step: "验证历史", status: "pending" },
+      ]),
+    ).toEqual({ step: "联调界面", status: "in_progress" })
+  })
+
+  it("没有进行中的步骤时返回第一条待办", () => {
+    expect(
+      pickCurrentPlanStep([
+        { step: "完成后端", status: "completed" },
+        { step: "联调界面", status: "pending" },
+        { step: "验证历史", status: "pending" },
+      ]),
+    ).toEqual({ step: "联调界面", status: "pending" })
+  })
+
+  it("全部完成时返回最后一条，空清单返回 null", () => {
+    expect(
+      pickCurrentPlanStep([
+        { step: "完成后端", status: "completed" },
+        { step: "联调界面", status: "completed" },
+      ]),
+    ).toEqual({ step: "联调界面", status: "completed" })
+    expect(pickCurrentPlanStep([])).toBeNull()
   })
 })
 
@@ -148,6 +187,55 @@ describe("PlanUpdateBlock", () => {
     expect(html).toContain('aria-expanded="true"')
     expect(html).toContain("完成后端")
     expect(html).toContain("联调界面")
+  })
+
+  it("执行中的进行步骤转圈，停止后改为静态并标注已暂停", async () => {
+    const { PlanUpdateBlock } = await import("./PlanUpdateBlock")
+    const plan = toolCall("update_plan", {
+      plan: [
+        { step: "完成后端", status: "completed" },
+        { step: "联调界面", status: "in_progress" },
+      ],
+    })
+
+    const runningHtml = renderToStaticMarkup(<PlanUpdateBlock toolCall={plan} running={true} />)
+    expect(runningHtml).toContain("animate-spin")
+    expect(runningHtml).not.toContain("已暂停")
+
+    const stoppedHtml = renderToStaticMarkup(<PlanUpdateBlock toolCall={plan} running={false} />)
+    expect(stoppedHtml).not.toContain("animate-spin")
+    expect(stoppedHtml).toContain("已暂停")
+  })
+
+  it("上一轮遗留的未完成更新不会因为会话又开始新一轮而复活", () => {
+    const attempt = {
+      ...toolCall("update_plan", {
+        plan: [{ step: "尚未生效任务", status: "in_progress" }],
+      }),
+      id: "attempt-pending",
+      status: "pending" as const,
+    }
+    const leftoverMessage: ChatMessage = {
+      role: "assistant",
+      content: "",
+      status: "interrupted",
+      tool_calls: [attempt],
+    }
+
+    // running=true 模拟用户已经发起了新一轮：会话在跑，但这次更新本身早就停了。
+    const html = renderToStaticMarkup(
+      <CurrentPlanPanelContent messages={[leftoverMessage]} running={true} />,
+    )
+    expect(html).toContain("任务进度更新未完成")
+    expect(html).not.toContain("正在更新任务进度")
+
+    const streamingHtml = renderToStaticMarkup(
+      <CurrentPlanPanelContent
+        messages={[{ ...leftoverMessage, status: "streaming" }]}
+        running={true}
+      />,
+    )
+    expect(streamingHtml).toContain("正在更新任务进度")
   })
 
   it("将失败尝试和仍然有效的成功进度分开展示", () => {
@@ -199,8 +287,14 @@ describe("PlanUpdateBlock", () => {
       <CurrentPlanPanelContent
         messages={[
           { role: "assistant", content: "", tool_calls: [successful] },
-          { role: "assistant", content: "", tool_calls: [attempt] },
+          {
+            role: "assistant",
+            content: "",
+            status: status === "pending" ? "streaming" : "completed",
+            tool_calls: [attempt],
+          },
         ]}
+        running={status === "pending"}
       />,
     )
 

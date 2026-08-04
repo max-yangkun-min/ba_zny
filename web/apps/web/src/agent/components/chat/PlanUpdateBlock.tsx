@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, Circle, ListChecks, Loader2 } from "lucide-react"
+import { Check, ChevronDown, ChevronUp, Circle, CircleDot, ListChecks, Loader2 } from "lucide-react"
 import { useState } from "react"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import { cn } from "../../lib/utils"
@@ -26,22 +26,29 @@ export function isPlanUpdateTool(toolCall: ToolCallInfo): boolean {
 export interface PlanUpdateDisplayState {
   current: ToolCallInfo | null
   latestAttempt: ToolCallInfo | null
+  /**
+   * 最后一次更新所在的消息是否还在输出中。只有它成立时，pending 才真的是"正在更新"；
+   * 上一轮遗留的 pending 不会因为会话又开始新一轮而重新显示成进行中。
+   */
+  latestAttemptStreaming: boolean
 }
 
 export function getPlanUpdateDisplayState(messages: ChatMessage[]): PlanUpdateDisplayState {
   let current: ToolCallInfo | null = null
   let latestAttempt: ToolCallInfo | null = null
+  let latestAttemptStreaming = false
   for (const message of messages) {
     if ((message.loop_name ?? "root") !== "root") continue
     for (const toolCall of message.tool_calls ?? []) {
       if (!isPlanUpdateTool(toolCall)) continue
       latestAttempt = toolCall
+      latestAttemptStreaming = message.status === "streaming"
       if (toolCall.status === "done" && parsePlanUpdate(toolCall.arguments)) {
         current = toolCall
       }
     }
   }
-  return { current, latestAttempt }
+  return { current, latestAttempt, latestAttemptStreaming }
 }
 
 export function parsePlanUpdate(argumentsJson: string): PlanUpdateData | null {
@@ -77,24 +84,59 @@ export function parsePlanUpdate(argumentsJson: string): PlanUpdateData | null {
   }
 }
 
-function PlanStepIcon({ status, size = 17 }: { status: PlanStepStatus; size?: number }) {
+/**
+ * 折叠时只显示一条，应该是"现在做到哪了"：优先正在进行的步骤，其次第一个还没开始的
+ * 步骤，全部完成时回落到最后一条。
+ */
+export function pickCurrentPlanStep(
+  plan: PlanUpdateData["plan"],
+): PlanUpdateData["plan"][number] | null {
+  return (
+    plan.find((item) => item.status === "in_progress") ??
+    plan.find((item) => item.status === "pending") ??
+    plan[plan.length - 1] ??
+    null
+  )
+}
+
+function PlanStepIcon({
+  status,
+  size = 17,
+  running = false,
+}: {
+  status: PlanStepStatus
+  size?: number
+  /** 会话仍在执行时，进行中的步骤才转圈；已停止或加载历史时用静态图标。 */
+  running?: boolean
+}) {
   if (status === "completed") {
     return <Check size={size} strokeWidth={2.2} className="shrink-0 text-emerald-500" />
   }
   if (status === "in_progress") {
-    return <Loader2 size={size} className="shrink-0 animate-spin text-blue-500" />
+    return running ? (
+      <Loader2 size={size} className="shrink-0 animate-spin text-blue-500" />
+    ) : (
+      <CircleDot size={size} className="shrink-0 text-amber-500" />
+    )
   }
   return <Circle size={size} className="shrink-0 text-[hsl(var(--muted-foreground))]/60" />
 }
 
-export function PlanUpdateBlock({ toolCall }: { toolCall: ToolCallInfo }) {
+export function PlanUpdateBlock({
+  toolCall,
+  running = false,
+}: {
+  toolCall: ToolCallInfo
+  running?: boolean
+}) {
   const [collapsed, setCollapsed] = useState(false)
   const data = parsePlanUpdate(toolCall.arguments)
 
   if (!data) return null
 
   const completed = data.plan.filter((item) => item.status === "completed").length
-  const lastTask = data.plan[data.plan.length - 1] ?? null
+  const currentStep = pickCurrentPlanStep(data.plan)
+  const pausedAtCurrentStep = !running && currentStep?.status === "in_progress"
 
   return (
     <section className="overflow-hidden">
@@ -107,15 +149,21 @@ export function PlanUpdateBlock({ toolCall }: { toolCall: ToolCallInfo }) {
           !collapsed && "border-b border-[hsl(var(--border))]",
         )}
       >
-        {collapsed && lastTask ? (
+        {collapsed && currentStep ? (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-[hsl(var(--foreground))]">
-            <PlanStepIcon status={lastTask.status} size={14} />
-            <span className="truncate">{lastTask.step}</span>
+            <PlanStepIcon status={currentStep.status} size={14} running={running} />
+            <span className="truncate">{currentStep.step}</span>
+            {pausedAtCurrentStep ? (
+              <span className="shrink-0 text-[11px] text-amber-600">已暂停</span>
+            ) : null}
           </span>
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
             <ListChecks size={13} className="shrink-0" aria-hidden="true" />
             <span className="truncate">任务进度</span>
+            {pausedAtCurrentStep ? (
+              <span className="shrink-0 text-amber-600">已暂停</span>
+            ) : null}
           </span>
         )}
         <span className="shrink-0 text-[11px] tabular-nums text-[hsl(var(--muted-foreground))]">
@@ -136,7 +184,7 @@ export function PlanUpdateBlock({ toolCall }: { toolCall: ToolCallInfo }) {
             data.plan.map((item, index) => (
               <div key={`${index}-${item.step}`} className="flex items-start gap-2 py-0.5">
                 <span className="mt-[3px] flex shrink-0">
-                  <PlanStepIcon status={item.status} size={14} />
+                  <PlanStepIcon status={item.status} size={14} running={running} />
                 </span>
                 <span
                   className={cn(

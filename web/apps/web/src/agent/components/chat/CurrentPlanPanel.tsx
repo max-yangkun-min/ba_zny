@@ -11,24 +11,29 @@ import {
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
+function describeAttempt(attempt: ToolCallInfo, suffix: string, streaming: boolean): string {
+  if (attempt.status === "pending") {
+    // 这次更新自己还在输出时才算"正在更新"；停止后遗留的 pending 只说明它没跑完。
+    return streaming ? "正在更新任务进度…" : `任务进度更新未完成${suffix}`
+  }
+  if (attempt.status === "cancelled") return `任务进度更新已取消${suffix}`
+  if (attempt.status === "error") return `任务进度更新失败${suffix}`
+  if (!parsePlanUpdate(attempt.arguments)) return `任务进度内容不完整${suffix}`
+  return `任务进度尚未生效${suffix}`
+}
+
 function PlanUpdateAttemptNotice({
   attempt,
   hasCurrent,
+  streaming,
 }: {
   attempt: ToolCallInfo
   hasCurrent: boolean
+  streaming: boolean
 }) {
   const suffix = hasCurrent ? "，已保留上次进度" : ""
-  const pending = attempt.status === "pending"
-  const message = pending
-    ? "正在更新任务进度…"
-    : attempt.status === "cancelled"
-      ? `任务进度更新已取消${suffix}`
-      : attempt.status === "error"
-        ? `任务进度更新失败${suffix}`
-        : !parsePlanUpdate(attempt.arguments)
-          ? `任务进度内容不完整${suffix}`
-          : `任务进度尚未生效${suffix}`
+  const pending = attempt.status === "pending" && streaming
+  const message = describeAttempt(attempt, suffix, streaming)
 
   return (
     <div
@@ -49,8 +54,15 @@ function PlanUpdateAttemptNotice({
   )
 }
 
-export function CurrentPlanPanelContent({ messages }: { messages: ChatMessage[] }) {
-  const { current, latestAttempt } = getPlanUpdateDisplayState(messages)
+export function CurrentPlanPanelContent({
+  messages,
+  running = false,
+}: {
+  messages: ChatMessage[]
+  /** 会话是否还在执行；停止或加载历史时进度里的步骤不再转圈。 */
+  running?: boolean
+}) {
+  const { current, latestAttempt, latestAttemptStreaming } = getPlanUpdateDisplayState(messages)
   const pendingAttempt = latestAttempt?.id !== current?.id ? latestAttempt : null
 
   if (!current && !pendingAttempt) return null
@@ -58,9 +70,13 @@ export function CurrentPlanPanelContent({ messages }: { messages: ChatMessage[] 
   return (
     <>
       {pendingAttempt ? (
-        <PlanUpdateAttemptNotice attempt={pendingAttempt} hasCurrent={current !== null} />
+        <PlanUpdateAttemptNotice
+          attempt={pendingAttempt}
+          hasCurrent={current !== null}
+          streaming={latestAttemptStreaming}
+        />
       ) : null}
-      {current ? <PlanUpdateBlock toolCall={current} /> : null}
+      {current ? <PlanUpdateBlock toolCall={current} running={running} /> : null}
     </>
   )
 }
@@ -78,6 +94,7 @@ export function CurrentPlanPanel({
   className?: string
 }) {
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const hasPlanUpdate = useMemo(
     () => getPlanUpdateDisplayState(messages).latestAttempt !== null,
     [messages],
@@ -87,7 +104,7 @@ export function CurrentPlanPanel({
 
   return (
     <div className={className}>
-      <CurrentPlanPanelContent messages={messages} />
+      <CurrentPlanPanelContent messages={messages} running={isStreaming} />
     </div>
   )
 }
