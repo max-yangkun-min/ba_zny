@@ -19,6 +19,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
         "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
+        "gis-map-dev",
         "mcp2cli",
         "资源调度入口",
     }
@@ -30,6 +31,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
         "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
+        "gis-map-dev",
         "mcp2cli",
         "资源调度入口",
     ):
