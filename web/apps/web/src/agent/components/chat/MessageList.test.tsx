@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 
-import { act, createElement, createContext, useContext, useLayoutEffect, useRef } from "react"
+import {
+  StrictMode,
+  act,
+  createElement,
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+} from "react"
 import type { ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -111,6 +119,7 @@ vi.mock("../plan/PlanSummaryCard", () => ({
 
 import { MessageList } from "./MessageList"
 import { useChatStore } from "../../stores/chat-store"
+import { NEW_TURN_SCROLL_DURATION_MS } from "./scroll-anchor"
 
 class FakeIntersectionObserver implements IntersectionObserver {
   static instances: FakeIntersectionObserver[] = []
@@ -229,20 +238,25 @@ const customization: ChatViewCustomization = {
   },
 }
 
-function renderMessageList(messages: ChatMessage[], props: Record<string, unknown> = {}) {
+function renderMessageList(
+  messages: ChatMessage[],
+  props: Record<string, unknown> = {},
+  { strict = false }: { strict?: boolean } = {},
+) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
   const render = (nextMessages = messages, nextProps = props) => {
+    const element = (
+      <MessageList
+        sessionId="message-list-test"
+        messages={nextMessages}
+        customization={customization}
+        {...nextProps}
+      />
+    )
     act(() => {
-      root.render(
-        <MessageList
-          sessionId="message-list-test"
-          messages={nextMessages}
-          customization={customization}
-          {...nextProps}
-        />,
-      )
+      root.render(strict ? <StrictMode>{element}</StrictMode> : element)
     })
   }
   render()
@@ -480,6 +494,105 @@ describe("MessageList active turn observer", () => {
     act(() => vi.runAllTimers())
     expect(observer?.observed.has(turn1)).toBe(false)
     expect(observer?.observed.has(turn2)).toBe(true)
+  })
+})
+
+describe("MessageList 新发言滚动", () => {
+  const ANCHORED_SCROLL_TOP = 976
+
+  /** 让新发言停在容器下方 1000px 处，并按 16ms 一帧推进 rAF 以观察动画中间态。 */
+  function setupNewUserMessage({ strict = false }: { strict?: boolean } = {}) {
+    virtualState.indexes = []
+    // fake timers 不接管 performance.now，动画时钟要自己跟着帧走。
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList(
+      [...completeTurns(3), message("user", "local-user-1")],
+      {},
+      { strict },
+    )
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 3000 })
+    return scrollContainer
+  }
+
+  it("逐帧把新发言滚到顶部，而不是一次跳到位", () => {
+    const scrollContainer = setupNewUserMessage()
+
+    act(() => vi.advanceTimersByTime(16))
+    expect(scrollContainer.scrollTop).toBe(0)
+
+    act(() => vi.advanceTimersByTime(16))
+    const firstFrame = scrollContainer.scrollTop
+    expect(firstFrame).toBeGreaterThan(0)
+    expect(firstFrame).toBeLessThan(ANCHORED_SCROLL_TOP)
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32))
+    expect(Math.round(scrollContainer.scrollTop)).toBe(ANCHORED_SCROLL_TOP)
+  })
+
+  it("StrictMode 重放 effect 后仍会滚到新发言", () => {
+    const scrollContainer = setupNewUserMessage({ strict: true })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    expect(Math.round(scrollContainer.scrollTop)).toBe(ANCHORED_SCROLL_TOP)
+  })
+
+  it("用户中途自己滚动时立刻停下动画", () => {
+    const scrollContainer = setupNewUserMessage()
+
+    act(() => vi.advanceTimersByTime(32))
+    const interrupted = scrollContainer.scrollTop
+    expect(interrupted).toBeGreaterThan(0)
+
+    act(() => {
+      scrollContainer.dispatchEvent(new Event("wheel"))
+      vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32)
+    })
+    expect(scrollContainer.scrollTop).toBe(interrupted)
+  })
+
+  it("用户拖滚动条或键盘翻页时也让位", () => {
+    const scrollContainer = setupNewUserMessage()
+
+    act(() => vi.advanceTimersByTime(32))
+    expect(scrollContainer.scrollTop).toBeGreaterThan(0)
+
+    // 拖滚动条和键盘滚动都不发 wheel/touchstart，只体现为 scrollTop 被改动。
+    scrollContainer.scrollTop = 200
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32))
+    expect(scrollContainer.scrollTop).toBe(200)
+  })
+
+  it("用户关闭动效时直接落位", () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media }))
+    const scrollContainer = setupNewUserMessage()
+
+    act(() => vi.advanceTimersByTime(16))
+    expect(scrollContainer.scrollTop).toBe(ANCHORED_SCROLL_TOP)
   })
 })
 

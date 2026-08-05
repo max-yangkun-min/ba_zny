@@ -37,11 +37,15 @@ import {
 import { formatToolName } from "./display-utils"
 import type { ChatViewCustomization } from "./customization"
 import {
+  MANUAL_SCROLL_TOLERANCE_PX,
+  NEW_TURN_SCROLL_DURATION_MS,
   calculateAnchoredScrollTop,
+  calculateAnimatedScrollTop,
   calculateStickyAwareMargin,
   calculateTrailingSpacerHeight,
   normalizeScrollEntryKey,
   resolveNewUserMessageKey,
+  shouldAnimateNewTurnScroll,
 } from "./scroll-anchor"
 import {
   type AssistantTurnRenderBlock,
@@ -113,6 +117,11 @@ function findScrollContainer(start: HTMLElement | null) {
     current = current.parentElement
   }
   return null
+}
+
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
 function findEntryAnchor(root: HTMLElement, entryId: string) {
@@ -286,6 +295,9 @@ export function MessageList({
   const newTurnScrollFrameRef = useRef<number | null>(null)
   const newTurnScrollTimeoutRef = useRef<number | null>(null)
   const newTurnSpacerFrameRef = useRef<number | null>(null)
+  const newTurnAnimationFrameRef = useRef<number | null>(null)
+  const newTurnAnimationCleanupRef = useRef<(() => void) | null>(null)
+  const isAnimatingNewTurnRef = useRef(false)
   const appliedNewUserMessageKeyRef = useRef(0)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
@@ -592,10 +604,12 @@ export function MessageList({
   // 边界移动前保存逻辑锚点，移动后用同一持久 block 恢复阅读位置。
   useLayoutEffect(() => {
     const previousStablePrefixEnd = previousStablePrefixEndRef.current
+    // 新发言的滚动动画每帧都会重新定位，此时恢复旧锚点只会把画面拽回去。
     if (
       previousStablePrefixEnd !== null &&
       previousStablePrefixEnd !== stablePrefixEnd &&
-      boundaryAnchorRef.current
+      boundaryAnchorRef.current &&
+      !isAnimatingNewTurnRef.current
     ) {
       restoreBoundaryAnchor(boundaryAnchorRef.current)
     }
@@ -608,9 +622,20 @@ export function MessageList({
     scheduleMeasure()
   }, [lastTurnId, layoutSignature, scheduleMeasure])
 
+  const stopNewTurnScrollAnimation = useCallback(() => {
+    if (newTurnAnimationFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnAnimationFrameRef.current)
+      newTurnAnimationFrameRef.current = null
+    }
+    newTurnAnimationCleanupRef.current?.()
+    newTurnAnimationCleanupRef.current = null
+    isAnimatingNewTurnRef.current = false
+  }, [])
+
   const scrollToSessionStart = useEffectEvent(() => {
     const container = scrollContainerRef.current ?? findScrollContainer(containerRef.current)
     if (!container) return
+    stopNewTurnScrollAnimation()
     container.scrollTo({ top: 0, behavior: "auto" })
     setActiveTurnId(null)
   })
@@ -619,9 +644,8 @@ export function MessageList({
     const root = containerRef.current
     const spacer = newTurnSpacerRef.current
     if (!root || !spacer) return null
-    const target = Array.from(root.querySelectorAll<HTMLElement>("[id]")).find(
-      (element) => element.id === anchorId,
-    )
+    const found = root.ownerDocument.getElementById(anchorId)
+    const target = found && root.contains(found) ? found : null
     if (!target) return null
     const container = scrollContainerRef.current ?? findScrollContainer(root)
     if (!container) return null
@@ -649,15 +673,107 @@ export function MessageList({
     return { container, targetScrollTop }
   })
 
+  // 自己驱动滚动而不用原生 smooth：回复流式渲染时布局一直在变，
+  // 每帧要重新测目标位置，原生动画会停在过时的位置上。
+  const animateNewTurnScroll = useEffectEvent(
+    (container: HTMLElement, anchorId: string, targetScrollTop: number) => {
+      stopNewTurnScrollAnimation()
+      const fromScrollTop = container.scrollTop
+      const startedAt = performance.now()
+      isAnimatingNewTurnRef.current = true
+
+      // 滚轮和触摸即使没滚动成功（已经到边界）也是明确的接管意图，当场让位。
+      const abortByUser = () => stopNewTurnScrollAnimation()
+      container.addEventListener("wheel", abortByUser, { passive: true })
+      container.addEventListener("touchstart", abortByUser, { passive: true })
+      newTurnAnimationCleanupRef.current = () => {
+        container.removeEventListener("wheel", abortByUser)
+        container.removeEventListener("touchstart", abortByUser)
+      }
+
+      let latestTarget = targetScrollTop
+      let writtenScrollTop: number | null = null
+      const step = (now: number) => {
+        newTurnAnimationFrameRef.current = null
+        // 上一帧写进去的位置被别人改了，说明用户在自己滚（拖滚动条、键盘翻页等
+        // 不发 wheel 的方式也包含在内），让位给他。
+        if (
+          writtenScrollTop !== null &&
+          Math.abs(container.scrollTop - writtenScrollTop) > MANUAL_SCROLL_TOLERANCE_PX
+        ) {
+          stopNewTurnScrollAnimation()
+          return
+        }
+        latestTarget = updateNewTurnSpacer(anchorId)?.targetScrollTop ?? latestTarget
+        const elapsedMs = now - startedAt
+        container.scrollTop = calculateAnimatedScrollTop({
+          fromScrollTop,
+          targetScrollTop: latestTarget,
+          elapsedMs,
+        })
+        // 读回真实值：浏览器会按物理像素取整，也可能把目标夹到可滚动范围内。
+        writtenScrollTop = container.scrollTop
+        if (elapsedMs < NEW_TURN_SCROLL_DURATION_MS) {
+          newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
+          return
+        }
+        stopNewTurnScrollAnimation()
+      }
+      newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
+    },
+  )
+
   const placeLatestUserAtTop = useEffectEvent((anchorId: string) => {
     const placement = updateNewTurnSpacer(anchorId)
     if (!placement) return false
+    const { container, targetScrollTop } = placement
     stickContextRef.current?.stopScroll()
-    placement.container.scrollTo({ top: placement.targetScrollTop, behavior: "auto" })
     setActiveTurnId(null)
+    if (
+      shouldAnimateNewTurnScroll({
+        fromScrollTop: container.scrollTop,
+        targetScrollTop,
+        clientHeight: container.clientHeight,
+        prefersReducedMotion: prefersReducedMotion(),
+      })
+    ) {
+      animateNewTurnScroll(container, anchorId, targetScrollTop)
+      return true
+    }
+    stopNewTurnScrollAnimation()
+    container.scrollTo({ top: targetScrollTop, behavior: "auto" })
     return true
   })
 
+  const cancelPendingNewTurnScroll = useCallback(() => {
+    const hadPending =
+      newTurnScrollFrameRef.current != null || newTurnScrollTimeoutRef.current != null
+    if (newTurnScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnScrollFrameRef.current)
+      newTurnScrollFrameRef.current = null
+    }
+    if (newTurnScrollTimeoutRef.current != null) {
+      window.clearTimeout(newTurnScrollTimeoutRef.current)
+      newTurnScrollTimeoutRef.current = null
+    }
+    // 取消掉还没执行的滚动就等于这次没做成，去重守卫要跟着回退，
+    // 否则开发环境 StrictMode 重放 effect 时会永久跳过这次滚动。
+    if (hadPending) {
+      appliedNewUserMessageKeyRef.current = 0
+      observedLatestUserAnchorRef.current = null
+    }
+  }, [])
+
+  useEffect(
+    () => () => {
+      cancelPendingNewTurnScroll()
+      stopNewTurnScrollAnimation()
+    },
+    [cancelPendingNewTurnScroll, stopNewTurnScrollAnimation],
+  )
+
+  // 这里不能带 cleanup：重渲染会在滚动帧执行前把它取消掉，新发言就永远停在原地。
+  // 待执行的帧统一由 cancelPendingNewTurnScroll 在下一次发言和卸载时清理。
   useEffect(() => {
     if (effectiveNewUserMessageKey <= 0) {
       observedLatestUserAnchorRef.current = latestUserAnchorId
@@ -669,14 +785,10 @@ export function MessageList({
     }
     if (!latestUserAnchorId || observedLatestUserAnchorRef.current === latestUserAnchorId) return
 
+    // 先取消上一轮再置守卫：取消会回退守卫，顺序反了就把这一轮的守卫也清掉了。
+    cancelPendingNewTurnScroll()
     appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
     observedLatestUserAnchorRef.current = latestUserAnchorId
-    if (newTurnScrollFrameRef.current != null) {
-      window.cancelAnimationFrame(newTurnScrollFrameRef.current)
-    }
-    if (newTurnScrollTimeoutRef.current != null) {
-      window.clearTimeout(newTurnScrollTimeoutRef.current)
-    }
     newTurnScrollFrameRef.current = window.requestAnimationFrame(() => {
       newTurnScrollFrameRef.current = null
       if (placeLatestUserAtTop(latestUserAnchorId)) return
@@ -685,17 +797,12 @@ export function MessageList({
         placeLatestUserAtTop(latestUserAnchorId)
       }, 80)
     })
-    return () => {
-      if (newTurnScrollFrameRef.current != null) {
-        window.cancelAnimationFrame(newTurnScrollFrameRef.current)
-        newTurnScrollFrameRef.current = null
-      }
-      if (newTurnScrollTimeoutRef.current != null) {
-        window.clearTimeout(newTurnScrollTimeoutRef.current)
-        newTurnScrollTimeoutRef.current = null
-      }
-    }
-  }, [effectiveNewUserMessageKey, latestUserAnchorId, placeLatestUserAtTop])
+  }, [
+    cancelPendingNewTurnScroll,
+    effectiveNewUserMessageKey,
+    latestUserAnchorId,
+    placeLatestUserAtTop,
+  ])
 
   // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature intentionally triggers spacer re-measurement
@@ -764,6 +871,7 @@ export function MessageList({
           ) ?? null)
     if (!target) return false
     stickContextRef.current?.stopScroll()
+    stopNewTurnScrollAnimation()
     const container = scrollContainerRef.current ?? findScrollContainer(root)
     if (container) {
       const containerRect = container.getBoundingClientRect()
@@ -864,13 +972,14 @@ export function MessageList({
   const handleSelectTurn = useCallback((turnId: string) => {
     const blockIndex = turnIdToBlockIndex.get(turnId)
     if (blockIndex === undefined) return
+    stopNewTurnScrollAnimation()
     if (blockIndex < stablePrefixEnd) {
       virtualizer.scrollToIndex(blockIndex, { align: "start" })
     }
     window.requestAnimationFrame(() => {
       document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
     })
-  }, [stablePrefixEnd, turnIdToBlockIndex, virtualizer])
+  }, [stablePrefixEnd, stopNewTurnScrollAnimation, turnIdToBlockIndex, virtualizer])
 
   return (
     <div
