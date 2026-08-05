@@ -99,6 +99,59 @@ async def test_materialize_daemon_session_assets_before_deferred_init(
     assert initialized == ["session-1"]
 
 
+@pytest.mark.asyncio
+async def test_materialize_daemon_session_upgrades_before_copying_skills(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skill_root = tmp_path / "runtime" / "skills"
+    skill_file = skill_root / "builtin" / "demo" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("old", encoding="utf-8")
+    events: list[str] = []
+
+    def get_session_solution(_session_id: str):
+        events.append("upgrade")
+        skill_file.write_text("current", encoding="utf-8")
+        return None
+
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            sandbox_skill_root=lambda _session_id: skill_root,
+        ),
+        get_session_solution=get_session_solution,
+        run_deferred_solution_init=lambda session_id: _record_async(events, session_id),
+    )
+
+    async def fake_daemon_request(
+        _runtime: ProjectRuntime,
+        method: str,
+        params: dict[str, object],
+        **_kwargs: object,
+    ) -> object:
+        if method == "path_info":
+            return {"exists": False}
+        if method == "write_file":
+            import base64
+
+            events.append(base64.b64decode(str(params["content_base64"])).decode())
+        return {"ok": True}
+
+    monkeypatch.setattr(_daemon_session_assets, "daemon_request", fake_daemon_request)
+    runtime = ProjectRuntime(
+        runtime_type="daemon",
+        home_path="/Users/alice",
+        daemon_id="desktop-a",
+        daemon_os="darwin",
+    )
+
+    await _daemon_session_assets.materialize_daemon_session_assets(
+        engine, "session-1", runtime
+    )
+
+    assert events[:2] == ["upgrade", "current"]
+
+
 async def _record_async(items: list[str], value: str) -> None:
     items.append(value)
 

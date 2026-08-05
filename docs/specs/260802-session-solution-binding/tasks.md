@@ -49,7 +49,7 @@
 - [x] 9. 收口完整运行快照派生边界
   - Engine 提供唯一完整快照读取 API，统一校验 Solution identity、BizRole 与 Skill 树。
   - replay、会话/项目导出和 Solution App 派生会话迁移到该 API。
-  - 内置老会话仅在缺少迁移标记时自动补齐 Skill；严格导出拒绝不完整内容。
+  - 内置会话在首次恢复、replay 和导入时原子升级当前 Prompt 与平台托管 Skill；严格导出拒绝升级后仍不完整的内容。
   - _需求：4、5、7_
 
 - [ ] 10. 定向验证、PR review 与合并

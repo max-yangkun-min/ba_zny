@@ -23,6 +23,7 @@ from .sessions import ModeId, TEMPLATES, TemplateId
 from .solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from .solutions import (
     BuiltinSolutionRef,
+    builtin_solution_skill_generation,
     CreateFromSessionSnapshot,
     CreateWithLatestSolution,
     CreateWithSolutionPackage,
@@ -32,6 +33,7 @@ from .solutions import (
     SolutionRef,
     copy_session_skill_snapshot,
     resolve_for_create,
+    session_solution_managed_skill_paths,
     run as run_solution_init,
     session_solution_identity_to_dict,
     sync_solution_skills,
@@ -303,6 +305,15 @@ class EngineSessionCreateMixin:
                     source_root=solution_input.skill_snapshot_root,
                     target_root=skill_root,
                 )
+                if isinstance(
+                    solution_input.solution_identity.source_ref,
+                    BuiltinSolutionRef,
+                ):
+                    self.upgrade_builtin_solution_skill_snapshot(
+                        target_root=skill_root,
+                        solution=solution_input.solution,
+                        biz_role_id=resolved_biz_role_id,
+                    )
                 validate_session_solution_skills(
                     target_root=skill_root,
                     solution=solution_input.solution,
@@ -327,6 +338,26 @@ class EngineSessionCreateMixin:
                         solution=solution,
                         skill_registry=self._skill_registry,
                         biz_role_id=resolved_biz_role_id,
+                    )
+                    write_session_skill_sources_manifest(
+                        skill_root,
+                        synced_from_sources,
+                        solution_managed_skills=list(
+                            session_solution_managed_skill_paths(
+                                solution,
+                                resolved_biz_role_id,
+                            )
+                        ),
+                        builtin_solution_generation=(
+                            builtin_solution_skill_generation(
+                                solution, resolved_biz_role_id
+                            )
+                            if solution_identity is not None
+                            and isinstance(
+                                solution_identity.source_ref, BuiltinSolutionRef
+                            )
+                            else None
+                        ),
                     )
                 if not defer_solution_init:
                     self._run_solution_init(
@@ -642,7 +673,7 @@ class EngineSessionCreateMixin:
             )
 
     async def run_deferred_solution_init(self, session_id: str) -> None:
-        solution = self.get_session_solution(session_id)
+        solution = await asyncio.to_thread(self.get_session_solution, session_id)
         session = self._session_manager.index.get(session_id)
         if solution is None or session is None:
             return

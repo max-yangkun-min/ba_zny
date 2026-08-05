@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import os
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from blade_agent.host.skills.registry import canonical_to_disk, copy_skill_common
 
 from .manifest import SolutionLoadError
 from .model import Solution
+
+
+def builtin_solution_skill_generation(
+    solution: Solution,
+    biz_role_id: str | None,
+) -> dict[str, str]:
+    role = solution.role(biz_role_id)
+    return {
+        "solution_id": solution.id,
+        "solution_version": solution.version,
+        "role_id": role.id,
+        "role_version": role.version,
+    }
 
 
 def copy_session_skill_snapshot(*, source_root: Path, target_root: Path) -> None:
@@ -85,6 +99,115 @@ def validate_session_solution_skills(
     biz_role_id: str | None,
 ) -> None:
     """Verify that restart recovery can use the immutable session skill copy."""
+    required_paths = _required_session_solution_skills(solution, biz_role_id)
+
+    missing = [
+        skill_id
+        for skill_id, relative_path in sorted(required_paths)
+        if not (target_root / relative_path / "SKILL.md").is_file()
+    ]
+    if missing:
+        raise SolutionLoadError(
+            "会话的 Solution 技能快照已损坏，缺少："
+            f"{', '.join(missing)}。请从原会话重新导出，或创建新会话。"
+        )
+
+
+def session_solution_managed_skill_paths(
+    solution: Solution,
+    biz_role_id: str | None,
+) -> tuple[str, ...]:
+    """Return the runtime paths owned by one Solution role."""
+    return tuple(
+        relative_path
+        for _skill_id, relative_path in _required_session_solution_skills(
+            solution, biz_role_id
+        )
+    )
+
+
+def remove_session_managed_skills(
+    target_root: Path,
+    relative_paths: set[str],
+) -> None:
+    """Remove only paths previously recorded as Solution-owned."""
+    validated_paths = [
+        (relative_path, _validate_managed_skill_path(relative_path))
+        for relative_path in relative_paths
+    ]
+    for relative_path, parts in sorted(
+        validated_paths,
+        key=lambda item: len(item[1]),
+        reverse=True,
+    ):
+        parent = target_root
+        for part in parts[:-1]:
+            parent /= part
+            if parent.is_symlink():
+                raise SolutionLoadError(
+                    "managed skill path has a symlinked parent in session snapshot: "
+                    f"{relative_path!r}"
+                )
+        target = target_root.joinpath(*parts)
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+
+
+def preserved_session_skill_symlinks(
+    target_root: Path,
+    managed_paths: set[str],
+) -> tuple[str, ...]:
+    """List symlinks that an upgrade would have to preserve."""
+    managed_parts = tuple(
+        _validate_managed_skill_path(relative_path)
+        for relative_path in managed_paths
+    )
+    if target_root.is_symlink():
+        return (".",)
+    if not target_root.is_dir():
+        return ()
+
+    preserved: list[str] = []
+    for directory, dir_names, file_names in os.walk(target_root, followlinks=False):
+        parent = Path(directory)
+        for name in (*dir_names, *file_names):
+            candidate = parent / name
+            if not candidate.is_symlink():
+                continue
+            relative = candidate.relative_to(target_root)
+            parts = relative.parts
+            if any(
+                len(parts) >= len(owned) and parts[: len(owned)] == owned
+                for owned in managed_parts
+            ):
+                continue
+            preserved.append(relative.as_posix())
+    return tuple(sorted(preserved))
+
+
+def _validate_managed_skill_path(relative_path: str) -> tuple[str, ...]:
+    posix_path = PurePosixPath(relative_path)
+    windows_path = PureWindowsPath(relative_path)
+    if (
+        "\\" in relative_path
+        or posix_path.is_absolute()
+        or windows_path.drive
+        or windows_path.root
+        or not posix_path.parts
+        or any(part in {"", ".", ".."} for part in posix_path.parts)
+    ):
+        raise SolutionLoadError(
+            f"invalid managed skill path in session snapshot: {relative_path!r}"
+        )
+    return posix_path.parts
+
+
+def _required_session_solution_skills(
+    solution: Solution,
+    biz_role_id: str | None,
+) -> list[tuple[str, str]]:
     role = solution.role(biz_role_id)
     required_paths: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -117,17 +240,7 @@ def validate_session_solution_skills(
         if relative_path in solution_imported:
             continue
         require(imported_id, relative_path, source="imported")
-
-    missing = [
-        skill_id
-        for skill_id, relative_path in sorted(required_paths)
-        if not (target_root / relative_path / "SKILL.md").is_file()
-    ]
-    if missing:
-        raise SolutionLoadError(
-            "会话的 Solution 技能快照已损坏，缺少："
-            f"{', '.join(missing)}。请从原会话重新导出，或创建新会话。"
-        )
+    return required_paths
 
 
 def _copy_imported_skill(

@@ -26,6 +26,7 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
     CreateFromSessionSnapshot,
     HubSolutionRef,
     SolutionNotFound,
@@ -1131,6 +1132,15 @@ def _validate_archived_session_snapshots(
             )
             if solution_input is not None:
                 try:
+                    if isinstance(
+                        solution_input.solution_identity.source_ref,
+                        BuiltinSolutionRef,
+                    ):
+                        engine.upgrade_builtin_solution_skill_snapshot(
+                            target_root=solution_input.skill_snapshot_root,
+                            solution=solution_input.solution,
+                            biz_role_id=biz_role_id,
+                        )
                     validate_session_solution_skills(
                         target_root=solution_input.skill_snapshot_root,
                         solution=solution_input.solution,

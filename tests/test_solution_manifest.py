@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,9 +10,54 @@ from blade_agent.host.solutions import (
     SolutionLoadError,
     SolutionRegistry,
     load_manifest,
+    remove_session_managed_skills,
     sync_solution_skills,
     validate_session_solution_skills,
 )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires directory symlinks")
+def test_remove_session_managed_skills_rejects_symlinked_parent(
+    tmp_path: Path,
+) -> None:
+    skill_root = tmp_path / "skills"
+    external = tmp_path / "external"
+    external_skill = external / "guide"
+    external_skill.mkdir(parents=True)
+    (external_skill / "SKILL.md").write_text("# external", encoding="utf-8")
+    skill_root.mkdir()
+    (skill_root / "builtin").symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(SolutionLoadError, match="symlinked parent"):
+        remove_session_managed_skills(skill_root, {"builtin/guide"})
+
+    assert (external_skill / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(
+    "managed_path",
+    [
+        pytest.param(r"builtin\guide", id="backslash"),
+        pytest.param(r"\rooted", id="windows-rooted"),
+        pytest.param(r"C:\outside", id="windows-absolute"),
+        pytest.param("C:/outside", id="windows-forward-slash-drive"),
+        pytest.param("C:outside", id="windows-drive-relative"),
+    ],
+)
+def test_remove_session_managed_skills_rejects_windows_path_forms(
+    tmp_path: Path,
+    managed_path: str,
+) -> None:
+    skill_root = tmp_path / "skills"
+    skill_root.mkdir()
+    sentinel = skill_root / "keep"
+    sentinel.mkdir(parents=True)
+    (sentinel / "SKILL.md").write_text("# keep", encoding="utf-8")
+
+    with pytest.raises(SolutionLoadError, match="invalid managed skill path"):
+        remove_session_managed_skills(skill_root, {managed_path})
+
+    assert (sentinel / "SKILL.md").is_file()
 
 
 def _write_manifest(solution_dir: Path, extra: str = "") -> None:

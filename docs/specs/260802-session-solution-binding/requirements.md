@@ -17,10 +17,10 @@
 - **D-07 自动迁移一次完成**：升级时把旧会话转换为 identity；能证明 Hub 坐标则恢复 Hub ref，不能证明则保留为 snapshot-only，不伪造来源。
 - **D-08 SDK 用户无感**：既有 `solution_id="org/name"`、JS `solution:{id}`、Python `ExistingSolutionRef` 和临时文件上传调用继续有效。
 - **D-09 筛选语义结构化**：正式来源筛选使用 `SolutionSourceFilter(ref)`，历史/临时快照兼容筛选使用 `SolutionManifestIdFilter(manifest_id)`；存储层不得再接收含义不明的筛选字符串。
-- **D-10 Replay 恢复完整运行状态**：replay 必须复制来源会话的完整 Skill 快照；非内置方案同时复制 Solution 快照，内置方案读取镜像包但不得重新同步当前全局 Skill。缺少所需内容时报损坏，不得下载 Hub 最新版本或退化为默认方案。
-- **D-11 归档携带完整运行状态**：会话与项目归档必须导出会话 Skill 快照，非内置方案还必须导出 Solution 快照；无覆盖导入统一按运行状态恢复，显式 Hub 覆盖则丢弃归档绑定并读取最新版。
+- **D-10 Replay 恢复完整运行状态**：replay 必须复制来源会话的完整 Skill 快照；非内置方案同时复制 Solution 快照并保持冻结，内置方案读取当前镜像包，并将平台托管的 Prompt 与 Skill 原子升级到当前 BA 版本。不得下载 Hub 最新版本或退化为默认方案。
+- **D-11 归档携带完整运行状态**：会话与项目归档必须导出会话 Skill 快照，非内置方案还必须导出 Solution 快照；无覆盖导入时，非内置方案按归档运行状态恢复，内置方案自动升级到当前 BA 版本；显式 Hub 覆盖则丢弃归档绑定并读取最新版。
 - **D-12 重绑定先落盘后更新身份**：Studio reset 等已有会话重绑定必须先完整暂存并校验 Solution、Skill 和 setup，再替换持久快照，最后更新会话 identity；失败时保留旧绑定。
-- **D-13 完整快照统一出口**：任何从已有会话派生、恢复或导出的入口必须通过 Engine 的完整运行快照 API；消费端不得自行拼接 Solution/Skill 目录或重新解释来源。内置历史会话缺少旧版 Skill 标记时允许一次性从当前镜像补齐；已有标记但内容损坏时必须报错。
+- **D-13 完整快照统一出口**：任何从已有会话派生、恢复或导出的入口必须通过 Engine 的完整运行快照 API；消费端不得自行拼接 Solution/Skill 目录或重新解释来源。内置历史会话在每个 BA 进程首次恢复时，自动把平台托管的 Prompt 与 Skill 升级到当前镜像版本，同时保留 Workspace、历史和非托管 Skill；失败必须回滚。
 
 ## 需求
 
@@ -66,9 +66,9 @@
 #### 验收标准
 
 1. 当普通创建收到正式 ref 时，系统应解析 builtin 或获取 Hub 最新版本。
-2. 当恢复已有会话时，系统应只读取 identity 指向的内置包或该会话快照，不访问 Hub。
-3. 当 replay 会话时，系统应复制来源 identity 和 Skill 快照；非内置方案复制 Solution 快照，内置方案读取镜像包；不得访问 Hub 或重新同步全局 SkillRegistry。
-4. 当 import 未指定目标 ref 时，系统应恢复归档 identity 和 Skill 快照；非内置方案恢复归档 Solution，内置方案读取镜像包；不得访问 Hub 或重新同步全局 SkillRegistry。
+2. 当恢复已有会话时，非内置方案应读取该会话快照；内置方案应读取当前镜像包并自动升级平台托管的 Prompt 与 Skill；两者都不得访问 Hub。
+3. 当 replay 会话时，系统应复制来源 identity 和 Skill 快照；非内置方案复制 Solution 快照，内置方案读取当前镜像包并自动升级平台托管内容；不得访问 Hub。
+4. 当 import 未指定目标 ref 时，非内置方案应恢复归档 Solution 与 Skill 快照；内置方案应保留归档中的 Workspace、历史和非托管 Skill，并自动升级到当前镜像版本；不得访问 Hub。
 5. 当 import 显式指定目标 ref 时，系统应重新绑定目标最新版本，且归档内的 setup、Solution 和 Skill 文件不得覆盖新绑定；仅在来源 ref 与目标 ref 相同的情况下保留 BizRole。
 6. 当归档声明非内置 Solution 但缺少 Solution 或 Skill 快照时，系统应在创建任何项目数据前拒绝恢复，并明确提示从原会话重新导出或在会话导入时选择 Hub 最新方案。
 7. 当 Studio reset 更新已有测试会话时，系统应先校验并替换持久 Solution、Skill 与 setup 快照，再更新 identity；任一步失败都不得留下新旧状态混合的会话。
@@ -104,14 +104,14 @@
 
 ### 需求 7 - 会话技能快照独立
 
-**用户故事：** 作为历史会话用户，我想让已创建会话不受全局 SkillRegistry 后续变化影响，以便重启后仍可运行。
+**用户故事：** 作为历史会话用户，我想让自定义方案保持创建时版本，同时让 BA 内置方案随 BA 无感升级，以便重启后既能继续运行，也不会永久缺少平台新能力。
 
 #### 验收标准
 
 1. 当创建 Solution 会话时，系统应在创建事务中校验并复制 imported、local 和 private Skill 到会话运行目录。
-2. 当服务重启恢复该会话时，Solution 恢复不得依赖可变的全局 SkillRegistry。
-3. 当会话技能快照缺失或损坏时，系统应明确报错，不得静默改用同名全局 Skill。
-4. 当升级前的内置会话没有会话 Skill 标记时，系统应一次性从当前镜像补齐并写入标记；当标记已经存在但必需 Skill 缺失时，系统应按损坏处理，不得覆盖用户的历史快照。
+2. 当服务重启恢复非内置 Solution 会话时，恢复不得依赖可变的全局 SkillRegistry。
+3. 当非内置会话技能快照缺失或损坏时，系统应明确报错，不得静默改用同名全局 Skill。
+4. 当恢复、replay 或导入内置 Solution 会话时，系统应从当前镜像原子更新 Prompt 与平台托管 Skill，保留 Workspace、历史和非托管 Skill；更新失败时恢复原状态。
 5. 当会话或项目导出包含 Solution 会话时，系统应先取得完整运行快照；任何必需目录缺失、文件不可读或被导出规则剪枝都应使导出失败，不得生成无法导入的成功归档。
 
 ## 非目标

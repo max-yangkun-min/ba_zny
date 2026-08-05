@@ -34,6 +34,7 @@ from .tools_ast import summarize_skill_tools, summarize_tools_entry
 logger = logging.getLogger(__name__)
 
 _RESULT_INLINE_LIMIT = 10 * 1024
+_REGISTRY_TOKEN_UNSET = object()
 
 # 容器技能读取 .py 时的文件分隔标记，几乎不会和真实源码冲突。
 _PYFILE_MARKER = "===BLADE_PYFILE:"
@@ -148,6 +149,9 @@ class SkillUseService:
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
         builtin_skills: list[SkillMeta] | None = None,
         session_skill_sync: Callable[[str], Awaitable[None]] | None = None,
+        session_skill_mutation: (
+            Callable[[str, Callable[[], Any]], Awaitable[Any]] | None
+        ) = None,
     ) -> None:
         self._kernel = SkillKernel(
             skill_registry,
@@ -169,6 +173,7 @@ class SkillUseService:
         self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
         self._session_skill_sync = session_skill_sync
+        self._session_skill_mutation = session_skill_mutation
 
     def set_session_skill_sync(
         self,
@@ -184,7 +189,56 @@ class SkillUseService:
         except Exception as exc:
             raise SkillExecutionError(f"同步 Skill 到 daemon 失败：{exc}") from exc
 
-    def search(self, session_id: str, query: str, *, limit: int = 10) -> dict[str, Any]:
+    async def _mutate_session_skills(
+        self,
+        session_id: str,
+        mutation: Callable[[], Any],
+    ) -> Any:
+        if self._session_skill_mutation is not None:
+            return await self._session_skill_mutation(session_id, mutation)
+        return await asyncio.to_thread(mutation)
+
+    async def _resolve_session_skill(
+        self,
+        session_id: str,
+        requested: str,
+        session_root: Path,
+        context: ToolCallContext,
+        registry_token: str | None,
+    ) -> tuple[SkillMeta | None, bool]:
+        def resolve() -> tuple[SkillMeta | None, bool]:
+            registry_allowed = self._is_registry_allowed(session_id)
+            if self._builtin_skills:
+                builtin = self._kernel._match_in(requested, self._builtin_skills)
+                if builtin is not None:
+                    return builtin, False
+            session = self._kernel._match_in(
+                requested,
+                self._skill_registry.get_session_skills(session_root),
+            )
+            if session is not None:
+                return session, False
+            if not registry_allowed:
+                return None, False
+            meta = self._kernel._resolve_skill(
+                requested,
+                session_root,
+                context,
+                registry_allowed=True,
+                registry_token=registry_token,
+            )
+            return meta, meta is not None
+
+        return await self._mutate_session_skills(session_id, resolve)
+
+    def search(
+        self,
+        session_id: str,
+        query: str,
+        *,
+        limit: int = 10,
+        _registry_token: str | None | object = _REGISTRY_TOKEN_UNSET,
+    ) -> dict[str, Any]:
         q = query.strip()
         if not q:
             raise SkillArgumentError("q is required")
@@ -194,11 +248,16 @@ class SkillUseService:
             context, session_workspace
         )
         registry_allowed = self._is_registry_allowed(session_id)
-        registry_token = (
-            self._kernel._registry_token_resolver(session_id)
-            if self._kernel._registry_token_resolver and registry_allowed
-            else None
-        )
+        if _registry_token is _REGISTRY_TOKEN_UNSET:
+            registry_token = (
+                self._kernel._registry_token_resolver(session_id)
+                if self._kernel._registry_token_resolver and registry_allowed
+                else None
+            )
+        elif _registry_token is None or isinstance(_registry_token, str):
+            registry_token = _registry_token if registry_allowed else None
+        else:
+            raise TypeError("_registry_token must be a string or None")
         results = [
             meta
             for meta in self._builtin_skills
@@ -270,19 +329,24 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        if not self._is_registry_allowed(session_id):
-            raise SkillArgumentError("当前 Solution 不允许安装 Blade Hub Skill")
-        token = (
+        registry_token = (
             self._kernel._registry_token_resolver(session_id)
             if self._kernel._registry_token_resolver is not None
             else None
         )
-        try:
-            await asyncio.to_thread(
-                self._skill_registry.install_hub_skill,
+
+        def install() -> None:
+            if not self._is_registry_allowed(session_id):
+                raise SkillArgumentError("当前 Solution 不允许安装 Blade Hub Skill")
+            self._skill_registry.install_hub_skill(
                 requested,
-                registry_token=token,
+                registry_token=registry_token,
             )
+
+        try:
+            await self._mutate_session_skills(session_id, install)
+        except SkillArgumentError:
+            raise
         except Exception as exc:
             raise SkillExecutionError(f"安装 Blade Hub Skill 失败：{exc}") from exc
         return {
@@ -296,34 +360,38 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        if not self._is_registry_allowed(session_id):
-            raise SkillArgumentError("当前 Solution 不允许使用 Blade Hub Skill")
         context = self._context(session_id)
         workspace = self._kernel._session_workspace(context)
         session_root = self._kernel._session_skill_root(context, workspace)
-        try:
-            meta = self._kernel._match_in(
-                requested,
-                self._skill_registry.get_session_skills(session_root),
-            )
-        except AmbiguousSkillNameError as exc:
-            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        registry_token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver is not None
+            else None
+        )
 
-        downloaded = False
-        if meta is None:
-            token = (
-                self._kernel._registry_token_resolver(session_id)
-                if self._kernel._registry_token_resolver is not None
-                else None
-            )
-            meta = await asyncio.to_thread(
-                self._skill_registry.download_skill,
+        def materialize() -> tuple[SkillMeta | None, bool]:
+            if not self._is_registry_allowed(session_id):
+                raise SkillArgumentError("当前 Solution 不允许使用 Blade Hub Skill")
+            try:
+                meta = self._kernel._match_in(
+                    requested,
+                    self._skill_registry.get_session_skills(session_root),
+                )
+            except AmbiguousSkillNameError as exc:
+                raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+            if meta is not None:
+                return meta, False
+            meta = self._skill_registry.download_skill(
                 requested,
                 session_root,
-                registry_token=token,
+                registry_token=registry_token,
                 installed_only=True,
             )
-            downloaded = meta is not None
+            return meta, meta is not None
+
+        meta, downloaded = await self._mutate_session_skills(
+            session_id, materialize
+        )
         if meta is None:
             raise SkillNotFoundError(requested, [])
 
@@ -353,51 +421,51 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        if not self._is_registry_allowed(session_id):
-            raise SkillArgumentError("当前 Solution 不允许更新 Blade Hub Skill")
-        try:
-            if self._kernel._match_in(requested, self._builtin_skills) is not None:
-                raise SkillArgumentError(
-                    "平台内置 Skill 随 Blade Agent 版本更新，不能在会话中单独更新"
-                )
-        except AmbiguousSkillNameError as exc:
-            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
-
         context = self._context(session_id)
         workspace = self._kernel._session_workspace(context)
         session_root = self._kernel._session_skill_root(context, workspace)
-        try:
-            current = self._kernel._match_in(
-                requested,
-                self._skill_registry.get_session_skills(session_root),
-            )
-        except AmbiguousSkillNameError as exc:
-            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
-        if current is None:
-            raise SkillNotFoundError(
-                requested,
-                self._kernel._available_local_skill_ids(session_root),
-            )
-
-        token = (
+        registry_token = (
             self._kernel._registry_token_resolver(session_id)
             if self._kernel._registry_token_resolver is not None
             else None
         )
-        try:
-            updated = await asyncio.to_thread(
-                self._skill_registry.update_session_skill,
+
+        def update() -> SkillMeta | None:
+            if not self._is_registry_allowed(session_id):
+                raise SkillArgumentError("当前 Solution 不允许更新 Blade Hub Skill")
+            try:
+                if self._kernel._match_in(requested, self._builtin_skills) is not None:
+                    raise SkillArgumentError(
+                        "平台内置 Skill 随 Blade Agent 版本更新，不能在会话中单独更新"
+                    )
+                current = self._kernel._match_in(
+                    requested,
+                    self._skill_registry.get_session_skills(session_root),
+                )
+            except AmbiguousSkillNameError as exc:
+                raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+            if current is None:
+                raise SkillNotFoundError(
+                    requested,
+                    self._kernel._available_local_skill_ids(session_root),
+                )
+            return self._skill_registry.update_session_skill(
                 current,
                 session_root,
-                registry_token=token,
+                registry_token=registry_token,
             )
+
+        try:
+            updated = await self._mutate_session_skills(session_id, update)
+        except (SkillAmbiguousError, SkillArgumentError, SkillNotFoundError):
+            raise
         except ValueError as exc:
             raise SkillArgumentError(str(exc)) from exc
         except Exception as exc:
             raise SkillExecutionError(f"更新 Skill 失败：{exc}") from exc
         if updated is None:
             raise SkillExecutionError(
-                f"无法从 Blade Hub 获取 Skill '{current.skill_id}' 的最新版本"
+                f"无法从 Blade Hub 获取 Skill '{requested}' 的最新版本"
             )
 
         await self._sync_materialized_skills(session_id)
@@ -426,42 +494,68 @@ class SkillUseService:
         skill: str,
         *,
         _search_fallback: bool = True,
+        _registry_token: str | None | object = _REGISTRY_TOKEN_UNSET,
     ) -> dict[str, Any]:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
+        if _registry_token is _REGISTRY_TOKEN_UNSET:
+            registry_token = (
+                self._kernel._registry_token_resolver(session_id)
+                if self._kernel._registry_token_resolver is not None
+                else None
+            )
+        elif _registry_token is None or isinstance(_registry_token, str):
+            registry_token = _registry_token
+        else:
+            raise TypeError("_registry_token must be a string or None")
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
         session_skill_root = self._kernel._session_skill_root(
             context, session_workspace
         )
-        registry_allowed = self._is_registry_allowed(session_id)
         try:
-            meta, content, downloaded = await self._kernel._get_skill_content(
+            meta, downloaded = await self._resolve_session_skill(
+                session_id,
                 requested,
                 session_skill_root,
                 context,
-                registry_allowed=registry_allowed,
+                registry_token,
             )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        content = (
+            await self._kernel._read_skill_md(session_id, meta)
+            if meta is not None
+            else None
+        )
         if meta is None or content is None:
             available = self._kernel._available_local_skill_ids(session_skill_root)
             if not _search_fallback:
                 raise SkillNotFoundError(requested, available)
-            search_result = self.search(session_id, requested, limit=5)["results"]
+            search_result = (
+                await asyncio.to_thread(
+                    self.search,
+                    session_id,
+                    requested,
+                    limit=5,
+                    _registry_token=registry_token,
+                )
+            )["results"]
             exact = next((r for r in search_result if r["skill_id"] == requested), None)
             if exact is not None:
                 return await self.use_skill(
                     session_id,
                     exact["skill_id"],
                     _search_fallback=False,
+                    _registry_token=registry_token,
                 )
             if len(search_result) == 1:
                 return await self.use_skill(
                     session_id,
                     search_result[0]["skill_id"],
                     _search_fallback=False,
+                    _registry_token=registry_token,
                 )
             if search_result:
                 raise SkillAmbiguousError(search_result)
@@ -602,13 +696,18 @@ class SkillUseService:
         session_skill_root = self._kernel._session_skill_root(
             context, session_workspace
         )
-        registry_allowed = self._is_registry_allowed(session_id)
+        registry_token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver is not None
+            else None
+        )
         try:
-            meta = await self._kernel._resolve_skill_async(
+            meta, _downloaded = await self._resolve_session_skill(
+                session_id,
                 skill,
                 session_skill_root,
                 context,
-                registry_allowed=registry_allowed,
+                registry_token,
             )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc

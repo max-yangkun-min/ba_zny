@@ -36,6 +36,7 @@ RuntimeResolver = Callable[[str], "LocalExecutionRuntime | None"]
 PathResolver = Callable[[str], Path]
 
 _SKILL_NAME_WHITESPACE_RE = re.compile(r"\s+")
+_REGISTRY_TOKEN_UNSET = object()
 
 
 def _json_error(message: str) -> ToolResult:
@@ -140,6 +141,7 @@ class SkillKernel:
         context: ToolCallContext,
         *,
         registry_allowed: bool = True,
+        registry_token: str | None | object = _REGISTRY_TOKEN_UNSET,
     ) -> SkillMeta | None:
         local_skill = self._resolve_local_skill(skill_name, session_skill_root)
         if local_skill is not None:
@@ -158,11 +160,14 @@ class SkillKernel:
                 [meta.skill_id for meta in matches if meta.skill_id],
             )
         session_skill_root.mkdir(parents=True, exist_ok=True)
-        registry_token = (
-            self._registry_token_resolver(context.session_id)
-            if self._registry_token_resolver
-            else None
-        )
+        if registry_token is _REGISTRY_TOKEN_UNSET:
+            registry_token = (
+                self._registry_token_resolver(context.session_id)
+                if self._registry_token_resolver
+                else None
+            )
+        if registry_token is not None and not isinstance(registry_token, str):
+            raise TypeError("registry_token must be a string or None")
         return self._skill_registry.resolve_skill(
             skill_name,
             session_skill_root,

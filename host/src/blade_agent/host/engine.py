@@ -70,6 +70,7 @@ from .paths import to_display_cwd
 from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
+from .session_skill_mutation import SessionSkillMutationCoordinator
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
@@ -171,6 +172,7 @@ class Engine(
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
         self._solution_sync_lock = threading.RLock()
+        self._session_skill_mutations = SessionSkillMutationCoordinator()
         self._staged_solution_roots: dict[Path, Path] = {}
         # session-scoped solutions:create_session(... session_solution=...) 写入,
         # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
@@ -292,6 +294,7 @@ class Engine(
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
+                session_skill_mutation=self.run_session_skill_mutation_async,
             )
         mark_stage("skill_use_service")
         self._pending_user_message_drainer: (

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .sessions import SessionStatus
 from .skills import canonical_to_disk
@@ -20,11 +21,40 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
+
 
 class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
     _active_registry_tokens: dict[str, str]
+
+    def run_session_skill_mutation(
+        self,
+        session_id: str,
+        mutation: Callable[[], _T],
+        *,
+        timeout: float = 30.0,
+    ) -> _T:
+        """Run one session Skill tree mutation under its domain lock."""
+        skill_root = self._session_manager.sandbox_skill_root(session_id)
+        with self._session_skill_mutations.lock(skill_root, timeout=timeout):
+            return mutation()
+
+    async def run_session_skill_mutation_async(
+        self,
+        session_id: str,
+        mutation: Callable[[], _T],
+        *,
+        timeout: float = 30.0,
+    ) -> _T:
+        """Acquire and hold the blocking mutation lock outside the event loop."""
+        return await asyncio.to_thread(
+            self.run_session_skill_mutation,
+            session_id,
+            mutation,
+            timeout=timeout,
+        )
 
     def _resolve_session_registry_token(self, session_id: str) -> str | None:
         return self._active_registry_tokens.get(session_id)

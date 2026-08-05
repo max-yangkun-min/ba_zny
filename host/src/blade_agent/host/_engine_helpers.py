@@ -192,7 +192,11 @@ def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_session_skill_sources_manifest(
-    skill_root: Path, synced_from_sources: list[str]
+    skill_root: Path,
+    synced_from_sources: list[str],
+    *,
+    solution_managed_skills: list[str] | None = None,
+    builtin_solution_generation: dict[str, str] | None = None,
 ) -> None:
     skill_root.mkdir(parents=True, exist_ok=True)
     manifest = {
@@ -203,6 +207,10 @@ def write_session_skill_sources_manifest(
         .isoformat()
         .replace("+00:00", "Z"),
     }
+    if solution_managed_skills is not None:
+        manifest["solution_managed_skills"] = sorted(solution_managed_skills)
+    if builtin_solution_generation is not None:
+        manifest["builtin_solution_generation"] = builtin_solution_generation
     (skill_root / ".sources.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -221,10 +229,57 @@ def read_session_skill_sources_manifest(skill_root: Path) -> set[str]:
         )
         return set()
 
+    if not isinstance(payload, dict):
+        return set()
     entries = payload.get("synced_from_sources")
     if not isinstance(entries, list):
         return set()
     return {item.strip() for item in entries if isinstance(item, str) and item.strip()}
+
+
+def read_session_solution_managed_skills(skill_root: Path) -> set[str]:
+    manifest_path = skill_root / ".sources.json"
+    if not manifest_path.is_file():
+        return set()
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        logger.warning(
+            "failed to read session skill manifest: %s", manifest_path, exc_info=True
+        )
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    entries = payload.get("solution_managed_skills")
+    if not isinstance(entries, list):
+        return set()
+    return {item.strip() for item in entries if isinstance(item, str) and item.strip()}
+
+
+def read_builtin_solution_generation(skill_root: Path) -> dict[str, str] | None:
+    manifest_path = skill_root / ".sources.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    generation = payload.get("builtin_solution_generation")
+    if not isinstance(generation, dict):
+        return None
+    expected_keys = {
+        "solution_id",
+        "solution_version",
+        "role_id",
+        "role_version",
+    }
+    if set(generation) != expected_keys or not all(
+        isinstance(value, str) for value in generation.values()
+    ):
+        return None
+    return generation
 
 
 def _find_session_skill(
@@ -544,6 +599,12 @@ class EngineHelperMixin(CheckpointHelperMixin):
         solution_id = getattr(session, "solution_id", None)
         if solution_id and solution_id != GENERAL_CHAT_SOLUTION_ID:
             return {"copied": 0, "removed": 0, "preserved": 0}
+        return self.run_session_skill_mutation(
+            session_id,
+            lambda: self._resync_session_skills_unlocked(session_id),
+        )
+
+    def _resync_session_skills_unlocked(self, session_id: str) -> dict[str, int]:
         skill_root = self._session_manager.sandbox_skill_root(session_id)
         skill_root.parent.mkdir(parents=True, exist_ok=True)
 

@@ -109,12 +109,14 @@ async def materialize_daemon_session_assets(
     )
     solution_target: str | None = None
     try:
+        # Built-in Solution access may atomically upgrade the server-side Skill
+        # snapshot. Complete that blocking mutation before copying the tree.
+        solution = await asyncio.to_thread(engine.get_session_solution, session_id)
         await _sync_directory(
             runtime,
             engine.session_manager.sandbox_skill_root(session_id),
             skill_target,
         )
-        solution = engine.get_session_solution(session_id)
         if solution is not None:
             role = solution.role(
                 engine.session_manager.index.get(session_id).biz_role_id

@@ -21,6 +21,7 @@ from blade_agent.server.routes._project_import_export import (
     _import_from_tar,
     _load_project_session_solution_input,
     _restored_session_solution_id,
+    _validate_archived_session_snapshots,
 )
 
 
@@ -289,6 +290,54 @@ def test_project_import_restores_builtin_skill_snapshot(tmp_path: Path) -> None:
     assert (
         solution_input.skill_snapshot_root / "frozen" / "SKILL.md"
     ).read_text(encoding="utf-8") == "archived builtin skill"
+
+
+def test_project_import_preflight_upgrades_builtin_skill_snapshot(
+    tmp_path: Path,
+) -> None:
+    archive_path = tmp_path / "builtin-project.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as tf:
+        _add_tar_bytes(
+            tf,
+            b"archived builtin skill",
+            "export/sessions/old-session/.blade/session-skills/frozen/SKILL.md",
+        )
+
+    builtin_ref = BuiltinSolutionRef(name="general_chat")
+    role = SimpleNamespace(
+        setup_dir=tmp_path,
+        private_skills_enabled=False,
+        local_skills=(),
+        imported_skills=(),
+    )
+    builtin_solution = SimpleNamespace(
+        id="general_chat",
+        ref=builtin_ref,
+        imported_skills=(),
+        role=lambda _biz_role_id: role,
+    )
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.solution_registry = SimpleNamespace(
+                get=lambda _solution_id: builtin_solution
+            )
+            self.upgraded = False
+
+        def upgrade_builtin_solution_skill_snapshot(self, **_kwargs) -> None:
+            self.upgraded = True
+
+    engine = _Engine()
+    with tarfile.open(archive_path, "r:gz") as tf:
+        _validate_archived_session_snapshots(
+            engine,
+            tf,
+            "export/",
+            [{"session_id": "old-session", "solution_id": "general_chat"}],
+            {"old-session"},
+        )
+
+    assert engine.upgraded is True
 
 
 def test_project_import_without_sessions_skips_snapshot_validation(

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import queue
+import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -345,6 +350,92 @@ def test_upload_skill_api_appears_in_session_skill_list(tmp_path: Path) -> None:
     listed = client.get(f"/api/sessions/{session_id}/skills", headers=headers)
     assert listed.status_code == 200
     assert "cli-chat-test/ping-skill" in [item["skill_id"] for item in listed.json()]
+
+
+def test_upload_skill_serializes_with_builtin_solution_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host import _engine_session_state as session_state
+    from blade_agent.server.routes.skills import _upload_session_skill
+
+    _make_client(tmp_path)
+    engine = get_engine()
+    user_id, _username = _create_user()
+    session_id = engine.create_session(
+        "concurrent skill upload",
+        user_id=user_id,
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    manifest_path = skill_root / ".sources.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("builtin_solution_generation", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    engine._session_local_solutions.pop(session_id, None)
+
+    copy_finished = threading.Event()
+    allow_upgrade = threading.Event()
+    outcomes: queue.Queue[str] = queue.Queue()
+    errors: queue.Queue[BaseException] = queue.Queue()
+    real_copytree = shutil.copytree
+
+    def blocking_copytree(src, dst, *args, **kwargs):
+        result = real_copytree(src, dst, *args, **kwargs)
+        if Path(src) == skill_root:
+            copy_finished.set()
+            if not allow_upgrade.wait(timeout=5):
+                raise AssertionError("timed out waiting to finish built-in upgrade")
+        return result
+
+    real_mutation = engine.run_session_skill_mutation
+
+    def observed_mutation(session_id, mutation, **kwargs):  # noqa: ANN001
+        if threading.current_thread().name != "solution-upgrade":
+            outcomes.put("upload-waiting-for-lock")
+        return real_mutation(session_id, mutation, **kwargs)
+
+    monkeypatch.setattr(engine, "run_session_skill_mutation", observed_mutation)
+    monkeypatch.setattr(session_state.shutil, "copytree", blocking_copytree)
+
+    def upgrade() -> None:
+        try:
+            engine.get_session_solution(session_id)
+        except BaseException as exc:
+            errors.put(exc)
+
+    def upload() -> None:
+        try:
+            asyncio.run(
+                _upload_session_skill(
+                    session_id,
+                    _request(name="user/race"),
+                    user_id,
+                    engine,
+                )
+            )
+        except BaseException as exc:
+            errors.put(exc)
+        finally:
+            outcomes.put("upload-finished")
+
+    upgrade_thread = threading.Thread(target=upgrade, name="solution-upgrade")
+    upload_thread = threading.Thread(target=upload, name="skill-upload")
+    upgrade_thread.start()
+    assert copy_finished.wait(timeout=5)
+    upload_thread.start()
+    first_upload_outcome = outcomes.get(timeout=5)
+    allow_upgrade.set()
+    upgrade_thread.join(timeout=5)
+    upload_thread.join(timeout=5)
+
+    assert first_upload_outcome == "upload-waiting-for-lock"
+    assert not upgrade_thread.is_alive()
+    assert not upload_thread.is_alive()
+    assert errors.empty(), list(errors.queue)
+    assert (skill_root / "user" / "race" / "SKILL.md").is_file()
 
 
 @dataclass(frozen=True)

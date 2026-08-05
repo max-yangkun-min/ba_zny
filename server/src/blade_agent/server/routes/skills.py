@@ -187,7 +187,10 @@ async def _upload_session_skill(
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
     try:
         # 写盘是阻塞 IO，放进线程池，避免大 payload 卡住事件循环和 Socket.IO
-        result = await asyncio.to_thread(write_session_skill, skill_root, body)
+        result = await engine.run_session_skill_mutation_async(
+            session_id,
+            lambda: write_session_skill(skill_root, body),
+        )
     except SessionSkillUploadError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -363,7 +366,7 @@ async def install_skill(
 
 
 @session_skills_router.post("/{session_id}/skills:resync")
-def resync_skills(
+async def resync_skills(
     session_id: str,
     user_id: str = Depends(get_current_user_id),
     engine: Engine = Depends(get_engine),
@@ -374,7 +377,7 @@ def resync_skills(
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
 
-    result = engine.resync_session_skills(session_id)
+    result = await asyncio.to_thread(engine.resync_session_skills, session_id)
     if not getattr(engine, "_skill_source_paths", ()):
         return {"detail": "no skill source configured", **result}
     return result

@@ -70,7 +70,7 @@ SessionSolutionInput = (
 
 - REST/SDK 正式 `solution_id` 在传输边界转换为 `CreateWithLatestSolution`。
 - SDK 临时上传和 Studio 草稿转换为 `CreateWithSolutionPackage`，在创建时固化当前可见 Skills。
-- replay、无覆盖的会话导入和项目会话导入都转换为 `CreateFromSessionSnapshot`。非内置方案携带归档 Solution，内置方案从镜像解析 Solution；两者都必须携带来源会话的 Skill 快照。
+- replay、无覆盖的会话导入和项目会话导入都转换为 `CreateFromSessionSnapshot`。非内置方案携带归档 Solution 并保持冻结；内置方案从当前镜像解析 Solution，并在创建时把平台托管 Skill 升级到当前版本；两者都携带来源会话的 Skill 快照，以保留非托管内容。
 - Agent Board/Prod Agent 等持久配置只允许正式 `SolutionRef`，不允许 snapshot-only identity。
 
 已有会话只通过 `Engine.get_session_solution_snapshot(session_id)` 暴露完整运行快照。该方法统一恢复 Solution、校验 BizRole 对应的 Skill 树，并返回 `CreateFromSessionSnapshot`。replay、会话导出、项目导出以及 Solution App 从临时会话派生都依赖这一入口，不再分别检查 `session-solution/`、`session-skills/` 或 `solution_id`。
@@ -99,11 +99,11 @@ flowchart TD
 
 Hub 暂存目录只活到会话快照完成；没有 BA 级 Hub 源码缓存。下载方法把暂存目录的所有权交给创建命令，创建命令无论在角色校验、Skill 同步还是落库阶段失败都统一释放它，只有会话快照提交成功后才结束所有权。已有会话恢复只读自己的快照。内置方案只读镜像。
 
-会话与项目导出把运行目录中的 Skill 树写入归档专用的 `.blade/session-skills/`。无覆盖导入统一生成 `CreateFromSessionSnapshot`：非内置方案读取归档 Solution，内置方案读取当前镜像包，但所有来源都复制归档 Skill，不能重新同步全局 SkillRegistry。完整性校验使用与同步相同的目标路径规则，覆盖 imported、local 和 private Skill。项目导入分为两个阶段：准备阶段只处理归档中实际存在的 `sessions/`，完整加载每个 Solution 并校验其 BizRole 与 Skill 内容；所有会话通过后，提交阶段才创建项目、写文件和恢复会话。`include_sessions=false` 的归档没有会话准备项，因此不会误校验仅用于展示的 `board_sessions.json`。显式指定 Hub 方案的会话导入不读取归档快照，并在解压历史文件时保护新创建的 `session-setup.json` 与 `session-solution/`；只有归档 identity 的结构化 `source_ref` 与覆盖 ref 相等时才继承 BizRole，manifest 字符串相等不构成来源证据。项目中的 snapshot-only 会话链接直接保留已恢复 identity 的 manifest ID，只有会被复用于未来新建会话的 Agent/Task 配置才要求正式来源。
+会话与项目导出把运行目录中的 Skill 树写入归档专用的 `.blade/session-skills/`。无覆盖导入统一生成 `CreateFromSessionSnapshot`：非内置方案读取并保留归档 Solution 与 Skill；内置方案读取当前镜像包，在临时目录中移除上一版已登记的平台托管 Skill、同步当前 Prompt/Skill，再通过完整性校验。未登记为平台托管的 Skill 与 Workspace、历史保持不变。项目导入分为两个阶段：准备阶段只处理归档中实际存在的 `sessions/`，完成内置升级或完整加载非内置 Solution，并校验其 BizRole 与 Skill 内容；所有会话通过后，提交阶段才创建项目、写文件和恢复会话。`include_sessions=false` 的归档没有会话准备项，因此不会误校验仅用于展示的 `board_sessions.json`。显式指定 Hub 方案的会话导入不读取归档快照，并在解压历史文件时保护新创建的 `session-setup.json` 与 `session-solution/`；只有归档 identity 的结构化 `source_ref` 与覆盖 ref 相等时才继承 BizRole，manifest 字符串相等不构成来源证据。项目中的 snapshot-only 会话链接直接保留已恢复 identity 的 manifest ID，只有会被复用于未来新建会话的 Agent/Task 配置才要求正式来源。
 
 Studio reset 不再由路由分别更新内存字典、setup、Skill 和数据库。Engine 先在同文件系统的临时目录完整复制并校验新 Solution 与 Skill，随后用可回滚的目录切换替换持久快照，原子写 setup，最后更新 `SessionSolutionIdentity`；任何失败都恢复旧目录和 setup。内存绑定只在持久状态提交成功后更新，因此重启前后读取同一份包。
 
-内置 Solution 的正常会话继续以镜像为源码，但运行所需 Skill 仍必须完整。升级前没有 `.sources.json` 标记的老会话在首次恢复时，通过临时目录从当前镜像补齐必需 Skill 并原子替换；新会话或已迁移会话已有标记后若再缺 Skill，则视为损坏，不做静默修复。这样兼顾一次性自动迁移与损坏可见性。
+内置 Solution 的正常会话以当前镜像为源码。每个 BA 进程首次恢复某个会话时，在临时目录复制现有 Skill 树，移除 `.sources.json` 中登记的上一版平台托管路径，同步当前角色的 local/imported/private Skill，校验后切换目录并更新 setup Prompt；任一步失败都恢复旧 Skill 与 setup。旧版清单没有托管路径记录时不删除既有目录，只覆盖当前同名平台 Skill 并补写记录，因此兼容历史归档且不误删用户 Skill。
 
 项目导出先通过完整快照 API 做领域校验，再以严格模式写入 metadata 与 Skill 目录。严格模式明确区分可选工作区文件和必需的 Solution metadata/Skill 快照；必需目录缺失、文件不可读、符号链接或被忽略规则剪枝都会终止导出，避免返回表面成功但无法恢复的归档。
 
@@ -166,7 +166,7 @@ solution_id: str | None                # identity.solution_id 的兼容投影
 - Solution 快照恢复只验证 manifest、角色、本地 skill 引用和冲突。
 - imported skill 可用性从会话 skill snapshot 验证，不查询全局 registry。
 - 缺失会话 skill 时明确报告会话快照损坏，不回退同名全局 skill。
-- replay 复制来源 runtime skill root，不重新解析全局 SkillRegistry；因此 Skill 删除或更新不会改变回放结果。
+- replay 对非内置方案复制来源 runtime skill root，不重新解析全局 SkillRegistry；内置方案则升级到当前 BA 自带版本，并在 `.sources.json` 记录平台托管路径以支持后续增删改。
 - Solution App 创建新会话时，Hub/builtin 来源仍走 `CreateWithLatestSolution`；只有 snapshot-only 来源使用 `solution_snapshot_session_id` 转换为 `CreateFromSessionSnapshot`，不会把形如 `org/name` 的草稿误当成 Hub 包。
 
 ## API、SDK 与 Web

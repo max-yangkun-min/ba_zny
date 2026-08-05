@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import os
 import shutil
 import tempfile
 import uuid
@@ -14,10 +16,16 @@ from typing import Any
 
 from blade_agent.core.protocols.execution import EnvResolver
 
-from ._engine_helpers import write_session_skill_sources_manifest
+from ._engine_helpers import (
+    read_builtin_solution_generation,
+    read_session_skill_sources_manifest,
+    read_session_solution_managed_skills,
+    write_session_skill_sources_manifest,
+)
 from .sessions import SessionInfo
 from .solutions import (
     BuiltinSolutionRef,
+    builtin_solution_skill_generation,
     CreateFromSessionSnapshot,
     HubSolutionRef,
     Solution,
@@ -27,6 +35,9 @@ from .solutions import (
     SolutionRefError,
     SolutionRegistry,
     CorruptedSessionError,
+    remove_session_managed_skills,
+    preserved_session_skill_symlinks,
+    session_solution_managed_skill_paths,
     solution_ref_from_external_id,
     solution_ref_manifest_id,
     sync_solution_skills,
@@ -35,6 +46,152 @@ from .solutions import (
 from .solutions.manifest import SolutionLoadError
 
 logger = logging.getLogger(__name__)
+
+_BUILTIN_SKILL_UPGRADE_STATE_VERSION = 2
+_BUILTIN_SKILL_UPGRADE_REPLACING = "replacing"
+_BUILTIN_SKILL_UPGRADE_COMMITTED = "committed"
+
+
+def _builtin_skill_upgrade_paths(skill_root: Path) -> tuple[Path, Path]:
+    return (
+        skill_root.with_name(f".{skill_root.name}.builtin-upgrade.json"),
+        skill_root.with_name(f".{skill_root.name}.builtin-upgrade-backup"),
+    )
+
+
+def _builtin_setup_backup_path(setup_path: Path) -> Path:
+    return setup_path.with_name(f".{setup_path.name}.builtin-upgrade-backup")
+
+
+def _write_builtin_skill_upgrade_state(
+    state_path: Path,
+    phase: str,
+    *,
+    root_existed: bool,
+    setup_existed: bool,
+) -> None:
+    temp_path = state_path.with_name(
+        f".{state_path.name}.{uuid.uuid4().hex}.tmp"
+    )
+    payload = json.dumps(
+        {
+            "version": _BUILTIN_SKILL_UPGRADE_STATE_VERSION,
+            "phase": phase,
+            "root_existed": root_existed,
+            "setup_existed": setup_existed,
+        },
+        separators=(",", ":"),
+    )
+    try:
+        with temp_path.open("w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, state_path)
+    finally:
+        with contextlib.suppress(OSError):
+            temp_path.unlink()
+
+
+def _remove_skill_tree(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _restore_setup_backup(
+    setup_path: Path,
+    setup_backup: Path,
+    *,
+    setup_existed: bool,
+) -> None:
+    if setup_existed:
+        if setup_backup.is_file():
+            setup_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(setup_backup, setup_path)
+        elif not setup_path.is_file():
+            raise SolutionLoadError(
+                "built-in Skill upgrade cannot recover: setup and backup are missing"
+            )
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            setup_path.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            setup_backup.unlink()
+
+
+def _recover_builtin_skill_upgrade(skill_root: Path, setup_path: Path) -> None:
+    state_path, backup_root = _builtin_skill_upgrade_paths(skill_root)
+    setup_backup = _builtin_setup_backup_path(setup_path)
+    if not state_path.is_file():
+        return
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        raise SolutionLoadError(
+            f"invalid built-in Skill upgrade state: {state_path}"
+        ) from exc
+    if (
+        not isinstance(state, dict)
+        or state.get("version") not in {1, _BUILTIN_SKILL_UPGRADE_STATE_VERSION}
+    ):
+        raise SolutionLoadError(f"invalid built-in Skill upgrade state: {state_path}")
+
+    version = state["version"]
+    root_existed = state.get("root_existed")
+    setup_existed = state.get("setup_existed")
+    if version == 1:
+        root_existed = backup_root.exists() or skill_root.exists()
+        setup_existed = setup_backup.is_file()
+    elif not isinstance(root_existed, bool) or not isinstance(setup_existed, bool):
+        raise SolutionLoadError(f"invalid built-in Skill upgrade state: {state_path}")
+
+    phase = state.get("phase")
+    if phase == _BUILTIN_SKILL_UPGRADE_REPLACING:
+        if root_existed and (backup_root.exists() or backup_root.is_symlink()):
+            _remove_skill_tree(skill_root)
+            backup_root.rename(skill_root)
+        elif root_existed and not skill_root.exists():
+            raise SolutionLoadError(
+                "built-in Skill upgrade cannot recover: root and backup are missing"
+            )
+        elif not root_existed:
+            _remove_skill_tree(skill_root)
+            _remove_skill_tree(backup_root)
+        if version >= 2:
+            _restore_setup_backup(
+                setup_path,
+                setup_backup,
+                setup_existed=bool(setup_existed),
+            )
+    elif phase == _BUILTIN_SKILL_UPGRADE_COMMITTED:
+        if skill_root.exists() or skill_root.is_symlink():
+            _remove_skill_tree(backup_root)
+        elif backup_root.exists() or backup_root.is_symlink():
+            backup_root.rename(skill_root)
+            if version >= 2:
+                _restore_setup_backup(
+                    setup_path,
+                    setup_backup,
+                    setup_existed=bool(setup_existed),
+                )
+        elif not root_existed:
+            if version >= 2:
+                _restore_setup_backup(
+                    setup_path,
+                    setup_backup,
+                    setup_existed=bool(setup_existed),
+                )
+        else:
+            raise SolutionLoadError(
+                "built-in Skill upgrade cannot recover: root and backup are missing"
+            )
+    else:
+        raise SolutionLoadError(f"invalid built-in Skill upgrade state: {state_path}")
+    with contextlib.suppress(FileNotFoundError):
+        setup_backup.unlink()
+    state_path.unlink()
 
 
 class EngineSessionStateMixin:
@@ -288,11 +445,14 @@ class EngineSessionStateMixin:
         if isinstance(info.solution_ref, BuiltinSolutionRef):
             try:
                 solution = self._solution_registry.get(info.solution_ref.name)
-                self._ensure_builtin_session_skill_snapshot(
-                    session_id,
-                    solution,
-                    info.biz_role_id,
-                )
+                def upgrade_snapshot() -> None:
+                    self._ensure_builtin_session_skill_snapshot(
+                        session_id,
+                        solution,
+                        info.biz_role_id,
+                    )
+
+                self.run_session_skill_mutation(session_id, upgrade_snapshot)
                 return solution
             except (KeyError, OSError, SolutionLoadError, SolutionNotFound) as exc:
                 if isinstance(exc, SolutionNotFound):
@@ -348,19 +508,38 @@ class EngineSessionStateMixin:
         biz_role_id: str | None,
     ) -> None:
         skill_root = self._session_manager.sandbox_skill_root(session_id)
-        try:
+        setup_path = (
+            self._session_manager.blade_meta_dir(session_id) / "session-setup.json"
+        )
+        _recover_builtin_skill_upgrade(skill_root, setup_path)
+        if skill_root.is_symlink() or (skill_root / ".sources.json").is_symlink():
+            raise SolutionLoadError(
+                "cannot upgrade built-in Solution Skill snapshot while preserved "
+                "symlink exists: ."
+                if skill_root.is_symlink()
+                else "cannot upgrade built-in Solution Skill snapshot while "
+                "preserved symlink exists: .sources.json"
+            )
+        generation = builtin_solution_skill_generation(solution, biz_role_id)
+        if read_builtin_solution_generation(skill_root) == generation:
             validate_session_solution_skills(
                 target_root=skill_root,
                 solution=solution,
                 biz_role_id=biz_role_id,
             )
+            with contextlib.suppress(Exception):
+                self._skill_registry.invalidate_session_skills(skill_root)
             return
-        except (KeyError, OSError, SolutionLoadError):
-            # Current sessions always carry this marker. Its absence identifies
-            # the one-time migration path for old built-in sessions whose Skill
-            # tree was never materialized outside the image.
-            if (skill_root / ".sources.json").is_file():
-                raise
+
+        previous_managed = read_session_solution_managed_skills(skill_root)
+        preserved_symlinks = preserved_session_skill_symlinks(
+            skill_root, previous_managed
+        )
+        if preserved_symlinks:
+            raise SolutionLoadError(
+                "cannot upgrade built-in Solution Skill snapshot while preserved "
+                f"symlink exists: {', '.join(preserved_symlinks)}"
+            )
 
         skill_root.parent.mkdir(parents=True, exist_ok=True)
         staged_root = Path(
@@ -368,39 +547,107 @@ class EngineSessionStateMixin:
                 prefix=".builtin-session-skills.new-", dir=skill_root.parent
             )
         )
-        backup_root = skill_root.with_name(f".{skill_root.name}.{uuid.uuid4().hex}.old")
-        replaced = False
+        state_path, backup_root = _builtin_skill_upgrade_paths(skill_root)
+        setup_backup = _builtin_setup_backup_path(setup_path)
+        root_existed = skill_root.exists() or skill_root.is_symlink()
+        setup_existed = setup_path.is_file()
         try:
             if skill_root.is_dir():
-                shutil.copytree(skill_root, staged_root, dirs_exist_ok=True)
-            sync_solution_skills(
+                shutil.copytree(
+                    skill_root,
+                    staged_root,
+                    dirs_exist_ok=True,
+                    symlinks=True,
+                )
+            self.upgrade_builtin_solution_skill_snapshot(
                 target_root=staged_root,
                 solution=solution,
-                skill_registry=self._skill_registry,
                 biz_role_id=biz_role_id,
+                previous_managed=previous_managed,
             )
-            validate_session_solution_skills(
-                target_root=staged_root,
-                solution=solution,
-                biz_role_id=biz_role_id,
+            _remove_skill_tree(backup_root)
+            with contextlib.suppress(FileNotFoundError):
+                setup_backup.unlink()
+            if setup_existed:
+                shutil.copy2(setup_path, setup_backup)
+                with setup_backup.open("rb") as handle:
+                    os.fsync(handle.fileno())
+            _write_builtin_skill_upgrade_state(
+                state_path,
+                _BUILTIN_SKILL_UPGRADE_REPLACING,
+                root_existed=root_existed,
+                setup_existed=setup_existed,
             )
-            write_session_skill_sources_manifest(staged_root, [])
-            if skill_root.exists():
+            if root_existed:
                 skill_root.rename(backup_root)
             staged_root.rename(skill_root)
-            replaced = True
+            info = self._session_manager.index.get(session_id)
+            self._write_session_setup_snapshot(
+                session_id,
+                solution,
+                info.solution_identity if info is not None else None,
+                biz_role_id,
+            )
+            _write_builtin_skill_upgrade_state(
+                state_path,
+                _BUILTIN_SKILL_UPGRADE_COMMITTED,
+                root_existed=root_existed,
+                setup_existed=setup_existed,
+            )
+            _recover_builtin_skill_upgrade(skill_root, setup_path)
         except Exception:
-            if backup_root.exists():
-                if skill_root.exists():
-                    shutil.rmtree(skill_root, ignore_errors=True)
-                backup_root.rename(skill_root)
+            if state_path.is_file():
+                try:
+                    _recover_builtin_skill_upgrade(skill_root, setup_path)
+                except Exception:
+                    logger.exception(
+                        "failed to roll back built-in Skill upgrade for session %s",
+                        session_id,
+                    )
             raise
         finally:
             shutil.rmtree(staged_root, ignore_errors=True)
-            if replaced:
-                shutil.rmtree(backup_root, ignore_errors=True)
         with contextlib.suppress(Exception):
             self._skill_registry.invalidate_session_skills(skill_root)
+
+    def upgrade_builtin_solution_skill_snapshot(
+        self,
+        *,
+        target_root: Path,
+        solution: Solution,
+        biz_role_id: str | None,
+        previous_managed: set[str] | None = None,
+    ) -> None:
+        """Bring one built-in Solution Skill tree to the current BA version."""
+        synced_from_sources = sorted(read_session_skill_sources_manifest(target_root))
+        managed_paths = list(
+            session_solution_managed_skill_paths(solution, biz_role_id)
+        )
+        remove_session_managed_skills(
+            target_root,
+            previous_managed
+            if previous_managed is not None
+            else read_session_solution_managed_skills(target_root),
+        )
+        sync_solution_skills(
+            target_root=target_root,
+            solution=solution,
+            skill_registry=self._skill_registry,
+            biz_role_id=biz_role_id,
+        )
+        validate_session_solution_skills(
+            target_root=target_root,
+            solution=solution,
+            biz_role_id=biz_role_id,
+        )
+        write_session_skill_sources_manifest(
+            target_root,
+            synced_from_sources,
+            solution_managed_skills=managed_paths,
+            builtin_solution_generation=builtin_solution_skill_generation(
+                solution, biz_role_id
+            ),
+        )
 
     def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)

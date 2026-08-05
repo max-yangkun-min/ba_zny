@@ -161,6 +161,153 @@ async def test_hub_install_uses_current_user_registry_token(
 
 
 @pytest.mark.asyncio
+async def test_hub_mutations_share_session_skill_mutation_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    mutations: list[str] = []
+
+    async def mutate(session_id: str, operation):  # noqa: ANN001
+        mutations.append(session_id)
+        return operation()
+
+    monkeypatch.setattr(registry, "install_hub_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        registry,
+        "update_session_skill",
+        lambda current, *_args, **_kwargs: current,
+    )
+    service = _service(
+        tmp_path,
+        registry,
+        session_skill_mutation=mutate,
+    )
+
+    await service.install_hub_skill("s1", "org/demo")
+    await service.use_hub_skill("s1", "org/demo")
+    await service.update_skill("s1", "org/demo")
+
+    assert skill_dir.is_dir()
+    assert mutations == ["s1", "s1", "s1"]
+
+
+@pytest.mark.asyncio
+async def test_hub_mutations_capture_registry_token_before_waiting_for_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    current_token = {"value": "request-token"}
+    captured_tokens: list[str | None] = []
+
+    async def mutate(_session_id: str, operation):  # noqa: ANN001
+        current_token["value"] = "overlapping-request-token"
+        return operation()
+
+    def install(_skill_id: str, *, registry_token: str | None) -> None:
+        captured_tokens.append(registry_token)
+
+    def download(
+        _skill_id: str,
+        target_root: Path,
+        *,
+        registry_token: str | None,
+        **_kwargs: Any,
+    ) -> SkillMeta:
+        captured_tokens.append(registry_token)
+        _write_skill(target_root, Path("org") / "demo", "org/demo")
+        return registry.get_session_skills(target_root)[0]
+
+    def update(
+        current: SkillMeta,
+        _target_root: Path,
+        *,
+        registry_token: str | None,
+        **_kwargs: Any,
+    ) -> SkillMeta:
+        captured_tokens.append(registry_token)
+        return current
+
+    monkeypatch.setattr(registry, "install_hub_skill", install)
+    monkeypatch.setattr(registry, "download_skill", download)
+    monkeypatch.setattr(registry, "update_session_skill", update)
+    service = _service(
+        tmp_path,
+        registry,
+        registry_token_resolver=lambda _session_id: current_token["value"],
+        session_skill_mutation=mutate,
+    )
+
+    await service.install_hub_skill("s1", "org/demo")
+    current_token["value"] = "request-token"
+    await service.use_hub_skill("s1", "org/demo")
+    current_token["value"] = "request-token"
+    await service.update_skill("s1", "org/demo")
+
+    assert session_root.is_dir()
+    assert captured_tokens == ["request-token", "request-token", "request-token"]
+
+
+@pytest.mark.asyncio
+async def test_use_skill_fallback_keeps_captured_registry_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    current_token = {"value": "request-token"}
+    captured_tokens: list[tuple[str, str | None]] = []
+
+    async def mutate(_session_id: str, operation):  # noqa: ANN001
+        current_token["value"] = "overlapping-request-token"
+        return operation()
+
+    def resolve(
+        skill_id: str,
+        target_root: Path,
+        *,
+        registry_token: str | None,
+        **_kwargs: Any,
+    ) -> SkillMeta | None:
+        captured_tokens.append((f"resolve:{skill_id}", registry_token))
+        if skill_id == "missing":
+            return None
+        _write_skill(target_root, Path("org") / "demo", "org/demo")
+        registry.invalidate_session_skills(target_root)
+        return registry.get_session_skills(target_root)[0]
+
+    def search(
+        _query: str,
+        *,
+        registry_token: str | None,
+        **_kwargs: Any,
+    ) -> list[SkillMeta]:
+        captured_tokens.append(("search", registry_token))
+        return [SkillMeta(skill_id="org/demo", description="Hub Skill")]
+
+    monkeypatch.setattr(registry, "resolve_skill", resolve)
+    monkeypatch.setattr(registry, "search", search)
+    service = _service(
+        tmp_path,
+        registry,
+        registry_token_resolver=lambda _session_id: current_token["value"],
+        session_skill_mutation=mutate,
+    )
+
+    payload = await service.use_skill("s1", "missing")
+
+    assert payload["skill_id"] == "org/demo"
+    assert captured_tokens == [
+        ("resolve:missing", "request-token"),
+        ("search", "request-token"),
+        ("resolve:org/demo", "request-token"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     session_root = tmp_path / ".agents" / "skills"
     _write_skill(session_root, Path("org") / "demo", "org/demo")

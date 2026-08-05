@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,9 @@ from blade_agent.host.sessions import (
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.host.sessions.templates import normalize_template_prefix
 from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
     CorruptedSessionError,
+    CreateFromSessionSnapshot,
     HubSolutionRef,
     SessionSolutionIdentity,
     SolutionManifestIdFilter,
@@ -1037,7 +1041,7 @@ def test_solution_editor_output_does_not_replace_its_runtime_solution(
     ).is_file()
 
 
-def test_builtin_solution_resume_rejects_corrupted_current_skill_snapshot(
+def test_builtin_solution_resume_upgrades_managed_runtime_snapshot(
     tmp_path: Path,
 ) -> None:
     engine = _make_engine(tmp_path)
@@ -1052,10 +1056,442 @@ def test_builtin_solution_resume_rejects_corrupted_current_skill_snapshot(
     required_skill = skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
     assert required_skill.is_file()
     required_skill.unlink()
+    skill_root.joinpath(".sources.json").write_text(
+        '{"version":1,"synced_from_sources":["external/managed"]}',
+        encoding="utf-8",
+    )
+    user_skill = skill_root / "user" / "notes" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("# keep me", encoding="utf-8")
+    stale_setup = engine.session_manager.read_session_setup_snapshot(session_id)
+    assert stale_setup is not None
+    stale_setup["prompt_source"] = "stale prompt"
+    stale_setup["solution_version"] = "0.0.1"
+    engine.session_manager.write_session_setup_snapshot(session_id, stale_setup)
+    engine._session_local_solutions.pop(session_id, None)
+
+    solution = engine.get_session_solution(session_id)
+
+    assert solution is not None
+    assert required_skill.is_file()
+    assert user_skill.read_text(encoding="utf-8") == "# keep me"
+    upgraded_setup = engine.session_manager.read_session_setup_snapshot(session_id)
+    assert upgraded_setup is not None
+    current_role = solution.role("default")
+    assert upgraded_setup["prompt_source"] == (
+        current_role.setup_dir / "AGENTS.md.j2"
+    ).read_text(encoding="utf-8")
+    assert upgraded_setup["solution_version"] == solution.version
+    managed_manifest = json.loads(
+        (skill_root / ".sources.json").read_text(encoding="utf-8")
+    )
+    assert "builtin/solution_generate_guide" in managed_manifest[
+        "solution_managed_skills"
+    ]
+    assert managed_manifest["synced_from_sources"] == ["external/managed"]
+
+    obsolete_skill = skill_root / "obsolete-managed" / "SKILL.md"
+    obsolete_skill.parent.mkdir()
+    obsolete_skill.write_text("# obsolete", encoding="utf-8")
+    managed_manifest["solution_managed_skills"].append("obsolete-managed")
+    managed_manifest.pop("builtin_solution_generation", None)
+    (skill_root / ".sources.json").write_text(
+        json.dumps(managed_manifest),
+        encoding="utf-8",
+    )
+
+    engine.get_session_solution(session_id)
+
+    assert not obsolete_skill.exists()
+    assert user_skill.is_file()
+
+
+def test_create_from_old_app_dev_snapshot_adds_new_builtin_skills(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    source_session_id = engine.create_session(
+        "old app dev",
+        user_id="user-1",
+        solution_id="app-dev",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    solution = engine.solution_registry.get("app-dev")
+    source_skill_root = engine.session_manager.sandbox_skill_root(source_session_id)
+    shutil.rmtree(source_skill_root / "publish")
+    shutil.rmtree(source_skill_root / "pocketbase")
+    source_skill_root.joinpath(".sources.json").write_text(
+        '{"version":1,"synced_from_sources":[]}',
+        encoding="utf-8",
+    )
+    _write_skill_doc(
+        source_skill_root,
+        Path("user") / "notes",
+        "user/notes",
+        "用户笔记",
+    )
+
+    session_id = engine.create_session(
+        "import old builtin",
+        user_id="user-1",
+        biz_role_id="default",
+        solution_input=CreateFromSessionSnapshot(
+            solution=solution,
+            solution_identity=SessionSolutionIdentity.from_source_ref(
+                BuiltinSolutionRef(name="app-dev")
+            ),
+            skill_snapshot_root=source_skill_root,
+        ),
+        defer_solution_init=True,
+    )
+
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    assert (skill_root / "publish" / "SKILL.md").is_file()
+    assert (skill_root / "pocketbase" / "SKILL.md").is_file()
+    assert (skill_root / "user" / "notes" / "SKILL.md").is_file()
+
+
+def test_builtin_solution_upgrade_rolls_back_skills_when_setup_write_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    required_skill = skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
+    required_skill.unlink()
+    manifest_path = skill_root / ".sources.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("builtin_solution_generation", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    setup_before = engine.session_manager.read_session_setup_snapshot(session_id)
+    assert setup_before is not None
+    engine._session_local_solutions.pop(session_id, None)
+
+    def fail_setup_write(*_args, **_kwargs) -> None:
+        raise RuntimeError("setup write failed")
+
+    monkeypatch.setattr(engine, "_write_session_setup_snapshot", fail_setup_write)
+
+    with pytest.raises(RuntimeError, match="setup write failed"):
+        engine.get_session_solution(session_id)
+
+    assert not required_skill.exists()
+    assert engine.session_manager.read_session_setup_snapshot(session_id) == setup_before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires directory symlinks")
+def test_builtin_solution_upgrade_rejects_preserved_skill_symlinks(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    external = tmp_path / "host-sensitive"
+    external.mkdir()
+    (external / "secret.txt").write_text("secret", encoding="utf-8")
+    (skill_root / "linked-host-data").symlink_to(external, target_is_directory=True)
+    skill_root.joinpath(".sources.json").write_text(
+        '{"version":1,"synced_from_sources":[],"solution_managed_skills":[]}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    with pytest.raises(CorruptedSessionError, match="symlink.*linked-host-data"):
+        engine.get_session_solution(session_id)
+
+    assert (skill_root / "linked-host-data").is_symlink()
+    assert (external / "secret.txt").read_text(encoding="utf-8") == "secret"
+
+
+def _builtin_upgrade_recovery_paths(skill_root: Path) -> tuple[Path, Path]:
+    return (
+        skill_root.with_name(f".{skill_root.name}.builtin-upgrade.json"),
+        skill_root.with_name(f".{skill_root.name}.builtin-upgrade-backup"),
+    )
+
+
+def test_builtin_solution_upgrade_recovers_when_original_root_did_not_exist(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
+    shutil.rmtree(skill_root)
+    state_path.write_text(
+        '{"version":2,"phase":"replacing","root_existed":false,'
+        '"setup_existed":true}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    solution = engine.get_session_solution(session_id)
+
+    assert solution is not None
+    assert (
+        skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
+    ).is_file()
+    assert not backup_root.exists()
+    assert not state_path.exists()
+
+
+def test_builtin_solution_upgrade_recovery_restores_setup_before_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
+    setup_path = engine.session_manager.blade_meta_dir(session_id) / "session-setup.json"
+    setup_backup = setup_path.with_name(
+        f".{setup_path.name}.builtin-upgrade-backup"
+    )
+    old_setup = setup_path.read_bytes()
+    setup_backup.write_bytes(old_setup)
+    shutil.copytree(skill_root, backup_root)
+    manifest_path = backup_root / ".sources.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("builtin_solution_generation", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (skill_root / "partial-upgrade").mkdir()
+    engine.session_manager.write_session_setup_snapshot(
+        session_id, {"version": 1, "prompt_source": "new prompt"}
+    )
+    state_path.write_text(
+        '{"version":2,"phase":"replacing","root_existed":true,'
+        '"setup_existed":true}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    def stop_after_recovery(**_kwargs: object) -> None:
+        raise RuntimeError("stop after recovery")
+
+    monkeypatch.setattr(
+        engine, "upgrade_builtin_solution_skill_snapshot", stop_after_recovery
+    )
+
+    with pytest.raises(RuntimeError, match="stop after recovery"):
+        engine.get_session_solution(session_id)
+
+    assert setup_path.read_bytes() == old_setup
+    assert not (skill_root / "partial-upgrade").exists()
+
+
+def test_builtin_solution_generation_skips_copy_in_new_engine_process_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    manifest = json.loads((skill_root / ".sources.json").read_text(encoding="utf-8"))
+    assert manifest["builtin_solution_generation"] == {
+        "solution_id": "solution_generate",
+        "solution_version": engine.solution_registry.get("solution_generate").version,
+        "role_id": "default",
+        "role_version": engine.solution_registry.get("solution_generate")
+        .role("default")
+        .version,
+    }
+
+    second_engine = Engine(
+        skill_source_paths=[tmp_path / "skills"],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(
+            model="test-model",
+            api_key="test-key",
+            base_url="http://example.com",
+        ),
+        download_cache_path=tmp_path / "skills",
+    )
+    import blade_agent.host._engine_session_state as session_state
+
+    real_copytree = session_state.shutil.copytree
+
+    def reject_full_tree_copy(src: object, dst: object, *args: object, **kwargs: object):
+        if Path(src) == skill_root:
+            raise AssertionError("same generation must not stage the full Skill tree")
+        return real_copytree(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(session_state.shutil, "copytree", reject_full_tree_copy)
+    invalidated: list[Path] = []
+    monkeypatch.setattr(
+        second_engine._skill_registry,
+        "invalidate_session_skills",
+        invalidated.append,
+    )
+
+    assert second_engine.get_session_solution(session_id) is not None
+    assert invalidated == [skill_root]
+
+
+def test_builtin_solution_same_generation_only_validates_integrity(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    required_skill = skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
+    required_skill.unlink()
     engine._session_local_solutions.pop(session_id, None)
 
     with pytest.raises(CorruptedSessionError, match="技能快照已损坏"):
         engine.get_session_solution(session_id)
+
+    assert not required_skill.exists()
+
+
+@pytest.mark.asyncio
+async def test_async_session_skill_mutation_runs_off_event_loop(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("async mutation", user_id="user-1")
+    event_loop_thread = threading.get_ident()
+
+    mutation_thread = await engine.run_session_skill_mutation_async(
+        session_id, threading.get_ident
+    )
+
+    assert mutation_thread != event_loop_thread
+
+
+def test_builtin_solution_upgrade_recovers_backup_when_root_is_missing(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    user_skill = skill_root / "user" / "notes" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("# keep me", encoding="utf-8")
+    state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
+    skill_root.rename(backup_root)
+    state_path.write_text(
+        '{"version":1,"phase":"replacing"}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    engine.get_session_solution(session_id)
+
+    assert user_skill.read_text(encoding="utf-8") == "# keep me"
+    assert not backup_root.exists()
+    assert not state_path.exists()
+
+
+def test_builtin_solution_upgrade_rolls_back_uncommitted_root_when_backup_exists(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    user_skill = skill_root / "user" / "notes" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("# keep me", encoding="utf-8")
+    state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
+    shutil.copytree(skill_root, backup_root)
+    partial = skill_root / "partial-upgrade" / "SKILL.md"
+    partial.parent.mkdir()
+    partial.write_text("# discard me", encoding="utf-8")
+    state_path.write_text(
+        '{"version":1,"phase":"replacing"}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    engine.get_session_solution(session_id)
+
+    assert user_skill.read_text(encoding="utf-8") == "# keep me"
+    assert not partial.exists()
+    assert not backup_root.exists()
+    assert not state_path.exists()
+
+
+def test_builtin_solution_upgrade_keeps_committed_root_when_backup_exists(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session(
+        "generate",
+        user_id="user-1",
+        solution_id="solution_generate",
+        biz_role_id="default",
+        defer_solution_init=True,
+    )
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
+    shutil.copytree(skill_root, backup_root)
+    committed_skill = skill_root / "user" / "committed" / "SKILL.md"
+    committed_skill.parent.mkdir(parents=True)
+    committed_skill.write_text("# committed", encoding="utf-8")
+    backup_only = backup_root / "user" / "backup-only" / "SKILL.md"
+    backup_only.parent.mkdir(parents=True)
+    backup_only.write_text("# old", encoding="utf-8")
+    state_path.write_text(
+        '{"version":1,"phase":"committed"}',
+        encoding="utf-8",
+    )
+    engine._session_local_solutions.pop(session_id, None)
+
+    engine.get_session_solution(session_id)
+
+    assert committed_skill.read_text(encoding="utf-8") == "# committed"
+    assert not (skill_root / "user" / "backup-only").exists()
+    assert not backup_root.exists()
+    assert not state_path.exists()
 
 
 def test_normalize_template_prefix_only_trims_values() -> None:
@@ -1396,6 +1832,26 @@ def test_engine_resync_session_skills_does_not_touch_bound_skill_id(
     after = engine.get_session(session_id)
     assert after.bound_skill_id == before.bound_skill_id
     assert after.intent == before.intent
+
+
+def test_engine_resync_uses_session_skill_mutation_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("resync", user_id="user-1")
+    calls: list[str] = []
+    real_mutation = engine.run_session_skill_mutation
+
+    def observed_mutation(observed_session_id, mutation, **kwargs):  # noqa: ANN001
+        calls.append(observed_session_id)
+        return real_mutation(observed_session_id, mutation, **kwargs)
+
+    monkeypatch.setattr(engine, "run_session_skill_mutation", observed_mutation)
+
+    engine.resync_session_skills(session_id)
+
+    assert calls == [session_id]
 
 
 def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(

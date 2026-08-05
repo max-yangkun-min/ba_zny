@@ -16,10 +16,14 @@ SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
 
 
 def test_app_dev_role_registers_skill_driven_application_flow() -> None:
+    solution = yaml.safe_load(
+        (APP_DEV / "solution.yaml").read_text(encoding="utf-8")
+    )
     role = yaml.safe_load(
         (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
     )
 
+    assert solution["version"] == role["version"] == "0.2.0"
     assert role["local_skills"] == [
         "start-app",
         "project-management",
