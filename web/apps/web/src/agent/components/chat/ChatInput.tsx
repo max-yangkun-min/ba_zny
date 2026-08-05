@@ -7,7 +7,6 @@ import {
 } from "@tiptap/suggestion"
 import {
   Archive,
-  Brain,
   ChevronDown,
   File,
   FileCode2,
@@ -96,7 +95,6 @@ import {
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
-import { reasoningLevelLabel, shouldShowReasoningLevel } from "../../lib/reasoning-levels"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 
@@ -2344,12 +2342,6 @@ export function ChatInput({
                   </div>
                 </details>
                 {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
-                {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) ? (
-                  <div className="flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
-                    <Brain size={13} aria-hidden="true" />
-                    <span>思考 · {reasoningLevelLabel(selectedReasoningLevel)}</span>
-                  </div>
-                ) : null}
               </div>
               <div className="flex items-center gap-1.5">
                 <button

@@ -27,10 +27,6 @@ import {
   useResolvedModel,
   type QuickScenario,
 } from "@/agent"
-import {
-  reasoningLevelLabel,
-  shouldShowReasoningLevel,
-} from "@/agent/lib/reasoning-levels"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
@@ -41,7 +37,6 @@ import {
 } from "@tiptap/suggestion"
 import {
   ArrowUp,
-  Brain,
   Code2,
   FolderUp,
   Lightbulb,
@@ -765,13 +760,6 @@ export function HomeInput({
                 >
                   <X size={11} />
                 </button>
-              </div>
-            )}
-
-            {thinkingAvailable && shouldShowReasoningLevel(selectedReasoningLevel) && (
-              <div className="home-input-status-chip home-input-mode-chip home-input-thinking-chip flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 text-xs font-medium text-violet-700 dark:text-violet-300">
-                <Brain size={13} aria-hidden="true" />
-                <span className="home-input-mode-label">思考 · {reasoningLevelLabel(selectedReasoningLevel)}</span>
               </div>
             )}
 

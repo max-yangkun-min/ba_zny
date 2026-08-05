@@ -1005,9 +1005,6 @@ select:not(:disabled) {
   .home-input-mode-chip .home-input-mode-label {
     display: none;
   }
-  .ba-mobile-home-input .home-input-thinking-chip .home-input-mode-label {
-    display: inline;
-  }
   .home-input-mode-chip button {
     margin-left: 0;
   }

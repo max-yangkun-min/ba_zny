@@ -12,8 +12,3 @@ const REASONING_LEVEL_LABELS: Record<string, string> = {
 export function reasoningLevelLabel(level: string): string {
   return REASONING_LEVEL_LABELS[level] ?? level
 }
-
-/** 关闭思考是“无附加模式”，不在输入框状态区重复显示。 */
-export function shouldShowReasoningLevel(level: string | null | undefined): boolean {
-  return Boolean(level && level !== "off")
-}
