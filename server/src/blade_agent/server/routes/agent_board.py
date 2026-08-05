@@ -133,16 +133,35 @@ def _parse_member_ids_form(raw: object) -> list[str]:
     return [part.strip() for part in text.split(",") if part.strip()]
 
 
+def _member_org_allowed(actor_org: str, candidate_org: str) -> bool:
+    actor_org = actor_org.strip()
+    candidate_org = candidate_org.strip()
+    if actor_org:
+        return candidate_org == actor_org
+    return _assignable_users_enabled()
+
+
 def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[str]:
-    """Keep only ids that map to real users, excluding the creator."""
+    """Keep inviteable real users, excluding the creator."""
     user_db = get_user_db()
+    auth = get_auth()
+    if auth.config.oauth.mock:
+        sync_mock_org_ids(user_db, auth)
+    actor = user_db.get_by_id(exclude_user_id)
+    actor_org = (actor.org_id if actor else "") or ""
     result: list[str] = []
     for uid in dict.fromkeys(candidate_ids):
         if uid == exclude_user_id:
             continue
-        if user_db.get_by_id(uid) is not None:
+        candidate = user_db.get_by_id(uid)
+        if candidate is not None and _member_org_allowed(
+            actor_org,
+            (candidate.org_id or ""),
+        ):
             result.append(uid)
     return result
+
+
 def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
     """Ensure the user's shared sandbox port block for headless sessions."""
     del workspace
@@ -770,6 +789,8 @@ async def add_member(
     user_db = get_user_db()
     if user_db.get_by_id(req.user_id) is None:
         raise HTTPException(404, "用户不存在")
+    if req.user_id not in _valid_member_ids([req.user_id], user_id):
+        raise HTTPException(403, "只能添加同组织成员")
     store = get_agent_board_store()
     store.add_member(project_id, req.user_id, added_by=user_id)
     return [_member_view(m, user_db) for m in store.list_members(project_id)]
@@ -2161,7 +2182,7 @@ async def start_board_task(
     solution_id, biz_role_id = _task_execution_solution(task)
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
-    runtime = default_project_runtime(user_id)
+    runtime = project_runtime(project_id, user_id)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)

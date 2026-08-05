@@ -21,6 +21,7 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
+from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 from blade_agent.services.sandbox_port_pool import (
     DEFAULT_USER_BLOCK_SIZE,
     HOST_PORT_END,
@@ -435,6 +436,87 @@ def test_finished_human_task_cannot_be_started(
     assert unchanged is not None
     assert unchanged.status == AgentBoardTaskStatus.DONE
     assert unchanged.session_id is None
+
+
+def test_human_task_uses_project_runtime_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Runtime Bound",
+        description="",
+        workspace_path="/root/runtime-bound",
+        create_mode="blank",
+    )
+    task = get_agent_board_store().create_task(
+        project.id,
+        title="人工处理",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="user",
+        assignee_name="user-u1",
+        assignee_user_id="u1",
+    )
+    project_runtime = ProjectRuntime(
+        runtime_type="sandbox",
+        home_path="/project-home",
+        host_home=tmp_path / "project-home",
+    )
+    bound: list[ProjectRuntime] = []
+
+    def fake_project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
+        assert project_id == project.id
+        assert user_id == "u1"
+        return project_runtime
+
+    def fake_default_project_runtime(_user_id: str) -> ProjectRuntime:
+        raise AssertionError("human task must use the project runtime")
+
+    def fake_bind_session_runtime_record(
+        _session_id: str,
+        runtime: ProjectRuntime,
+    ) -> None:
+        bound.append(runtime)
+
+    class FakeEngine:
+        def create_session(self, **kwargs: object) -> str:
+            assert kwargs["workspace_path"] == project.workspace_path
+            assert kwargs["materialize_workspace"] is True
+            hook = kwargs["pre_workspace_hook"]
+            assert callable(hook)
+            hook("human-session", tmp_path)
+            return "human-session"
+
+    monkeypatch.setattr(agent_board_routes, "project_runtime", fake_project_runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "default_project_runtime",
+        fake_default_project_runtime,
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "bind_session_runtime_record",
+        fake_bind_session_runtime_record,
+    )
+    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(
+        agent_board_routes,
+        "resolve_bootstrap_model",
+        lambda _user_id: "test-model",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project.id}/board-tasks/{task.id}/start",
+        headers=_auth("u1"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "human-session"
+    assert bound == [project_runtime]
+    updated = get_agent_board_store().get_task(task.id, project.id)
+    assert updated is not None
+    assert updated.session_id == "human-session"
 
 
 def test_reassigning_agent_task_to_human_preserves_workspace(
