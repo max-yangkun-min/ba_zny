@@ -77,7 +77,30 @@ export type ActiveRightTab =
   | "solution-editor"
   | "vibe-board"
 
-export type AppWorkspaceMode = "experience" | "test" | "access"
+const RIGHT_TAB_STORAGE_KEY = "blade-right-tab"
+
+// 用户手动选过的右侧页签跨刷新、跨会话保留。不记住的话，每次打开会话都会被
+// 「有预览就落在预览、否则落在文件」的默认判断拉回去，用户选的页签等于白选。
+//
+// 这里存的是页签栏上那个 id，比 ActiveRightTab 宽：「文件」「任务进度」「文件变更」
+// 「版本记录」这些只在软件工厂工作区出现的页签走的是组件内的 localTab，压根不进
+// activeRightTab。按 ActiveRightTab 过滤会把它们——尤其是最常用的「文件」——全挡掉。
+// 记下来的值可能对当前会话无效（换了个没有该页签的会话），这由 resolveEffectiveTab
+// 的落位优先级兜底，不在写入时限制。
+
+/** 读取上次记住的右侧页签；没有记录时返回 null。 */
+export function readStoredRightTab(): string | null {
+  if (!isBrowser) return null
+  const stored = localStorage.getItem(RIGHT_TAB_STORAGE_KEY)
+  return stored?.trim() ? stored : null
+}
+
+/** 记录用户手动选择的右侧页签；自动跳转不调用它，只有用户点击才算数。 */
+export function rememberRightTab(tab: string) {
+  if (!isBrowser) return
+  if (!tab.trim()) return
+  localStorage.setItem(RIGHT_TAB_STORAGE_KEY, tab)
+}
 
 /** 与 CollabEditorMode 的 preview/source 对齐（wysiwyg 仍由编辑器内部管理）。 */
 export type FilePreviewMode = "preview" | "source"
@@ -93,7 +116,6 @@ interface UiState extends ClientAwareState {
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
-  appWorkspaceMode: AppWorkspaceMode
   rightTabActivationId: number
   rightPanelAutoJump: boolean
   rightPanelUnreadTabs: string[]
@@ -116,7 +138,6 @@ interface UiState extends ClientAwareState {
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
-  setAppWorkspaceMode: (mode: AppWorkspaceMode) => void
   setRightPanelAutoJump: (enabled: boolean) => void
   markRightPanelTabUnread: (tab: string) => void
   clearRightPanelTabUnread: (tab: string) => void
@@ -244,7 +265,6 @@ export const useUiStore = create<UiState>()((set) => ({
   leftPanelCollapsed: false,
   rightPanelCollapsed: false,
   activeRightTab: "situation",
-  appWorkspaceMode: "experience",
   rightTabActivationId: 0,
   rightPanelAutoJump: true,
   rightPanelUnreadTabs: [],
@@ -267,7 +287,6 @@ export const useUiStore = create<UiState>()((set) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
     })),
-  setAppWorkspaceMode: (mode) => set({ appWorkspaceMode: mode }),
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled }),
   markRightPanelTabUnread: (tab) =>
     set((state) => ({ rightPanelUnreadTabs: addUnique(state.rightPanelUnreadTabs, tab) })),

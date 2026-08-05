@@ -815,6 +815,48 @@ select:not(:disabled) {
   height: 6px;
 }
 
+/* 行内「悬停才出现」的操作按钮条。
+
+   这类按钮绝不能占布局宽度：`opacity-0` 的按钮照样撑开盒子，把同一行的名字挤成截断，
+   而那块空间在不悬停时永远是空的——软件工厂侧栏的项目名就这么被吃掉了小半行。
+   这里让操作条脱离文档流浮在行的右端，下面垫一层同色渐变盖住文字，名字平时吃满整行。
+
+   用法：行容器加 `hover-row`，操作条加 `hover-row-actions`。
+   行背景不是侧栏底色时，在行容器上覆盖 `--hover-row-surface`，例如
+   `[--hover-row-surface:hsl(var(--card))]`，渐变才接得上。
+   需要常显（如正在执行的按钮）时给操作条加 `data-visible="true"`。
+   一个 `hover-row` 里不要再套另一个 `hover-row`——外层悬停会把内层的操作条一起点亮。 */
+.hover-row {
+  position: relative;
+}
+
+.hover-row-actions {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  padding-left: 2rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  background: linear-gradient(
+    to left,
+    var(--hover-row-surface, hsl(var(--sidebar-bg))) 70%,
+    transparent
+  );
+}
+
+.hover-row:hover .hover-row-actions,
+.hover-row:focus-within .hover-row-actions,
+.hover-row-actions[data-visible="true"],
+/* 下拉菜单展开时焦点移到 portal 里的菜单上，行本身已经失焦，靠这条留住操作条 */
+.hover-row-actions:has([data-state="open"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* 悬停才显示滚动条（侧栏历史区等）：滑轨常驻占位避免布局抖动，thumb 默认透明。
    !important 用于压过上面按主题写的全局 thumb/track 颜色。 */
 .hover-scrollbar {

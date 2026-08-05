@@ -11,18 +11,9 @@ import {
   useChatStore,
 } from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
-import { useUiStore } from "../stores/ui-store"
 import { AgentSocket } from "./event-bridge"
 
 describe("App Dev preview routing", () => {
-  it("应用工作区模式由共享 UI 状态统一控制", () => {
-    useUiStore.getState().setAppWorkspaceMode("access")
-    expect(useUiStore.getState().appWorkspaceMode).toBe("access")
-
-    useUiStore.getState().setAppWorkspaceMode("experience")
-    expect(useUiStore.getState().appWorkspaceMode).toBe("experience")
-  })
-
   it("只把 URL 预览路由到应用入口", () => {
     expect(
       isAppDevApplicationPreview(

@@ -43,7 +43,7 @@ import {
   Pencil,
   Plus,
   Search,
-  Star,
+  Pin,
   Trash2,
   Upload,
   X,
@@ -280,11 +280,12 @@ async function deleteProject(id: number): Promise<void> {
   if (!resp.ok) throw new Error("项目删除失败")
 }
 
-async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppDevProject> {
+// 后端接口和 is_favorite 字段沿用旧名，界面上一律称「置顶」。
+async function setProjectPinned(id: number, isPinned: boolean): Promise<AppDevProject> {
   const resp = await apiFetchResponse(`${API}/projects/${id}/favorite`, {
-    method: isFavorite ? "PUT" : "DELETE",
+    method: isPinned ? "PUT" : "DELETE",
   })
-  if (!resp.ok) throw new Error(isFavorite ? "收藏失败" : "取消收藏失败")
+  if (!resp.ok) throw new Error(isPinned ? "置顶失败" : "取消置顶失败")
   const project = toProject(await resp.json())
   if (!project) throw new Error("项目状态读取失败")
   return project
@@ -873,7 +874,7 @@ export function AppDevPage() {
   }, [projects, taskQueries])
 
   const sidebarProjects = useMemo(() => projects.slice(0, 3), [projects])
-  const favoriteProjects = useMemo(
+  const pinnedProjects = useMemo(
     () => projects.filter((project) => project.is_favorite),
     [projects],
   )
@@ -1024,12 +1025,12 @@ export function AppDevPage() {
     },
   })
 
-  const favoriteMutation = useMutation({
-    mutationFn: (payload: { id: number; isFavorite: boolean }) =>
-      setProjectFavorite(payload.id, payload.isFavorite),
+  const pinMutation = useMutation({
+    mutationFn: (payload: { id: number; isPinned: boolean }) =>
+      setProjectPinned(payload.id, payload.isPinned),
     onSuccess: async (project) => {
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
-      toast.success(project.is_favorite ? "已收藏项目" : "已取消收藏")
+      toast.success(project.is_favorite ? "已置顶项目" : "已取消置顶")
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : "操作失败")
@@ -1126,7 +1127,9 @@ export function AppDevPage() {
         })
       : projects
 
+    // 置顶的项目永远排在最前，排序方式只决定其余项目之间的次序。
     return [...filtered].sort((a, b) => {
+      if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1
       if (sortBy === "name") return a.name.localeCompare(b.name, "zh-CN")
       return Date.parse(b.created_at) - Date.parse(a.created_at)
     })
@@ -1174,7 +1177,7 @@ export function AppDevPage() {
             projects={projects}
             drafts={drafts}
             projectHistoryItems={historyItemsByProjectId}
-            favoriteProjects={favoriteProjects}
+            pinnedProjects={pinnedProjects}
             onOpenProject={openProjectHome}
             onOpenDraft={(sessionId) => navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)}
             onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
@@ -1438,11 +1441,11 @@ export function AppDevPage() {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
                     }}
-                    onFavoriteToggle={() => {
+                    onPinToggle={() => {
                       setOpenMenuProjectId(null)
-                      favoriteMutation.mutate({
+                      pinMutation.mutate({
                         id: project.id,
-                        isFavorite: !project.is_favorite,
+                        isPinned: !project.is_favorite,
                       })
                     }}
                     onDelete={() => startDeleteProject(project)}
@@ -1607,30 +1610,14 @@ function SoftwareFactoryTemplateCenter({
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const [workspaceImportMode, setWorkspaceImportMode] = useState<"local" | "git" | null>(null)
-  const heroCurrentUserId = useAuthStore((s) => s.user?.id)
   const preparedTargetRef = useRef<{
     sessionId: string
   } | null>(null)
-  // 「等待我处理」= 我派发、回到待确认的任务（origin 会话属于我 + review）
-  // ＋ 指派给我、尚未发起的任务（assignee 是我 + todo + 无会话），按登录用户绑定。
-  const reviewProjects = projects
-    .map((project) => {
-      const projectTasks = tasksByProjectId.get(project.id) ?? []
-      const reviewCount = projectTasks.filter(
-        (task) => task.status === "review" && task.origin_owner_user_id === heroCurrentUserId,
-      ).length
-      const pendingStartCount = projectTasks.filter(
-        (task) =>
-          task.status === "todo" &&
-          task.assignee_user_id === heroCurrentUserId &&
-          !task.session_id,
-      ).length
-      return { project, reviewCount, pendingStartCount }
-    })
-    .filter((item) => item.reviewCount + item.pendingStartCount > 0)
-  const recentProjects = [...projects].sort(
-    (a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at),
-  )
+  // 置顶的项目排在最前，其余按最近更新排。
+  const recentProjects = [...projects].sort((a, b) => {
+    if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1
+    return Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
+  })
 
   const ensureFactorySession = useCallback(
     async (
@@ -1825,57 +1812,6 @@ function SoftwareFactoryTemplateCenter({
             </div>
           </div>
         ) : null}
-
-        <div className="factory-home-block mt-14">
-          <div className="mb-4 flex items-center justify-between gap-4">
-            <h2 className="text-[19px] font-medium tracking-tight text-foreground">等待我处理</h2>
-            <button
-              type="button"
-              onClick={onOpenProjects}
-              className="text-sm font-medium text-[#2f6df6] hover:text-[#245ee4]"
-            >
-              查看全部
-            </button>
-          </div>
-          {reviewProjects.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {reviewProjects
-                .slice(0, 3)
-                .map(({ project, reviewCount: projectReviewCount, pendingStartCount }) => {
-                  const summaryParts: string[] = []
-                  if (projectReviewCount > 0) summaryParts.push(`${projectReviewCount} 项待确认`)
-                  if (pendingStartCount > 0) summaryParts.push(`${pendingStartCount} 项待发起`)
-                  return (
-                    <button
-                      key={project.id}
-                      type="button"
-                      onClick={() => navigate(`/p/${project.id}/tasks/my-todos`)}
-                      className="factory-review-card group flex min-h-[126px] w-full flex-col rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
-                    >
-                      <span className="flex w-full items-start gap-3">
-                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/10">
-                          <CalendarClock size={17} />
-                        </span>
-                        <span className="min-w-0 flex-1 pt-0.5">
-                          <span className="block truncate text-sm font-medium text-foreground">{project.name}</span>
-                          <span className="mt-1 block text-xs text-muted-foreground">
-                            {summaryParts.join(" · ")}
-                          </span>
-                        </span>
-                      </span>
-                      <span className="mt-auto inline-flex items-center gap-1 self-end text-sm font-medium text-[#2f6df6]">
-                        去处理 <ChevronRight size={14} />
-                      </span>
-                    </button>
-                  )
-                })}
-            </div>
-          ) : (
-            <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-5 text-center text-sm text-muted-foreground">
-              暂时没有需要你处理的内容
-            </div>
-          )}
-        </div>
 
         <div className="factory-home-block mt-12">
           <div className="mb-4 flex items-end justify-between gap-4">
@@ -2294,7 +2230,7 @@ function SoftwareFactoryLayout({
   projects,
   drafts,
   projectHistoryItems,
-  favoriteProjects,
+  pinnedProjects,
   onOpenProject,
   onOpenDraft,
   onOpenHistoryItem,
@@ -2312,7 +2248,7 @@ function SoftwareFactoryLayout({
   projects: AppDevProject[]
   drafts: AppDevDraft[]
   projectHistoryItems: Map<number, AppDevProjectHistoryItem[]>
-  favoriteProjects: AppDevProject[]
+  pinnedProjects: AppDevProject[]
   onOpenProject: (projectId: number) => void
   onOpenDraft: (sessionId: string) => void
   onOpenHistoryItem: (projectId: number, item: AppDevProjectHistoryItem) => void
@@ -2328,7 +2264,7 @@ function SoftwareFactoryLayout({
   const [location] = useLocation()
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const recentProjects = projects.slice(0, 2)
-  const favoriteCount = favoriteProjects.length
+  const pinnedCount = pinnedProjects.length
   const [sidebarVisible, setSidebarVisible] = useState(
     () => typeof window === "undefined" || !window.matchMedia("(max-width: 900px)").matches,
   )
@@ -2523,19 +2459,19 @@ function SoftwareFactoryLayout({
         <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-3 pt-1">
           <div className="flex items-center gap-1.5 rounded-lg px-2 py-[7px] text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">
             <ChevronRight size={11} />
-            收藏
-            <span className="ml-auto text-[11px]">{favoriteCount}</span>
+            置顶
+            <span className="ml-auto text-[11px]">{pinnedCount}</span>
           </div>
-          {favoriteCount > 0 ? (
+          {pinnedCount > 0 ? (
             <div className="ml-4 border-l border-border pl-3">
-              {favoriteProjects.map((project) => (
+              {pinnedProjects.map((project) => (
                 <button
                   key={project.id}
                   type="button"
                   onClick={() => onOpenProject(project.id)}
                   className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-foreground hover:bg-muted"
                 >
-                  <Star size={13} className="fill-current text-amber-500" />
+                  <Pin size={13} className="fill-current text-[#2f6df6]" />
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 </button>
               ))}
@@ -2865,7 +2801,7 @@ function ProjectCard({
   onRename,
   onExportGit,
   onInfo,
-  onFavoriteToggle,
+  onPinToggle,
   onDelete,
 }: {
   project: AppDevProject
@@ -2877,7 +2813,7 @@ function ProjectCard({
   onRename: () => void
   onExportGit: () => void
   onInfo: () => void
-  onFavoriteToggle: () => void
+  onPinToggle: () => void
   onDelete: () => void
 }) {
   const summary = summarizeTasks(tasks, project)
@@ -2910,19 +2846,19 @@ function ProjectCard({
         <div className="pointer-events-auto relative flex shrink-0 items-center gap-1">
           <button
             type="button"
-            aria-label={project.is_favorite ? `取消收藏${project.name}` : `收藏${project.name}`}
-            title={project.is_favorite ? "取消收藏" : "收藏项目"}
+            aria-label={project.is_favorite ? `取消置顶${project.name}` : `置顶${project.name}`}
+            title={project.is_favorite ? "取消置顶" : "置顶项目"}
             onClick={(event) => {
               event.stopPropagation()
-              onFavoriteToggle()
+              onPinToggle()
             }}
             className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 ${
               project.is_favorite
-                ? "bg-amber-50 text-amber-500 opacity-100 dark:bg-amber-500/10"
-                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-amber-500 hover:opacity-100 group-hover:opacity-100"
+                ? "bg-[#eaf1ff] text-[#2f6df6] opacity-100 dark:bg-[#16233d] dark:text-[#7da2ff]"
+                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-[#2f6df6] hover:opacity-100 group-hover:opacity-100"
             }`}
           >
-            <Star size={15} fill={project.is_favorite ? "currentColor" : "none"} />
+            <Pin size={15} fill={project.is_favorite ? "currentColor" : "none"} />
           </button>
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
@@ -2948,9 +2884,9 @@ function ProjectCard({
                 <Info size={14} />
                 信息
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onFavoriteToggle}>
-                <Star size={14} fill={project.is_favorite ? "currentColor" : "none"} />
-                {project.is_favorite ? "取消收藏" : "收藏项目"}
+              <DropdownMenuItem onSelect={onPinToggle}>
+                <Pin size={14} fill={project.is_favorite ? "currentColor" : "none"} />
+                {project.is_favorite ? "取消置顶" : "置顶项目"}
               </DropdownMenuItem>
               <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                 <Trash2 size={14} />

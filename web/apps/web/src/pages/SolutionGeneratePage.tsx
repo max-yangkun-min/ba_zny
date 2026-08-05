@@ -264,7 +264,7 @@ export function SolutionGenerateWorkspace({
           <Panel defaultSize={18} minSize={14} collapsible>
             <SolutionLeftPanel sessionId={sessionId} />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           <Panel defaultSize={40} minSize={28}>
             <CenterPanel
               renderAttachments={renderAttachments}
@@ -272,7 +272,7 @@ export function SolutionGenerateWorkspace({
               sessionId={sessionId}
             />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
             <Panel defaultSize={42} minSize={24} collapsible>
                 <SolutionGeneratePanel routeSessionId={sessionId} />

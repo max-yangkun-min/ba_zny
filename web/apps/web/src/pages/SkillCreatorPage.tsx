@@ -405,13 +405,13 @@ export function SkillCreatorWorkspace({
           <Panel defaultSize={18} minSize={16} collapsible>
             <SkillCreatorLeftPanel sessionId={sessionId} skillName={skillName} />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
             <>
               <Panel defaultSize={42} minSize={24} collapsible>
                 <SkillCreatorPanel />
               </Panel>
-              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
             </>
           )}
           <Panel defaultSize={40} minSize={28}>

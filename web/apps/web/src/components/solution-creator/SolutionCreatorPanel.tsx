@@ -27,7 +27,7 @@ interface SolutionCreatorPanelProps {
 }
 
 const PANEL_RESIZE_HANDLE_CLASS =
-  "relative w-px cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-['']"
+  "relative w-[3px] cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-['']"
 
 export function SolutionCreatorPanel({ sessionId }: SolutionCreatorPanelProps) {
   const currentStep = useCurrentStep()

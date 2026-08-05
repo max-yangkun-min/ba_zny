@@ -4,7 +4,7 @@ import { CenterPanel } from "./center/CenterPanel"
 import { RightPanel } from "./right/RightPanel"
 
 const RESIZE_HANDLE_CLASS_NAME =
-  "w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
+  "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
 
 export function GisShell({ sessionId }: { sessionId: string }) {
   const { data: runtimeConfig } = useRuntimeConfig()

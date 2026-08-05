@@ -162,7 +162,7 @@ export function AppShell() {
             className={
               rightCollapsed
                 ? "pointer-events-none w-0"
-                : "w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]"
+                : "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]"
             }
           />
           <Panel

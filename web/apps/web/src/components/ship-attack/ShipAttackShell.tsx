@@ -47,11 +47,11 @@ export function ShipAttackShell() {
           <Panel defaultSize={28} minSize={20}>
             <LeftPanel onEnterFullscreen={() => setFullscreen(true)} />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
           <Panel defaultSize={42} minSize={22}>
             <CenterPanel />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
           <Panel defaultSize={30} minSize={18}>
             <RightPanel />
           </Panel>

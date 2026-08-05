@@ -28,7 +28,7 @@ import {
   Pencil,
   Plus,
   Search,
-  Star,
+  Pin,
   Trash2,
   X,
 } from "lucide-react"
@@ -226,7 +226,7 @@ export function FactoryWorkspaceSidebar({
     setSidebarResizing(false)
     saveFactorySidebarWidth(finalWidth)
   }
-  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [pinnedOnly, setPinnedOnly] = useState(false)
   // 每个项目下默认只显示本人会话，其他成员会话折叠；集合内的项目展开全部
   const [showAllSessionProjectIds, setShowAllSessionProjectIds] = useState<Set<number>>(
     () => new Set(),
@@ -349,9 +349,10 @@ export function FactoryWorkspaceSidebar({
   const isOwnSession = (session: SidebarSession) =>
     !session.owner_user_id || session.owner_user_id === currentUserId
 
-  const visibleProjects = favoritesOnly
-    ? projects.filter((project) => project.is_favorite)
-    : projects
+  // 置顶的项目排在最前；开着「置顶」筛选时只留置顶项目。
+  const visibleProjects = (pinnedOnly ? projects.filter((project) => project.is_favorite) : projects)
+    .slice()
+    .sort((a, b) => (a.is_favorite === b.is_favorite ? 0 : a.is_favorite ? -1 : 1))
   const normalizedSearch = searchQuery.trim().toLowerCase()
   const searchProjectResults = projects.filter((project) =>
     !normalizedSearch || `${project.name} ${project.description}`.toLowerCase().includes(normalizedSearch),
@@ -441,7 +442,7 @@ export function FactoryWorkspaceSidebar({
   const renderSessionRow = (project: SidebarProject, session: SidebarSession) => {
     const active = project.id === currentProject?.id && session.session_id === activeSessionId
     return (
-      <div key={session.session_id} className="group/session flex items-center rounded-md">
+      <div key={session.session_id} className="hover-row group/session flex items-center rounded-md">
         {editingSessionId === session.session_id ? (
           <input
             // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
@@ -504,7 +505,7 @@ export function FactoryWorkspaceSidebar({
               : null}
           </button>
         )}
-        <div className="mr-1 flex items-center opacity-0 transition-opacity group-hover/session:opacity-100 focus-within:opacity-100">
+        <div className="hover-row-actions pr-1">
           <button
             type="button"
             onClick={() => beginRenameSession(project.id, session)}
@@ -551,7 +552,7 @@ export function FactoryWorkspaceSidebar({
             event.preventDefault()
             resizeSidebar(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16), true)
           }}
-          className={`absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] touch-none border-0 bg-transparent outline-none after:absolute after:left-1/2 after:top-0 after:h-full after:w-px after:-translate-x-1/2 after:content-[''] ${
+          className={`absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] touch-none border-0 bg-transparent outline-none after:absolute after:left-1/2 after:top-0 after:h-full after:w-[3px] after:-translate-x-1/2 after:content-[''] ${
             sidebarResizing
               ? "after:bg-[hsl(var(--ring)/0.7)]"
               : "after:bg-transparent hover:after:bg-[hsl(var(--ring)/0.6)] focus-visible:after:bg-[hsl(var(--ring)/0.6)]"
@@ -637,7 +638,7 @@ export function FactoryWorkspaceSidebar({
             icon={<FolderOpen size={17} />}
             label="项目"
             onClick={() => {
-              setFavoritesOnly(false)
+              setPinnedOnly(false)
               navigate("/projects/list")
             }}
           />
@@ -649,10 +650,10 @@ export function FactoryWorkspaceSidebar({
           />
           <SidebarAction
             collapsed={collapsed}
-            active={favoritesOnly}
-            icon={<Star size={17} />}
-            label="收藏"
-            onClick={() => setFavoritesOnly((current) => !current)}
+            active={pinnedOnly}
+            icon={<Pin size={17} />}
+            label="置顶"
+            onClick={() => setPinnedOnly((current) => !current)}
           />
         </nav>
 
@@ -661,7 +662,7 @@ export function FactoryWorkspaceSidebar({
         {!collapsed ? (
           <div className="mb-1 flex h-8 items-center justify-between px-2 text-[11px] font-semibold text-[hsl(var(--muted-foreground))]">
             <span id="factory-sidebar-projects-heading">
-              {favoritesOnly ? "收藏项目" : "项目"}
+              {pinnedOnly ? "置顶项目" : "项目"}
             </span>
             <button
               type="button"
@@ -825,7 +826,7 @@ export function FactoryWorkspaceSidebar({
               : otherSessions.filter((item) => item.session_id === activeSessionId)
             return (
               <div key={project.id}>
-                <div className="group/project flex items-center rounded-lg hover:bg-sidebar-item-hover">
+                <div className="hover-row group/project flex items-center rounded-lg hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
                   {!collapsed ? (
                     <button
                       type="button"
@@ -864,7 +865,10 @@ export function FactoryWorkspaceSidebar({
                     <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{project.name}</span>
                   </button>
                   {!collapsed ? (
-                    <div className="mr-1 flex shrink-0 items-center">
+                    <div
+                      className="hover-row-actions pr-1"
+                      data-visible={creatingProjectId === project.id ? "true" : undefined}
+                    >
                       <button
                         type="button"
                         onClick={(event) => {
@@ -872,11 +876,7 @@ export function FactoryWorkspaceSidebar({
                           void createConversationForProject(project.id)
                         }}
                         disabled={creatingConversation || creatingProjectId !== null}
-                        className={`grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 disabled:pointer-events-none ${
-                          creatingProjectId === project.id
-                            ? "opacity-100"
-                            : "opacity-0 group-hover/project:opacity-100"
-                        }`}
+                        className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:pointer-events-none"
                         title="新建对话"
                         aria-label="新建对话"
                       >
@@ -891,7 +891,7 @@ export function FactoryWorkspaceSidebar({
                           <DropdownMenuTrigger asChild>
                             <button
                               type="button"
-                              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] opacity-70 transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 lg:opacity-0 lg:group-hover/project:opacity-100 data-[state=open]:opacity-100"
+                              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))]"
                               title="项目操作"
                               aria-label={`${project.name} 项目操作`}
                             >

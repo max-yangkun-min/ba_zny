@@ -347,9 +347,10 @@ export { useGisStore } from "./stores/gis-store"
 export { useTaskStore } from "./stores/task-store"
 export { useUiBridgeStore } from "./stores/ui-bridge-store"
 export {
+  readStoredRightTab,
+  rememberRightTab,
   resolveEffectiveTheme,
   type ActiveRightTab,
-  type AppWorkspaceMode,
   type PreviewTarget,
   useUiStore,
 } from "./stores/ui-store"

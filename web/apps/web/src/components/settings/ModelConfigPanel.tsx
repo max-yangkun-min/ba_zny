@@ -1573,7 +1573,7 @@ function PanelResizeHandle({
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       style={{ cursor: "ew-resize" }}
-      className="relative z-10 touch-none border-0 bg-transparent p-0 outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors hover:after:bg-[hsl(var(--primary)/0.45)] focus-visible:after:bg-[hsl(var(--primary)/0.65)] max-[1120px]:hidden"
+      className="relative z-10 touch-none border-0 bg-transparent p-0 outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-[3px] after:-translate-x-1/2 after:bg-transparent after:transition-colors hover:after:bg-[hsl(var(--primary)/0.45)] focus-visible:after:bg-[hsl(var(--primary)/0.65)] max-[1120px]:hidden"
     />
   )
 }

@@ -122,9 +122,11 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
 
     assert "快速看效果" in start_app
     assert "先梳理需求" in start_app
-    assert "没有表达上述偏好" in start_app
-    assert "交互契约" in start_app
-    assert "选择只描述业务体验" in start_app
+    # 实现前必须停一次让用户过目需求，需求完备时也只是换成弱语气，不能直接开工。
+    assert "AskUserQuestion" in start_app
+    assert "需求感觉已经完备" in start_app
+    assert "这一次问完就够了" in start_app
+    assert "提问只描述业务体验" in start_app
     assert "快速路径一律使用" in start_app
     assert "读取 `pocketbase` 的完整说明" in start_app
     assert "不得退回纯 HTML、内存数组或 `localStorage`" in start_app

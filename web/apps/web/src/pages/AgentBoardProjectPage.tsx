@@ -704,8 +704,19 @@ function ChatPanel({
     tab: workspaceInitialTab,
     activationId: 0,
   })
+  // 「有应用预览就落在预览，否则落在文件」只是默认落位建议：用户自己选过的页签
+  // 只要在本会话可用就优先，页签不可用（例如记着「浏览器」但这个会话智能体没开过）
+  // 时才轮到它，不能让记忆把会话顶到一个空面板上。
+  const [workspaceDefaultTab, setWorkspaceDefaultTab] = useState<string | undefined>(undefined)
   useEffect(() => {
-    if (!workspaceInitialTab) return
+    if (!workspaceInitialTab) {
+      // 路由不再指定页签了（例如从 /p/:id/git 回到普通对话）：必须把上一次的强制请求清掉。
+      // 留着它等于让一条已经不成立的「路由指定」永久压着默认落位和用户记住的页签。
+      setWorkspaceTabRequest((current) =>
+        current.tab === undefined ? current : { ...current, tab: undefined },
+      )
+      return
+    }
     setWorkspaceTabRequest((current) => ({
       tab: workspaceInitialTab,
       activationId: current.activationId + 1,
@@ -784,10 +795,7 @@ function ChatPanel({
     previewDecisionSessionRef.current = sessionId
     const hasPreview = Boolean(previewSessionQuery.data.preview_url?.trim())
     setRightPanelOpen(!isMobile)
-    setWorkspaceTabRequest((current) => ({
-      tab: hasPreview ? "vibe-preview" : "files",
-      activationId: current.activationId + 1,
-    }))
+    setWorkspaceDefaultTab(hasPreview ? "vibe-preview" : "files")
   }, [activeSession?.session_id, previewSessionQuery.data, isMobile, previewSessionQuery.isFetching, setRightPanelOpen, workspaceInitialTab])
   useEffect(() => {
     if (!activeSession) return
@@ -1138,6 +1146,7 @@ function ChatPanel({
                 compactLayout
                 workspaceMode
                 workspaceInitialTab={workspaceTabRequest.tab}
+                workspaceDefaultTab={workspaceDefaultTab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
                 projectMessageContext={project}
                 onManualTabChange={handleRightPanelTabChange}
@@ -1234,6 +1243,7 @@ function ChatPanel({
                 sessionId={activeSession?.session_id ?? null}
                 workspaceMode
                 workspaceInitialTab={workspaceTabRequest.tab}
+                workspaceDefaultTab={workspaceDefaultTab}
                 workspaceTabActivationId={workspaceTabRequest.activationId}
                 projectMessageContext={project}
                 onManualTabChange={handleRightPanelTabChange}
@@ -1275,7 +1285,7 @@ function ChatPanel({
 
           {effectiveShowRightPanel ? (
             <>
-              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
+              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
               <Panel id="project-right-panel" order={2} defaultSize={58} minSize={42} maxSize={72}>
                 <RightPanel
                   extraTabs={factoryExtraTabs}
@@ -1283,6 +1293,7 @@ function ChatPanel({
                   sessionId={activeSession?.session_id ?? null}
                   workspaceMode
                   workspaceInitialTab={workspaceTabRequest.tab}
+                workspaceDefaultTab={workspaceDefaultTab}
                   workspaceTabActivationId={workspaceTabRequest.activationId}
                   projectMessageContext={project}
                   onManualTabChange={handleRightPanelTabChange}
@@ -2333,7 +2344,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         </section>
       </Panel>
 
-      <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+      <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
 
       <Panel minSize={30}>
         <section className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">

@@ -243,7 +243,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
           </Panel>
           {showRightPanel && !isMobile ? (
             <>
-              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
+              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
               <Panel id="factory-draft-results" order={2} defaultSize={55} minSize={38}>
                 <RightPanel
                   sessionId={sessionId}

@@ -142,11 +142,11 @@ export function BladeCoaLayout({
             />
           )}
         </Panel>
-        <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
+        <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
         <Panel defaultSize={57} minSize={36}>
           <BladeCoaFrame title={iframeTitle} url={iframeUrl} />
         </Panel>
-        <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
+        <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
         <Panel defaultSize={25} minSize={22} maxSize={38}>
           <aside className="flex h-full min-h-0 flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-3 text-sm font-medium">

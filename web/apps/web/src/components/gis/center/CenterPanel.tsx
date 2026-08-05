@@ -5,9 +5,9 @@ import { WorkspaceFilesPanel } from "../../workspace/WorkspaceFilesPanel"
 import { MapFrame } from "./MapFrame"
 
 const ROW_HANDLE_CLASS_NAME =
-  "h-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-row-resize"
+  "h-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-row-resize"
 const COL_HANDLE_CLASS_NAME =
-  "w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
+  "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
 
 export function CenterPanel({
   sessionId,

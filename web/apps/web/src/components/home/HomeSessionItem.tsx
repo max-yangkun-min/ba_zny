@@ -121,7 +121,7 @@ export function HomeSessionItem({
             }
       }
       className={cn(
-        "group flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
+        "group hover-row [--hover-row-surface:hsl(var(--sidebar-item-hover))] flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
         !isEditing &&
           "cursor-pointer text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
@@ -188,15 +188,8 @@ export function HomeSessionItem({
             ) : null}
           </div>
           <div
-            className={cn(
-              "pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-md transition-opacity",
-              "opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
-              (pinning || deleteOpen) && "pointer-events-auto opacity-100",
-            )}
-            style={{
-              paddingLeft: 20,
-              background: "linear-gradient(to right, transparent, hsl(var(--sidebar-item-hover)) 16px)",
-            }}
+            className="hover-row-actions gap-0.5 rounded-md"
+            data-visible={pinning || deleteOpen ? "true" : undefined}
           >
             <button
               type="button"

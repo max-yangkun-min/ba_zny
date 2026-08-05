@@ -295,7 +295,6 @@ export function ToolCallBlock({
             type="button"
             onClick={() => {
               if (isAppDevApplicationPreview(uiMeta, resolvedIsAppDev)) {
-                useUiStore.getState().setAppWorkspaceMode("experience")
                 useUiStore.getState().setActiveRightTab("vibe-preview")
                 return
               }

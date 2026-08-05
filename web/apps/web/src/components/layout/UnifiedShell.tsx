@@ -136,7 +136,7 @@ export function UnifiedShell({
         >
           <UnifiedSidebar variant={variant} mode={sidebarMode} onToggleMode={toggleSidebar} />
         </Panel>
-        <PanelResizeHandle className="w-px cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
+        <PanelResizeHandle className="w-[3px] cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
         <Panel id="unified-shell-main" order={2} minSize={isCompactScreen ? 10 : 40}>
           <div className="flex h-full flex-col min-w-0">
             {showHeader && (

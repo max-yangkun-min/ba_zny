@@ -1485,7 +1485,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[34px] max-h-[240px] overflow-y-auto px-4 py-2 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -2044,7 +2044,7 @@ export function ChatInput({
             )}
             {planPanel}
             {composerAttachments.length > 0 && (
-              <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
+              <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-4 py-2">
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -2084,7 +2084,7 @@ export function ChatInput({
               </div>
             )}
             {(hasPendingContexts || isSkillEditor) ? (
-              <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] px-4 py-2">
                 {pendingContexts?.map((context) => (
                   <ComposerContextPill
                     key={context.id}
@@ -2124,25 +2124,25 @@ export function ChatInput({
               />
             )}
             {attachments ? (
-              <div className="border-b border-[hsl(var(--border))] px-3 py-3">
+              <div className="border-b border-[hsl(var(--border))] px-4 py-3">
                 {attachments}
               </div>
             ) : null}
             {slotAboveTextarea ? (
-              <div className="border-b border-[hsl(var(--border))] px-3 py-2">
+              <div className="border-b border-[hsl(var(--border))] px-4 py-2">
                 {slotAboveTextarea}
               </div>
             ) : null}
             <div className="relative">
               {input.length === 0 && (
-                <div className="pointer-events-none absolute left-4 top-2 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
+                <div className="pointer-events-none absolute left-5 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
                   {placeholder}
                 </div>
               )}
               <EditorContent editor={editor} />
             </div>
             {/* 原型：输入框内不再有分隔线，文本区与操作行同处一个圆角容器。 */}
-            <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
+            <div className="flex items-center justify-between px-4 pb-3 pt-1">
               <div className="flex items-center gap-2">
                 <input
                   ref={fileInputRef}

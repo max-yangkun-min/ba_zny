@@ -51,7 +51,7 @@ export function ChatPreviewLayout({ session, sessionId, solution }: ChatPreviewL
           <Panel defaultSize={42} minSize={30}>
             <CenterPanel />
           </Panel>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           <Panel defaultSize={58} minSize={32}>
             <PreviewPane preview={preview} />
           </Panel>

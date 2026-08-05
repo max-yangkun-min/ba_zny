@@ -1,4 +1,5 @@
 import type { BladeClient } from "@blade-hq/agent-client"
+import { isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
@@ -1197,7 +1198,6 @@ export class AgentSocket {
         const uiStore = useUiStore.getState()
         if (uiStore.rightPanelAutoJump) {
           uiStore.clearRightPanelTabUnread("vibe-preview")
-          uiStore.setAppWorkspaceMode("experience")
           uiStore.setActiveRightTab("vibe-preview")
           if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
         } else {
@@ -1277,18 +1277,7 @@ export class AgentSocket {
    *  （见 RightPanel.setTab），此后浏览器活动只标未读、不再抢占。 */
   private _maybeRevealBrowserPanel(toolCall: { id: string; arguments?: string }) {
     if (this.browserRevealedToolCalls.has(toolCall.id)) return
-    let command = ""
-    try {
-      const parsed = JSON.parse(toolCall.arguments ?? "")
-      if (parsed && typeof parsed === "object" && typeof (parsed as { command?: unknown }).command === "string") {
-        command = (parsed as { command: string }).command
-      }
-    } catch {
-      return
-    }
-    // 只认“命令位置”上的 `chrome `（行首 / ; / && / | / 换行 / 子 shell 之后），
-    // 避免 URL、路径里恰好含 chrome 的误判。
-    if (!/(?:^|[\n;&|(]\s*)chrome\s/.test(command)) return
+    if (!isAgentBrowserToolCall(toolCall.arguments)) return
     this.browserRevealedToolCalls.add(toolCall.id)
     const uiStore = useUiStore.getState()
     if (uiStore.rightPanelAutoJump) {

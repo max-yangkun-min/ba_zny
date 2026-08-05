@@ -190,7 +190,7 @@ export function FilePreviewTab({
         <Panel id="file-preview-content" order={1} defaultSize={compactLayout ? 66 : 70} minSize={45}>
           {previewPane}
         </Panel>
-        <PanelResizeHandle className="w-px cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+        <PanelResizeHandle className="w-[3px] cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
         <Panel
           id="file-preview-tree"
           order={2}

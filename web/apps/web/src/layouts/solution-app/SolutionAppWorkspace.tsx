@@ -144,7 +144,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
             />
           </div>
         </Panel>
-        <PanelResizeHandle className="w-px bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+        <PanelResizeHandle className="w-[3px] bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
 
         {/* Center: Pipeline + Meta + Preview */}
         <Panel defaultSize={55} minSize={30}>
@@ -160,7 +160,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
             </div>
           </div>
         </Panel>
-        <PanelResizeHandle className="w-px bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+        <PanelResizeHandle className="w-[3px] bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
 
         {/* Right: Chat */}
         <Panel defaultSize={30} minSize={20} maxSize={50}>
