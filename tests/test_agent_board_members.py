@@ -122,7 +122,11 @@ def test_member_writes_reject_users_outside_actor_org(tmp_path: Path) -> None:
     assert get_agent_board_store().list_pending_members(session_id) == ["bob"]
 
 
-def test_project_members_and_visibility(tmp_path: Path) -> None:
+def test_project_members_and_visibility(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "true")
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
         _ensure_user(uid)
