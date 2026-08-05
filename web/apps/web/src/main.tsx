@@ -19,6 +19,10 @@ import { App } from "./App"
 import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
+import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
+
+// 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
+registerStaleChunkReload()
 
 // Embed mode: accept backend_url from URL params
 const params = new URLSearchParams(location.search)
