@@ -1315,7 +1315,7 @@ def test_agent_created_project_copies_files_and_switches_same_session(
     )
     engine.session_manager.index.create(
         session_id="s1",
-        intent="可读项目",
+        intent="",
         user_id="u1",
         is_persistent=True,
         solution_id="app-dev",
@@ -1325,11 +1325,16 @@ def test_agent_created_project_copies_files_and_switches_same_session(
     response = client.post(
         "/api/agent-board/projects/from-session",
         headers=headers,
-        json={"session_id": "s1", "path": "/root/projects/readable-project"},
+        json={
+            "session_id": "s1",
+            "path": "/root/projects/readable-project",
+            "name": "可读项目",
+        },
     )
 
     assert response.status_code == 200, response.text
     project = response.json()
+    assert project["name"] == "可读项目"
     assert project["workspace_path"] == "/root/projects/readable-project"
     saved = user_home / "projects" / "readable-project"
     assert (saved / "draft.md").exists()

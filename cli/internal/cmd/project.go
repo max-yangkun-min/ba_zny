@@ -27,7 +27,8 @@ func newProjectCmd() *cobra.Command {
 }
 
 func newProjectCreateCmd() *cobra.Command {
-	return &cobra.Command{
+	var name string
+	command := &cobra.Command{
 		Use:   "create <path>",
 		Short: "在指定路径创建项目，并把当前会话切换到该项目",
 		Long: `在指定路径创建软件工厂项目，并把当前会话的工作目录永久切换到项目目录。
@@ -48,10 +49,14 @@ func newProjectCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			payload := map[string]string{"session_id": sessionID, "path": path}
+			if projectName := strings.TrimSpace(name); projectName != "" {
+				payload["name"] = projectName
+			}
 			var result createdProject
 			if err := cli.Post(
 				"/api/agent-board/projects/from-session",
-				map[string]string{"session_id": sessionID, "path": path},
+				payload,
 				&result,
 			); err != nil {
 				return err
@@ -64,6 +69,8 @@ func newProjectCreateCmd() *cobra.Command {
 			)
 		},
 	}
+	command.Flags().StringVar(&name, "name", "", "项目名称")
+	return command
 }
 
 func renderCreatedProject(data any) string {

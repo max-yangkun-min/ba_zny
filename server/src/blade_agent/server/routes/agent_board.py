@@ -618,6 +618,7 @@ class CreateProjectRequest(BaseModel):
 class CreateProjectFromSessionRequest(BaseModel):
     session_id: str
     path: str
+    name: str = ""
 
 
 class ImportLocalProjectRequest(BaseModel):
@@ -1262,9 +1263,10 @@ async def create_project_from_session(
         pending_members = _valid_member_ids(
             store.take_pending_members(req.session_id), user_id
         )
+        project_name = req.name.strip() or session.intent.strip() or UNNAMED_TITLE
         project = store.create(
             user_id=user_id,
-            name=session.intent.strip() or UNNAMED_TITLE,
+            name=project_name,
             description=session.intent or "",
             workspace_path=normalized_target,
             create_mode="local",
@@ -1276,7 +1278,7 @@ async def create_project_from_session(
             project_id=project.id,
             session_id=req.session_id,
             session_type="conversation",
-            label=session.intent.strip() or UNNAMED_TITLE,
+            label=project_name,
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )

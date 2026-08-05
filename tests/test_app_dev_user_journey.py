@@ -172,8 +172,9 @@ def _index(
     text: str | None = None,
 ) -> int:
     for index, (call_name, arguments, _) in enumerate(calls):
+        value = str(arguments.get(key, "")).replace("\\", "/") if key else ""
         if call_name == name and (
-            key is None or (text is not None and text in str(arguments.get(key, "")))
+            key is None or (text is not None and text in value)
         ):
             return index
     raise AssertionError(f"未找到调用：{name} {key=} {text=}")
@@ -269,6 +270,16 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
         "帮我写一个图书管理系统",
         [
             _read("start-app"),
+            _read("project-management"),
+            _response("Bash", "prepare-project-parent", command="mkdir -p /root/projects"),
+            _response(
+                "Bash",
+                "save-project",
+                command=(
+                    'blade project create /root/projects/library-management '
+                    '--name "图书管理"'
+                ),
+            ),
             _ask("start-choice", "你希望怎样开始？", "快速看效果", "先梳理需求"),
             _read("product-design"),
             _read_reference("product-design", "visual-requirements.md"),
@@ -356,15 +367,7 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
                 file_path="docs/验收报告.md",
                 content=acceptance_report,
             ),
-            _ask("save", "应用已通过验收，要保存为长期项目吗？", "保存", "先不保存"),
-            _read("project-management"),
-            _response("Bash", "prepare-project-parent", command="mkdir -p /root/projects"),
-            _response(
-                "Bash",
-                "save-project",
-                command="blade project create /root/projects/library-management",
-            ),
-            {"role": "assistant", "content": "图书管理应用已保存。"},
+            {"role": "assistant", "content": "图书管理应用已完成并通过验收。"},
         ],
     )
 
@@ -393,7 +396,7 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
     assert all(
         "docs/需求文档.html" in str(arguments.get("command", ""))
         for name, arguments, _ in harness.calls
-        if name == "Bash"
+        if name == "Bash" and "blade ui" in str(arguments.get("command", ""))
     )
     assert "待决定" in (harness.workspace / "docs/需求文档.md").read_text(
         encoding="utf-8"
@@ -417,13 +420,8 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
     assert not (harness.workspace / "app.html").exists()
     harness.answer(confirmation, "确认")
 
-    save = await harness.run()
-    assert save.pause_tool["arguments"]["questions"][0]["question"].startswith(
-        "应用已通过验收"
-    )
-    harness.answer(save, "保存")
     completed = await harness.run()
-    assert completed.output == "图书管理应用已保存。"
+    assert completed.output == "图书管理应用已完成并通过验收。"
 
     calls = harness.calls
     product_design = _index(calls, "Read", "file_path", "/product-design/SKILL.md")
@@ -459,6 +457,7 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
     )
     prepare_project_parent = _index(calls, "Bash", "command", "mkdir -p /root/projects")
     save_project = _index(calls, "Bash", "command", "blade project create")
+    assert project_management < prepare_project_parent < save_project < product_design
     assert product_design < visual_reference < initial_requirements_write
     assert initial_requirements_write < initial_requirements_visual
     assert initial_requirements_visual < show_initial_requirements
@@ -467,10 +466,13 @@ main{max-width:1280px;margin:auto;padding:40px}.card{background:white;padding:24
     assert app < show_app < functional
     assert functional < browser < failed < fixed
     assert fixed < regression < acceptance
-    assert acceptance < project_management < prepare_project_parent < save_project
     assert (
         calls[save_project][1]["command"]
-        == "blade project create /root/projects/library-management"
+        == 'blade project create /root/projects/library-management --name "图书管理"'
+    )
+    assert not any(
+        name == "AskUserQuestion" and "保存" in str(arguments)
+        for name, arguments, _ in calls
     )
     assert any(
         name == "Write" and failed < index < fixed
@@ -494,6 +496,16 @@ async def test_quick_feedback_choice_uses_pocketbase(tmp_path: Path) -> None:
         "帮我做一个客户跟进工具",
         [
             _read("start-app"),
+            _read("project-management"),
+            _response("Bash", "prepare-project-parent", command="mkdir -p /root/projects"),
+            _response(
+                "Bash",
+                "save-project",
+                command=(
+                    'blade project create /root/projects/customer-follow-up '
+                    '--name "客户跟进"'
+                ),
+            ),
             _ask("start-choice", "你希望怎样开始？", "快速看效果", "先梳理需求"),
             _read("pocketbase"),
             _response(
@@ -527,12 +539,13 @@ async def test_quick_feedback_choice_uses_pocketbase(tmp_path: Path) -> None:
 
     calls = harness.calls
     start_choice = _index(calls, "AskUserQuestion")
+    save_project = _index(calls, "Bash", "command", "blade project create")
     direction_choice = _index(
         calls, "AskUserQuestion", "questions", "这个业务方向符合预期吗？"
     )
     show_app = _index(calls, "Bash", "command", "blade ui --url")
     functional_test = _index(calls, "Read", "file_path", "/functional-test/")
-    assert start_choice < _index(
+    assert save_project < start_choice < _index(
         calls, "Read", "file_path", "/pocketbase/SKILL.md"
     )
     assert _index(calls, "Read", "file_path", "/pocketbase/SKILL.md") < _index(

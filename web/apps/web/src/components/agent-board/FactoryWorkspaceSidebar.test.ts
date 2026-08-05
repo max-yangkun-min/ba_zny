@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   canDeleteFactoryProject,
   isFactoryProjectQuery,
+  shouldShowFactoryDrafts,
 } from "./FactoryWorkspaceSidebar"
 
 describe("canDeleteFactoryProject", () => {
@@ -29,5 +30,16 @@ describe("isFactoryProjectQuery", () => {
     expect(isFactoryProjectQuery(["agent-board", "projects"], 42)).toBe(false)
     expect(isFactoryProjectQuery(["agent-board", "sessions", 41], 42)).toBe(false)
     expect(isFactoryProjectQuery(["sessions", "home-sidebar", 42], 42)).toBe(false)
+  })
+})
+
+describe("shouldShowFactoryDrafts", () => {
+  it("草稿数量为 0 时隐藏草稿条目", () => {
+    expect(shouldShowFactoryDrafts(false, 0)).toBe(false)
+  })
+
+  it("展开侧边栏且存在草稿时显示草稿条目", () => {
+    expect(shouldShowFactoryDrafts(false, 1)).toBe(true)
+    expect(shouldShowFactoryDrafts(true, 1)).toBe(false)
   })
 })

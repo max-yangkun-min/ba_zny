@@ -161,6 +161,10 @@ function sessionIsVisible(_session: SidebarSession) {
   return true
 }
 
+export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) {
+  return !collapsed && draftCount > 0
+}
+
 export function FactoryWorkspaceSidebar({
   currentProject,
   currentSessions,
@@ -940,7 +944,7 @@ export function FactoryWorkspaceSidebar({
         </section>
         )}
 
-        {!collapsed && visibleDrafts.length > 0 ? (
+        {shouldShowFactoryDrafts(collapsed, visibleDrafts.length) ? (
           <section aria-labelledby="factory-sidebar-drafts-heading" className="mb-3">
             <button
               type="button"

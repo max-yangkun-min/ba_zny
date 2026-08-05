@@ -33,12 +33,15 @@ func TestProjectCreateUsesCurrentSessionAndReportsWorkspaceChange(t *testing.T) 
 		"project",
 		"create",
 		"/root/projects/invoice-helper",
+		"--name",
+		"发票助手",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotBody["session_id"] != "session-1" ||
-		gotBody["path"] != "/root/projects/invoice-helper" {
+		gotBody["path"] != "/root/projects/invoice-helper" ||
+		gotBody["name"] != "发票助手" {
 		t.Fatalf("body = %#v", gotBody)
 	}
 	if !strings.Contains(out, "当前工作目录已切换为：/root/projects/invoice-helper") ||

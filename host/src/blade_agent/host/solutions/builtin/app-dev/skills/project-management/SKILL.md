@@ -1,7 +1,7 @@
 ---
 name: project-management
 description: >-
-  用户决定把当前成果长期保存为项目，或明确要求维护项目名称、目录、Workspace、Session 关联
+  软件工厂当前会话不属于任何项目，或用户明确要求维护项目名称、目录、Workspace、Session 关联
   和项目说明时使用；不负责看板任务、后台委派、需求访谈或应用实现。
 metadata:
   blade_builtin: false
@@ -9,8 +9,8 @@ metadata:
 
 # 项目维护
 
-把已经可用的成果保存到以业务名称命名的新项目目录，并维护项目自身的稳定信息。保存需要用户
-明确授权；不要因为应用已经完成就自动创建 Project。
+把当前工作保存到以业务名称命名的新项目目录，并维护项目自身的稳定信息。软件工厂当前会话
+不属于任何项目时直接创建，不再询问用户是否保存；已经属于项目时不重复创建。
 
 ## 保存当前成果
 
@@ -21,10 +21,11 @@ metadata:
 4. 保存前停止从当前 Workspace 运行的成果服务。PocketBase 应用要先确认 `pb_migrations`
    可以重建数据结构；需要保留的可重复示例数据写入不含凭据的 seed 脚本。平台保存时会排除
    `.pb` 和 `pb_data`，不得把管理员凭据、运行记录或上传文件复制进项目源码。
-5. 保存成功后从新 Workspace 重启并复验，失败时从原 Workspace 恢复。PocketBase 应用在新
-   Workspace 重新启动实例、应用迁移和安全 seed，不复用原 Workspace 的管理员凭据。
-6. 使用 `blade project create <新项目目录的绝对路径>` 保存成果并关联当前 Session、
-   Workspace 和 Project；不要传当前 Workspace、`.` 或相对路径。
+5. 当前已有可运行成果时，保存成功后从新 Workspace 重启并复验，失败时从原 Workspace 恢复。
+   PocketBase 应用在新 Workspace 重新启动实例、应用迁移和安全 seed，不复用原 Workspace 的管理员凭据。
+6. 使用 `blade project create <新项目目录的绝对路径> --name "<业务名称>"` 保存成果并关联当前
+   Session、Workspace 和 Project；名称必须与第 1 步选择的业务名称一致。不要传当前 Workspace、
+   `.` 或相对路径。
 7. 平台提示当前会话已经属于项目时，不重复创建。
 8. 只有版本管理对当前成果确实有价值且尚未初始化时，才初始化 Git。
 9. 项目根 `AGENTS.md` 只记录稳定的业务边界、启动和测试方式，保持短小；不要写临时进度。

@@ -132,6 +132,7 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "product-design" in start_app
     assert "functional-test" in start_app
     assert "project-management" in start_app
+    assert "不再询问用户是否保存" in start_app
     assert "agent_board" in start_app
     assert "blade task" not in start_app
 
@@ -142,6 +143,7 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "快速路径必须从第一份可操作成果开始接入 PocketBase" in pocketbase
 
     assert "blade project create" in project_management
+    assert '--name "<业务名称>"' in project_management
     assert "禁止原地保存" in project_management
     assert "当前 Workspace 不能作为目标项目路径" in project_management
     assert "Session ID" in project_management
@@ -151,6 +153,7 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "`.pb` 和 `pb_data`" in project_management
     assert "`pb_migrations`" in project_management
     assert "不复用原 Workspace 的管理员凭据" in project_management
+    assert "不属于任何项目时直接创建" in project_management
     assert "原地登记当前成果" not in start_app
     assert "Kanban CLI" in project_management
     assert "不调用" in project_management
@@ -197,6 +200,8 @@ def test_app_dev_keeps_workflow_out_of_role_prompt() -> None:
     assert "FACTORY_TEMPLATES" not in page
     assert "start-app" in prompt
     assert "functional-test" in prompt
+    assert "当前会话不属于任何项目时" in prompt
+    assert "不再询问用户" in prompt
     assert "blade hub template materialize" not in prompt
     assert "blade task" not in prompt
     assert "chrome " not in prompt
