@@ -2,6 +2,7 @@ import { copyToClipboard } from "@/agent"
 import * as Sentry from "@sentry/react"
 import { AlertTriangle, Copy, RefreshCcw } from "lucide-react"
 import { Component, type ErrorInfo, type ReactNode } from "react"
+import { isStaleChunkError, reloadForStaleChunk } from "@/lib/stale-chunk-reload"
 
 interface AppCrashBoundaryProps {
   children: ReactNode
@@ -11,6 +12,9 @@ interface AppCrashBoundaryState {
   componentStack: string
   copied: boolean
   error: Error | null
+  // 命中「旧标签页拉不到新 chunk」时先置为 true 渲染空白，等待自动刷新；
+  // 若刷新被防抖跳过（真正持续的错误），再回退为 false 展示崩溃页。
+  reloading: boolean
 }
 
 function buildErrorSummary(error: Error, componentStack: string) {
@@ -38,6 +42,7 @@ export class AppCrashBoundary extends Component<
     componentStack: "",
     copied: false,
     error: null,
+    reloading: false,
   }
 
   static getDerivedStateFromError(error: Error): AppCrashBoundaryState {
@@ -45,11 +50,23 @@ export class AppCrashBoundary extends Component<
       componentStack: "",
       copied: false,
       error,
+      reloading: isStaleChunkError(error),
     }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     const componentStack = info.componentStack ?? ""
+
+    // 发版后旧标签页拉不到新 chunk：静默刷新一次恢复，不上报、不展示崩溃页。
+    // 仅当刷新被防抖跳过（说明是持续错误而非发版）时才回退到崩溃页。
+    if (isStaleChunkError(error)) {
+      if (reloadForStaleChunk()) {
+        return
+      }
+      this.setState({ componentStack, reloading: false })
+      return
+    }
+
     Sentry.captureException(error, {
       extra: {
         componentStack,
@@ -87,11 +104,16 @@ export class AppCrashBoundary extends Component<
 
   render() {
     const { children } = this.props
-    const { componentStack, copied, error } = this.state
+    const { componentStack, copied, error, reloading } = this.state
     const componentName = getCrashComponentName(componentStack)
 
     if (!error) {
       return children
+    }
+
+    // 等待自动刷新期间渲染空白，避免崩溃页一闪而过
+    if (reloading) {
+      return null
     }
 
     return (
