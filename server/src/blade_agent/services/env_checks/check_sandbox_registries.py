@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 from blade_agent.host.llm.config import EngineConfig
+from blade_agent.host.network_env import NetworkEnv
 
 from ._common import CheckResult, new_client
 
 
-async def run(config: EngineConfig) -> CheckResult:
+async def run(
+    config: EngineConfig,
+    *,
+    network_env: NetworkEnv = NetworkEnv.OFFLINE,
+) -> CheckResult:
     pip_url = config.sandbox_pip_index_url
     npm_url = config.sandbox_npm_config_registry
     check_config: dict[str, object] = {
         "SANDBOX_PIP_INDEX_URL": pip_url or "",
         "SANDBOX_NPM_CONFIG_REGISTRY": npm_url or "",
     }
+    if network_env != NetworkEnv.OFFLINE:
+        return (
+            "skip",
+            f"{network_env.value} 在线环境使用平台自动包源，已忽略自定义包源",
+            check_config,
+            "",
+        )
     if not pip_url and not npm_url:
         return ("skip", "未配置自定义包源，跳过检查", check_config, "")
 

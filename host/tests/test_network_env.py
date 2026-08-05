@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from blade_agent.host.network_env import NetworkEnv, probe_network, resolve_registry
+from blade_agent.host.network_env import (
+    NetworkEnv,
+    NetworkEnvMonitor,
+    probe_network,
+    resolve_registry,
+)
 
 
 @pytest.mark.asyncio
@@ -58,11 +63,51 @@ def test_resolve_registry_offline_empty() -> None:
     assert npm == ""
 
 
-def test_resolve_registry_configured_takes_precedence() -> None:
+@pytest.mark.parametrize("network_env", [NetworkEnv.CHINA, NetworkEnv.INTERNATIONAL])
+def test_resolve_registry_online_ignores_configured_values(
+    network_env: NetworkEnv,
+) -> None:
     pip, npm = resolve_registry(
         configured_pip="http://custom/pypi",
         configured_npm="http://custom/npm",
-        network_env=NetworkEnv.CHINA,
+        network_env=network_env,
     )
-    assert pip == "http://custom/pypi"
-    assert npm == "http://custom/npm"
+    assert "custom" not in pip
+    assert "custom" not in npm
+
+
+def test_resolve_registry_offline_uses_configured_values() -> None:
+    assert resolve_registry(
+        configured_pip="http://custom/pypi",
+        configured_npm="http://custom/npm",
+        network_env=NetworkEnv.OFFLINE,
+    ) == ("http://custom/pypi", "http://custom/npm")
+
+
+def test_network_monitor_startup_snapshot_falls_back_to_offline_before_start() -> None:
+    assert NetworkEnvMonitor().startup == NetworkEnv.OFFLINE
+
+
+@pytest.mark.asyncio
+async def test_network_monitor_startup_snapshot_does_not_follow_current() -> None:
+    monitor = NetworkEnvMonitor()
+    with (
+        patch(
+            "blade_agent.host.network_env.probe_network",
+            new_callable=AsyncMock,
+            return_value=NetworkEnv.CHINA,
+        ),
+        patch(
+            "blade_agent.host.network_env.probe_services",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+    ):
+        await monitor.start()
+    try:
+        assert monitor.startup == NetworkEnv.CHINA
+        monitor._env = NetworkEnv.INTERNATIONAL
+        assert monitor.current == NetworkEnv.INTERNATIONAL
+        assert monitor.startup == NetworkEnv.CHINA
+    finally:
+        monitor.stop()

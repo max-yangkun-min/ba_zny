@@ -564,6 +564,9 @@ def create_app(
         except Exception:
             logger.warning("startup PAT ensure failed (non-fatal)", exc_info=True)
         mark_lifespan_stage("pat_ensure")
+        # Recovery jobs may execute sandbox commands immediately. Establish the
+        # process-wide registry snapshot before any background task can run.
+        await engine._network_monitor.start()
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
@@ -584,7 +587,6 @@ def create_app(
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
-        await engine._network_monitor.start()
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
         payload_cleanup_task = asyncio.create_task(

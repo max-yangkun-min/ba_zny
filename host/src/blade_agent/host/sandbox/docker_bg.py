@@ -28,6 +28,7 @@ from ..container_paths import WORKSPACE_PARENT_PATH
 from ..execution import bg_state as bg
 from ..execution.bg_state import Probe
 from .docker_runtime import CurrentContainerMount, remap_to_host_from_env, resolve_mount_source
+from .docker_utils import merge_package_registry_env
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -340,9 +341,12 @@ class DockerBackgroundMixin:
                 # we verify is exactly the pgid we later signal.
                 cmd=["setsid", BG_WRAPPER_CONTAINER_PATH, bg_id, run_nonce, cwd],
                 environment={
-                    **(dict(env) if env else {}),
+                    **merge_package_registry_env(
+                        getattr(self, "_config", None),
+                        dict(env) if env else None,
+                    ),
                     "BLADE_BG_ROOT": self._background_container_root(),
-                    },
+                },
                 workdir=self.CONTAINER_SESSION_DIR,
             )
             exec_id = resp["Id"] if isinstance(resp, dict) else resp

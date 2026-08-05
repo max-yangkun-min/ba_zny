@@ -400,7 +400,7 @@ def init_deps(
         deploy_manager=DeployManager(
             image=config.sandbox_image,
             config=build_sandbox_config(config),
-            network_env_getter=lambda: engine._network_monitor.current,
+            network_env_getter=lambda: engine._network_monitor.startup,
         ),
         blade_os_client=BladeOsClient(),
     )

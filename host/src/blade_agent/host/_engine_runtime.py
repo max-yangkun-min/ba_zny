@@ -217,7 +217,11 @@ class EngineRuntimeMixin:
                     session_id=".warmup",
                     config=build_sandbox_config(
                         self._config,
-                        network_env=self._network_monitor.current,
+                        network_env=getattr(
+                            self._network_monitor,
+                            "startup",
+                            self._network_monitor.current,
+                        ),
                     ),
                     user_id=user_id,
                     git_user_name=self._resolve_git_user_name(user_id),
@@ -409,7 +413,12 @@ class EngineRuntimeMixin:
             event_handler=self._event_handler,
             session_id=session_id,
             config=build_sandbox_config(
-                self._config, network_env=self._network_monitor.current
+                self._config,
+                network_env=getattr(
+                    self._network_monitor,
+                    "startup",
+                    self._network_monitor.current,
+                ),
             ),
             user_id=session.user_id if session is not None else None,
             git_user_name=(

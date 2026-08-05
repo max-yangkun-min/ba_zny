@@ -115,15 +115,12 @@ def resolve_registry(
 ) -> tuple[str, str]:
     """Return (pip_index_url, npm_config_registry).
 
-    Uses configured values when present; falls back to defaults based on
-    network environment.  Offline → empty strings (let container-local
-    config take effect).
+    Online environments use the built-in regional registries.  Configured
+    values are reserved for offline deployments that provide a local mirror.
     """
-    default_pip, default_npm = _DEFAULT_REGISTRIES.get(network_env, ("", ""))
-    return (
-        configured_pip or default_pip,
-        configured_npm or default_npm,
-    )
+    if network_env == NetworkEnv.OFFLINE:
+        return configured_pip, configured_npm
+    return _DEFAULT_REGISTRIES[network_env]
 
 
 class NetworkEnvMonitor:
@@ -131,6 +128,7 @@ class NetworkEnvMonitor:
 
     def __init__(self, *, on_change: Callable[[NetworkEnv], None] | None = None) -> None:
         self._env = NetworkEnv.OFFLINE
+        self._startup_env: NetworkEnv | None = None
         self._services: list[ServiceInfo] = []
         self._on_change = on_change
         self._task: asyncio.Task[None] | None = None
@@ -140,11 +138,18 @@ class NetworkEnvMonitor:
         return self._env
 
     @property
+    def startup(self) -> NetworkEnv:
+        """Return the process-wide snapshot, or the offline fallback before start."""
+        return self._startup_env or NetworkEnv.OFFLINE
+
+    @property
     def services(self) -> list[ServiceInfo]:
         return self._services
 
     async def start(self) -> None:
         self._env = await probe_network()
+        if self._startup_env is None:
+            self._startup_env = self._env
         self._services = await probe_services()
         self._task = asyncio.create_task(self._loop())
 

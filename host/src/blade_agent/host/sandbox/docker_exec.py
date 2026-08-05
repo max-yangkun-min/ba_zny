@@ -29,7 +29,12 @@ from .docker_bg import (
     HEARTBEAT_FILE,
     FG_WRAPPER_CONTAINER_PATH,
 )
-from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
+from .docker_utils import (
+    close_docker_stream,
+    merge_package_registry_env,
+    shell_quote,
+    unwrap_exec_id,
+)
 from .protocol import SandboxExecChunk
 
 if TYPE_CHECKING:
@@ -188,11 +193,15 @@ class DockerExecMixin:
             daemon = await daemon_getter()
             if daemon is not None:
                 try:
+                    exec_env = merge_package_registry_env(
+                        getattr(self, "_config", None),
+                        dict(env) if env else None,
+                    )
                     result = await daemon.execute_command(
                         command,
                         cwd=cwd,
                         timeout=timeout,
-                        env=dict(env) if env else None,
+                        env=exec_env or None,
                     )
                     return ExecuteResult(
                         output=str(result.get("output") or ""),
@@ -496,7 +505,10 @@ class DockerExecMixin:
             execution.control_prefix.decode(),
         ]
         exec_env = {
-            **(dict(env) if env else {}),
+            **merge_package_registry_env(
+                getattr(self, "_config", None),
+                dict(env) if env else None,
+            ),
             "BLADE_BG_ROOT": self._background_container_root(),
         }
 

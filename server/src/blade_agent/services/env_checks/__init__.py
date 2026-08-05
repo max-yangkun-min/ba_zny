@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from blade_agent.host.llm.config import EngineConfig
+from blade_agent.host.network_env import NetworkEnv
 
 from ._common import CheckResult
 from . import (
@@ -50,7 +51,10 @@ CHECK_ORDER = [
 CheckRunner = Callable[[EngineConfig], Awaitable[CheckResult]]
 
 
-def make_runners() -> dict[str, CheckRunner]:
+def make_runners(
+    *,
+    network_env: NetworkEnv = NetworkEnv.OFFLINE,
+) -> dict[str, CheckRunner]:
     """返回 check_id → runner 映射。"""
     return {
         "model_api": check_model_api.run,
@@ -60,5 +64,8 @@ def make_runners() -> dict[str, CheckRunner]:
         "image_mode": check_image_mode.run,
         "context_window": check_context_window.run,
         "sandbox_image": check_sandbox_image.run,
-        "sandbox_registries": check_sandbox_registries.run,
+        "sandbox_registries": lambda config: check_sandbox_registries.run(
+            config,
+            network_env=network_env,
+        ),
     }

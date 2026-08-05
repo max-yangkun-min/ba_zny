@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.host.execution.bg_state import Probe
-from blade_agent.host.sandbox.docker import DockerSandboxProvider
+from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
 from blade_agent.host.sandbox.docker_bg import (
     BG_WRAPPER_CONTAINER_PATH,
     read_last_active,
@@ -25,6 +25,10 @@ async def test_background_exec_uses_current_session_workdir(
         root=workspace,
         image="blade-sandbox:default",
         session_id="session-bg-workdir",
+        config=SandboxConfig(
+            pip_index_url="https://pypi.example.com/simple",
+            npm_config_registry="https://npm.example.com/",
+        ),
     )
     exec_create_calls: list[dict] = []
     exec_start_calls: list[dict] = []
@@ -62,6 +66,12 @@ async def test_background_exec_uses_current_session_workdir(
         NONCE,
         ".",
     ]
+    assert exec_create_calls[0]["environment"]["PIP_INDEX_URL"] == (
+        "https://pypi.example.com/simple"
+    )
+    assert exec_create_calls[0]["environment"]["NPM_CONFIG_REGISTRY"] == (
+        "https://npm.example.com/"
+    )
     # Detached: the host keeps no stream and no reader thread.
     assert exec_start_calls[0]["detach"] is True
 

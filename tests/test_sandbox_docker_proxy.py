@@ -5,7 +5,11 @@ import pytest
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
-from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
+from blade_agent.host.network_env import NetworkEnv
+from blade_agent.host.sandbox.docker_utils import (
+    merge_package_registry_env,
+    rewrite_loopback_proxy,
+)
 
 
 @pytest.mark.parametrize(
@@ -74,16 +78,60 @@ def test_collect_env_injects_configured_registries(tmp_path) -> None:
     assert env["PIP_TRUSTED_HOST"] == "mirror.example.com"
     assert env["NPM_CONFIG_REGISTRY"] == "http://mirror.example.com/npm/"
 
+
+def test_collect_env_keeps_tls_verification_for_https_pip_registry(tmp_path) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        session_id="s1",
+        config=SandboxConfig(
+            pip_index_url="https://mirror.example.com/pypi/simple",
+        ),
+    )
+
+    env = provider._collect_env()
+
+    assert env["PIP_INDEX_URL"] == "https://mirror.example.com/pypi/simple"
+    assert "PIP_TRUSTED_HOST" not in env
+
+
+def test_merge_package_registry_env_preserves_caller_override() -> None:
+    config = SandboxConfig(
+        pip_index_url="https://mirror.example.com/pypi/simple",
+        npm_config_registry="https://mirror.example.com/npm/",
+    )
+
+    env = merge_package_registry_env(
+        config,
+        {"NPM_CONFIG_REGISTRY": "https://caller.example.com/npm/"},
+    )
+
+    assert env["PIP_INDEX_URL"] == "https://mirror.example.com/pypi/simple"
+    assert env["PIP_TRUSTED_HOST"] == ""
+    assert env["NPM_CONFIG_REGISTRY"] == "https://caller.example.com/npm/"
+
+
 def test_engine_config_passes_configured_registries_to_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SANDBOX_PIP_INDEX_URL", "http://mirror.example.com/pypi/simple")
     monkeypatch.setenv("SANDBOX_NPM_CONFIG_REGISTRY", "http://mirror.example.com/npm/")
 
-    config = build_sandbox_config(EngineConfig())
+    config = build_sandbox_config(EngineConfig(), network_env=NetworkEnv.OFFLINE)
 
     assert config.pip_index_url == "http://mirror.example.com/pypi/simple"
     assert config.npm_config_registry == "http://mirror.example.com/npm/"
+
+
+def test_engine_config_uses_regional_registries_when_online(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SANDBOX_PIP_INDEX_URL", "http://internal/pypi/simple")
+    monkeypatch.setenv("SANDBOX_NPM_CONFIG_REGISTRY", "http://internal/npm/")
+
+    config = build_sandbox_config(EngineConfig(), network_env=NetworkEnv.CHINA)
+
+    assert "tsinghua" in config.pip_index_url
+    assert "npmmirror" in config.npm_config_registry
 
 
 def test_default_sandbox_pids_limit_supports_fullstack_workloads() -> None:

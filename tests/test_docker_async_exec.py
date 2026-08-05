@@ -222,9 +222,14 @@ async def test_async_exec_keeps_persisting_heartbeat(
 ) -> None:
     heartbeat_ready = asyncio.Event()
     heartbeat_count = 0
+    created_env: dict[str, str] = {}
 
     class Provider(docker_exec_module.DockerExecMixin):
         _bg_logs_root = tmp_path
+        _config = SimpleNamespace(
+            pip_index_url="https://pypi.example.com/simple",
+            npm_config_registry="https://npm.example.com/",
+        )
 
         async def _persist_heartbeat(self, _container: object) -> None:
             nonlocal heartbeat_count
@@ -239,7 +244,8 @@ async def test_async_exec_keeps_persisting_heartbeat(
         async def __aexit__(self, *_args: object) -> None:
             return None
 
-        async def create(self, *_args: object, **_kwargs: object) -> None:
+        async def create(self, *_args: object, **kwargs: object) -> None:
+            created_env.update(kwargs["env"])
             return None
 
         async def stream(self):
@@ -265,6 +271,8 @@ async def test_async_exec_keeps_persisting_heartbeat(
     ]
 
     assert heartbeat_count >= 2
+    assert created_env["PIP_INDEX_URL"] == "https://pypi.example.com/simple"
+    assert created_env["NPM_CONFIG_REGISTRY"] == "https://npm.example.com/"
     assert chunks[-1].kind == "end"
 
 
@@ -813,6 +821,10 @@ async def test_streaming_command_prefers_sandbox_daemon() -> None:
 
     class Provider(docker_exec_module.DockerExecMixin):
         CONTAINER_SESSION_DIR = "/root/文档/paseo"
+        _config = SimpleNamespace(
+            pip_index_url="https://pypi.example.com/simple",
+            npm_config_registry="https://npm.example.com/",
+        )
 
         async def _maybe_get_daemon_client(self) -> FakeDaemon:
             return FakeDaemon()
@@ -826,6 +838,7 @@ async def test_streaming_command_prefers_sandbox_daemon() -> None:
             "pwd",
             cwd="/root/文档/paseo",
             timeout=5,
+            env={"NPM_CONFIG_REGISTRY": "https://caller.example.com/"},
         )
     ]
 
@@ -834,7 +847,11 @@ async def test_streaming_command_prefers_sandbox_daemon() -> None:
             "command": "pwd",
             "cwd": "/root/文档/paseo",
             "timeout": 5,
-            "env": None,
+            "env": {
+                "PIP_INDEX_URL": "https://pypi.example.com/simple",
+                "PIP_TRUSTED_HOST": "",
+                "NPM_CONFIG_REGISTRY": "https://caller.example.com/",
+            },
         }
     ]
     assert [(chunk.kind, chunk.data, chunk.exit_code) for chunk in chunks] == [

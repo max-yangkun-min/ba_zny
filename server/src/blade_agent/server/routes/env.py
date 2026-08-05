@@ -17,6 +17,7 @@ from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings
 
 from blade_agent.host.llm.config import EngineConfig
+from blade_agent.host.network_env import NetworkEnv
 from blade_agent.services.env_checks import CHECK_ORDER, CHECK_SPECS, make_runners
 from blade_agent.services.env_checks import check_context_window
 
@@ -185,11 +186,15 @@ def _update(
     return _sse(payload)
 
 
-async def _run_checks(cfg: EngineConfig) -> AsyncIterator[str]:
+async def _run_checks(
+    cfg: EngineConfig,
+    *,
+    network_env: NetworkEnv = NetworkEnv.OFFLINE,
+) -> AsyncIterator[str]:
     """执行环境检查：模型项串行，其他项并行，结果按完成顺序返回。"""
     yield _build_init_event()
 
-    runners = make_runners()
+    runners = make_runners(network_env=network_env)
 
     serial_check_ids = [
         check_id
@@ -293,7 +298,7 @@ async def check_env() -> StreamingResponse:
     engine = get_engine()
     cfg: EngineConfig = engine._config
     return StreamingResponse(
-        _run_checks(cfg),
+        _run_checks(cfg, network_env=engine._network_monitor.startup),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -312,7 +317,7 @@ async def recheck_single(check_id: str) -> dict | StreamingResponse:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    runners = make_runners()
+    runners = make_runners(network_env=engine._network_monitor.startup)
     runner = runners.get(check_id)
     if runner is None:
         return {"id": check_id, "status": "fail", "message": f"未知检查项: {check_id}"}

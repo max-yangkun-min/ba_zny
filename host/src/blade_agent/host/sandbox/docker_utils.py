@@ -26,11 +26,33 @@ def apply_package_registry_env(
 
     if pip_index_url:
         env["PIP_INDEX_URL"] = pip_index_url
-        host = urlparse(pip_index_url).hostname
-        if host:
+        parsed = urlparse(pip_index_url)
+        host = parsed.hostname
+        if parsed.scheme == "http" and host:
             env["PIP_TRUSTED_HOST"] = host
     if npm_config_registry:
         env["NPM_CONFIG_REGISTRY"] = npm_config_registry
+
+
+def merge_package_registry_env(
+    config: Any | None,
+    env: dict[str, str] | None,
+) -> dict[str, str]:
+    """Add the provider's registry defaults while preserving caller overrides."""
+    merged: dict[str, str] = {}
+    if config is not None:
+        pip_index_url = getattr(config, "pip_index_url", "")
+        apply_package_registry_env(
+            merged,
+            pip_index_url=pip_index_url,
+            npm_config_registry=getattr(config, "npm_config_registry", ""),
+        )
+        # Docker exec inherits variables baked into an existing container.
+        # Explicitly clear the legacy trusted-host override for HTTPS sources.
+        if pip_index_url:
+            merged.setdefault("PIP_TRUSTED_HOST", "")
+    merged.update(env or {})
+    return merged
 
 
 def rewrite_loopback_proxy(value: str) -> str:

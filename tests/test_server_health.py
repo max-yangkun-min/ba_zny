@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from blade_agent.host.engine import Engine
+from blade_agent.host.network_env import NetworkEnv, NetworkEnvMonitor
 from blade_agent.server import app as app_module
 from blade_agent.server.app import create_app
 
@@ -90,3 +91,29 @@ def test_lifespan_runs_periodic_sandbox_orphan_reaper(
         time.sleep(0.05)
 
     assert mock_reap.await_count == call_count_after_shutdown
+
+
+def test_lifespan_initializes_network_before_agent_board_recovery(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    order: list[str] = []
+
+    async def fake_network_start(monitor: NetworkEnvMonitor) -> None:
+        monitor._env = NetworkEnv.CHINA
+        monitor._startup_env = NetworkEnv.CHINA
+        order.append("network")
+
+    async def fake_recovery() -> None:
+        order.append("recovery")
+
+    monkeypatch.setattr(NetworkEnvMonitor, "start", fake_network_start)
+    monkeypatch.setattr(app_module, "_run_startup_agent_board_recovery", fake_recovery)
+
+    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
+        with _make_client(tmp_path):
+            deadline = time.monotonic() + 1.0
+            while "recovery" not in order and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+    assert order[:2] == ["network", "recovery"]
