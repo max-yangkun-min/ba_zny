@@ -99,8 +99,8 @@ export async function loginWithPopup(
   authorizeUrl.searchParams.set("state", state)
 
   const popup = window.open(
-    authorizeUrl.toString(),
-    "blade-sdk-login",
+    "about:blank",
+    `blade-sdk-login-${state}`,
     `popup=yes,width=${width},height=${height},left=${left},top=${top}`,
   )
   if (!popup) {
@@ -128,6 +128,7 @@ export async function loginWithPopup(
     const onMessage = (event: MessageEvent) => {
       // 回调页部署在后端域名下，只信任来自后端 origin、且 state 匹配的消息
       if (event.origin !== expectedOrigin) return
+      if (event.source !== popup) return
       if (!isAuthCallbackMessage(event.data)) return
       if (event.data.state !== state) return
       const message = event.data
@@ -178,5 +179,7 @@ export async function loginWithPopup(
     }, timeoutMs)
 
     window.addEventListener("message", onMessage)
+    // 先装监听器再导航，避免本地/沙盒自动授权过快返回时丢失回调消息。
+    popup.location.replace(authorizeUrl.toString())
   })
 }

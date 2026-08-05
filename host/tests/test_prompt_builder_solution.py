@@ -34,6 +34,14 @@ def test_child_agent_prefers_pnpm() -> None:
     assert "才尝试 `npm`" in DEFAULT_CHILD_AGENT_BASE_PROMPT
 
 
+def test_platform_prompt_honors_role_or_skill_declared_parallelism() -> None:
+    assert "Role 或 Skill 声明的必要并行优先" in DEFAULT_BASE_PROMPT
+    assert "就属于“必要”场景" in DEFAULT_BASE_PROMPT
+    assert "按其中的适用条件和工作流执行" in DEFAULT_BASE_PROMPT
+    assert "软件工厂完整应用开发" not in DEFAULT_BASE_PROMPT
+    assert "紧接着必须读取 `agent_board`" not in DEFAULT_BASE_PROMPT
+
+
 def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> None:
     solution = Solution(
         manifest_id="default",

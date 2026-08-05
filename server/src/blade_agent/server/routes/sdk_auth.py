@@ -9,15 +9,19 @@ from html import escape
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from blade_agent.host.db import get_host_id
+from blade_agent.server.api_keys import KEY_V3_PREFIX
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
     ensure_user_pat,
+    get_agent_board_store,
     get_api_key_store,
     get_sdk_authorization_store,
+    get_session_access_host_store,
     get_user_db,
 )
 from blade_agent.server.sdk_authorization import (
@@ -34,10 +38,16 @@ _MAX_ORIGIN_LENGTH = 2048
 _MIN_STATE_LENGTH = 16
 _MAX_STATE_LENGTH = 512
 _SANDBOX_AUTH_STORAGE_KEY = "blade-sandbox-auth-token"
+_SANDBOX_AUTO_AUTHORIZE_HEADER = "x-blade-sandbox-auto-authorize"
 
 
 class SdkTokenRequest(BaseModel):
     code: str = Field(min_length=16, max_length=512)
+    state: str = Field(min_length=_MIN_STATE_LENGTH, max_length=_MAX_STATE_LENGTH)
+    client_origin: str = Field(min_length=1, max_length=_MAX_ORIGIN_LENGTH)
+
+
+class SdkAutoAuthorizeRequest(BaseModel):
     state: str = Field(min_length=_MIN_STATE_LENGTH, max_length=_MAX_STATE_LENGTH)
     client_origin: str = Field(min_length=1, max_length=_MAX_ORIGIN_LENGTH)
 
@@ -120,6 +130,93 @@ def _sdk_token_for(auth: AuthenticatedUser) -> str:
     )
 
 
+def _authorization_payload(
+    *, state: str, status_value: str, code: str | None = None, error: str | None = None
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "type": _MESSAGE_TYPE,
+        "version": _MESSAGE_VERSION,
+        "status": status_value,
+        "state": state,
+    }
+    if code:
+        payload["code"] = code
+    if error:
+        payload["error"] = error
+    return payload
+
+
+def _request_uses_v3_pat(request: Request, auth: AuthenticatedUser) -> bool:
+    api_key_user = getattr(request.state, "api_key_user", None)
+    api_key_token = getattr(request.state, "api_key_token", "")
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, bearer = authorization.partition(" ")
+    return bool(
+        api_key_user is not None
+        and api_key_user.id == auth.user_id
+        and isinstance(api_key_token, str)
+        and api_key_token.startswith(KEY_V3_PREFIX)
+        and separator
+        and scheme.lower() == "bearer"
+        and bearer == api_key_token
+    )
+
+
+def _lease_session_ids(scope_kind: str, scope_id: str, user_id: str) -> list[str]:
+    store = get_agent_board_store()
+    if scope_kind == "session":
+        return [scope_id]
+    if scope_kind != "project":
+        return []
+    try:
+        project_id = int(scope_id)
+    except ValueError:
+        return []
+    if store.get_for_user(project_id, user_id) is None:
+        return []
+    return [item.session_id for item in store.list_sessions(project_id)]
+
+
+def _hostname_for_comparison(hostname: str) -> str:
+    """Compare stored and URL hosts independent of IPv6 literal brackets."""
+    normalized = hostname.lower()
+    if normalized.startswith("[") and normalized.endswith("]"):
+        return normalized[1:-1]
+    return normalized
+
+
+def _is_registered_sandbox_preview_origin(*, user_id: str, client_origin: str) -> bool:
+    """Bind silent SDK authorization to a currently registered user preview."""
+    if client_origin == OPAQUE_CLIENT_ORIGIN:
+        return False
+    parsed = urlsplit(client_origin)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None or port <= 1023 or parsed.hostname is None:
+        return False
+
+    hostname = _hostname_for_comparison(parsed.hostname)
+    leases = get_agent_board_store().list_port_leases(
+        host_id=get_host_id(), runtime_user_id=user_id
+    )
+    access_hosts = get_session_access_host_store()
+    for lease in leases:
+        if lease.host_port != port or lease.preview_path is None:
+            continue
+        for session_id in _lease_session_ids(lease.scope_kind, lease.scope_id, user_id):
+            access_host = access_hosts.get(session_id)
+            if access_host is None:
+                continue
+            if (
+                access_host.scheme == parsed.scheme
+                and _hostname_for_comparison(access_host.host) == hostname
+            ):
+                return True
+    return False
+
+
 async def _current_auth_or_login_redirect(
     request: Request,
 ) -> AuthenticatedUser | HTMLResponse:
@@ -156,6 +253,7 @@ def _login_redirect_page() -> HTMLResponse:
   <p>正在前往 Blade Agent 登录页面…</p>
   <a id="continue-login" href="../login">继续登录</a>
   <script nonce="{nonce}">
+    (() => {{
     const pageNonce = document.currentScript.nonce;
     const continueToLogin = () => {{
       const loginUrl = new URL("../login", window.location.href);
@@ -174,7 +272,11 @@ def _login_redirect_page() -> HTMLResponse:
     if (!sandboxToken) {{
       continueToLogin();
     }} else {{
-      fetch(window.location.href, {{
+      const authorizeUrl = new URL(window.location.href);
+      const clientOrigin = authorizeUrl.searchParams.get("client_origin") || "";
+      const state = authorizeUrl.searchParams.get("state") || "";
+      const autoUrl = new URL(`${{authorizeUrl.pathname}}/auto`, authorizeUrl);
+      const showManualAuthorization = () => fetch(authorizeUrl, {{
         credentials: "omit",
         headers: {{ Authorization: `Bearer ${{sandboxToken}}` }},
       }})
@@ -187,7 +289,27 @@ def _login_redirect_page() -> HTMLResponse:
           try {{ window.localStorage.removeItem({storage_key_json}); }} catch {{}}
           continueToLogin();
         }});
+      fetch(autoUrl, {{
+        method: "POST",
+        credentials: "omit",
+        headers: {{
+          Authorization: `Bearer ${{sandboxToken}}`,
+          "Content-Type": "application/json",
+          "X-Blade-Sandbox-Auto-Authorize": "1",
+        }},
+        body: JSON.stringify({{ client_origin: clientOrigin, state }}),
+      }})
+        .then((response) => {{
+          if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
+          return response.json();
+        }})
+        .then((payload) => {{
+          if (window.opener) window.opener.postMessage(payload, clientOrigin);
+          window.setTimeout(() => window.close(), 350);
+        }})
+        .catch(showManualAuthorization);
     }}
+    }})();
   </script>
 </body>
 </html>""",
@@ -204,6 +326,10 @@ def _authorization_page(
 ) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     storage_key_json = json.dumps(_SANDBOX_AUTH_STORAGE_KEY)
+    client_origin_json = json.dumps(client_origin, ensure_ascii=True).replace(
+        "<", "\\u003c"
+    )
+    state_json = json.dumps(state, ensure_ascii=True).replace("<", "\\u003c")
     return _html_response(
         f"""<!doctype html>
 <html lang="zh-CN">
@@ -256,19 +382,26 @@ def _authorization_page(
     </form>
   </main>
   <script nonce="{nonce}">
+    (() => {{
     const pageNonce = document.currentScript.nonce;
+    const replaceDocument = (html) => {{
+      const rewritten = html.replace(/nonce="[^"]*"/g, `nonce="${{pageNonce}}"`);
+      document.open();
+      document.write(rewritten);
+      document.close();
+    }};
     document.querySelector(".primary").focus();
+    const form = document.querySelector("form");
     let sandboxToken = "";
     try {{ sandboxToken = window.localStorage.getItem({storage_key_json}) || ""; }} catch {{}}
     if (sandboxToken) {{
-      document.querySelector("form").addEventListener("submit", async (event) => {{
+      form.addEventListener("submit", async (event) => {{
         event.preventDefault();
-        const form = event.currentTarget;
-        const body = new FormData(form);
         const submitter = event.submitter;
-        if (submitter && submitter.name) body.set(submitter.name, submitter.value);
+        const body = new FormData(form);
+        if (submitter?.name) body.set(submitter.name, submitter.value);
         try {{
-          const response = await fetch(form.action || window.location.href, {{
+          const response = await fetch(window.location.href, {{
             method: "POST",
             credentials: "omit",
             headers: {{ Authorization: `Bearer ${{sandboxToken}}` }},
@@ -280,16 +413,35 @@ def _authorization_page(
             }}
             throw new Error(`HTTP ${{response.status}}`);
           }}
-          const html = await response.text();
-          const rewritten = html.replace(/nonce="[^"]*"/g, `nonce="${{pageNonce}}"`);
-          document.open();
-          document.write(rewritten);
-          document.close();
+          replaceDocument(await response.text());
         }} catch {{
           window.location.reload();
         }}
       }});
+      const clientOrigin = {client_origin_json};
+      const state = {state_json};
+      const autoUrl = new URL(`${{window.location.pathname}}/auto`, window.location.href);
+      fetch(autoUrl, {{
+        method: "POST",
+        credentials: "omit",
+        headers: {{
+          Authorization: `Bearer ${{sandboxToken}}`,
+          "Content-Type": "application/json",
+          "X-Blade-Sandbox-Auto-Authorize": "1",
+        }},
+        body: JSON.stringify({{ client_origin: clientOrigin, state }}),
+      }})
+        .then((response) => {{
+          if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
+          return response.json();
+        }})
+        .then((payload) => {{
+          if (window.opener) window.opener.postMessage(payload, clientOrigin);
+          window.setTimeout(() => window.close(), 350);
+        }})
+        .catch(() => {{}});
     }}
+    }})();
   </script>
 </body>
 </html>""",
@@ -306,16 +458,9 @@ def _completion_page(
     error: str | None = None,
 ) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
-    payload: dict[str, object] = {
-        "type": _MESSAGE_TYPE,
-        "version": _MESSAGE_VERSION,
-        "status": status_value,
-        "state": state,
-    }
-    if code:
-        payload["code"] = code
-    if error:
-        payload["error"] = error
+    payload = _authorization_payload(
+        state=state, status_value=status_value, code=code, error=error
+    )
     payload_json = json.dumps(payload, ensure_ascii=True).replace("<", "\\u003c")
     # opaque origin（file:// 本地页面）无法定向投递，只能 "*" 发给 opener；
     # 投递物是一次性 code 而非 PAT，风险评估见 OPAQUE_CLIENT_ORIGIN 注释
@@ -379,6 +524,41 @@ async def authorize_sdk(
         state=checked_state,
         confirmation_token=confirmation_token,
         user_label=_display_name(auth_or_redirect),
+    )
+
+
+@router.post("/authorize/auto", response_model=None)
+async def auto_authorize_sdk(
+    request: Request, body: SdkAutoAuthorizeRequest
+) -> JSONResponse:
+    normalized_origin = _normalize_client_origin(body.client_origin)
+    checked_state = _validate_state(body.state)
+    auth = await authenticate_request(request, allow_query_token=False)
+    if (
+        request.headers.get(_SANDBOX_AUTO_AUTHORIZE_HEADER) != "1"
+        or not _request_uses_v3_pat(request, auth)
+        or not _is_registered_sandbox_preview_origin(
+            user_id=auth.user_id, client_origin=normalized_origin
+        )
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "sandbox_auto_authorization_not_allowed"
+        )
+    _sdk_token_for(auth)
+    code = get_sdk_authorization_store().create(
+        kind=AUTHORIZATION_CODE_KIND,
+        user_id=auth.user_id,
+        client_origin=normalized_origin,
+        state=checked_state,
+    )
+    logger.info(
+        "sdk sandbox authorization approved user=%s origin=%s",
+        auth.user_id,
+        normalized_origin,
+    )
+    return JSONResponse(
+        _authorization_payload(state=checked_state, status_value="success", code=code),
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
 
@@ -458,8 +638,13 @@ async def confirm_sdk_authorization(request: Request) -> Response:
 
 
 @router.post("/token", response_model=SdkTokenResponse)
-def exchange_sdk_token(body: SdkTokenRequest) -> SdkTokenResponse:
+def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenResponse:
     client_origin = _normalize_client_origin(body.client_origin)
+    request_origin = request.headers.get("origin")
+    if request_origin is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "missing_request_origin")
+    if _normalize_client_origin(request_origin) != client_origin:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "request_origin_mismatch")
     state_value = _validate_state(body.state)
     consumed = get_sdk_authorization_store().consume(
         body.code,

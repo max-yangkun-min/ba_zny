@@ -146,6 +146,9 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "project-management" in start_app
     assert "不再询问用户是否保存" in start_app
     assert "agent_board" in start_app
+    assert "用户已明确要求直接完整开发" in start_app
+    assert "紧接着必须读取\n`agent_board`" in start_app
+    assert "不要先由主智能体串行调查完再决定是否委派" in start_app
     assert "blade task" not in start_app
 
     pocketbase = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(
@@ -214,6 +217,11 @@ def test_app_dev_keeps_workflow_out_of_role_prompt() -> None:
     assert "functional-test" in prompt
     assert "当前会话不属于任何项目时" in prompt
     assert "不再询问用户" in prompt
+    assert "`start-app` 判定满足并行条件" in prompt
+    assert "必须读取 `agent_board`" in prompt
+    assert "不受“如无必要，不要使用子智能体”的默认原则限制" in prompt
+    assert "数据源、图源、依赖和环境调查" not in prompt
+    assert "紧接着必须读取" not in prompt
     assert "blade hub template materialize" not in prompt
     assert "blade task" not in prompt
     assert "chrome " not in prompt
