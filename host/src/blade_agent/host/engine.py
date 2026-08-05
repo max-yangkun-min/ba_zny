@@ -30,6 +30,7 @@ from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
     _latest_root_exchange_ids,
     _title_generation_locked,
+    directory_content_fingerprint,
     EngineHelperMixin,
     generate_conversation_followup,
     prepare_builtin_skill_mount,
@@ -416,6 +417,20 @@ class Engine(
         return self._skill_use_service
 
     @property
+    def builtin_skills_mount_root(self) -> Path:
+        """启动时铺好的 builtin 技能宿主目录（沙盒 bind-mount 与 daemon 推送同源）。"""
+        return self._sandbox_builtin_skills_root
+
+    def builtin_skills_fingerprint(self) -> str:
+        """builtin 技能内容指纹，用于 daemon provisioning 去重。首次调用后缓存。"""
+        cached = getattr(self, "_builtin_skills_fingerprint_cache", None)
+        if cached is not None:
+            return cached
+        fingerprint = directory_content_fingerprint(self._sandbox_builtin_skills_root)
+        self._builtin_skills_fingerprint_cache = fingerprint
+        return fingerprint
+
+    @property
     def model(self) -> str:
         return self._config.model
 
@@ -477,8 +492,32 @@ class Engine(
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and binding.runtime_type == "daemon":
-            return []
+            # builtin 已由 provisioning 铺到 daemon 的 <blade_home>/.agents/skills；
+            # 提示词需给出 daemon 原生路径。拿不到 blade_home（离线）时安全降级为空。
+            blade_home = self._daemon_blade_home(binding.daemon_id)
+            if not blade_home:
+                return []
+            from dataclasses import replace
+
+            from .sandbox.daemon_provider import daemon_native_path
+
+            return [
+                replace(
+                    meta,
+                    md_path=daemon_native_path(
+                        blade_home, ".agents", "skills", meta.dir_name, "SKILL.md"
+                    ),
+                )
+                for meta in self._builtin_skills
+            ]
         return list(self._builtin_skills)
+
+    def _daemon_blade_home(self, daemon_id: str | None) -> str:
+        registry = getattr(self, "_daemon_registry", None)
+        connection = (
+            registry.get(daemon_id) if registry is not None and daemon_id else None
+        )
+        return (getattr(connection, "blade_home", None) or "").strip()
 
     def _session_skill_display_root(self, session_id: str) -> str:
         sri = getattr(self, "_session_runtime_index", None)

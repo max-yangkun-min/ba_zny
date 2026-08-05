@@ -238,3 +238,64 @@ async def test_deferred_solution_init_uses_pre_staged_daemon_assets(
             r"C:\Users\alice\projects\portal",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_sync_directory_raises_domain_error_on_oversized(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "big.bin").write_bytes(b"x" * 10)
+    monkeypatch.setattr(
+        _daemon_session_assets, "daemon_rpc_file_size_limit", lambda: 1
+    )
+
+    async def fake_daemon_request(_runtime, method, params, **_kwargs):
+        return {"exists": False}
+
+    monkeypatch.setattr(
+        _daemon_session_assets, "daemon_request", fake_daemon_request
+    )
+    runtime = ProjectRuntime(
+        runtime_type="daemon", home_path="/home/a", daemon_id="d1"
+    )
+    with pytest.raises(_daemon_session_assets.DaemonAssetTooLargeError):
+        await _daemon_session_assets._sync_directory(runtime, source, "/home/a/t")
+
+
+@pytest.mark.asyncio
+async def test_materialize_maps_oversized_to_413(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    skill_root = tmp_path / "runtime" / "skills"
+    (skill_root / "s").mkdir(parents=True)
+    (skill_root / "s" / "big.bin").write_bytes(b"x" * 10)
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            sandbox_skill_root=lambda _sid: skill_root,
+        ),
+        get_session_solution=lambda _sid: None,
+    )
+    monkeypatch.setattr(
+        _daemon_session_assets, "daemon_rpc_file_size_limit", lambda: 1
+    )
+
+    async def fake_daemon_request(_runtime, method, params, **_kwargs):
+        return {"exists": False}
+
+    monkeypatch.setattr(
+        _daemon_session_assets, "daemon_request", fake_daemon_request
+    )
+    runtime = ProjectRuntime(
+        runtime_type="daemon", home_path="/home/a", daemon_id="d1"
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await _daemon_session_assets.materialize_daemon_session_assets(
+            engine, "session-1", runtime
+        )
+    assert exc_info.value.status_code == 413

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -323,6 +324,24 @@ def prepare_sandbox_skill_mount(
         shutil.copytree(src, dest)
         copied_src.add(src)
     return mount_root
+
+
+def directory_content_fingerprint(root: Path) -> str:
+    """对目录内容计算稳定 sha256，用于跨进程/机器去重（如 daemon builtin 推送）。
+
+    只看常规文件的「相对路径 + 字节」，与遍历顺序、时间戳无关；``__pycache__``
+    等派生目录忽略。
+    """
+    digest = hashlib.sha256()
+    if root.is_dir():
+        for path in sorted(root.rglob("*")):
+            if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def prepare_builtin_skill_mount(

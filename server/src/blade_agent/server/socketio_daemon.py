@@ -91,6 +91,13 @@ async def daemon_websocket_handler(
         _recover_daemon_task_runs(daemon_id),
         name=f"agent-board-daemon-recovery:{daemon_id}",
     )
+    # 背景铺设 builtin 技能：RPC 响应靠下方接收循环派发，不能同步 await
+    from .daemon_builtin_provision import provision_builtin_skills
+
+    asyncio.create_task(
+        provision_builtin_skills(daemon_id),
+        name=f"daemon-builtin-provision:{daemon_id}",
+    )
 
     heartbeat_task = asyncio.create_task(_heartbeat_loop(websocket, daemon_id))
 
