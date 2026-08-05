@@ -250,3 +250,178 @@ def test_compaction_stream_and_history_match_when_mixed_with_chat_turns() -> Non
     )
 
     assert _normalize(streamed) == _normalize(history)
+
+
+def _fallback_compaction_entry(compaction_id: str) -> dict[str, Any]:
+    return {
+        "id": f"entry-{compaction_id}",
+        "kind": "compaction",
+        "loop_name": "root",
+        "message": {
+            "role": "user",
+            "content": f"<compaction-summary>\n{compaction_id}\n</compaction-summary>",
+        },
+        "data": {
+            "compaction_id": compaction_id,
+            "archived_files": [],
+            "tokens_before": 100,
+            "tokens_after": 40,
+            "saved_ratio": 0.6,
+            "trigger": "auto",
+            "fallback_applied": True,
+            "fallback_reason": "摘要连续 3 次生成失败",
+        },
+    }
+
+
+def test_fallback_compaction_stays_failed_after_end_event() -> None:
+    """降级截断时 compaction:end 紧跟 compaction:error，不得把 failed 覆盖成 completed。"""
+    builder = ProjectionBuilder()
+    builder.on_event(
+        _event(
+            "compaction:start",
+            seconds=0,
+            payload={"loop_name": "root", "compaction_id": "cmp-fb", "tokens_before": 100, "trigger": "auto"},
+        )
+    )
+    builder.on_event(
+        _event(
+            "compaction:error",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-fb",
+                "reason": "摘要连续 3 次生成失败",
+                "fallback_applied": True,
+            },
+        )
+    )
+    final = builder.on_event(
+        _event(
+            "compaction:end",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-fb",
+                "tokens_before": 100,
+                "tokens_after": 40,
+                "saved_ratio": 0.6,
+                "archived_count": 0,
+                "trigger": "auto",
+            },
+        )
+    )
+
+    assert isinstance(final, TurnProjection)
+    assert final.status == "failed", "compaction:end 不得把降级失败覆盖成成功"
+    assert final.failure_reason == "摘要连续 3 次生成失败"
+    assert final.fallback_applied is True
+    # end 携带的统计信息仍要合并进来，卡片才有 token 数可显示
+    assert final.tokens_after == 40
+
+
+def test_fallback_compaction_stream_and_history_match() -> None:
+    """流式与历史必须产生相同渲染结果（CLAUDE.md 的强约定）。"""
+    builder = ProjectionBuilder()
+    builder.on_event(
+        _event(
+            "compaction:start",
+            seconds=0,
+            payload={"loop_name": "root", "compaction_id": "cmp-fb", "tokens_before": 100, "trigger": "auto"},
+        )
+    )
+    builder.on_event(
+        _event(
+            "compaction:error",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-fb",
+                "reason": "摘要连续 3 次生成失败",
+                "fallback_applied": True,
+            },
+        )
+    )
+    streamed = builder.on_event(
+        _event(
+            "compaction:end",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-fb",
+                "tokens_before": 100,
+                "tokens_after": 40,
+                "saved_ratio": 0.6,
+                "archived_count": 0,
+                "trigger": "auto",
+            },
+        )
+    )
+    assert isinstance(streamed, TurnProjection)
+
+    history = ProjectionBuilder().from_history(
+        _FakeHistoryStore([_fallback_compaction_entry("cmp-fb")])
+    )
+
+    assert _normalize([streamed]) == _normalize(history)
+    assert history[-1].failure_reason == streamed.failure_reason
+    assert history[-1].fallback_applied is True
+
+
+def test_projection_does_not_leak_unknown_entry_data_fields() -> None:
+    """投影只暴露白名单字段。
+
+    /api/share/{token} 会把原始 entry 直接返回给分享链接查看者，所以 data 里
+    不该出现敏感内容；这里守住第二道防线——即使有人往 data 加了内部字段，
+    投影也不会跟着把它渲染出去。
+    """
+    entry = _fallback_compaction_entry("cmp-fb")
+    entry["data"]["internal_debug_note"] = "Error code: 401 - invalid api key"
+
+    history = ProjectionBuilder().from_history(_FakeHistoryStore([entry]))
+
+    rendered = history[-1].model_dump_json()
+    assert "401" not in rendered
+    assert "invalid api key" not in rendered
+
+
+def test_next_compaction_after_failure_can_still_succeed() -> None:
+    """下一轮压缩是新的 compaction_id，不受上一轮失败影响。"""
+    builder = ProjectionBuilder()
+    builder.on_event(
+        _event(
+            "compaction:error",
+            seconds=0,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-failed",
+                "reason": "摘要连续 3 次生成失败",
+                "fallback_applied": True,
+            },
+        )
+    )
+    builder.on_event(
+        _event(
+            "compaction:start",
+            seconds=1,
+            payload={"loop_name": "root", "compaction_id": "cmp-next", "tokens_before": 100, "trigger": "auto"},
+        )
+    )
+    final = builder.on_event(
+        _event(
+            "compaction:end",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-next",
+                "tokens_before": 100,
+                "tokens_after": 30,
+                "archived_count": 1,
+                "trigger": "auto",
+            },
+        )
+    )
+
+    assert isinstance(final, TurnProjection)
+    assert final.status == "completed"
+    assert final.failure_reason is None

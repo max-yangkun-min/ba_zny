@@ -194,7 +194,7 @@ async def test_third_consecutive_failure_uses_fallback_placeholder_and_resets_co
     final_entry = history_store.entries(branch_tip=result.new_branch_tip)[-1]
     state = json.loads((session_dir / "compaction_state.json").read_text(encoding="utf-8"))
     assert "<compaction-summary>" in final_entry["message"]["content"]
-    assert "早期对话因整理失败已省略" in final_entry["message"]["content"]
+    assert "早期对话未能生成摘要" in final_entry["message"]["content"]
     assert state["consecutive_failures"] == 0
 
 

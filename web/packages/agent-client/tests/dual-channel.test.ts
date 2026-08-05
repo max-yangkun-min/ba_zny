@@ -491,3 +491,111 @@ describe("回答后整理实时与历史一致性", () => {
     ).toEqual([])
   })
 })
+
+describe("压缩降级为截断时的失败状态", () => {
+  const errorEvent = {
+    type: "compaction:error",
+    payload: {
+      loop_name: "root",
+      compaction_id: "cmp-fb",
+      reason: "摘要连续 3 次生成失败",
+      fallback_applied: true,
+    },
+  }
+  const endEvent = {
+    type: "compaction:end",
+    payload: {
+      loop_name: "root",
+      compaction_id: "cmp-fb",
+      tokens_before: 100,
+      tokens_after: 40,
+      saved_ratio: 0.6,
+      archived_count: 0,
+      trigger: "auto",
+    },
+  }
+
+  function lastCompactionTurn(updates: ReturnType<ClientProjectionBuilder["processBatch"]>) {
+    const update = updates.find(
+      (item) => item.kind === "upsert" && item.turn.compaction_id === "cmp-fb",
+    )
+    if (!update || update.kind !== "upsert") throw new Error("missing compaction turn")
+    return update.turn
+  }
+
+  it("同一批到达时 end 不会把 error 覆盖成成功", () => {
+    const turn = lastCompactionTurn(
+      new ClientProjectionBuilder().processBatch([
+        {
+          type: "compaction:start",
+          payload: { loop_name: "root", compaction_id: "cmp-fb", tokens_before: 100, trigger: "auto" },
+        },
+        errorEvent,
+        endEvent,
+      ]),
+    )
+
+    expect(turn.status).toBe("failed")
+    expect(turn.failure_reason).toBe("摘要连续 3 次生成失败")
+    expect(turn.fallback_applied).toBe(true)
+    // end 的统计信息仍要合并进来，卡片才有 token 数可显示
+    expect(turn.tokens_after).toBe(40)
+  })
+
+  it("分批到达时 end 同样不会覆盖", () => {
+    const builder = new ClientProjectionBuilder()
+    builder.processBatch([errorEvent])
+    const turn = lastCompactionTurn(builder.processBatch([endEvent]))
+
+    expect(turn.status).toBe("failed")
+    expect(turn.failure_reason).toBe("摘要连续 3 次生成失败")
+  })
+
+  it("投影不透传事件里的未知字段，避免内部诊断信息渲染给业务用户", () => {
+    const turn = lastCompactionTurn(
+      new ClientProjectionBuilder().processBatch([
+        {
+          type: "compaction:error",
+          payload: {
+            ...errorEvent.payload,
+            internal_debug_note: "Error code: 401 - invalid api key",
+          },
+        },
+        endEvent,
+      ]),
+    )
+
+    const rendered = JSON.stringify(turn)
+    expect(rendered).not.toContain("401")
+    expect(rendered).not.toContain("invalid api key")
+  })
+
+  it("下一轮压缩是新的 compaction_id，不受上一轮失败影响", () => {
+    const builder = new ClientProjectionBuilder()
+    builder.processBatch([errorEvent, endEvent])
+    const updates = builder.processBatch([
+      {
+        type: "compaction:start",
+        payload: { loop_name: "root", compaction_id: "cmp-next", tokens_before: 100, trigger: "auto" },
+      },
+      {
+        type: "compaction:end",
+        payload: {
+          loop_name: "root",
+          compaction_id: "cmp-next",
+          tokens_before: 100,
+          tokens_after: 30,
+          archived_count: 1,
+          trigger: "auto",
+        },
+      },
+    ])
+    const update = updates.find(
+      (item) => item.kind === "upsert" && item.turn.compaction_id === "cmp-next",
+    )
+    if (!update || update.kind !== "upsert") throw new Error("missing next compaction turn")
+
+    expect(update.turn.status).toBe("completed")
+    expect(update.turn.failure_reason).toBeFalsy()
+  })
+})

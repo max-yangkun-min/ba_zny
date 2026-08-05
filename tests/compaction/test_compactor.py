@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 from pathlib import Path
 
 import pytest
@@ -297,7 +298,7 @@ async def test_compactor_inline_archive_falls_back_when_still_over_budget(
     final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
     assert final_entry["kind"] == "compaction"
     assert final_entry["data"]["fallback_applied"] is True
-    assert "早期对话因整理失败已省略" in final_entry["message"]["content"]
+    assert "早期对话未能生成摘要" in final_entry["message"]["content"]
     assert not list((fixture.session_dir / ".agent" / "artifacts").glob(".tmp-*"))
 
 
@@ -462,7 +463,7 @@ async def test_compactor_three_failures_trigger_fallback_and_reset_state(fake_co
         trigger="manual",
     )
     final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
-    assert "早期对话因整理失败已省略" in final_entry["message"]["content"]
+    assert "早期对话未能生成摘要" in final_entry["message"]["content"]
     assert final_entry["data"]["summary_range"] == {
         "start_entry_id": "1",
         "end_entry_id": "5",
@@ -554,3 +555,136 @@ def test_compactor_state_write_preserves_previous_file_when_replace_fails(
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert state["consecutive_failures"] == 2
     assert not list(fixture.session_dir.glob(".compaction_state.json.*.tmp"))
+
+
+def _single_turn_history_entries() -> list[dict[str, Any]]:
+    """单条用户消息引发的超长 agent 轮次（一句话触发大量工具/助手输出）。"""
+    entries: list[dict[str, Any]] = [
+        {"kind": "message", "message": {"role": "user", "content": "做一个大任务" + "U" * 40_000}}
+    ]
+    for i in range(3):
+        entries.append(
+            {"kind": "message", "message": {"role": "assistant", "content": f"步骤{i}" + "A" * 12_000}}
+        )
+    return entries
+
+
+@pytest.mark.asyncio
+async def test_compactor_skips_instead_of_truncating_when_no_cut_point(fake_compactor) -> None:
+    """超过触发线但切不出摘要段、且未超模型窗口时：跳过，绝不无摘要截断。
+
+    单用户轮会话（user 轮 < 2）永远切不出摘要段；历史约 24.7k tokens，
+    超过触发线 20k 但低于窗口 40k——修复前这里会把整段历史替换成占位符。
+    """
+    fixture = fake_compactor(
+        history_entries=_single_turn_history_entries(),
+        responses=[],
+        config=CompactionConfig(ratio=0.5, context_window=40_000),
+    )
+    with pytest.raises(CompactionSkipped):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="auto",
+        )
+    entries = fixture.history_store.entries(branch_tip=fixture.history_store.active_branch)
+    assert all(entry["kind"] != "compaction" for entry in entries), "历史不应被截断"
+
+
+@pytest.mark.asyncio
+async def test_compactor_truncates_on_forced_retry_without_cut_point(fake_compactor) -> None:
+    """LLM 已报超窗触发 forced_retry 时：切不出摘要段也必须截断，否则对话无法自愈。
+
+    与上一个用例同样的历史和配置（估算未超窗），只是 trigger 不同——
+    forced_retry 是 LLM 真实报错的信号，比 token 估算更权威。
+    """
+    fixture = fake_compactor(
+        history_entries=_single_turn_history_entries(),
+        responses=[],
+        config=CompactionConfig(ratio=0.5, context_window=40_000),
+    )
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="forced_retry",
+    )
+    final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert final_entry["kind"] == "compaction"
+    assert final_entry["data"]["fallback_applied"] is True
+
+
+@pytest.mark.asyncio
+async def test_compactor_overflow_truncation_states_reason(fake_compactor, isolated_session_dir) -> None:
+    """历史超出模型窗口的保底截断：占位文案必须如实说明原因。"""
+    fixture = fake_compactor(
+        history_entries=_single_turn_history_entries(),
+        responses=[],
+        config=CompactionConfig(ratio=0.5, context_window=1_000),
+    )
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="auto",
+    )
+    final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert "已超出模型上下文限制" in final_entry["message"]["content"]
+    assert "已超出模型上下文限制" in result.summary_text
+    # 截断路径没有摘要输入可归档，占位文案不得声称原文在归档目录里
+    assert result.archived_files == []
+    assert fixture.compactor._archiver.archive_dir(result.compaction_id) not in result.summary_text
+
+
+@pytest.mark.asyncio
+async def test_compactor_three_failures_logs_swallowed_exception(fake_compactor, caplog) -> None:
+    """第 3 次连续失败降级为截断时：真实异常必须落 ERROR 日志，且只落日志。
+
+    事件和会话历史都会流向共享观看者与 /api/share/{token} 的分享链接，
+    provider 异常里可能带内部地址、请求头甚至凭据，一律不得外泄。
+    """
+    import logging as _logging
+
+    fixture = fake_compactor(
+        history_entries=_history_entries(),
+        responses=[RuntimeError("boom-401")] * 9,
+    )
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await fixture.compactor.run(
+                session_id="session-1",
+                branch_tip=fixture.history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="manual",
+            )
+    with caplog.at_level(_logging.ERROR, logger="blade_agent.host.sessions.compaction.compactor"):
+        result = await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    assert any(
+        "falling back to truncation" in record.message and record.exc_info
+        for record in caplog.records
+    ), "降级时必须以 exception 级别记录被吞的异常"
+    assert any(
+        "boom-401" in _logging.Formatter().format(record)
+        for record in caplog.records
+        if record.exc_info
+    ), "日志里必须有真实异常供研发排查"
+
+    # 除日志外，任何对外通道都不得出现异常原文
+    entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    error_payloads = [
+        event.payload for event in fixture.event_handler.events if event.type == "compaction:error"
+    ]
+    for payload in error_payloads:
+        assert "boom-401" not in json.dumps(payload, ensure_ascii=False), "事件会广播给共享观看者"
+    assert "boom-401" not in json.dumps(entry, ensure_ascii=False), "会话历史会经分享链接外传"
+    assert "boom-401" not in result.summary_text, "summary_text 会进 LLM 上下文"
+
+    assert error_payloads[-1]["reason"] == "摘要连续 3 次生成失败"
+    assert entry["data"]["fallback_reason"] == "摘要连续 3 次生成失败"
+    assert "摘要连续 3 次生成失败" in result.summary_text

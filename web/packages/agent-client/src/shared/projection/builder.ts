@@ -64,6 +64,7 @@ export class ClientProjectionBuilder {
   private pendingChildPauses = new Map<string, ChildPauseInfo>()
   private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
   private activeCompactions = new Map<string, Record<string, unknown>>()
+  private failedCompactions = new Map<string, Record<string, unknown>>()
   private seq = 0
   private syntheticCounter = 0
   private displayNameResolver: (name: string) => string
@@ -177,6 +178,7 @@ export class ClientProjectionBuilder {
     this.pendingChildPauses.clear()
     this.pendingMemoryRefs.clear()
     this.activeCompactions.clear()
+    this.failedCompactions.clear()
     this.seq = 0
     this.syntheticCounter = 0
   }
@@ -812,7 +814,7 @@ export class ClientProjectionBuilder {
     const compactionId = String(payload.compaction_id ?? "")
     if (!compactionId) return null
 
-    const current = {
+    let current = {
       ...(this.activeCompactions.get(compactionId) ?? {}),
       ...payload,
       loop_id: loopId,
@@ -823,6 +825,7 @@ export class ClientProjectionBuilder {
       case "compaction:start":
         status = "streaming"
         this.activeCompactions.set(compactionId, current)
+        this.failedCompactions.delete(compactionId)
         break
       case "compaction:end":
         status = "completed"
@@ -835,10 +838,20 @@ export class ClientProjectionBuilder {
       case "compaction:error":
         status = "failed"
         this.activeCompactions.delete(compactionId)
+        this.failedCompactions.set(compactionId, { ...current })
         break
       default:
         status = "streaming"
         this.activeCompactions.set(compactionId, current)
+    }
+
+    // 降级为截断时 compaction:error 后面紧跟着 compaction:end，若让 end 覆盖，
+    // 用户就再也看不到这次整理失败过。failed 是终态：同一个 compaction_id 一旦
+    // 失败就保持失败，下一轮压缩是新的 compaction_id，不受影响。
+    const failed = this.failedCompactions.get(compactionId)
+    if (failed && status !== "failed") {
+      current = { ...failed, ...current }
+      status = "failed"
     }
 
     const turn = buildCompactionTurn(this.nextSeq(), compactionId, loopId, status, current)

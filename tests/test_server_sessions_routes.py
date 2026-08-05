@@ -17,6 +17,7 @@ from blade_agent.host.solutions import (
     SolutionManifestIdFilter,
     SolutionSourceFilter,
 )
+from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.routes import sessions as sessions_routes
 from blade_agent.server.routes import solution_name as solution_name_routes
 from blade_agent.server.routes import sessions_helpers
@@ -1015,3 +1016,22 @@ def test_resolve_import_target_rejects_absolute_path(tmp_path: Path) -> None:
         _resolve_import_target(session_root, "/tmp/outside.txt")
 
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_compact_session_returns_skipped_instead_of_500(monkeypatch) -> None:
+    """切不出摘要段、历史太短、planning 模式都是正常结果，不能冒泡成 500。"""
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+
+    class _CompactEngine:
+        def get_session(self, session_id: str):
+            return session
+
+        async def run_manual_compaction(self, session_id: str):
+            raise CompactionSkipped("history too short")
+
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: _CompactEngine())
+
+    result = await sessions_routes.compact_session("session-1", user_id="user-1")
+
+    assert result == {"status": "skipped", "message": "无需整理：history too short"}

@@ -270,12 +270,15 @@ def build_turns_from_history(
                 or entry.get("id")
                 or builder._next_turn_id("compaction")
             )
+            # 降级截断过的压缩在历史里也必须是 failed，否则刷新页面后这次失败
+            # 就凭空消失了，与流式通道的渲染结果不一致
+            fallback_applied = data.get("fallback_applied") is True
             projections.append(
                 _build_compaction_turn(
                     sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
-                    status="completed",
+                    status="failed" if fallback_applied else "completed",
                     timestamp=None,
                     content=message.get("content"),
                     archived_files=data.get("archived_files"),
@@ -283,7 +286,7 @@ def build_turns_from_history(
                     tokens_after=data.get("tokens_after"),
                     saved_ratio=data.get("saved_ratio"),
                     trigger=data.get("trigger"),
-                    failure_reason=data.get("reason"),
+                    failure_reason=data.get("fallback_reason"),
                     fallback_applied=data.get("fallback_applied"),
                 )
             )

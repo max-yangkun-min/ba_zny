@@ -24,6 +24,7 @@ from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.agent_board import PortLeaseExhaustedError
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import TemplateId
+from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
     GENERAL_CHAT_SOLUTION_ID,
@@ -1543,6 +1544,10 @@ async def compact_session(session_id: str, user_id: str = Depends(get_current_us
     _get_owned_session(engine, session_id, user_id)
     try:
         return await engine.run_manual_compaction(session_id)
+    except CompactionSkipped as exc:
+        # 切不出摘要段、历史太短、planning 模式等都是正常结果，不是服务端错误；
+        # 与 Socket.IO 的 chat:compact 返回同一形状
+        return {"status": "skipped", "message": f"无需整理：{exc}"}
     except ManualCompactionConflictError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
 

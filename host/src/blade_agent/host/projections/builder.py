@@ -91,6 +91,7 @@ class ProjectionBuilder:
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
         self._active_compactions: dict[str, dict[str, Any]] = {}
+        self._failed_compactions: dict[str, dict[str, Any]] = {}
         self._loop_descriptions: dict[str, str] = {}
         self._pending_child_pauses: dict[str, dict[str, str]] = {}
         self._pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
@@ -952,6 +953,7 @@ class ProjectionBuilder:
 
         if event_type == "compaction:start":
             status = "streaming"
+            self._failed_compactions.pop(compaction_id, None)
         elif event_type == "compaction:end":
             status = "completed"
             self._active_compactions.pop(compaction_id, None)
@@ -961,9 +963,18 @@ class ProjectionBuilder:
         elif event_type == "compaction:error":
             status = "failed"
             self._active_compactions.pop(compaction_id, None)
+            self._failed_compactions[compaction_id] = dict(current)
         else:
             status = "streaming"
             self._active_compactions[compaction_id] = current
+
+        # 降级为截断时 compaction:error 后面紧跟着 compaction:end，若让 end 覆盖，
+        # 用户就再也看不到这次整理失败过。failed 是终态：同一个 compaction_id 一旦
+        # 失败就保持失败，下一轮压缩是新的 compaction_id，不受影响。
+        if (failed := self._failed_compactions.get(compaction_id)) is not None:
+            if status != "failed":
+                current = {**failed, **current}
+                status = "failed"
 
         if status == "streaming":
             self._active_compactions[compaction_id] = current

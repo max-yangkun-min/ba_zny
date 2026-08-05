@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -15,6 +16,8 @@ from .cut_point import find_cut_point
 from .summarizer import Summarizer
 from .token_budget import MessageTokenCounter, RoughMessageTokenCounter, should_compact
 from .types import ArchivedToolCall, CompactionConfig, CompactionResult, CompactionSkipped
+
+logger = logging.getLogger(__name__)
 
 
 class Compactor:
@@ -113,6 +116,34 @@ class Compactor:
             tokens_before = self._count_tokens(messages)
             if tokens_before <= self._config.trigger_threshold:
                 raise
+            # forced_retry 意味着 LLM 已经真的报了超窗错误，这是比 token 估算
+            # 更权威的信号；tokens_before > context_window 是估算侧的兜底（LLM
+            # 客户端未把超窗错误识别成 ContextLengthExceeded 时仍能自愈）。
+            must_truncate = trigger == "forced_retry" or tokens_before > self._config.context_window
+            if not must_truncate:
+                # 超过触发线但切不出摘要段（所有轮次都在保留预算内，或用户轮
+                # 不足两条）。对话还能正常发出去，跳过本轮压缩等历史增长，
+                # 绝不做无摘要截断——否则配置窗口（如 ratio<0.5）或单用户轮
+                # 的长 agent 会话会把整段历史静默替换成占位符。
+                logger.warning(
+                    "compaction skipped for session %s: %d tokens over trigger %d "
+                    "but no valid cut point (kept_budget=%d, context_window=%d)",
+                    session_id,
+                    tokens_before,
+                    self._config.trigger_threshold,
+                    self._config.target_kept_budget,
+                    self._config.context_window,
+                )
+                raise
+            # 不截断就无法继续对话——最后手段
+            logger.warning(
+                "compaction truncation fallback for session %s: %d tokens, "
+                "context window %d, trigger %s, no valid cut point",
+                session_id,
+                tokens_before,
+                self._config.context_window,
+                trigger,
+            )
             summary_range = _summary_range_for_cut(context_entries, keep_from_index=len(context_entries))
             return self._truncation_fallback(
                 session_id=session_id,
@@ -121,6 +152,7 @@ class Compactor:
                 summary_range=summary_range,
                 tokens_before=tokens_before,
                 trigger=trigger,
+                reason="对话已超出模型上下文限制且无法切分出摘要段",
             )
         # 注意：tokens_before 使用 cut.tokens_before（rough_estimate）以保持与 tokens_after
         # 同尺度可比；estimate_tokens 基于 LLM 真实 usage 的基线估算更精确，但与 rough 不可直接相除
@@ -205,12 +237,24 @@ class Compactor:
                 reason="user_cancel",
             )
             raise
-        except Exception as exc:
+        except Exception:
             if txn is not None:
                 self._archiver.rollback(txn)
             state = self._load_state()
             next_failures = state["consecutive_failures"] + 1
             if next_failures >= 3:
+                # 降级为截断前必须把真实异常落日志：这是唯一能看到"成功"响应
+                # 背后原因的地方（HTTP 层返回的是 200 + 占位摘要）。异常原文只
+                # 到此为止——事件和会话历史都会流向共享观看者和分享链接，而
+                # provider 异常里可能带内部地址、请求头甚至凭据。日志带上
+                # compaction_id，研发可以拿会话里的 id 反查到这条堆栈。
+                logger.exception(
+                    "compaction summarize failed %d consecutive times for session %s "
+                    "(compaction_id=%s), falling back to truncation",
+                    next_failures,
+                    session_id,
+                    compaction_id,
+                )
                 return self._truncation_fallback(
                     session_id=session_id,
                     branch_tip=branch_tip,
@@ -218,14 +262,24 @@ class Compactor:
                     summary_range=summary_range,
                     tokens_before=tokens_before,
                     trigger=trigger,
+                    reason=f"摘要连续 {next_failures} 次生成失败",
                 )
             self._save_state(next_failures)
+            # 同上：异常原文只进日志。这条事件会广播给共享观看者，
+            # 前端也会把 reason 当"失败原因"展示给业务用户
+            logger.warning(
+                "compaction summarize failed (%d/3) for session %s (compaction_id=%s)",
+                next_failures,
+                session_id,
+                compaction_id,
+                exc_info=True,
+            )
             emit(
                 self._event_handler,
                 "compaction:error",
                 session_id=session_id,
                 compaction_id=compaction_id,
-                reason=str(exc),
+                reason=f"摘要生成失败（第 {next_failures} 次），稍后会自动重试",
                 fallback_applied=False,
             )
             raise
@@ -274,12 +328,18 @@ class Compactor:
         summary_range: dict[str, str],
         tokens_before: int,
         trigger: str,
+        reason: str,
     ) -> CompactionResult:
-        placeholder = (
-            "<compaction-summary>\n"
-            f"早期对话因整理失败已省略，归档目录：{self._archiver.archive_dir(compaction_id)}\n"
-            "</compaction-summary>"
+        # summary_text 会写进会话历史并进入后续每次 LLM 请求，只放稳定的中文
+        # 说明：异常原文可能含凭据、内部地址或用户数据，只走日志和实时事件；
+        # 也不提归档目录——截断路径没有摘要输入可归档，那个目录是空的，
+        # 指过去只会让智能体白跑一轮。被移除的原始 entry 仍在会话历史文件里，
+        # 只是 build_llm_context 不再把它们放进上下文。
+        summary_text = (
+            f"早期对话未能生成摘要（{reason}），已从当前上下文移除；"
+            "原始记录仍保留在会话历史中"
         )
+        placeholder = f"<compaction-summary>\n{summary_text}\n</compaction-summary>"
         txn = self._archiver.write([], [], compaction_id)
         try:
             tokens_after = self._count_tokens([{"role": "user", "content": placeholder}])
@@ -298,6 +358,10 @@ class Compactor:
                         "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                         "trigger": trigger,
                         "fallback_applied": True,
+                        # 只放给业务用户看的脱敏说明。这份 data 会经
+                        # /api/share/{token} 原样返回给分享链接的查看者，
+                        # 异常原文一律不进来
+                        "fallback_reason": reason,
                     },
                 },
                 branch_tip=branch_tip,
@@ -313,7 +377,7 @@ class Compactor:
             "compaction:error",
             session_id=session_id,
             compaction_id=compaction_id,
-            reason="fallback_applied",
+            reason=reason,
             fallback_applied=True,
         )
         emit(
@@ -331,10 +395,7 @@ class Compactor:
         return CompactionResult(
             compaction_id=compaction_id,
             new_branch_tip=new_branch_tip,
-            summary_text=(
-                "早期对话因整理失败已省略，归档目录："
-                f"{self._archiver.archive_dir(compaction_id)}"
-            ),
+            summary_text=summary_text,
             archived_files=[],
             tokens_before=tokens_before,
             tokens_after=tokens_after,
