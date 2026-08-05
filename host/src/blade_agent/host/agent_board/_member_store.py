@@ -149,16 +149,26 @@ class MemberStoreMixin:
 
     def take_pending_members(self, session_id: str) -> list[str]:
         """Return and delete the stashed collaborators for a session."""
+        rows = self.list_pending_members(session_id)
+        self.clear_pending_members(session_id)
+        return rows
+
+    def list_pending_members(self, session_id: str) -> list[str]:
+        """Return stashed collaborators without deleting them."""
         with self._lock, self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(AgentBoardPendingMemberRow.user_id).where(
                     AgentBoardPendingMemberRow.session_id == session_id
                 )
             ).all()
+        return [str(r[0]) for r in rows]
+
+    def clear_pending_members(self, session_id: str) -> None:
+        """Delete the stashed collaborators for a session."""
+        with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.delete(AgentBoardPendingMemberRow).where(
                     AgentBoardPendingMemberRow.session_id == session_id
                 )
             )
             s.commit()
-        return [str(r[0]) for r in rows]

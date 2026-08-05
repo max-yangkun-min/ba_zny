@@ -399,6 +399,44 @@ def test_human_task_does_not_create_execution_run(
     assert scheduled == []
 
 
+def test_finished_human_task_cannot_be_started(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    project_response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Finished Task",
+            "description": "",
+            "workspace_path": "/root/finished-task-app",
+            "create_mode": "blank",
+        },
+    )
+    assert project_response.status_code == 200
+    project_id = project_response.json()["id"]
+    task = get_agent_board_store().create_task(
+        project_id,
+        title="已经结束",
+        status=AgentBoardTaskStatus.DONE,
+        assignee_type="user",
+        assignee_name="user-u1",
+        assignee_user_id="u1",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/start",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "任务当前状态不能发起"
+    unchanged = get_agent_board_store().get_task(task.id, project_id)
+    assert unchanged is not None
+    assert unchanged.status == AgentBoardTaskStatus.DONE
+    assert unchanged.session_id is None
+
+
 def test_reassigning_agent_task_to_human_preserves_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

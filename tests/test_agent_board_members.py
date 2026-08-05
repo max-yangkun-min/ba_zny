@@ -52,6 +52,34 @@ def test_assignable_users_lists_registered_users(
     assert all({"id", "username", "avatar_url"} <= set(u) for u in resp.json())
 
 
+def test_assignable_users_filters_to_same_org(tmp_path: Path) -> None:
+    # 有组织时按同组织过滤（无需 BLADE_ASSIGNABLE_USERS_ENABLED）：
+    # alice/bob 在 pla，carol 在 other-army，dave 未归属 → alice 只看到 pla 的人。
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob", "carol", "dave"):
+        _ensure_user(uid)
+    get_user_db().set_org_ids(
+        {"alice": "pla", "bob": "pla", "carol": "other-army"}  # dave: 空
+    )
+    resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
+    assert resp.status_code == 200
+    ids = {u["id"] for u in resp.json()}
+    assert ids == {"alice", "bob"}  # 含自己；别的组织与未归属的不可见
+
+
+def test_assignable_users_empty_when_unassigned_and_flag_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 未归属组织 + 开关关闭 → 空（未归属者互不可见，也不回落成全量）。
+    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "false")
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob"):
+        _ensure_user(uid)
+    resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
 def test_project_members_and_visibility(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
@@ -281,6 +309,38 @@ def test_cross_member_session_read_only_access(tmp_path: Path) -> None:
     assert exc.value.status_code == 403
 
 
+def test_project_member_can_resolve_board_project_for_owner_session(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob"):
+        _ensure_user(uid)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="alice",
+        name="P",
+        description="",
+        workspace_path="/root/p-member-project",
+        create_mode="blank",
+        member_user_ids=["bob"],
+    )
+    get_engine().session_manager.index.create(
+        session_id="alice-session",
+        intent="owner session",
+        user_id="alice",
+        is_persistent=True,
+    )
+    store.add_session(project.id, "alice-session", "conversation", "owner", "", "")
+
+    response = client.get(
+        "/api/agent-board/sessions/alice-session/board-project",
+        headers=_auth("bob"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == project.id
+
+
 def test_pending_members_stash_and_consume(tmp_path: Path) -> None:
     _make_client(tmp_path)
     store = get_agent_board_store()
@@ -303,6 +363,40 @@ def test_pending_members_stash_and_consume(tmp_path: Path) -> None:
         member_user_ids=store.take_pending_members("sess-hero2"),
     )
     assert {m.user_id for m in store.list_members(project.id)} == {"alice", "bob"}
+
+
+def test_create_project_from_session_keeps_pending_members_when_create_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir(exist_ok=True)
+    skills.mkdir(exist_ok=True)
+    client = TestClient(
+        create_app(workspace=workspace, skills_path=skills),
+        raise_server_exceptions=False,
+    )
+    for uid in ("alice", "bob"):
+        _ensure_user(uid)
+    engine = get_engine()
+    session_id = engine.create_session("hero project", user_id="alice")
+    store = get_agent_board_store()
+    store.set_pending_members(session_id, ["bob"])
+
+    def fail_create(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(store, "create", fail_create)
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=_auth("alice"),
+        json={"session_id": session_id, "path": "/root/hero-project"},
+    )
+
+    assert response.status_code == 500
+    assert store.list_pending_members(session_id) == ["bob"]
 
 
 def test_member_cannot_delete_project(tmp_path: Path) -> None:

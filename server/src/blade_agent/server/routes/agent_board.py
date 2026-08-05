@@ -91,6 +91,13 @@ from ._project_import_export import (
     preview_project_import,
 )
 
+from ..auth_setup import get_auth
+from ._org_directory import (
+    all_users_view,
+    fetch_bo_roster,
+    same_org_users,
+    sync_mock_org_ids,
+)
 from ..deps import (
     get_background_sessions,
     get_current_auth,
@@ -678,26 +685,47 @@ def _assignable_users_enabled() -> bool:
 @router.get("/assignable-users")
 async def list_assignable_users(
     scope: str = "all",
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     """List users that can be invited to a project or assigned tasks.
 
-    ``scope`` is reserved for future narrowing (org/team/recent collaborators).
-    当前没有组织边界，返回全量用户有越权风险，故由
-    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 控制，默认关闭时返回空列表。
+    只返回与当前用户**同一非空组织**的人（空组织与空组织不算同组织，未归属者互不可见）。
+    组织来源：mock 模式读 ``mock_users[].properties.org_id``，真实模式用调用者令牌查
+    bo 的 ``/me/org/members``；两者都把 org 落到本地 ``users.org_id``。
+
+    回落：当前用户未归属组织（或真实模式取不到 bo 组织）时，退回旧的
+    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 开关——可信单组织环境可开启返回全量，否则返回空。
     """
-    del scope, user_id  # authenticated gate only; no filtering yet
-    if not _assignable_users_enabled():
-        return []
-    return [
-        {
-            "id": u.id,
-            "username": u.username,
-            "display_name": u.display_name,
-            "avatar_url": u.avatar_url,
-        }
-        for u in get_user_db().list_users()
-    ]
+    del scope
+    user_db = get_user_db()
+    auth = get_auth()
+    user_id = auth_user.user_id
+
+    if auth.config.oauth.mock:
+        # mock：把 mock_users 的 org 同步到本地，再按同组织过滤。
+        sync_mock_org_ids(user_db, auth)
+        me = user_db.get_by_id(user_id)
+        my_org = (me.org_id if me else "") or ""
+        if my_org.strip():
+            return same_org_users(user_db, my_org)
+        return all_users_view(user_db) if _assignable_users_enabled() else []
+
+    # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
+    roster = await fetch_bo_roster(auth, auth_user.token)
+    if roster is not None and roster.org_id:
+        user_db.set_org_ids(
+            {**{m.id: roster.org_id for m in roster.items}, user_id: roster.org_id}
+        )
+        return [
+            {
+                "id": m.id,
+                "username": m.username,
+                "display_name": m.display_name,
+                "avatar_url": m.avatar_url,
+            }
+            for m in roster.items
+        ]
+    return all_users_view(user_db) if _assignable_users_enabled() else []
 
 
 @router.get("/projects/{project_id}")
@@ -794,7 +822,7 @@ async def set_pending_members(
 def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardProject:
     engine = get_engine()
     session = engine.session_manager.index.get(session_id)
-    if session is None or session.user_id != user_id:
+    if session is None:
         raise HTTPException(404, "会话不存在")
 
     store = get_agent_board_store()
@@ -1261,7 +1289,7 @@ async def create_project_from_session(
                     target_root,
                 )
         pending_members = _valid_member_ids(
-            store.take_pending_members(req.session_id), user_id
+            store.list_pending_members(req.session_id), user_id
         )
         project_name = req.name.strip() or session.intent.strip() or UNNAMED_TITLE
         project = store.create(
@@ -1282,6 +1310,7 @@ async def create_project_from_session(
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )
+        store.clear_pending_members(req.session_id)
         manager.clear_standalone_workspace_path(req.session_id)
         change = _workspace_change_entry(
             from_path=from_path,
@@ -2125,12 +2154,14 @@ async def start_board_task(
         raise HTTPException(404, "任务不存在")
     if task.assignee_type == "agent":
         raise HTTPException(400, "智能体任务由系统自动执行，无需手动发起")
+    if task.status not in {AgentBoardTaskStatus.TODO, AgentBoardTaskStatus.RUNNING}:
+        raise HTTPException(409, "任务当前状态不能发起")
 
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
-    runtime = project_runtime(project_id, user_id)
+    runtime = default_project_runtime(user_id)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)
@@ -2161,6 +2192,21 @@ async def start_board_task(
         solution_id=solution_id,
         biz_role_id=biz_role_id,
     )
+    previous_session_id = (task.session_id or "").strip()
+    if previous_session_id and previous_session_id != session_id:
+        store.add_task_event(
+            project_id=project_id,
+            task_id=task_id,
+            session_id=previous_session_id,
+            source_id=f"takeover:{previous_session_id}:{session_id}",
+            kind="session_replaced",
+            description="任务已由新的会话接手",
+            actor="user",
+            payload_json=json.dumps(
+                {"previous_session_id": previous_session_id, "session_id": session_id},
+                ensure_ascii=False,
+            ),
+        )
     updated = store.update_task(
         task_id,
         project_id,

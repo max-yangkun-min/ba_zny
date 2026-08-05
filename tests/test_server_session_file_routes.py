@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import (
     get_background_sessions,
+    get_agent_board_store,
     get_engine,
     get_user_db,
 )
@@ -62,6 +63,58 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     session_id = engine.create_session("file-route-test", user_id=user_id)
     sandbox = engine.get_session_sandbox(session_id)
     return session_id, sandbox
+
+
+def _register_daemon_session(user_id: str = "u1") -> str:
+    """注册一个归属 user_id 的会话到 engine，供 daemon 文件路由测试用。
+
+    daemon_session_files 由各测试 monkeypatch 成假实现；这里只需要会话在 engine 里
+    且 owner=当前用户，让写路由的权限校验 `_get_owned_session` 通过——生产里 daemon
+    会话本就有 engine 记录（daemon_session_files 内部也要 `_get_readable_session`），
+    只有测试的假会话缺记录，故显式注册。
+    """
+    _ensure_user(user_id)
+    return get_engine().create_session("daemon-file-route-test", user_id=user_id)
+
+
+def test_project_member_can_read_but_not_mutate_other_member_session_files(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session("alice")
+    (sandbox / "report.txt").write_text("owner content", encoding="utf-8")
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="alice",
+        name="Shared Project",
+        description="",
+        workspace_path="/root/shared-project",
+        create_mode="blank",
+        member_user_ids=["bob"],
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="owner session",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    read_response = client.get(
+        f"/api/sessions/{session_id}/files/report.txt",
+        headers=_auth("bob"),
+    )
+    assert read_response.status_code == 200
+    assert read_response.text == "owner content"
+
+    write_response = client.put(
+        f"/api/sessions/{session_id}/files/report.txt",
+        headers=_auth("bob"),
+        json={"content": "changed"},
+    )
+    assert write_response.status_code == 403
+    assert (sandbox / "report.txt").read_text(encoding="utf-8") == "owner content"
 
 
 @pytest.fixture
@@ -742,6 +795,7 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _make_client(tmp_path)
+    session_id = _register_daemon_session()
     daemon_files = _FakeDaemonSessionFiles()
     monkeypatch.setattr(
         session_file_routes,
@@ -749,7 +803,7 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
         lambda _session_id, _user_id: daemon_files,
     )
 
-    listed = client.get("/api/sessions/desktop-session/ls/.", headers=_auth())
+    listed = client.get(f"/api/sessions/{session_id}/ls/.", headers=_auth())
     assert listed.status_code == 200
     assert listed.json() == [
         {
@@ -762,14 +816,14 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
     ]
 
     read = client.get(
-        "/api/sessions/desktop-session/files/notes.txt",
+        f"/api/sessions/{session_id}/files/notes.txt",
         headers=_auth(),
     )
     assert read.status_code == 200
     assert read.text == "from daemon"
 
     written = client.put(
-        "/api/sessions/desktop-session/files/docs/new.txt",
+        f"/api/sessions/{session_id}/files/docs/new.txt",
         headers=_auth(),
         json={"content": "saved remotely"},
     )
@@ -777,14 +831,17 @@ def test_daemon_session_file_routes_never_use_server_shadow_path(
     assert daemon_files.files["/Users/alice/project/docs/new.txt"] == b"saved remotely"
 
     uploaded = client.post(
-        "/api/sessions/desktop-session/upload/.",
+        f"/api/sessions/{session_id}/upload/.",
         headers=_auth(),
         files=[("files", ("upload.txt", b"uploaded remotely", "text/plain"))],
     )
     assert uploaded.status_code == 200
     assert uploaded.json() == {"uploaded": ["upload.txt"], "failed": []}
     assert daemon_files.files["/Users/alice/project/upload.txt"] == b"uploaded remotely"
-    assert not (tmp_path / "workspace" / "desktop-session").exists()
+    # 核心不变量：daemon 会话的写不落到本地服务端 sandbox（影子路径）。
+    sandbox = get_engine().get_session_sandbox(session_id)
+    assert not (sandbox / "docs" / "new.txt").exists()
+    assert not (sandbox / "upload.txt").exists()
 
 
 def test_daemon_upload_enforces_rpc_sized_limit(
@@ -792,6 +849,7 @@ def test_daemon_upload_enforces_rpc_sized_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _make_client(tmp_path)
+    session_id = _register_daemon_session()
     daemon_files = _FakeDaemonSessionFiles()
     monkeypatch.setattr(
         session_file_routes,
@@ -801,7 +859,7 @@ def test_daemon_upload_enforces_rpc_sized_limit(
     monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
 
     response = client.post(
-        "/api/sessions/desktop-session/upload/.",
+        f"/api/sessions/{session_id}/upload/.",
         headers=_auth(),
         files=[("files", ("large.bin", b"12345", "application/octet-stream"))],
     )
@@ -874,6 +932,7 @@ def test_daemon_session_rename_copy_and_delete_use_daemon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _make_client(tmp_path)
+    session_id = _register_daemon_session()
     daemon_files = _FakeDaemonSessionFiles()
     monkeypatch.setattr(
         session_file_routes,
@@ -882,16 +941,16 @@ def test_daemon_session_rename_copy_and_delete_use_daemon(
     )
 
     renamed = client.post(
-        "/api/sessions/desktop-session/files/notes.txt/rename",
+        f"/api/sessions/{session_id}/files/notes.txt/rename",
         headers=_auth(),
         json={"new_name": "renamed.txt"},
     )
     copied = client.post(
-        "/api/sessions/desktop-session/files/renamed.txt/copy",
+        f"/api/sessions/{session_id}/files/renamed.txt/copy",
         headers=_auth(),
     )
     deleted = client.delete(
-        "/api/sessions/desktop-session/files/renamed_copy.txt",
+        f"/api/sessions/{session_id}/files/renamed_copy.txt",
         headers=_auth(),
     )
 
