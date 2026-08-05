@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from ..deps import get_current_user_id
+from ..deps import get_agent_board_store, get_current_user_id, get_engine
 from .agent_board import (
     _get_project_or_404,
     _is_git_worktree,
@@ -47,6 +47,31 @@ class CommitProjectRequest(BaseModel):
 
 class StageGitFileRequest(BaseModel):
     path: str
+
+
+class CheckoutBranchRequest(BaseModel):
+    branch: str
+
+
+_PROJECT_GIT_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _project_git_lock(project_id: int) -> asyncio.Lock:
+    """同一个项目的 git 写操作互斥。
+
+    checkout / stage / stage-file / commit-push 改的是同一个仓库。commit-push 是
+    「查暂存区 → 提交」两步，中间被 checkout 插进来的话，暂存的改动会被带到目标
+    分支上提交；几条命令并发还会互相撞 index.lock。
+
+    锁是进程内的，多 worker 下不是全局锁（见 #1563），但已经覆盖了最常见的来源：
+    同一个用户开着多个标签页，或者一边点提交一边切分支。
+    """
+    return _PROJECT_GIT_LOCKS.setdefault(project_id, asyncio.Lock())
+
+
+# 分支名一律取自 git 自己的输出，不接受前端自造的名字
+_BRANCH_LIST_ARGS = ("branch", "--format=%(refname:short)")
+_BRANCH_LIST_REMOTE_ARGS = ("branch", "-r", "--format=%(refname:short)")
 
 
 def _remote_path(
@@ -347,6 +372,54 @@ def _parse_numstat(output: str) -> tuple[list[dict], int]:
             }
         )
     return files, max(0, total - len(files))
+
+
+# 未提交变更的增删行数：与提交详情的文件清单显示同一套 +x -y。
+_STATUS_NUMSTAT_ARGS = (
+    "diff", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
+    # --relative 让路径与 status 剥掉 prefix 后的相对路径对齐
+    "--relative", "HEAD", "--", ".",
+)
+
+
+def _needs_change_stats(changes: list[dict]) -> bool:
+    """只有存在已跟踪的变更才值得再起一个 git 进程算行数。
+
+    干净仓库和只有未跟踪文件的仓库都直接跳过——status 是项目首页也在轮询的
+    公共接口，不该为详情面板的展示需求无条件多付一次全仓库 diff。
+    """
+    return any(change["status"] != "untracked" for change in changes)
+
+
+def _attach_change_stats(changes: list[dict], numstat_output: str) -> list[dict]:
+    """给 status 的每条变更补上增删行数。
+
+    未跟踪文件不在 `git diff` 输出里，仓库还没有 HEAD 时整段输出为空——两种
+    情况都留 None。前端只对未跟踪文件显示「新文件」，已跟踪但查不到统计的
+    （例如暂存后又把工作区改回 HEAD）不显示行数，不能反过来当成新文件。
+    """
+    stats: dict[str, dict] = {}
+    for record in numstat_output.split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        additions, deletions, path = parts
+        binary = additions == "-"
+        stats[path.replace("\\", "/")] = {
+            "additions": None if binary else int(additions or 0),
+            "deletions": None if binary else int(deletions or 0),
+            "binary": binary,
+        }
+    for change in changes:
+        # 重命名：status 把它折叠成目标路径一条，而 numstat 用 --no-renames 拆成
+        # "旧路径删除 + 新路径新增"两条，按目标路径匹配只会拿到 +N -0，看起来像
+        # 凭空新增了 N 行。宁可不显示行数，也不显示错的。
+        renamed = "R" in (change["index_status"] + change["worktree_status"])
+        stat = None if renamed else stats.get(change["path"])
+        change["additions"] = stat["additions"] if stat else None
+        change["deletions"] = stat["deletions"] if stat else None
+        change["binary"] = bool(stat["binary"]) if stat else False
+    return changes
 
 
 @router.get("/projects/{project_id}/git/log")
@@ -773,16 +846,28 @@ async def get_project_git_status(
             ".",
             timeout=10,
         )
+        changes = _parse_porcelain_status(status_output, path_prefix=path_prefix)
+        numstat_output = ""
+        if _needs_change_stats(changes):
+            try:
+                _, numstat_output = await _daemon_git(
+                    runtime,
+                    remote_project.workspace_path,
+                    *_STATUS_NUMSTAT_ARGS,
+                    check=False,
+                    timeout=10,
+                )
+            except HTTPException:
+                # 行数只是展示用的附加信息，超时/失败就不显示，不能把整个
+                # status 带崩——那会让用户连提交历史都看不了
+                numstat_output = ""
         return {
             "is_git": True,
             "has_project_repo": has_project_repo,
             "project_repo": display_remote_url,
             "branch": branch or "HEAD",
             "remote_url": display_remote_url,
-            "changes": _parse_porcelain_status(
-                status_output,
-                path_prefix=path_prefix,
-            ),
+            "changes": _attach_change_stats(changes, numstat_output),
         }
     project, _, project_root = _resolve_project_root(project_id, user_id)
     if not project_root.exists() or not project_root.is_dir():
@@ -817,6 +902,15 @@ async def get_project_git_status(
         ".",
         timeout=10,
     )
+    changes = _parse_porcelain_status(status_output, path_prefix=path_prefix)
+    numstat_output = ""
+    if _needs_change_stats(changes):
+        try:
+            _, numstat_output, _ = await _run_git(
+                project_root, *_STATUS_NUMSTAT_ARGS, check=False, timeout=10
+            )
+        except HTTPException:
+            numstat_output = ""
     remote_url = remote_url.strip()
     has_project_repo = bool(remote_url)
     display_remote_url = display_git_url(remote_url)
@@ -826,10 +920,7 @@ async def get_project_git_status(
         "project_repo": display_remote_url,
         "branch": branch or "HEAD",
         "remote_url": display_remote_url,
-        "changes": _parse_porcelain_status(
-            status_output,
-            path_prefix=path_prefix,
-        ),
+        "changes": _attach_change_stats(changes, numstat_output),
     }
 
 
@@ -867,14 +958,15 @@ async def stage_project_changes(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
-        await _daemon_git(runtime, project.workspace_path, "add", "-A", "--", ".")
+    async with _project_git_lock(project_id):
+        if runtime.runtime_type == "daemon":
+            await _daemon_git(runtime, project.workspace_path, "add", "-A", "--", ".")
+            return {"ok": True}
+        _, _, project_root = _resolve_project_root(project_id, user_id)
+        if not await _is_git_worktree(project_root):
+            raise HTTPException(400, "当前项目没有被 Git 管理")
+        await _run_git(project_root, "add", "-A", "--", ".", timeout=20)
         return {"ok": True}
-    _, _, project_root = _resolve_project_root(project_id, user_id)
-    if not await _is_git_worktree(project_root):
-        raise HTTPException(400, "当前项目没有被 Git 管理")
-    await _run_git(project_root, "add", "-A", "--", ".", timeout=20)
-    return {"ok": True}
 
 
 @router.post("/projects/{project_id}/git/stage-file")
@@ -884,16 +976,221 @@ async def stage_project_file(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
-        _remote_path(runtime, project.workspace_path, req.path)
-        await _daemon_git(runtime, project.workspace_path, "add", "--", req.path)
+    async with _project_git_lock(project_id):
+        if runtime.runtime_type == "daemon":
+            _remote_path(runtime, project.workspace_path, req.path)
+            await _daemon_git(runtime, project.workspace_path, "add", "--", req.path)
+            return {"ok": True}
+        _, _, project_root = _resolve_project_root(project_id, user_id)
+        if not await _is_git_worktree(project_root):
+            raise HTTPException(400, "当前项目没有被 Git 管理")
+        _resolve_project_relative_path(project_id, req.path, user_id)
+        await _run_git(project_root, "add", "--", req.path, timeout=20)
         return {"ok": True}
-    _, _, project_root = _resolve_project_root(project_id, user_id)
-    if not await _is_git_worktree(project_root):
+
+
+@router.get("/projects/{project_id}/git/branches")
+async def list_project_git_branches(
+    project_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    """可切换的本地/远端分支。
+
+    不返回当前分支：`git/status` 已经给了 branch，两处各给一份必然出现"切换成功
+    但头部还显示旧分支"的时序问题。
+
+    已有同名本地分支的远端分支不再列出（选它等于选本地那条）。但远端之间不去重
+    ——origin/release 与 upstream/release 是两条不同的分支，藏掉任何一条都会让
+    用户切不过去。
+    """
+    run = _project_git_runner(project_id, user_id)
+    code, local_output = await run(*_BRANCH_LIST_ARGS, check=False, timeout=10)
+    if code != 0:
         raise HTTPException(400, "当前项目没有被 Git 管理")
-    _resolve_project_relative_path(project_id, req.path, user_id)
-    await _run_git(project_root, "add", "--", req.path, timeout=20)
-    return {"ok": True}
+    _, remote_output = await run(*_BRANCH_LIST_REMOTE_ARGS, check=False, timeout=10)
+    _, remote_names_output = await run("remote", check=False, timeout=5)
+    local = [name for name in local_output.splitlines() if name]
+    local_set = set(local)
+    # remote 名本身可以带 "/"（如 team/foo），所以按真实 remote 列表取最长前缀，
+    # 不能想当然地按第一个 "/" 切
+    remote_names = _sorted_remote_names(remote_names_output)
+    remote = []
+    for name in remote_output.splitlines():
+        if not name:
+            continue
+        short = _strip_remote_prefix(name, remote_names)
+        # refs/remotes/origin/HEAD 的 short name 就是裸的 remote 名（"origin"），
+        # 它是符号引用，不是能切过去的分支
+        if not short or short in local_set:
+            continue
+        remote.append(name)
+    return {"local": local, "remote": remote}
+
+
+def _strip_remote_prefix(ref: str, remote_names: list[str]) -> str:
+    """`origin/feature/x` → `feature/x`；remote 名带 "/" 时按最长前缀匹配。"""
+    for remote_name in remote_names:
+        prefix = f"{remote_name}/"
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    # 没配 remote 却出现在 `git branch -r` 里，退回按第一个 "/" 切
+    return ref.split("/", 1)[1] if "/" in ref else ""
+
+
+def _sorted_remote_names(output: str) -> list[str]:
+    """`git remote` 的输出按长度倒序，供最长前缀匹配用。"""
+    return sorted((name for name in output.splitlines() if name), key=len, reverse=True)
+
+
+def _reject_busy_workspace(project_id: int) -> None:
+    """智能体正在这个项目里写文件时不许切分支。
+
+    前端那层门禁只是可用性提示：陈旧标签页、别的浏览器、别的用户、直接调 API
+    都绕得过。这里是真正生效的那道，两个信号都在服务端可靠可查——
+
+    - 看板任务：数据库状态，直接查
+    - 前台对话：编排器的 running_tasks 就是当前在跑的会话
+
+    没有用 WorkspaceLeaseRegistry：它的 key 是 `binding:host_path`，daemon 运行时
+    要宿主机路径，而这里只有远端路径，算错不会报错、只会让守卫静默失效。真正的
+    串行化见 #1563。
+    """
+    store = get_agent_board_store()
+    if any(
+        task.assignee_type == "agent" and task.status == "running"
+        for task in store.list_tasks(project_id)
+    ):
+        raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
+    running = get_engine().chat_orchestrator.running_tasks
+    if any(
+        linked.session_id in running and not running[linked.session_id].done()
+        for linked in store.list_sessions(project_id)
+    ):
+        raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
+
+
+def _reject_subdirectory_checkout(prefix: str) -> None:
+    if prefix.strip():
+        raise HTTPException(
+            409,
+            "这个项目只是代码仓库里的一个文件夹，切换分支会连带改动仓库里的其他项目，"
+            "请让智能体来处理",
+        )
+
+
+def _reject_option_like(*names: str) -> None:
+    """挡掉以 `-` 开头的分支名。
+
+    白名单挡不住这个：`git update-ref refs/heads/-f HEAD` 能真的建出一条叫 `-f`
+    的分支，它会出现在 `git branch` 输出里，于是 `git checkout -f` 通过校验并把
+    未提交改动全部丢弃——正好是这个接口承诺不做的事。
+    """
+    for name in names:
+        if name.startswith("-"):
+            raise HTTPException(422, "分支名不能以 - 开头")
+
+
+def _checkout_args(
+    branch: str, local: set[str], remote: set[str], remote_names: list[str]
+) -> tuple[str, ...]:
+    """把「用户点了哪条分支」翻译成 checkout 参数。"""
+    _reject_option_like(branch)
+    if branch in local:
+        return ("checkout", branch)
+    if branch not in remote:
+        raise HTTPException(404, "分支不存在")
+    # 远端分支：建一条同名本地分支。branches 接口已跟本地去过重，这里再挡一次，
+    # 避免并发点击时重复创建
+    short = _strip_remote_prefix(branch, remote_names)
+    _reject_option_like(short)
+    if not short:
+        raise HTTPException(404, "分支不存在")
+    if short in local:
+        return ("checkout", short)
+    # 不加 --track：起点是 remote-tracking 分支时 git 本来就会自动设上游，
+    # 而 --track 在远端没配 fetch refspec 的仓库里会直接失败
+    return ("checkout", "-b", short, branch)
+
+
+@router.post("/projects/{project_id}/git/checkout")
+async def checkout_project_branch(
+    project_id: int,
+    req: CheckoutBranchRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    """切到已有分支；目标是远端分支时建一条同名本地分支跟踪它。
+
+    不替用户处理未提交的改动：能带过去 git 就带过去，冲突时把 git 的原话返回，
+    由用户决定先提交还是让智能体处理。
+
+    项目只是某个大仓库里的子目录时拒绝切换：checkout 是仓库级操作，会连带换掉
+    同仓库其他项目的文件，而调用方只知道自己这一个项目。commit-push 对同一条
+    边界已有 409 守卫，这里保持一致。
+    """
+    branch = req.branch.strip()
+    # 必须先鉴权再查忙碌状态：反过来的话，非成员拿别人的 project_id 调进来会收到
+    # 409 而不是 404，等于泄露「这个项目存在且正在工作」；而且 list_tasks 带
+    # _archive_stale_done_tasks 这个隐式写副作用，会落到他访问不到的项目上。
+    project, runtime = _daemon_project(project_id, user_id)
+    async with _project_git_lock(project_id):
+        _reject_busy_workspace(project_id)
+        if runtime.runtime_type == "daemon":
+            _, prefix = await _daemon_git(
+                runtime, project.workspace_path, "rev-parse", "--show-prefix", timeout=5
+            )
+            _reject_subdirectory_checkout(prefix)
+            _, local_output = await _daemon_git(
+                runtime, project.workspace_path, *_BRANCH_LIST_ARGS, timeout=10
+            )
+            _, remote_output = await _daemon_git(
+                runtime, project.workspace_path, *_BRANCH_LIST_REMOTE_ARGS, timeout=10
+            )
+            _, remote_names_output = await _daemon_git(
+                runtime, project.workspace_path, "remote", check=False, timeout=5
+            )
+            args = _checkout_args(
+                branch,
+                set(local_output.splitlines()),
+                set(remote_output.splitlines()),
+                _sorted_remote_names(remote_names_output),
+            )
+            # check=True：_daemon_git 失败时把 git 的原话直接抛成 400
+            await _daemon_git(runtime, project.workspace_path, *args, timeout=30)
+            _, current = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "branch",
+                "--show-current",
+                check=False,
+                timeout=5,
+            )
+            return {"ok": True, "branch": current.strip()}
+        _, _, project_root = _resolve_project_root(project_id, user_id)
+        if not await _is_git_worktree(project_root):
+            raise HTTPException(400, "当前项目没有被 Git 管理")
+        _, prefix, _ = await _run_git(
+            project_root, "rev-parse", "--show-prefix", timeout=5
+        )
+        _reject_subdirectory_checkout(prefix)
+        _, local_output, _ = await _run_git(project_root, *_BRANCH_LIST_ARGS, timeout=10)
+        _, remote_output, _ = await _run_git(
+            project_root, *_BRANCH_LIST_REMOTE_ARGS, timeout=10
+        )
+        _, remote_names_output, _ = await _run_git(
+            project_root, "remote", check=False, timeout=5
+        )
+        args = _checkout_args(
+            branch,
+            set(local_output.splitlines()),
+            set(remote_output.splitlines()),
+            _sorted_remote_names(remote_names_output),
+        )
+        # check=True：git 拒绝时（例如本地改动会被覆盖）把它的原话抛成 400 给用户
+        await _run_git(project_root, *args, timeout=30)
+        _, current, _ = await _run_git(
+            project_root, "branch", "--show-current", check=False, timeout=5
+        )
+        return {"ok": True, "branch": current.strip()}
 
 
 @router.get("/projects/{project_id}/git/diff")
@@ -1137,10 +1434,57 @@ async def commit_and_push_project(
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")
-    if runtime.runtime_type == "daemon":
-        _, staged_output = await _daemon_git(
-            runtime,
-            project.workspace_path,
+    async with _project_git_lock(project_id):
+        if runtime.runtime_type == "daemon":
+            _, staged_output = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "diff",
+                "--cached",
+                "--name-only",
+                "--",
+                ".",
+                timeout=10,
+            )
+            if not staged_output:
+                raise HTTPException(400, "没有已暂存的变更，请先添加变更")
+            _, all_staged_output = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "diff",
+                "--cached",
+                "--name-only",
+                timeout=10,
+            )
+            if set(all_staged_output.splitlines()) != set(staged_output.splitlines()):
+                raise HTTPException(
+                    409,
+                    "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
+                )
+            await _daemon_git(
+                runtime, project.workspace_path, "commit", "-m", message, timeout=30
+            )
+            _, branch = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "branch",
+                "--show-current",
+                check=False,
+                timeout=5,
+            )
+            _, head = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "rev-parse",
+                "HEAD",
+                timeout=5,
+            )
+            return {"ok": True, "branch": branch or "HEAD", "head": head}
+        _project, _user_home, project_root = _resolve_project_root(project_id, user_id)
+        if not await _is_git_worktree(project_root):
+            raise HTTPException(400, "当前项目没有被 Git 管理")
+        _, staged_output, _ = await _run_git(
+            project_root,
             "diff",
             "--cached",
             "--name-only",
@@ -1150,64 +1494,18 @@ async def commit_and_push_project(
         )
         if not staged_output:
             raise HTTPException(400, "没有已暂存的变更，请先添加变更")
-        _, all_staged_output = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "diff",
-            "--cached",
-            "--name-only",
-            timeout=10,
+        _, all_staged_output, _ = await _run_git(
+            project_root, "diff", "--cached", "--name-only", timeout=10
         )
         if set(all_staged_output.splitlines()) != set(staged_output.splitlines()):
             raise HTTPException(
                 409,
                 "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
             )
-        await _daemon_git(
-            runtime, project.workspace_path, "commit", "-m", message, timeout=30
-        )
-        _, branch = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "branch",
-            "--show-current",
-            check=False,
-            timeout=5,
-        )
-        _, head = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "rev-parse",
-            "HEAD",
-            timeout=5,
-        )
-        return {"ok": True, "branch": branch or "HEAD", "head": head}
-    _project, _user_home, project_root = _resolve_project_root(project_id, user_id)
-    if not await _is_git_worktree(project_root):
-        raise HTTPException(400, "当前项目没有被 Git 管理")
-    _, staged_output, _ = await _run_git(
-        project_root,
-        "diff",
-        "--cached",
-        "--name-only",
-        "--",
-        ".",
-        timeout=10,
-    )
-    if not staged_output:
-        raise HTTPException(400, "没有已暂存的变更，请先添加变更")
-    _, all_staged_output, _ = await _run_git(
-        project_root, "diff", "--cached", "--name-only", timeout=10
-    )
-    if set(all_staged_output.splitlines()) != set(staged_output.splitlines()):
-        raise HTTPException(
-            409,
-            "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
-        )
 
-    await _run_git(project_root, "commit", "-m", message, timeout=30)
-    _, branch, _ = await _run_git(
-        project_root, "branch", "--show-current", check=False, timeout=5
-    )
-    _, head, _ = await _run_git(project_root, "rev-parse", "HEAD", timeout=5)
-    return {"ok": True, "branch": branch or "HEAD", "head": head}
+        await _run_git(project_root, "commit", "-m", message, timeout=30)
+        _, branch, _ = await _run_git(
+            project_root, "branch", "--show-current", check=False, timeout=5
+        )
+        _, head, _ = await _run_git(project_root, "rev-parse", "HEAD", timeout=5)
+        return {"ok": True, "branch": branch or "HEAD", "head": head}

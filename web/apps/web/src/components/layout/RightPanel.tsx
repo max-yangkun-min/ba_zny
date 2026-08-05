@@ -18,7 +18,6 @@ import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
   Clock3,
   FileText,
-  GitPullRequest,
   History,
   Globe,
   Monitor,
@@ -141,8 +140,7 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   "vibe-preview": Monitor,
   board: Clock3,
   "my-tasks": UserCheck,
-  git: GitPullRequest,
-  "git-history": History,
+  git: History,
   browser: Globe,
   members: Users,
 }
@@ -489,7 +487,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "browser", "files", "board", "my-tasks", "git", "git-history", "members"]
+    return ["vibe-preview", "browser", "files", "board", "my-tasks", "git", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, agentUsedBrowser, workspaceMode])

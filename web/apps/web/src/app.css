@@ -1467,14 +1467,23 @@ select:not(:disabled) {
     grid-template-rows: minmax(150px, 32%) minmax(0, 1fr);
     gap: 6px;
   }
+  /* 没点开任何节点时只有提交图一栏，别让它被 32% 那行挤扁 */
+  .factory-mobile-panel .factory-git-panel > :only-child {
+    grid-row: 1 / -1;
+  }
   .factory-mobile-panel .factory-git-changes,
   .factory-mobile-panel .factory-git-commit,
-  .factory-mobile-panel .factory-git-diff {
+  .factory-mobile-panel .factory-git-detail {
     min-width: 0;
-    width: auto;
+    /* 详情宽度是拖出来的内联百分比，上下堆叠时必须压过它 */
+    width: auto !important;
     border: 1px solid hsl(var(--border));
     border-radius: 8px;
     overflow: hidden;
+  }
+  /* 上下堆叠时没有左右可拖，分隔条只会占一行 */
+  .factory-mobile-panel .factory-git-resizer {
+    display: none;
   }
   .factory-mobile-panel .factory-git-section-header {
     padding: 8px 10px;
@@ -1554,6 +1563,18 @@ select:not(:disabled) {
     content: attr(data-short-label);
     font-size: 11px;
   }
+}
+
+/* 文件路径的省略号打在左边：版本记录里同一批文件的目录前缀大多相同，
+   有意义的是末尾的文件名。direction:rtl 让溢出从行首裁切，内层 dir="ltr"
+   保证路径字符本身的顺序不变；text-align:left 让不溢出的短路径仍然左对齐。 */
+.path-ellipsis-start {
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* ============================================================

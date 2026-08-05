@@ -2157,6 +2157,8 @@ async def test_daemon_git_status_ignores_missing_origin_error(
             (2, "error: No such remote 'origin'"),
             (0, "packages/portal/"),
             (0, " M packages/portal/app.txt"),
+            # --relative 让 numstat 的路径与 status 剥掉 prefix 后一致
+            (0, "3\t1\tapp.txt\x00"),
         ]
     )
 
@@ -2181,6 +2183,8 @@ async def test_daemon_git_status_ignores_missing_origin_error(
     assert status["project_repo"] == ""
     assert status["remote_url"] == ""
     assert [change["path"] for change in status["changes"]] == ["app.txt"]
+    assert status["changes"][0]["additions"] == 3
+    assert status["changes"][0]["deletions"] == 1
     status_call = next(args for args in calls if "status" in args)
     assert "--untracked-files=all" in status_call
 
@@ -2498,3 +2502,51 @@ def test_orphan_task_cleanup_keeps_legacy_session_worktrees(tmp_path: Path) -> N
 
     assert cleaned == 0
     assert (worktree / "draft.txt").read_text(encoding="utf-8") == "work in progress"
+
+
+@pytest.mark.asyncio
+async def test_project_subdirectory_refuses_branch_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """项目只是大仓库里的一个文件夹时不许切分支。
+
+    checkout 是仓库级操作，会连带换掉同仓库其他项目的文件，而调用方只知道自己
+    这一个项目。commit-push 对同一条边界已有 409 守卫，这里保持一致。
+    """
+    repository = tmp_path / "repository"
+    project_root = repository / "packages" / "portal"
+    project_root.mkdir(parents=True)
+    _git(repository, "init")
+    _git(repository, "config", "user.email", "test@example.com")
+    _git(repository, "config", "user.name", "Test")
+    (project_root / "a.txt").write_text("one", encoding="utf-8")
+    sibling = repository / "packages" / "sibling"
+    sibling.mkdir(parents=True)
+    (sibling / "b.txt").write_text("sibling", encoding="utf-8")
+    _git(repository, "add", "-A")
+    _git(repository, "commit", "-m", "init")
+    _git(repository, "branch", "feature")
+
+    project = SimpleNamespace(workspace_path=str(project_root))
+    runtime = ProjectRuntime(
+        runtime_type="sandbox", home_path="/root", host_home=tmp_path
+    )
+    monkeypatch.setattr(
+        agent_board_git_routes, "_daemon_project", lambda *_args: (project, runtime)
+    )
+    monkeypatch.setattr(
+        agent_board_git_routes,
+        "_resolve_project_root",
+        lambda *_args: (project, tmp_path, project_root),
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        await agent_board_git_routes.checkout_project_branch(
+            7,
+            agent_board_git_routes.CheckoutBranchRequest(branch="feature"),
+            user_id="u1",
+        )
+
+    assert excinfo.value.status_code == 409
+    assert _git(repository, "branch", "--show-current") != "feature"

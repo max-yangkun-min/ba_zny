@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,19 @@ def _git(cwd: Path, *args: str) -> str:
         capture_output=True,
         text=True,
     ).stdout.strip()
+
+
+def _stub_busy_signals(monkeypatch, *, tasks=(), sessions=(), running=None):
+    """替换 checkout 守卫读的两个来源：看板任务表和编排器的 running_tasks。"""
+    store = SimpleNamespace(
+        list_tasks=lambda _pid: list(tasks),
+        list_sessions=lambda _pid: list(sessions),
+    )
+    monkeypatch.setattr(git_routes, "get_agent_board_store", lambda: store)
+    engine = SimpleNamespace(
+        chat_orchestrator=SimpleNamespace(running_tasks=running or {})
+    )
+    monkeypatch.setattr(git_routes, "get_engine", lambda: engine)
 
 
 @pytest.fixture()
@@ -46,6 +60,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "_resolve_project_relative_path",
         lambda _pid, path, _uid: (project, tmp_path, project_root / path),
     )
+    # checkout 的守卫要查「项目里有没有智能体在跑」；默认给一个都不在跑的桩，
+    # 需要验证守卫本身的用例再用 _stub_busy_signals 覆盖
+    _stub_busy_signals(monkeypatch)
     return project_root
 
 
@@ -529,3 +546,341 @@ async def test_diff_allows_symlink_to_directory(repo: Path) -> None:
     result = await git_routes.get_project_git_diff(1, path="link", user_id="u1")
     assert result["type"] == "diff"
     assert "docs/." in result["content"]
+
+
+@pytest.mark.asyncio
+async def test_status_carries_line_counts(repo: Path) -> None:
+    """未提交变更也要带增删行数，图顶那个虚节点的文件清单靠它显示 +x -y。"""
+    _commit(repo, "a.txt", "line1\n", "第一版")
+    (repo / "a.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    (repo / "new.txt").write_text("hello\n", encoding="utf-8")
+    (repo / "b.bin").write_bytes(b"\x00\x01\x02")
+    _git(repo, "add", "b.bin")
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+    by_path = {c["path"]: c for c in status["changes"]}
+
+    assert by_path["a.txt"]["additions"] == 2
+    assert by_path["a.txt"]["deletions"] == 0
+    assert by_path["a.txt"]["binary"] is False
+    # 未跟踪文件不在 git diff 里，留 None 而不是 +0 -0
+    assert by_path["new.txt"]["additions"] is None
+    assert by_path["b.bin"]["binary"] is True
+
+
+@pytest.mark.asyncio
+async def test_status_line_counts_survive_empty_repo(repo: Path) -> None:
+    """还没有 HEAD 时不跑 numstat，也不能把整个 status 带崩。"""
+    (repo / "first.txt").write_text("hello\n", encoding="utf-8")
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+    assert [c["path"] for c in status["changes"]] == ["first.txt"]
+    assert status["changes"][0]["additions"] is None
+
+
+@pytest.mark.asyncio
+async def test_branches_lists_local_and_dedupes_remote(repo: Path) -> None:
+    """远端分支已有同名本地分支的不再列出，选它等于选本地那条。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+    # 造一个假 origin：release 没有本地同名分支，feature 有
+    _git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")
+
+    result = await git_routes.list_project_git_branches(1, user_id="u1")
+
+    assert sorted(result["local"]) == ["feature", "main"]
+    # origin/feature 与本地 feature 重名被去掉；origin/HEAD 的 short name 是裸
+    # 的 "origin"，同样不是能切过去的分支
+    assert result["remote"] == ["origin/release"]
+
+
+@pytest.mark.asyncio
+async def test_checkout_switches_local_branch(repo: Path) -> None:
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+
+    result = await git_routes.checkout_project_branch(
+        1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+    )
+
+    assert result["branch"] == "feature"
+    assert _git(repo, "branch", "--show-current") == "feature"
+
+
+@pytest.mark.asyncio
+async def test_checkout_remote_branch_creates_tracking_branch(repo: Path) -> None:
+    """选远端分支时建一条同名本地分支跟踪它。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
+
+    result = await git_routes.checkout_project_branch(
+        1, git_routes.CheckoutBranchRequest(branch="origin/release"), user_id="u1"
+    )
+
+    assert result["branch"] == "release"
+    assert "release" in _git(repo, "branch", "--format=%(refname:short)").splitlines()
+
+
+@pytest.mark.asyncio
+async def test_checkout_rejects_unknown_branch(repo: Path) -> None:
+    """分支名只能来自 git 自己列出的集合，且不得是选项形态。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+
+    for bad, expected in (("does-not-exist", 404), ("--track", 422), ("-f", 422)):
+        with pytest.raises(HTTPException) as excinfo:
+            await git_routes.checkout_project_branch(
+                1, git_routes.CheckoutBranchRequest(branch=bad), user_id="u1"
+            )
+        assert excinfo.value.status_code == expected
+    assert _git(repo, "branch", "--show-current") == "main"
+
+
+@pytest.mark.asyncio
+async def test_checkout_surfaces_git_refusal(repo: Path) -> None:
+    """本地改动会被覆盖时不自己发明策略，把 git 的原话返回给用户。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+    _git(repo, "checkout", "feature")
+    (repo / "a.txt").write_text("feature 版\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "分支上改了同一个文件")
+    _git(repo, "checkout", "main")
+    (repo / "a.txt").write_text("工作区改了同一个文件\n", encoding="utf-8")
+
+    with pytest.raises(HTTPException) as excinfo:
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 400
+    assert "a.txt" in str(excinfo.value.detail)
+    assert _git(repo, "branch", "--show-current") == "main"
+
+
+@pytest.mark.asyncio
+async def test_checkout_rejects_branch_named_like_option(repo: Path) -> None:
+    """`git update-ref refs/heads/-f` 能真的建出一条叫 `-f` 的分支。
+
+    它会出现在 `git branch` 输出里，白名单挡不住；一旦放行，`git checkout -f`
+    会把未提交改动全部丢弃——正是这个接口承诺不做的事。
+    """
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "update-ref", "refs/heads/-f", "HEAD")
+    (repo / "a.txt").write_text("还没提交的重要改动\n", encoding="utf-8")
+
+    with pytest.raises(HTTPException) as excinfo:
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="-f"), user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 422
+    # 关键断言：工作区改动必须还在
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "还没提交的重要改动\n"
+
+
+@pytest.mark.asyncio
+async def test_branches_keeps_same_name_from_different_remotes(repo: Path) -> None:
+    """origin/release 与 upstream/release 是两条分支，藏掉哪条用户都切不过去。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "remote", "add", "origin", "https://example.com/o.git")
+    _git(repo, "remote", "add", "upstream", "https://example.com/u.git")
+    _git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/upstream/release", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    result = await git_routes.list_project_git_branches(1, user_id="u1")
+
+    assert sorted(result["remote"]) == ["origin/release", "upstream/release"]
+    # origin/main 与本地 main 重名，仍然去掉
+    assert "origin/main" not in result["remote"]
+
+
+@pytest.mark.asyncio
+async def test_branches_handles_remote_name_with_slash(repo: Path) -> None:
+    """remote 名本身可以带 "/"，不能按第一个 "/" 猜边界。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "remote", "add", "team/foo", "https://example.com/t.git")
+    _git(repo, "update-ref", "refs/remotes/team/foo/release", "HEAD")
+
+    result = await git_routes.list_project_git_branches(1, user_id="u1")
+    assert result["remote"] == ["team/foo/release"]
+
+    await git_routes.checkout_project_branch(
+        1, git_routes.CheckoutBranchRequest(branch="team/foo/release"), user_id="u1"
+    )
+    # 本地分支名是 release，不是被切错的 foo/release
+    assert _git(repo, "branch", "--show-current") == "release"
+
+
+@pytest.mark.asyncio
+async def test_status_omits_line_counts_for_rename(repo: Path) -> None:
+    """重命名按目标路径匹配 numstat 只会拿到 +N -0，看起来像凭空新增，宁可不显示。"""
+    _commit(repo, "old.txt", "1\n2\n3\n", "第一版")
+    _git(repo, "mv", "old.txt", "new.txt")
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+    by_path = {c["path"]: c for c in status["changes"]}
+
+    assert "new.txt" in by_path
+    assert by_path["new.txt"]["additions"] is None
+    assert by_path["new.txt"]["deletions"] is None
+
+
+@pytest.mark.asyncio
+async def test_checkout_refuses_while_board_task_running(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """看板任务在跑 = 智能体正在写这个工作区，服务端必须自己挡住。
+
+    前端那层门禁挡不住陈旧标签页、别的浏览器和直接调 API。
+    """
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+    _stub_busy_signals(
+        monkeypatch,
+        tasks=[SimpleNamespace(assignee_type="agent", status="running")],
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 409
+    assert _git(repo, "branch", "--show-current") == "main"
+
+
+@pytest.mark.asyncio
+async def test_checkout_refuses_while_project_session_streaming(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """项目里任意一个会话在跑都算——不限于用户当前打开的那个。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+
+    async def _never() -> None:  # pragma: no cover - 只需要一个未完成的 task
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_never())
+    try:
+        _stub_busy_signals(
+            monkeypatch,
+            sessions=[SimpleNamespace(session_id="s-other")],
+            running={"s-other": task},
+        )
+
+        with pytest.raises(HTTPException) as excinfo:
+            await git_routes.checkout_project_branch(
+                1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+            )
+
+        assert excinfo.value.status_code == 409
+        assert _git(repo, "branch", "--show-current") == "main"
+    finally:
+        task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_checkout_allowed_when_nothing_running(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """守卫不能把正常切换也挡了：已完成的任务和已结束的会话都不算在跑。"""
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+    done = asyncio.create_task(asyncio.sleep(0))
+    await done
+    _stub_busy_signals(
+        monkeypatch,
+        tasks=[SimpleNamespace(assignee_type="agent", status="done")],
+        sessions=[SimpleNamespace(session_id="s-done")],
+        running={"s-done": done},
+    )
+
+    result = await git_routes.checkout_project_branch(
+        1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+    )
+
+    assert result["branch"] == "feature"
+
+
+@pytest.mark.asyncio
+async def test_checkout_authorizes_before_touching_busy_state(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """非成员必须先撞 404，不能先撞忙碌检查。
+
+    顺序反了会有两个后果：409 而不是 404 泄露「这个项目存在且正在工作」；
+    以及 list_tasks 的 _archive_stale_done_tasks 隐式写副作用落到他访问不到的
+    项目上。这条用例锁住顺序，防止后续重构把守卫又挪到鉴权前面。
+    """
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+
+    touched: list[str] = []
+
+    def _forbidden(*_args, **_kwargs):
+        raise HTTPException(404, "项目不存在")
+
+    monkeypatch.setattr(git_routes, "_daemon_project", _forbidden)
+    store = SimpleNamespace(
+        list_tasks=lambda _pid: touched.append("list_tasks") or [],
+        list_sessions=lambda _pid: touched.append("list_sessions") or [],
+    )
+    monkeypatch.setattr(git_routes, "get_agent_board_store", lambda: store)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="outsider"
+        )
+
+    assert excinfo.value.status_code == 404
+    # 鉴权失败时一次都不该碰到任务表
+    assert touched == []
+
+
+@pytest.mark.asyncio
+async def test_git_writes_serialize_per_project(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一项目的 git 写操作必须串行。
+
+    commit-push 是「查暂存区 → 提交」两步，中间被 checkout 插进来的话，暂存的
+    改动会被带到目标分支上提交。这条用例在 commit-push 的两步之间放行一次
+    checkout，断言它只能排队等待。
+    """
+    _commit(repo, "a.txt", "one\n", "第一版")
+    _git(repo, "branch", "feature")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+
+    order: list[str] = []
+    entered_commit = asyncio.Event()
+    real_run_git = git_routes._run_git
+
+    async def slow_run_git(project_root, *args, **kwargs):
+        # commit 真正落盘之前让出控制权，给 checkout 抢跑的机会
+        if args[:1] == ("commit",):
+            entered_commit.set()
+            await asyncio.sleep(0.05)
+            order.append("commit")
+        return await real_run_git(project_root, *args, **kwargs)
+
+    monkeypatch.setattr(git_routes, "_run_git", slow_run_git)
+
+    async def do_commit():
+        await git_routes.commit_and_push_project(
+            1, git_routes.CommitProjectRequest(message="并发提交"), user_id="u1"
+        )
+
+    async def do_checkout():
+        await entered_commit.wait()
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
+        )
+        order.append("checkout")
+
+    await asyncio.gather(do_commit(), do_checkout())
+
+    # 锁生效时 checkout 只能排在 commit 之后
+    assert order == ["commit", "checkout"]
