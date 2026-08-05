@@ -1538,6 +1538,69 @@ async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_persists_streamed_text_when_user_stops() -> None:
+    """用户点停止（CancelledError）时，已经流到屏幕上的内容必须落盘。"""
+
+    class _CancelledStreamingLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del tools, config
+            self.complete_calls.append([dict(item) for item in messages])
+            assert on_delta is not None
+            assert on_reasoning_delta is not None
+            on_delta({"content": "已经"})
+            on_reasoning_delta("正在分析")
+            on_delta({"content": "处理了一半"})
+            raise asyncio.CancelledError
+
+    recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
+    context = replace(
+        _context(recorder),
+        turn_id_factory=lambda _turn: "interrupted-turn",
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent_loop(
+            llm=_CancelledStreamingLLM([]),
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "继续处理"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=context,
+            event_handler=recorder,
+            on_entry=entries.append,
+        )
+
+    assert entries == [
+        {
+            "role": "assistant",
+            "content": "已经处理了一半",
+            "_reasoning": "正在分析",
+            "_blocks": [
+                {"type": "text", "text": "已经"},
+                {"type": "thinking", "thinking": "正在分析"},
+                {"type": "text", "text": "处理了一半"},
+            ],
+            "_interrupted": True,
+            "_turn_id": "interrupted-turn",
+        }
+    ]
+    # 主动停止不是错误，不能弹错误提示。
+    assert [event for event in recorder.events if event.type == "llm:error"] == []
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_discards_previous_attempt_after_stream_retry() -> None:
     class _RetryingThenFailingLLM(_FakeLLM):
         async def complete(

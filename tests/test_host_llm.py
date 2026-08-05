@@ -637,6 +637,33 @@ def test_prepare_history_sanitizes_failed_partial_assistant_for_next_turn() -> N
     ]
 
 
+def test_prepare_history_sanitizes_interrupted_partial_assistant_for_next_turn() -> None:
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="openai/gpt-5", api_base="https://api.example.com")
+    )
+
+    prepared = client.prepare_history(
+        [
+            {
+                "role": "assistant",
+                "content": "已经处理了一半",
+                "_reasoning": "正在分析",
+                "_blocks": [
+                    {"type": "thinking", "thinking": "正在分析"},
+                    {"type": "text", "text": "已经处理了一半"},
+                ],
+                "_interrupted": True,
+            },
+            {"role": "user", "content": "请继续"},
+        ]
+    )
+
+    assert prepared == [
+        {"role": "assistant", "content": "已经处理了一半"},
+        {"role": "user", "content": "请继续"},
+    ]
+
+
 def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> None:
     model_capabilities.clear_model_capability_overrides()
     model_capabilities.mark_model_text_only("https://api.example.com/v1", "text-model")

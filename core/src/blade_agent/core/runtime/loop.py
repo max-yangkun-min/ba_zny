@@ -703,18 +703,25 @@ async def agent_loop(
                     on_reasoning_delta=_on_reasoning_delta,
                     on_tool_call_created=_on_tool_call_created,
                 )
-            except Exception as exc:
+            # 用户点停止走的是 CancelledError，它不是 Exception 的子类。这里必须
+            # 显式列出来，否则中断时已经流到屏幕上的文本不会落盘，刷新后整轮消失。
+            except (Exception, asyncio.CancelledError) as exc:
+                interrupted = isinstance(exc, asyncio.CancelledError)
                 suppress_error = (
-                    suppress_llm_error is not None and suppress_llm_error(exc)
+                    not interrupted
+                    and suppress_llm_error is not None
+                    and suppress_llm_error(exc)  # type: ignore[arg-type]
                 )
                 if not suppress_error:
-                    emit(
-                        handler,
-                        "llm:error",
-                        context.session_id,
-                        loop_name=context.loop_name,
-                        error=str(exc),
-                    )
+                    # 主动停止不是错误，报 llm:error 会让前端弹出错误提示。
+                    if not interrupted:
+                        emit(
+                            handler,
+                            "llm:error",
+                            context.session_id,
+                            loop_name=context.loop_name,
+                            error=str(exc),
+                        )
                     partial_content = "".join(streamed_content_parts)
                     partial_reasoning = "".join(streamed_reasoning_parts)
                     if partial_content or partial_reasoning:
@@ -722,8 +729,12 @@ async def agent_loop(
                             "role": "assistant",
                             "content": partial_content,
                             "_blocks": [dict(block) for block in streamed_blocks],
-                            "_error": True,
                         }
+                        # 两种标记对应两种投影状态：中断显示"已中断"，异常显示"失败"。
+                        if interrupted:
+                            partial_message["_interrupted"] = True
+                        else:
+                            partial_message["_error"] = True
                         if partial_reasoning:
                             partial_message["_reasoning"] = partial_reasoning
                         if current_turn_id is not None:

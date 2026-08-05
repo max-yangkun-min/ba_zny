@@ -28,6 +28,30 @@ def test_projection_builder_marks_failed_partial_history_turn() -> None:
     assert turns[0].blocks[0].content == "已经处理了一半"
 
 
+def test_projection_builder_marks_interrupted_partial_history_turn() -> None:
+    """历史加载出的中断轮次要和流式时一样显示"已中断"，不是"失败"。"""
+    turns = ProjectionBuilder().from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": "interrupted-turn",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": "已经处理了一半",
+                        "_interrupted": True,
+                    },
+                }
+            ]
+        )
+    )
+
+    assert len(turns) == 1
+    assert turns[0].status == "interrupted"
+    assert turns[0].blocks[0].content == "已经处理了一半"
+
+
 def test_projection_builder_removes_incomplete_tool_call_from_failed_turn() -> None:
     builder = ProjectionBuilder(delta_flush_interval=0)
     builder.on_event(
