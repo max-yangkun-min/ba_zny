@@ -20,6 +20,7 @@ jobs:
       pull-requests: read
     outputs:
       python: ${{ steps.filter.outputs.python }}
+      native: ${{ steps.filter.outputs.native }}
       web: ${{ steps.filter.outputs.web }}
       cli: ${{ steps.filter.outputs.cli }}
       browserd: ${{ steps.filter.outputs.browserd }}
@@ -51,6 +52,29 @@ jobs:
               - '.githooks/pre-commit'
               - '.github/workflows/ci.yml'
               - '.test_durations'
+            # 普通 Python 改动由源码模式测试覆盖。全量原生化只验证构建、源码保护、
+            # ABI/依赖和 native runtime 兼容性相关变更；release 仍会全量编译交付产物。
+            native:
+              - 'cicd/Dockerfile'
+              - 'cicd/Dockerfile.release'
+              - 'cicd/Dockerfile.release.dockerignore'
+              - 'core/src/**/__init__.py'
+              - 'core/src/blade_agent/core/_native_compat.py'
+              - 'host/src/**/__init__.py'
+              - 'host/src/blade_agent/host/execution/langchain_runner.py'
+              - 'host/src/blade_agent/host/skills/legacy_mcp_adapter.py'
+              - 'host/src/blade_agent/host/solutions/builtin/**/skills/**'
+              - 'host/src/blade_agent/host/tokenize/data/**'
+              - 'server/src/**/__init__.py'
+              - 'server/src/blade_agent/server/scripts/**'
+              - 'scripts/build_native_extensions.py'
+              - 'scripts/check_native_extensions.sh'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.githooks/pre-commit'
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/ci.yml'
+              - 'local_check.sh'
             web:
               - 'configs/**'
               - 'server/**'
@@ -124,7 +148,7 @@ jobs:
 
   validate-python:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.native == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
@@ -150,6 +174,7 @@ jobs:
         run: uv run --no-sync python scripts/check_test_shards.py
 
       - name: Check native extension compilation
+        if: needs.changes.outputs.native == 'true'
         run: bash scripts/check_native_extensions.sh --smoke
 
       - name: Pyright type check

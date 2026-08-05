@@ -192,16 +192,45 @@ def test_native_extension_callers_use_shared_check(caller_path: Path) -> None:
     assert "check_pyarmor.sh" not in content
 
 
-def test_native_build_config_changes_trigger_python_ci() -> None:
+def test_native_build_changes_trigger_full_smoke_ci() -> None:
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    native_filter = workflow.split("            native:\n", 1)[1].split(
+        "            web:\n", 1
+    )[0]
 
-    assert "- 'cicd/Dockerfile'" in workflow
-    assert "- 'cicd/Dockerfile.release'" in workflow
-    assert "- 'cicd/Dockerfile.release.dockerignore'" in workflow
-    assert "- 'local_check.sh'" in workflow
-    assert "- 'scripts/build_native_extensions.py'" in workflow
-    assert "- 'scripts/check_native_extensions.sh'" in workflow
-    assert "- '.githooks/pre-commit'" in workflow
+    assert "native: ${{ steps.filter.outputs.native }}" in workflow
+    for path in (
+        "cicd/Dockerfile",
+        "cicd/Dockerfile.release",
+        "cicd/Dockerfile.release.dockerignore",
+        "core/src/**/__init__.py",
+        "core/src/blade_agent/core/_native_compat.py",
+        "host/src/**/__init__.py",
+        "host/src/blade_agent/host/execution/langchain_runner.py",
+        "host/src/blade_agent/host/skills/legacy_mcp_adapter.py",
+        "host/src/blade_agent/host/solutions/builtin/**/skills/**",
+        "host/src/blade_agent/host/tokenize/data/**",
+        "server/src/**/__init__.py",
+        "server/src/blade_agent/server/scripts/**",
+        "scripts/build_native_extensions.py",
+        "scripts/check_native_extensions.sh",
+        "pyproject.toml",
+        "uv.lock",
+        ".githooks/pre-commit",
+        ".github/workflows/app-image-release.yml",
+        ".github/workflows/ci.yml",
+        "local_check.sh",
+    ):
+        assert f"- '{path}'" in native_filter
+
+    for broad_source_path in ("core/**", "host/**", "server/**", "tests/**"):
+        assert f"- '{broad_source_path}'" not in native_filter
+
+    assert (
+        "if: needs.changes.outputs.python == 'true' || "
+        "needs.changes.outputs.native == 'true'"
+    ) in workflow
+    assert "if: needs.changes.outputs.native == 'true'" in workflow
     assert "cicd/Dockerfile.release.dockerignore" in native_build.BUILD_CONFIG_PATHS
 
 
