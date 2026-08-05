@@ -73,6 +73,17 @@ def test_browser_skill_reference_points_to_discoverable_skill() -> None:
     assert "browser-control" in by_id
 
 
+def test_gis_skill_always_hides_leaflet_attribution() -> None:
+    by_id = {path.name: path for path in iter_builtin_skill_dirs()}
+    content = (by_id["gis-map-dev"] / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "attributionControl: false" in content
+    assert ".leaflet-control-attribution" in content
+    assert "只要选择 Leaflet" in content
+    assert "无论使用什么图源" in content
+    assert "误称" not in content
+
+
 def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) -> None:
     source = tmp_path / "source"
     first = source / "first"

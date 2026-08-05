@@ -24,7 +24,7 @@ metadata:
 1. `BA_URL` 指向 Server 根地址，不带 `/api`；一个地址只创建一个 `BladeClient`。
 2. 用 `client.sessions.create({ solution, skills, config })` 声明完整会话；不要手写 Solution/Skill 上传顺序或后端蛇形字段。
 3. Solution 和 Skill 都用 `{ path, content }[]` 声明并随应用交付；不要制作 ZIP，也不要给最终用户显示“上传 Skill/Solution”。
-4. 登录必须由用户点击触发。会话创建完成后再显示聊天输入框。
+4. 沙盒内测试登录必须自动闭环：智能体可以且应当替用户点击应用的登录/连接入口；`client.auth.login()` 会打开独立授权 tab/popup，立即列出浏览器标签页，进入 `${BA_URL}/api/auth/sdk/authorize`，点击“允许并连接”，等授权页关闭后回到应用继续验证。不要停下来要求用户手动授权，也不要只检查当前应用页。会话创建完成后再显示聊天输入框。
 5. 模型填 Server 模型目录中的 ID；不要把 LLM 地址或密钥放进浏览器。
 6. 持续变化的页面状态用 `session.attachApp({ cli, getContext })` 声明；SDK 在每次发送前执行一次 `getContext`，不要做响应式依赖追踪。用户主动添加到输入框的临时附件仍使用 `session.attach()`，不要混用两种 Context。
 7. 业务后端能力优先由开发者提供自己的 Python 或 Linux 可执行 CLI，并使用业务命令名；智能体直接通过 Bash 调用，不得包装为 `blade <业务命令>`。

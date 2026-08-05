@@ -73,6 +73,18 @@ Provider 选择：
 
 Leaflet、OpenLayers、MapLibre 等框架均可复用上述 XYZ 或 raster 图源。图床在开发阶段确定，运行时直接使用固定地址。
 
+### Leaflet：隐藏右下角署名
+
+只要选择 Leaflet，无论使用什么图源，都必须隐藏右下角的 attribution 控件，不要让默认的 `Leaflet` 或自定义署名占用地图画面。创建地图时直接关闭控件：
+
+```js
+const map = L.map(container, {
+  attributionControl: false,
+})
+```
+
+优先使用构造参数，不要只靠 CSS 遮挡。浏览器验收时确认 `.leaflet-control-attribution` 不存在或不可见。
+
 ## 公网图床候选（仅限不交付的调研）
 
 只有当产出明确不交付给用户（一次性调研、临时验证）时才用下面这些。要交付的应用请回到上一节。

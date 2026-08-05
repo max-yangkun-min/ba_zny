@@ -24,7 +24,7 @@ import { client } from "./blade"
 root.render(<BladeProvider client={client}><App /></BladeProvider>)
 ```
 
-在用户点击后按 `operations.md` 创建声明式会话。模型目录固定是 `{ default, models }`，不要把它当数组，也不要编造 `ModelCatalogItem`：
+通过页面的登录/连接入口按 `operations.md` 创建声明式会话；沙盒验证时由智能体自动点击该入口并完成新标签页授权。模型目录固定是 `{ default, models }`，不要把它当数组，也不要编造 `ModelCatalogItem`：
 
 ```tsx
 import type { AgentSession, ModelOption } from "@blade-hq/agent-client"

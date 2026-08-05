@@ -366,6 +366,9 @@ def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() 
     assert "`update_plan` 是执行过程中的任务清单，不是规划模式" in guidance
     assert "简单或单步骤任务直接完成" in guidance
     assert "最多一个步骤为 `in_progress`" in guidance
+    assert "一旦创建计划，就必须持续维护" in guidance
+    assert "任务结束" in guidance
+    assert "不得遗留 `in_progress`" in guidance
     assert "不要在回复中完整复述" in guidance
     assert "`update_plan`" not in unrelated_guidance
 

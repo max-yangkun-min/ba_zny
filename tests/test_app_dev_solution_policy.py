@@ -94,6 +94,9 @@ def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() ->
 
     assert "assets/gitignore" in start_app
     assert "git rm -r --cached" in start_app
+    assert 'git commit -m "init"' in start_app
+    assert "小步高频提交" in start_app
+    assert "不要把多个阶段积攒到最后一次" in start_app
 
     ignored = {
         line.strip()

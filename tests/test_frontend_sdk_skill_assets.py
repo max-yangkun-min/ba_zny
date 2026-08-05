@@ -153,3 +153,21 @@ def test_frontend_skill_keeps_framework_start_paths_retryable() -> None:
     assert "loading = undefined" in vue
     assert "onClick={() => void start()}" in react
     assert "onClick={start}" not in react
+
+
+def test_frontend_skill_requires_sandbox_login_authorization_automation() -> None:
+    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    operations = (skill_root / "references" / "operations.md").read_text(
+        encoding="utf-8"
+    )
+    docs = "\n".join(
+        path.read_text(encoding="utf-8") for path in skill_root.rglob("*.md")
+    )
+
+    assert "登录必须由用户点击触发" not in docs
+    assert "不要停下来要求用户手动授权" in skill
+    assert "chrome tabs" in operations
+    assert "/api/auth/sdk/authorize" in operations
+    assert "允许替用户点击“允许并连接”" in operations
+    assert "SDK 还在加载" in operations

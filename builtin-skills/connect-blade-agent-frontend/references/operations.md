@@ -45,13 +45,22 @@ async function createResumeSession(model: string) {
 
 Solution 和 Skill 使用同一种文本文件格式。Solution 必须包含根目录 `solution.yaml`；Skill 必须包含根目录 `SKILL.md`，安装 `name` 必须是小写 `组织/名称`。SDK 自动准备 Solution、创建会话、安装 Skill，成功返回时可以立即聊天。使用 Server 已有 Solution 时改写为 `solution: { id: "solution-id", role: "role-id" }`。不要制作 ZIP，也不要手写 `/api/session-assets/solutions` 或 `skills:upload`。
 
-## 登录、对话和模型
+## 登录自动化、对话和模型
 
-在真实点击事件中执行：
+应用保留明确的登录/连接入口，并在该点击事件中执行：
 
 ```ts
 if (!client.hasToken()) await client.auth.login()
 ```
+
+沙盒验证时，智能体必须替用户完成整个授权流程，不要停下来要求用户操作：
+
+1. 自动点击应用的登录/连接入口；这一步会让 `client.auth.login()` 打开独立授权 tab/popup，不是 iframe，也不会跳转当前应用页。
+2. 立即执行 `chrome tabs`，找到 URL 为 `${BA_URL}/api/auth/sdk/authorize?...` 的新标签页并切入。不要只在原应用页检查 `window.BladeAgent`；示例允许登录完成后才加载 Web Component，此时它为 `undefined` 是正常的。
+3. 授权页显示“允许此页面连接 Blade Agent？”时，智能体**允许替用户点击“允许并连接”**，无需再次询问或等待用户。平台会为沙盒浏览器注入当前会话的登录凭据。
+4. 等授权标签页自动关闭，回到原应用，确认 `client.auth.login()` 已返回，再继续验证模型目录、会话创建和实际对话。
+
+如果没有新标签页，按“登录弹窗被拦截”处理；如果新标签页进入账号登录页而不是授权确认页，说明沙盒登录凭据没有注入成功。两种情况都要报告真实失败，不得解释成“SDK 还在加载”或要求用户手动登录。
 
 模型列表和切换只使用下面的固定写法；`showSession` 表示让 `ChatView` / `<blade-chat>` 显示该 ID：
 
@@ -67,7 +76,7 @@ async function switchModel(model: string) {
 }
 ```
 
-`showSession(id)` 在 React 中等待 `ChatView.onSessionReady`，在 Vue/HTML 中挂载 `<blade-chat>` 后返回 `BladeAgent.getChat(element)`；其返回值才是后续 Context 与文件操作使用的可见 `session`。Vue/HTML 必须按上例先保存 ID、再 `created.dispose()`，避免准备连接和 Web Component 连接同时常驻；React 与 `ChatView` 共用客户端，不要 dispose。不要编造 `session.recreate()`，也不要 PATCH 会话模型。自建输入框若要保留当前会话，可在发送时写 `session.send(text, { model })`。不要在页面加载时调用登录或模型列表；先等待用户点击，再依次登录、读取模型、创建会话。
+`showSession(id)` 在 React 中等待 `ChatView.onSessionReady`，在 Vue/HTML 中挂载 `<blade-chat>` 后返回 `BladeAgent.getChat(element)`；其返回值才是后续 Context 与文件操作使用的可见 `session`。Vue/HTML 必须按上例先保存 ID、再 `created.dispose()`，避免准备连接和 Web Component 连接同时常驻；React 与 `ChatView` 共用客户端，不要 dispose。不要编造 `session.recreate()`，也不要 PATCH 会话模型。自建输入框若要保留当前会话，可在发送时写 `session.send(text, { model })`。不要在页面加载阶段无交互调用登录或模型列表，以免弹窗被浏览器拦截；保留可点击的连接入口，沙盒验证时由智能体自动点击并完成授权。
 
 ## 页面上下文与业务 CLI
 

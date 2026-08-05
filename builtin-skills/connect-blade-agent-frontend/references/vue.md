@@ -33,7 +33,7 @@ export function getBladeChat(element: Element | null) {
 }
 ```
 
-组件从该模块导入 `client` 和 `getBladeChat`，并从包中导入 `type AgentSession`。用户点击后按 `operations.md` 创建会话；模型目录固定读取 `catalog.models`，显示 `model.label`，默认值是 `catalog.default`。`src/vite-env.d.ts` 只写 `/// <reference types="vite/client" />`；不要另写全局 `Window`、`BladeAgent` 或 `*.vue` 类型。
+组件从该模块导入 `client` 和 `getBladeChat`，并从包中导入 `type AgentSession`。通过页面的登录/连接入口按 `operations.md` 创建会话；沙盒验证时由智能体自动点击该入口并完成新标签页授权。模型目录固定读取 `catalog.models`，显示 `model.label`，默认值是 `catalog.default`。`src/vite-env.d.ts` 只写 `/// <reference types="vite/client" />`；不要另写全局 `Window`、`BladeAgent` 或 `*.vue` 类型。
 
 ```ts
 import type { AgentSession, ModelOption } from "@blade-hq/agent-client"
