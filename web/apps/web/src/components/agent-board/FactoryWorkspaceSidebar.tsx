@@ -88,6 +88,7 @@ export interface SidebarSession {
 interface FactoryWorkspaceSidebarProps {
   currentProject: SidebarProject | null
   currentSessions: SidebarSession[]
+  currentSessionsLoading?: boolean
   drafts?: SidebarSession[]
   activeSessionId: string | null
   collapsed: boolean
@@ -170,6 +171,7 @@ export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) 
 export function FactoryWorkspaceSidebar({
   currentProject,
   currentSessions,
+  currentSessionsLoading = false,
   drafts = [],
   activeSessionId,
   collapsed,
@@ -368,6 +370,13 @@ export function FactoryWorkspaceSidebar({
         .map((session) => ({ project, session })),
     )
     .sort((a, b) => Date.parse(b.session.created_at) - Date.parse(a.session.created_at))
+  const searchResultsLoading =
+    searchProjectResults.length === 0 &&
+    searchTemplateResults.length === 0 &&
+    searchSessionResults.length === 0 &&
+    (projectsQuery.isPending ||
+      templatesQuery.isPending ||
+      sessionQueries.some((query) => query.isPending && query.fetchStatus === "fetching"))
 
   const beginRenameSession = (projectId: number, session: SidebarSession) => {
     setEditingProjectId(projectId)
@@ -719,11 +728,8 @@ export function FactoryWorkspaceSidebar({
               className="max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
             >
               <div className="min-h-0 overflow-y-auto p-2">
-                {projectsQuery.isLoading ? (
-                  <div className="flex items-center justify-center gap-2 py-8 text-sm text-[hsl(var(--muted-foreground))]">
-                    <Loader2 size={15} className="animate-spin" />
-                    正在加载项目…
-                  </div>
+                {projectsQuery.isPending ? (
+                  <FactorySidebarProjectsLoading count={4} />
                 ) : projectsQuery.isError ? (
                   <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
                     历史项目暂时无法读取
@@ -814,9 +820,19 @@ export function FactoryWorkspaceSidebar({
           aria-labelledby="factory-sidebar-projects-heading"
           className="space-y-1"
         >
-          {visibleProjects.map((project) => {
+          {projectsQuery.isPending && visibleProjects.length === 0 ? (
+            <FactorySidebarProjectsLoading />
+          ) : projectsQuery.isError && visibleProjects.length === 0 ? (
+            <p className="px-2 py-3 text-[11px] text-[hsl(var(--muted-foreground))]">
+              项目列表暂时无法读取
+            </p>
+          ) : visibleProjects.map((project) => {
             const expanded = expandedProjectIds.has(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
+            const projectIndex = projects.findIndex((item) => item.id === project.id)
+            const sessionsLoading = project.id === currentProject?.id
+              ? currentSessionsLoading
+              : Boolean(sessionQueries[projectIndex]?.isPending)
             const showAllSessions = showAllSessionProjectIds.has(project.id)
             const ownSessions = sessions.filter(isOwnSession)
             const otherSessions = sessions.filter((item) => !isOwnSession(item))
@@ -942,7 +958,10 @@ export function FactoryWorkspaceSidebar({
                       </button>
                     ) : null}
                     {shownOtherSessions.map((session) => renderSessionRow(project, session))}
-                    {sessions.length === 0 ? (
+                    {sessions.length === 0 && sessionsLoading ? (
+                      <FactorySidebarSessionsLoading />
+                    ) : null}
+                    {sessions.length === 0 && !sessionsLoading ? (
                       <p className="px-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">暂无对话</p>
                     ) : null}
                   </div>
@@ -1084,7 +1103,10 @@ export function FactoryWorkspaceSidebar({
               </button>
             </div>
             <div className="min-h-0 overflow-y-auto p-3">
-              {searchProjectResults.length === 0 && searchSessionResults.length === 0 && searchTemplateResults.length === 0 ? (
+              {searchResultsLoading ? (
+                <FactorySearchResultsLoading />
+              ) : null}
+              {!searchResultsLoading && searchProjectResults.length === 0 && searchSessionResults.length === 0 && searchTemplateResults.length === 0 ? (
                 <p className="py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">没有匹配的项目、对话或模板</p>
               ) : null}
               {searchProjectResults.length > 0 ? (
@@ -1163,6 +1185,54 @@ export function FactoryWorkspaceSidebar({
         </div>
       ) : null}
     </aside>
+  )
+}
+
+export function FactorySidebarProjectsLoading({ count = 5 }: { count?: number }) {
+  return (
+    <div
+      aria-label="正在加载项目"
+      aria-busy="true"
+      className="space-y-1 animate-pulse"
+    >
+      {Array.from({ length: count }).map((_, index) => (
+        <div key={index} aria-hidden="true" className="flex h-9 items-center gap-2 px-2">
+          <div className="h-3 w-3 shrink-0 rounded bg-sidebar-item-active" />
+          <div className="h-5 w-5 shrink-0 rounded bg-sidebar-item-active" />
+          <div
+            className={`h-3 rounded bg-sidebar-item-active ${
+              index % 3 === 0 ? "w-28" : index % 3 === 1 ? "w-36" : "w-24"
+            }`}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function FactorySidebarSessionsLoading() {
+  return (
+    <div aria-label="正在加载项目对话" aria-busy="true" className="space-y-1 py-1 animate-pulse">
+      {Array.from({ length: 2 }).map((_, index) => (
+        <div key={index} aria-hidden="true" className="flex h-7 items-center gap-2 px-2">
+          <div className="h-3 w-3 shrink-0 rounded bg-sidebar-item-active" />
+          <div className={`h-2.5 rounded bg-sidebar-item-active ${index === 0 ? "w-28" : "w-20"}`} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function FactorySearchResultsLoading() {
+  return (
+    <div aria-label="正在搜索软件工厂内容" aria-busy="true" className="space-y-2 px-3 py-3 animate-pulse">
+      {Array.from({ length: 4 }).map((_, index) => (
+        <div key={index} aria-hidden="true" className="flex h-10 items-center gap-3">
+          <div className="h-7 w-7 shrink-0 rounded-lg bg-[hsl(var(--accent))]" />
+          <div className={`h-3 rounded bg-[hsl(var(--accent))] ${index % 2 === 0 ? "w-40" : "w-28"}`} />
+        </div>
+      ))}
+    </div>
   )
 }
 

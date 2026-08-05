@@ -1257,11 +1257,7 @@ export function AppDevPage() {
               onUseTemplate={openTemplateCreate}
             />
           ) : detailTemplateId && hubTemplatesQuery.isLoading ? (
-            <div className="grid min-h-full place-items-center bg-background text-sm text-muted-foreground">
-              <span className="inline-flex items-center gap-2">
-                <Loader2 size={16} className="animate-spin" /> 正在加载模板…
-              </span>
-            </div>
+            <FactoryTemplateDetailLoading />
           ) : detailTemplateId ? (
             <SoftwareFactoryTemplateNotFound
               templateId={detailTemplateId}
@@ -1274,7 +1270,9 @@ export function AppDevPage() {
               templatesLoading={hubTemplatesQuery.isLoading}
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
+              projectsLoading={projectsQuery.isPending}
               drafts={drafts}
+              draftsLoading={draftSessionsQuery.isPending}
               onOpenDraft={(sessionId) => {
                 trackEvent("factory_draft_resumed")
                 navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
@@ -1571,7 +1569,9 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading,
   templatesError,
   projects,
+  projectsLoading,
   drafts,
+  draftsLoading,
   onOpenDraft,
   onSaveDraft,
   onDeleteDraft,
@@ -1589,7 +1589,9 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading: boolean
   templatesError: boolean
   projects: AppDevProject[]
+  projectsLoading: boolean
   drafts: AppDevDraft[]
+  draftsLoading: boolean
   onOpenDraft: (sessionId: string) => void
   onSaveDraft: (sessionId: string) => void
   onDeleteDraft: (sessionId: string) => void | Promise<void>
@@ -1786,7 +1788,9 @@ function SoftwareFactoryTemplateCenter({
           />
         ) : null}
 
-        {drafts.length > 0 ? (
+        {draftsLoading ? (
+          <FactoryDraftsLoading />
+        ) : drafts.length > 0 ? (
           <div className="mt-14">
             <div className="mb-4">
               <h2 className="text-[19px] font-medium tracking-tight text-foreground">继续草稿</h2>
@@ -1824,7 +1828,9 @@ function SoftwareFactoryTemplateCenter({
               查看全部
             </button>
           </div>
-          {recentProjects.length > 0 ? (
+          {projectsLoading ? (
+            <FactoryRecentProjectsLoading />
+          ) : recentProjects.length > 0 ? (
             <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
               {recentProjects.map((project) => {
                 const openTaskCount = tasksByProjectId.get(project.id)?.filter(
@@ -1869,12 +1875,18 @@ function SoftwareFactoryTemplateCenter({
                 挑一个改一改，让智能体帮你补齐剩下的。
               </p>
             </div>
-            <span className="text-sm font-medium text-muted-foreground">{templates.length} 个模板</span>
+            {templatesLoading ? (
+              <span
+                role="status"
+                aria-label="正在加载模板数量"
+                className="h-4 w-16 rounded bg-muted animate-pulse"
+              />
+            ) : (
+              <span className="text-sm font-medium text-muted-foreground">{templates.length} 个模板</span>
+            )}
           </div>
           {templatesLoading ? (
-            <div className="flex min-h-36 items-center justify-center gap-2 rounded-2xl border border-border bg-card text-sm text-muted-foreground">
-              <Loader2 size={16} className="animate-spin" /> 正在加载模板中心…
-            </div>
+            <FactoryTemplatesLoading />
           ) : templatesError ? (
             <div className="flex min-h-36 items-center justify-center rounded-2xl border border-border bg-card px-6 text-center text-sm text-muted-foreground">
               模板中心暂时不可用，请稍后重试。
@@ -1941,6 +1953,107 @@ function SoftwareFactoryTemplateCenter({
           )}
         </div>
 
+    </section>
+  )
+}
+
+export function FactoryDraftsLoading() {
+  return (
+    <div aria-label="正在加载草稿" aria-busy="true" className="mt-14 animate-pulse">
+      <div className="mb-4 space-y-2" aria-hidden="true">
+        <div className="h-5 w-20 rounded bg-muted" />
+        <div className="h-3.5 w-48 rounded bg-muted/70" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div key={index} className="h-[112px] rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className={`h-3.5 rounded bg-muted ${index === 1 ? "w-2/3" : "w-4/5"}`} />
+            <div className="mt-2 h-3 w-20 rounded bg-muted/70" />
+            <div className="mt-5 h-7 w-28 rounded-lg bg-muted" />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function FactoryRecentProjectsLoading() {
+  return (
+    <div
+      aria-label="正在加载最近项目"
+      aria-busy="true"
+      className="-mx-1 flex gap-3 overflow-hidden px-1 pb-2 animate-pulse"
+    >
+      {Array.from({ length: 3 }).map((_, index) => (
+        <div
+          key={index}
+          aria-hidden="true"
+          className="min-h-[132px] w-[292px] shrink-0 rounded-xl border border-border bg-card p-4 shadow-sm"
+        >
+          <div className="flex items-start justify-between">
+            <div className="h-9 w-9 rounded-lg bg-muted" />
+            <div className="h-3 w-14 rounded bg-muted/70" />
+          </div>
+          <div className={`mt-3 h-3.5 rounded bg-muted ${index === 1 ? "w-2/3" : "w-4/5"}`} />
+          <div className="mt-2 h-3 w-24 rounded bg-muted/70" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function FactoryTemplatesLoading() {
+  return (
+    <div
+      aria-label="正在加载模板中心"
+      aria-busy="true"
+      className="grid grid-cols-1 gap-[18px] animate-pulse md:grid-cols-2 lg:grid-cols-3"
+    >
+      {Array.from({ length: 6 }).map((_, index) => (
+        <div key={index} aria-hidden="true" className="overflow-hidden rounded-[14px] border border-border bg-card shadow-sm">
+          <div className="aspect-[16/9] bg-muted" />
+          <div className="border-t border-border p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className={`h-4 rounded bg-muted ${index % 2 === 0 ? "w-28" : "w-36"}`} />
+              <div className="h-5 w-12 rounded-full bg-muted/70" />
+            </div>
+            <div className="mt-3 h-3.5 rounded bg-muted/70" />
+            <div className="mt-2 h-3.5 w-3/4 rounded bg-muted/70" />
+            <div className="mt-4 flex gap-2">
+              <div className="h-5 w-16 rounded-full bg-muted" />
+              <div className="h-5 w-20 rounded-full bg-muted" />
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function FactoryTemplateDetailLoading() {
+  return (
+    <section
+      aria-label="正在加载模板详情"
+      aria-busy="true"
+      className="min-h-full bg-background px-5 pb-16 pt-8 animate-pulse sm:px-8"
+    >
+      <div className="mx-auto max-w-[1120px]" aria-hidden="true">
+        <div className="h-4 w-24 rounded bg-muted" />
+        <div className="mt-8 grid gap-8 lg:grid-cols-[1.4fr_1fr]">
+          <div className="aspect-[16/10] rounded-2xl bg-muted" />
+          <div className="space-y-4 pt-2">
+            <div className="h-6 w-20 rounded-full bg-muted" />
+            <div className="h-8 w-4/5 rounded bg-muted" />
+            <div className="h-4 rounded bg-muted/70" />
+            <div className="h-4 w-3/4 rounded bg-muted/70" />
+            <div className="mt-8 h-11 w-full rounded-xl bg-muted" />
+          </div>
+        </div>
+        <div className="mt-10 grid gap-5 md:grid-cols-2">
+          <div className="h-40 rounded-2xl border border-border bg-card" />
+          <div className="h-40 rounded-2xl border border-border bg-card" />
+        </div>
+      </div>
     </section>
   )
 }
@@ -3377,7 +3490,7 @@ function EmptyProjects({ onCreate }: { onCreate: () => void }) {
 
 function ProjectGridLoading() {
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+    <div aria-label="正在加载项目列表" aria-busy="true" className="grid grid-cols-1 gap-4 animate-pulse lg:grid-cols-2 2xl:grid-cols-3">
       {Array.from({ length: 6 }).map((_, index) => (
         <div key={index} className="min-h-[180px] rounded-xl border border-border bg-card p-5">
           <div className="flex items-center gap-3">

@@ -1058,6 +1058,7 @@ function ChatPanel({
     <FactoryWorkspaceSidebar
       currentProject={project}
       currentSessions={sessions}
+      currentSessionsLoading={sessionsQuery.isPending}
       activeSessionId={activeSession?.session_id ?? null}
       collapsed={isMobile ? false : !showLeftPanel}
       creatingConversation={Boolean(creatingType)}

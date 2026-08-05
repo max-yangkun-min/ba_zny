@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import {
   canDeleteFactoryProject,
+  FactorySidebarProjectsLoading,
   isFactoryProjectQuery,
   shouldShowFactoryDrafts,
 } from "./FactoryWorkspaceSidebar"
@@ -41,5 +44,15 @@ describe("shouldShowFactoryDrafts", () => {
   it("展开侧边栏且存在草稿时显示草稿条目", () => {
     expect(shouldShowFactoryDrafts(false, 1)).toBe(true)
     expect(shouldShowFactoryDrafts(true, 1)).toBe(false)
+  })
+})
+
+describe("FactorySidebarProjectsLoading", () => {
+  it("项目请求未完成时保留侧栏行高并暴露加载状态", () => {
+    const html = renderToStaticMarkup(createElement(FactorySidebarProjectsLoading, { count: 3 }))
+
+    expect(html).toContain('aria-label="正在加载项目"')
+    expect(html).toContain("animate-pulse")
+    expect(html.match(/aria-hidden="true"/g)).toHaveLength(3)
   })
 })
