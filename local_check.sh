@@ -16,10 +16,12 @@ uv run ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
 uv run pyright core/src/ server/src/
 uv run python scripts/compact_test_durations.py --check
 uv run --no-sync python scripts/check_test_shards.py
-# 以下用例只能在 Linux 沙箱环境运行，非 Linux（本地 macOS）缺少对应命令时必然失败，故仅在非 Linux 上跳过：
+# 以下用例只能在 Linux 沙箱环境运行，非 Linux（本地 macOS）必然失败，故仅在非 Linux 上跳过；
+# Linux（CI）不加过滤，全部照常运行。
 # - test_docker_async_exec.py 的 foreground wrapper 用例依赖 Linux 的 setsid（macOS 无此命令）
 # - test_flexible_workspace.py 的 CD 复制用例依赖 GNU find 的 -printf（macOS BSD find 不支持）
-# Linux（CI）不加过滤，全部照常运行。
+# - test_windows_compat 的路径用例：macOS 上 /etc→/private/etc 软链使 resolve_path 展开路径，
+#   与 Linux（/etc 为真目录）结果不同，仅 macOS 挂。
 pytest_deselect=()
 if [ "$(uname -s)" != "Linux" ]; then
   pytest_deselect=(
@@ -29,6 +31,7 @@ if [ "$(uname -s)" != "Linux" ]; then
     --deselect "tests/test_docker_async_exec.py::test_foreground_wrapper_uses_non_login_shell"
     --deselect "tests/test_flexible_workspace.py::test_cd_copies_all_files_and_persists_workspace_change"
     --deselect "tests/test_flexible_workspace.py::test_concurrent_cd_copy_serializes_shared_target"
+    --deselect "tests/test_windows_compat.py::test_resolve_path_unix_absolute_outside_root_is_preserved"
   )
 fi
 pytest_workers="${PYTEST_WORKERS:-4}"
