@@ -1534,7 +1534,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
             </AlertDialog.Description>
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <AlertDialog.Cancel className="inline-flex h-9 items-center rounded-md border border-[hsl(var(--border))] px-4 text-xs font-semibold hover:bg-[hsl(var(--accent))]">
-                {providerDeleteBlockedReason ? "知道了" : "取消"}
+                {providerDeleteBlockedReason ? "关闭" : "取消"}
               </AlertDialog.Cancel>
               {!providerDeleteBlockedReason ? (
                 <AlertDialog.Action

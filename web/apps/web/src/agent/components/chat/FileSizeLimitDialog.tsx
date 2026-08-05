@@ -93,7 +93,7 @@ export function FileSizeLimitDialog({
             onClick={() => onOpenChange(false)}
             className="rounded-md bg-[hsl(var(--primary))] px-4 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
           >
-            知道了
+            确定
           </button>
         </div>
       </div>

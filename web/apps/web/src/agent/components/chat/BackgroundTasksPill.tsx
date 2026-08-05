@@ -1,35 +1,92 @@
-import { Check, FileText, Square, Terminal } from "lucide-react"
+import { ChevronDown, EyeOff, FileText, Square, Terminal } from "lucide-react"
 import { useMemo, useState } from "react"
 import { getBackgroundTask } from "../../api/sessions"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { cn } from "../../lib/utils"
+import type { BackgroundTask } from "../../schemas/background"
 import { getSocket } from "../../sockets/socket-state"
 import { useBackgroundStore } from "../../stores/background-store"
+import {
+  ATTENTION_STATUSES,
+  STOPPABLE_STATUSES,
+  entryLabel,
+  formatStartedAt,
+  splitTasks,
+  statusClass,
+  statusLabel,
+} from "./background-tasks-view"
 
-const FAILED_STATES = new Set(["failed", "timeout", "lost"])
 const EMPTY_IDS: string[] = []
 
-function formatStartedAt(value: number | null | undefined) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return "启动时间未知"
-  }
-  return new Intl.DateTimeFormat("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value * 1000))
-}
-
-function statusLabel(status: string) {
-  if (status === "running") return "运行中"
-  if (status === "failed") return "失败"
-  if (status === "cancelled") return "已停止"
-  if (status === "done" || status === "succeeded") return "已结束"
-  return status || "未知"
-}
-
-function statusClass(status: string) {
-  if (status === "failed") return "border-rose-500/35 bg-rose-500/10 text-rose-500"
-  return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 text-[hsl(var(--muted-foreground))]"
+function TaskCard({
+  task,
+  onOpenLog,
+  onStop,
+  onDismiss,
+}: {
+  task: BackgroundTask
+  onOpenLog: () => void
+  onStop: () => void
+  onDismiss: (() => void) | null
+}) {
+  return (
+    <div className="rounded-lg border border-[hsl(var(--border))] p-2">
+      {/*
+        用户读到的第一样东西必须是"这个任务在干什么"。任务 ID 是给我们排查用的，
+        对财务法务这类用户没有意义，所以退到最后一行的浅灰里，不占标题位。
+      */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 break-words text-[hsl(var(--foreground))]">
+          {task.description || task.command}
+        </div>
+        <span
+          className={cn(
+            "shrink-0 rounded-full border px-1.5 py-0.5 text-[10px]",
+            statusClass(task.status),
+          )}
+        >
+          {statusLabel(task.status)}
+        </span>
+      </div>
+      {task.status === "lost" ? (
+        <div className="mt-1 text-[11px] text-amber-600">平台重启后跟丢了，程序可能仍在运行</div>
+      ) : null}
+      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]/60">
+        <span>{formatStartedAt(task.started_at)}</span>
+        <span className="truncate font-mono">{task.id}</span>
+      </div>
+      <div className="mt-2 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenLog}
+          className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
+        >
+          <FileText size={11} />
+          日志
+        </button>
+        {STOPPABLE_STATUSES.has(task.status) ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/35 px-2 text-[11px] text-rose-500 hover:bg-rose-500/10"
+          >
+            <Square size={10} />
+            停止
+          </button>
+        ) : null}
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
+          >
+            <EyeOff size={11} />
+            隐藏
+          </button>
+        ) : null}
+      </div>
+    </div>
+  )
 }
 
 export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
@@ -37,6 +94,8 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
   const dismissed = useBackgroundStore((s) => s.dismissedTaskIds[sessionId] ?? EMPTY_IDS)
   const dismissTask = useBackgroundStore((s) => s.dismissTask)
   const [open, setOpen] = useState(false)
+  //`null` 表示还没手动切换过，跟随默认：主区空了就不该再折一层。
+  const [historyOverride, setHistoryOverride] = useState<boolean | null>(null)
   const [logTask, setLogTask] = useState<{
     id: string
     title: string
@@ -45,16 +104,30 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
     error: string | null
   } | null>(null)
 
-  const visibleTasks = useMemo(
-    () => tasks.filter((task) => !dismissed.includes(task.id)),
+  const { activeTasks, historyTasks, runningCount, attentionCount } = useMemo(
+    () => splitTasks(tasks, dismissed),
     [tasks, dismissed],
   )
 
-  if (visibleTasks.length === 0) return null
+  if (tasks.length === 0) return null
 
-  const runningCount = visibleTasks.filter((task) => task.status === "running").length
+  const summary = entryLabel(runningCount, attentionCount, historyTasks.length)
+  // 主区空的时候，折叠历史只剩下"多点一次"的摩擦，没有任何东西需要被它让位。
+  const historyOpen = historyOverride ?? activeTasks.length === 0
 
-  const openTaskLog = async (task: (typeof tasks)[number]) => {
+  const closePanel = () => {
+    setOpen(false)
+    setHistoryOverride(null)
+  }
+
+  const hideTask = (taskId: string) => {
+    dismissTask(sessionId, taskId)
+    // 隐藏最后一条异常会让主区变空，而"主区空就铺开历史"的默认会立刻把这条
+    // 重新亮出来——用户点了隐藏却什么也没消失。用户的明确动作要压过默认。
+    setHistoryOverride(false)
+  }
+
+  const openTaskLog = async (task: BackgroundTask) => {
     const title = `${task.id} ${task.description || task.command || "后台任务"}`
     setLogTask({ id: task.id, title, output: "", loading: true, error: null })
     try {
@@ -66,25 +139,26 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
         loading: false,
         error: null,
       })
-    } catch (error) {
+    } catch {
       setLogTask({
         id: task.id,
         title,
         output: "",
         loading: false,
-        error: error instanceof Error ? error.message : "日志加载失败",
+        // 跟丢或过期的任务，控制目录可能已经被回收，报错串对用户没有意义。
+        error: "日志已无法读取，可能已被清理",
       })
     }
   }
 
-  const requestStopTask = (task: (typeof tasks)[number]) => {
+  const requestStopTask = (task: BackgroundTask) => {
     const name = `${task.id}（${task.description || task.command || "后台任务"}）`
     getSocket().send(
       sessionId,
       `请先向我二次确认，然后帮我停止后台任务 ${name}。`,
       "executing",
     )
-    setOpen(false)
+    closePanel()
   }
 
   return (
@@ -131,19 +205,31 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
       <div
         className="relative flex justify-start"
         onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
+        onMouseLeave={closePanel}
       >
         <button
           type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-label={`后台任务 ${visibleTasks.length} 个${runningCount > 0 ? `，运行中 ${runningCount} 个` : ""}`}
-          title={`后台任务 ${visibleTasks.length} 个${runningCount > 0 ? `，运行中 ${runningCount} 个` : ""}`}
+          onClick={() => (open ? closePanel() : setOpen(true))}
+          aria-label={summary}
+          title={summary}
           className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
         >
           <Terminal size={16} />
-          <span className="absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[hsl(var(--muted))] px-1 text-[9px] font-medium leading-none text-[hsl(var(--muted-foreground))]">
-            {visibleTasks.length}
-          </span>
+          {/*
+            数字只给运行中——它回答的是"现在还有几个在占资源"，历史堆进去就成了噪音。
+            没有运行中但有异常时不能什么都不显示，否则失败会被静悄悄咽掉：
+            用一个不带数字的琥珀圆点提示"有东西要看一眼"。
+          */}
+          {runningCount > 0 ? (
+            <span className="absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[hsl(var(--muted))] px-1 text-[9px] font-medium leading-none text-[hsl(var(--muted-foreground))]">
+              {runningCount}
+            </span>
+          ) : attentionCount > 0 ? (
+            <span
+              data-attention-dot="true"
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500"
+            />
+          ) : null}
         </button>
         {open ? (
           // before 那层透明桥接盖住浮层和按钮之间 mb-2 的空隙：没有它，鼠标从按钮
@@ -151,55 +237,50 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           // 里面的日志/停止按钮根本点不到。
           <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-xl before:absolute before:inset-x-0 before:top-full before:h-2 before:content-['']">
             <div className="max-h-72 space-y-2 overflow-y-auto">
-              {visibleTasks.map((task) => (
-                <div key={task.id} className="rounded-lg border border-[hsl(var(--border))] p-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold">{task.id}</span>
-                        <span className={cn("rounded-full border px-1.5 py-0.5 text-[10px]", statusClass(task.status))}>
-                          {statusLabel(task.status)}
-                        </span>
-                      </div>
-                      <div className="mt-1 break-words text-[hsl(var(--foreground))]">
-                        {task.description || task.command}
-                      </div>
-                      <div className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-                        {formatStartedAt(task.started_at)}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void openTaskLog(task)}
-                      className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
-                    >
-                      <FileText size={11} />
-                      日志
-                    </button>
-                    {task.status === "running" ? (
-                      <button
-                        type="button"
-                        onClick={() => requestStopTask(task)}
-                        className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/35 px-2 text-[11px] text-rose-500 hover:bg-rose-500/10"
-                      >
-                        <Square size={10} />
-                        停止
-                      </button>
-                    ) : FAILED_STATES.has(task.status) ? (
-                      <button
-                        type="button"
-                        onClick={() => dismissTask(sessionId, task.id)}
-                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
-                      >
-                        <Check size={11} />
-                        知道了
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
+              {activeTasks.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  onOpenLog={() => void openTaskLog(task)}
+                  onStop={() => requestStopTask(task)}
+                  onDismiss={
+                    ATTENTION_STATUSES.has(task.status) ? () => hideTask(task.id) : null
+                  }
+                />
               ))}
+              {historyTasks.length > 0 ? (
+                <div
+                  className={cn(
+                    activeTasks.length > 0 && "border-t border-[hsl(var(--border))] pt-2",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setHistoryOverride(!historyOpen)}
+                    aria-expanded={historyOpen}
+                    className="flex w-full items-center gap-1 px-1 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                  >
+                    <ChevronDown
+                      size={11}
+                      className={cn("transition-transform", historyOpen ? "" : "-rotate-90")}
+                    />
+                    历史后台任务（{historyTasks.length}）
+                  </button>
+                  {historyOpen ? (
+                    <div className="mt-2 space-y-2">
+                      {historyTasks.map((task) => (
+                        <TaskCard
+                          key={task.id}
+                          task={task}
+                          onOpenLog={() => void openTaskLog(task)}
+                          onStop={() => requestStopTask(task)}
+                          onDismiss={null}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
