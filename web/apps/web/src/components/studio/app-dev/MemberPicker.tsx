@@ -106,7 +106,7 @@ export function MemberPicker({
             title="移除成员"
             className="flex h-3.5 w-3.5 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
           >
-            <X size={9} />
+            <X size={10} />
           </button>
         </span>
       ))}
@@ -119,7 +119,7 @@ export function MemberPicker({
           <UserPlus size={11} />
           加协作者
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 p-0">
+        <PopoverContent align="start" className="swf-surface w-64 p-0">
           <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border))] px-2.5 py-2">
             <Search size={13} className="text-[hsl(var(--muted-foreground))]" />
             <input

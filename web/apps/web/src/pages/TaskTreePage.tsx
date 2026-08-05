@@ -61,11 +61,11 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
 }
 
 const STATUS_CLASS: Record<TaskStatus, string> = {
-  todo: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-  running: "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
-  review: "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
-  done: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300",
-  archive: "bg-slate-100 text-slate-400 dark:bg-slate-900 dark:text-slate-500",
+  todo: "bg-muted text-foreground",
+  running: "bg-muted text-foreground",
+  review: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
+  done: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+  archive: "bg-muted text-muted-foreground",
 }
 
 // ── node dimensions (used by dagre + render) ──────────────────────────────
@@ -114,10 +114,10 @@ function NodeHandles({ hasChildren, collapsed, onToggleCollapse }: CollapseData)
             e.stopPropagation()
             onToggleCollapse?.()
           }}
-          className="absolute right-0 top-1/2 z-10 grid h-5 w-5 -translate-y-1/2 translate-x-1/2 place-items-center rounded-full border border-[#2f6df6]/50 bg-[hsl(var(--background))] text-[#2f6df6] shadow-sm transition hover:bg-[#eaf1ff] dark:hover:bg-[#16233d]"
+          className="absolute right-0 top-1/2 z-10 grid h-5 w-5 -translate-y-1/2 translate-x-1/2 place-items-center rounded-full border border-border bg-[hsl(var(--background))] text-foreground transition hover:bg-muted"
           title={collapsed ? "展开后续节点" : "收起后续节点"}
         >
-          {collapsed ? <Plus size={11} /> : <Minus size={11} />}
+          {collapsed ? <Plus size={12} /> : <Minus size={12} />}
         </button>
       ) : null}
       <Handle
@@ -132,7 +132,7 @@ function NodeHandles({ hasChildren, collapsed, onToggleCollapse }: CollapseData)
 function RootNode({ data }: { data: { label: string } & CollapseData }) {
   return (
     <div
-      className="relative flex h-full items-center justify-center rounded-2xl border border-[#2f6df6]/40 bg-[#eaf1ff] px-4 text-center text-base font-bold text-[#2f6df6] shadow-sm dark:bg-[#16233d] dark:text-[#7da2ff]"
+      className="relative flex h-full items-center justify-center rounded-[12px] border border-border bg-muted px-4 text-center text-base font-semibold text-foreground"
       style={{ width: DIM.root.w, height: DIM.root.h }}
     >
       <span className="line-clamp-3">{data.label}</span>
@@ -157,11 +157,11 @@ function SessionNode({
 }) {
   return (
     <div
-      className="relative flex h-full items-center gap-2.5 rounded-[18px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3 shadow-sm"
+      className="relative flex h-full items-center gap-2.5 rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3"
       style={{ width: DIM.session.w, height: DIM.session.h }}
     >
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] shadow-sm">
-        <MessageSquare size={15} />
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))]">
+        <MessageSquare size={16} />
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate text-[12.5px] font-medium text-[hsl(var(--foreground))]">
@@ -212,17 +212,17 @@ function TaskNode({
       style={{ width: DIM.task.w, height: data.cardHeight ?? DIM.task.h }}
     >
       <div
-        className={`flex h-full flex-col overflow-hidden rounded-[10px] border shadow-sm ${
+        className={`flex h-full flex-col overflow-hidden rounded-[8px] border ${
           highlight
-            ? "border-[#2f6df6] bg-[#eaf1ff]/70 ring-1 ring-[#2f6df6]/30 dark:bg-[#16233d]/60"
+            ? "border-border bg-muted ring-1 ring-border"
             : data.agentSessionId
-              ? "border-violet-200 bg-violet-50/70 dark:border-violet-900 dark:bg-violet-950/30"
+              ? "border-border bg-muted"
               : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
         }`}
       >
         <div className="flex flex-1 flex-col justify-between px-3 py-2.5">
         <div className="flex items-start gap-2">
-          <Kanban size={13} className="mt-0.5 shrink-0 text-[#2f6df6]" />
+          <Kanban size={13} className="mt-0.5 shrink-0 text-foreground" />
           <span className="line-clamp-2 flex-1 text-[12.5px] font-semibold leading-5 text-[hsl(var(--foreground))]">
             {data.title}
           </span>
@@ -248,7 +248,7 @@ function TaskNode({
           <span className="flex shrink-0 items-center gap-1">
             <span
               className={`rounded-full px-2 py-0.5 text-[9.5px] font-semibold ${
-                highlight ? "bg-[#2f6df6] text-white" : STATUS_CLASS[data.status]
+                highlight ? "bg-primary text-primary-foreground" : STATUS_CLASS[data.status]
               }`}
             >
               {isMyTodo ? "我的待办" : isMyReview ? "待我确认" : STATUS_LABEL[data.status]}
@@ -268,7 +268,7 @@ function TaskNode({
                     }),
                   ).finally(() => setStarting(false))
                 }}
-                className="inline-flex items-center gap-1 rounded-[6px] border border-[#2f6df6]/30 bg-[#eaf1ff] px-2 py-0.5 text-[9.5px] font-medium text-[#2f6df6] transition-colors hover:bg-[#dbe7ff] disabled:opacity-50 dark:bg-[#16233d] dark:text-[#7da2ff]"
+                className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[9.5px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                 title="这个任务指派给了你，点击发起会话开始处理"
               >
                 {starting ? (
@@ -836,12 +836,12 @@ function TaskTreeInner({
           <button
             type="button"
             onClick={() => navigate(`/p/${projectId}/chat`)}
-            className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            className="rounded-[8px] border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
           >
             返回项目
           </button>
           <div className="min-w-0">
-            <div className="truncate text-sm font-bold text-[hsl(var(--foreground))]">
+            <div className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
               任务派生树 · {projectQuery.data?.name ?? "项目"}
             </div>
             <div className="text-[11px] text-[hsl(var(--muted-foreground))]">
@@ -902,9 +902,11 @@ export function TaskTreePage() {
   const projectId = params?.projectId
   if (!projectId) return null
   return (
-    <ReactFlowProvider>
-      <TaskTreeInner projectId={projectId} />
-    </ReactFlowProvider>
+    <div data-surface="factory" className="h-full min-h-0">
+      <ReactFlowProvider>
+        <TaskTreeInner projectId={projectId} />
+      </ReactFlowProvider>
+    </div>
   )
 }
 

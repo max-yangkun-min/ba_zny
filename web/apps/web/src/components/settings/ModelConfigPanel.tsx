@@ -169,7 +169,7 @@ export function getModelAvailabilityPresentation(
     return { label, listLabel: label, probePassed: false, canEnable: false }
   }
   if (model.chat_availability === "unknown") {
-    const label = model.probed_at ? "检测未通过，请检查模型配置" : "等待自动检测"
+    const label = model.probed_at ? "检测未通过，请检查模型配置" : "需要自动检测后才允许开启"
     return { label, listLabel: label, probePassed: false, canEnable: false }
   }
 

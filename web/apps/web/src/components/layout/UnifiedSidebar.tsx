@@ -378,9 +378,9 @@ export function UnifiedSidebar({
             aria-label="导入对话"
           >
             {sessionImport.importing || sessionImport.previewing ? (
-              <Loader2 size={13} className="animate-spin" />
+              <Loader2 size={14} className="animate-spin" />
             ) : (
-              <Import size={13} />
+              <Import size={14} />
             )}
           </button>
         </div>

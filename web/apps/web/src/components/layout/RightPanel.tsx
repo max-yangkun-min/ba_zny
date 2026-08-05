@@ -123,7 +123,7 @@ function TabBar({
           >
             {label}
             {unreadTabs?.includes(id) ? (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[hsl(var(--foreground))] shadow-[0_0_0_3px_hsl(var(--foreground)/0.15)]" />
             ) : null}
             {tab === id && (
               <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
@@ -182,7 +182,7 @@ function WorkspaceTabBar({
               <Icon size={16} />
               {active ? <span className="workspace-tab-label">{label}</span> : null}
               {unreadTabs?.includes(id) ? (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-violet-500" />
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[hsl(var(--foreground))]" />
               ) : null}
             </button>
           )

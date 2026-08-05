@@ -157,7 +157,7 @@ export function UnifiedShell({
           aria-label="展开左侧栏"
           onClick={toggleSidebar}
         >
-          <PanelLeft size={17} />
+          <PanelLeft size={18} />
         </button>
       )}
     </div>

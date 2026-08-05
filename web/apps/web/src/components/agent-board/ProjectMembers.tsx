@@ -178,7 +178,7 @@ export function ProjectMembers({
         </span>
         <UserPlus size={13} className="ml-1 text-[hsl(var(--muted-foreground))]" />
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 p-0">
+      <PopoverContent align="end" className="swf-surface w-72 p-0">
         <div className="border-b border-[hsl(var(--border))] px-3 py-2">
           <div className="text-xs font-semibold text-[hsl(var(--foreground))]">
             项目成员（{members.length}）
@@ -208,7 +208,7 @@ export function ProjectMembers({
                   title="移除成员"
                   className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               ) : null}
             </div>
@@ -314,13 +314,13 @@ export function ProjectMembersPanel({
       <div className="shrink-0 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-sm font-bold">项目成员（{members.length}）</div>
+            <div className="text-sm font-semibold">项目成员（{members.length}）</div>
             <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
               成员都能查看项目；{iAmOwner ? "你可以添加或移除成员" : "仅创建者可移除成员"}
             </div>
           </div>
           <div className="relative w-64 shrink-0">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-2">
+            <div className="flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-2">
               <Search size={13} className="text-[hsl(var(--muted-foreground))]" />
               <input
                 value={query}
@@ -332,7 +332,7 @@ export function ProjectMembersPanel({
               />
             </div>
             {showSuggestions ? (
-              <div className="absolute right-0 top-full z-10 mt-1 max-h-72 w-full space-y-0.5 overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-lg">
+              <div className="absolute right-0 top-full z-10 mt-1 max-h-72 w-full space-y-0.5 overflow-y-auto rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-lg">
                 {candidates.length === 0 ? (
                   <div className="px-2.5 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
                     没有匹配的用户
@@ -348,7 +348,7 @@ export function ProjectMembersPanel({
                         // 用 mousedown 阻止输入框先失焦，保证候选点击能触发
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onToggle(u)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                        className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
                       >
                         <Avatar username={memberLabel(u)} avatarUrl={u.avatar_url} size={22} />
                         <span className="flex-1 truncate">{memberLabel(u)}</span>
@@ -375,7 +375,7 @@ export function ProjectMembersPanel({
           {members.map((m) => (
             <div
               key={m.user_id}
-              className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs"
+              className="flex items-center gap-2 rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs"
             >
               <Avatar username={memberLabel(m)} avatarUrl={m.avatar_url} size={22} />
               <span className="flex-1 truncate">{memberLabel(m)}</span>
@@ -391,7 +391,7 @@ export function ProjectMembersPanel({
                     onToggle({ id: m.user_id, username: m.username, avatar_url: m.avatar_url })
                   }
                   title="移除成员"
-                  className="flex h-5 w-5 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-red-50 hover:text-red-600"
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--swf-danger-soft))] hover:text-[hsl(var(--swf-danger))]"
                 >
                   <X size={12} />
                 </button>

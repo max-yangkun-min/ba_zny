@@ -237,7 +237,7 @@ function CommitDetail({
               <Loader2 size={12} className="animate-spin" /> 加载中...
             </div>
           ) : diffQuery.isError ? (
-            <p className="p-3.5 text-xs text-red-500">加载失败</p>
+            <p className="p-3.5 text-xs text-[hsl(var(--swf-danger))]">加载失败</p>
           ) : (
             <DiffView
               type={diffQuery.data?.type ?? "diff"}
@@ -259,7 +259,7 @@ function CommitDetail({
             ) : null}
             <button
               type="button"
-              className="flex w-fit items-center gap-1.5 border border-[hsl(var(--primary))]/30 px-3 py-1.5 text-xs font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex w-fit items-center gap-1.5 border border-[hsl(var(--primary))]/30 px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={!!restoreDisabledReason}
               title={restoreDisabledReason ?? undefined}
               onClick={() => onRestore(sha)}
@@ -272,7 +272,7 @@ function CommitDetail({
                 <Loader2 size={12} className="animate-spin" /> 正在读取改动的文件...
               </div>
             ) : detailQuery.isError || !detail ? (
-              <p className="text-xs text-red-500">改动的文件读取失败</p>
+              <p className="text-xs text-[hsl(var(--swf-danger))]">改动的文件读取失败</p>
             ) : (
               <div className="grid gap-1">
                 {detail.files.map((file) => (
@@ -287,8 +287,8 @@ function CommitDetail({
                       <span className="shrink-0 text-[hsl(var(--muted-foreground))]">二进制</span>
                     ) : (
                       <span className="shrink-0">
-                        <span className="text-emerald-600">+{file.additions}</span>{" "}
-                        <span className="text-red-500">-{file.deletions}</span>
+                        <span className="text-[hsl(var(--swf-success))]">+{file.additions}</span>{" "}
+                        <span className="text-[hsl(var(--swf-danger))]">-{file.deletions}</span>
                       </span>
                     )}
                   </button>
@@ -434,7 +434,7 @@ export function GitGraphSection({
                 {commit.refs.slice(0, 2).map((ref) => (
                   <span
                     key={ref}
-                    className="max-w-28 shrink-0 truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:text-blue-400"
+                    className="max-w-28 shrink-0 truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
                     title={ref}
                   >
                     {ref}

@@ -97,15 +97,15 @@ export function MyTodosView({
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             <section>
-              <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[hsl(var(--foreground))]">
-                <User size={15} className="text-[#2f6df6]" />
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
+                <User size={15} className="text-foreground" />
                 指派给我的任务
                 <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
                   {assignedToMe.length}
                 </span>
               </h2>
               {assignedToMe.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="rounded-[12px] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
                   暂时没有指派给你的任务
                 </p>
               ) : (
@@ -115,9 +115,9 @@ export function MyTodosView({
                     return (
                       <div
                         key={task.id}
-                        className="flex items-start gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm"
+                        className="flex items-start gap-3 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4"
                       >
-                        <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                        <span className="shrink-0 rounded-[8px] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
                           #{task.id}
                         </span>
                         <div className="min-w-0 flex-1">
@@ -137,7 +137,7 @@ export function MyTodosView({
                           <button
                             type="button"
                             onClick={() => void startTask(task)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#2f6df6]/30 bg-[#eaf1ff] px-2.5 py-1 text-[11px] font-medium text-[#2f6df6] hover:bg-[#dbe7ff] dark:bg-[#16233d] dark:text-[#7da2ff]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                           >
                             <ArrowUpRight size={12} />
                             开始
@@ -146,7 +146,7 @@ export function MyTodosView({
                           <button
                             type="button"
                             onClick={() => navigate(`/p/${projectId}/chat/${task.session_id}`)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                           >
                             <MessageSquare size={12} />
                             查看会话
@@ -160,15 +160,15 @@ export function MyTodosView({
             </section>
 
             <section>
-              <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[hsl(var(--foreground))]">
-                <CheckCircle2 size={15} className="text-amber-500" />
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
+                <CheckCircle2 size={15} className="text-[hsl(var(--swf-warning))]" />
                 待我确认的会话
                 <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
                   {toReview.length}
                 </span>
               </h2>
               {toReview.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="rounded-[12px] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
                   暂时没有等待你确认的会话
                 </p>
               ) : (
@@ -184,9 +184,9 @@ export function MyTodosView({
                             : `/p/${projectId}/tasks/${task.id}`,
                         )
                       }
-                      className="flex w-full items-start gap-3 rounded-xl border border-amber-300/60 bg-amber-50/60 p-4 text-left shadow-sm transition hover:border-amber-400 dark:border-amber-900/50 dark:bg-amber-950/25"
+                      className="flex w-full items-start gap-3 rounded-[12px] border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] p-4 text-left transition hover:border-[hsl(var(--swf-warning)/0.3)]"
                     >
-                      <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                      <span className="shrink-0 rounded-[8px] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
                         #{task.id}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -198,7 +198,7 @@ export function MyTodosView({
                           {task.assignee_display_name?.trim() || task.assignee_name || "未知"}
                         </div>
                       </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 self-center text-[12px] font-semibold text-amber-600 dark:text-amber-400">
+                      <span className="inline-flex shrink-0 items-center gap-1 self-center text-[12px] font-semibold text-[hsl(var(--swf-warning))]">
                         去确认 <ArrowUpRight size={13} />
                       </span>
                     </button>

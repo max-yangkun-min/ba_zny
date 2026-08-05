@@ -18,7 +18,7 @@ export function DiffView({
   }
 
   const truncatedNotice = truncated ? (
-    <p className="border-t border-amber-500/25 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+    <p className="border-t border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3.5 py-2 text-xs text-[hsl(var(--swf-warning))]">
       改动内容过大，仅显示开头部分。
     </p>
   ) : null
@@ -29,10 +29,10 @@ export function DiffView({
         <pre className="min-h-0 flex-1 overflow-auto font-mono text-xs leading-5">
           {content.split("\n").map((line, i) => (
             <div key={i} className="flex">
-              <span className="inline-block w-10 shrink-0 select-none pr-2 text-right text-emerald-600/60">
+              <span className="inline-block w-10 shrink-0 select-none pr-2 text-right text-[hsl(var(--swf-success))]">
                 {i + 1}
               </span>
-              <span className="flex-1 whitespace-pre bg-emerald-500/10 px-2 text-emerald-800 dark:text-emerald-300">
+              <span className="flex-1 whitespace-pre bg-[hsl(var(--swf-success-soft))] px-2 text-[hsl(var(--swf-success))]">
                 {line}
               </span>
             </div>
@@ -55,17 +55,17 @@ export function DiffView({
             bg = "bg-[hsl(var(--muted))]/70"
             fg = "text-[hsl(var(--foreground))] font-semibold"
           } else if (line.startsWith("@@")) {
-            bg = "bg-blue-500/10"
-            fg = "text-blue-700 dark:text-blue-400"
-            numColor = "text-blue-500/50"
+            bg = "bg-muted"
+            fg = "text-foreground"
+            numColor = "text-muted-foreground"
           } else if (line.startsWith("+")) {
-            bg = "bg-emerald-500/15"
-            fg = "text-emerald-800 dark:text-emerald-300"
-            numColor = "text-emerald-600/60"
+            bg = "bg-[hsl(var(--swf-success-soft))]"
+            fg = "text-[hsl(var(--swf-success))]"
+            numColor = "text-[hsl(var(--swf-success))]"
           } else if (line.startsWith("-")) {
-            bg = "bg-red-500/15"
-            fg = "text-red-800 dark:text-red-300"
-            numColor = "text-red-600/60"
+            bg = "bg-[hsl(var(--swf-danger-soft))]"
+            fg = "text-[hsl(var(--swf-danger))]"
+            numColor = "text-[hsl(var(--swf-danger))]"
           }
           return (
             <div key={i} className={`flex ${bg}`}>

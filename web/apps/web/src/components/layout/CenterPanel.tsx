@@ -6,6 +6,7 @@ import {
   type MessageContent,
 } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
+import type { ChatTheme } from "@/agent/components/chat/chat-theme"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"
@@ -24,6 +25,7 @@ interface CenterPanelProps {
   scrollToEntryKey?: string | null
   emptyState?: ReactNode
   chatClassNames?: ChatViewClassNames
+  chatTheme?: ChatTheme
   initialDraft?: string
   initialDraftKey?: string
 }
@@ -40,6 +42,7 @@ export function CenterPanel({
   scrollToEntryKey,
   emptyState,
   chatClassNames,
+  chatTheme,
   initialDraft,
   initialDraftKey,
 }: CenterPanelProps = {}) {
@@ -111,6 +114,7 @@ export function CenterPanel({
         initialDraft={initialDraft}
         initialDraftKey={initialDraftKey}
         classNames={chatClassNames}
+        theme={chatTheme}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}

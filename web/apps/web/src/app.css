@@ -25,6 +25,11 @@
   --popover-foreground: 215 13% 15%;
   --primary: 223 100% 54%;
   --primary-foreground: 0 0% 100%;
+  /* 身份标识色。头像和 Logo 表达的是"这是谁"，不是界面语义，所以不跟随
+     软件工厂作用域一起变灰——那边把 --primary 覆盖成了近黑。故意不放进
+     [data-surface="factory"] 的覆盖清单里。 */
+  --brand: 223 100% 54%;
+  --brand-foreground: 0 0% 100%;
   --secondary: 220 100% 96%;
   --secondary-foreground: 220 40% 30%;
   --muted: 220 40% 95%;
@@ -52,6 +57,37 @@
 
   /* Header */
   --header-bg: 0 0% 100%;
+
+  /* --- 通用语义与交互令牌（见仓库根 SWF_DESIGN.md）------------------
+     软件工厂在 [data-surface="factory"] 里覆盖其中的中性项；这里是全局默认值，
+     保证共用组件（例如嵌进普通聊天右侧面板的 app-dev 看板）在工厂作用域外
+     也能拿到值——否则 hsl(var(--swf-*)) 整条声明失效，状态标签会安静地失色。 */
+  --swf-border-strong: 220 15% 82%;
+  --swf-surface-active: 220 20% 92%;
+  --swf-disabled-foreground: 220 10% 68%;
+  --swf-primary-hover: 223 100% 47%;
+  --swf-fill-light: 45 8% 20% / 0.04;
+  --swf-fill-main: 45 8% 20% / 0.06;
+  --swf-fill-dark: 45 8% 20% / 0.08;
+  --swf-line-light: 0 0% 0% / 0.04;
+  --swf-line-main: 0 0% 0% / 0.06;
+  --swf-line-dark: 0 0% 0% / 0.14;
+  --swf-link: 208 100% 47%;
+  --swf-link-text: 208 100% 35%;
+  --swf-link-soft: 208 100% 47% / 0.08;
+  --swf-selection: 215 82% 85%;
+  --swf-radius-nav: 10px;
+  --swf-success: 129 67% 28%;
+  --swf-success-soft: 129 67% 28% / 0.1;
+  --swf-warning: 41 99% 27%;
+  --swf-warning-soft: 41 99% 27% / 0.12;
+  --swf-danger: 358 68% 46%;
+  --swf-danger-soft: 358 68% 50% / 0.1;
+  /* 实心语义底上的前景色。浅色主题下 success / warning / danger 都是深色底
+     （配白字 5.65~5.74:1，配深字只有 3.0），所以统一用白。 */
+  --swf-on-semantic: 0 0% 100%;
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.08), 0 1px 2px hsl(0 0% 0% / 0.04);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.05);
 }
 
 [data-theme="dark"] {
@@ -90,6 +126,31 @@
 
   /* Header */
   --header-bg: 0 0% 0%;
+
+  /* 通用语义与交互令牌的深色默认值（同上，供工厂作用域外的共用组件使用）。 */
+  --swf-border-strong: 222 12% 26%;
+  --swf-surface-active: 222 16% 18%;
+  --swf-disabled-foreground: 220 8% 45%;
+  --swf-primary-hover: 38 88% 54%;
+  --swf-fill-light: 0 0% 100% / 0.04;
+  --swf-fill-main: 0 0% 100% / 0.06;
+  --swf-fill-dark: 0 0% 100% / 0.08;
+  --swf-line-light: 0 0% 100% / 0.03;
+  --swf-line-main: 0 0% 100% / 0.06;
+  --swf-line-dark: 0 0% 100% / 0.12;
+  --swf-link: 208 99% 55%;
+  --swf-link-text: 208 76% 59%;
+  --swf-link-soft: 208 99% 55% / 0.12;
+  --swf-selection: 215 26% 52%;
+  --swf-success: 95 55% 52%;
+  --swf-success-soft: 95 55% 52% / 0.14;
+  --swf-warning: 41 100% 61%;
+  --swf-warning-soft: 41 100% 61% / 0.14;
+  --swf-danger: 0 80% 70%;
+  --swf-danger-soft: 0 80% 70% / 0.14;
+  --swf-on-semantic: 0 0% 10%;
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.45), 0 1px 2px hsl(0 0% 0% / 0.3);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.3);
 }
 
 [data-theme="light"] {
@@ -1152,11 +1213,15 @@ select:not(:disabled) {
     text-size-adjust: 100%;
   }
   .factory-home-section {
-    padding-top: 48px;
+    padding-top: 96px;
     padding-bottom: 40px;
   }
   .factory-home-section .factory-home-block {
-    margin-top: 30px;
+    margin-top: 48px;
+  }
+  /* hero 之后的第一块单独拉开，其余内容块维持上面的常规间距 */
+  .factory-home-section .factory-home-lead {
+    margin-top: 96px;
   }
   .factory-home-block > div:first-child {
     margin-bottom: 10px;
@@ -1489,4 +1554,215 @@ select:not(:disabled) {
     content: attr(data-short-label);
     font-size: 11px;
   }
+}
+
+/* ============================================================
+   软件工厂作用域令牌（见仓库根 SWF_DESIGN.md）
+
+   全局 data-theme 继续决定明暗，这里只在软件工厂作用域内把中性色
+   替换成黑白体系，智能助手与 Studio 不受影响。
+   @theme inline 里的色板是 hsl(var(--x)) 运行时引用，所以覆盖变量
+   就能让 bg-background / text-foreground 这些工具类自动跟着变。
+
+   .swf-surface 供 Portal 弹层手动挂载：Popover / DropdownMenu /
+   Select / Tooltip / Toaster 都渲染到 body 下，拿不到 [data-surface]。
+   ============================================================ */
+
+[data-surface="factory"],
+.swf-surface {
+  /* 背景四层：侧栏 → 页面底 → 卡片 → 浮层。
+     侧栏比页面底更深是浅色下的关系，深色里反过来（见下面深色段）——
+     不变的是"侧栏永远比主区更靠前"，不是固定的明暗方向。 */
+  --background: 60 7% 97%;
+  --card: 0 0% 98%;
+  --popover: 0 0% 100%;
+  --muted: 60 3% 94%;
+  --input: 0 0% 100%;
+
+  /* 文字四级 */
+  --foreground: 43 7% 19%;
+  --card-foreground: 43 7% 19%;
+  --popover-foreground: 43 7% 19%;
+  --secondary: 60 3% 94%;
+  --secondary-foreground: 60 2% 36%;
+  /* Manus 原值是 #858481，在页面底上只有 3.52:1、侧栏底上 3.28:1。这里调深到
+     #6b6a66（5.12:1）——面向财务法务这类长时间读文字的用户，三级文字承载
+     时间、路径、计数，看不清是功能问题不是观感问题。 */
+  --muted-foreground: 45 2% 41%;
+  --swf-disabled-foreground: 60 1% 72%;
+
+  /* 边框两档（实色版，供既有 border-border / border-[hsl(var(--swf-border-strong))] 用）。
+     取值是下面 --swf-line-* 半透明值合成到页面底之后的实色。 */
+  --border: 60 2% 91%;
+  --swf-border-strong: 60 1% 84%;
+
+  /* 交互面（实色版，同上） */
+  --accent: 60 3% 94%;
+  --accent-foreground: 43 7% 19%;
+  --swf-surface-active: 60 5% 93%;
+
+  /* 半透明填充与描边。同一组值叠在侧栏、页面底、卡片、浮层上都能保持相同
+     的层次差，这是 Manus 分层的实现方式——新写的悬停、选中、分隔线一律用
+     这一组，不要用上面的实色版。
+     实色版之所以还留着：聊天视图里有大量 hsl(var(--border)/0.5) 这类 alpha
+     修饰，而聊天视图会嵌进工厂作用域。令牌自身带 alpha 会拼成
+     hsl(0 0% 0% / 0.06 / 0.5)，语法错误后整条声明失效，边框会安静地消失。
+     所以 --border / --accent 这些被 /alpha 修饰过的令牌必须保持无 alpha。 */
+  --swf-fill-light: 45 8% 20% / 0.04;
+  --swf-fill-main: 45 8% 20% / 0.06;
+  --swf-fill-dark: 45 8% 20% / 0.08;
+  --swf-line-light: 0 0% 0% / 0.04;
+  --swf-line-main: 0 0% 0% / 0.06;
+  --swf-line-dark: 0 0% 0% / 0.14;
+
+  /* 蓝色是唯一的非语义色相，只给链接和文本选中，不作强调色、不作主色。
+     --swf-link 和 --swf-link-text 分开是照搬 Manus：亮蓝当文字只有 3.64:1，
+     所以它自己另有一支 --text-blue-dark 专门给文字用（6.01:1）。
+     图标、边框、进度条用 --swf-link，任何文字用 --swf-link-text。 */
+  --swf-link: 208 100% 47%;
+  --swf-link-text: 208 100% 35%;
+  --swf-link-soft: 208 100% 47% / 0.08;
+  --swf-selection: 215 82% 85%;
+
+  /* 主操作：浅色下近黑实心 */
+  --primary: 60 2% 10%;
+  --primary-foreground: 0 0% 100%;
+  --swf-primary-hover: 60 2% 16%;
+
+  --sidebar: 0 0% 94%;
+  --sidebar-bg: 0 0% 94%;
+  --sidebar-foreground: 43 7% 19%;
+  --sidebar-border: 60 2% 91%;
+  --sidebar-item-hover: 60 2% 91%;
+  --sidebar-item-active: 0 0% 90%;
+
+  --user-msg-bg: 60 3% 94%;
+  --user-msg-fg: 43 7% 19%;
+  --user-msg-border: 60 2% 91%;
+
+  --header-bg: 60 7% 97%;
+
+  /* 焦点环用前景色，不用彩色 */
+  --ring: 43 7% 19%;
+
+  /* 语义色：只用于状态，不作强调色。
+     比 Manus 原值深：它们要放在 8%~12% 的同色透明底上当文字用（状态标签、
+     提示条），合成之后底色很浅，直接用 Manus 原值只有 1.85~2.95:1。
+     调深后浅色标签是 4.65 / 4.60 / 4.61:1。 */
+  --swf-success: 129 67% 28%;
+  --swf-success-soft: 129 67% 28% / 0.1;
+  --swf-warning: 41 99% 27%;
+  --swf-warning-soft: 41 99% 27% / 0.12;
+  --swf-danger: 358 68% 46%;
+  --swf-danger-soft: 358 68% 50% / 0.1;
+  /* 实心语义底上的前景色。浅色下三种底都是深色（配白字 5.65~5.74:1，配深字
+     只有 3.0），统一用白。改语义色亮度时必须回头重算这一项，两者是联动的。 */
+  --swf-on-semantic: 0 0% 100%;
+  --destructive: 358 68% 46%;
+  --destructive-foreground: 0 0% 100%;
+
+  --radius: 0.5rem;
+  --swf-radius-sm: 6px;
+  --swf-radius-md: 8px;
+  --swf-radius-nav: 10px;
+  --swf-radius-lg: 12px;
+  --swf-radius-xl: 16px;
+
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.06), 0 1px 2px hsl(0 0% 0% / 0.04);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.02);
+}
+
+[data-theme="dark"] [data-surface="factory"],
+[data-theme="dark"] .swf-surface {
+  --background: 0 0% 10%;
+  --card: 0 0% 11%;
+  --popover: 0 0% 14%;
+  --muted: 0 0% 11%;
+  --input: 0 0% 14%;
+
+  --foreground: 0 0% 85%;
+  --card-foreground: 0 0% 85%;
+  --popover-foreground: 0 0% 85%;
+  --secondary: 0 0% 14%;
+  --secondary-foreground: 0 0% 67%;
+  /* Manus 原值 #7f7f7f 是 4.35:1，略低于 AA；调到 #8a8a8a。 */
+  --muted-foreground: 0 0% 54%;
+  --swf-disabled-foreground: 0 0% 37%;
+
+  --border: 0 0% 15%;
+  --swf-border-strong: 0 0% 21%;
+
+  --accent: 0 0% 14%;
+  --accent-foreground: 0 0% 85%;
+  --swf-surface-active: 0 0% 16%;
+
+  --swf-fill-light: 0 0% 100% / 0.04;
+  --swf-fill-main: 0 0% 100% / 0.06;
+  --swf-fill-dark: 0 0% 100% / 0.08;
+  --swf-line-light: 0 0% 100% / 0.03;
+  --swf-line-main: 0 0% 100% / 0.06;
+  --swf-line-dark: 0 0% 100% / 0.12;
+
+  --swf-link: 208 99% 55%;
+  --swf-link-text: 208 76% 59%;
+  --swf-link-soft: 208 99% 55% / 0.12;
+  --swf-selection: 215 26% 52%;
+
+  /* 主操作：深色下近白实心，与浅色反转 */
+  --primary: 0 0% 95%;
+  --primary-foreground: 0 0% 10%;
+  --swf-primary-hover: 0 0% 88%;
+
+  /* 深色下侧栏比页面底更浅——与浅色相反，但"侧栏更靠前"的关系不变 */
+  --sidebar: 0 0% 12%;
+  --sidebar-bg: 0 0% 12%;
+  --sidebar-foreground: 0 0% 85%;
+  --sidebar-border: 0 0% 15%;
+  --sidebar-item-hover: 0 0% 16%;
+  --sidebar-item-active: 0 0% 18%;
+
+  --user-msg-bg: 0 0% 14%;
+  --user-msg-fg: 0 0% 85%;
+  --user-msg-border: 0 0% 18%;
+
+  --header-bg: 0 0% 10%;
+  --ring: 0 0% 85%;
+
+  /* 深色下 Manus 原值本身就够（4.17~8.15:1），这里再提亮一档到 5.05~7.84:1。 */
+  --swf-success: 95 55% 52%;
+  --swf-success-soft: 95 55% 52% / 0.14;
+  --swf-warning: 41 100% 61%;
+  --swf-warning-soft: 41 100% 61% / 0.14;
+  --swf-danger: 0 80% 70%;
+  --swf-danger-soft: 0 80% 70% / 0.14;
+  /* 深色下三种语义底都偏亮（配深字 6.23~10.65:1），统一用深字。 */
+  --swf-on-semantic: 0 0% 10%;
+  --destructive: 0 80% 70%;
+  --destructive-foreground: 0 0% 10%;
+
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.28), 0 1px 2px hsl(0 0% 0% / 0.16);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.08);
+}
+
+/* 兜底：作用域内禁用悬停位移，避免漏改的地方还在跳 */
+[data-surface="factory"] .hover\:-translate-y-0\.5:hover,
+[data-surface="factory"] .hover\:-translate-y-\[3px\]:hover {
+  transform: none;
+}
+
+/* 文本选中高亮。只设底色不设文字色，让正文保持自己的颜色。 */
+[data-surface="factory"] ::selection,
+.swf-surface ::selection {
+  background-color: hsl(var(--swf-selection));
+}
+
+/* 软件工厂主标题的衬线。**只给主标题一个元素用**，全产品不应有第二处。
+   衬线在这里是焦点标记，不是风格铺陈——中文衬线一旦铺到列表和正文上，
+   小字号可读性会立刻垮掉。
+   这里故意不做成 --font-serif 之类的通用令牌：有了令牌，别处迟早会用上。
+   Georgia 兜英文和数字，系统自带，不额外下载。字重锁 400，中文宋体加粗后
+   笔画交叉处会糊。 */
+.swf-serif {
+  font-family: "Noto Serif SC Hero", Georgia, "Times New Roman", serif;
+  font-weight: 400;
 }

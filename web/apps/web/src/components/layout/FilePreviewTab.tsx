@@ -4,6 +4,7 @@ import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useSurfaceScope } from "./use-surface-scope"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 
 // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
@@ -29,6 +30,7 @@ export function FilePreviewTab({
   /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
 }) {
+  const [surfaceAnchorRef, surfaceScopeClass] = useSurfaceScope()
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
@@ -152,7 +154,7 @@ export function FilePreviewTab({
             title="已固定，点击改为自动弹出"
             aria-pressed="true"
           >
-            <Pin size={13} className="fill-current" />
+            <Pin size={14} className="fill-current" />
           </button>
         ) : (
           <button
@@ -162,7 +164,7 @@ export function FilePreviewTab({
             title="固定到右侧"
             aria-pressed="false"
           >
-            <Pin size={13} />
+            <Pin size={14} />
           </button>
         )}
       </div>
@@ -205,7 +207,7 @@ export function FilePreviewTab({
   }
 
   return (
-    <div className="relative flex h-full min-h-0">
+    <div ref={surfaceAnchorRef} className="relative flex h-full min-h-0">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{previewPane}</div>
 
       <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
@@ -242,7 +244,7 @@ export function FilePreviewTab({
           onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
-          className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
+          className={`h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0 ${surfaceScopeClass}`}
         >
           {fileTreePane}
         </PopoverContent>

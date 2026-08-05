@@ -1,4 +1,5 @@
 import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
+import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import {
@@ -190,9 +191,11 @@ export function FactoryWorkspaceSidebar({
   const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
-  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(
-    () => new Set(currentProject ? [currentProject.id] : []),
-  )
+  // 记的是「被折叠的项目」而不是「被展开的」，所以默认状态就是全部展开。
+  // 反过来存的话，项目列表是异步来的，初始集合里没有它们，得再补一个 effect
+  // 在数据到达后把 id 灌进去——那种同步迟早会漏（新建的项目、切换用户后重新
+  // 拉取的列表），漏了的表现就是某个项目莫名其妙是收起的。
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
   const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
@@ -241,6 +244,7 @@ export function FactoryWorkspaceSidebar({
   const [sessionTitleSaving, setSessionTitleSaving] = useState(false)
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
   const [deletingProject, setDeletingProject] = useState<SidebarProject | null>(null)
+  const [deletingDraft, setDeletingDraft] = useState<SidebarSession | null>(null)
   const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
   const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
   const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -293,12 +297,14 @@ export function FactoryWorkspaceSidebar({
       queryKey: ["agent-board", "sessions", String(project.id)],
       queryFn: () => fetchProjectSessions(project.id),
       staleTime: 30_000,
+      // 项目默认展开，所以会话列表也跟着默认要拉——展开却不拉，看到的就是空
+      // 目录。收起的项目不拉，侧栏整个折叠时也不拉。
       enabled:
         searchOpen ||
         historyOpen ||
         (!collapsed &&
           project.id !== currentProject?.id &&
-          expandedProjectIds.has(project.id)),
+          !collapsedProjectIds.has(project.id)),
     })),
   })
   const sessionsByProjectId = useMemo(() => {
@@ -317,13 +323,8 @@ export function FactoryWorkspaceSidebar({
     return result
   }, [currentProject?.id, currentSessions, projects, sessionQueries])
 
-  useEffect(() => {
-    if (!currentProject) return
-    setExpandedProjectIds((current) => {
-      if (current.has(currentProject.id)) return current
-      return new Set([...current, currentProject.id])
-    })
-  }, [currentProject])
+  // 这里原来有个 effect 负责「把当前项目补进展开集合」。默认全展开之后它没有
+  // 意义了——不需要谁去补，展开是默认值本身。
 
   useEffect(() => {
     if (!searchOpen) return
@@ -416,7 +417,7 @@ export function FactoryWorkspaceSidebar({
     mutationFn: (project: SidebarProject) => deleteProject(project.id),
     onSuccess: (_result, project) => {
       setDeletingProject(null)
-      setExpandedProjectIds((current) => {
+      setCollapsedProjectIds((current) => {
         const next = new Set(current)
         next.delete(project.id)
         return next
@@ -448,10 +449,38 @@ export function FactoryWorkspaceSidebar({
     },
   })
 
+  // 草稿没有项目记录，删的是会话本身；deleteWorkspace 一起清掉它的工作目录，
+  // 否则草稿删完只是从列表消失，文件还留在磁盘上。
+  const deleteDraftMutation = useMutation({
+    mutationFn: (draft: SidebarSession) =>
+      useSessionStore.getState().deleteSession(draft.session_id, { deleteWorkspace: true }),
+    onSuccess: (_result, draft) => {
+      setDeletingDraft(null)
+      void queryClient.invalidateQueries({ queryKey: ["agent-board", "drafts"] })
+      if (draft.session_id === activeSessionId) {
+        clearActiveSession()
+        navigate("/projects")
+      }
+      toast.success("草稿已删除")
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "删除草稿失败，请重试")
+    },
+  })
+
   const renderSessionRow = (project: SidebarProject, session: SidebarSession) => {
     const active = project.id === currentProject?.id && session.session_id === activeSessionId
     return (
-      <div key={session.session_id} className="hover-row group/session flex items-center rounded-md">
+      // 底色挂在整行上，不是挂在文字那层。原来选中态是文字外面一个小圆角块，
+      // 和悬停时整行变色对不上；Manus 两种状态都是整行。
+      <div
+        key={session.session_id}
+        className={`hover-row group/session flex items-center rounded-[10px] ${
+          active
+            ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
+            : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
+        }`}
+      >
         {editingSessionId === session.session_id ? (
           <input
             // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
@@ -470,27 +499,25 @@ export function FactoryWorkspaceSidebar({
                 setEditingSessionId(null)
               }
             }}
-            className="mx-1 h-7 min-w-0 flex-1 rounded-md border border-sidebar-border bg-[hsl(var(--background))] px-2 text-[11px] outline-none focus:border-[hsl(var(--ring))]"
+            className="mx-1 h-8 min-w-0 flex-1 rounded-[8px] border border-sidebar-border bg-[hsl(var(--background))] px-2 text-xs outline-none focus:border-[hsl(var(--ring))]"
           />
         ) : (
           <button
             type="button"
             onClick={() => onSelectSession(project.id, session.session_id)}
-            className="flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2 text-left"
+            className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-6 pr-2 text-left"
           >
-            <MessageSquare size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+            <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
             <span
-              className={`min-w-0 flex-1 truncate rounded-md px-2 py-0.5 text-[12px] leading-5 ${
-                active
-                  ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] group-hover/session:bg-sidebar-item-hover group-hover/session:text-[hsl(var(--foreground))]"
+              className={`min-w-0 flex-1 truncate text-xs ${
+                active ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--secondary-foreground))]"
               }`}
             >
               {getSessionTitle(session)}
             </span>
             {session.board_task_id != null ? (
               <span
-                className="shrink-0 rounded-full border border-[#2f6df6]/30 bg-[#eaf1ff] px-1 py-0.5 text-[8px] font-medium text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]"
+                className="shrink-0 rounded-full border border-border bg-muted px-1 py-0.5 text-[8px] font-medium text-foreground"
                 title={`看板任务 #${session.board_task_id}`}
               >
                 #{session.board_task_id}
@@ -515,22 +542,19 @@ export function FactoryWorkspaceSidebar({
           </button>
         )}
         <div className="hover-row-actions pr-1">
-          <button
-            type="button"
+          <IconButton
+            icon={Pencil}
+            label="修改对话名称"
+            size="sm"
             onClick={() => beginRenameSession(project.id, session)}
-            className="grid h-6 w-6 place-items-center rounded hover:bg-sidebar-item-active"
-            title="修改对话名称"
-          >
-            <Pencil size={11} />
-          </button>
-          <button
-            type="button"
+          />
+          <IconButton
+            icon={Trash2}
+            label="从项目中移除"
+            size="sm"
+            tone="danger"
             onClick={() => onRemoveSession(project.id, session.session_id)}
-            className="grid h-6 w-6 place-items-center rounded hover:bg-red-50 hover:text-red-600"
-            title="从项目中移除"
-          >
-            <Trash2 size={11} />
-          </button>
+          />
         </div>
       </div>
     )
@@ -575,43 +599,50 @@ export function FactoryWorkspaceSidebar({
           collapsed ? "h-12 justify-center" : "h-14 px-3"
         }`}
       >
+        {/* 折叠时这个位置只放得下一个控件，所以让它一物两用：静止显示 Logo，
+            悬停或键盘聚焦时换成折叠图标，点击即展开。展开态恢复成"回首页"。 */}
         <button
           type="button"
-          onClick={() => navigate("/projects")}
-          className="flex min-w-0 items-center gap-2 rounded-lg"
-          title="软件工厂首页"
+          onClick={() => (collapsed ? onToggle() : navigate("/projects"))}
+          className={`group/brand flex min-w-0 items-center gap-2 rounded-[8px] ${
+            collapsed ? "relative grid h-8 w-8 shrink-0 place-items-center transition-colors hover:bg-sidebar-item-hover" : ""
+          }`}
+          title={collapsed ? "展开侧边栏" : "软件工厂首页"}
+          aria-label={collapsed ? "展开侧边栏" : "软件工厂首页"}
         >
           <img
             src={SOFTWARE_FACTORY_SCENE.icon}
             alt=""
-            className="block h-8 w-8 shrink-0 object-contain"
+            className={`block h-8 w-8 shrink-0 object-contain ${
+              collapsed
+                ? "transition-opacity group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0"
+                : ""
+            }`}
           />
-          {!collapsed ? (
+          {collapsed ? (
+            <PanelLeft
+              size={16}
+              aria-hidden="true"
+              className="absolute text-[hsl(var(--foreground))] opacity-0 transition-opacity group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100"
+            />
+          ) : (
             <span className="flex min-w-0 flex-col items-start">
               <span className="max-w-full truncate text-[15px] font-semibold leading-tight">
                 {SOFTWARE_FACTORY_SCENE.title}
               </span>
               <VersionBadge className="mt-0.5" />
             </span>
-          ) : null}
+          )}
         </button>
         {!collapsed ? <div className="ml-auto" /> : null}
         {!collapsed ? (
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            title="搜索"
-            aria-label="搜索"
-          >
-            <Search size={16} />
-          </button>
+          <IconButton icon={Search} label="搜索" onClick={() => setSearchOpen(true)} />
         ) : null}
         {!collapsed ? (
           <button
             type="button"
             onClick={onToggle}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="折叠侧边栏"
           >
             <PanelLeft size={16} />
@@ -623,20 +654,19 @@ export function FactoryWorkspaceSidebar({
         <nav className="mt-1 space-y-0.5">
           {collapsed ? (
             <>
-              <SidebarAction collapsed icon={<PanelLeft size={16} />} label="展开侧边栏" onClick={onToggle} />
               <SidebarAction collapsed icon={<Search size={16} />} label="搜索" onClick={() => setSearchOpen(true)} />
               {currentProject ? (
                 <button
                   type="button"
                   onClick={() => void createConversationForProject(currentProject.id)}
                   disabled={creatingConversation || creatingProjectId !== null}
-                  className="flex h-9 w-full items-center justify-center rounded-lg hover:bg-sidebar-item-hover disabled:opacity-60"
+                  className="flex h-9 w-full items-center justify-center rounded-[8px] hover:bg-sidebar-item-hover disabled:opacity-60"
                   title="新建对话"
                 >
                   {creatingProjectId === currentProject.id ? (
-                    <Loader2 size={17} className="animate-spin" />
+                    <Loader2 size={18} className="animate-spin" />
                   ) : (
-                    <MessageSquarePlus size={17} />
+                    <MessageSquarePlus size={18} />
                   )}
                 </button>
               ) : null}
@@ -669,14 +699,14 @@ export function FactoryWorkspaceSidebar({
         <div className="my-3 border-t border-sidebar-border" />
 
         {!collapsed ? (
-          <div className="mb-1 flex h-8 items-center justify-between px-2 text-[11px] font-semibold text-[hsl(var(--muted-foreground))]">
+          <div className="flex h-9 items-center justify-between gap-3 pl-2.5 pr-0.5 text-[13px] font-medium leading-[18px] tracking-[-0.09px] text-[hsl(var(--muted-foreground))]">
             <span id="factory-sidebar-projects-heading">
               {pinnedOnly ? "置顶项目" : "项目"}
             </span>
             <button
               type="button"
               onClick={() => navigate("/projects")}
-              className="grid h-6 w-6 place-items-center rounded-md hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+              className="grid h-6 w-6 place-items-center rounded-[8px] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
               title="新建项目"
             >
               <Plus size={14} />
@@ -709,7 +739,7 @@ export function FactoryWorkspaceSidebar({
                     setHistoryPinnedOpen(true)
                   }
                 }}
-                className={`grid h-10 w-full place-items-center rounded-lg transition-colors hover:bg-sidebar-item-hover ${
+                className={`grid h-10 w-full place-items-center rounded-[8px] transition-colors hover:bg-sidebar-item-hover ${
                   historyOpen ? "bg-sidebar-item-active text-[hsl(var(--foreground))]" : ""
                 }`}
                 title="历史项目"
@@ -725,7 +755,7 @@ export function FactoryWorkspaceSidebar({
               sideOffset={2}
               onMouseEnter={keepHistoryOpen}
               onMouseLeave={scheduleHistoryClose}
-              className="max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
+              className="swf-surface max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
             >
               <div className="min-h-0 overflow-y-auto p-2">
                 {projectsQuery.isPending ? (
@@ -740,15 +770,15 @@ export function FactoryWorkspaceSidebar({
                   </p>
                 ) : (
                   visibleProjects.map((project) => {
-                    const expanded = expandedProjectIds.has(project.id)
+                    const expanded = !collapsedProjectIds.has(project.id)
                     const sessions = sessionsByProjectId.get(project.id) ?? []
                     return (
                       <div key={project.id} className="mb-1">
-                        <div className="flex items-center rounded-lg hover:bg-sidebar-item-hover">
+                        <div className="flex items-center rounded-[8px] hover:bg-sidebar-item-hover">
                           <button
                             type="button"
                             onClick={() => {
-                              setExpandedProjectIds((current) => {
+                              setCollapsedProjectIds((current) => {
                                 const next = new Set(current)
                                 if (next.has(project.id)) next.delete(project.id)
                                 else next.add(project.id)
@@ -794,7 +824,7 @@ export function FactoryWorkspaceSidebar({
                                     setHistoryPreviewOpen(false)
                                     onSelectSession(project.id, session.session_id)
                                   }}
-                                  className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                                  className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                                   title={getSessionTitle(session)}
                                 >
                                   <MessageSquare size={12} className="shrink-0" />
@@ -816,18 +846,20 @@ export function FactoryWorkspaceSidebar({
             </PopoverContent>
           </Popover>
         ) : (
+        // 行之间只留 1px：行高已经是 36px，靠留白分隔就够了，再加间距会把
+        // 同一组的项拆散成一块块。
         <section
           aria-labelledby="factory-sidebar-projects-heading"
-          className="space-y-1"
+          className="flex flex-col gap-px"
         >
           {projectsQuery.isPending && visibleProjects.length === 0 ? (
             <FactorySidebarProjectsLoading />
           ) : projectsQuery.isError && visibleProjects.length === 0 ? (
-            <p className="px-2 py-3 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <p className="px-2 py-3 text-[13px] text-[hsl(var(--muted-foreground))]">
               项目列表暂时无法读取
             </p>
           ) : visibleProjects.map((project) => {
-            const expanded = expandedProjectIds.has(project.id)
+            const expanded = !collapsedProjectIds.has(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
             const projectIndex = projects.findIndex((item) => item.id === project.id)
             const sessionsLoading = project.id === currentProject?.id
@@ -842,23 +874,23 @@ export function FactoryWorkspaceSidebar({
               : otherSessions.filter((item) => item.session_id === activeSessionId)
             return (
               <div key={project.id}>
-                <div className="hover-row group/project flex items-center rounded-lg hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+                <div className="hover-row group/project flex items-center rounded-[8px] hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
                   {!collapsed ? (
                     <button
                       type="button"
                       onClick={() => {
-                        setExpandedProjectIds((current) => {
+                        setCollapsedProjectIds((current) => {
                           const next = new Set(current)
                           if (next.has(project.id)) next.delete(project.id)
                           else next.add(project.id)
                           return next
                         })
                       }}
-                      className="grid h-8 w-7 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]"
+                      className="grid h-9 w-6 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]"
                       title={expanded ? "收起对话" : "展开对话"}
                     >
                       <ChevronRight
-                        size={13}
+                        size={14}
                         className={expanded ? "rotate-90 transition-transform" : "transition-transform"}
                       />
                     </button>
@@ -872,13 +904,13 @@ export function FactoryWorkspaceSidebar({
                       }
                       navigate(factoryProjectPath(project.id))
                     }}
-                    className={`flex h-9 min-w-0 flex-1 items-center text-left ${collapsed ? "justify-center" : "gap-2 pr-2"}`}
+                    className={`flex h-9 min-w-0 flex-1 items-center text-left ${collapsed ? "justify-center" : "gap-3 pr-2"}`}
                     title={project.name}
                   >
-                    <span className="grid h-5 w-5 shrink-0 place-items-center text-[hsl(var(--muted-foreground))]">
-                      {expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                    <span className="grid h-[18px] w-[18px] shrink-0 place-items-center text-[hsl(var(--muted-foreground))]">
+                      {expanded ? <FolderOpen size={18} /> : <Folder size={18} />}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{project.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
                   </button>
                   {!collapsed ? (
                     <div
@@ -892,12 +924,12 @@ export function FactoryWorkspaceSidebar({
                           void createConversationForProject(project.id)
                         }}
                         disabled={creatingConversation || creatingProjectId !== null}
-                        className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:pointer-events-none"
+                        className="grid h-7 w-7 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:pointer-events-none"
                         title="新建对话"
                         aria-label="新建对话"
                       >
                         {creatingProjectId === project.id ? (
-                          <Loader2 size={13} className="animate-spin" />
+                          <Loader2 size={14} className="animate-spin" />
                         ) : (
                           <MessageSquarePlus size={14} />
                         )}
@@ -907,14 +939,14 @@ export function FactoryWorkspaceSidebar({
                           <DropdownMenuTrigger asChild>
                             <button
                               type="button"
-                              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))]"
+                              className="grid h-7 w-7 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))]"
                               title="项目操作"
                               aria-label={`${project.name} 项目操作`}
                             >
                               <MoreHorizontal size={14} />
                             </button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="min-w-32">
+                          <DropdownMenuContent align="end" className="swf-surface min-w-32">
                             <DropdownMenuItem
                               variant="destructive"
                               onSelect={() => setDeletingProject(project)}
@@ -929,8 +961,10 @@ export function FactoryWorkspaceSidebar({
                   ) : null}
                 </div>
 
+                {/* 缩进靠子项自己的 pl-6，不画竖线：竖线要占一列宽度，行悬停时
+                    背景在竖线处断开，而缩进本身已经把层级说清楚了。 */}
                 {!collapsed && expanded ? (
-                  <div className="ml-[22px] border-l border-sidebar-border pl-3">
+                  <div className="flex flex-col gap-px">
                     {ownSessions.map((session) => renderSessionRow(project, session))}
                     {otherSessions.length > 0 ? (
                       <button
@@ -943,7 +977,7 @@ export function FactoryWorkspaceSidebar({
                             return next
                           })
                         }
-                        className="flex h-7 w-full items-center gap-1 rounded-md px-2 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                        className="flex h-9 w-full items-center gap-2 rounded-[10px] pl-6 pr-2 text-[13px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                       >
                         {showAllSessions ? (
                           <ChevronDown size={12} className="shrink-0" />
@@ -962,7 +996,7 @@ export function FactoryWorkspaceSidebar({
                       <FactorySidebarSessionsLoading />
                     ) : null}
                     {sessions.length === 0 && !sessionsLoading ? (
-                      <p className="px-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">暂无对话</p>
+                      <p className="py-2 pl-6 pr-2 text-[13px] text-[hsl(var(--muted-foreground))]">暂无对话</p>
                     ) : null}
                   </div>
                 ) : null}
@@ -977,37 +1011,54 @@ export function FactoryWorkspaceSidebar({
             <button
               type="button"
               onClick={() => setDraftsExpanded((expanded) => !expanded)}
-              className="flex h-8 w-full items-center px-2 text-left text-[11px] font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              className="flex h-9 w-full items-center gap-3 pl-2.5 pr-0.5 text-left text-[13px] font-medium leading-[18px] tracking-[-0.09px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
               title={draftsExpanded ? "收起草稿" : "展开草稿"}
               aria-expanded={draftsExpanded}
             >
               <span id="factory-sidebar-drafts-heading">草稿</span>
               <span className="ml-auto tabular-nums">{visibleDrafts.length}</span>
               {draftsExpanded ? (
-                <ChevronDown size={13} className="ml-1" />
+                <ChevronDown size={14} className="ml-1" />
               ) : (
-                <ChevronRight size={13} className="ml-1" />
+                <ChevronRight size={14} className="ml-1" />
               )}
             </button>
             {draftsExpanded ? (
-              <div className="ml-[14px] max-h-48 overflow-y-auto border-l border-sidebar-border pl-3">
+              <div className="max-h-48 overflow-y-auto">
                 {visibleDrafts.map((draft) => {
                   const active = draft.session_id === activeSessionId
                   return (
-                    <button
+                    <div
                       key={draft.session_id}
-                      type="button"
-                      onClick={() => onSelectDraft?.(draft.session_id)}
-                      className={`flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] ${
+                      className={`hover-row group/draft flex items-center rounded-[10px] ${
                         active
-                          ? "bg-sidebar-item-active font-medium text-[hsl(var(--foreground))]"
-                          : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+                          ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
+                          : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
                       }`}
-                      title={getSessionTitle(draft)}
                     >
-                      <MessageSquare size={12} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectDraft?.(draft.session_id)}
+                        className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] pl-2 pr-2 text-left text-xs ${
+                          active
+                            ? "text-[hsl(var(--foreground))]"
+                            : "text-[hsl(var(--secondary-foreground))] group-hover/draft:text-[hsl(var(--foreground))]"
+                        }`}
+                        title={getSessionTitle(draft)}
+                      >
+                        <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+                        <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
+                      </button>
+                      <div className="hover-row-actions pr-1">
+                        <IconButton
+                          icon={Trash2}
+                          label="删除草稿"
+                          size="sm"
+                          tone="danger"
+                          onClick={() => setDeletingDraft(draft)}
+                        />
+                      </div>
+                    </div>
                   )
                 })}
               </div>
@@ -1022,6 +1073,56 @@ export function FactoryWorkspaceSidebar({
       </div>
 
       <AlertDialog.Root
+        open={deletingDraft !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteDraftMutation.isPending) setDeletingDraft(null)
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+          <AlertDialog.Content
+            onEscapeKeyDown={(event) => {
+              if (deleteDraftMutation.isPending) event.preventDefault()
+            }}
+            className="swf-surface fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+          >
+            <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
+              删除草稿“{deletingDraft ? getSessionTitle(deletingDraft) : ""}”？
+            </AlertDialog.Title>
+            <AlertDialog.Description className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+              草稿和它的全部文件会一起删除，无法恢复。想留着的话，先把它保存成项目。
+            </AlertDialog.Description>
+            <div className="mt-6 flex justify-end gap-2">
+              <AlertDialog.Cancel asChild>
+                <button
+                  type="button"
+                  disabled={deleteDraftMutation.isPending}
+                  className="inline-flex h-9 items-center rounded-[8px] border border-[hsl(var(--border))] px-4 text-sm font-semibold hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                >
+                  取消
+                </button>
+              </AlertDialog.Cancel>
+              <button
+                type="button"
+                disabled={!deletingDraft || deleteDraftMutation.isPending}
+                onClick={() => {
+                  if (deletingDraft) deleteDraftMutation.mutate(deletingDraft)
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[hsl(var(--destructive))] px-4 text-sm font-semibold text-[hsl(var(--destructive-foreground))] disabled:opacity-50"
+              >
+                {deleteDraftMutation.isPending ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Trash2 size={14} />
+                )}
+                {deleteDraftMutation.isPending ? "删除中" : "删除草稿"}
+              </button>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+
+      <AlertDialog.Root
         open={deletingProject !== null}
         onOpenChange={(open) => {
           if (!open && !deleteProjectMutation.isPending) setDeletingProject(null)
@@ -1033,16 +1134,16 @@ export function FactoryWorkspaceSidebar({
             onEscapeKeyDown={(event) => {
               if (deleteProjectMutation.isPending) event.preventDefault()
             }}
-            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-2xl focus:outline-none"
+            className="swf-surface fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
           >
-            <AlertDialog.Title className="text-lg font-bold text-[hsl(var(--foreground))]">
+            <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
               删除项目“{deletingProject?.name}”？
             </AlertDialog.Title>
             <AlertDialog.Description className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
               删除后会移除项目记录、关联对话和看板任务。工作目录中的文件会原样保留。
             </AlertDialog.Description>
             {deletingProject?.workspace_path ? (
-              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs leading-5 text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/25 dark:text-emerald-100">
+              <div className="mt-4 rounded-[12px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] p-3 text-xs leading-5 text-[hsl(var(--swf-success))]">
                 保留工作目录：
                 <span className="ml-1 break-all font-mono">{deletingProject.workspace_path}</span>
               </div>
@@ -1052,7 +1153,7 @@ export function FactoryWorkspaceSidebar({
                 <button
                   type="button"
                   disabled={deleteProjectMutation.isPending}
-                  className="inline-flex h-9 items-center rounded-md border border-[hsl(var(--border))] px-4 text-sm font-semibold hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                  className="inline-flex h-9 items-center rounded-[8px] border border-[hsl(var(--border))] px-4 text-sm font-semibold hover:bg-[hsl(var(--accent))] disabled:opacity-50"
                 >
                   取消
                 </button>
@@ -1063,7 +1164,7 @@ export function FactoryWorkspaceSidebar({
                 onClick={() => {
                   if (deletingProject) deleteProjectMutation.mutate(deletingProject)
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[hsl(var(--destructive))] px-4 text-sm font-semibold text-[hsl(var(--destructive-foreground))] disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[hsl(var(--destructive))] px-4 text-sm font-semibold text-[hsl(var(--destructive-foreground))] disabled:opacity-50"
               >
                 {deleteProjectMutation.isPending ? (
                   <Loader2 size={14} className="animate-spin" />
@@ -1086,7 +1187,7 @@ export function FactoryWorkspaceSidebar({
           }}
         >
           <div
-            className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-2xl"
+            className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-2xl"
           >
             <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
               <Search size={18} className="text-[hsl(var(--muted-foreground))]" />
@@ -1098,7 +1199,7 @@ export function FactoryWorkspaceSidebar({
                 placeholder="搜索项目、对话和模板…"
                 className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
               />
-              <button type="button" onClick={() => setSearchOpen(false)} className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[hsl(var(--accent))]">
+              <button type="button" onClick={() => setSearchOpen(false)} className="grid h-7 w-7 place-items-center rounded-[8px] hover:bg-[hsl(var(--accent))]">
                 <X size={16} />
               </button>
             </div>
@@ -1120,10 +1221,10 @@ export function FactoryWorkspaceSidebar({
                         setSearchOpen(false)
                         navigate(factoryProjectPath(project.id))
                       }}
-                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >
                       <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
-                        <Folder size={17} />
+                        <Folder size={18} />
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">{project.name}</span>
                     </button>
@@ -1141,10 +1242,10 @@ export function FactoryWorkspaceSidebar({
                     setSearchOpen(false)
                     onSelectSession(project.id, session.session_id)
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
+                  className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                 >
                   <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
-                    <Folder size={17} />
+                    <Folder size={18} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{getSessionTitle(session)}</span>
@@ -1165,9 +1266,9 @@ export function FactoryWorkspaceSidebar({
                         setSearchOpen(false)
                         navigate(`/projects/templates/${encodeURIComponent(template.slug)}`)
                       }}
-                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >
-                      <span className="grid h-7 w-7 place-items-center rounded-lg bg-violet-50 text-xs font-bold text-violet-600">
+                      <span className="grid h-7 w-7 place-items-center rounded-[8px] bg-muted text-xs font-semibold text-foreground">
                         {projectInitial(template.title)}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -1228,7 +1329,7 @@ function FactorySearchResultsLoading() {
     <div aria-label="正在搜索软件工厂内容" aria-busy="true" className="space-y-2 px-3 py-3 animate-pulse">
       {Array.from({ length: 4 }).map((_, index) => (
         <div key={index} aria-hidden="true" className="flex h-10 items-center gap-3">
-          <div className="h-7 w-7 shrink-0 rounded-lg bg-[hsl(var(--accent))]" />
+          <div className="h-7 w-7 shrink-0 rounded-[8px] bg-[hsl(var(--accent))]" />
           <div className={`h-3 rounded bg-[hsl(var(--accent))] ${index % 2 === 0 ? "w-40" : "w-28"}`} />
         </div>
       ))}
@@ -1253,7 +1354,7 @@ function SidebarAction({
     <button
       type="button"
       onClick={onClick}
-      className={`flex h-9 w-full items-center rounded-lg text-[13px] hover:bg-sidebar-item-hover ${
+      className={`flex h-9 w-full items-center rounded-[8px] text-[13px] hover:bg-sidebar-item-hover ${
         collapsed ? "justify-center" : "gap-2 px-2.5"
       } ${active ? "bg-sidebar-item-active" : ""}`}
       title={label}

@@ -30,7 +30,7 @@ export function MobileFactoryPanelDrawer({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 transition-opacity duration-200 data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          className={`fixed inset-y-0 ${positionClass} ${widthClass} ${closedClass} z-50 flex flex-col overflow-hidden bg-[hsl(var(--background))] shadow-xl transition-transform duration-200 data-[state=open]:translate-x-0`}
+          className={`swf-surface fixed inset-y-0 ${positionClass} ${widthClass} ${closedClass} z-50 flex flex-col overflow-hidden bg-[hsl(var(--background))] shadow-xl transition-transform duration-200 data-[state=open]:translate-x-0`}
           style={{
             paddingTop: "env(safe-area-inset-top)",
             paddingBottom: "env(safe-area-inset-bottom)",
@@ -42,7 +42,7 @@ export function MobileFactoryPanelDrawer({
               <span className="text-sm font-semibold text-[hsl(var(--foreground))]">{title}</span>
               <DialogPrimitive.Close
                 aria-label={`关闭${title}`}
-                className="grid h-10 w-10 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+                className="grid h-10 w-10 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))]"
               >
                 <X size={18} />
               </DialogPrimitive.Close>

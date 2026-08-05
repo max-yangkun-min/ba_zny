@@ -499,7 +499,10 @@ export function AgentBoardProjectPage() {
             ? searchParams.get("right_panel") || undefined
             : undefined
   return (
-    <div className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
+    <div
+      data-surface="factory"
+      className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
+    >
       <ChatPanel
         projectId={projectId}
         project={project ?? null}
@@ -1004,11 +1007,11 @@ function ChatPanel({
     <button
       type="button"
       onClick={openTaskBoard}
-      className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3 text-left text-xs font-medium text-violet-700 shadow-sm transition-colors hover:border-violet-300 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
+      className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-border bg-muted px-3 text-left text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-muted"
     >
       <Loader2 size={14} className="shrink-0 animate-spin" />
       <span>{runningAgentTaskCount} 个开发任务进行中</span>
-      <ChevronRight size={13} className="shrink-0" />
+      <ChevronRight size={14} className="shrink-0" />
     </button>
   ) : null
 
@@ -1017,7 +1020,7 @@ function ChatPanel({
   const leadingLayoutControls = isMobile ? (
     <button
       type="button"
-      className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
       onClick={() => {
         setShowRightPanel(false)
         setShowLeftPanel(true)
@@ -1025,7 +1028,7 @@ function ChatPanel({
       title="展开左侧栏"
       aria-label="展开左侧栏"
     >
-      <PanelLeft size={17} />
+      <PanelLeft size={18} />
     </button>
   ) : null
 
@@ -1033,7 +1036,7 @@ function ChatPanel({
     <div className="flex items-center gap-1">
       <button
         type="button"
-        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover"
         onClick={() => setRightPanelOpen(true)}
         title="展开项目内容"
         aria-label="展开项目内容"
@@ -1045,7 +1048,7 @@ function ChatPanel({
     <div className="flex items-center">
       <button
         type="button"
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+        className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
         onClick={() => setRightPanelOpen(!showRightPanel)}
         title={showRightPanel ? "隐藏侧边面板" : "显示侧边面板"}
       >
@@ -1201,7 +1204,7 @@ function ChatPanel({
               onChange={(event) => {
                 if (event.target.value) setActiveSessionId(event.target.value, { focus: "start" })
               }}
-              className="h-9 min-w-0 flex-1 truncate rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px]"
+              className="h-9 min-w-0 flex-1 truncate rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px]"
               aria-label="选择项目对话"
             >
               <option value="">{sessionsQuery.isLoading ? "加载项目对话中..." : "还没有项目对话"}</option>
@@ -1211,14 +1214,14 @@ function ChatPanel({
             </select>
             <button
               type="button"
-              className="h-9 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
+              className="h-9 rounded-[8px] border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
               onClick={() => void createConversation()}
             >
               新建
             </button>
             <button
               type="button"
-              className="h-9 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
+              className="h-9 rounded-[8px] border border-[hsl(var(--border))] px-3 text-[13px] font-medium"
               onClick={() => setRightPanelOpen(!showRightPanel)}
             >
               {compactShowingRightPanel ? "对话" : "成果"}
@@ -1432,30 +1435,30 @@ function ProjectOverview({
   return (
     <main className="min-w-0 flex-1 overflow-y-auto bg-[hsl(var(--background))]">
       <div className="mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
-        <section className="relative overflow-hidden rounded-3xl border border-blue-200/70 bg-gradient-to-br from-blue-50 via-white to-violet-50 p-6 shadow-sm dark:border-blue-900/60 dark:from-blue-950/45 dark:via-[hsl(var(--card))] dark:to-violet-950/35 sm:p-8">
-          <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-blue-300/20 blur-3xl" />
+        <section className="relative overflow-hidden rounded-[16px] border border-border bg-card p-6 sm:p-8">
+          <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[hsl(var(--swf-surface-active))] blur-3xl" />
           <div className="relative">
             <div className="mb-5 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={onOpenSidebar}
-                className="grid h-10 w-10 place-items-center rounded-xl border border-blue-200/70 bg-white/80 text-blue-700 shadow-sm min-[1025px]:hidden dark:border-blue-800 dark:bg-blue-950/70 dark:text-blue-200"
+                className="grid h-10 w-10 place-items-center rounded-[12px] border border-border bg-[hsl(var(--card)/0.8)] text-foreground min-[1025px]:hidden"
                 aria-label="打开项目列表"
                 title="打开项目列表"
               >
                 <PanelLeft size={18} />
               </button>
-              <span className="rounded-full border border-blue-200/70 bg-white/70 px-3 py-1 text-xs font-semibold text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+              <span className="rounded-full border border-border bg-[hsl(var(--card)/0.7)] px-3 py-1 text-xs font-semibold text-foreground">
                 项目首页
               </span>
             </div>
 
             <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
               <div className="min-w-0">
-                <div className="mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-blue-600 text-2xl font-bold text-white shadow-lg shadow-blue-600/20">
+                <div className="mb-4 grid h-14 w-14 place-items-center rounded-[12px] bg-primary text-2xl font-semibold text-primary-foreground">
                   {Array.from(project.name.trim())[0] ?? "项"}
                 </div>
-                <h1 className="break-words text-3xl font-bold tracking-tight text-[hsl(var(--foreground))] sm:text-4xl">
+                <h1 className="break-words text-3xl font-semibold tracking-tight text-[hsl(var(--foreground))] sm:text-4xl">
                   {project.name}
                 </h1>
                 <p className="mt-3 max-w-3xl text-base leading-7 text-[hsl(var(--muted-foreground))]">
@@ -1466,10 +1469,10 @@ function ProjectOverview({
                 type="button"
                 disabled={creatingConversation}
                 onClick={requestConversation}
-                className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
+                className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-[12px] bg-primary px-5 text-sm font-semibold text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))] disabled:cursor-wait disabled:opacity-60"
               >
                 {creatingConversation ? (
-                  <Loader2 size={17} className="animate-spin" />
+                  <Loader2 size={18} className="animate-spin" />
                 ) : (
                   <Plus size={18} />
                 )}
@@ -1540,9 +1543,9 @@ function ProjectOverview({
         </section>
 
         <section className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
-          <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+          <div className="rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6">
             <div className="flex items-center gap-3">
-              <span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+              <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-muted text-foreground">
                 <FolderGit2 size={20} />
               </span>
               <div>
@@ -1553,7 +1556,7 @@ function ProjectOverview({
               </div>
             </div>
 
-            <div className="mt-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 p-4">
+            <div className="mt-5 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 p-4">
               {repositoryState === "loading" ? (
                 <span className="inline-flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
                   <Loader2 size={15} className="animate-spin" />
@@ -1561,7 +1564,7 @@ function ProjectOverview({
                 </span>
               ) : null}
               {repositoryState === "error" ? (
-                <p className="text-sm text-red-600 dark:text-red-400">
+                <p className="text-sm text-[hsl(var(--swf-danger))]">
                   Git 信息暂时无法读取，请稍后重试。
                 </p>
               ) : null}
@@ -1584,13 +1587,13 @@ function ProjectOverview({
               {repositoryState === "remote" ? (
                 <div>
                   <div className="flex items-start gap-3">
-                    <code className="min-w-0 flex-1 break-all text-sm leading-6 text-blue-700 dark:text-blue-300">
+                    <code className="min-w-0 flex-1 break-all text-sm leading-6 text-foreground">
                       {gitStatus?.remote_url}
                     </code>
                     <button
                       type="button"
                       onClick={() => void copyRepositoryUrl()}
-                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                       title="复制 Git 地址"
                       aria-label="复制 Git 地址"
                     >
@@ -1603,17 +1606,17 @@ function ProjectOverview({
 
             {gitStatus?.is_git ? (
               <div className="mt-4 flex flex-wrap gap-2 text-sm">
-                <span className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5">
+                <span className="rounded-[8px] border border-[hsl(var(--border))] px-3 py-1.5">
                   当前分支：<strong>{gitStatus.branch || "HEAD"}</strong>
                 </span>
-                <span className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5">
+                <span className="rounded-[8px] border border-[hsl(var(--border))] px-3 py-1.5">
                   待确认文件：<strong>{gitStatus.changes.length}</strong>
                 </span>
               </div>
             ) : null}
           </div>
 
-          <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+          <div className="rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6">
             <h2 className="text-base font-semibold">项目资料</h2>
             <dl className="mt-5 space-y-5">
               <div>
@@ -1621,7 +1624,7 @@ function ProjectOverview({
                   <Files size={14} />
                   工作目录
                 </dt>
-                <dd className="mt-2 break-all rounded-lg bg-[hsl(var(--muted))]/45 px-3 py-2 font-mono text-sm">
+                <dd className="mt-2 break-all rounded-[8px] bg-[hsl(var(--muted))]/45 px-3 py-2 font-mono text-sm">
                   {project.workspace_path}
                 </dd>
               </div>
@@ -1645,9 +1648,9 @@ function ProjectOverview({
           <button
             type="button"
             onClick={() => navigate(`/p/${project.id}/members`)}
-            className="group flex items-start gap-4 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/40 hover:shadow-md"
+            className="group flex items-start gap-4 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-left transition hover:border-[hsl(var(--swf-border-strong))]"
           >
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] bg-muted text-foreground">
               <Users size={20} />
             </span>
             <span className="min-w-0 flex-1">
@@ -1697,14 +1700,14 @@ function ProjectMetricCard({
   disabled?: boolean
 }) {
   const toneClass = {
-    blue: "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
-    violet: "bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300",
-    emerald: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300",
-    amber: "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
+    blue: "bg-muted text-foreground",
+    violet: "bg-muted text-foreground",
+    emerald: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+    amber: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
   }[tone]
 
   return (
-    <div className="relative rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm transition hover:border-blue-300 hover:shadow-md dark:hover:border-blue-800">
+    <div className="relative rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] transition hover:border-border">
       {badge ? (
         <button
           type="button"
@@ -1712,7 +1715,7 @@ function ProjectMetricCard({
             event.stopPropagation()
             badge.onClick()
           }}
-          className="absolute right-4 top-4 z-10 rounded-full bg-[#2f6df6] px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-[#255de0]"
+          className="absolute right-4 top-4 z-10 rounded-full bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))]"
         >
           {badge.label}
         </button>
@@ -1721,14 +1724,14 @@ function ProjectMetricCard({
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className="group block w-full rounded-2xl p-5 text-left transition enabled:hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-70"
+        className="group block w-full rounded-[12px] p-5 text-left transition disabled:cursor-not-allowed disabled:opacity-70"
       >
-        <span className={`grid h-10 w-10 place-items-center rounded-xl ${toneClass}`}>
-          <Icon size={19} />
+        <span className={`grid h-10 w-10 place-items-center rounded-[12px] ${toneClass}`}>
+          <Icon size={20} />
         </span>
-        <span className="mt-4 block text-3xl font-bold tabular-nums">{value}</span>
+        <span className="mt-4 block text-3xl font-semibold tabular-nums">{value}</span>
         <span className="mt-1 block text-sm font-semibold">{label}</span>
-        <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-blue-600 dark:group-hover:text-blue-400">
+        <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-foreground dark:group-hover:text-muted-foreground">
           {description}
           <ChevronRight size={13} />
         </span>
@@ -1876,7 +1879,7 @@ function SessionPreview({
       className={
         surface === "embedded"
           ? "flex h-full min-w-0 flex-col overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))]"
-          : "flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+          : "flex h-full min-w-0 flex-col overflow-hidden rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--card))]"
       }
     >
       {/* Header */}
@@ -1886,7 +1889,7 @@ function SessionPreview({
           {editingProjectName ? (
             <div className="flex items-center gap-1">
               <input
-                className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-sm font-semibold outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                className="min-w-0 flex-1 rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-sm font-semibold outline-none"
                 value={projectNameValue}
                 onChange={(event) => setProjectNameValue(event.target.value)}
                 onKeyDown={(event) => {
@@ -1896,7 +1899,7 @@ function SessionPreview({
                 // biome-ignore lint/a11y/noAutofocus: inline project rename needs focus
                 autoFocus
               />
-              <button type="button" className="grid h-7 w-7 place-items-center rounded text-emerald-600 hover:bg-[hsl(var(--muted))]" onClick={() => void saveProjectName()}>
+              <button type="button" className="grid h-7 w-7 place-items-center rounded text-[hsl(var(--swf-success))] hover:bg-[hsl(var(--muted))]" onClick={() => void saveProjectName()}>
                 <Check size={14} />
               </button>
               <button type="button" className="grid h-7 w-7 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]" onClick={() => setEditingProjectName(false)}>
@@ -1927,19 +1930,19 @@ function SessionPreview({
                 // biome-ignore lint/a11y/noAutofocus: inline conversation rename needs focus
                 autoFocus
               />
-              <button type="button" className="text-emerald-600" onClick={() => void saveEdit()}><Check size={12} /></button>
+              <button type="button" className="text-[hsl(var(--swf-success))]" onClick={() => void saveEdit()}><Check size={12} /></button>
               <button type="button" className="text-[hsl(var(--muted-foreground))]" onClick={() => setEditing(false)}><X size={12} /></button>
             </div>
           ) : (
             <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
               <span className="truncate">{title}</span>
-              <button type="button" className="grid h-4 w-4 shrink-0 place-items-center rounded hover:bg-[hsl(var(--muted))]" onClick={startEdit} title="修改对话名称"><Pencil size={9} /></button>
+              <button type="button" className="grid h-4 w-4 shrink-0 place-items-center rounded hover:bg-[hsl(var(--muted))]" onClick={startEdit} title="修改对话名称"><Pencil size={10} /></button>
               {task && onOpenTask ? (
                 <button
                   type="button"
                   onClick={() => onOpenTask(task.id)}
                   title={`关联看板任务 #${task.id}，点击查看任务详情`}
-                  className="ml-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-[#2f6df6]/40 bg-[#eaf1ff] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#2f6df6] transition-colors hover:bg-[#dbe7ff] dark:bg-[#16233d] dark:text-[#7da2ff] dark:hover:bg-[#1d2c48]"
+                  className="ml-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10.5px] font-semibold text-foreground transition-colors hover:bg-muted"
                 >
                   <LayoutGrid size={10} />#{task.id}
                 </button>
@@ -1969,6 +1972,7 @@ function SessionPreview({
             emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
             composerBanner={taskProgressBanner}
             chatClassNames={chatClassNames}
+            chatTheme="factory"
           />
         )}
       </div>
@@ -2012,13 +2016,13 @@ function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
-      <div className="grid h-12 w-12 place-items-center rounded-2xl bg-[#2f6df6]/10 text-[#2f6df6]">
+      <div className="grid h-12 w-12 place-items-center rounded-[12px] bg-muted text-foreground">
         {errorMessage ? <RefreshCw size={20} /> : <Loader2 size={20} className="animate-spin" />}
       </div>
       <h2 className="mt-4 text-base font-semibold text-[hsl(var(--foreground))]">{stage.title}</h2>
       <p className="mt-2 text-sm leading-6 text-[hsl(var(--muted-foreground))]">{stage.detail}</p>
       {waitingLong && !errorMessage ? (
-        <p className="mt-3 rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-700 dark:text-amber-300">
+        <p className="mt-3 rounded-full bg-[hsl(var(--swf-warning-soft))] px-3 py-1 text-xs text-[hsl(var(--swf-warning))]">
           仍在处理中，复杂项目可能需要更长时间
         </p>
       ) : null}
@@ -2027,14 +2031,14 @@ function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-xs font-semibold hover:bg-[hsl(var(--muted))]"
+            className="rounded-[8px] border border-[hsl(var(--border))] px-3 py-2 text-xs font-semibold hover:bg-[hsl(var(--muted))]"
           >
             重试连接
           </button>
           <button
             type="button"
             onClick={() => window.location.assign("/projects")}
-            className="rounded-lg px-3 py-2 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            className="rounded-[8px] px-3 py-2 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
           >
             返回软件工厂
           </button>
@@ -2285,11 +2289,11 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   return (
     <PanelGroup direction="horizontal" className="h-full min-h-0">
       <Panel defaultSize={28} minSize={22} maxSize={42}>
-        <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
-          <div className="border-b border-[hsl(var(--border))] bg-white px-3 py-3">
+        <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-card">
+          <div className="border-b border-[hsl(var(--border))] bg-card px-3 py-3">
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
+                <GitBranch size={15} className="shrink-0 text-foreground" />
                 <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
                   项目文件
                 </h3>
@@ -2298,7 +2302,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                 展示项目工作目录中的当前文件
               </p>
             </div>
-            <div className="mt-2.5 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2.5 py-1.5 font-mono text-[12px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
+            <div className="mt-2.5 truncate rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2.5 py-1.5 font-mono text-[12px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
               {projectLocationLabel}
             </div>
           </div>
@@ -2350,7 +2354,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
       <Panel minSize={30}>
         <section className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
         {openTabs.length > 0 ? (
-          <div className="flex h-[38px] shrink-0 items-end justify-between gap-2 overflow-x-auto border-b border-[hsl(var(--border))] bg-[#fafafa] px-2">
+          <div className="flex h-[38px] shrink-0 items-end justify-between gap-2 overflow-x-auto border-b border-[hsl(var(--border))] bg-card px-2">
             <div className="flex items-end gap-1">
               {openTabs.map((tab) => {
                 const isActive = tab.path === activeFilePath
@@ -2383,7 +2387,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                         closeTab(tab.path)
                       }}
                     >
-                      <X size={11} />
+                      <X size={12} />
                     </button>
                   </div>
                 )
@@ -2391,7 +2395,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
             </div>
             <button
               type="button"
-              className="mb-0.5 mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+              className="mb-0.5 mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
               disabled={!activeTab || activeTab.isLoading || activeTab.content === activeTab.originalContent}
               onClick={() => void handleSave()}
               title="保存"
@@ -2416,12 +2420,12 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         </div>
 
         {saveError ? (
-          <div className="border-b border-[hsl(var(--border))] bg-red-500/10 px-3.5 py-2 text-xs text-red-600">
+          <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--swf-danger-soft))] px-3.5 py-2 text-xs text-[hsl(var(--swf-danger))]">
             {saveError}
           </div>
         ) : null}
 
-        <div className="min-h-0 flex-1 bg-white">
+        <div className="min-h-0 flex-1 bg-card">
           {!activeTab ? (
             <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
               请选择文件树中的文件以打开文件。
@@ -2537,8 +2541,8 @@ function formatGitError(error: unknown): string {
 }
 
 function gitChangeLabel(change: AgentBoardGitChange) {
-  if (change.status === "staged") return { label: "Added", className: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" }
-  if (change.status === "untracked") return { label: "New", className: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400" }
+  if (change.status === "staged") return { label: "Added", className: "border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]" }
+  if (change.status === "untracked") return { label: "New", className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]" }
   return { label: "Modified", className: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]" }
 }
 
@@ -2687,8 +2691,8 @@ export function GitChangesPanel({
               </span>
               <span className={`shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold ${
                 gitStatus.has_project_repo
-                  ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                  : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  ? "border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                  : "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]"
               }`}
               >
                 {gitStatus.has_project_repo ? "有远端地址" : "本地仓库"}
@@ -2703,7 +2707,7 @@ export function GitChangesPanel({
             title="刷新"
             onClick={refreshGit}
           >
-            <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={14} className={gitQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
 
@@ -2720,7 +2724,7 @@ export function GitChangesPanel({
             </p>
             <button
               type="button"
-              className="w-fit bg-[hsl(var(--primary))] px-3 py-2 text-sm font-bold text-[hsl(var(--primary-foreground))] disabled:opacity-60"
+              className="w-fit bg-[hsl(var(--primary))] px-3 py-2 text-sm font-semibold text-[hsl(var(--primary-foreground))] disabled:opacity-60"
               disabled={runningAction === "init"}
               onClick={() => void runAction("init")}
             >
@@ -2731,7 +2735,7 @@ export function GitChangesPanel({
           <>
             <div className="grid shrink-0 gap-2 border-b border-[hsl(var(--border))] p-3">
               <textarea
-                className="min-h-14 resize-none border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                className="min-h-14 resize-none border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-sm outline-none"
                 rows={2}
                 placeholder="提交说明"
                 value={message}
@@ -2740,7 +2744,7 @@ export function GitChangesPanel({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  className="flex-1 border border-[hsl(var(--primary))]/30 px-2 py-1.5 text-xs font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex-1 border border-[hsl(var(--primary))]/30 px-2 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={changes.length === 0 || runningAction !== null}
                   onClick={() => void runAction("stage")}
                 >
@@ -2748,7 +2752,7 @@ export function GitChangesPanel({
                 </button>
                 <button
                   type="button"
-                  className="flex-1 bg-[hsl(var(--primary))] px-2 py-1.5 text-xs font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex-1 bg-[hsl(var(--primary))] px-2 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={!canCommit || runningAction !== null}
                   title={stagedCount === 0 ? "请先添加变更，再提交" : undefined}
                   onClick={() => void runAction("push")}
@@ -2757,12 +2761,12 @@ export function GitChangesPanel({
                 </button>
               </div>
               {actionError ? (
-                <p className="border border-red-500/25 bg-red-500/10 px-2 py-1 text-xs text-red-700 dark:text-red-400">
+                <p className="border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-2 py-1 text-xs text-[hsl(var(--swf-danger))]">
                   {actionError}
                 </p>
               ) : null}
               {actionStatus ? (
-                <p className="border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-xs text-emerald-700 dark:text-emerald-400">
+                <p className="border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2 py-1 text-xs text-[hsl(var(--swf-success))]">
                   {actionStatus}
                 </p>
               ) : null}
@@ -2835,7 +2839,7 @@ export function GitChangesPanel({
                   <Loader2 size={12} className="animate-spin" /> 加载中...
                 </div>
               ) : diffQuery.isError ? (
-                <p className="p-3 text-xs text-red-500">加载失败</p>
+                <p className="p-3 text-xs text-[hsl(var(--swf-danger))]">加载失败</p>
               ) : (
                 <DiffView type={diffQuery.data?.type ?? "diff"} content={diffQuery.data?.content ?? ""} truncated={diffQuery.data?.truncated} />
               )}
@@ -2928,8 +2932,8 @@ const PUBLISH_STATUS_LABELS: Record<string, string> = {
 }
 
 const PUBLISH_STATUS_DOT: Record<string, string> = {
-  running: "bg-emerald-500",
-  restarting: "bg-amber-400 animate-pulse",
+  running: "bg-[hsl(var(--swf-success))]",
+  restarting: "bg-[hsl(var(--swf-warning))] animate-pulse",
   exited: "bg-[hsl(var(--muted-foreground))]/50",
 }
 
@@ -2985,11 +2989,11 @@ export function PublishPanel({ projectId }: { projectId: string }) {
       <main className="min-w-0 flex-1 overflow-y-auto bg-background">
         <section className="border-b border-border bg-card px-6 py-5">
           <div className="mb-3 flex items-center gap-2">
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-sm font-bold text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
+            <span className="grid h-7 w-7 place-items-center rounded-[8px] bg-[hsl(var(--swf-success-soft))] text-sm font-semibold text-[hsl(var(--swf-success))]">
               1
             </span>
             <h3 className="text-base font-semibold text-foreground">开发预览</h3>
-            <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
+            <span className="rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-xs font-medium text-[hsl(var(--swf-success))]">
               临时 · 仅你可见
             </span>
             <div className="flex-1" />
@@ -2999,7 +3003,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
             </span>
           </div>
 
-          <div className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+          <div className="mb-3 flex items-center gap-2 rounded-[8px] border border-border bg-muted/30 px-3 py-2.5">
             <ArrowUpRight size={15} className="text-primary" />
             <span className="min-w-0 flex-1 truncate font-mono text-sm text-primary">
               {serviceUrl || "等待开发会话发布预览地址"}
@@ -3009,7 +3013,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
                 href={serviceUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-md border border-border bg-card px-3 py-1.5 text-sm text-foreground hover:bg-accent"
+                className="rounded-[8px] border border-border bg-card px-3 py-1.5 text-sm text-foreground hover:bg-accent"
               >
                 打开预览
               </a>
@@ -3020,26 +3024,26 @@ export function PublishPanel({ projectId }: { projectId: string }) {
             随智能体改动自动更新，用于联调与确认；不对外，不占用正式地址。
           </p>
 
-          <div className="mt-3 overflow-hidden rounded-lg border border-border">
+          <div className="mt-3 overflow-hidden rounded-[8px] border border-border">
             <div className="flex items-center gap-2 bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
               <ChevronRight size={14} />
               运行详情（端口 / 进程 / 输出）
               <div className="flex-1" />
-              <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400">
+              <span className="font-mono text-xs text-[hsl(var(--swf-success))]">
                 {activeApp ? `${activeApp.app_port} -> ${activeApp.host_port}` : "等待中"}
               </span>
             </div>
             <div className="flex flex-wrap gap-2 px-3 py-2 font-mono text-xs text-muted-foreground">
               {activeApp ? (
                 <>
-                  <span className="rounded-md bg-muted px-2 py-1">应用 :{activeApp.app_port}</span>
-                  <span className="rounded-md bg-muted px-2 py-1">主机 :{activeApp.host_port}</span>
-                  <span className="rounded-md bg-muted px-2 py-1">
+                  <span className="rounded-[8px] bg-muted px-2 py-1">应用 :{activeApp.app_port}</span>
+                  <span className="rounded-[8px] bg-muted px-2 py-1">主机 :{activeApp.host_port}</span>
+                  <span className="rounded-[8px] bg-muted px-2 py-1">
                     {probeDisplay.label || activeStatusLabel}
                   </span>
                 </>
               ) : (
-                <span className="rounded-md bg-muted px-2 py-1">
+                <span className="rounded-[8px] bg-muted px-2 py-1">
                   暂无预览端口
                 </span>
               )}
@@ -3054,11 +3058,11 @@ export function PublishPanel({ projectId }: { projectId: string }) {
 
         <section className="border-b border-border bg-card px-6 py-5">
           <div className="mb-3 flex items-center gap-2">
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-foreground text-sm font-bold text-background">
+            <span className="grid h-7 w-7 place-items-center rounded-[8px] bg-foreground text-sm font-semibold text-background">
               2
             </span>
             <h3 className="text-base font-semibold text-foreground">正式发布</h3>
-            <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+            <span className="rounded-[8px] bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
               生产 · 对外
             </span>
             <div className="flex-1" />
@@ -3073,9 +3077,9 @@ export function PublishPanel({ projectId }: { projectId: string }) {
             <button
               type="button"
               disabled={!activeApp}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-foreground px-4 text-sm font-medium text-background disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-foreground px-4 text-sm font-medium text-background disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <Rocket size={15} />
+              <Rocket size={16} />
               部署到生产
             </button>
             <span className="text-sm text-muted-foreground">
@@ -3090,7 +3094,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
           </div>
           <div className="space-y-3">
             {apps.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border bg-card px-4 py-6 text-sm text-muted-foreground">
+              <div className="rounded-[8px] border border-dashed border-border bg-card px-4 py-6 text-sm text-muted-foreground">
                 暂无发布记录。开发会话创建预览后会出现在这里。
               </div>
             ) : (
@@ -3102,7 +3106,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
                   <button
                     key={app.session_id}
                     type="button"
-                    className={`flex w-full items-start gap-3 rounded-lg border bg-card px-4 py-3 text-left ${
+                    className={`flex w-full items-start gap-3 rounded-[8px] border bg-card px-4 py-3 text-left ${
                       isActive ? "border-primary/40 ring-1 ring-primary/40" : "border-border"
                     }`}
                     onClick={() => setSelectedSessionId(app.session_id)}
@@ -3114,7 +3118,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
                         :{app.app_port} -&gt; :{app.host_port} · {formatPublishTime(app.created_at)}
                       </div>
                     </div>
-                    <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
+                    <span className="rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-xs text-[hsl(var(--swf-success))]">
                       {statusLabel}
                     </span>
                   </button>
@@ -3136,7 +3140,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
             title="刷新"
             onClick={() => void appsQuery.refetch()}
           >
-            <RefreshCw size={13} className={appsQuery.isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={14} className={appsQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4 font-mono text-sm leading-7 text-foreground">
@@ -3147,16 +3151,16 @@ export function PublishPanel({ projectId }: { projectId: string }) {
             </div>
           ) : activeApp ? (
             <>
-              <div><span className="text-emerald-400">$</span> blade publish preview</div>
+              <div><span className="text-[hsl(var(--swf-success))]">$</span> blade publish preview</div>
               <div>应用: {activeApp.name}</div>
               <div>端口: {activeApp.app_port} -&gt; {activeApp.host_port}</div>
               <div>状态: {activeStatusLabel}</div>
               <div>探测: {probeDisplay.label || "检测中"}</div>
-              <div className="text-emerald-400">预览就绪: {serviceUrl}</div>
+              <div className="text-[hsl(var(--swf-success))]">预览就绪: {serviceUrl}</div>
             </>
           ) : (
             <>
-              <div><span className="text-emerald-400">$</span> 等待预览</div>
+              <div><span className="text-[hsl(var(--swf-success))]">$</span> 等待预览</div>
               <div>当前项目暂无已发布的应用</div>
               <div>请通过智能体启动开发预览</div>
             </>
@@ -3208,8 +3212,8 @@ function getProbeDisplay(probe: ProbeResult | undefined) {
   if (statusCode === 200) {
     return {
       reachable: true,
-      dotClass: "bg-emerald-500",
-      textClass: "text-emerald-600 dark:text-emerald-400",
+      dotClass: "bg-[hsl(var(--swf-success))]",
+      textClass: "text-[hsl(var(--swf-success))]",
       label: "正常（200）",
       shortLabel: "200",
     }
@@ -3217,16 +3221,16 @@ function getProbeDisplay(probe: ProbeResult | undefined) {
   if (statusCode != null) {
     return {
       reachable: true,
-      dotClass: "bg-amber-500",
-      textClass: "text-amber-600 dark:text-amber-400",
+      dotClass: "bg-[hsl(var(--swf-warning))]",
+      textClass: "text-[hsl(var(--swf-warning))]",
       label: `异常（${statusCode}）`,
       shortLabel: String(statusCode),
     }
   }
   return {
     reachable: true,
-    dotClass: "bg-sky-500",
-    textClass: "text-sky-600 dark:text-sky-400",
+    dotClass: "bg-[hsl(var(--swf-surface-active))]",
+    textClass: "text-foreground",
     label: "端口开启",
     shortLabel: "开启",
   }
@@ -3370,9 +3374,9 @@ export function ServicePanel({ projectId }: { projectId: string }) {
   return (
     <div className="grid h-full grid-cols-[280px_1fr] gap-3">
       {/* Left: service cards grouped by session */}
-      <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      <div className="overflow-hidden rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
-          <h3 className="text-[13px] font-extrabold">服务</h3>
+          <h3 className="text-[13px] font-semibold">服务</h3>
           <button
             type="button"
             className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -3452,7 +3456,7 @@ function ServiceSessionGroup({
   return (
     <div>
       <div className="mb-1.5 flex items-center gap-1.5">
-        <span className="truncate text-xs font-bold">{group.title}</span>
+        <span className="truncate text-xs font-semibold">{group.title}</span>
         <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
           {group.typeLabel}
         </span>
@@ -3462,7 +3466,7 @@ function ServiceSessionGroup({
           title="打开对话"
           onClick={onGoToChat}
         >
-          <MessageSquare size={11} />
+          <MessageSquare size={12} />
         </button>
       </div>
       <div className="grid gap-1.5">
@@ -3519,7 +3523,7 @@ function ServicePortRow({
 
   return (
     <div
-      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left ${
+      className={`flex items-center justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-left ${
         isActive
           ? "border-[hsl(var(--primary))]/35 bg-[hsl(var(--primary))]/5"
           : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/20"
@@ -3551,7 +3555,7 @@ function ServicePortRow({
         className="grid h-6 w-6 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
         title="新窗口打开"
       >
-        <ArrowUpRight size={13} />
+        <ArrowUpRight size={14} />
       </a>
     </div>
   )
@@ -3567,7 +3571,7 @@ function ServiceDetailPanel({ active }: { active: ServiceEntry | null }) {
 
   if (!active) {
     return (
-      <div className="grid place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-xs text-[hsl(var(--muted-foreground))]">
+      <div className="grid place-items-center overflow-hidden rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-xs text-[hsl(var(--muted-foreground))]">
         选择左侧服务查看预览
       </div>
     )
@@ -3576,7 +3580,7 @@ function ServiceDetailPanel({ active }: { active: ServiceEntry | null }) {
   const url = accessUrl(active.hostPort)
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+    <div className="flex flex-col overflow-hidden rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
       {/* Header: tab bar */}
       <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3">
         <div className="flex">
@@ -3607,7 +3611,7 @@ function ServiceDetailPanel({ active }: { active: ServiceEntry | null }) {
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          className="grid h-7 w-7 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
           title="新窗口打开"
         >
           <ArrowUpRight size={14} />
@@ -3642,7 +3646,7 @@ function ServiceLog({ sessionId, taskId }: { sessionId: string; taskId: string }
   const lines = logQuery.data?.output_preview ?? logQuery.data?.output?.split("\n") ?? []
 
   return (
-    <pre className="h-full overflow-auto bg-[#101827] p-3.5 font-mono text-xs leading-[1.65] text-blue-100">
+    <pre className="h-full overflow-auto bg-muted p-3.5 font-mono text-xs leading-[1.65] text-muted-foreground">
       <code>
         {logQuery.isLoading
           ? "加载日志中..."

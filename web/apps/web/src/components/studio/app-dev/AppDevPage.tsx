@@ -9,6 +9,7 @@ import {
 } from "@/agent"
 import {
   ChatInput,
+  ChatThemeProvider,
   type ChatSendOptions,
   type ComposerAttachment,
 } from "@/agent/components/chat"
@@ -26,17 +27,20 @@ import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
   ArrowUpRight,
+  BarChart3,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   Download,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
-  GitBranch,
   Home,
   Image as ImageIcon,
   Info,
+  LayoutTemplate,
   Loader2,
   MessageSquare,
   MoreHorizontal,
@@ -48,6 +52,7 @@ import {
   Pin,
   Trash2,
   Upload,
+  Users,
   X,
 } from "lucide-react"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
@@ -443,10 +448,8 @@ function projectSlug(project: AppDevProject) {
 interface FactoryTemplate {
   id: string
   badge: string
-  badgeColor?: string | null
   title: string
   catLabel: string
-  categoryId?: string
   stack: string
   stackItems: string[]
   fit: string
@@ -482,10 +485,8 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
   return {
     id: template.slug,
     badge: template.badge?.text || firstTextChar(template.title),
-    badgeColor: template.badge?.color,
     title: template.title,
     catLabel: template.category.label,
-    categoryId: template.category.id,
     stack,
     stackItems,
     fit,
@@ -535,7 +536,13 @@ function compactText(items: Array<string | undefined | null>, fallback = "模板
   return value?.trim() ?? fallback
 }
 
-const TEMPLATE_PROMPT_CHIPS = ["值班排班系统", "巡检工单", "客户管理 CRM", "数据看板"]
+// 图标绑在提示词上，不按下标轮询——4 个提示词轮 3 个图标，最后一个必然和第一个撞。
+const TEMPLATE_PROMPT_CHIPS = [
+  { label: "值班排班系统", icon: CalendarClock },
+  { label: "巡检工单", icon: ClipboardCheck },
+  { label: "客户管理 CRM", icon: Users },
+  { label: "数据看板", icon: BarChart3 },
+]
 
 async function fetchProjectHistoryItems(projectId: number): Promise<AppDevProjectHistoryItem[]> {
   const sessions = (await fetchProjectSessions(projectId)).filter(
@@ -598,33 +605,33 @@ function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject)
   if (inReview > 0) {
     return {
       label: `${inReview} 个待评审`,
-      className: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400",
+      className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
     }
   }
   if (inProgress > 0 || project.status === "running") {
     return {
       label: "开发中",
-      className: "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-400",
+      className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
     }
   }
   if (done > 0 && done + archived >= total && total > 0) {
     return {
       label: "已完成",
-      className: "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-400",
+      className: "border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
     }
   }
   if (archived > 0 && archived >= total && total > 0) {
     return {
       label: "已归档",
-      className: "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400",
+      className: "border-border bg-muted text-muted-foreground",
     }
   }
   return {
     label: project.status === "pending" ? "待启动" : "已归档",
     className:
       project.status === "pending"
-        ? "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-400"
-        : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400",
+        ? "border-border bg-muted text-foreground"
+        : "border-border bg-muted text-muted-foreground",
   }
 }
 
@@ -1167,9 +1174,11 @@ export function AppDevPage() {
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
 
   return (
-    <div className="h-screen overflow-hidden bg-background text-foreground">
+    // 作用域挂在页面最外层，不是挂在 SoftwareFactoryLayout 上：新建 / 编辑 / 删除 /
+    // 导入这些对话框是 SoftwareFactoryLayout 的兄弟节点，挂在里面它们就取不到工厂令牌。
+    <div data-surface="factory" className="h-screen overflow-hidden bg-background text-foreground">
       <div className="flex h-screen w-full">
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#f3f4f7] dark:bg-[#0b0c0f]">
+        <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-muted">
           <SoftwareFactoryLayout
             active={factoryActiveSection}
             templates={templates}
@@ -1273,39 +1282,6 @@ export function AppDevPage() {
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
               projectsLoading={projectsQuery.isPending}
-              drafts={drafts}
-              draftsLoading={draftSessionsQuery.isPending}
-              onOpenDraft={(sessionId) => {
-                trackEvent("factory_draft_resumed")
-                navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
-              }}
-              onSaveDraft={(sessionId) => {
-                // 是否真的保存成功由草稿页的项目关联查询确认。
-                getSocket().send(
-                  sessionId,
-                  "请把当前成果保存为一个长期维护的软件工厂项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",
-                  "executing",
-                )
-                navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
-              }}
-              onDeleteDraft={async (sessionId) => {
-                const draft = drafts.find((item) => item.id === sessionId)
-                const confirmed = window.confirm(
-                  `删除草稿「${draft?.title ?? "未命名"}」会同时删除它的全部文件，且无法恢复。确认删除吗？`,
-                )
-                if (!confirmed) return
-                try {
-                  await useSessionStore
-                    .getState()
-                    .deleteSession(sessionId, { deleteWorkspace: true })
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "删除草稿失败")
-                  return
-                }
-                await queryClient.invalidateQueries({
-                  queryKey: ["agent-board", "drafts"],
-                })
-              }}
               tasksByProjectId={tasksByProjectId}
               onOpenProject={openProjectHome}
               onOpenProjects={openProjectsPage}
@@ -1333,19 +1309,19 @@ export function AppDevPage() {
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-orange-200" />
+                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--swf-warning))]" />
                     {runningProjects} 个智能体进行中
                   </span>
                   <span className="text-border">·</span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--swf-success))]" />
                     {reviewCount} 个变更待评审
                   </span>
                 </div>
               </div>
 
               <div className="factory-projects-toolbar flex flex-wrap items-center gap-2.5">
-                <label className="factory-project-search flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+                <label className="factory-project-search flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-[8px] border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary">
                   <Search size={15} />
                   <input
                     type="search"
@@ -1359,15 +1335,15 @@ export function AppDevPage() {
                   value={sortBy}
                   onValueChange={(value) => setSortBy(value as "created" | "name")}
                 >
-                  <SelectTrigger className="!h-9 min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
+                  <SelectTrigger className="!h-9 min-w-[100px] rounded-[8px] border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary [&_svg]:ml-1.5">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end">
+                  <SelectContent align="end" className="swf-surface">
                     <SelectItem value="created">最新创建</SelectItem>
                     <SelectItem value="name">项目名称</SelectItem>
                   </SelectContent>
                 </Select>
-                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent">
+                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-4 text-sm font-medium text-secondary-foreground hover:bg-accent">
                   <Download size={15} />
                   导入项目
                   <input
@@ -1387,9 +1363,9 @@ export function AppDevPage() {
                 <button
                   type="button"
                   onClick={openFactoryHome}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2f6df6] px-4 text-sm font-medium text-white shadow-[0_4px_12px_rgba(47,109,246,0.24)] hover:bg-[#245ee4]"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))]"
                 >
-                  <Plus size={15} />
+                  <Plus size={16} />
                   新建项目
                 </button>
               </div>
@@ -1572,11 +1548,6 @@ function SoftwareFactoryTemplateCenter({
   templatesError,
   projects,
   projectsLoading,
-  drafts,
-  draftsLoading,
-  onOpenDraft,
-  onSaveDraft,
-  onDeleteDraft,
   tasksByProjectId,
   onOpenProject,
   onOpenProjects,
@@ -1592,11 +1563,6 @@ function SoftwareFactoryTemplateCenter({
   templatesError: boolean
   projects: AppDevProject[]
   projectsLoading: boolean
-  drafts: AppDevDraft[]
-  draftsLoading: boolean
-  onOpenDraft: (sessionId: string) => void
-  onSaveDraft: (sessionId: string) => void
-  onDeleteDraft: (sessionId: string) => void | Promise<void>
   tasksByProjectId: Map<number, AppDevTask[]>
   onOpenProject: (projectId: number) => void
   onOpenProjects: () => void
@@ -1704,14 +1670,20 @@ function SoftwareFactoryTemplateCenter({
   return (
     <section
       id="factory-hero-section"
-      className="factory-home-section mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-16 sm:px-4 sm:pb-[90px] sm:pt-[72px]"
+      className="factory-home-section mx-auto max-w-[1280px] scroll-mt-4 px-3 pb-12 pt-[120px] sm:px-4 sm:pb-[90px] sm:pt-[168px]"
     >
       <div className="text-center">
-          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-[#eaf1ff] px-3 py-1 text-[11px] font-semibold text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff] sm:text-xs">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#2f6df6]" />
+          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-muted px-3 py-1 text-[11px] font-semibold text-foreground sm:text-xs">
+            <span className="h-1.5 w-1.5 rounded-full bg-primary" />
             由智能体驱动 · 描述即生成
           </div>
-          <h1 className="mt-4 text-[30px] font-semibold leading-[1.15] tracking-[-0.02em] text-foreground sm:mt-5 sm:text-[40px]">
+          {/* 全产品唯一的衬线元素。字重固定 400——中文宋体一加粗，笔画交叉处
+              就糊成一团。字形由 scripts/build_serif_subset.py 按下面这句文案
+              生成，改文案必须重新跑，否则会安静地退回无衬线（有 --check 兜）。 */}
+          <h1
+            data-serif-title
+            className="swf-serif mt-4 text-[28px] font-normal leading-[1.15] text-foreground sm:mt-5 sm:text-[36px]"
+          >
             你想搭建什么？
           </h1>
           <p className="mx-auto mt-3 max-w-[320px] text-sm leading-6 text-muted-foreground sm:mt-4 sm:max-w-none sm:text-base">
@@ -1719,7 +1691,10 @@ function SoftwareFactoryTemplateCenter({
           </p>
         </div>
 
-        <div className="mx-auto mt-6 max-w-[760px] rounded-[18px] text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)] sm:mt-8 sm:rounded-[22px]">
+        {/* 这个 composer 直接用 ChatInput，没走 ChatView，所以拿不到它装的
+            ChatThemeProvider——不显式包一层的话，思考模式图标这些会退回智能助手的彩色。 */}
+        <ChatThemeProvider theme="factory">
+        <div className="mx-auto mt-6 max-w-[760px] rounded-[16px] text-left sm:mt-8 sm:rounded-[16px]">
           <ChatInput
             onSend={handleComposerSend}
             onStop={stopFactorySend}
@@ -1735,46 +1710,32 @@ function SoftwareFactoryTemplateCenter({
             placeholderText="输入 / 调用技能，输入 @ 引用文件…"
           />
         </div>
+        </ChatThemeProvider>
 
         <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
+          {/* 文件夹和 Git 地址是同一件事的两种来源，弹窗里本来就有切换，
+              首页没必要摊成两个按钮跟提示词挤在一行。 */}
           <button
             type="button"
-            onClick={() => {
-              trackEvent("factory_work_started", { source: "folder" })
-              setWorkspaceImportMode("cloud")
-            }}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-3 text-[13px] font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff] sm:px-4 sm:text-sm"
+            onClick={() => setWorkspaceImportMode("cloud")}
+            className="inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-muted px-3 text-[13px] font-semibold text-foreground transition sm:px-4 sm:text-sm"
           >
-            <FolderOpen size={15} />
-            从文件夹创建
+            <FolderInput size={16} />
+            导入项目
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              trackEvent("factory_work_started", { source: "git" })
-              setWorkspaceImportMode("git")
-            }}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-3 text-[13px] font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff] sm:px-4 sm:text-sm"
-          >
-            <GitBranch size={15} />
-            从 Git 地址创建
-          </button>
-          {TEMPLATE_PROMPT_CHIPS.map((chip, index) => {
-            const SceneIcon = [CalendarClock, CheckCircle2, ArrowUpRight][index % 3] ?? ArrowUpRight
-            return (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => onPromptChip(chip)}
-                className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-card px-3 text-[13px] font-medium text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:text-[#2f6df6] hover:shadow-md sm:pr-4 sm:text-sm"
-              >
-                <span className="grid h-6 w-6 place-items-center rounded-md bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]">
-                  <SceneIcon size={14} />
-                </span>
-                {chip}
-              </button>
-            )
-          })}
+          {TEMPLATE_PROMPT_CHIPS.map(({ label, icon: SceneIcon }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => onPromptChip(label)}
+              className="inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-transparent px-3 text-[13px] font-medium text-muted-foreground transition hover:border-[hsl(var(--swf-border-strong))] hover:text-foreground sm:pr-4 sm:text-sm"
+            >
+              <span className="grid h-6 w-6 place-items-center rounded-[8px] bg-muted text-foreground">
+                <SceneIcon size={14} />
+              </span>
+              {label}
+            </button>
+          ))}
         </div>
 
         {workspaceImportMode ? (
@@ -1782,7 +1743,11 @@ function SoftwareFactoryTemplateCenter({
             initialMode={workspaceImportMode}
             compact={isMobile}
             onClose={() => setWorkspaceImportMode(null)}
-            onImported={async (project) => {
+            onImported={async (project, mode) => {
+              // cloud 沿用历史取值 folder，保持和旧数据可比；upload 是 main 新增的第三种，单独一档
+              trackEvent("factory_work_started", {
+                source: mode === "cloud" ? "folder" : mode,
+              })
               setWorkspaceImportMode(null)
               await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
               navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)
@@ -1790,33 +1755,7 @@ function SoftwareFactoryTemplateCenter({
           />
         ) : null}
 
-        {draftsLoading ? (
-          <FactoryDraftsLoading />
-        ) : drafts.length > 0 ? (
-          <div className="mt-14">
-            <div className="mb-4">
-              <h2 className="text-[19px] font-medium tracking-tight text-foreground">继续草稿</h2>
-              <p className="mt-1 text-sm text-muted-foreground">尚未长期保存的工作会保留在这里。</p>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {drafts.slice(0, 6).map((draft) => (
-                <div key={draft.id} className="rounded-xl border border-border bg-card p-4 shadow-sm">
-                  <button type="button" className="block w-full text-left" onClick={() => onOpenDraft(draft.id)}>
-                    <span className="block truncate text-sm font-medium text-foreground">{draft.title}</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">{formatRelativeTime(draft.createdAt)}</span>
-                  </button>
-                  <div className="mt-4 flex gap-2">
-                    <button type="button" className="rounded-lg bg-[#2f6df6] px-3 py-1.5 text-xs font-medium text-white" onClick={() => onOpenDraft(draft.id)}>继续</button>
-                    <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium" onClick={() => onSaveDraft(draft.id)}>保存为项目</button>
-                    <button type="button" className="ml-auto rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:bg-red-50 hover:text-red-600" onClick={() => void onDeleteDraft(draft.id)}>删除</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="factory-home-block mt-12">
+        <div className="factory-home-block factory-home-lead mt-40">
           <div className="mb-4 flex items-end justify-between gap-4">
             <div>
               <h2 className="text-[19px] font-medium tracking-tight text-foreground">最近项目</h2>
@@ -1825,7 +1764,7 @@ function SoftwareFactoryTemplateCenter({
             <button
               type="button"
               onClick={onOpenProjects}
-              className="text-sm font-medium text-[#2f6df6] hover:text-[#245ee4]"
+              className="text-sm font-medium text-foreground transition-colors duration-[120ms] ease-out hover:text-muted-foreground"
             >
               查看全部
             </button>
@@ -1843,10 +1782,10 @@ function SoftwareFactoryTemplateCenter({
                     key={project.id}
                     type="button"
                     onClick={() => onOpenProject(project.id)}
-                    className="factory-recent-card group min-h-[132px] w-[292px] shrink-0 snap-start rounded-xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#2f6df6]/30 hover:shadow-md"
+                    className="factory-recent-card group min-h-[132px] w-[292px] shrink-0 snap-start rounded-[12px] border border-border bg-card p-4 text-left transition hover:border-[hsl(var(--swf-border-strong))]"
                   >
                     <span className="flex items-start justify-between gap-3">
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground">
                         <Folder size={18} />
                       </span>
                       <span className="text-xs text-muted-foreground">
@@ -1863,7 +1802,7 @@ function SoftwareFactoryTemplateCenter({
               })}
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
+            <div className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
               还没有项目，从上方描述你的需求开始创建
             </div>
           )}
@@ -1890,11 +1829,11 @@ function SoftwareFactoryTemplateCenter({
           {templatesLoading ? (
             <FactoryTemplatesLoading />
           ) : templatesError ? (
-            <div className="flex min-h-36 items-center justify-center rounded-2xl border border-border bg-card px-6 text-center text-sm text-muted-foreground">
+            <div className="flex min-h-36 items-center justify-center rounded-[12px] border border-border bg-card px-6 text-center text-sm text-muted-foreground">
               模板中心暂时不可用，请稍后重试。
             </div>
           ) : templates.length === 0 ? (
-            <div className="flex min-h-36 items-center justify-center rounded-2xl border border-border bg-card px-6 text-center text-sm text-muted-foreground">
+            <div className="flex min-h-36 items-center justify-center rounded-[12px] border border-border bg-card px-6 text-center text-sm text-muted-foreground">
               模板中心暂时没有可用模板。
             </div>
           ) : (
@@ -1913,15 +1852,15 @@ function SoftwareFactoryTemplateCenter({
                     onSelectTemplate(template.id)
                     onOpenTemplateDetail(template)
                   }}
-                  className={`factory-template-card block overflow-hidden rounded-[14px] border bg-card text-left shadow-sm transition-all hover:-translate-y-[3px] hover:border-input hover:shadow-lg ${
-                    selected ? "border-[#2f6df6]/40" : "border-border"
+                  className={`factory-template-card block overflow-hidden rounded-[12px] border bg-card text-left transition-colors hover:border-input ${
+                    selected ? "border-border" : "border-border"
                   }`}
                 >
                   <TemplateIllustration template={template} />
                   <div className="border-t border-border p-4">
                     <div className="flex min-w-0 items-center justify-between gap-2">
                       <h3 className="min-w-0 flex-1 truncate font-semibold text-foreground">{template.title}</h3>
-                      <span className="shrink-0 rounded-full bg-[#eaf1ff] px-2 py-0.5 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]">
+                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-foreground">
                         {template.catLabel}
                       </span>
                     </div>
@@ -1943,7 +1882,7 @@ function SoftwareFactoryTemplateCenter({
                         {compactText([template.stack, meta], "模板")}
                         {meta ? ` · ${meta}` : ""}
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#2f6df6]">
+                      <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground">
                         查看详情 <ChevronRight size={13} />
                       </span>
                     </div>
@@ -1959,26 +1898,6 @@ function SoftwareFactoryTemplateCenter({
   )
 }
 
-export function FactoryDraftsLoading() {
-  return (
-    <div aria-label="正在加载草稿" aria-busy="true" className="mt-14 animate-pulse">
-      <div className="mb-4 space-y-2" aria-hidden="true">
-        <div className="h-5 w-20 rounded bg-muted" />
-        <div className="h-3.5 w-48 rounded bg-muted/70" />
-      </div>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div key={index} className="h-[112px] rounded-xl border border-border bg-card p-4 shadow-sm">
-            <div className={`h-3.5 rounded bg-muted ${index === 1 ? "w-2/3" : "w-4/5"}`} />
-            <div className="mt-2 h-3 w-20 rounded bg-muted/70" />
-            <div className="mt-5 h-7 w-28 rounded-lg bg-muted" />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export function FactoryRecentProjectsLoading() {
   return (
     <div
@@ -1990,10 +1909,10 @@ export function FactoryRecentProjectsLoading() {
         <div
           key={index}
           aria-hidden="true"
-          className="min-h-[132px] w-[292px] shrink-0 rounded-xl border border-border bg-card p-4 shadow-sm"
+          className="min-h-[132px] w-[292px] shrink-0 rounded-[12px] border border-border bg-card p-4"
         >
           <div className="flex items-start justify-between">
-            <div className="h-9 w-9 rounded-lg bg-muted" />
+            <div className="h-9 w-9 rounded-[8px] bg-muted" />
             <div className="h-3 w-14 rounded bg-muted/70" />
           </div>
           <div className={`mt-3 h-3.5 rounded bg-muted ${index === 1 ? "w-2/3" : "w-4/5"}`} />
@@ -2012,7 +1931,7 @@ export function FactoryTemplatesLoading() {
       className="grid grid-cols-1 gap-[18px] animate-pulse md:grid-cols-2 lg:grid-cols-3"
     >
       {Array.from({ length: 6 }).map((_, index) => (
-        <div key={index} aria-hidden="true" className="overflow-hidden rounded-[14px] border border-border bg-card shadow-sm">
+        <div key={index} aria-hidden="true" className="overflow-hidden rounded-[14px] border border-border bg-card">
           <div className="aspect-[16/9] bg-muted" />
           <div className="border-t border-border p-4">
             <div className="flex items-center justify-between gap-3">
@@ -2042,18 +1961,18 @@ export function FactoryTemplateDetailLoading() {
       <div className="mx-auto max-w-[1120px]" aria-hidden="true">
         <div className="h-4 w-24 rounded bg-muted" />
         <div className="mt-8 grid gap-8 lg:grid-cols-[1.4fr_1fr]">
-          <div className="aspect-[16/10] rounded-2xl bg-muted" />
+          <div className="aspect-[16/10] rounded-[12px] bg-muted" />
           <div className="space-y-4 pt-2">
             <div className="h-6 w-20 rounded-full bg-muted" />
             <div className="h-8 w-4/5 rounded bg-muted" />
             <div className="h-4 rounded bg-muted/70" />
             <div className="h-4 w-3/4 rounded bg-muted/70" />
-            <div className="mt-8 h-11 w-full rounded-xl bg-muted" />
+            <div className="mt-8 h-11 w-full rounded-[12px] bg-muted" />
           </div>
         </div>
         <div className="mt-10 grid gap-5 md:grid-cols-2">
-          <div className="h-40 rounded-2xl border border-border bg-card" />
-          <div className="h-40 rounded-2xl border border-border bg-card" />
+          <div className="h-40 rounded-[12px] border border-border bg-card" />
+          <div className="h-40 rounded-[12px] border border-border bg-card" />
         </div>
       </div>
     </section>
@@ -2069,16 +1988,16 @@ function SoftwareFactoryTemplateNotFound({
 }) {
   return (
     <section className="grid min-h-full place-items-center bg-background px-6 py-16">
-      <div className="max-w-lg rounded-2xl border border-border bg-card p-8 text-center shadow-sm">
+      <div className="max-w-lg rounded-[12px] border border-border bg-card p-8 text-center">
         <FileText size={32} className="mx-auto text-muted-foreground" />
-        <h1 className="mt-4 text-xl font-bold text-foreground">模板不存在或已下架</h1>
+        <h1 className="mt-4 text-xl font-semibold text-foreground">模板不存在或已下架</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
           无法找到模板“{templateId}”。你可以返回模板中心选择其他模板。
         </p>
         <button
           type="button"
           onClick={onBack}
-          className="mt-6 inline-flex h-9 items-center rounded-lg bg-[#2f6df6] px-4 text-sm font-semibold text-white hover:bg-[#245ee4]"
+          className="mt-6 inline-flex h-9 items-center rounded-[8px] bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))]"
         >
           返回模板中心
         </button>
@@ -2167,7 +2086,7 @@ function SoftwareFactoryTemplateDetail({
         <button
           type="button"
           onClick={onBack}
-          className="mb-[22px] inline-flex h-[34px] items-center gap-1.5 rounded-[9px] border border-border bg-card pl-2 pr-3 text-[13px] font-medium text-muted-foreground hover:border-input hover:text-foreground"
+          className="mb-[22px] inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-border bg-card pl-2 pr-3 text-[13px] font-medium text-muted-foreground hover:border-input hover:text-foreground"
         >
           <ChevronRight size={14} className="rotate-180" />
           返回模板
@@ -2175,13 +2094,13 @@ function SoftwareFactoryTemplateDetail({
 
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-4">
-            <span className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-[13px] bg-[#eaf1ff] text-[22px] font-extrabold text-[#2f6df6] dark:bg-[#16233d]">
+            <span className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-[12px] bg-muted text-[22px] font-semibold text-foreground">
               {template.badge}
             </span>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[26px] font-bold tracking-[-0.015em] text-foreground">{detail?.title ?? template.title}</h1>
-                <span className="rounded-full bg-[#eaf1ff] px-2.5 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]">
+                <h1 className="text-[26px] font-semibold tracking-[-0.015em] text-foreground">{detail?.title ?? template.title}</h1>
+                <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground">
                   {template.catLabel}
                 </span>
               </div>
@@ -2193,7 +2112,7 @@ function SoftwareFactoryTemplateDetail({
         <div className="mt-6 flex flex-wrap items-stretch gap-6">
           <div className="min-w-[340px] flex-1">
             {activeMedia ? (
-              <div className="overflow-hidden rounded-2xl border border-border bg-muted/40 shadow-sm">
+              <div className="overflow-hidden rounded-[12px] border border-border bg-muted/40">
                 {activeMedia.kind === "video" ? (
                   <video
                     className="aspect-video w-full bg-black object-contain"
@@ -2224,8 +2143,8 @@ function SoftwareFactoryTemplateDetail({
                 ) : null}
               </div>
             ) : (
-              <div className="flex aspect-video flex-col items-center justify-center gap-3.5 overflow-hidden rounded-2xl border-[1.5px] border-dashed border-[#c8ceda] bg-[repeating-linear-gradient(135deg,#f1f2f5,#f1f2f5_11px,transparent_11px,transparent_22px),#ffffff] shadow-sm dark:border-[#343946] dark:bg-[repeating-linear-gradient(135deg,#1c1e24,#1c1e24_11px,transparent_11px,transparent_22px),#141519]">
-                <span className="grid h-[58px] w-[58px] place-items-center rounded-full border border-border bg-card text-[#2f6df6] shadow-sm">
+              <div className="flex aspect-video flex-col items-center justify-center gap-3.5 overflow-hidden rounded-[12px] border border-dashed border-border bg-muted">
+                <span className="grid h-[58px] w-[58px] place-items-center rounded-full border border-border bg-card text-muted-foreground">
                   <ImageIcon size={22} />
                 </span>
                 <div className="text-center">
@@ -2245,7 +2164,7 @@ function SoftwareFactoryTemplateDetail({
                       onClick={() => setActiveMediaKey(item.key)}
                       title={item.title}
                       aria-current={selected}
-                      className={`overflow-hidden rounded-xl border bg-card text-left shadow-sm ${selected ? "border-[#2f6df6] ring-1 ring-[#2f6df6]" : "border-border hover:border-input"}`}
+                      className={`overflow-hidden rounded-[12px] border bg-card text-left ${selected ? "border-[hsl(var(--foreground))]" : "border-border hover:border-[hsl(var(--swf-border-strong))]"}`}
                     >
                       {item.kind === "video" ? (
                         <span className="grid h-16 w-full place-items-center bg-black text-white">
@@ -2272,11 +2191,11 @@ function SoftwareFactoryTemplateDetail({
           </div>
 
           <aside className="w-full shrink-0 lg:w-[300px]">
-            <div className="flex h-full flex-col rounded-2xl border border-border bg-card p-5 shadow-sm">
+            <div className="flex h-full flex-col rounded-[12px] border border-border bg-card p-5">
               <button
                 type="button"
                 onClick={() => onUseTemplate(template)}
-                className="inline-flex h-11 w-full items-center justify-center rounded-[11px] bg-[#2f6df6] text-[14.5px] font-semibold text-white hover:bg-[#245ee4]"
+                className="inline-flex h-11 w-full items-center justify-center rounded-[12px] bg-primary text-[14.5px] font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))]"
               >
                 用此模板创建
               </button>
@@ -2293,14 +2212,14 @@ function SoftwareFactoryTemplateDetail({
 
         <div className="mt-[34px] flex flex-wrap items-start gap-10">
           <div className="min-w-[320px] flex-1">
-            <h2 className="text-[17px] font-bold text-foreground">这个模板能做什么</h2>
+            <h2 className="text-[17px] font-semibold text-foreground">这个模板能做什么</h2>
             <p className="mt-3 text-[14.5px] leading-[1.8] text-muted-foreground">{description}</p>
             {capabilities.length > 0 ? (
               <div className="mt-4 flex flex-wrap gap-2">
                 {capabilities.map((capability) => (
                   <span
                     key={capability}
-                    className="rounded-full border border-[#2f6df6]/20 bg-[#eaf1ff] px-2.5 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]"
+                    className="rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-semibold text-foreground"
                   >
                     {capabilityLabel(capability)}
                   </span>
@@ -2308,11 +2227,11 @@ function SoftwareFactoryTemplateDetail({
               </div>
             ) : null}
 
-            <h2 className="mb-3.5 mt-[30px] text-[17px] font-bold text-foreground">如何使用</h2>
+            <h2 className="mb-3.5 mt-[30px] text-[17px] font-semibold text-foreground">如何使用</h2>
             <div className="flex flex-wrap gap-3">
               {usageSteps.map((step, index) => (
-                <div key={`${step.step}-${step.title}`} className="min-w-[180px] flex-1 rounded-xl border border-border bg-card px-4 py-[15px]">
-                  <span className="grid h-[26px] w-[26px] place-items-center rounded-lg bg-[#eaf1ff] text-[13px] font-bold text-[#2f6df6] dark:bg-[#16233d]">
+                <div key={`${step.step}-${step.title}`} className="min-w-[180px] flex-1 rounded-[12px] border border-border bg-card px-4 py-[15px]">
+                  <span className="grid h-[26px] w-[26px] place-items-center rounded-[8px] bg-muted text-[13px] font-semibold text-foreground">
                     {step.step || index + 1}
                   </span>
                   <p className="mt-2.5 text-sm font-semibold text-foreground">{step.title}</p>
@@ -2325,17 +2244,17 @@ function SoftwareFactoryTemplateDetail({
 
             {agents.length > 0 ? (
               <>
-                <h2 className="mb-3.5 mt-[30px] text-[17px] font-bold text-foreground">预置智能体</h2>
+                <h2 className="mb-3.5 mt-[30px] text-[17px] font-semibold text-foreground">预置智能体</h2>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   {agents.map((agent) => (
-                    <div key={agent.key ?? agent.name} className="rounded-xl border border-border bg-card p-4">
+                    <div key={agent.key ?? agent.name} className="rounded-[12px] border border-border bg-card p-4">
                       <div className="flex items-center gap-2">
-                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]">
-                          <MessageSquare size={15} />
+                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] bg-muted text-foreground">
+                          <MessageSquare size={16} />
                         </span>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-foreground">{agent.name}</p>
-                          {agent.default ? <p className="text-[11px] font-semibold text-emerald-600">默认启用</p> : null}
+                          {agent.default ? <p className="text-[11px] font-semibold text-[hsl(var(--swf-success))]">默认启用</p> : null}
                         </div>
                       </div>
                       {agent.role ? <p className="mt-3 text-[12.5px] leading-5 text-muted-foreground">{agent.role}</p> : null}
@@ -2348,12 +2267,12 @@ function SoftwareFactoryTemplateDetail({
           </div>
 
           <div className="w-full shrink-0 lg:w-[320px]">
-            <h2 className="mb-3.5 text-[17px] font-bold text-foreground">模板包含</h2>
-            <div className="rounded-[14px] border border-border bg-card p-1.5 shadow-sm">
+            <h2 className="mb-3.5 text-[17px] font-semibold text-foreground">模板包含</h2>
+            <div className="rounded-[12px] border border-border bg-card p-1.5">
               {included.map((item) => (
-                <div key={item} className="flex items-center gap-3 rounded-[9px] px-3 py-[11px] text-[13.5px] text-foreground hover:bg-muted">
-                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]">
-                    <CheckCircle2 size={13} />
+                <div key={item} className="flex items-center gap-3 rounded-[8px] px-3 py-[11px] text-[13.5px] text-foreground hover:bg-muted">
+                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-muted text-foreground">
+                    <CheckCircle2 size={14} />
                   </span>
                   {item}
                 </div>
@@ -2362,12 +2281,12 @@ function SoftwareFactoryTemplateDetail({
 
             {outputs.length > 0 ? (
               <>
-                <h2 className="mb-3.5 mt-[26px] text-[17px] font-bold text-foreground">交付成果</h2>
+                <h2 className="mb-3.5 mt-[26px] text-[17px] font-semibold text-foreground">交付成果</h2>
                 <div className="space-y-3">
                   {outputs.map((output) => (
-                    <div key={`${output.type ?? "output"}-${output.name}`} className="rounded-xl border border-border bg-card p-4">
+                    <div key={`${output.type ?? "output"}-${output.name}`} className="rounded-[12px] border border-border bg-card p-4">
                       <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                        <FileText size={15} className="text-[#2f6df6]" />
+                        <FileText size={15} className="text-foreground" />
                         {output.name}
                       </div>
                       {output.description ? (
@@ -2495,7 +2414,7 @@ function SoftwareFactoryLayout({
   )
 
   return (
-    <div className="relative flex h-full min-h-0">
+    <div className="relative flex h-full min-h-0 bg-background text-foreground">
       {isMobile && mobileSessionLoading ? <MobileFactoryNavigationLoading /> : null}
       {isMobile ? (
         <>
@@ -2504,7 +2423,7 @@ function SoftwareFactoryLayout({
             onClick={() => setSidebarVisible(true)}
             title="展开左侧栏"
             aria-label="展开左侧栏"
-            className="absolute left-2 top-2 z-40 grid h-10 w-10 place-items-center rounded-xl border border-border bg-card/95 text-foreground shadow-sm backdrop-blur"
+            className="absolute left-2 top-2 z-40 grid h-10 w-10 place-items-center rounded-[12px] border border-border bg-card/95 text-foreground backdrop-blur"
           >
             <PanelLeft size={18} />
           </button>
@@ -2543,7 +2462,7 @@ function SoftwareFactoryLayout({
       {showLegacySidebar && sidebarVisible ? (
       <aside className="hidden h-full w-[264px] shrink-0 overflow-hidden border-r border-border bg-card px-3 py-4 lg:flex lg:flex-col">
         <div className="relative">
-          <label className="flex h-9 items-center gap-2 rounded-lg border border-input bg-muted/60 px-3 text-xs text-muted-foreground focus-within:border-[#2f6df6]">
+          <label className="flex h-9 items-center gap-2 rounded-[8px] border border-input bg-muted/60 px-3 text-xs text-muted-foreground focus-within:border-border">
             <Search size={14} />
             <input
               value={sidebarSearch}
@@ -2563,7 +2482,7 @@ function SoftwareFactoryLayout({
             ) : null}
           </label>
           {sidebarKeyword ? (
-            <div className="absolute left-0 right-0 top-10 z-20 max-h-[380px] overflow-y-auto rounded-xl border border-border bg-card p-1.5 shadow-lg">
+            <div className="absolute left-0 right-0 top-10 z-20 max-h-[380px] overflow-y-auto rounded-[12px] border border-border bg-card p-1.5 shadow-lg">
               {matchedProjects.length === 0 && matchedTemplates.length === 0 ? (
                 <p className="px-3 py-5 text-center text-[13px] text-muted-foreground">没有找到与「{sidebarSearch}」相关的结果</p>
               ) : null}
@@ -2578,7 +2497,7 @@ function SoftwareFactoryLayout({
                     setSidebarSearch("")
                     onOpenProject(project.id)
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted"
+                  className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-muted"
                 >
                   <span className="grid h-[22px] w-[22px] shrink-0 place-items-center text-muted-foreground">
                     <Folder size={15} />
@@ -2598,9 +2517,9 @@ function SoftwareFactoryLayout({
                     setSidebarSearch("")
                     onOpenTemplates()
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted"
+                  className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-muted"
                 >
-                  <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md bg-[#2f6df6] text-[10px] font-bold text-white">
+                  <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[8px] bg-primary text-[10px] font-semibold text-primary-foreground">
                     {template.badge}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{template.title}</span>
@@ -2617,7 +2536,7 @@ function SoftwareFactoryLayout({
         </nav>
         <div className="my-4 border-t border-border" />
         <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-3 pt-1">
-          <div className="flex items-center gap-1.5 rounded-lg px-2 py-[7px] text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">
+          <div className="flex items-center gap-1.5 rounded-[8px] px-2 py-[7px] text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">
             <ChevronRight size={11} />
             置顶
             <span className="ml-auto text-[11px]">{pinnedCount}</span>
@@ -2629,9 +2548,9 @@ function SoftwareFactoryLayout({
                   key={project.id}
                   type="button"
                   onClick={() => onOpenProject(project.id)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-foreground hover:bg-muted"
+                  className="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] text-foreground hover:bg-muted"
                 >
-                  <Pin size={13} className="fill-current text-[#2f6df6]" />
+                  <Pin size={13} className="fill-current text-foreground" />
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 </button>
               ))}
@@ -2652,7 +2571,7 @@ function SoftwareFactoryLayout({
                   <button
                     type="button"
                     onClick={() => onOpenProject(project.id)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-[7px] text-left hover:bg-muted"
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2 py-[7px] text-left hover:bg-muted"
                   >
                     <ChevronRight
                       size={11}
@@ -2674,7 +2593,7 @@ function SoftwareFactoryLayout({
                             key={session.id}
                             type="button"
                             onClick={() => onOpenHistoryItem(project.id, session)}
-                            className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                            className="flex w-full min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
                             title={session.summary}
                           >
                             <MessageSquare size={11} className="shrink-0" />
@@ -2696,7 +2615,7 @@ function SoftwareFactoryLayout({
                                 return next
                               })
                             }}
-                            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[12px] font-medium text-[#2f6df6] hover:bg-[#eaf1ff] dark:hover:bg-[#16233d]"
+                            className="flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-left text-[12px] font-medium text-foreground hover:bg-muted"
                           >
                             <ChevronRight
                               size={11}
@@ -2715,7 +2634,7 @@ function SoftwareFactoryLayout({
                 </div>
               )
             }) : (
-              <p className="rounded-lg bg-muted/60 px-3 py-3 text-xs leading-5 text-muted-foreground">暂无最近项目</p>
+              <p className="rounded-[8px] bg-muted/60 px-3 py-3 text-xs leading-5 text-muted-foreground">暂无最近项目</p>
             )}
           </div>
         </div>
@@ -2762,7 +2681,7 @@ function FactoryNavItem({
     <button
       type="button"
       onClick={onClick}
-      className={`flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left font-medium ${active ? "bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]" : "text-foreground hover:bg-muted"}`}
+      className={`flex h-9 w-full items-center gap-2 rounded-[8px] px-3 text-left font-medium ${active ? "bg-muted text-foreground" : "text-foreground hover:bg-muted"}`}
     >
       {icon}
       {label}
@@ -2779,175 +2698,17 @@ function TemplateInfoRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-type TemplatePreviewKind = "agent" | "dashboard" | "admin" | "schedule" | "report" | "blank" | "fullstack"
-
-function templatePreviewKind(template: FactoryTemplate): TemplatePreviewKind {
-  const haystack = `${template.id} ${template.title} ${template.catLabel} ${template.categoryId ?? ""} ${template.tags.join(" ")}`.toLowerCase()
-  if (haystack.includes("排班") || haystack.includes("schedule")) return "schedule"
-  if (haystack.includes("看板") || haystack.includes("dashboard") || haystack.includes("chart")) return "dashboard"
-  if (haystack.includes("后台") || haystack.includes("admin")) return "admin"
-  if (haystack.includes("报告") || haystack.includes("report")) return "report"
-  if (haystack.includes("空白") || haystack.includes("blank") || haystack.includes("custom")) return "blank"
-  if (haystack.includes("智能体") || haystack.includes("agent")) return "agent"
-  return "fullstack"
-}
-
 function TemplateIllustration({ template }: { template: FactoryTemplate }) {
-  const kind = templatePreviewKind(template)
-  const accent = template.badgeColor || "#2f6df6"
+  // 封面是模板自带的图片（manifest 的 media.cover），缺图时统一占位。
+  // 不再按标题关键词猜画风去拼假骨架——那是前端替模板编内容，猜错了也没人发现。
   return (
-    <div className="factory-template-illustration relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted/70">
+    <div className="factory-template-illustration relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted">
       {template.coverUrl ? (
         // 截图顶部（应用名、导航、首屏）信息量最大，底部多是空白表格行——从顶部对齐裁剪。
         <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover object-top" />
-      ) : null}
-      <div className="absolute inset-0 bg-gradient-to-br from-white/35 via-transparent to-black/10 dark:from-black/10 dark:to-black/30" />
-      {template.coverUrl ? null : <TemplatePreview kind={kind} accent={accent} />}
-    </div>
-  )
-}
-
-function TemplatePreview({ kind, accent }: { kind: TemplatePreviewKind; accent: string }) {
-  if (kind === "agent") {
-    return (
-      <div className="relative z-10 flex w-[82%] flex-col gap-2">
-        <div className="max-w-[70%] self-start rounded-[10px_10px_10px_3px] border border-border bg-card px-2.5 py-2 shadow-sm">
-          <div className="h-[5px] w-[70px] rounded-full bg-border" />
-        </div>
-        <div className="max-w-[60%] self-end rounded-[10px_10px_3px_10px] px-2.5 py-2" style={{ backgroundColor: accent }}>
-          <div className="h-[5px] w-[52px] rounded-full bg-white/85" />
-        </div>
-        <div className="inline-flex w-[104px] items-center gap-1.5 rounded-[7px] border border-border bg-card px-2 py-1 shadow-sm">
-          <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
-          <span className="h-[5px] flex-1 rounded-full bg-emerald-500/35" />
-        </div>
-      </div>
-    )
-  }
-
-  if (kind === "dashboard") {
-    return (
-      <div className="relative z-10 w-[82%] overflow-hidden rounded-lg border border-border bg-card p-3 shadow-sm">
-        <div className="mb-3 grid grid-cols-3 gap-2">
-          {[0, 1, 2].map((item, index) => (
-            <div key={item} className="rounded-md bg-muted/70 p-2">
-              <div className="mb-1 h-1.5 w-8 rounded-full bg-border" />
-              <div className="h-2 rounded-full" style={{ width: `${42 + index * 12}%`, backgroundColor: accent }} />
-            </div>
-          ))}
-        </div>
-        <div className="flex h-12 items-end gap-1.5 rounded-md bg-muted/50 px-2 pb-2">
-          {[24, 38, 30, 54, 46, 68, 58].map((height, index) => (
-            <span key={index} className="flex-1 rounded-t" style={{ height, backgroundColor: index % 2 ? `${accent}99` : accent }} />
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (kind === "admin") {
-    return (
-      <div className="relative z-10 grid w-[82%] grid-cols-[54px_1fr] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-        <div className="space-y-2 border-r border-border bg-muted/70 p-3">
-          {[0, 1, 2, 3].map((item) => (
-            <div key={item} className="h-2 rounded-full" style={{ backgroundColor: item === 0 ? accent : "hsl(var(--border))" }} />
-          ))}
-        </div>
-        <div className="p-3">
-          <div className="mb-2 flex gap-2">
-            <div className="h-6 flex-1 rounded-md bg-muted" />
-            <div className="h-6 w-12 rounded-md" style={{ backgroundColor: accent }} />
-          </div>
-          {[0, 1, 2].map((row) => (
-            <div key={row} className="mb-1.5 grid grid-cols-[1fr_42px_34px] gap-2">
-              <span className="h-2.5 rounded-full bg-muted" />
-              <span className="h-2.5 rounded-full bg-muted" />
-              <span className="h-2.5 rounded-full" style={{ backgroundColor: row === 1 ? `${accent}80` : "hsl(var(--muted))" }} />
-            </div>
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (kind === "schedule") {
-    return (
-      <div className="relative z-10 w-[84%] overflow-hidden rounded-lg border border-border bg-card p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="h-2 w-24 rounded-full bg-border" />
-          <div className="h-5 w-14 rounded-md" style={{ backgroundColor: `${accent}22`, border: `1px solid ${accent}55` }} />
-        </div>
-        <div className="grid grid-cols-5 gap-1.5">
-          {Array.from({ length: 15 }).map((_, index) => (
-            <span
-              key={index}
-              className="h-5 rounded-md border border-border"
-              style={{ backgroundColor: index % 4 === 0 ? `${accent}30` : index % 3 === 0 ? `${accent}18` : "hsl(var(--muted))" }}
-            />
-          ))}
-        </div>
-        <div className="mt-2 inline-flex w-[104px] items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-1 text-emerald-600">
-          <CheckCircle2 size={10} />
-          <span className="h-1.5 flex-1 rounded-full bg-emerald-500/35" />
-        </div>
-      </div>
-    )
-  }
-
-  if (kind === "report") {
-    return (
-      <div className="relative z-10 flex w-[82%] items-center justify-center gap-3">
-        <div className="h-[104px] w-[72px] rounded-lg border border-border bg-card p-3 shadow-sm">
-          <div className="mb-3 h-2 w-9 rounded-full" style={{ backgroundColor: accent }} />
-          {[42, 34, 48, 28].map((width, index) => (
-            <div key={index} className="mb-2 h-1.5 rounded-full bg-muted" style={{ width }} />
-          ))}
-          <div className="mt-3 h-8 rounded-md bg-muted/70" />
-        </div>
-        <div className="space-y-2">
-          {[0, 1, 2].map((item) => (
-            <div key={item} className="rounded-lg border border-border bg-card px-3 py-2 shadow-sm">
-              <div className="h-1.5 w-10 rounded-full bg-muted" />
-            </div>
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (kind === "blank") {
-    return (
-      <div className="relative z-10 grid h-[108px] w-[82%] place-items-center rounded-xl border border-dashed border-border bg-card/80 shadow-sm">
-        <div className="text-center">
-          <div className="mx-auto mb-2 grid h-9 w-9 place-items-center rounded-lg" style={{ backgroundColor: `${accent}1f`, color: accent }}>
-            <Plus size={18} />
-          </div>
-          <div className="mx-auto h-2 w-24 rounded-full bg-muted" />
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="relative z-10 w-[80%] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-      <div className="flex h-7 items-center gap-1.5 px-3">
-        <span className="h-2 w-2 rounded-full bg-red-300" />
-        <span className="h-2 w-2 rounded-full bg-amber-300" />
-        <span className="h-2 w-2 rounded-full bg-emerald-300" />
-      </div>
-      <div className="grid grid-cols-[48px_1fr] gap-3 border-t border-border p-3">
-        <div className="space-y-2">
-          <div className="h-2 rounded" style={{ backgroundColor: accent }} />
-          <div className="h-2 rounded bg-muted" />
-          <div className="h-2 rounded bg-muted" />
-        </div>
-        <div className="space-y-2">
-          <div className="h-3 w-2/3 rounded bg-muted" />
-          <div className="h-7 rounded-lg bg-muted/80" />
-          <div className="h-7 rounded-lg bg-muted/80" />
-          <span className="inline-block h-5 w-14 rounded-md" style={{ backgroundColor: accent }} />
-        </div>
-      </div>
+      ) : (
+        <LayoutTemplate size={28} strokeWidth={1.5} className="text-muted-foreground" aria-hidden />
+      )}
     </div>
   )
 }
@@ -2983,12 +2744,12 @@ function ProjectCard({
   const badgeLabel = summary.label.includes("待评审") ? summary.label : openTasks > 0 ? `${openTasks} 个进行中` : summary.label
   return (
     <article
-      className="factory-project-card group relative flex min-h-[180px] flex-col rounded-xl border border-border bg-card p-5 text-left shadow-sm outline-none transition hover:-translate-y-0.5 hover:shadow-md focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
+      className="factory-project-card group relative flex min-h-[180px] flex-col rounded-[12px] border border-border bg-card p-5 text-left outline-none transition focus-within:border-primary"
     >
-      <button type="button" aria-label={`打开${project.name}`} onClick={onOpen} className="absolute inset-0 z-0 rounded-xl" />
+      <button type="button" aria-label={`打开${project.name}`} onClick={onOpen} className="absolute inset-0 z-0 rounded-[12px]" />
       <div className="pointer-events-none relative z-10 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground">
             <Folder size={18} />
           </span>
           <div className="min-w-0">
@@ -3013,10 +2774,10 @@ function ProjectCard({
               event.stopPropagation()
               onPinToggle()
             }}
-            className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 ${
+            className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none ${
               project.is_favorite
-                ? "bg-[#eaf1ff] text-[#2f6df6] opacity-100 dark:bg-[#16233d] dark:text-[#7da2ff]"
-                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-[#2f6df6] hover:opacity-100 group-hover:opacity-100"
+                ? "bg-muted text-foreground opacity-100"
+                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground hover:opacity-100 group-hover:opacity-100"
             }`}
           >
             <Pin size={15} fill={project.is_favorite ? "currentColor" : "none"} />
@@ -3027,12 +2788,12 @@ function ProjectCard({
                 type="button"
                 aria-label={`${project.name} 项目操作`}
                 onClick={(event) => event.stopPropagation()}
-                className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground opacity-70 transition hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100"
+                className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground opacity-70 transition hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:bg-accent focus-visible:outline-none group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100"
               >
                 <MoreHorizontal size={16} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="min-w-36">
+            <DropdownMenuContent className="swf-surface min-w-36">
               <DropdownMenuItem onSelect={onRename}>
                 <Pencil size={14} />
                 重命名
@@ -3065,7 +2826,7 @@ function ProjectCard({
       <div className="pointer-events-none relative z-10 mt-auto border-t border-border pt-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <span className={`rounded-md border px-2 py-0.5 text-xs font-medium ${summary.className}`}>
+            <span className={`rounded-[8px] border px-2 py-0.5 text-xs font-medium ${summary.className}`}>
               {badgeLabel}
             </span>
             <span className="text-xs text-muted-foreground">{taskCount} 个任务</span>
@@ -3151,7 +2912,7 @@ function CreateProjectDialog({
       <button type="button" aria-label="关闭新建项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-xl bg-card shadow-xl"
+        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-[12px] bg-card shadow-xl"
       >
         <button
           type="button"
@@ -3174,7 +2935,7 @@ function CreateProjectDialog({
                 value={projectRequirement}
                 onChange={(event) => onProjectRequirementChange(event.target.value)}
                 placeholder=""
-                className="min-h-24 resize-none rounded-lg border border-input bg-transparent px-3.5 py-2.5 text-base leading-6 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
+                className="min-h-24 resize-none rounded-[8px] border border-input bg-transparent px-3.5 py-2.5 text-base leading-6 text-foreground outline-none focus:border-primary"
               />
             </label>
 
@@ -3231,12 +2992,12 @@ function CreateProjectDialog({
                 onDragOverChange(false)
                 void onAddDroppedFiles(event.dataTransfer)
               }}
-              className={`flex min-h-[150px] w-full flex-col items-center justify-center rounded-lg border border-dashed px-5 py-5 text-center transition-colors ${
+              className={`flex min-h-[150px] w-full flex-col items-center justify-center rounded-[8px] border border-dashed px-5 py-5 text-center transition-colors ${
                 isDragOver ? "border-primary bg-primary/5" : "border-border bg-muted/30 hover:border-primary"
               }`}
             >
-              <span className="grid h-10 w-10 place-items-center rounded-lg border border-border bg-card text-primary shadow-sm">
-                {isParsingUpload ? <Loader2 size={21} className="animate-spin" /> : <Upload size={21} />}
+              <span className="grid h-10 w-10 place-items-center rounded-[8px] border border-border bg-card text-primary">
+                {isParsingUpload ? <Loader2 size={22} className="animate-spin" /> : <Upload size={22} />}
               </span>
               <span className="mt-4 text-base font-semibold text-foreground">
                 {isParsingUpload ? "正在解析并检查文件..." : "把文件或整个项目文件夹拖到这里"}
@@ -3252,9 +3013,9 @@ function CreateProjectDialog({
                     onStartFileSelection()
                     fileInputRef.current?.click()
                   }}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
+                  className="inline-flex h-10 items-center gap-2 rounded-[8px] border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground hover:bg-accent"
                 >
-                  <FileText size={15} />
+                  <FileText size={16} />
                   选择文件
                 </button>
                 <button
@@ -3264,9 +3025,9 @@ function CreateProjectDialog({
                     onStartFileSelection()
                     folderInputRef.current?.click()
                   }}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
+                  className="inline-flex h-10 items-center gap-2 rounded-[8px] border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground hover:bg-accent"
                 >
-                  <FolderOpen size={15} />
+                  <FolderOpen size={16} />
                   选择文件夹
                 </button>
               </div>
@@ -3278,14 +3039,14 @@ function CreateProjectDialog({
             </div>
 
             {uploadError ? (
-              <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+              <div className="rounded-[8px] border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-sm text-[hsl(var(--swf-danger))]">
                 {uploadError}
               </div>
             ) : null}
 
             {uploadedEntries.length > 0 ? (
               <div className="mt-3 grid max-h-40 gap-2 overflow-y-auto">
-                <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                <div className="rounded-[8px] border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
                   已选择 {uploadedFiles.length} 个文件 · 合计{" "}
                   {formatProjectUploadSize(
                     uploadedFiles.reduce((sum, file) => sum + file.size, 0),
@@ -3294,15 +3055,15 @@ function CreateProjectDialog({
                 {uploadedEntries.map((entry) => (
                   <div
                     key={entry.key}
-                    className="flex min-h-[58px] items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+                    className="flex min-h-[58px] items-center justify-between gap-3 rounded-[8px] border border-border bg-card px-3 py-2"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <span
-                        className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${
+                        className={`grid h-9 w-9 shrink-0 place-items-center rounded-[8px] ${
                           entry.type === "folder" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
                         }`}
                       >
-                        {entry.type === "folder" ? <FolderOpen size={17} /> : <FileText size={17} />}
+                        {entry.type === "folder" ? <FolderOpen size={18} /> : <FileText size={18} />}
                       </span>
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium text-foreground">{entry.name}</div>
@@ -3318,7 +3079,7 @@ function CreateProjectDialog({
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                       aria-label="移除文件"
                     >
-                      <X size={15} />
+                      <X size={16} />
                     </button>
                   </div>
                 ))}
@@ -3345,20 +3106,20 @@ function CreateProjectDialog({
               ) : isPending ? (
                 <span className="text-xs text-muted-foreground">正在上传项目文件并初始化智能体，请勿关闭页面</span>
               ) : submitError ? (
-                <span className="text-xs font-medium text-red-600 dark:text-red-300">{submitError}，请调整后重试</span>
+                <span className="text-xs font-medium text-[hsl(var(--swf-danger))]">{submitError}，请调整后重试</span>
               ) : null}
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="h-10 rounded-lg border border-border px-5 text-sm font-medium text-muted-foreground hover:bg-accent"
+              className="h-10 rounded-[8px] border border-border px-5 text-sm font-medium text-muted-foreground hover:bg-accent"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={isPending || isCheckingUpload}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-primary px-6 text-sm font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
             >
               {isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
               {isPending ? "正在创建项目..." : submitError ? "重试创建" : "交给智能体创建"}
@@ -3406,7 +3167,7 @@ function EditProjectDialog({
       <button type="button" aria-label="关闭重命名项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl"
+        className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-xl"
       >
         <button
           type="button"
@@ -3424,7 +3185,7 @@ function EditProjectDialog({
             <input
               value={projectName}
               onChange={(event) => onNameChange(event.target.value)}
-              className="min-h-12 rounded-lg border border-input bg-transparent px-4 text-base text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
+              className="min-h-12 rounded-[8px] border border-input bg-transparent px-4 text-base text-foreground outline-none focus:border-primary"
             />
           </label>
           <label className="grid gap-2.5">
@@ -3432,7 +3193,7 @@ function EditProjectDialog({
             <textarea
               value={projectDescription}
               onChange={(event) => onDescriptionChange(event.target.value)}
-              className="min-h-28 resize-none rounded-lg border border-input bg-transparent px-4 py-3 text-base leading-7 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
+              className="min-h-28 resize-none rounded-[8px] border border-input bg-transparent px-4 py-3 text-base leading-7 text-foreground outline-none focus:border-primary"
             />
           </label>
         </div>
@@ -3441,16 +3202,16 @@ function EditProjectDialog({
           <button
             type="button"
             onClick={onClose}
-            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
+            className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={!projectName.trim() || isPending}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.22)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-primary px-6 text-base font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
           >
-            {isPending ? <Loader2 size={17} className="animate-spin" /> : <Pencil size={17} />}
+            {isPending ? <Loader2 size={18} className="animate-spin" /> : <Pencil size={18} />}
             保存
           </button>
         </div>
@@ -3481,7 +3242,7 @@ function DeleteProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭删除项目" className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="relative w-full max-w-[500px] rounded-2xl bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
@@ -3495,7 +3256,7 @@ function DeleteProjectDialog({
           删除后会移除「{project.name}」的项目记录、会话和看板任务。
           工作目录中的文件会原样保留。
         </p>
-        <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm leading-6 text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/25 dark:text-emerald-100">
+        <div className="mt-5 rounded-[12px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] p-4 text-sm leading-6 text-[hsl(var(--swf-success))]">
           保留工作目录：<span className="font-mono">{project.workspace_path}</span>
         </div>
 
@@ -3503,7 +3264,7 @@ function DeleteProjectDialog({
           <button
             type="button"
             onClick={onClose}
-            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
+            className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
           >
             取消
           </button>
@@ -3511,9 +3272,9 @@ function DeleteProjectDialog({
             type="button"
             disabled={isPending}
             onClick={onConfirm}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-red-600 px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(220,38,38,0.22)] hover:bg-red-700 disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-[hsl(var(--swf-danger))] px-6 text-base font-semibold text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-danger)/0.85)] disabled:opacity-60"
           >
-            {isPending ? <Loader2 size={17} className="animate-spin" /> : <Trash2 size={17} />}
+            {isPending ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
             删除项目
           </button>
         </div>
@@ -3530,7 +3291,7 @@ function EmptyProjects({ onCreate }: { onCreate: () => void }) {
       <button
         type="button"
         onClick={onCreate}
-        className="mt-5 inline-flex h-11 items-center gap-2 rounded-[11px] bg-[#5b5bd6] px-5 text-base font-semibold text-white hover:bg-[#4f4fc7]"
+        className="mt-5 inline-flex h-11 items-center gap-2 rounded-[12px] bg-primary px-5 text-base font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))]"
       >
         <Plus size={18} />
         新建项目
@@ -3543,9 +3304,9 @@ function ProjectGridLoading() {
   return (
     <div aria-label="正在加载项目列表" aria-busy="true" className="grid grid-cols-1 gap-4 animate-pulse lg:grid-cols-2 2xl:grid-cols-3">
       {Array.from({ length: 6 }).map((_, index) => (
-        <div key={index} className="min-h-[180px] rounded-xl border border-border bg-card p-5">
+        <div key={index} className="min-h-[180px] rounded-[12px] border border-border bg-card p-5">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-lg bg-muted" />
+            <div className="h-9 w-9 rounded-[8px] bg-muted" />
             <div className="space-y-2">
               <div className="h-4 w-28 rounded bg-muted" />
               <div className="h-3 w-36 rounded bg-muted/70" />
@@ -3589,7 +3350,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={onClose} />
-        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-card p-6 shadow-xl">
+        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-[12px] bg-card p-6 shadow-xl">
           <button
             type="button"
             onClick={onClose}
@@ -3698,7 +3459,7 @@ function CollapsibleSessionGroup({
   children: ReactNode
 }) {
   return (
-    <div className="rounded-lg border border-border">
+    <div className="rounded-[8px] border border-border">
       <button
         type="button"
         onClick={onToggle}
@@ -3717,7 +3478,7 @@ function SessionLink({ label, time, onClick }: { label: string; time: string; on
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition hover:bg-accent"
+      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-sm transition hover:bg-accent"
     >
       <MessageSquare size={13} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-foreground">{label}</span>
@@ -3743,7 +3504,7 @@ function ImportProjectZipDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={isPending ? undefined : onClose} />
-      <div className="relative w-full max-w-md rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-full max-w-md rounded-[12px] bg-card p-6 shadow-xl">
         <button
           type="button"
           onClick={onClose}
@@ -3763,7 +3524,7 @@ function ImportProjectZipDialog({
             type="button"
             onClick={onClose}
             disabled={isPending}
-            className="h-9 rounded-lg border border-border px-4 text-sm font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+            className="h-9 rounded-[8px] border border-border px-4 text-sm font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
           >
             取消
           </button>
@@ -3771,9 +3532,9 @@ function ImportProjectZipDialog({
             type="button"
             disabled={isPending}
             onClick={onSubmit}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-5 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
           >
-            {isPending ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+            {isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
             创建
           </button>
         </div>

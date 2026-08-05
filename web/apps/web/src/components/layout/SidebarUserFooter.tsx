@@ -1,5 +1,6 @@
 import { SettingsDialog } from "@/components/settings/SettingsDialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useSurfaceScope } from "./use-surface-scope"
 import {
   resolveEffectiveTheme,
   useAuthStore,
@@ -15,6 +16,7 @@ interface SidebarUserFooterProps {
 }
 
 export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterProps) {
+  const [surfaceAnchorRef, surfaceScopeClass] = useSurfaceScope()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
@@ -41,7 +43,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
       referrerPolicy="no-referrer"
     />
   ) : (
-    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-[13px] font-semibold text-primary-foreground">
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand))] text-[13px] font-semibold text-[hsl(var(--brand-foreground))]">
       {userInitial}
     </span>
   )
@@ -51,7 +53,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
       side={variant === "rail" ? "right" : "top"}
       align={variant === "rail" ? "end" : "start"}
       sideOffset={8}
-      className="w-56 gap-0 p-1 text-[13px]"
+      className={`w-56 gap-0 p-1 text-[13px] ${surfaceScopeClass}`}
     >
       <button
         type="button"
@@ -103,7 +105,8 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   )
 
   return (
-    <>
+    // display:contents 不产生布局盒，只用来给 useSurfaceScope 提供一个定位锚点。
+    <div ref={surfaceAnchorRef} className="contents">
       <Popover open={menuOpen} onOpenChange={setMenuOpen}>
         {variant === "rail" ? (
           <PopoverTrigger asChild>
@@ -130,7 +133,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
                 {displayName}
               </span>
               <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors group-hover/account:text-[hsl(var(--foreground))]">
-                <MoreHorizontal size={17} aria-hidden="true" />
+                <MoreHorizontal size={18} aria-hidden="true" />
               </span>
             </button>
           </PopoverTrigger>
@@ -175,6 +178,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         sessionId={activeSessionId}
         sessionMemoryEnabled={session?.memory_enabled}
       />
-    </>
+    </div>
   )
 }

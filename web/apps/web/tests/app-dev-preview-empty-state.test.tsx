@@ -24,7 +24,7 @@ describe("软件工厂预览未就绪状态", () => {
     expect(html).not.toContain(' disabled=""')
   })
 
-  it("智能体处理期间禁止重复启动", () => {
+  it("智能体处理期间不渲染操作按钮", () => {
     const html = renderToStaticMarkup(
       <PreviewNotReady
         reason="正在启动。"
@@ -34,7 +34,23 @@ describe("软件工厂预览未就绪状态", () => {
       />,
     )
 
-    expect(html).toContain("智能体处理中")
+    // 这时候点也没用，聊天区已经在表达"正在处理"，不再放一个转圈的禁用按钮
+    expect(html).not.toContain("<button")
+    expect(html).not.toContain("启动预览")
+    expect(html).toContain("页面预览未就绪")
+  })
+
+  it("按钮不可用但不是智能体处理中时，仍然显示并说明原因", () => {
+    const html = renderToStaticMarkup(
+      <PreviewNotReady
+        reason="正在启动。"
+        actionLabel="请先完成当前对话"
+        actionDisabled
+        onAction={() => undefined}
+      />,
+    )
+
+    expect(html).toContain("请先完成当前对话")
     expect(html).toContain(' disabled=""')
   })
 

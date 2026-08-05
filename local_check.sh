@@ -12,10 +12,15 @@ if ! bash scripts/check_native_extensions.sh; then
 fi
 
 uv run ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
+  scripts/build_serif_subset.py \
   scripts/check_test_shards.py scripts/compact_test_durations.py
 uv run pyright core/src/ server/src/
 uv run python scripts/compact_test_durations.py --check
 uv run --no-sync python scripts/check_test_shards.py
+# 软件工厂主标题的衬线子集只含那句文案的字形。改了文案不重新生成的话，
+# 浏览器会安静地退回无衬线——没有报错、没有日志，只是标题不再是衬线了。
+uv run --with "fonttools[woff]" --with brotli \
+  python scripts/build_serif_subset.py --check
 # 以下用例只能在 Linux 沙箱环境运行，非 Linux（本地 macOS）必然失败，故仅在非 Linux 上跳过；
 # Linux（CI）不加过滤，全部照常运行。
 # - test_docker_async_exec.py 的 foreground wrapper 用例依赖 Linux 的 setsid（macOS 无此命令）

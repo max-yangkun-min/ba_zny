@@ -1,4 +1,5 @@
 export { ChatView, type ChatViewProps } from "./ChatView"
+export { ChatThemeProvider, useChatTheme, type ChatTheme } from "./chat-theme"
 export { CurrentPlanPanel } from "./CurrentPlanPanel"
 export { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
 export {

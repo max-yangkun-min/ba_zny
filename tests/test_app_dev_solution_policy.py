@@ -242,10 +242,12 @@ def test_factory_entry_exposes_three_business_sources() -> None:
     import_dialog = WORKSPACE_IMPORT_DIALOG.read_text(encoding="utf-8")
 
     assert 'inputLabel="描述你想要的软件"' in page
-    assert "从文件夹创建" in page
-    assert "从 Git 地址创建" in page
+    # 首页只留一个「导入项目」入口，三种来源在弹窗里选——它们本来就是同一件事的
+    # 三个来源，摊在首页会和提示词按钮挤成一行。所以来源的断言落在弹窗上。
+    assert "导入项目" in page
     assert 'setWorkspaceImportMode("cloud")' in page
-    assert 'setWorkspaceImportMode("git")' in page
+    assert "从文件夹创建" not in page
+    assert "从 Git 地址创建" not in page
     assert "选择云电脑文件夹" in import_dialog
     assert "上传本地文件夹" in import_dialog
     assert "从 Git 地址导入" in import_dialog

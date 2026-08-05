@@ -141,7 +141,7 @@ describe("getModelAvailabilityPresentation", () => {
         enabled: false,
         probed_at: null,
       }).label,
-    ).toBe("等待自动检测")
+    ).toBe("需要自动检测后才允许开启")
   })
 
   it("only marks an available probed model as passed", () => {

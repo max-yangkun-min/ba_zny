@@ -300,6 +300,7 @@ export function PreviewNotReady({
   reason: string
   title?: string
   actionLabel?: string
+  /** 智能体处理中。为 true 时不渲染操作按钮。 */
   actionPending?: boolean
   actionDisabled?: boolean
   onAction?: () => void
@@ -307,21 +308,23 @@ export function PreviewNotReady({
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] shadow-sm">
-        <MonitorOff size={19} />
+        <MonitorOff size={20} />
       </div>
       <div className="mt-4 max-w-sm">
         <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
         <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{reason}</p>
       </div>
-      {actionLabel && onAction ? (
+      {/* 智能体正在处理时按钮整个不渲染，而不是显示成 loading 态：
+          这时候点它也没用，聊天区已经在表达"正在处理"了。 */}
+      {actionLabel && onAction && !actionPending ? (
         <button
           type="button"
-          disabled={actionPending || actionDisabled}
+          disabled={actionDisabled}
           onClick={onAction}
           className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 text-xs font-medium text-[hsl(var(--primary-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--primary))]/90 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {actionPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-          {actionPending ? "智能体处理中..." : actionLabel}
+          <Play size={14} />
+          {actionLabel}
         </button>
       ) : null}
     </div>

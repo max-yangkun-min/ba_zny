@@ -13,6 +13,7 @@ import { ChatInput, type ChatSendOptions } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
 import { MessageList } from "./MessageList"
+import { ChatThemeProvider, type ChatTheme } from "./chat-theme"
 import type { ChatViewCustomization } from "./customization"
 
 export interface ChatViewProps extends ChatViewCustomization {
@@ -31,6 +32,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   scrollToEntryKey?: string | null
   initialDraft?: string
   initialDraftKey?: string
+  /** 配色主题；软件工厂传 factory 走中性灰，默认是智能助手的彩色语义。 */
+  theme?: ChatTheme
 }
 
 export function ChatView({
@@ -49,6 +52,7 @@ export function ChatView({
   scrollToEntryKey,
   initialDraft,
   initialDraftKey,
+  theme = "assistant",
   classNames,
   components,
   renderers,
@@ -122,6 +126,7 @@ export function ChatView({
   const Composer = components?.Composer ?? ChatInput
 
   return (
+    <ChatThemeProvider theme={theme}>
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classNames?.root ?? ""}`}>
       {isViewer && (
         <div className={`flex items-center justify-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2 text-xs text-[hsl(var(--muted-foreground))] ${classNames?.viewerBanner ?? ""}`}>
@@ -203,5 +208,6 @@ export function ChatView({
         />
       )}
     </div>
+    </ChatThemeProvider>
   )
 }

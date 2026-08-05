@@ -62,7 +62,7 @@ function DirTreeNode({
   return (
     <div>
       <div
-        className="flex items-center gap-1 rounded-lg py-1 pr-2 text-sm hover:bg-accent"
+        className="flex items-center gap-1 rounded-[8px] py-1 pr-2 text-sm hover:bg-accent"
         style={{ paddingLeft: `${depth * 16 + 4}px` }}
       >
         <button
@@ -309,7 +309,7 @@ export function ExportProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={exporting ? undefined : onClose} />
-      <div className="relative w-full max-w-[500px] rounded-2xl bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
@@ -338,7 +338,7 @@ export function ExportProjectDialog({
           </p>
 
           {/* 工作空间目录树选择器 */}
-          <div className="rounded-xl border border-border bg-muted/30 p-4">
+          <div className="rounded-[12px] border border-border bg-muted/30 p-4">
             <div className="mb-2 flex items-center justify-between">
               <p className="text-sm font-medium text-foreground">选择要导出的工作空间目录</p>
               {selectedPaths.size > 0 ? (
@@ -370,10 +370,10 @@ export function ExportProjectDialog({
           </div>
 
           {progress.length > 0 ? (
-            <div className="max-h-[160px] overflow-y-auto rounded-xl border border-border bg-muted/30 p-4 text-sm">
+            <div className="max-h-[160px] overflow-y-auto rounded-[12px] border border-border bg-muted/30 p-4 text-sm">
               {progress.map((p, i) => (
                 <div key={i} className="flex items-center gap-2 py-1">
-                  <Check size={14} className="shrink-0 text-emerald-500" />
+                  <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
                   <span className="text-secondary-foreground">{p.message}</span>
                 </div>
               ))}
@@ -387,7 +387,7 @@ export function ExportProjectDialog({
           ) : null}
 
           {skippedCount > 0 ? (
-            <p className="text-sm text-amber-600 dark:text-amber-500">
+            <p className="text-sm text-[hsl(var(--swf-warning))]">
               导出已完成，但有 {skippedCount} 个文件无法访问被跳过（常见于依赖目录里的符号链接）。
               详情见导出包内的 <span className="font-mono">export_report.json</span>。
             </p>
@@ -401,7 +401,7 @@ export function ExportProjectDialog({
             type="button"
             onClick={onClose}
             disabled={exporting}
-            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+            className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
           >
             取消
           </button>
@@ -409,9 +409,9 @@ export function ExportProjectDialog({
             type="button"
             disabled={exporting}
             onClick={startExport}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-primary px-6 text-base font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
           >
-            {exporting ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
+            {exporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
             {exporting ? "导出中..." : "开始导出"}
           </button>
         </div>
@@ -544,7 +544,7 @@ export function ImportProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={importing ? undefined : onClose} />
-      <div className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
@@ -571,9 +571,9 @@ export function ImportProjectDialog({
                 if (f && !loading) void handleFileSelect(f)
               }}
             >
-              <label className="flex cursor-pointer flex-col items-center gap-4 rounded-xl border-2 border-dashed border-border bg-muted/30 px-6 py-10 transition hover:border-primary">
-                <span className="grid h-14 w-14 place-items-center rounded-xl border border-border bg-card text-primary shadow-sm">
-                  <Upload size={27} />
+              <label className="flex cursor-pointer flex-col items-center gap-4 rounded-[12px] border-2 border-dashed border-border bg-muted/30 px-6 py-10 transition hover:border-primary">
+                <span className="grid h-14 w-14 place-items-center rounded-[12px] border border-border bg-card text-primary">
+                  <Upload size={28} />
                 </span>
                 <span className="text-base text-muted-foreground">
                   {loading ? "解析归档文件..." : "拖放或点击选择 .tar.gz 导出包"}
@@ -595,7 +595,7 @@ export function ImportProjectDialog({
               <button
                 type="button"
                 onClick={onClose}
-                className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
+                className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
               >
                 取消
               </button>
@@ -604,18 +604,18 @@ export function ImportProjectDialog({
         ) : (
           <>
             <div className="mt-6 grid gap-5">
-              <div className="rounded-xl border border-border bg-muted/30 p-5">
+              <div className="rounded-[12px] border border-border bg-muted/30 p-5">
                 <p className="text-lg font-semibold text-foreground">{preview.project_name}</p>
                 {preview.description ? (
                   <p className="mt-1.5 text-base text-muted-foreground">{preview.description}</p>
                 ) : null}
                 <div className="mt-3 flex flex-wrap gap-2 text-sm">
                   {preview.include_sessions ? (
-                    <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
+                    <span className="rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 py-1 text-[hsl(var(--swf-success))]">
                       {preview.session_count} 个会话
                     </span>
                   ) : null}
-                  <span className="rounded-lg border border-border bg-card px-2.5 py-1 text-muted-foreground">
+                  <span className="rounded-[8px] border border-border bg-card px-2.5 py-1 text-muted-foreground">
                     {preview.task_count} 个任务
                   </span>
                 </div>
@@ -628,7 +628,7 @@ export function ImportProjectDialog({
                   {allDirEntries.map((entry) => {
                     const exists = existsMap[entry.key] ?? false
                     return (
-                      <div key={entry.key} className="rounded-xl border border-border bg-muted/30 px-4 py-3">
+                      <div key={entry.key} className="rounded-[12px] border border-border bg-muted/30 px-4 py-3">
                         <p className="mb-2 text-sm text-muted-foreground">
                           原始路径：<span className="font-mono text-secondary-foreground">{entry.originalPath}</span>
                           {entry.key === PROJECT_FILES_KEY ? (
@@ -640,10 +640,10 @@ export function ImportProjectDialog({
                         <label className="grid gap-1">
                           <span className="text-xs text-muted-foreground">保存到</span>
                           <div
-                            className={`flex items-center gap-0 rounded-lg border bg-card px-3 text-sm focus-within:ring-4 ${
+                            className={`flex items-center gap-0 rounded-[8px] border bg-card px-3 text-sm ${
                               exists
-                                ? "border-amber-400 focus-within:border-amber-400 focus-within:ring-amber-500/15"
-                                : "border-input focus-within:border-primary focus-within:ring-primary/15"
+                                ? "border-[hsl(var(--swf-warning)/0.3)] focus-within:border-[hsl(var(--swf-warning)/0.3)]"
+                                : "border-input focus-within:border-primary"
                             }`}
                           >
                             <span className="shrink-0 text-muted-foreground">/root/</span>
@@ -658,7 +658,7 @@ export function ImportProjectDialog({
                             />
                           </div>
                           {exists ? (
-                            <p className="text-xs text-amber-600 dark:text-amber-400">该目录已存在，导入将合并到现有内容中</p>
+                            <p className="text-xs text-[hsl(var(--swf-warning))]">该目录已存在，导入将合并到现有内容中</p>
                           ) : null}
                         </label>
                       </div>
@@ -675,7 +675,7 @@ export function ImportProjectDialog({
                 type="button"
                 onClick={onClose}
                 disabled={importing}
-                className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+                className="h-11 rounded-[8px] border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
               >
                 取消
               </button>
@@ -683,9 +683,9 @@ export function ImportProjectDialog({
                 type="button"
                 disabled={importing || !projectDirPath}
                 onClick={handleImport}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-primary px-6 text-base font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
               >
-                {importing ? <Loader2 size={17} className="animate-spin" /> : <Upload size={17} />}
+                {importing ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
                 {importing ? "导入中..." : "确认导入"}
               </button>
             </div>

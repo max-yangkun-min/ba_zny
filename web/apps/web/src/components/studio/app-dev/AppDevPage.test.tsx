@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import {
-  FactoryDraftsLoading,
   FactoryRecentProjectsLoading,
   FactoryTemplateDetailLoading,
   FactoryTemplatesLoading,
@@ -9,7 +8,6 @@ import {
 
 describe("软件工厂首页加载骨架", () => {
   it.each([
-    ["草稿", FactoryDraftsLoading],
     ["最近项目", FactoryRecentProjectsLoading],
     ["模板中心", FactoryTemplatesLoading],
     ["模板详情", FactoryTemplateDetailLoading],

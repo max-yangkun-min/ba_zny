@@ -95,6 +95,7 @@ import {
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
+import { useChatTheme } from "./chat-theme"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 
@@ -1054,6 +1055,7 @@ export function ChatInput({
   initialDraft,
   initialDraftKey,
 }: Props) {
+  const chatTheme = useChatTheme()
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
@@ -1970,7 +1972,8 @@ export function ChatInput({
 
   return (
     <>
-      <div className={`bg-[hsl(var(--background))] px-5 pb-3 pt-0 ${className ?? ""}`}>
+      {/* 工厂里输入框区域不自己刷底色，直接透出面板背景，跟上面的消息区保持同色 */}
+      <div className={`${chatTheme === "factory" ? "" : "bg-[hsl(var(--background))]"} px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>

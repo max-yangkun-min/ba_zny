@@ -104,7 +104,8 @@ export function WorkspaceImportDialog({
   initialMode?: WorkspaceImportMode
   compact?: boolean
   onClose: () => void
-  onImported: (project: ImportedWorkspaceProject) => void | Promise<void>
+  /** mode 是用户最终提交时选的那个，不是打开时的初始值。 */
+  onImported: (project: ImportedWorkspaceProject, mode: WorkspaceImportMode) => void | Promise<void>
 }) {
   const [mode, setMode] = useState<WorkspaceImportMode>(initialMode)
   const [browseRoot, setBrowseRoot] = useState("")
@@ -205,7 +206,7 @@ export function WorkspaceImportDialog({
       }
       const result = await response.json().catch(() => null)
       if (!response.ok) throw new Error(result?.detail ?? "导入失败")
-      await onImported(result as ImportedWorkspaceProject)
+      await onImported(result as ImportedWorkspaceProject, mode)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "导入失败")
       setSubmitting(false)
@@ -224,25 +225,25 @@ export function WorkspaceImportDialog({
         className="absolute inset-0"
         onClick={submitting ? undefined : onClose}
       />
-      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-2xl border border-border bg-card p-6 shadow-2xl">
+      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-[12px] border border-border bg-card p-6 shadow-2xl">
         <button
           type="button"
           aria-label="关闭"
-          className="absolute right-4 top-4 rounded-lg p-2 text-muted-foreground hover:bg-accent"
+          className="absolute right-4 top-4 rounded-[8px] p-2 text-muted-foreground hover:bg-accent"
           onClick={onClose}
           disabled={submitting}
         >
           <X size={18} />
         </button>
-        <h2 className="text-xl font-bold text-foreground">导入已有项目</h2>
+        <h2 className="text-xl font-semibold text-foreground">导入已有项目</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           选择云电脑中的文件夹、上传当前设备中的文件夹，或从 Git 地址导入。
         </p>
 
-        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl bg-muted p-1">
+        <div className="mt-5 grid grid-cols-3 gap-2 rounded-[12px] bg-muted p-1">
           <button
             type="button"
-            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "cloud" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            className={`rounded-[8px] px-2 py-2 text-sm font-semibold ${mode === "cloud" ? "bg-card text-foreground" : "text-muted-foreground"}`}
             onClick={() => selectMode("cloud")}
           >
             <FolderOpen className="mr-2 inline" size={16} />
@@ -250,7 +251,7 @@ export function WorkspaceImportDialog({
           </button>
           <button
             type="button"
-            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "upload" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            className={`rounded-[8px] px-2 py-2 text-sm font-semibold ${mode === "upload" ? "bg-card text-foreground" : "text-muted-foreground"}`}
             onClick={() => selectMode("upload")}
           >
             <Upload className="mr-2 inline" size={16} />
@@ -258,7 +259,7 @@ export function WorkspaceImportDialog({
           </button>
           <button
             type="button"
-            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "git" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            className={`rounded-[8px] px-2 py-2 text-sm font-semibold ${mode === "git" ? "bg-card text-foreground" : "text-muted-foreground"}`}
             onClick={() => selectMode("git")}
           >
             <GitBranch className="mr-2 inline" size={16} />
@@ -273,7 +274,7 @@ export function WorkspaceImportDialog({
               value={repoUrl}
               onChange={(event) => setRepoUrl(event.target.value)}
               placeholder="https://example.com/team/blade-agent.git"
-              className="mt-2 w-full rounded-xl border border-border bg-background px-3 py-2.5 outline-none focus:ring-2 focus:ring-primary/30"
+              className="mt-2 w-full rounded-[12px] border border-border bg-background px-3 py-2.5 outline-none"
             />
           </label>
         ) : null}
@@ -295,10 +296,10 @@ export function WorkspaceImportDialog({
             />
             <button
               type="button"
-              className="flex h-[210px] w-full flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background px-6 text-center transition hover:border-primary hover:bg-muted/40"
+              className="flex h-[210px] w-full flex-col items-center justify-center rounded-[12px] border border-dashed border-border bg-background px-6 text-center transition hover:border-primary hover:bg-muted/40"
               onClick={() => folderInputRef.current?.click()}
             >
-              <span className="grid h-11 w-11 place-items-center rounded-xl bg-primary/10 text-primary">
+              <span className="grid h-11 w-11 place-items-center rounded-[12px] bg-primary/10 text-primary">
                 <Upload size={22} />
               </span>
               {folderFiles.length > 0 ? (
@@ -327,13 +328,13 @@ export function WorkspaceImportDialog({
             </button>
           </div>
         ) : (
-        <div className="mt-5 overflow-hidden rounded-xl border border-border bg-background">
+        <div className="mt-5 overflow-hidden rounded-[12px] border border-border bg-background">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
             {browseRoots.length > 1 ? (
               <select
                 aria-label="可浏览位置"
                 value={browseRoot}
-                className="max-w-[240px] rounded-md border border-border bg-background px-2 py-1 font-medium text-primary outline-none"
+                className="max-w-[240px] rounded-[8px] border border-border bg-background px-2 py-1 font-medium text-primary outline-none"
                 onChange={(event) => {
                   setBrowseRoot(event.target.value)
                   setBrowsePath(event.target.value)
@@ -373,7 +374,7 @@ export function WorkspaceImportDialog({
                 </p>
                 <button
                   type="button"
-                  className="rounded-lg border border-border px-3 py-1.5 font-semibold text-foreground hover:bg-accent"
+                  className="rounded-[8px] border border-border px-3 py-1.5 font-semibold text-foreground hover:bg-accent"
                   onClick={() =>
                     void (runtime.isError ? runtime.refetch() : directories.refetch())
                   }
@@ -386,7 +387,7 @@ export function WorkspaceImportDialog({
                 <button
                   type="button"
                   key={entry.path}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-muted"
+                  className="flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-sm text-foreground hover:bg-muted"
                   onClick={() => setBrowsePath(entry.path)}
                 >
                   <Folder size={16} className="text-primary" />
@@ -402,7 +403,7 @@ export function WorkspaceImportDialog({
         </div>
         )}
 
-        <div className="mt-3 rounded-xl bg-blue-500/10 px-3 py-2 text-sm text-blue-700 dark:text-blue-300">
+        <div className="mt-3 rounded-[12px] bg-muted px-3 py-2 text-sm text-foreground">
           {mode === "cloud"
             ? `将直接在 ${browsePath} 中工作`
             : mode === "upload"
@@ -419,7 +420,7 @@ export function WorkspaceImportDialog({
         <div className="mt-6 flex justify-end gap-2">
           <button
             type="button"
-            className="rounded-xl border border-border px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-accent"
+            className="rounded-[12px] border border-border px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-accent"
             onClick={onClose}
             disabled={submitting}
           >
@@ -427,7 +428,7 @@ export function WorkspaceImportDialog({
           </button>
           <button
             type="button"
-            className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-[12px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
             onClick={() => void submit()}
             disabled={
               submitting ||

@@ -90,12 +90,14 @@ function mergeTabs(prev: TabInfo[], incoming: TabInfo[]): TabInfo[] {
   return out
 }
 
-// 标签栏折叠成摘要行，展开后是一个纵向下拉列表；每一项占满宽度、不再横向收窄。
+// 标签平铺成一行，超出部分靠横向滚动；单个标签有上下限宽度，标题长了截断。
 const tabBtn = (active: boolean): React.CSSProperties => ({
   display: "flex",
   alignItems: "center",
   gap: 6,
-  width: "100%",
+  flex: "0 1 auto",
+  minWidth: 72,
+  maxWidth: 180,
   height: 28,
   padding: "0 8px",
   borderRadius: 6,
@@ -128,10 +130,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [tabs, setTabs] = useState<TabInfo[]>([])
   const tabsRef = useRef<TabInfo[]>([])
   const [target, setTarget] = useState("")
-  // 标签栏默认折叠成一行摘要（"浏览器 · N 个页面"），点击展开成下拉列表才看到/切换
-  // 具体标签；新开标签页时不自动展开——保持"agent 自己切页面，用户默认不用管"的默认态。
-  const [tabListExpanded, setTabListExpanded] = useState(false)
-  const tabListRef = useRef<HTMLDivElement>(null)
   // 两个持久模式：Agent 模式（面板跟着 agent 正操作的标签走）/ 手动模式（用户接管，
   // 面板不再被 agent 的标签切换拽走）。切换只能靠显式动作：人在画面里点/敲 = 自动切
   // 到手动模式；只有主动点"跟随 Agent"按钮才切回 agent 模式——不再有停手 N 秒自动
@@ -258,25 +256,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       toast.error((e as Error).message)
     }
   }
-  // 下拉列表展开时：点击列表外或按 Esc 收起（标准下拉菜单行为）。
-  useEffect(() => {
-    if (!tabListExpanded) return
-    const onDocClick = (e: MouseEvent) => {
-      if (tabListRef.current && !tabListRef.current.contains(e.target as Node)) {
-        setTabListExpanded(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTabListExpanded(false)
-    }
-    document.addEventListener("mousedown", onDocClick)
-    document.addEventListener("keydown", onKeyDown)
-    return () => {
-      document.removeEventListener("mousedown", onDocClick)
-      document.removeEventListener("keydown", onKeyDown)
-    }
-  }, [tabListExpanded])
-
   // 兜底：只在这个 BrowserMirror 实例真正卸载（换 session，因为有 key 会整个重新
   // 挂载；或所在面板整体关闭）时才撤销当前冻结帧的 blob URL，避免内存泄漏——
   // 中途 reconnect 不走这里，见上面 WS effect 的 cleanup 注释。
@@ -721,108 +700,59 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         className="browser-mirror-tab-row"
         style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 0", flex: "0 0 auto" }}
       >
-        {/* 默认折叠成一行摘要，不直接罗列每个标签；点开才是纵向下拉列表 */}
-        <div ref={tabListRef} style={{ position: "relative", flex: 1, minWidth: 0 }}>
-          <button
-            type="button"
-            onClick={() => setTabListExpanded((v) => !v)}
-            style={{
-              ...toolBtn,
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              width: "100%",
-              maxWidth: 220,
-              height: 28,
-              justifyContent: "flex-start",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            <span style={{ fontSize: 9 }}>{tabListExpanded ? "▾" : "▸"}</span>
-            浏览器 · {tabs.length} 个页面
-          </button>
-          {tabListExpanded ? (
+        {/* 标签直接平铺，横向滚动兜住溢出。之前折叠成「浏览器 · N 个页面」再点开下拉，
+            要多一次点击才看得到自己开了哪些页面，和真实浏览器的心智也对不上。 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1, minWidth: 0, overflowX: "auto" }}>
+          {tabs.map((tab) => (
             <div
-              style={{
-                position: "absolute",
-                top: "calc(100% + 4px)",
-                left: 0,
-                zIndex: 20,
-                width: 260,
-                maxHeight: 280,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 2,
-                padding: 4,
-                borderRadius: 8,
-                // 这几个 token 存的是裸 HSL 三元组（见 app.css :root），必须 hsl(var(...)) 包一层
-                // 才是合法颜色值；直接 var(--x, fallback) 会因为 --x 本身"有定义但不是颜色"而判定
-                // 无效值，兜底色不生效——background 摔回初始值透明，边框/文字凑巧靠继承没露馅。
-                border: "1px solid hsl(var(--border))",
-                background: "hsl(var(--popover))",
-                boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+              key={tab.id}
+              // biome-ignore lint/a11y/useSemanticElements: 标签内含独立的关闭 button，不能整体用 button（button 不可嵌套）
+              role="button"
+              tabIndex={0}
+              onClick={() => onUserTabClick(tab.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") onUserTabClick(tab.id)
               }}
+              title={tab.url}
+              style={tabBtn(tab.id === target)}
             >
-              {tabs.map((tab) => (
-                <div
-                  key={tab.id}
-                  // biome-ignore lint/a11y/useSemanticElements: 标签内含独立的关闭 button，不能整体用 button（button 不可嵌套）
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => {
-                    onUserTabClick(tab.id)
-                    setTabListExpanded(false)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      onUserTabClick(tab.id)
-                      setTabListExpanded(false)
-                    }
-                  }}
-                  title={tab.url}
-                  style={tabBtn(tab.id === target)}
-                >
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {tab.title || tab.url || "about:blank"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="关闭标签页"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      closeTab(tab.id)
-                    }}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    style={{
-                      flex: "0 0 auto",
-                      width: 16,
-                      height: 16,
-                      lineHeight: "15px",
-                      textAlign: "center",
-                      borderRadius: 4,
-                      border: "none",
-                      background: "transparent",
-                      color: "inherit",
-                      cursor: "pointer",
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {tab.title || tab.url || "about:blank"}
+              </span>
               <button
                 type="button"
-                onClick={newTab}
-                title="新建标签页"
-                style={{ ...toolBtn, border: "none", width: "100%", height: 28, fontSize: 14 }}
+                aria-label="关闭标签页"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  closeTab(tab.id)
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  flex: "0 0 auto",
+                  width: 16,
+                  height: 16,
+                  lineHeight: "15px",
+                  textAlign: "center",
+                  borderRadius: 4,
+                  border: "none",
+                  background: "transparent",
+                  color: "inherit",
+                  cursor: "pointer",
+                }}
               >
-                + 新建标签页
+                ×
               </button>
             </div>
-          ) : null}
+          ))}
+          <button
+            type="button"
+            onClick={newTab}
+            title="新建标签页"
+            aria-label="新建标签页"
+            style={{ ...toolBtn, flex: "0 0 auto", width: 28, height: 28, padding: 0, fontSize: 15 }}
+          >
+            +
+          </button>
         </div>
         {/* 长期存在的模式切换按钮：Agent 模式(agent 正操作，面板跟着走) / 手动模式
             (用户已接管，面板不再被 agent 拽走)。两个模式都常驻显示，不是只在暂停时
@@ -845,12 +775,13 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             height: 26,
             padding: "0 10px",
             fontWeight: 500,
+            border: "1px solid hsl(var(--border))",
             ...(followPaused
               ? {}
               : {
-                  background: "hsl(var(--primary) / 0.12)",
-                  color: "hsl(var(--primary))",
-                  borderColor: "hsl(var(--primary) / 0.4)",
+                  background: "hsl(var(--muted))",
+                  color: "hsl(var(--foreground))",
+                  border: "1px solid hsl(var(--swf-border-strong))",
                 }),
           }}
         >
@@ -864,26 +795,30 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             alignItems: "center",
             gap: 6,
             flex: "0 0 auto",
+            // 和左边的模式按钮同高，两者共用一条中线
+            height: 26,
             fontSize: 12,
-            color: "var(--muted-foreground, #9aa4ae)",
+            // 这个 token 存的是裸 HSL 三元组，必须 hsl() 包一层才是合法颜色
+            color: "hsl(var(--muted-foreground))",
             whiteSpace: "nowrap",
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          <span
-            style={{
-              fontSize: 11,
-              padding: "1px 6px",
-              borderRadius: 4,
-              color: connected ? "#4ade80" : "#f87171",
-              border: `1px solid ${connected ? "#4ade8055" : "#f8717155"}`,
-            }}
-          >
-            {connected ? "已连接" : "未连接"}
-          </span>
+          {/* 连上是预期状态，不带信息量，所以不占位置；只有断开才出现。
+              用一个点而不是标签——它和右边的延迟、码率是同一类只读信息，
+              做成带边框的 tag 会看着像个能点的按钮。 */}
+          {connected ? null : (
+            <>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "hsl(var(--swf-danger))" }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
+                未连接
+              </span>
+              <span>·</span>
+            </>
+          )}
           {quality === "auto" && levelName ? (
             <>
-              <span style={{ color: "#58a6ff" }}>{levelName}</span>
+              <span>{levelName}</span>
               <span>·</span>
             </>
           ) : null}
@@ -964,8 +899,16 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
                 onClick={() => changeQuality(o.value)}
                 style={{
                   ...toolBtn,
-                  borderRadius: 0,
-                  ...(on ? { background: "#1f6feb", borderColor: "#1f6feb", color: "#fff", fontWeight: 700 } : {}),
+                  // 选中态用描边凸起而不是实心：规范要求一屏之内实心深色块最多一个，
+                  // 那一个已经给了「发布到应用市场」。
+                  ...(on
+                    ? {
+                        background: "hsl(var(--card))",
+                        border: "1px solid hsl(var(--swf-border-strong))",
+                        color: "hsl(var(--foreground))",
+                        fontWeight: 600,
+                      }
+                    : {}),
                 }}
               >
                 <span className="browser-mirror-quality-label" data-short-label={o.label.slice(0, 1)}>

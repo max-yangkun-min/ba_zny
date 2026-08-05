@@ -3487,3 +3487,15 @@
   src: url(/fonts/notosanssc-100.woff2) format('woff2');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
+
+/* ===== notoserifsc（软件工厂主标题专用子集） =====
+   只含「你想搭建什么？」那几个字形，2KB 出头。这不是完整字体，别拿去做正文——
+   任何没被子集覆盖的字都会退回 fallback，而且不报错。
+   由 scripts/build_serif_subset.py 生成，改标题文案必须重跑（有 --check 兜底）。 */
+@font-face {
+  font-family: 'Noto Serif SC Hero';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/notoserifsc-hero.woff2) format('woff2');
+}

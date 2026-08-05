@@ -138,7 +138,10 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   )
 
   return (
-    <div className="relative flex h-screen min-w-0 overflow-hidden bg-[hsl(var(--background))]">
+    <div
+      data-surface="factory"
+      className="relative flex h-screen min-w-0 overflow-hidden bg-[hsl(var(--background))]"
+    >
       {isMobile && mobileSessionLoading ? <MobileFactoryNavigationLoading /> : null}
       {!isCompactScreen && !isMobile ? factorySidebar : null}
 
@@ -186,13 +189,13 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               title="展开项目侧栏"
               aria-label="展开项目侧栏"
             >
-              <PanelLeft size={17} />
+              <PanelLeft size={18} />
             </button>
           ) : null}
           <div className="min-w-0 flex-1">
             <div className={`flex min-w-0 items-center ${isMobile ? "gap-1" : "gap-2"}`}>
               <span
-                className={`shrink-0 rounded-full bg-[#2f6df6]/10 font-semibold text-[#2f6df6] ${
+                className={`shrink-0 rounded-[6px] bg-muted font-semibold text-muted-foreground ${
                   isMobile ? "px-1.5 py-px text-[9px]" : "px-2 py-0.5 text-[11px]"
                 }`}
               >
@@ -211,7 +214,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               <button
                 type="button"
                 onClick={saveAsProject}
-                className="font-semibold text-[#2f6df6] hover:underline"
+                className="font-semibold text-foreground underline underline-offset-2 transition-colors duration-[120ms] ease-out hover:text-muted-foreground"
               >
                 现在保存
               </button>
@@ -223,7 +226,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
             className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
             title={showRightPanel ? "隐藏成果面板" : "显示成果面板"}
           >
-            {isMobile ? <Files size={15} /> : <PanelRight size={16} />}
+            {isMobile ? <Files size={16} /> : <PanelRight size={16} />}
           </button>
         </header>
 
@@ -238,6 +241,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               <CenterPanel
                 sessionId={sessionId}
                 chatClassNames={factoryChatClassNames(isMobile)}
+                chatTheme="factory"
               />
             </div>
           </Panel>

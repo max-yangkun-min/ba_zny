@@ -39,6 +39,7 @@ jobs:
               - 'host/**'
               - 'local_check.sh'
               - 'scripts/build_native_extensions.py'
+              - 'scripts/build_serif_subset.py'
               - 'scripts/check_test_shards.py'
               - 'scripts/check_native_extensions.sh'
               - 'scripts/compact_test_durations.py'
@@ -139,6 +140,7 @@ jobs:
       - name: Ruff lint
         run: |
           uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
+            scripts/build_serif_subset.py \
             scripts/check_test_shards.py scripts/compact_test_durations.py
 
       - name: Check test duration baseline
@@ -252,6 +254,15 @@ jobs:
 
       - name: Install Python dependencies for type generation
         run: uv sync --frozen
+
+      # 这一步必须留在 web 这条路径上。软件工厂主标题的衬线字体是按标题文案
+      # 子集化的，而改文案只动 AppDevPage.tsx——那只会命中 web 过滤器，不会触发
+      # validate-python。放在 Python 那边等于在最需要它的场景里不生效：文案改了、
+      # 字形没跟上，CI 全绿，上线后缺的字逐字退回 fallback 与衬线混排，不报错。
+      - name: Verify serif subset covers hero title
+        run: |
+          uv run --with "fonttools[woff]" --with brotli \
+            python scripts/build_serif_subset.py --check
 
       - name: Regenerate SDK types
         working-directory: web

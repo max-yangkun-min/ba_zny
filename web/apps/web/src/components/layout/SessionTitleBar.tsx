@@ -181,7 +181,7 @@ export function SessionTitleBar() {
               aria-label="编辑对话标题"
               title="编辑标题"
             >
-              <Pencil size={13} aria-hidden="true" />
+              <Pencil size={14} aria-hidden="true" />
             </button>
           ) : null}
         </div>

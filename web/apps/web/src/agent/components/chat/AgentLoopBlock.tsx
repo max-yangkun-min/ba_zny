@@ -11,6 +11,7 @@ import {
   ThinkingBadge,
 } from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { chatToneStyle, useChatTheme, type ChatTheme, type ChatTone } from "./chat-theme"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
@@ -169,7 +170,8 @@ export function AgentLoopBlock({
       : toolCall.status === "pending" || loopEntry?.info.status === "running"
         ? "running"
         : "done"
-  const cardStyles = getLoopCardStyles(status)
+  const chatTheme = useChatTheme()
+  const cardStyles = getLoopCardStyles(status, chatTheme)
   return (
     <div
       className={cn(
@@ -520,37 +522,26 @@ function ChildText({
   )
 }
 
-function getLoopCardStyles(status: LoopStatus) {
+function getLoopCardStyles(status: LoopStatus, theme: ChatTheme) {
+  const toneOf = (tone: ChatTone) => {
+    const style = chatToneStyle(theme, tone)
+    return { borderClass: style.border, headerClass: style.surface, iconClass: style.text }
+  }
+
   if (status === "running") {
-    return {
-      borderClass: "border-l-blue-500",
-      headerClass: "bg-blue-500/5",
-      iconClass: "text-blue-500",
-    }
+    return toneOf("running")
   }
 
   if (status === "awaiting_answer") {
-    return {
-      borderClass: "border-l-amber-500",
-      headerClass: "bg-amber-500/5",
-      iconClass: "text-amber-500",
-    }
+    return toneOf("warning")
   }
 
   if (status === "cancelled") {
-    return {
-      borderClass: "border-l-amber-500",
-      headerClass: "bg-amber-500/5",
-      iconClass: "text-amber-500",
-    }
+    return toneOf("warning")
   }
 
   if (status === "error") {
-    return {
-      borderClass: "border-l-red-500",
-      headerClass: "bg-red-500/5",
-      iconClass: "text-red-500",
-    }
+    return toneOf("danger")
   }
 
   return {

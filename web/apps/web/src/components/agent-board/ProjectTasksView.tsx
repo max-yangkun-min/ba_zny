@@ -42,9 +42,9 @@ export function ProjectTasksView({
               key={t.key}
               type="button"
               onClick={() => navigate(`/p/${projectId}/tasks/${t.key}`)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-bold transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[13px] font-semibold transition-colors ${
                 active
-                  ? "bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]"
+                  ? "bg-muted text-foreground"
                   : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
