@@ -1,4 +1,6 @@
 import { apiFetch, skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@/agent"
+import { SceneBrand } from "@/components/layout/SceneBrand"
+import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -338,7 +340,10 @@ export function SkillEditorLanding() {
   }
 
   return (
-    <div className="studio min-h-[calc(100vh-3.5rem)] bg-background text-foreground">
+    <div className="studio flex min-h-screen flex-col bg-background text-foreground">
+      <div className="flex h-14 shrink-0 items-center border-b border-border px-5">
+        <SceneBrand scene={SKILL_EDITOR_SCENE} />
+      </div>
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-6 py-8">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
           <div>

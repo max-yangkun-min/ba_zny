@@ -1,3 +1,4 @@
+import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { useConfigStore } from "@/stores/config-store"
 import { sessionsApi, useAuthStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
@@ -115,6 +116,7 @@ const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "Ag
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
 export function App() {
+  useSceneBranding()
   const configInitialized = useConfigStore((s) => s.initialized)
   const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
   const [bootstrapped, setBootstrapped] = useState(false)

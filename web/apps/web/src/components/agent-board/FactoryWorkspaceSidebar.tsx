@@ -1,5 +1,6 @@
 import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
+import { VersionBadge } from "@/components/layout/VersionBadge"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -569,12 +571,19 @@ export function FactoryWorkspaceSidebar({
           className="flex min-w-0 items-center gap-2 rounded-lg"
           title="软件工厂首页"
         >
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[#4385ff] to-[#1d5de0] text-white">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <polygon points="13,2 4,14 11,14 9,22 20,9 12,9" fill="currentColor" />
-            </svg>
-          </span>
-          {!collapsed ? <span className="truncate text-[15px] font-semibold">软件工厂</span> : null}
+          <img
+            src={SOFTWARE_FACTORY_SCENE.icon}
+            alt=""
+            className="block h-8 w-8 shrink-0 object-contain"
+          />
+          {!collapsed ? (
+            <span className="flex min-w-0 flex-col items-start">
+              <span className="max-w-full truncate text-[15px] font-semibold leading-tight">
+                {SOFTWARE_FACTORY_SCENE.title}
+              </span>
+              <VersionBadge className="mt-0.5" />
+            </span>
+          ) : null}
         </button>
         {!collapsed ? <div className="ml-auto" /> : null}
         {!collapsed ? (

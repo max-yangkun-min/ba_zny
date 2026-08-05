@@ -330,12 +330,13 @@ export function UnifiedSidebar({
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
-      <div className="flex items-start justify-between gap-2 px-1 pb-3">
-        <div className="flex min-w-0 flex-1 flex-col items-start">
-          <Link href="/chat" className="flex min-w-0 max-w-full items-center">
+      <div className="flex items-center justify-between gap-2 px-1 pb-3">
+        {/* 版本号跟在 Logo 右侧，别另起一行——单独一行会在 Logo 下方留一块空白 */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Link href="/chat" className="flex min-w-0 items-center">
             <BrandLogos variant="sidebar" />
           </Link>
-          <VersionBadge className="mt-1.5" />
+          <VersionBadge className="shrink-0" />
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           <button

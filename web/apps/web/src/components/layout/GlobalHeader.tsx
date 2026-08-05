@@ -5,13 +5,15 @@ import {
   useRuntimeFeaturesStore,
   useSessionStore,
 } from "@/agent"
+import { resolveAppScene } from "@/lib/app-scene"
 import { Lightbulb, Pencil } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { Link } from "wouter"
+import { Link, useLocation } from "wouter"
 import { getConnectionMeta } from "./connection-utils"
 import { HeaderActions } from "./HeaderActions"
+import { SceneBrand } from "./SceneBrand"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 import { VersionBadge } from "./VersionBadge"
 import { BrandLogos } from "./BrandLogos"
@@ -26,6 +28,8 @@ export function GlobalHeader() {
     activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
   )
   const queryClient = useQueryClient()
+  const [location] = useLocation()
+  const scene = resolveAppScene(location)
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const publicSharingEnabled = useRuntimeFeaturesStore(
@@ -147,13 +151,19 @@ export function GlobalHeader() {
     <>
       <header className="flex h-14 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
         <div className="flex items-center gap-2.5">
-          <Link
-            href="/chat"
-            className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
-          >
-            <BrandLogos />
-          </Link>
-          <VersionBadge />
+          {scene.id === "assistant" ? (
+            <>
+              <Link
+                href="/chat"
+                className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
+              >
+                <BrandLogos />
+              </Link>
+              <VersionBadge />
+            </>
+          ) : (
+            <SceneBrand scene={scene} />
+          )}
         </div>
 
         <div className="flex min-w-0 items-center gap-2 px-4">
