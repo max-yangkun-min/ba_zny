@@ -490,11 +490,19 @@ def create_app(
     register_handlers(sio)
     from .deps import get_session_runtime_index
 
-    get_engine().set_daemon_deps(
+    _engine_for_daemon = get_engine()
+    _engine_for_daemon.set_daemon_deps(
         daemon_registry=get_daemon_registry(),
         daemon_store=get_daemon_store(),
         session_runtime_index=get_session_runtime_index(),
     )
+    # 运行中安装/使用技能后，把会话 skill_root 同步到绑定的 daemon
+    if _engine_for_daemon.skill_use_service is not None:
+        from .routes._daemon_session_assets import sync_session_skills_to_daemon
+
+        _engine_for_daemon.skill_use_service.set_session_skill_sync(
+            lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
+        )
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"

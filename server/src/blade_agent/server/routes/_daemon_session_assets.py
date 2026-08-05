@@ -13,6 +13,7 @@ from blade_agent.host.sandbox.daemon_provider import daemon_native_path
 
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
+    _daemon_runtime,
     daemon_request,
 )
 from ._session_daemon_files import daemon_rpc_file_size_limit
@@ -75,6 +76,34 @@ async def _sync_directory(
                 "content_base64": base64.b64encode(content).decode("ascii"),
             },
         )
+
+
+async def sync_session_skills_to_daemon(engine: Any, session_id: str) -> None:
+    """把会话 skill_root 增量同步到绑定的 daemon（供 SkillUseService 安装/使用后调用）。
+
+    非 daemon 会话为无副作用空操作（沙盒沿用容器内同步）。目标路径与建会话时
+    ``materialize_daemon_session_assets`` 及 ``_session_skill_display_root`` 一致，
+    确保智能体本次就能读取服务端刚登记的技能。失败向上抛，由
+    ``SkillUseService._sync_materialized_skills`` 包成 ``SkillExecutionError``。
+    """
+    # 延迟导入，避免与 deps 的模块级循环
+    from ..deps import get_session_runtime_index
+
+    binding = get_session_runtime_index().get(session_id)
+    if binding is None or binding.runtime_type != "daemon" or not binding.daemon_id:
+        return
+    info = engine.session_manager.index.get(session_id)
+    user_id = getattr(info, "user_id", None)
+    if not user_id:
+        return
+    runtime = _daemon_runtime(user_id, binding.daemon_id)
+    await _sync_directory(
+        runtime,
+        engine.session_manager.sandbox_skill_root(session_id),
+        daemon_native_path(
+            runtime.home_path, ".blade", "runtime", session_id, "skills"
+        ),
+    )
 
 
 async def sync_daemon_session_skill(

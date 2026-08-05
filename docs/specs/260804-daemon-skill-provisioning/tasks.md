@@ -42,21 +42,21 @@
 
 ## PR 2：安装技能同步到 daemon（需求 3）
 
-- [ ] 8. 会话技能同步回调
+- [x] 8. 会话技能同步回调
   - `_sync_session_skills_to_daemon(session_id)`：非 daemon 空操作；daemon 用 `_daemon_runtime` + `_sync_directory` 把 `sandbox_skill_root(sid)` 推到 `<home>/.blade/runtime/<sid>/skills`
   - _需求：3.1, 3.2, 3.4_
 
-- [ ] 9. 接线 `set_session_skill_sync`
+- [x] 9. 接线 `set_session_skill_sync`
   - 在 `deps.py`（engine 构造 + `set_daemon_deps` 之后）调用 `engine.skill_use_service.set_session_skill_sync(_sync_session_skills_to_daemon)`
   - _需求：3.1_
 
-- [ ] 10. 同步单测
+- [x] 10. 同步单测
   - 沙盒会话空操作；daemon 会话调用 `_sync_directory` 到正确路径；失败抛 `SkillExecutionError`
   - _需求：3.2, 3.3, 3.4_
 
 ## 验证与收尾（两 PR 各自执行）
 
-- [ ] 11. 定向回归
+- [x] 11. 定向回归
   - `uv run ruff check`、相关 host/server 定向 pytest
   - 手工：连一个真实 daemon，确认 `<blade_home>/.agents/skills/` 落地、daemon 会话 `<available_skills>` 出现 builtin 且 Read 可读；运行中 `blade hub skill install` 后技能文件出现在会话目录
   - _需求：全部_
