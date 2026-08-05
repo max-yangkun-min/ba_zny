@@ -25,6 +25,7 @@ import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
 import { collectMemoryRefs } from "./memory-refs"
+import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
   extractToolFilePath,
   formatToolName,
@@ -505,12 +506,16 @@ function AssistantMessages({
   hideAskUserQuestions?: boolean
   customization?: ChatViewCustomization
 }) {
+  const latestReasoningIndex = isStreaming
+    ? findLatestReasoningMessageIndex(messages)
+    : -1
+
   return messages.map((message, index) =>
     isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
           const reasoning = message.reasoning
-          const hasReasoning = !!reasoning
+          const showReasoning = !!reasoning && (!isStreaming || index === latestReasoningIndex)
           const toolCalls = (message.tool_calls ?? []).filter(
             (toolCall) =>
               !isPlanUpdateTool(toolCall) &&
@@ -524,7 +529,7 @@ function AssistantMessages({
               key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
               className="flex flex-col gap-3"
             >
-              {hasReasoning && (
+              {showReasoning && (
                 <Reasoning isStreaming={isStreamingLastMessage}>
                   <ReasoningTrigger wordCount={reasoning.length} />
                   <ReasoningContent>{reasoning}</ReasoningContent>

@@ -31,7 +31,10 @@ function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStream
         className="inline-flex items-center gap-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
       >
         <Brain size={12} className="shrink-0" />
-        {isStreaming ? <Shimmer className="text-xs">正在思考...</Shimmer> : <span>思考过程</span>}
+        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>思考过程</span>}
+        <span className="text-[hsl(var(--muted-foreground))]/70">
+          · {new Intl.NumberFormat("zh-CN").format(reasoning.length)} 字
+        </span>
         <ChevronDown
           size={12}
           className={cn("shrink-0 transition-transform", open && "rotate-180")}
@@ -48,6 +51,13 @@ function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStream
 
 function getMessageText(message: ChatMessage): string {
   return getTextContent(normalizeMessageContent(message.content)).trim()
+}
+
+function findLatestReasoningMessageIndex(messages: readonly ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].reasoning) return index
+  }
+  return -1
 }
 
 /**
@@ -67,6 +77,9 @@ export function AssistantTurnBlock({
     (message) =>
       getMessageText(message) || message.reasoning || (message.tool_calls?.length ?? 0) > 0,
   )
+  const latestReasoningIndex = isStreaming
+    ? findLatestReasoningMessageIndex(messages)
+    : -1
 
   return (
     <div className="blade-chat-assistant-turn flex flex-col gap-3">
@@ -80,13 +93,15 @@ export function AssistantTurnBlock({
         const streamingThis = isStreaming && isLast
         const text = getMessageText(message)
         const toolCalls = message.tool_calls ?? []
+        const showReasoning =
+          !!message.reasoning && (!isStreaming || index === latestReasoningIndex)
 
         return (
           <div
             key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
             className="flex flex-col gap-3"
           >
-            {message.reasoning && (
+            {showReasoning && message.reasoning && (
               <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
             )}
             {text && (

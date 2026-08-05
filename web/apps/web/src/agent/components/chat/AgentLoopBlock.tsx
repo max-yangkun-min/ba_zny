@@ -16,6 +16,7 @@ import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
 import { formatToolName, getToolDisplayLabel, getToolOutputTag } from "./display-utils"
+import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 
 interface Props {
   toolCall: ToolCallInfo
@@ -170,6 +171,8 @@ export function AgentLoopBlock({
       : toolCall.status === "pending" || loopEntry?.info.status === "running"
         ? "running"
         : "done"
+  const latestReasoningIndex =
+    status === "running" ? findLatestReasoningMessageIndex(childMessages) : -1
   const chatTheme = useChatTheme()
   const cardStyles = getLoopCardStyles(status, chatTheme)
   return (
@@ -368,6 +371,7 @@ export function AgentLoopBlock({
                       message={message}
                       sessionId={sessionId}
                       isStreaming={message.status === "streaming"}
+                      showReasoning={status !== "running" || index === latestReasoningIndex}
                       hideAskUserQuestions={hideAskUserQuestions}
                     />
                   ) : message.role === "user" ? (
@@ -415,11 +419,13 @@ function ExpandedChildAssistantMessage({
   message,
   sessionId,
   isStreaming,
+  showReasoning,
   hideAskUserQuestions,
 }: {
   message: ChatMessage
   sessionId: string
   isStreaming: boolean
+  showReasoning: boolean
   hideAskUserQuestions: boolean
 }) {
   const text =
@@ -439,7 +445,7 @@ function ExpandedChildAssistantMessage({
 
   return (
     <div className="flex flex-col gap-2">
-      {message.reasoning && (
+      {showReasoning && message.reasoning && (
         <Reasoning isStreaming={isStreaming}>
           <ReasoningTrigger wordCount={message.reasoning.length} />
           <ReasoningContent>{message.reasoning}</ReasoningContent>
