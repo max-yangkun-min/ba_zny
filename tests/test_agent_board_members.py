@@ -80,7 +80,53 @@ def test_assignable_users_empty_when_unassigned_and_flag_off(
     assert resp.json() == []
 
 
-def test_project_members_and_visibility(tmp_path: Path) -> None:
+def test_member_writes_reject_users_outside_actor_org(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    for uid in ("alice", "bob", "carol"):
+        _ensure_user(uid)
+    get_user_db().set_org_ids(
+        {"alice": "pla", "bob": "pla", "carol": "other-army"}
+    )
+
+    created = client.post(
+        "/api/agent-board/projects",
+        headers=_auth("alice"),
+        json={
+            "name": "Org Project",
+            "description": "",
+            "workspace_path": "/root/org-project",
+            "create_mode": "blank",
+            "member_user_ids": ["bob", "carol"],
+        },
+    )
+    assert created.status_code == 200
+    project_id = created.json()["id"]
+    members = get_agent_board_store().list_members(project_id)
+    assert {member.user_id for member in members} == {"alice", "bob"}
+
+    rejected = client.post(
+        f"/api/agent-board/projects/{project_id}/members",
+        json={"user_id": "carol"},
+        headers=_auth("bob"),
+    )
+    assert rejected.status_code == 403
+    assert rejected.json()["detail"] == "只能添加同组织成员"
+
+    session_id = get_engine().create_session("pending org members", user_id="alice")
+    pending = client.post(
+        "/api/agent-board/projects/pending-members",
+        json={"session_id": session_id, "user_ids": ["bob", "carol"]},
+        headers=_auth("alice"),
+    )
+    assert pending.status_code == 200
+    assert get_agent_board_store().list_pending_members(session_id) == ["bob"]
+
+
+def test_project_members_and_visibility(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "true")
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
         _ensure_user(uid)
