@@ -68,6 +68,30 @@ def test_list_hub_templates_normalizes_blade_hub_templates_field(
     assert result.total == 1
 
 
+def test_get_hub_template_accepts_plain_string_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many manifests write usage_steps / outputs as bare strings; keep the detail."""
+    monkeypatch.setattr(
+        templates,
+        "_hub_get_json",
+        lambda path, params=None: {
+            "slug": "coa",
+            "title": "COA 翼级简报系统",
+            "category": {"id": "agent", "label": "含智能体"},
+            "usage_steps": ["启动隔离 MySQL", "启动 Brief API"],
+            "agents": ["COA 推演协作智能体"],
+            "outputs": ["COA 阶段简报"],
+        },
+    )
+
+    detail = templates.get_hub_template("coa")
+
+    assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
+    assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
+    assert [output.name for output in detail.outputs] == ["COA 阶段简报"]
+
+
 def test_app_dev_template_routes_proxy_list_and_download(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

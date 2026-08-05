@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from blade_agent.host.skills.registry_url import normalized_registry_url
 
@@ -62,13 +62,33 @@ class SoftwareFactoryTemplateMedia(BaseModel):
     screenshots: list[SoftwareFactoryTemplateScreenshot] = Field(default_factory=list)
 
 
-class SoftwareFactoryTemplateUsageStep(BaseModel):
+class _LiftStr(BaseModel):
+    """Accept a bare string where the manifest declares an object list.
+
+    Many template manifests write ``usage_steps`` / ``outputs`` as plain string
+    lists. Rejecting them would drop the whole detail payload, and the UI would
+    silently render as "no media at all".
+    """
+
+    LIFT_FIELD: ClassVar[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift(cls, value: object) -> object:
+        return {cls.LIFT_FIELD: value} if isinstance(value, str) else value
+
+
+class SoftwareFactoryTemplateUsageStep(_LiftStr):
+    LIFT_FIELD = "title"
+
     step: int = 0
     title: str = ""
     description: str | None = None
 
 
-class SoftwareFactoryTemplateAgent(BaseModel):
+class SoftwareFactoryTemplateAgent(_LiftStr):
+    LIFT_FIELD = "name"
+
     key: str | None = None
     name: str = ""
     role: str | None = None
@@ -76,7 +96,9 @@ class SoftwareFactoryTemplateAgent(BaseModel):
     default: bool = False
 
 
-class SoftwareFactoryTemplateOutput(BaseModel):
+class SoftwareFactoryTemplateOutput(_LiftStr):
+    LIFT_FIELD = "name"
+
     type: str | None = None
     name: str = ""
     description: str | None = None

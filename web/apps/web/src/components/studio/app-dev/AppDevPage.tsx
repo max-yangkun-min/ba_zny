@@ -35,12 +35,14 @@ import {
   FolderOpen,
   GitBranch,
   Home,
+  Image as ImageIcon,
   Info,
   Loader2,
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
   Pencil,
+  Play,
   Plus,
   Search,
   Pin,
@@ -2085,6 +2087,15 @@ function SoftwareFactoryTemplateNotFound({
   )
 }
 
+type TemplateMediaItem = {
+  kind: "video" | "image"
+  key: string
+  url: string
+  title?: string
+  description?: string
+  poster?: string
+}
+
 function SoftwareFactoryTemplateDetail({
   template,
   onBack,
@@ -2101,13 +2112,39 @@ function SoftwareFactoryTemplateDetail({
   })
   const detail = detailQuery.data
   const demoVideo = detail?.media.demo_video
-  const videoUrl = demoVideo?.path
-    ? appDevTemplatesApi.getMediaUrl(template.id, demoVideo.path)
-    : undefined
-  const posterUrl = demoVideo?.poster
-    ? appDevTemplatesApi.getMediaUrl(template.id, demoVideo.poster)
-    : template.coverUrl
-  const screenshots = detail?.media.screenshots.filter((screenshot) => screenshot.path) ?? []
+  // 演示视频是少数派——绝大多数模板只有封面和截图，所以预览区以图为主，视频只是排在
+  // 第一位的一项。全都没有时才显示占位。
+  const mediaItems = useMemo<TemplateMediaItem[]>(() => {
+    const items: TemplateMediaItem[] = []
+    const seen = new Set<string>()
+    const toUrl = (path: string) => appDevTemplatesApi.getMediaUrl(template.id, path)
+    const pushImage = (path: string | null | undefined, title?: string | null) => {
+      if (!path || seen.has(path)) return
+      seen.add(path)
+      items.push({ kind: "image", key: path, url: toUrl(path), title: title ?? undefined })
+    }
+    if (demoVideo?.path) {
+      items.push({
+        kind: "video",
+        key: demoVideo.path,
+        url: toUrl(demoVideo.path),
+        title: demoVideo.title ?? undefined,
+        description: demoVideo.description ?? undefined,
+        poster: demoVideo.poster ? toUrl(demoVideo.poster) : template.coverUrl,
+      })
+    }
+    pushImage(detail?.media.cover?.path, detail?.media.cover?.alt)
+    for (const screenshot of detail?.media.screenshots ?? []) {
+      pushImage(screenshot.path, screenshot.title)
+    }
+    // 详情接口失败时仍能显示列表页那张封面，而不是空白预览区。
+    if (items.length === 0 && template.coverUrl) {
+      items.push({ kind: "image", key: "summary-cover", url: template.coverUrl })
+    }
+    return items
+  }, [demoVideo, detail, template.coverUrl, template.id])
+  const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null)
+  const activeMedia = mediaItems.find((item) => item.key === activeMediaKey) ?? mediaItems[0]
   const included = detail?.included.length ? detail.included : template.included
   const usageSteps = detail?.usage_steps.length
     ? detail.usage_steps
@@ -2155,25 +2192,33 @@ function SoftwareFactoryTemplateDetail({
 
         <div className="mt-6 flex flex-wrap items-stretch gap-6">
           <div className="min-w-[340px] flex-1">
-            {videoUrl ? (
-              <div className="overflow-hidden rounded-2xl border border-border bg-black shadow-sm">
-                <video
-                  className="aspect-video w-full bg-black object-contain"
-                  autoPlay
-                  muted
-                  playsInline
-                  controls
-                  preload="metadata"
-                  poster={posterUrl}
-                  src={videoUrl}
-                >
-                  <track kind="captions" />
-                </video>
-                {demoVideo?.title || demoVideo?.description ? (
-                  <div className="border-t border-white/10 bg-card px-4 py-3">
-                    {demoVideo.title ? <p className="text-sm font-semibold text-foreground">{demoVideo.title}</p> : null}
-                    {demoVideo.description ? (
-                      <p className="mt-1 text-xs leading-5 text-muted-foreground">{demoVideo.description}</p>
+            {activeMedia ? (
+              <div className="overflow-hidden rounded-2xl border border-border bg-muted/40 shadow-sm">
+                {activeMedia.kind === "video" ? (
+                  <video
+                    className="aspect-video w-full bg-black object-contain"
+                    autoPlay
+                    muted
+                    playsInline
+                    controls
+                    preload="metadata"
+                    poster={activeMedia.poster}
+                    src={activeMedia.url}
+                  >
+                    <track kind="captions" />
+                  </video>
+                ) : (
+                  <img
+                    src={activeMedia.url}
+                    alt={activeMedia.title ?? `${template.title}预览图`}
+                    className="aspect-video w-full bg-muted/40 object-contain"
+                  />
+                )}
+                {activeMedia.title || activeMedia.description ? (
+                  <div className="border-t border-border bg-card px-4 py-3">
+                    {activeMedia.title ? <p className="text-sm font-semibold text-foreground">{activeMedia.title}</p> : null}
+                    {activeMedia.description ? (
+                      <p className="mt-1 text-xs leading-5 text-muted-foreground">{activeMedia.description}</p>
                     ) : null}
                   </div>
                 ) : null}
@@ -2181,33 +2226,45 @@ function SoftwareFactoryTemplateDetail({
             ) : (
               <div className="flex aspect-video flex-col items-center justify-center gap-3.5 overflow-hidden rounded-2xl border-[1.5px] border-dashed border-[#c8ceda] bg-[repeating-linear-gradient(135deg,#f1f2f5,#f1f2f5_11px,transparent_11px,transparent_22px),#ffffff] shadow-sm dark:border-[#343946] dark:bg-[repeating-linear-gradient(135deg,#1c1e24,#1c1e24_11px,transparent_11px,transparent_22px),#141519]">
                 <span className="grid h-[58px] w-[58px] place-items-center rounded-full border border-border bg-card text-[#2f6df6] shadow-sm">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 5v14l11-7L8 5z" fill="currentColor" /></svg>
+                  <ImageIcon size={22} />
                 </span>
                 <div className="text-center">
-                  <p className="font-mono text-[13px] font-semibold tracking-[0.04em] text-muted-foreground">{detailQuery.isLoading ? "正在加载演示素材" : "暂无演示视频"}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{detailQuery.isLoading ? "请稍候" : "该模板还没有上传视频"}</p>
+                  <p className="font-mono text-[13px] font-semibold tracking-[0.04em] text-muted-foreground">{detailQuery.isLoading ? "正在加载预览素材" : "暂无预览图"}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{detailQuery.isLoading ? "请稍候" : "该模板还没有上传截图"}</p>
                 </div>
               </div>
             )}
-            {screenshots.length > 0 ? (
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {screenshots.map((screenshot) => {
-                  const screenshotPath = screenshot.path ?? ""
-                  const screenshotUrl = appDevTemplatesApi.getMediaUrl(template.id, screenshotPath)
+            {mediaItems.length > 1 ? (
+              <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4">
+                {mediaItems.map((item) => {
+                  const selected = item.key === activeMedia?.key
                   return (
-                    <figure key={screenshotPath} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-                      <img
-                        src={screenshotUrl}
-                        alt={screenshot.title ?? `${template.title}截图`}
-                        loading="lazy"
-                        className="h-24 w-full object-cover"
-                      />
-                      {screenshot.title ? (
-                        <figcaption className="px-2.5 py-2 text-center text-[11px] font-medium text-muted-foreground">
-                          {screenshot.title}
-                        </figcaption>
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setActiveMediaKey(item.key)}
+                      title={item.title}
+                      aria-current={selected}
+                      className={`overflow-hidden rounded-xl border bg-card text-left shadow-sm ${selected ? "border-[#2f6df6] ring-1 ring-[#2f6df6]" : "border-border hover:border-input"}`}
+                    >
+                      {item.kind === "video" ? (
+                        <span className="grid h-16 w-full place-items-center bg-black text-white">
+                          <Play size={18} />
+                        </span>
+                      ) : (
+                        <img
+                          src={item.url}
+                          alt={item.title ?? `${template.title}截图`}
+                          loading="lazy"
+                          className="h-16 w-full object-cover object-top"
+                        />
+                      )}
+                      {item.title ? (
+                        <span className="block truncate px-2 py-1.5 text-center text-[11px] font-medium text-muted-foreground">
+                          {item.title}
+                        </span>
                       ) : null}
-                    </figure>
+                    </button>
                   )
                 })}
               </div>
@@ -2222,13 +2279,6 @@ function SoftwareFactoryTemplateDetail({
                 className="inline-flex h-11 w-full items-center justify-center rounded-[11px] bg-[#2f6df6] text-[14.5px] font-semibold text-white hover:bg-[#245ee4]"
               >
                 用此模板创建
-              </button>
-              <button
-                type="button"
-                onClick={() => toast.info(videoUrl ? "演示视频已在左侧展示" : "该模板还没有上传视频")}
-                className="mt-2.5 inline-flex h-[42px] w-full items-center justify-center rounded-[11px] border border-border bg-card text-sm font-semibold text-foreground hover:border-input"
-              >
-                先预览效果
               </button>
               <div className="mt-[18px] space-y-3 border-t border-border pt-[18px] text-[13px]">
                 <TemplateInfoRow label="类型" value={detail?.category.label ?? template.catLabel} />
@@ -2748,7 +2798,8 @@ function TemplateIllustration({ template }: { template: FactoryTemplate }) {
   return (
     <div className="factory-template-illustration relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted/70">
       {template.coverUrl ? (
-        <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover" />
+        // 截图顶部（应用名、导航、首屏）信息量最大，底部多是空白表格行——从顶部对齐裁剪。
+        <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover object-top" />
       ) : null}
       <div className="absolute inset-0 bg-gradient-to-br from-white/35 via-transparent to-black/10 dark:from-black/10 dark:to-black/30" />
       {template.coverUrl ? null : <TemplatePreview kind={kind} accent={accent} />}
