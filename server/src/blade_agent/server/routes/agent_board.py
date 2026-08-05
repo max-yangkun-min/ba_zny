@@ -634,6 +634,7 @@ class CreateProjectRequest(BaseModel):
     description: str = ""
     create_mode: str  # "blank" | "local"
     source_path: str = ""  # local 模式的一次性复制来源
+    import_uploaded_folder: bool = False
     model: str = ""
     enable_thinking: bool | None = None
     member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
@@ -889,6 +890,9 @@ async def create_project(
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
             source_path=str(form.get("source_path") or ""),
+            import_uploaded_folder=(
+                str(form.get("import_uploaded_folder") or "").lower() == "true"
+            ),
             model=str(form.get("model") or ""),
             enable_thinking=str(form.get("enable_thinking") or "").lower() == "true"
             if form.get("enable_thinking") is not None
@@ -1108,6 +1112,11 @@ async def create_project(
             model=selected_model,
             enable_thinking=req.enable_thinking,
             runtime=runtime,
+            origin=(
+                ProjectBootstrapOrigin.UPLOAD
+                if req.import_uploaded_folder and uploaded_files
+                else ProjectBootstrapOrigin.NEW
+            ),
             template_name=req.template_name,
             original_requirement=req.original_requirement,
         )

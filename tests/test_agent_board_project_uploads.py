@@ -20,6 +20,7 @@ from blade_agent.server.routes._agent_board_uploads import (
     MAX_PROJECT_UPLOAD_FILES,
     write_project_uploads,
 )
+from blade_agent.server.routes._agent_board_messages import ProjectBootstrapOrigin
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 from auth_test_utils import get_current_auth_harness
 
@@ -224,6 +225,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
 ) -> None:
     client = _make_client(tmp_path)
     bootstrap_uploads: list[str] = []
+    bootstrap_origins: list[ProjectBootstrapOrigin] = []
 
     async def fake_start_bootstrap(
         _project: AgentBoardProject,
@@ -233,6 +235,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
         model: str | None = None,
         enable_thinking: bool | None = None,
         runtime: object | None = None,
+        origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
         template_name: str = "",
         original_requirement: str = "",
     ) -> str:
@@ -245,6 +248,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
             original_requirement,
         )
         bootstrap_uploads.extend(uploaded_files or [])
+        bootstrap_origins.append(origin)
         return "bootstrap-session"
 
     monkeypatch.setattr(
@@ -275,8 +279,36 @@ def test_create_project_route_keeps_uploaded_relative_path(
         user_home / relative_root / "docs" / "需求说明.md"
     ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
+    assert bootstrap_origins == [ProjectBootstrapOrigin.NEW]
     assert response.json()["name"] == "未命名"
     assert response.json()["workspace_path"] == "/root/projects/project-internal-id"
+
+
+def test_create_project_route_marks_uploaded_folder_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    bootstrap_origins: list[ProjectBootstrapOrigin] = []
+
+    async def fake_start(*_args, **kwargs) -> str:
+        bootstrap_origins.append(kwargs["origin"])
+        return "bootstrap-session"
+
+    monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fake_start)
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "description": "",
+            "create_mode": "blank",
+            "import_uploaded_folder": "true",
+        },
+        files={"files": ("src/main.ts", b"export {}", "text/typescript")},
+    )
+
+    assert response.status_code == 200
+    assert bootstrap_origins == [ProjectBootstrapOrigin.UPLOAD]
 
 
 def test_create_project_route_passes_template_context_to_bootstrap(

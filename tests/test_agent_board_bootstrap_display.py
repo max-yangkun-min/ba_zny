@@ -133,6 +133,26 @@ def test_local_import_bootstrap_reports_opened_folder() -> None:
     )
 
 
+def test_uploaded_folder_bootstrap_treats_files_as_existing_project() -> None:
+    project = _project(description="")
+
+    message = build_project_initial_message(
+        project,
+        uploaded_files=["src/main.ts", "package.json"],
+        origin=ProjectBootstrapOrigin.UPLOAD,
+    )
+
+    assert message == (
+        "本地项目文件夹已上传完成\n\n"
+        f"工作目录：{project.workspace_path}\n"
+        "请先查看工作区中的现有代码，并在此基础上继续开发。\n\n"
+        "已上传的项目文件：\n"
+        "- ./src/main.ts\n"
+        "- ./package.json"
+    )
+    assert "已上传资料" not in message
+
+
 def test_import_messages_include_project_description() -> None:
     project = _project(description="修复登录页并运行回归测试")
 

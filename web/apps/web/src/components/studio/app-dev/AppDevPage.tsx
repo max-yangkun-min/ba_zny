@@ -51,7 +51,12 @@ import {
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { MemberPicker } from "./MemberPicker"
 import { useAuthStore } from "@/agent/stores/auth-store"
-import { WorkspaceImportDialog } from "./WorkspaceImportDialog"
+import { WorkspaceImportDialog, type WorkspaceImportMode } from "./WorkspaceImportDialog"
+import {
+  formatProjectUploadSize,
+  MAX_PROJECT_UPLOAD_FILES,
+  MAX_PROJECT_UPLOAD_FILE_SIZE,
+} from "./project-upload"
 import {
   isHiddenProjectHistoryTurn,
   isSystemGeneratedPrompt,
@@ -64,8 +69,6 @@ import { useLocation, useRoute, useSearch } from "wouter"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
-const MAX_PROJECT_UPLOAD_FILES = 1000
-const MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
 
 interface AppDevProject {
   id: number
@@ -362,12 +365,6 @@ function formatRelativeTime(value: string | null | undefined) {
   return `${Math.round(diff / (30 * day))} 个月前`
 }
 
-function formatFileSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 function getFilePath(file: File) {
   return file.webkitRelativePath || file.name
 }
@@ -380,7 +377,7 @@ function validateProjectUploadFiles(files: File[]) {
   if (oversized.length > 0) {
     const visible = oversized
       .slice(0, 3)
-      .map((file) => `${getFilePath(file)}（${formatFileSize(file.size)}）`)
+      .map((file) => `${getFilePath(file)}（${formatProjectUploadSize(file.size)}）`)
       .join("、")
     const suffix = oversized.length > 3 ? ` 等 ${oversized.length} 个文件` : ""
     return `单文件最大 500 MB，${visible}${suffix} 已超限`
@@ -1609,7 +1606,7 @@ function SoftwareFactoryTemplateCenter({
   const [, navigate] = useLocation()
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
-  const [workspaceImportMode, setWorkspaceImportMode] = useState<"local" | "git" | null>(null)
+  const [workspaceImportMode, setWorkspaceImportMode] = useState<WorkspaceImportMode | null>(null)
   const preparedTargetRef = useRef<{
     sessionId: string
   } | null>(null)
@@ -1740,7 +1737,7 @@ function SoftwareFactoryTemplateCenter({
             type="button"
             onClick={() => {
               trackEvent("factory_work_started", { source: "folder" })
-              setWorkspaceImportMode("local")
+              setWorkspaceImportMode("cloud")
             }}
             className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#2f6df6]/25 bg-[#eaf1ff] px-3 text-[13px] font-semibold text-[#2f6df6] transition hover:-translate-y-0.5 hover:shadow-md dark:bg-[#16233d] dark:text-[#7da2ff] sm:px-4 sm:text-sm"
           >
@@ -3126,7 +3123,9 @@ function CreateProjectDialog({
               <div className="mt-3 grid max-h-40 gap-2 overflow-y-auto">
                 <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
                   已选择 {uploadedFiles.length} 个文件 · 合计{" "}
-                  {formatFileSize(uploadedFiles.reduce((sum, file) => sum + file.size, 0))}
+                  {formatProjectUploadSize(
+                    uploadedFiles.reduce((sum, file) => sum + file.size, 0),
+                  )}
                 </div>
                 {uploadedEntries.map((entry) => (
                   <div
@@ -3145,7 +3144,7 @@ function CreateProjectDialog({
                         <div className="truncate text-sm font-medium text-foreground">{entry.name}</div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
                           {entry.type === "folder" ? `保留目录结构 · ${entry.fileCount} 个文件` : "单文件"} ·{" "}
-                          {formatFileSize(entry.size)}
+                          {formatProjectUploadSize(entry.size)}
                         </div>
                       </div>
                     </div>

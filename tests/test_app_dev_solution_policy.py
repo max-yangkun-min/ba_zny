@@ -8,6 +8,9 @@ import yaml
 
 APP_DEV = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
 APP_DEV_PAGE = Path("web/apps/web/src/components/studio/app-dev/AppDevPage.tsx")
+WORKSPACE_IMPORT_DIALOG = Path(
+    "web/apps/web/src/components/studio/app-dev/WorkspaceImportDialog.tsx"
+)
 CLI_COMMANDS = Path("cli/internal/cmd")
 SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
 
@@ -232,12 +235,16 @@ def test_app_dev_role_requires_explicit_stable_port_acquisition() -> None:
 
 def test_factory_entry_exposes_three_business_sources() -> None:
     page = APP_DEV_PAGE.read_text(encoding="utf-8")
+    import_dialog = WORKSPACE_IMPORT_DIALOG.read_text(encoding="utf-8")
 
     assert 'inputLabel="描述你想要的软件"' in page
     assert "从文件夹创建" in page
     assert "从 Git 地址创建" in page
-    assert 'setWorkspaceImportMode("local")' in page
+    assert 'setWorkspaceImportMode("cloud")' in page
     assert 'setWorkspaceImportMode("git")' in page
+    assert "选择云电脑文件夹" in import_dialog
+    assert "上传本地文件夹" in import_dialog
+    assert "从 Git 地址导入" in import_dialog
 
 
 def test_product_design_and_functional_test_keep_their_stage_boundaries() -> None:

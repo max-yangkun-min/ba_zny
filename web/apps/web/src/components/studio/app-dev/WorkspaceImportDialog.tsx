@@ -1,7 +1,16 @@
 import { apiFetchResponse } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronRight, Folder, GitBranch, Loader2, X } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { ChevronRight, Folder, FolderOpen, GitBranch, Loader2, Upload, X } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  folderUploadPath,
+  formatProjectUploadSize,
+  isReservedFolderUploadPath,
+  MAX_PROJECT_UPLOAD_FILES,
+  MAX_PROJECT_UPLOAD_FILE_SIZE,
+} from "./project-upload"
+
+export type WorkspaceImportMode = "cloud" | "upload" | "git"
 
 interface DirectoryEntry {
   name: string
@@ -87,22 +96,24 @@ export function resolveBrowseRoot(browseRoots: string[], currentRoot: string): s
 }
 
 export function WorkspaceImportDialog({
-  initialMode = "local",
+  initialMode = "cloud",
   compact = false,
   onClose,
   onImported,
 }: {
-  initialMode?: "local" | "git"
+  initialMode?: WorkspaceImportMode
   compact?: boolean
   onClose: () => void
   onImported: (project: ImportedWorkspaceProject) => void | Promise<void>
 }) {
-  const [mode, setMode] = useState<"local" | "git">(initialMode)
+  const [mode, setMode] = useState<WorkspaceImportMode>(initialMode)
   const [browseRoot, setBrowseRoot] = useState("")
   const [browsePath, setBrowsePath] = useState("")
   const [repoUrl, setRepoUrl] = useState("")
+  const [folderFiles, setFolderFiles] = useState<File[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
+  const folderInputRef = useRef<HTMLInputElement>(null)
   const runtime = useQuery({
     queryKey: ["factory-workspace-runtime"],
     queryFn: async () => {
@@ -110,6 +121,7 @@ export function WorkspaceImportDialog({
       if (!response.ok) throw new Error("无法读取当前工作环境")
       return (await response.json()) as WorkspaceRuntime
     },
+    enabled: mode !== "upload",
   })
   useEffect(() => {
     const nextRoot = resolveBrowseRoot(runtime.data?.browse_roots ?? [], browseRoot)
@@ -121,7 +133,7 @@ export function WorkspaceImportDialog({
   const directories = useQuery({
     queryKey: ["factory-import-directories", browsePath],
     queryFn: () => listDirectories(browsePath),
-    enabled: Boolean(browsePath),
+    enabled: mode !== "upload" && Boolean(browsePath),
   })
   const segments = useMemo(
     () => runtimePathSegments(browseRoot || runtime.data?.home_path || "", browsePath),
@@ -132,21 +144,65 @@ export function WorkspaceImportDialog({
   const cloneFolder = repositoryFolder(repoUrl)
   const cloneTarget =
     cloneFolder && browsePath ? joinRuntimePath(browsePath, cloneFolder) : ""
+  const uploadEntries = useMemo(
+    () =>
+      folderFiles
+        .map((file) => ({
+          file,
+          path: folderUploadPath(file.webkitRelativePath, file.name),
+        }))
+        .filter((entry) => entry.path && !isReservedFolderUploadPath(entry.path)),
+    [folderFiles],
+  )
+  const skippedUploadCount = folderFiles.length - uploadEntries.length
+  const uploadFolderName = folderFiles[0]?.webkitRelativePath.split(/[\\/]/, 1)[0] ?? ""
+  const uploadSize = uploadEntries.reduce((total, entry) => total + entry.file.size, 0)
+  const oversizedUpload = uploadEntries.find(
+    (entry) => entry.file.size > MAX_PROJECT_UPLOAD_FILE_SIZE,
+  )
+  const uploadValidationError =
+    uploadEntries.length > MAX_PROJECT_UPLOAD_FILES
+      ? `此文件夹包含 ${uploadEntries.length} 个文件，最多可上传 ${MAX_PROJECT_UPLOAD_FILES} 个`
+      : oversizedUpload
+        ? `${oversizedUpload.path} 超过 500 MB 单文件限制`
+        : folderFiles.length > 0 && uploadEntries.length === 0
+          ? "此文件夹没有可上传的文件"
+          : ""
+
+  const selectMode = (nextMode: WorkspaceImportMode) => {
+    setMode(nextMode)
+    setError("")
+  }
 
   const submit = async () => {
     setSubmitting(true)
     setError("")
     try {
-      const path = mode === "local" ? "/projects/import-local" : "/projects/import-git"
-      const body =
-        mode === "local"
-          ? { workspace_path: browsePath }
-          : { repo_url: repoUrl.trim(), parent_path: browsePath }
-      const response = await apiFetchResponse(`/api/agent-board${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      })
+      let response: Response
+      if (mode === "upload") {
+        const formData = new FormData()
+        formData.append("description", "")
+        formData.append("create_mode", "blank")
+        formData.append("import_uploaded_folder", "true")
+        for (const entry of uploadEntries) {
+          formData.append("files", entry.file, entry.path)
+        }
+        response = await apiFetchResponse("/api/agent-board/projects", {
+          method: "POST",
+          body: formData,
+        })
+      } else {
+        const path = mode === "cloud" ? "/projects/import-local" : "/projects/import-git"
+        const body =
+          mode === "cloud"
+            ? { workspace_path: browsePath }
+            : { repo_url: repoUrl.trim(), parent_path: browsePath }
+        response = await apiFetchResponse(`/api/agent-board${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      }
       const result = await response.json().catch(() => null)
       if (!response.ok) throw new Error(result?.detail ?? "导入失败")
       await onImported(result as ImportedWorkspaceProject)
@@ -180,22 +236,30 @@ export function WorkspaceImportDialog({
         </button>
         <h2 className="text-xl font-bold text-foreground">导入已有项目</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          选择一个现有文件夹，或把 Git 项目克隆到指定文件夹。
+          选择云电脑中的文件夹、上传当前设备中的文件夹，或从 Git 地址导入。
         </p>
 
-        <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-muted p-1">
+        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl bg-muted p-1">
           <button
             type="button"
-            className={`rounded-lg px-3 py-2 text-sm font-semibold ${mode === "local" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
-            onClick={() => setMode("local")}
+            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "cloud" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            onClick={() => selectMode("cloud")}
           >
-            <Folder className="mr-2 inline" size={16} />
-            选择本地文件夹
+            <FolderOpen className="mr-2 inline" size={16} />
+            选择云电脑文件夹
           </button>
           <button
             type="button"
-            className={`rounded-lg px-3 py-2 text-sm font-semibold ${mode === "git" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
-            onClick={() => setMode("git")}
+            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "upload" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            onClick={() => selectMode("upload")}
+          >
+            <Upload className="mr-2 inline" size={16} />
+            上传本地文件夹
+          </button>
+          <button
+            type="button"
+            className={`rounded-lg px-2 py-2 text-sm font-semibold ${mode === "git" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+            onClick={() => selectMode("git")}
           >
             <GitBranch className="mr-2 inline" size={16} />
             从 Git 地址导入
@@ -214,6 +278,55 @@ export function WorkspaceImportDialog({
           </label>
         ) : null}
 
+        {mode === "upload" ? (
+          <div className="mt-5">
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              // @ts-expect-error -- webkitdirectory is supported by the Chromium deployment target.
+              webkitdirectory=""
+              onChange={(event) => {
+                setFolderFiles(Array.from(event.target.files ?? []))
+                setError("")
+                event.target.value = ""
+              }}
+            />
+            <button
+              type="button"
+              className="flex h-[210px] w-full flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background px-6 text-center transition hover:border-primary hover:bg-muted/40"
+              onClick={() => folderInputRef.current?.click()}
+            >
+              <span className="grid h-11 w-11 place-items-center rounded-xl bg-primary/10 text-primary">
+                <Upload size={22} />
+              </span>
+              {folderFiles.length > 0 ? (
+                <>
+                  <span className="mt-3 max-w-full truncate text-sm font-semibold text-foreground">
+                    {uploadFolderName || "已选择文件夹"}
+                  </span>
+                  <span className="mt-1 text-xs text-muted-foreground">
+                    {uploadEntries.length} 个文件，共 {formatProjectUploadSize(uploadSize)} ·
+                    点击重新选择
+                  </span>
+                  {skippedUploadCount > 0 ? (
+                    <span className="mt-1 text-xs text-muted-foreground">
+                      已忽略 {skippedUploadCount} 个平台保留目录中的文件
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span className="mt-3 text-sm font-semibold text-foreground">选择本地文件夹</span>
+                  <span className="mt-1 text-xs text-muted-foreground">
+                    文件会上传到云电脑并作为新项目打开
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
         <div className="mt-5 overflow-hidden rounded-xl border border-border bg-background">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
             {browseRoots.length > 1 ? (
@@ -287,13 +400,19 @@ export function WorkspaceImportDialog({
             )}
           </div>
         </div>
+        )}
 
         <div className="mt-3 rounded-xl bg-blue-500/10 px-3 py-2 text-sm text-blue-700 dark:text-blue-300">
-          {mode === "local"
+          {mode === "cloud"
             ? `将直接在 ${browsePath} 中工作`
-            : cloneTarget
-              ? `会自动克隆到 ${cloneTarget}`
-              : "填写 Git 地址后会显示最终项目路径"}
+            : mode === "upload"
+              ? uploadValidationError ||
+                (uploadEntries.length > 0
+                  ? "会上传文件夹内容，并在云电脑中创建新项目"
+                  : "请选择需要上传的本地文件夹")
+              : cloneTarget
+                ? `会自动克隆到 ${cloneTarget}`
+                : "填写 Git 地址后会显示最终项目路径"}
         </div>
         {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
 
@@ -312,14 +431,13 @@ export function WorkspaceImportDialog({
             onClick={() => void submit()}
             disabled={
               submitting ||
-              !browsePath ||
-              runtime.isError ||
-              directories.isError ||
+              (mode !== "upload" && (!browsePath || runtime.isError || directories.isError)) ||
+              (mode === "upload" && (!uploadEntries.length || Boolean(uploadValidationError))) ||
               (mode === "git" && !cloneFolder)
             }
           >
             {submitting ? <Loader2 className="animate-spin" size={16} /> : null}
-            {mode === "local" ? "使用此文件夹" : "开始导入"}
+            {mode === "cloud" ? "使用此文件夹" : mode === "upload" ? "上传并导入" : "开始导入"}
           </button>
         </div>
       </div>

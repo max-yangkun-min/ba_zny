@@ -11,6 +11,7 @@ from ._git_url import display_git_url
 class ProjectBootstrapOrigin(StrEnum):
     NEW = "new"
     LOCAL = "local"
+    UPLOAD = "upload"
     GIT = "git"
 
 
@@ -55,12 +56,23 @@ def build_project_initial_message(
             "已打开本地项目文件夹",
             f"工作目录：{project.workspace_path}",
         ]
+    elif origin == ProjectBootstrapOrigin.UPLOAD:
+        parts = [
+            "本地项目文件夹已上传完成",
+            f"工作目录：{project.workspace_path}\n"
+            "请先查看工作区中的现有代码，并在此基础上继续开发。",
+        ]
     else:
         parts = [description or project.name.strip()]
     if not template_name and origin != ProjectBootstrapOrigin.NEW and description:
         parts.append(description)
     if formatted_uploads:
-        parts.append(f"已上传资料：\n{formatted_uploads}")
+        label = (
+            "已上传的项目文件"
+            if origin == ProjectBootstrapOrigin.UPLOAD
+            else "已上传资料"
+        )
+        parts.append(f"{label}：\n{formatted_uploads}")
     if has_include and not template_name:
         parts.append("已导入项目文件")
     return "\n\n".join(part for part in parts if part)
