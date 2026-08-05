@@ -1,0 +1,90 @@
+"""daemon builtin 技能：内容指纹稳定性 + 提示词注入路径改写。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from blade_agent.host._engine_helpers import directory_content_fingerprint
+from blade_agent.host.engine import Engine
+from blade_agent.host.skills.registry import SkillMeta
+
+
+def _write_builtin(root: Path, name: str, body: str) -> None:
+    skill_dir = root / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
+
+
+def test_fingerprint_stable_and_content_sensitive(tmp_path: Path) -> None:
+    root = tmp_path / "builtin"
+    _write_builtin(root, "mcp2cli", "hello")
+    first = directory_content_fingerprint(root)
+    # 重复计算稳定
+    assert first == directory_content_fingerprint(root)
+    # 改一个字节即变
+    _write_builtin(root, "mcp2cli", "hellp")
+    assert directory_content_fingerprint(root) != first
+
+
+def test_fingerprint_missing_dir(tmp_path: Path) -> None:
+    # 目录不存在时不抛异常，返回空目录指纹
+    assert directory_content_fingerprint(tmp_path / "nope")
+
+
+class _EngineStub:
+    """只挂载 _prompt_builtin_skills_for_session 依赖的最小属性，复用真实方法。"""
+
+    _prompt_builtin_skills_for_session = (
+        Engine._prompt_builtin_skills_for_session
+    )
+    _daemon_blade_home = Engine._daemon_blade_home
+
+
+def _make_stub(*, runtime_type: str, blade_home: str | None) -> _EngineStub:
+    stub = _EngineStub()
+    stub._builtin_skills = [
+        SkillMeta(
+            skill_id="mcp2cli",
+            dir_name="mcp2cli",
+            md_path="/root/.agents/skills/mcp2cli/SKILL.md",
+            source_kind="container",
+        )
+    ]
+    binding = SimpleNamespace(runtime_type=runtime_type, daemon_id="dmi_x")
+    stub._session_runtime_index = SimpleNamespace(get=lambda _sid: binding)
+    connection = (
+        SimpleNamespace(blade_home=blade_home) if blade_home is not None else None
+    )
+    stub._daemon_registry = SimpleNamespace(get=lambda _did: connection)
+    return stub
+
+
+def test_sandbox_session_keeps_container_path() -> None:
+    stub = _make_stub(runtime_type="sandbox", blade_home=None)
+    metas = stub._prompt_builtin_skills_for_session("s1")
+    assert [m.md_path for m in metas] == ["/root/.agents/skills/mcp2cli/SKILL.md"]
+
+
+def test_daemon_session_rewrites_to_blade_home_path() -> None:
+    stub = _make_stub(runtime_type="daemon", blade_home="/home/alice/.blade")
+    metas = stub._prompt_builtin_skills_for_session("s1")
+    assert [m.md_path for m in metas] == [
+        "/home/alice/.blade/.agents/skills/mcp2cli/SKILL.md"
+    ]
+    # source_kind 仍为 container，让 prompt 原样输出该路径
+    assert all(m.source_kind == "container" for m in metas)
+
+
+def test_daemon_session_windows_path() -> None:
+    stub = _make_stub(runtime_type="daemon", blade_home=r"C:\Users\bob\.blade")
+    metas = stub._prompt_builtin_skills_for_session("s1")
+    assert metas[0].md_path == r"C:\Users\bob\.blade\.agents\skills\mcp2cli\SKILL.md"
+
+
+def test_daemon_offline_degrades_to_empty() -> None:
+    # 拿不到 blade_home（离线）→ 返回空，不抛异常
+    stub = _make_stub(runtime_type="daemon", blade_home=None)
+    assert stub._prompt_builtin_skills_for_session("s1") == []
+    stub_blank = _make_stub(runtime_type="daemon", blade_home="")
+    assert stub_blank._prompt_builtin_skills_for_session("s1") == []

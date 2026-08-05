@@ -18,6 +18,15 @@ from ._agent_board_runtime_binding import (
 from ._session_daemon_files import daemon_rpc_file_size_limit
 
 
+class DaemonAssetTooLargeError(Exception):
+    """单个运行资产文件超过 daemon RPC 大小上限。
+
+    ``_sync_directory`` 抛出的领域异常，不绑定 HTTP。请求上下文的调用方
+    （如 ``materialize_daemon_session_assets``）自行映射为 413；provisioning
+    与 skill-sync 等非请求上下文按各自语义处理。
+    """
+
+
 async def _remove_directory_if_present(
     runtime: ProjectRuntime,
     path: str,
@@ -53,10 +62,9 @@ async def _sync_directory(
             continue
         size = path.stat().st_size
         if size > limit:
-            raise HTTPException(
-                413,
+            raise DaemonAssetTooLargeError(
                 f"Session 运行资产中的 {relative.as_posix()} "
-                f"超过 daemon 单文件 {limit // (1024 * 1024)} MB 限制",
+                f"超过 daemon 单文件 {limit // (1024 * 1024)} MB 限制"
             )
         content = await asyncio.to_thread(path.read_bytes)
         await daemon_request(
@@ -134,7 +142,7 @@ async def materialize_daemon_session_assets(
                     solution_target,
                 )
         await engine.run_deferred_solution_init(session_id)
-    except Exception:
+    except Exception as exc:
         for target in (solution_target, skill_target):
             if target is None:
                 continue
@@ -142,4 +150,7 @@ async def materialize_daemon_session_assets(
                 await _remove_directory_if_present(runtime, target)
             except Exception:
                 pass
+        # 请求上下文：保持原有 413 行为
+        if isinstance(exc, DaemonAssetTooLargeError):
+            raise HTTPException(413, str(exc)) from exc
         raise
