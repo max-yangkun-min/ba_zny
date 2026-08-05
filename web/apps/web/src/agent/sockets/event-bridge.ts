@@ -3,6 +3,8 @@ import { isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
+import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
+import { toSessionRelativeFilePath } from "../lib/session-file-preview"
 import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import { ClientProjectionBuilder, type RawEvent } from "@blade-hq/agent-client"
@@ -966,8 +968,9 @@ export class AgentSocket {
       // 只处理当前订阅的 session，避免 attachSession 附加的其他 session 的文件推到预览面板
       if (sessionId !== this.subscribedSession) return
 
+      const relPath = toSessionRelativeFilePath(sessionId, data.file_path)
       const type = resolveArtifactType(data.content_type)
-      const filePath = `/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`
+      const filePath = `/api/sessions/${sessionId}/files/${encodeURIComponent(relPath)}`
       const fileUrl = this.client.buildAuthedUrl(filePath)
       const content =
         type === "ppt"
@@ -976,28 +979,18 @@ export class AgentSocket {
           ? fileUrl
           : data.content
 
-      const target = {
-        type,
-        content,
-        sourceUrl: type === "ppt" ? fileUrl : undefined,
-        title: data.title,
-        key: data.file_path,
-        servePath: type === "html" ? data.file_path : undefined,
-        revision: Date.now(),
-      } as const
-      const uiStore = useUiStore.getState()
-      // 面板已展开时才自动跳转到最新文件；面板折叠时不强制弹开——
-      // 是否展开由布局控制器按文件数量阈值决定（需求 10），少量产出只给交付卡片。
-      if (uiStore.rightPanelAutoJump && !uiStore.rightPanelCollapsed) {
-        uiStore.clearRightPanelTabUnread("files")
-        uiStore.clearPreviewArtifactUnread(data.file_path)
-        uiStore.setActiveRightTab("preview")
-        uiStore.pushArtifact(target)
-      } else {
-        uiStore.upsertArtifact(target, { reveal: false, activate: false })
-        uiStore.markRightPanelTabUnread("files")
-        uiStore.markPreviewArtifactUnread(data.file_path)
-      }
+      revealWorkspaceArtifact(
+        {
+          type,
+          content,
+          sourceUrl: type === "ppt" ? fileUrl : undefined,
+          title: data.title,
+          key: relPath,
+          servePath: type === "html" ? relPath : undefined,
+          revision: Date.now(),
+        },
+        relPath,
+      )
     }
 
     s.on("artifact:created", (data: ArtifactEvent) => {
@@ -1032,24 +1025,17 @@ export class AgentSocket {
       notifyWorkspaceFilesChanged(sessionId, data.file_path)
       if (sessionId !== this.subscribedSession) return
       if (data.old_string != null && data.new_string != null) {
-        const target = {
-          type: "diff",
-          content: data.new_string,
-          oldContent: data.old_string,
-          title: data.title,
-          key: data.file_path,
-        } as const
-        const uiStore = useUiStore.getState()
-        if (uiStore.rightPanelAutoJump && !uiStore.rightPanelCollapsed) {
-          uiStore.clearRightPanelTabUnread("files")
-          uiStore.clearPreviewArtifactUnread(data.file_path)
-          uiStore.setActiveRightTab("preview")
-          uiStore.pushArtifact(target)
-        } else {
-          uiStore.upsertArtifact(target, { reveal: false, activate: false })
-          uiStore.markRightPanelTabUnread("files")
-          uiStore.markPreviewArtifactUnread(data.file_path)
-        }
+        const relPath = toSessionRelativeFilePath(sessionId, data.file_path)
+        revealWorkspaceArtifact(
+          {
+            type: "diff",
+            content: data.new_string,
+            oldContent: data.old_string,
+            title: data.title,
+            key: relPath,
+          },
+          relPath,
+        )
         return
       }
       handleArtifact(sessionId, data)

@@ -13,6 +13,7 @@ import {
 } from "@/agent"
 import { isAgentBrowserToolCall } from "@/agent/lib/agent-browser-command"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
+import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
   Clock3,
@@ -425,17 +426,8 @@ export function RightPanel({
         ? undefined
         : "file"
     const target = buildProjectFileArtifact(filePath, nextContent, Date.now(), previewType)
-    const uiStore = useUiStore.getState()
-    if (uiStore.rightPanelAutoJump) {
-      uiStore.clearRightPanelTabUnread("files")
-      uiStore.clearPreviewArtifactUnread(artifactKey)
-      uiStore.setActiveRightTab("preview")
-      uiStore.upsertArtifact(target)
-    } else {
-      uiStore.upsertArtifact(target, { reveal: false, activate: false })
-      uiStore.markRightPanelTabUnread("files")
-      uiStore.markPreviewArtifactUnread(artifactKey)
-    }
+    // App Dev 项目文件流式写入沿用原行为：面板折叠时也弹开。
+    revealWorkspaceArtifact(target, artifactKey, { revealWhenCollapsed: true })
   }, [])
 
   useEffect(() => {

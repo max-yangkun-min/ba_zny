@@ -14,6 +14,55 @@ const HTML_EXTS = new Set(["html", "htm"])
 /** 需要后端 soffice 转 PDF 才能预览的 Office 格式 */
 const OFFICE_PDF_EXTS = new Set(["vsdx", "vsd", "odt", "ods", "odp", "odg", "rtf", "wps", "wpd"])
 
+/** 用户能直接读懂的文件：文档、表格、演示、网页、图片和音视频。 */
+const USER_READABLE_EXTS = new Set([
+  // 文档
+  "md",
+  "markdown",
+  "txt",
+  "pdf",
+  "doc",
+  "docx",
+  "rtf",
+  "odt",
+  "wps",
+  // 表格
+  "csv",
+  "xls",
+  "xlsx",
+  "xlsm",
+  "xlsb",
+  "ods",
+  // 演示（pptm 是带宏的 PowerPoint，后端同样按演示文稿预览）
+  "ppt",
+  "pptx",
+  "pptm",
+  "odp",
+  // 网页与图表
+  "html",
+  "htm",
+  "vsd",
+  "vsdx",
+  "odg",
+  // 图片
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "svg",
+  "ico",
+  // 音视频
+  "mp4",
+  "mov",
+  "webm",
+  "mp3",
+  "wav",
+  "m4a",
+  "ogg",
+])
+
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
 }
@@ -22,16 +71,45 @@ function getDisplayFileName(filePath: string, fileName?: string): string {
   return fileName?.trim() || filePath.split("/").pop() || filePath
 }
 
+/**
+ * 同一个文件可能以两种形态出现：工具参数里的绝对路径
+ * （`/root/智能助手工作空间/<sessionId>/output/a.md`）和后端事件里的工作区相对路径
+ * （`output/a.md`）。文件页签用路径做身份，不归一就会为同一个文件开两个页签。
+ * 工作区目录固定以 session id 结尾，用它定位相对部分，沙盒和本地两种根目录都适用。
+ */
+export function toSessionRelativeFilePath(sessionId: string, filePath: string): string {
+  const trimmed = filePath.trim()
+  if (!trimmed.startsWith("/")) {
+    return trimmed.replace(/^\.\//, "")
+  }
+  if (!sessionId) return trimmed
+  const marker = `/${sessionId}/`
+  const index = trimmed.indexOf(marker)
+  // 工作区外的文件保留绝对路径：它本来就没有相对形态，不存在重复风险。
+  return index >= 0 ? trimmed.slice(index + marker.length) : trimmed
+}
+
+/**
+ * 是否是非技术用户能直接阅读的文件。代码、配置、日志等只在用户主动点开时展示，
+ * 智能体写入时不自动新增文件页签。
+ */
+export function isUserReadableFile(filePath: string): boolean {
+  return USER_READABLE_EXTS.has(getExt(filePath.split("/").pop() ?? filePath))
+}
+
 export function getSessionFilePath(sessionId: string, filePath: string): string {
-  return `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
+  const relPath = toSessionRelativeFilePath(sessionId, filePath)
+  return `/api/sessions/${sessionId}/files/${encodeURIComponent(relPath)}`
 }
 
 function getSessionPreviewPdfPath(sessionId: string, filePath: string): string {
-  return `/api/sessions/${sessionId}/preview-pdf/${encodeURIComponent(filePath)}`
+  const relPath = toSessionRelativeFilePath(sessionId, filePath)
+  return `/api/sessions/${sessionId}/preview-pdf/${encodeURIComponent(relPath)}`
 }
 
 export function getSessionSqlitePath(sessionId: string, filePath: string): string {
-  return `/api/sessions/${sessionId}/sqlite/${encodeURIComponent(filePath)}`
+  const relPath = toSessionRelativeFilePath(sessionId, filePath)
+  return `/api/sessions/${sessionId}/sqlite/${encodeURIComponent(relPath)}`
 }
 
 /** 是否是 SQLite 数据库文件。二进制，绝不能按文本打开——那样保存会直接写坏它。 */
@@ -100,29 +178,30 @@ export function buildSessionBinaryPreviewTarget(
   filePath: string,
   fileName?: string,
 ): PreviewTarget | null {
-  const fileUrl = getSessionFilePath(sessionId, filePath)
-  const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
-  const common = buildBinaryPreviewTarget(fileUrl, downloadUrl, filePath, fileName)
+  const relPath = toSessionRelativeFilePath(sessionId, filePath)
+  const fileUrl = getSessionFilePath(sessionId, relPath)
+  const downloadUrl = getSessionFileDownloadUrl(sessionId, relPath)
+  const common = buildBinaryPreviewTarget(fileUrl, downloadUrl, relPath, fileName)
   if (common) return common
 
-  const resolvedFileName = getDisplayFileName(filePath, fileName)
+  const resolvedFileName = getDisplayFileName(relPath, fileName)
   const ext = getExt(resolvedFileName)
 
   // SQLite 是二进制，不能整体读进内存渲染；交给后端只读解析出表和行。
   if (SQLITE_EXTS.has(ext)) {
     return {
       type: "sqlite",
-      content: getSessionSqlitePath(sessionId, filePath),
+      content: getSessionSqlitePath(sessionId, relPath),
       sourceUrl: downloadUrl,
       title: resolvedFileName,
-      key: filePath,
+      key: relPath,
     }
   }
 
   // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等）
   if (OFFICE_PDF_EXTS.has(ext)) {
-    const pdfUrl = getAuthedUrl(getSessionPreviewPdfPath(sessionId, filePath))
-    return { type: "pdf", content: pdfUrl, title: resolvedFileName, key: filePath }
+    const pdfUrl = getAuthedUrl(getSessionPreviewPdfPath(sessionId, relPath))
+    return { type: "pdf", content: pdfUrl, title: resolvedFileName, key: relPath }
   }
 
   return null
@@ -146,33 +225,35 @@ export async function resolveSessionFilePreviewTarget(
   filePath: string,
   fileName?: string,
 ): Promise<PreviewTarget> {
-  const resolvedFileName = getDisplayFileName(filePath, fileName)
-  const binaryTarget = buildSessionBinaryPreviewTarget(sessionId, filePath, resolvedFileName)
+  // 归一为工作区相对路径，绝对路径和相对路径指向同一文件时共用一个页签。
+  const relPath = toSessionRelativeFilePath(sessionId, filePath)
+  const resolvedFileName = getDisplayFileName(relPath, fileName)
+  const binaryTarget = buildSessionBinaryPreviewTarget(sessionId, relPath, resolvedFileName)
   if (binaryTarget) {
     return binaryTarget
   }
 
-  const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
+  const downloadUrl = getSessionFileDownloadUrl(sessionId, relPath)
 
   // 其余文件按后端返回的 Content-Type 分派，而不是猜扩展名：
   // 视频/音频/压缩包等二进制文件绝不能读 body（整体读进内存会卡死页面），
   // 改为把下载 URL 交给原生 <video>/<audio> 流式播放，或回退为下载。
-  const res = await apiFetchResponse(getSessionFilePath(sessionId, filePath))
+  const res = await apiFetchResponse(getSessionFilePath(sessionId, relPath))
   const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
 
   if (contentType.startsWith("video/")) {
     void res.body?.cancel()
-    return { type: "video", content: downloadUrl, title: resolvedFileName, key: filePath }
+    return { type: "video", content: downloadUrl, title: resolvedFileName, key: relPath }
   }
 
   if (contentType.startsWith("audio/")) {
     void res.body?.cancel()
-    return { type: "audio", content: downloadUrl, title: resolvedFileName, key: filePath }
+    return { type: "audio", content: downloadUrl, title: resolvedFileName, key: relPath }
   }
 
   if (!isTextualContentType(contentType)) {
     void res.body?.cancel()
-    return { type: "download", content: downloadUrl, title: resolvedFileName, key: filePath }
+    return { type: "download", content: downloadUrl, title: resolvedFileName, key: relPath }
   }
 
   const content = await res.text()
@@ -182,7 +263,7 @@ export async function resolveSessionFilePreviewTarget(
     type,
     content,
     title: resolvedFileName,
-    key: filePath,
-    servePath: type === "html" ? filePath : undefined,
+    key: relPath,
+    servePath: type === "html" ? relPath : undefined,
   }
 }
