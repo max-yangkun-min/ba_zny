@@ -129,12 +129,19 @@ type browserAuthConfig struct {
 var (
 	browserAuthMu          sync.Mutex
 	browserAuthFingerprint [sha256.Size]byte
-	browserAuthSynced      bool
+	// browserAuthSyncedOrigins：当前 fingerprint 下，已经成功发过 CDP 调用的 origin。
+	// 原来是一个全局 bool（"是不是所有 origin 都同步完了"），粒度太粗——只要配置里
+	// 有任何一个 origin 暂时没有标签打开，这个 bool 就永远是 false，导致已经成功
+	// 的其它 origin 也被反复重新同步（每 100ms 一次，直到 2s 超时；常规 3s 轮询同样
+	// 反复写）。改成按 origin 记录，已经成功的直接跳过，只重试还没成功的
+	// （Codex review #1536 第三轮抓到的问题）。fingerprint 变了（配置内容变化）
+	// 就整体清空重来。
+	browserAuthSyncedOrigins map[string]struct{}
 )
 
 func resetBrowserAuthSync() {
 	browserAuthMu.Lock()
-	browserAuthSynced = false
+	browserAuthSyncedOrigins = nil
 	browserAuthMu.Unlock()
 }
 
@@ -152,8 +159,14 @@ func syncBrowserAuth() error {
 		return err
 	}
 	fingerprint := sha256.Sum256(raw)
-	if browserAuthSynced && fingerprint == browserAuthFingerprint {
-		return nil
+	if fingerprint != browserAuthFingerprint {
+		// 配置内容变了（token 换了/URL 列表变了）：旧的"已同步 origin"记录对新配置
+		// 不再有效，清空重来。
+		browserAuthFingerprint = fingerprint
+		browserAuthSyncedOrigins = nil
+	}
+	if browserAuthSyncedOrigins == nil {
+		browserAuthSyncedOrigins = make(map[string]struct{})
 	}
 
 	var config browserAuthConfig
@@ -182,29 +195,67 @@ func syncBrowserAuth() error {
 	if err != nil {
 		return err
 	}
+	// staleUncleared：本轮想清理但没找到标签、真正没能清掉 token 的旧 origin。
+	// Chrome profile 的 localStorage 不随标签关闭而消失——如果这里直接按
+	// currentOrigins 覆盖持久化文件，这些清理失败的 origin 就从记录里彻底消失了，
+	// 之后哪怕对应标签重新打开，也再没人知道该去清那个还留着的旧 token（Codex
+	// review #1536 第一轮抓到的问题）。必须继续记着，等哪次真的找到标签、清理成功了
+	// 才能从持久化文件里去掉。
+	staleUncleared := make(map[string]struct{})
 	for origin := range previousOrigins {
 		if _, exists := currentOrigins[origin]; exists {
+			continue
+		}
+		if _, done := browserAuthSyncedOrigins[origin]; done {
+			continue // 上一轮已经清理成功，不用再发一次 CDP 调用
+		}
+		if findTabForOrigin(origin) == "" {
+			staleUncleared[origin] = struct{}{}
 			continue
 		}
 		if err := updateBrowserAuthStorage(origin, config.StorageKey, ""); err != nil {
 			return err
 		}
+		browserAuthSyncedOrigins[origin] = struct{}{}
 	}
 	for origin := range currentOrigins {
+		if _, done := browserAuthSyncedOrigins[origin]; done {
+			continue // 上一轮已经写入成功，不用再发一次 CDP 调用（第三轮 review 抓到的问题）
+		}
+		// findTabForOrigin 找不到标签本身不是错误，只是"现在没什么可同步的"——
+		// 不落错误日志，也不加入 browserAuthSyncedOrigins，下一轮继续重试。
+		if findTabForOrigin(origin) == "" {
+			continue
+		}
 		if err := updateBrowserAuthStorage(origin, config.StorageKey, config.Token); err != nil {
 			return err
 		}
+		browserAuthSyncedOrigins[origin] = struct{}{}
 	}
-	if err := saveBrowserAuthOrigins(currentOrigins); err != nil {
-		return err
+	toPersist := make(map[string]struct{}, len(currentOrigins)+len(staleUncleared))
+	for origin := range currentOrigins {
+		toPersist[origin] = struct{}{}
 	}
-	browserAuthFingerprint = fingerprint
-	browserAuthSynced = true
-	return nil
+	for origin := range staleUncleared {
+		toPersist[origin] = struct{}{}
+	}
+	return saveBrowserAuthOrigins(toPersist)
 }
 
+// updateBrowserAuthStorage 把 token 写进指定 origin 的 localStorage。CDP 的
+// DOMStorage.setDOMStorageItem 要求 securityOrigin 匹配某个"已经存在的 frame"——
+// 之前这里用 withTab("") 无脑挑 Chrome /json 列表里排第一的标签，如果那个标签是
+// browserd 自己的导航主页(/home，新标签默认打开的就是它)或任何别的 origin，CDP
+// 会报 "Frame not found for the given storage id"，且只要"排第一的标签"一直不是
+// 目标 origin，这个失败会持续复读，不会自愈。改成先在当前标签里找一个 URL 真的
+// 匹配这个 origin 的，只在找到时才发 CDP 调用；没有匹配标签就是"暂时没什么可
+// 同步的"，不是错误，不打日志，等下一轮（或对应标签真的打开后）自然成功。
 func updateBrowserAuthStorage(origin, key, token string) error {
-	return withTab("", func(conn *cdp) error {
+	id := findTabForOrigin(origin)
+	if id == "" {
+		return nil
+	}
+	return withTab(id, func(conn *cdp) error {
 		storageID := map[string]any{
 			"securityOrigin": origin,
 			"isLocalStorage": true,
@@ -223,6 +274,21 @@ func updateBrowserAuthStorage(origin, key, token string) error {
 		})
 		return err
 	})
+}
+
+// findTabForOrigin 在当前打开的标签里找一个 URL 落在 origin(scheme://host[:port])
+// 下的，返回其 target id；没有就返回空串。
+func findTabForOrigin(origin string) string {
+	for _, t := range listPages() {
+		u, err := url.Parse(t.URL)
+		if err != nil {
+			continue
+		}
+		if u.Scheme+"://"+u.Host == origin {
+			return t.ID
+		}
+	}
+	return ""
 }
 
 func loadBrowserAuthOrigins() (map[string]struct{}, error) {
@@ -264,6 +330,74 @@ func syncBrowserAuthBestEffort() error {
 		log.Printf("同步 Blade Agent 浏览器登录态失败: %v", err)
 	}
 	return nil
+}
+
+// syncBrowserAuthAfterNavigate 在标签导航到新 URL 后短暂重试同步。Page.navigate
+// 只确认「导航已发起」，不确认新文档已经 commit——Chrome /json 上报的 url 字段
+// 这时候大概率还是旧的，导航请求返回后立即同步一次基本还是会落空（findTabForOrigin
+// 找不到匹配），跟完全不触发没有实质区别（Codex review #1536 第二轮抓到的问题）。
+//
+// 精确的修法是在同一条 CDP 连接上订阅 Page.frameNavigated 事件、等主 frame 真正
+// 提交到目标 URL 再同步；但 cdp.call() 目前的实现是「发命令、等匹配 id 的响应、
+// 其它消息一律丢弃」，事件到达时机还可能早于 navigate 的响应本身，要把这套换成
+// 能同时处理响应与事件的读循环，复杂度和风险都明显更高。改成有限时间窗口内间隔
+// 重试更简单：反正 syncBrowserAuth 本身就是 best-effort、可重复调用、内部有
+// fingerprint 去重，多试几次代价很小；真的没配置认证同步（绝大多数场景）第一步
+// 文件存在性检查就直接退出，零额外开销。异步执行，不拖慢标签导航/新建本身的响应。
+// syncBrowserAuthAfterNavigate 只关心 targetURL 这一个具体 origin 是否同步成功——
+// 不是笼统等"配置里所有 origin 都同步完"（那样任何一个 origin 暂时没标签打开，都会
+// 让重试跑满整个超时窗口，即使这次导航要等的那个 origin 早就成功了，见 Codex review
+// #1536 第三轮）。targetURL 解析不出 origin，或者这个 origin 压根不在当前认证配置
+// 里（绝大多数普通网页导航），跟同步无关，直接返回，不进重试循环。
+func syncBrowserAuthAfterNavigate(targetURL string) {
+	origin := browserAuthOriginOf(targetURL)
+	if origin == "" {
+		return
+	}
+	if _, wanted := currentBrowserAuthOrigins()[origin]; !wanted {
+		return
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_ = syncBrowserAuthBestEffort()
+		browserAuthMu.Lock()
+		_, done := browserAuthSyncedOrigins[origin]
+		browserAuthMu.Unlock()
+		if done || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// browserAuthOriginOf 提取 targetURL 的 scheme://host 形式；不是合法 http(s) URL
+// 时返回空串（不算错误——很多导航目标本来就不是 http(s)，比如 about:blank）。
+func browserAuthOriginOf(targetURL string) string {
+	u, err := normalizeBrowserAuthURL(targetURL)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// currentBrowserAuthOrigins 从认证配置文件解析出当前要处理的 origin 集合；文件不
+// 存在或内容无效时返回 nil，不算错误——调用方按"没什么好等的"处理。
+func currentBrowserAuthOrigins() map[string]struct{} {
+	raw, err := os.ReadFile(browserAuthPath)
+	if err != nil {
+		return nil
+	}
+	var config browserAuthConfig
+	if json.Unmarshal(raw, &config) != nil {
+		return nil
+	}
+	origins := make(map[string]struct{})
+	for _, rawURL := range config.URLs {
+		if o := browserAuthOriginOf(rawURL); o != "" {
+			origins[o] = struct{}{}
+		}
+	}
+	return origins
 }
 
 func normalizeBrowserAuthURL(raw string) (*url.URL, error) {
@@ -654,6 +788,13 @@ func newTab(rawURL string) (string, error) {
 	var t target
 	_ = json.Unmarshal(b, &t)
 	markFront(t.ID) // 新标签即前置，watcher 据此广播让面板跟到新标签
+	if rawURL != "" {
+		// 新标签直接带了目标 URL：如果正好是某个 SDK auth origin，短暂重试同步，
+		// 别等下一次 ensureChrome（前端 3s 轮询 /tabs 间接触发）才想起来——SDK 页面
+		// 的登录检查逻辑通常是页面一加载就读一次 localStorage，读到空就直接跳手动
+		// 登录，等不到那几秒后的下一轮同步。异步执行，不拖慢这次创建标签的响应。
+		go syncBrowserAuthAfterNavigate(rawURL)
+	}
 	return t.ID, nil
 }
 
@@ -766,10 +907,16 @@ func tabReload(id string) error {
 }
 
 func tabNavigate(id, url string) error {
-	return withTab(id, func(c *cdp) error {
+	err := withTab(id, func(c *cdp) error {
 		_, err := c.call("Page.navigate", map[string]any{"url": url})
 		return err
 	})
+	if err == nil {
+		// 同上：导航到目标 origin 后短暂重试同步，不等下一次 ensureChrome。异步执行，
+		// 不拖慢这次导航请求的响应。
+		go syncBrowserAuthAfterNavigate(url)
+	}
+	return err
 }
 
 // tabHistory 按 delta（-1 后退 / +1 前进）走导航历史；到边界则静默不动。

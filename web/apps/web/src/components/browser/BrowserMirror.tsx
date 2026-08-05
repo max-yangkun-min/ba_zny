@@ -6,7 +6,7 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl } from "@/agent"
-import { Loader2 } from "lucide-react"
+import { Bot, Hand, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -132,33 +132,25 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 具体标签；新开标签页时不自动展开——保持"agent 自己切页面，用户默认不用管"的默认态。
   const [tabListExpanded, setTabListExpanded] = useState(false)
   const tabListRef = useRef<HTMLDivElement>(null)
-  // 用户接管暂停跟随：手动切标签 / 在页面里操作时暂停自动跟随，避免 agent 一动就把
-  // 面板从用户正看/操作的标签强行拽回 agent 的活跃标签。用 ref 供 WS 消息回调读取
-  // （避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃标签，供"恢复跟随"跳回。
-  // 恢复策略 = a 手动按钮 + b 闲置超时自动交还：停手 FOLLOW_RESUME_IDLE_MS 后自动恢复。
-  const FOLLOW_RESUME_IDLE_MS = 12000
+  // 两个持久模式：Agent 模式（面板跟着 agent 正操作的标签走）/ 手动模式（用户接管，
+  // 面板不再被 agent 的标签切换拽走）。切换只能靠显式动作：人在画面里点/敲 = 自动切
+  // 到手动模式；只有主动点"跟随 Agent"按钮才切回 agent 模式——不再有停手 N 秒自动
+  // 交还这回事（旧版本有个闲置超时，这次按需求去掉：模式要长期保持，不能自己漂移
+  // 回去，尤其是人正在看一个 agent 没打算离开的页面时）。用 ref 供 WS 消息回调读取
+  // （避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃标签，供切回时跳回。
   const [followPaused, setFollowPaused] = useState(false)
   const followPausedRef = useRef(false)
   const agentActiveRef = useRef("")
-  const followIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     followPausedRef.current = followPaused
   }, [followPaused])
-  useEffect(() => () => {
-    if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
-  }, [])
   const resumeFollow = () => {
-    if (followIdleTimerRef.current) {
-      clearTimeout(followIdleTimerRef.current)
-      followIdleTimerRef.current = null
-    }
     followPausedRef.current = false
     setFollowPaused(false)
     const a = agentActiveRef.current
-    // 无条件切回 agent 活跃标签：不能比较闭包里的 target——pauseFollow 的闲置定时器
-    // 捕获的是调度那次渲染的 resumeFollow 闭包，其 target 可能已过期（用户切到 B 后
-    // 闭包 target 仍是旧的 A），若此时 agent 仍在 A 会误判 a===target 而漏掉 setTarget，
-    // 面板卡在 B 交不回。React 对同值 setState 会 bail，已在该标签时不会多渲染/重连。
+    // 无条件切回 agent 活跃标签：不能比较闭包里的 target——旧版本这里曾用定时器
+    // 触发，闭包里的 target 可能已过期；现在是按钮直接调用，同理保留"无条件切"更稳。
+    // React 对同值 setState 会 bail，已在该标签时不会多渲染/重连。
     if (a) setTarget(a)
   }
   const pauseFollow = () => {
@@ -166,20 +158,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       followPausedRef.current = true
       setFollowPaused(true)
     }
-    // (b) 每次接管操作都重置闲置计时；停手 N 秒后自动交还跟随。
-    if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
-    followIdleTimerRef.current = setTimeout(() => {
-      // 输入法组合中不能自动交还：组合期间鼠标/键盘都不会再触发 pauseFollow 重置
-      // 计时，若候选词选了超过 N 秒，面板会在组合完成前被拽回 agent 标签；随后
-      // compositionEnd 把攒好的文本发去当前 target，就会送进 agent 标签而不是
-      // 用户正在打字的那个页面（Codex review #1330 发现）。组合中就继续续期，
-      // 交还推迟到组合结束后才发生。
-      if (composingRef.current) {
-        pauseFollow()
-        return
-      }
-      resumeFollow()
-    }, FOLLOW_RESUME_IDLE_MS)
   }
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
@@ -846,24 +824,39 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             </div>
           ) : null}
         </div>
-        {followPaused ? (
-          <button
-            type="button"
-            onClick={resumeFollow}
-            title="已暂停跟随 agent 的标签（你正在接管）。点此恢复自动跟随，或停手片刻后自动恢复。"
-            style={{
-              ...toolBtn,
-              flex: "0 0 auto",
-              whiteSpace: "nowrap",
-              height: 26,
-              padding: "0 10px",
-              color: "var(--primary, #1f6feb)",
-              borderColor: "var(--primary, #1f6feb)",
-            }}
-          >
-            ▶ 跟随 Agent
-          </button>
-        ) : null}
+        {/* 长期存在的模式切换按钮：Agent 模式(agent 正操作，面板跟着走) / 手动模式
+            (用户已接管，面板不再被 agent 拽走)。两个模式都常驻显示，不是只在暂停时
+            才冒出来——用户需要随时看清当前是谁在开、想切回 agent 时随时能点。 */}
+        <button
+          type="button"
+          onClick={() => (followPaused ? resumeFollow() : pauseFollow())}
+          title={
+            followPaused
+              ? "手动模式：你正在接管，面板不会被 agent 的标签切换拽走。点此切回 Agent 模式。"
+              : "Agent 模式：面板跟着 agent 正在操作的标签走。点此切到手动模式自己接管（在画面里点击/打字也会自动切过去）。"
+          }
+          style={{
+            ...toolBtn,
+            flex: "0 0 auto",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            whiteSpace: "nowrap",
+            height: 26,
+            padding: "0 10px",
+            fontWeight: 500,
+            ...(followPaused
+              ? {}
+              : {
+                  background: "hsl(var(--primary) / 0.12)",
+                  color: "hsl(var(--primary))",
+                  borderColor: "hsl(var(--primary) / 0.4)",
+                }),
+          }}
+        >
+          {followPaused ? <Hand size={13} /> : <Bot size={13} />}
+          {followPaused ? "手动模式" : "Agent 模式"}
+        </button>
         <div
           className="browser-mirror-status"
           style={{
