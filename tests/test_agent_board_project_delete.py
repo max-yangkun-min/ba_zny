@@ -58,7 +58,6 @@ def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
         scope_kind="project",
         scope_id=str(project.id),
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000],
         listening_ports=set(),
     )
@@ -812,12 +811,11 @@ def test_register_project_session_transfers_draft_port_leases(
         user_id="u1",
         solution_id="app-dev",
     )
-    lease, _ = store.acquire_port_lease(
+    lease = store.acquire_port_lease(
         host_id=get_host_id(),
         scope_kind="session",
         scope_id=session_id,
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000],
         listening_ports=set(),
     )
@@ -885,7 +883,6 @@ def test_register_project_session_keeps_draft_leases_when_rebind_fails(
         scope_kind="session",
         scope_id=session_id,
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000],
         listening_ports=set(),
     )
@@ -939,14 +936,15 @@ def test_register_project_session_keeps_draft_leases_when_rebind_fails(
     ) == []
 
 
-def test_register_project_session_rejects_conflicting_service_leases(
+def test_register_project_session_merges_draft_and_project_ports(
     tmp_path: Path,
 ) -> None:
+    """草稿和项目各自持有的端口都归到项目名下——端口不变，只换归属，不会撞车。"""
     client = _make_client(tmp_path)
     engine = get_engine()
     store = get_agent_board_store()
     session_id = engine.create_session(
-        "冲突的应用草稿",
+        "已有端口的草稿",
         user_id="u1",
         solution_id="app-dev",
     )
@@ -955,17 +953,16 @@ def test_register_project_session_rejects_conflicting_service_leases(
         scope_kind="session",
         scope_id=session_id,
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000, 21001],
         listening_ports=set(),
     )
     user_home = engine.session_manager.local_user_home("u1")
-    (user_home / "conflicting-lease-project").mkdir(parents=True)
+    (user_home / "merged-lease-project").mkdir(parents=True)
     project = store.create(
         user_id="u1",
-        name="Conflicting Lease Project",
+        name="Merged Lease Project",
         description="",
-        workspace_path="/root/conflicting-lease-project",
+        workspace_path="/root/merged-lease-project",
         create_mode="local",
     )
     store.acquire_port_lease(
@@ -973,7 +970,6 @@ def test_register_project_session_rejects_conflicting_service_leases(
         scope_kind="project",
         scope_id=str(project.id),
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000, 21001],
         listening_ports={21000},
     )
@@ -984,32 +980,27 @@ def test_register_project_session_rejects_conflicting_service_leases(
         json={
             "session_id": session_id,
             "session_type": "conversation",
-            "label": "冲突的应用草稿",
+            "label": "已有端口的草稿",
             "solution_id": "app-dev",
         },
     )
 
-    assert response.status_code == 409
-    assert response.json()["detail"] == (
-        "项目已有同名应用服务，请先停止或调整草稿中的服务"
-    )
-    assert store.get_by_session(session_id) is None
-    assert len(
-        store.list_scope_port_leases(
-            host_id=get_host_id(),
-            scope_kind="session",
-            scope_id=session_id,
-            runtime_user_id="u1",
-        )
-    ) == 1
-    assert len(
-        store.list_scope_port_leases(
+    assert response.status_code == 200
+    assert store.list_scope_port_leases(
+        host_id=get_host_id(),
+        scope_kind="session",
+        scope_id=session_id,
+        runtime_user_id="u1",
+    ) == []
+    assert sorted(
+        lease.host_port
+        for lease in store.list_scope_port_leases(
             host_id=get_host_id(),
             scope_kind="project",
             scope_id=str(project.id),
             runtime_user_id="u1",
         )
-    ) == 1
+    ) == [21000, 21001]
 
 
 def test_register_project_session_rejects_existing_project(

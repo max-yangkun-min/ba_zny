@@ -61,6 +61,64 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
     assert f"{legacy_prefix}_project" in table_names
 
 
+def test_port_lease_migration_keeps_ownership_of_running_apps(tmp_path: Path) -> None:
+    """老库升级不能丢端口归属——正在跑的应用会因此换端口。"""
+    db_path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE app_dev_port_lease (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                host_id         TEXT NOT NULL,
+                scope_kind      TEXT NOT NULL,
+                scope_id        TEXT NOT NULL,
+                runtime_user_id TEXT NOT NULL,
+                service_name    TEXT NOT NULL,
+                host_port       INTEGER NOT NULL,
+                preview_path    TEXT,
+                acquired_at     TEXT NOT NULL,
+                created_at      TEXT NOT NULL,
+                updated_at      TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO app_dev_port_lease
+                (host_id, scope_kind, scope_id, runtime_user_id, service_name,
+                 host_port, preview_path, acquired_at, created_at, updated_at)
+            VALUES
+                ('host-1', 'project', '7', 'u1', 'frontend', 21123, '/app',
+                 '2026-01-01', '2026-01-01', '2026-01-01'),
+                ('host-1', 'project', '7', 'u1', 'backend', 21125, NULL,
+                 '2026-01-01', '2026-01-01', '2026-01-01'),
+                ('host-1', 'session', 's-9', 'u1', 'frontend', 21127, NULL,
+                 '2026-01-01', '2026-01-01', '2026-01-01')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = AgentBoardStore(db_path)
+
+    leases = store.list_port_leases(host_id="host-1", runtime_user_id="u1")
+    # 一个项目的多个服务各留一条，不合并；草稿会话的归属也保持不变。
+    assert [
+        (item.scope_kind, item.scope_id, item.host_port, item.last_command)
+        for item in leases
+    ] == [
+        ("project", "7", 21123, "frontend"),
+        ("project", "7", 21125, "backend"),
+        ("session", "s-9", 21127, "frontend"),
+    ]
+    assert leases[0].preview_path == "/app"
+    # 迁移会回填 last_active_at：存量租约的 acquired_at 可能是几周前，不回填的话
+    # 升级后第一次申请端口就会把这个用户其它应用的端口全部收走。
+    assert all(item.last_active_at is not None for item in leases)
+
+
 def test_flexible_workspace_migration_backfills_v1035_sessions(
     tmp_path: Path,
 ) -> None:

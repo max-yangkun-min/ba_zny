@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,13 +11,13 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
 
 from blade_agent.host.solutions import (
     HubSolutionRef,
     SolutionManifestIdFilter,
     SolutionSourceFilter,
 )
+from blade_agent.host.sandbox.listener_probe import PortListener
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.routes import sessions as sessions_routes
 from blade_agent.server.routes import solution_name as solution_name_routes
@@ -38,6 +39,19 @@ class _FakeEngine:
         if session_id != "session-1":
             return None
         return self._session
+
+
+class _PortLeaseStoreBase:
+    """端口路由每次都会调的观测同步与空闲回收，用例只覆盖自己关心的方法。"""
+
+    def sync_port_observations(self, **_kwargs) -> None:
+        return None
+
+    def reclaim_idle_port_leases(self, **_kwargs) -> list:
+        return []
+
+    def list_for_user(self, *_args, **_kwargs) -> list:
+        return []
 
 
 def test_get_readable_session_allows_owner() -> None:
@@ -388,18 +402,7 @@ def test_session_host_port_map_includes_shared_user_ports(
     assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
 
 
-@pytest.mark.asyncio
-async def test_sandbox_listening_ports_parses_proc_tcp_ipv4_and_ipv6(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output = """\
-  sl  local_address rem_address   st tx_queue
-   0: 00000000:5208 00000000:0000 0A 00000000:00000000
-   1: 0100007F:520A 0100007F:1F90 01 00000000:00000000
-  sl  local_address rem_address   st tx_queue
-   0: 00000000000000000000000000000000:5209 00000000000000000000000000000000:0000 0A 00000000:00000000
-"""
-
+def _probe_runtime(monkeypatch: pytest.MonkeyPatch, output: str) -> list[str]:
     commands: list[str] = []
 
     class Runtime:
@@ -413,14 +416,56 @@ async def test_sandbox_listening_ports_parses_proc_tcp_ipv4_and_ipv6(
         )
     )
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    return commands
 
-    assert await sessions_routes._sandbox_listening_ports("session-1") == {
-        21000,
-        21001,
-    }
-    assert commands == [
-        "cat /proc/net/tcp && (test ! -e /proc/net/tcp6 || cat /proc/net/tcp6)"
-    ]
+
+@pytest.mark.asyncio
+async def test_sandbox_listeners_report_port_owners(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = json.dumps(
+        {
+            "listeners": [
+                {
+                    "port": 21000,
+                    "pid": 12,
+                    "argv": ["node", "vite", "dev"],
+                    "cwd": "/root/projects/shop",
+                },
+                {"port": 21001, "pid": 0, "argv": [], "cwd": ""},
+            ]
+        }
+    )
+    commands = _probe_runtime(monkeypatch, output)
+
+    listeners = await sessions_routes._sandbox_listeners("session-1")
+
+    assert [item.port for item in listeners] == [21000, 21001]
+    assert listeners[0].command == "node vite dev"
+    assert listeners[0].cwd == "/root/projects/shop"
+    assert commands[0] == sessions_routes.LISTENER_PROBE_COMMAND
+
+
+@pytest.mark.asyncio
+async def test_sandbox_listeners_report_an_empty_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _probe_runtime(monkeypatch, json.dumps({"listeners": []}))
+
+    assert await sessions_routes._sandbox_listeners("session-1") == ()
+
+
+@pytest.mark.asyncio
+async def test_sandbox_listeners_fail_closed_on_unreadable_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """读不出来必须报错，当成"没人监听"会让运行中的服务被判定为已停止。"""
+    _probe_runtime(monkeypatch, "bash: python3: command not found")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await sessions_routes._sandbox_listeners("session-1")
+
+    assert exc_info.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -439,7 +484,7 @@ async def test_sandbox_listening_ports_fails_closed(
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
 
     with pytest.raises(HTTPException) as exc_info:
-        await sessions_routes._sandbox_listening_ports("session-1")
+        await sessions_routes._sandbox_listeners("session-1")
 
     assert exc_info.value.status_code == 503
 
@@ -473,12 +518,16 @@ async def test_list_session_ports_allocates_block_before_sandbox_probe(
         calls.append("payload")
         return []
 
+    def sync(_session_id: str, _runtime_user_id: str, _listeners) -> None:
+        calls.append("sync")
+
     monkeypatch.setattr(sessions_routes, "_ensure_session_port_bindings", ensure)
-    monkeypatch.setattr(sessions_routes, "_sandbox_listening_ports", listening)
+    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
+    monkeypatch.setattr(sessions_routes, "_sync_port_observations", sync)
     monkeypatch.setattr(sessions_routes, "_session_port_payload", payload)
 
     assert await sessions_routes.list_session_ports("session-1", "user-1") == []
-    assert calls == ["ensure", "probe", "payload"]
+    assert calls == ["ensure", "probe", "sync", "payload"]
 
 
 @pytest.mark.asyncio
@@ -621,19 +670,20 @@ async def test_register_app_dev_preview_uses_current_service_lease(
     engine = _FakeEngine(session)
     captured: dict[str, object] = {}
 
-    class Store:
+    class Store(_PortLeaseStoreBase):
         def register_port_preview(self, **kwargs):
             captured.update(kwargs)
             return SimpleNamespace(host_port=21000, preview_path="/app?view=compact")
 
-    async def listening(_session_id: str) -> set[int]:
-        return {21000}
+    async def listening(_session_id: str):
+        return (PortListener(port=21000, pid=7, command="node vite", cwd="/root/app"),)
 
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(
         sessions_routes, "_session_host_ports", lambda _session_id: {21000}
     )
-    monkeypatch.setattr(sessions_routes, "_sandbox_listening_ports", listening)
+    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
+    monkeypatch.setattr(sessions_routes, "_sync_port_observations", lambda *_args: None)
     monkeypatch.setattr(
         sessions_routes,
         "_app_dev_port_scope",
@@ -662,7 +712,7 @@ async def test_register_app_dev_preview_uses_current_service_lease(
 
 
 @pytest.mark.asyncio
-async def test_acquire_app_dev_port_returns_service_environment_variable(
+async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = SimpleNamespace(
@@ -681,21 +731,22 @@ async def test_acquire_app_dev_port_returns_service_environment_variable(
         def list_user_block(self, _user_id: str):
             return [SimpleNamespace(host_port=21000)]
 
-    class Store:
+    class Store(_PortLeaseStoreBase):
         def acquire_port_lease(self, **_kwargs):
-            return (
-                SimpleNamespace(service_name="web-ui", host_port=21000),
-                False,
-            )
+            return SimpleNamespace(id=23, host_port=21000)
 
-    async def listening(_session_id: str) -> set[int]:
-        return set()
+        def list_scope_port_leases(self, **_kwargs):
+            return []
+
+    async def listening(_session_id: str):
+        return ()
 
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_session_runtime_index", RuntimeIndex)
     monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", Pool)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
-    monkeypatch.setattr(sessions_routes, "_sandbox_listening_ports", listening)
+    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
+    monkeypatch.setattr(sessions_routes, "_sync_port_observations", lambda *_args: None)
     monkeypatch.setattr(
         sessions_routes,
         "_app_dev_port_scope",
@@ -708,15 +759,10 @@ async def test_acquire_app_dev_port_returns_service_environment_variable(
         lambda: SimpleNamespace(get=lambda _session_id: None),
     )
 
-    result = await sessions_routes.acquire_session_port(
-        "session-1",
-        sessions_routes.AcquireSessionPortRequest(service="web-ui"),
-        "user-1",
-    )
+    result = await sessions_routes.acquire_session_port("session-1", "user-1")
 
     assert result["port"] == 21000
-    assert result["env_var"] == "BLADE_WEB_UI_PORT"
-    assert result["reused"] is False
+    assert result["held_ports"] == []
 
 
 def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(
@@ -737,9 +783,9 @@ def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(
 
     deleted: list[str] = []
 
-    class Store:
+    class Store(_PortLeaseStoreBase):
         def acquire_port_lease(self, **_kwargs):
-            return SimpleNamespace(host_port=21000), False
+            return SimpleNamespace(id=23, host_port=21000)
 
         def delete_session_port_leases(self, **kwargs):
             deleted.append(str(kwargs["session_id"]))
@@ -758,8 +804,7 @@ def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(
         sessions_routes._acquire_session_port_sync(
             "session-1",
             "user-1",
-            "frontend",
-            set(),
+            (),
         )
 
     assert exc_info.value.status_code == 404
@@ -778,9 +823,9 @@ def test_port_acquire_moves_new_lease_if_draft_became_project(
 
     transferred: list[tuple[str, int]] = []
 
-    class Store:
+    class Store(_PortLeaseStoreBase):
         def acquire_port_lease(self, **_kwargs):
-            return SimpleNamespace(host_port=21000), False
+            return SimpleNamespace(id=23, host_port=21000)
 
         def transfer_session_port_leases_to_project(self, **kwargs):
             transferred.append((str(kwargs["session_id"]), int(kwargs["project_id"])))
@@ -796,72 +841,20 @@ def test_port_acquire_moves_new_lease_if_draft_became_project(
     )
     monkeypatch.setattr(sessions_routes, "get_host_id", lambda: "host-1")
 
-    lease, reused = sessions_routes._acquire_session_port_sync(
+    lease = sessions_routes._acquire_session_port_sync(
         "session-1",
         "user-1",
-        "frontend",
-        set(),
+        (),
     )
 
     assert lease.host_port == 21000
-    assert reused is False
     assert transferred == [("session-1", 7)]
 
 
-def test_port_acquire_removes_draft_lease_if_project_service_conflicts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = SimpleNamespace(id="session-1", user_id="user-1")
-    engine = _FakeEngine(session)
-
-    class Pool:
-        def list_user_block(self, _user_id: str):
-            return [SimpleNamespace(host_port=21000)]
-
-    deleted: list[str] = []
-
-    class Store:
-        def acquire_port_lease(self, **_kwargs):
-            return SimpleNamespace(host_port=21000), False
-
-        def transfer_session_port_leases_to_project(self, **_kwargs):
-            raise IntegrityError(None, None, Exception("duplicate service"))
-
-        def delete_session_port_leases(self, **kwargs):
-            deleted.append(str(kwargs["session_id"]))
-
-    scopes = iter([("session", "session-1"), ("project", "7")])
-    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", Pool)
-    monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
-    monkeypatch.setattr(
-        sessions_routes,
-        "_app_dev_port_scope",
-        lambda _session_id: next(scopes),
-    )
-    monkeypatch.setattr(sessions_routes, "get_host_id", lambda: "host-1")
-
-    with pytest.raises(HTTPException) as exc_info:
-        sessions_routes._acquire_session_port_sync(
-            "session-1",
-            "user-1",
-            "frontend",
-            set(),
-        )
-
-    assert exc_info.value.status_code == 409
-    assert deleted == ["session-1"]
-
-
-@pytest.mark.parametrize(
-    ("reused", "expected_deleted"),
-    [(False, [23]), (True, [])],
-)
 def test_port_acquire_rejects_project_lease_if_attachment_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
-    reused: bool,
-    expected_deleted: list[int],
 ) -> None:
+    """租约总是新建的，挂载状态变化就要把它撤掉，不能留下悬空的端口。"""
     session = SimpleNamespace(id="session-1", user_id="user-1")
     engine = _FakeEngine(session)
 
@@ -871,9 +864,9 @@ def test_port_acquire_rejects_project_lease_if_attachment_rolls_back(
 
     deleted: list[int] = []
 
-    class Store:
+    class Store(_PortLeaseStoreBase):
         def acquire_port_lease(self, **_kwargs):
-            return SimpleNamespace(id=23, host_port=21000), reused
+            return SimpleNamespace(id=23, host_port=21000)
 
         def delete_port_lease(self, **kwargs):
             deleted.append(int(kwargs["lease_id"]))
@@ -893,12 +886,90 @@ def test_port_acquire_rejects_project_lease_if_attachment_rolls_back(
         sessions_routes._acquire_session_port_sync(
             "session-1",
             "user-1",
-            "frontend",
-            set(),
+            (),
         )
 
     assert exc_info.value.status_code == 409
-    assert deleted == expected_deleted
+    assert deleted == [23]
+
+
+def _release_store(monkeypatch: pytest.MonkeyPatch, released: list[int]):
+    session = SimpleNamespace(
+        id="session-1",
+        user_id="user-1",
+        shared=False,
+        solution_id="app-dev",
+    )
+
+    class Store(_PortLeaseStoreBase):
+        def release_port_lease(self, **kwargs):
+            port = int(kwargs["host_port"])
+            if port != 21000:
+                return None
+            released.append(port)
+            return SimpleNamespace(host_port=port)
+
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: _FakeEngine(session))
+    monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_app_dev_port_scope",
+        lambda _session_id: ("project", "7"),
+    )
+    monkeypatch.setattr(sessions_routes, "get_host_id", lambda: "host-1")
+
+
+def test_port_release_returns_the_port_to_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    released: list[int] = []
+    _release_store(monkeypatch, released)
+
+    result = sessions_routes._release_session_port_sync(
+        "session-1",
+        "user-1",
+        21000,
+        set(),
+    )
+
+    assert result["port"] == 21000
+    assert released == [21000]
+
+
+def test_port_release_refuses_while_the_service_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    released: list[int] = []
+    _release_store(monkeypatch, released)
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes._release_session_port_sync(
+            "session-1",
+            "user-1",
+            21000,
+            {21000},
+        )
+
+    assert exc_info.value.status_code == 409
+    assert released == []
+
+
+def test_port_release_rejects_a_port_this_app_does_not_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    released: list[int] = []
+    _release_store(monkeypatch, released)
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes._release_session_port_sync(
+            "session-1",
+            "user-1",
+            21009,
+            set(),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert released == []
 
 
 def test_app_dev_port_acquire_rejects_daemon_runtime(

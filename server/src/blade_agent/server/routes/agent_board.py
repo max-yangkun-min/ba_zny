@@ -1748,18 +1748,13 @@ async def register_project_session(
                 project_id=project_id,
                 runtime_user_id=user_id,
             )
-    except Exception as exc:
+    except Exception:
         store.remove_session(project_id, session_id)
         engine.session_manager.index.update_workspace_path(
             session_id,
             old_workspace_path,
         )
         engine.rebind_session_workspace(session_id)
-        if isinstance(exc, IntegrityError):
-            raise HTTPException(
-                409,
-                "项目已有同名应用服务，请先停止或调整草稿中的服务",
-            ) from exc
         raise
     change = _workspace_change_entry(
         from_path=from_path,

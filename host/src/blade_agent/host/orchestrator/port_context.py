@@ -42,8 +42,7 @@ def build_sandbox_port_mappings(
             state=str(
                 inventory.get(int(port["host_port"]), {}).get("state", "available")
             ),
-            service=str(inventory.get(int(port["host_port"]), {}).get("service", "")),
-            env_var=str(inventory.get(int(port["host_port"]), {}).get("env_var", "")),
+            command=str(inventory.get(int(port["host_port"]), {}).get("command", "")),
         )
         for port in raw_sandbox_ports
     )

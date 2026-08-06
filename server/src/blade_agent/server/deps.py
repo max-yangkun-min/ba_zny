@@ -366,12 +366,8 @@ def init_deps(
             current = lease.scope_kind == scope_kind and lease.scope_id == scope_id
             inventory[lease.host_port] = {
                 "state": "assigned" if current else "occupied",
-                "service": lease.service_name if current else "",
-                "env_var": (
-                    f"BLADE_{lease.service_name.replace('-', '_').upper()}_PORT"
-                    if current
-                    else ""
-                ),
+                # 只说自己端口上跑的是什么；其他应用的运行细节不进提示词。
+                "command": (lease.last_command or "") if current else "",
             }
         return inventory
 

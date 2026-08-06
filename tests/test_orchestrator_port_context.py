@@ -13,12 +13,8 @@ class _SessionManager:
     def port_inventory_for_session(self, session_id: str) -> dict[int, dict[str, str]]:
         assert session_id == "session-1"
         return {
-            21000: {
-                "state": "assigned",
-                "service": "frontend",
-                "env_var": "BLADE_FRONTEND_PORT",
-            },
-            21001: {"state": "occupied", "service": "", "env_var": ""},
+            21000: {"state": "assigned", "command": "node vite dev"},
+            21001: {"state": "occupied", "command": ""},
         }
 
 
@@ -40,8 +36,7 @@ def test_sandbox_port_url_uses_current_browser_hostname() -> None:
     assert first[0].access_host == "box"
     assert first[0].access_url == "http://box:21000"
     assert first[0].state == "assigned"
-    assert first[0].service == "frontend"
-    assert first[0].env_var == "BLADE_FRONTEND_PORT"
+    assert first[0].command == "node vite dev"
     assert first[1].state == "occupied"
     assert first[-1].access_url == "http://box:21009"
     assert second[0].access_host == "factory.example.com"

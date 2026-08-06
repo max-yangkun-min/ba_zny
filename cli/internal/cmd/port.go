@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -15,8 +16,7 @@ type portStatus struct {
 	Port       int    `json:"port"`
 	State      string `json:"state"`
 	Listening  bool   `json:"listening"`
-	Service    string `json:"service,omitempty"`
-	EnvVar     string `json:"env_var,omitempty"`
+	Command    string `json:"command,omitempty"`
 	PreviewURL string `json:"preview_url,omitempty"`
 }
 
@@ -28,22 +28,31 @@ type portInventory struct {
 	Ports []portStatus `json:"ports"`
 }
 
+type heldPort struct {
+	Port    int    `json:"port"`
+	Command string `json:"command,omitempty"`
+}
+
 type acquiredPort struct {
-	Service   string `json:"service"`
-	Port      int    `json:"port"`
-	EnvVar    string `json:"env_var"`
-	Reused    bool   `json:"reused"`
-	AccessURL string `json:"access_url,omitempty"`
-	Message   string `json:"message"`
+	Port      int        `json:"port"`
+	AccessURL string     `json:"access_url,omitempty"`
+	HeldPorts []heldPort `json:"held_ports,omitempty"`
+	Message   string     `json:"message"`
+}
+
+type releasedPort struct {
+	Port    int    `json:"port"`
+	Message string `json:"message"`
 }
 
 func newPortCmd() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "port",
-		Short: "为当前应用查询和申请稳定端口",
+		Short: "为当前应用查询、申请和归还稳定端口",
 	}
 	command.AddCommand(newPortListCmd())
 	command.AddCommand(newPortAcquireCmd())
+	command.AddCommand(newPortReleaseCmd())
 	return command
 }
 
@@ -77,14 +86,10 @@ func newPortListCmd() *cobra.Command {
 
 func newPortAcquireCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "acquire <service>",
-		Short: "为当前应用的服务申请或复用稳定端口",
-		Args:  cobra.ExactArgs(1),
+		Use:   "acquire",
+		Short: "为当前应用的一个新服务取一个端口",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			service := strings.TrimSpace(args[0])
-			if service == "" {
-				return client.NewInputError("service 不能为空")
-			}
 			sessionID, err := currentSessionID()
 			if err != nil {
 				return err
@@ -96,7 +101,7 @@ func newPortAcquireCmd() *cobra.Command {
 			var response acquiredPort
 			if err := api.Post(
 				sessionPortsPath(sessionID)+"/acquire",
-				map[string]string{"service": service},
+				map[string]string{},
 				&response,
 			); err != nil {
 				return err
@@ -106,6 +111,41 @@ func newPortAcquireCmd() *cobra.Command {
 				currentFormatOptions(),
 				response,
 				renderAcquiredPort,
+			)
+		},
+	}
+}
+
+func newPortReleaseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "release <port>",
+		Short: "归还当前应用不再使用的端口",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			port, err := strconv.Atoi(strings.TrimSpace(args[0]))
+			if err != nil || port <= 0 || port > 65535 {
+				return client.NewInputError("port 必须是有效的端口号")
+			}
+			sessionID, err := currentSessionID()
+			if err != nil {
+				return err
+			}
+			api, err := newClient()
+			if err != nil {
+				return err
+			}
+			var response releasedPort
+			if err := api.Delete(
+				fmt.Sprintf("%s/%d", sessionPortsPath(sessionID), port),
+				&response,
+			); err != nil {
+				return err
+			}
+			return format.Render(
+				os.Stdout,
+				currentFormatOptions(),
+				response,
+				renderReleasedPort,
 			)
 		},
 	}
@@ -124,20 +164,16 @@ func renderPortInventory(data any) string {
 	for _, item := range response.Ports {
 		switch item.State {
 		case "assigned":
-			status := "未监听"
+			detail := "未启动"
 			if item.Listening {
-				status = "监听中"
+				detail = "运行中"
+			}
+			if item.Command != "" {
+				detail = fmt.Sprintf("%s：%s", detail, item.Command)
 			}
 			assigned = append(
 				assigned,
-				fmt.Sprintf(
-					"%s: %d（%s，%s=%d）",
-					item.Service,
-					item.Port,
-					status,
-					item.EnvVar,
-					item.Port,
-				),
+				fmt.Sprintf("%d（%s）", item.Port, detail),
 			)
 		case "occupied", "unregistered_listener":
 			occupied = append(occupied, fmt.Sprintf("%d", item.Port))
@@ -149,11 +185,13 @@ func renderPortInventory(data any) string {
 	if len(assigned) > 0 {
 		fmt.Fprintf(&output, "当前应用：%s\n", strings.Join(assigned, "；"))
 	} else {
-		output.WriteString("当前应用：尚未申请端口\n")
+		output.WriteString("当前应用：还没有端口\n")
 	}
 	fmt.Fprintf(&output, "可申请：%s\n", strings.Join(available, "、"))
 	fmt.Fprintf(&output, "已占用：%s\n", strings.Join(occupied, "、"))
-	output.WriteString("状态是快照；启动服务前仍须执行 blade port acquire <service>。\n")
+	output.WriteString(
+		"重启已有服务直接用它原来的端口；要起新服务才执行 blade port acquire。\n",
+	)
 	return output.String()
 }
 
@@ -162,20 +200,34 @@ func renderAcquiredPort(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	action := "已申请"
-	if response.Reused {
-		action = "已复用"
-	}
-	output := fmt.Sprintf(
-		"%s服务端口：%s -> %d\n启动时设置：%s=%d\n",
-		action,
-		response.Service,
-		response.Port,
-		response.EnvVar,
-		response.Port,
-	)
+	output := fmt.Sprintf("已分配端口：%d\n", response.Port)
 	if response.AccessURL != "" {
 		output += fmt.Sprintf("访问地址：%s\n", response.AccessURL)
 	}
+	if len(response.HeldPorts) > 0 {
+		var held []string
+		for _, item := range response.HeldPorts {
+			if item.Command == "" {
+				held = append(held, fmt.Sprintf("%d", item.Port))
+				continue
+			}
+			held = append(held, fmt.Sprintf("%d（%s）", item.Port, item.Command))
+		}
+		output += fmt.Sprintf(
+			"这个应用已经持有：%s\n要重启其中某个服务，直接用它的端口，不用新端口。\n",
+			strings.Join(held, "、"),
+		)
+	}
 	return output
+}
+
+func renderReleasedPort(data any) string {
+	response, ok := data.(releasedPort)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	return fmt.Sprintf(
+		"已归还端口 %d，它现在可以被其他应用申请。\n",
+		response.Port,
+	)
 }

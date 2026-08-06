@@ -412,14 +412,6 @@ class AppDevPortLeaseRow(Base):
     __table_args__ = (
         sa.UniqueConstraint(
             "host_id",
-            "scope_kind",
-            "scope_id",
-            "runtime_user_id",
-            "service_name",
-            name="uq_app_dev_port_lease_service",
-        ),
-        sa.UniqueConstraint(
-            "host_id",
             "runtime_user_id",
             "host_port",
             name="uq_app_dev_port_lease_port",
@@ -437,10 +429,13 @@ class AppDevPortLeaseRow(Base):
     scope_kind = sa.Column(sa.Text, nullable=False)  # "session" | "project"
     scope_id = sa.Column(sa.Text, nullable=False)
     runtime_user_id = sa.Column(sa.Text, nullable=False)
-    service_name = sa.Column(sa.Text, nullable=False)
     host_port = sa.Column(sa.Integer, nullable=False)
     preview_path = sa.Column(sa.Text, nullable=True)
     acquired_at = sa.Column(sa.Text, nullable=False)
+    # 最近一次在沙盒里观测到这个端口有服务监听的时间；从未观测到时为空。
+    last_active_at = sa.Column(sa.Text, nullable=True)
+    # 最近一次观测到的命令行摘要，服务停止后保留，用来说明这个端口上跑过什么。
+    last_command = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
 

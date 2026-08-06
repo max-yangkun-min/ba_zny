@@ -1,41 +1,84 @@
 package cmd
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestPortAcquireUsesCurrentSession(t *testing.T) {
-	var body map[string]string
+func TestPortAcquireTakesNoServiceName(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost ||
 			r.URL.Path != "/api/sessions/session-1/ports/acquire" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
+		writeJSON(t, w, acquiredPort{Port: 21003})
+	}))
+	defer server.Close()
+
+	t.Setenv(envSessionID, "session-1")
+	output, err := runRootForTest(t, server.URL, "port", "acquire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "21003") {
+		t.Fatalf("output = %s", output)
+	}
+}
+
+func TestPortAcquireShowsPortsTheAppAlreadyHolds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, acquiredPort{
-			Service: "frontend",
-			Port:    21003,
-			EnvVar:  "BLADE_FRONTEND_PORT",
+			Port: 21004,
+			HeldPorts: []heldPort{
+				{Port: 21003, Command: "node vite dev"},
+			},
 		})
 	}))
 	defer server.Close()
 
 	t.Setenv(envSessionID, "session-1")
-	output, err := runRootForTest(t, server.URL, "port", "acquire", "frontend")
+	output, err := runRootForTest(t, server.URL, "port", "acquire")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body["service"] != "frontend" {
-		t.Fatalf("body = %#v", body)
+	for _, expected := range []string{"21003（node vite dev）", "直接用它的端口"} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("output missing %q: %s", expected, output)
+		}
 	}
-	if !strings.Contains(output, "BLADE_FRONTEND_PORT=21003") {
+}
+
+func TestPortReleaseTakesAPortNumber(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete ||
+			r.URL.Path != "/api/sessions/session-1/ports/21003" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(t, w, releasedPort{Port: 21003})
+	}))
+	defer server.Close()
+
+	t.Setenv(envSessionID, "session-1")
+	output, err := runRootForTest(t, server.URL, "port", "release", "21003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "已归还端口 21003") {
 		t.Fatalf("output = %s", output)
+	}
+}
+
+func TestPortReleaseRejectsANonPortArgument(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("release must not reach the server with an invalid port")
+	}))
+	defer server.Close()
+
+	t.Setenv(envSessionID, "session-1")
+	if _, err := runRootForTest(t, server.URL, "port", "release", "frontend"); err == nil {
+		t.Fatal("expected an input error")
 	}
 }
 
@@ -47,8 +90,7 @@ func TestPortListRendersAllStates(t *testing.T) {
 					Port:      21000,
 					State:     "assigned",
 					Listening: true,
-					Service:   "frontend",
-					EnvVar:    "BLADE_FRONTEND_PORT",
+					Command:   "node vite dev",
 				},
 				{Port: 21001, State: "available"},
 				{Port: 21002, State: "occupied", Listening: true},
@@ -63,7 +105,7 @@ func TestPortListRendersAllStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"frontend: 21000",
+		"21000（运行中：node vite dev）",
 		"可申请：21001",
 		"已占用：21002",
 	} {

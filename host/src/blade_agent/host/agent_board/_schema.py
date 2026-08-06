@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import db
@@ -77,3 +78,87 @@ def ensure_sqlite_legacy_columns(db_path: Path) -> None:
                 "ALTER TABLE agent_board_project "
                 "ADD COLUMN workspace_key TEXT NOT NULL DEFAULT ''"
             )
+
+        port_lease_columns = {
+            row[1]
+            for row in conn.exec_driver_sql(
+                "PRAGMA table_info(app_dev_port_lease)"
+            )
+        }
+        if port_lease_columns and "last_active_at" not in port_lease_columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE app_dev_port_lease "
+                "ADD COLUMN last_active_at TEXT DEFAULT NULL"
+            )
+        if port_lease_columns and "last_command" not in port_lease_columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE app_dev_port_lease "
+                "ADD COLUMN last_command TEXT DEFAULT NULL"
+            )
+        if "service_name" in port_lease_columns:
+            _drop_port_lease_service_name(conn)
+
+
+# 服务名在唯一约束里，SQLite 的 DROP COLUMN 删不掉，只能整表重建。名字先迁进
+# last_command，这样升级后端口现状仍然说得出这个端口以前跑的是什么。
+_PORT_LEASE_TABLE_DDL = """
+CREATE TABLE app_dev_port_lease_new (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id         TEXT NOT NULL,
+    scope_kind      TEXT NOT NULL,
+    scope_id        TEXT NOT NULL,
+    runtime_user_id TEXT NOT NULL,
+    host_port       INTEGER NOT NULL,
+    preview_path    TEXT,
+    acquired_at     TEXT NOT NULL,
+    last_active_at  TEXT,
+    last_command    TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    CONSTRAINT uq_app_dev_port_lease_port
+        UNIQUE (host_id, runtime_user_id, host_port)
+)
+"""
+
+_PORT_LEASE_COPY_COLUMNS = (
+    "id",
+    "host_id",
+    "scope_kind",
+    "scope_id",
+    "runtime_user_id",
+    "host_port",
+    "preview_path",
+    "acquired_at",
+    "last_active_at",
+    "last_command",
+    "created_at",
+    "updated_at",
+)
+
+
+def _drop_port_lease_service_name(conn) -> None:  # noqa: ANN001
+    conn.exec_driver_sql(
+        "UPDATE app_dev_port_lease SET last_command = service_name "
+        "WHERE last_command IS NULL"
+    )
+    # 存量租约的 last_active_at 是空的，判定「上次见它还活着」会回退到 acquired_at，
+    # 那可能是几周前。升级换镜像会重启沙盒、停掉所有服务，于是升级后第一次申请端口
+    # 就会把这个用户其它应用的端口全部收走。回填成当前时间给它们一个完整周期。
+    conn.exec_driver_sql(
+        "UPDATE app_dev_port_lease SET last_active_at = ? WHERE last_active_at IS NULL",
+        (datetime.now(timezone.utc).isoformat(),),
+    )
+    columns = ", ".join(_PORT_LEASE_COPY_COLUMNS)
+    conn.exec_driver_sql(_PORT_LEASE_TABLE_DDL)
+    conn.exec_driver_sql(
+        f"INSERT INTO app_dev_port_lease_new ({columns}) "
+        f"SELECT {columns} FROM app_dev_port_lease"
+    )
+    conn.exec_driver_sql("DROP TABLE app_dev_port_lease")
+    conn.exec_driver_sql(
+        "ALTER TABLE app_dev_port_lease_new RENAME TO app_dev_port_lease"
+    )
+    conn.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS idx_app_dev_port_lease_scope "
+        "ON app_dev_port_lease (scope_kind, scope_id, runtime_user_id)"
+    )

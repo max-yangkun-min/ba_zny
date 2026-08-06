@@ -69,75 +69,120 @@ def _assert_user_port_block(bindings: list[PortBinding]) -> None:
     )
 
 
-def test_app_dev_port_leases_are_idempotent_and_reclaim_stale_ports(
+def test_acquire_hands_out_a_different_port_every_time(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
-    store = AgentBoardStore(tmp_path / "leases.db")
+    """同一个应用连着申请两次要拿到两个端口——起前后端两个服务是标准流程。
 
-    first, reused = store.acquire_port_lease(
+    曾经这里会把「还没跑过服务的端口」再发一次，结果前后端被配到同一个端口。
+    """
+    store = AgentBoardStore(tmp_path / "distinct.db")
+
+    first = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="project",
         scope_id="1",
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000, 21001],
         listening_ports=set(),
     )
-    assert first.host_port == 21000
-    assert reused is False
-
-    repeated, reused = store.acquire_port_lease(
+    second = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="project",
         scope_id="1",
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000, 21001],
-        listening_ports={21000},
+        listening_ports=set(),
     )
-    assert repeated.id == first.id
-    assert reused is True
 
-    second, _ = store.acquire_port_lease(
+    assert (first.host_port, second.host_port) == (21000, 21001)
+    assert sorted(
+        lease.host_port
+        for lease in store.list_scope_port_leases(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id="1",
+            runtime_user_id="u1",
+        )
+    ) == [21000, 21001]
+
+
+def test_exhausted_block_reclaims_the_least_recently_active_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端口块用满时挑最久没活动的，不是端口号最小的。"""
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
+    store = AgentBoardStore(tmp_path / "exhausted.db")
+    for scope_id, port in (("1", 21000), ("2", 21001)):
+        store.acquire_port_lease(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id=scope_id,
+            runtime_user_id="u1",
+            candidate_ports=[port],
+            listening_ports=set(),
+        )
+    # 21000 后来还活动过，21001 没有：该被收走的是 21001。
+    store.sync_port_observations(
         host_id="host-1",
-        scope_kind="project",
-        scope_id="2",
         runtime_user_id="u1",
-        service_name="frontend",
-        candidate_ports=[21000, 21001],
-        listening_ports={21000},
+        managed_ports={21000, 21001},
+        observations=[
+            port_lease_store.PortObservation(port=21000, command="", scope=None)
+        ],
     )
-    assert second.host_port == 21001
 
-    reclaimed, _ = store.acquire_port_lease(
+    taken = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="project",
         scope_id="3",
         runtime_user_id="u1",
-        service_name="backend",
         candidate_ports=[21000, 21001],
-        listening_ports={21001},
+        listening_ports=set(),
     )
-    assert reclaimed.host_port == 21000
+
+    assert taken.host_port == 21001
     assert {
         (lease.scope_id, lease.host_port)
-        for lease in store.list_port_leases(
+        for lease in store.list_port_leases(host_id="host-1", runtime_user_id="u1")
+    } == {("1", 21000), ("3", 21001)}
+
+
+def test_exhausted_block_never_reclaims_the_requesting_app_own_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """要更多端口，不该靠拆自己已有的服务来满足。"""
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
+    store = AgentBoardStore(tmp_path / "own-port.db")
+    store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+
+    with pytest.raises(PortLeaseExhaustedError):
+        store.acquire_port_lease(
             host_id="host-1",
+            scope_kind="project",
+            scope_id="1",
             runtime_user_id="u1",
+            candidate_ports=[21000],
+            listening_ports=set(),
         )
-    } == {("2", 21001), ("3", 21000)}
 
 
 def test_draft_port_lease_transfers_to_project_with_preview(tmp_path: Path) -> None:
     store = AgentBoardStore(tmp_path / "transfer.db")
-    lease, _ = store.acquire_port_lease(
+    lease = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="session",
         scope_id="session-1",
         runtime_user_id="u1",
-        service_name="my-web",
         candidate_ports=[21000],
         listening_ports=set(),
     )
@@ -165,27 +210,24 @@ def test_draft_port_lease_transfers_to_project_with_preview(tmp_path: Path) -> N
         runtime_user_id="u1",
     )
     assert preview is not None
-    assert preview.service_name == "my-web"
     assert preview.preview_path == "/app?mode=demo"
 
 
 def test_delete_port_lease_only_removes_requested_lease(tmp_path: Path) -> None:
     store = AgentBoardStore(tmp_path / "delete-one.db")
-    first, _ = store.acquire_port_lease(
+    first = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="project",
         scope_id="1",
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000, 21001],
         listening_ports=set(),
     )
-    second, _ = store.acquire_port_lease(
+    second = store.acquire_port_lease(
         host_id="host-1",
         scope_kind="project",
         scope_id="2",
         runtime_user_id="u1",
-        service_name="backend",
         candidate_ports=[21000, 21001],
         listening_ports=set(),
     )
@@ -205,42 +247,6 @@ def test_delete_port_lease_only_removes_requested_lease(tmp_path: Path) -> None:
     ] == [second.id]
 
 
-def test_port_lease_reclaims_stopped_service_after_block_is_exhausted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
-    store = AgentBoardStore(tmp_path / "same-scope-reclaim.db")
-    store.acquire_port_lease(
-        host_id="host-1",
-        scope_kind="project",
-        scope_id="1",
-        runtime_user_id="u1",
-        service_name="old-frontend",
-        candidate_ports=[21000],
-        listening_ports=set(),
-    )
-
-    replacement, _ = store.acquire_port_lease(
-        host_id="host-1",
-        scope_kind="project",
-        scope_id="1",
-        runtime_user_id="u1",
-        service_name="frontend",
-        candidate_ports=[21000],
-        listening_ports=set(),
-    )
-
-    assert replacement.host_port == 21000
-    assert [
-        lease.service_name
-        for lease in store.list_port_leases(
-            host_id="host-1",
-            runtime_user_id="u1",
-        )
-    ] == ["frontend"]
-
-
 def test_newly_acquired_port_is_not_reclaimed_before_service_can_start(
     tmp_path: Path,
 ) -> None:
@@ -250,7 +256,6 @@ def test_newly_acquired_port_is_not_reclaimed_before_service_can_start(
         scope_kind="project",
         scope_id="1",
         runtime_user_id="u1",
-        service_name="frontend",
         candidate_ports=[21000],
         listening_ports=set(),
     )
@@ -261,13 +266,222 @@ def test_newly_acquired_port_is_not_reclaimed_before_service_can_start(
             scope_kind="project",
             scope_id="2",
             runtime_user_id="u1",
-            service_name="frontend",
             candidate_ports=[21000],
             listening_ports=set(),
         )
 
 
-def test_concurrent_same_service_acquire_returns_one_lease(tmp_path: Path) -> None:
+def test_idle_port_lease_is_reclaimed_before_the_block_runs_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_IDLE_RECLAIM_SECONDS", 0)
+    store = AgentBoardStore(tmp_path / "idle-reclaim.db")
+    for scope_id in ("1", "2"):
+        store.acquire_port_lease(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id=scope_id,
+            runtime_user_id="u1",
+            candidate_ports=[21000, 21001, 21002],
+            listening_ports=set(),
+        )
+
+    reclaimed = store.reclaim_idle_port_leases(
+        host_id="host-1",
+        runtime_user_id="u1",
+        listening_ports={21001},
+    )
+
+    assert [item.host_port for item in reclaimed] == [21000]
+    assert [
+        lease.host_port
+        for lease in store.list_port_leases(host_id="host-1", runtime_user_id="u1")
+    ] == [21001]
+
+
+def test_released_port_can_be_taken_by_another_app(tmp_path: Path) -> None:
+    store = AgentBoardStore(tmp_path / "release.db")
+    store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+
+    released = store.release_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        host_port=21000,
+    )
+
+    assert released is not None
+    assert released.host_port == 21000
+    assert store.list_port_leases(host_id="host-1", runtime_user_id="u1") == []
+    taken = store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="2",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+    assert taken.host_port == 21000
+
+
+def test_releasing_a_port_this_app_does_not_hold_reports_nothing(
+    tmp_path: Path,
+) -> None:
+    store = AgentBoardStore(tmp_path / "release-missing.db")
+    store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+
+    assert (
+        store.release_port_lease(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id="1",
+            runtime_user_id="u1",
+            host_port=21001,
+        )
+        is None
+    )
+    assert len(store.list_port_leases(host_id="host-1", runtime_user_id="u1")) == 1
+
+
+def test_reclaim_keeps_the_requesting_app_own_stopped_service(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """自己停着的服务不能在自己申请端口时被收走，否则重启就换端口了。"""
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_IDLE_RECLAIM_SECONDS", 0)
+    store = AgentBoardStore(tmp_path / "keep-own.db")
+    for scope_id in ("1", "2"):
+        store.acquire_port_lease(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id=scope_id,
+            runtime_user_id="u1",
+            candidate_ports=[21000, 21001],
+            listening_ports=set(),
+        )
+
+    reclaimed = store.reclaim_idle_port_leases(
+        host_id="host-1",
+        runtime_user_id="u1",
+        listening_ports=set(),
+        keep_scope=("project", "1"),
+    )
+
+    assert [item.scope_id for item in reclaimed] == ["2"]
+    assert [
+        (lease.scope_id, lease.host_port)
+        for lease in store.list_port_leases(host_id="host-1", runtime_user_id="u1")
+    ] == [("1", 21000)]
+
+
+def test_running_service_keeps_its_port_after_being_marked_active(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_RECLAIM_GRACE_SECONDS", 0)
+    monkeypatch.setattr(port_lease_store, "PORT_LEASE_IDLE_RECLAIM_SECONDS", 3600)
+    store = AgentBoardStore(tmp_path / "active-keep.db")
+    store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+    store.sync_port_observations(
+        host_id="host-1",
+        runtime_user_id="u1",
+        managed_ports={21000, 21001, 21002},
+        observations=[
+            port_lease_store.PortObservation(
+                port=21000, command="node vite dev", scope=None
+            )
+        ],
+    )
+
+    reclaimed = store.reclaim_idle_port_leases(
+        host_id="host-1",
+        runtime_user_id="u1",
+        listening_ports=set(),
+    )
+
+    assert reclaimed == []
+    lease = store.list_port_leases(host_id="host-1", runtime_user_id="u1")[0]
+    assert lease.last_active_at is not None
+
+
+def test_long_running_service_is_not_reclaimed_right_after_it_stops(
+    tmp_path: Path,
+) -> None:
+    """服务停掉的那一刻不能立刻被别的项目抢走端口，重启还要一会儿。"""
+    store = AgentBoardStore(tmp_path / "just-stopped.db")
+    store.acquire_port_lease(
+        host_id="host-1",
+        scope_kind="project",
+        scope_id="1",
+        runtime_user_id="u1",
+        candidate_ports=[21000],
+        listening_ports=set(),
+    )
+    # 申请很久以前发生，但服务刚刚才停：启动保护期要按最近一次活跃时间算。
+    store.sync_port_observations(
+        host_id="host-1",
+        runtime_user_id="u1",
+        managed_ports={21000, 21001, 21002},
+        observations=[
+            port_lease_store.PortObservation(
+                port=21000, command="node vite dev", scope=None
+            )
+        ],
+    )
+    _backdate_lease_acquired_at(store, port=21000)
+
+    with pytest.raises(PortLeaseExhaustedError):
+        store.acquire_port_lease(
+            host_id="host-1",
+            scope_kind="project",
+            scope_id="2",
+            runtime_user_id="u1",
+            candidate_ports=[21000],
+            listening_ports=set(),
+        )
+
+
+def _backdate_lease_acquired_at(store: AgentBoardStore, *, port: int) -> None:
+    import sqlalchemy as sa
+
+    from blade_agent.host.db_models import AppDevPortLeaseRow
+
+    with store._sessionmaker() as session:
+        session.execute(
+            sa.update(AppDevPortLeaseRow)
+            .where(AppDevPortLeaseRow.host_port == port)
+            .values(acquired_at="2020-01-01T00:00:00+00:00")
+        )
+        session.commit()
+
+
+def test_concurrent_acquires_get_distinct_ports(tmp_path: Path) -> None:
+    """并发申请各拿各的端口，不会撞上端口唯一约束，也不会两个请求共用一个。"""
     store = AgentBoardStore(tmp_path / "concurrent-acquire.db")
 
     def acquire():
@@ -276,7 +490,6 @@ def test_concurrent_same_service_acquire_returns_one_lease(tmp_path: Path) -> No
             scope_kind="project",
             scope_id="1",
             runtime_user_id="u1",
-            service_name="frontend",
             candidate_ports=[21000, 21001],
             listening_ports=set(),
         )
@@ -284,8 +497,8 @@ def test_concurrent_same_service_acquire_returns_one_lease(tmp_path: Path) -> No
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _index: acquire(), range(2)))
 
-    assert {lease.id for lease, _reused in results} == {results[0][0].id}
-    assert sorted(reused for _lease, reused in results) == [False, True]
+    assert sorted(lease.host_port for lease in results) == [21000, 21001]
+    assert len({lease.id for lease in results}) == 2
     assert len(
         store.list_scope_port_leases(
             host_id="host-1",
@@ -293,7 +506,7 @@ def test_concurrent_same_service_acquire_returns_one_lease(tmp_path: Path) -> No
             scope_id="1",
             runtime_user_id="u1",
         )
-    ) == 1
+    ) == 2
 
 
 def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) -> None:

@@ -233,9 +233,12 @@ def test_app_dev_role_routes_existing_apps_without_restarting_new_app_flow() -> 
 def test_app_dev_role_requires_explicit_stable_port_acquisition() -> None:
     prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
 
-    assert "blade port acquire <service>" in prompt
+    assert "blade port acquire" in prompt
+    assert "blade port release <端口>" in prompt
     assert "--strictPort" in prompt
-    assert "平台不会自动" in prompt
+    # 端口不再按服务名寻址，重启已有服务直接用原端口
+    assert "重启已有服务时直接使用它原来的端口" in prompt
+    assert "<service>" not in prompt
     assert ".blade/runtime.env" not in prompt
 
 

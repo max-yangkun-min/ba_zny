@@ -8,12 +8,12 @@ import shutil
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
@@ -21,7 +21,11 @@ from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConfli
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
 from blade_agent.host.example_sessions import ensure_user_examples_imported
-from blade_agent.host.agent_board import PortLeaseExhaustedError
+from blade_agent.host.agent_board import (
+    PortLeaseExhaustedError,
+    PortScope,
+    observe_port_owners,
+)
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.sessions.compaction import CompactionSkipped
@@ -32,6 +36,11 @@ from blade_agent.host.solutions.constants import (
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.sandbox.daemon_provider import daemon_session_home
+from blade_agent.host.sandbox.listener_probe import (
+    LISTENER_PROBE_COMMAND,
+    PortListener,
+    parse_listener_probe,
+)
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CorruptedSessionError,
@@ -307,12 +316,6 @@ class RegisterSessionPreviewRequest(BaseModel):
     url: str
 
 
-class AcquireSessionPortRequest(BaseModel):
-    service: str = Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")
-
-
-def _port_env_var(service_name: str) -> str:
-    return f"BLADE_{service_name.replace('-', '_').upper()}_PORT"
 
 
 def _app_dev_port_scope(session_id: str) -> tuple[str, str]:
@@ -333,7 +336,7 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     return session
 
 
-async def _sandbox_listening_ports(session_id: str) -> set[int]:
+async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
     """Read listeners inside the user's shared sandbox.
 
     Host-side TCP probes are intentionally not used: Docker's published port
@@ -343,7 +346,7 @@ async def _sandbox_listening_ports(session_id: str) -> set[int]:
     try:
         runtime = engine._execution_runtime.runtime_for_session(session_id)
         result = await runtime.run_command(
-            "cat /proc/net/tcp && (test ! -e /proc/net/tcp6 || cat /proc/net/tcp6)",
+            LISTENER_PROBE_COMMAND,
             cwd=".",
             timeout=10,
             env={
@@ -354,19 +357,11 @@ async def _sandbox_listening_ports(session_id: str) -> set[int]:
         raise HTTPException(503, "无法读取沙盒端口监听状态") from exc
     if result.timed_out or result.exit_code != 0:
         raise HTTPException(503, "无法读取沙盒端口监听状态")
-    ports: set[int] = set()
-    for line in result.output.splitlines():
-        fields = line.split()
-        if len(fields) < 4 or fields[3] != "0A":
-            continue
-        _, separator, port_hex = fields[1].rpartition(":")
-        if not separator:
-            continue
-        try:
-            ports.add(int(port_hex, 16))
-        except ValueError:
-            continue
-    return ports
+    listeners = parse_listener_probe(result.output)
+    if listeners is None:
+        # 读不出来不能当成"没有服务在监听"，否则还在跑的服务会被判定为已停止。
+        raise HTTPException(503, "无法读取沙盒端口监听状态")
+    return listeners
 
 
 def _port_lease_url(port: int, preview_path: str | None) -> str | None:
@@ -439,11 +434,10 @@ def _session_port_payload(
                 "port": port,
                 "state": state,
                 "listening": listening,
-                "service": lease.service_name if current_scope and lease else None,
-                "env_var": (
-                    _port_env_var(lease.service_name)
-                    if current_scope and lease
-                    else None
+                # 只对自己的端口给出命令行：快照会进提示词，没必要把同一用户
+                # 其他应用的运行细节喂给模型。
+                "command": (
+                    (lease.last_command or "") if current_scope and lease else ""
                 ),
                 "preview_url": (
                     _port_lease_url(port, lease.preview_path)
@@ -1031,12 +1025,71 @@ async def list_session_ports(
         session_id,
         session.user_id,
     )
-    listening_ports = await _sandbox_listening_ports(session_id)
+    listeners = await _sandbox_listeners(session_id)
+    await run_in_threadpool(
+        _sync_port_observations,
+        session_id,
+        session.user_id,
+        listeners,
+    )
     return await run_in_threadpool(
         _session_port_payload,
         session_id,
         session.user_id,
-        listening_ports,
+        {listener.port for listener in listeners},
+    )
+
+
+def _port_owner_scopes(
+    session_id: str,
+    runtime_user_id: str,
+) -> tuple[PortScope, ...]:
+    """能持有端口的应用，以及各自的工作目录。
+
+    项目的工作目录来自项目本身；还没登记成项目的会话用它自己的工作目录。别的会话
+    不参与匹配——那些会话自己读取端口现状时会记录自己的归属。
+
+    用 list_for_member 而不是 list_for_user：项目会话不限于创建者，成员在别人建的
+    项目下开会话时，scope 就是那个项目。只查自己创建的项目会让成员的端口一个候选
+    都匹配不上，归属判定对他们完全失效。
+    """
+    scopes = [
+        PortScope(
+            kind="project",
+            id=str(project.id),
+            workspace=str(getattr(project, "workspace_path", "") or ""),
+        )
+        for project in get_agent_board_store().list_for_member(runtime_user_id)
+    ]
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    if scope_kind == "session":
+        session = get_engine().session_manager.index.get(session_id)
+        workspace = str(getattr(session, "workspace_path", "") or "")
+        if workspace:
+            scopes.append(
+                PortScope(kind="session", id=str(scope_id), workspace=workspace)
+            )
+    return tuple(scopes)
+
+
+def _sync_port_observations(
+    session_id: str,
+    runtime_user_id: str,
+    listeners: Sequence[PortListener],
+) -> None:
+    """把沙盒里看到的情况写回端口记录：谁在跑、跑的是什么、属于哪个应用。
+
+    沙盒按用户共享，一次探测就覆盖这个用户的全部服务，所以按用户同步。
+    """
+    observations = observe_port_owners(
+        listeners,
+        _port_owner_scopes(session_id, runtime_user_id),
+    )
+    get_agent_board_store().sync_port_observations(
+        host_id=get_host_id(),
+        runtime_user_id=runtime_user_id,
+        managed_ports=_session_host_ports_for_user(runtime_user_id),
+        observations=observations,
     )
 
 
@@ -1058,20 +1111,36 @@ def _ensure_session_port_bindings(
 def _acquire_session_port_sync(
     session_id: str,
     runtime_user_id: str,
-    service_name: str,
-    listening_ports: set[int],
-) -> tuple[Any, bool]:
+    listeners: Sequence[PortListener],
+) -> Any:
     engine = get_engine()
     _get_owned_session(engine, session_id, runtime_user_id)
     bindings = _ensure_session_port_bindings(session_id, runtime_user_id)
     scope_kind, scope_id = _app_dev_port_scope(session_id)
     store = get_agent_board_store()
-    lease, reused = store.acquire_port_lease(
+    listening_ports = {listener.port for listener in listeners}
+    # 先按当前监听情况归还早已停掉的服务端口，再分配。否则停用的应用会一直
+    # 占着名额，直到十个端口全部用完才回收一个。调用方必须已经同步过观测结果。
+    reclaimed = store.reclaim_idle_port_leases(
+        host_id=get_host_id(),
+        runtime_user_id=runtime_user_id,
+        listening_ports=listening_ports,
+        keep_scope=(scope_kind, str(scope_id)),
+    )
+    if reclaimed:
+        log.info(
+            "reclaimed idle app dev ports for %s: %s",
+            runtime_user_id,
+            ", ".join(
+                f"{item.host_port}({item.last_command or '未知'})"
+                for item in reclaimed
+            ),
+        )
+    lease = store.acquire_port_lease(
         host_id=get_host_id(),
         scope_kind=scope_kind,
         scope_id=scope_id,
         runtime_user_id=runtime_user_id,
-        service_name=service_name,
         candidate_ports=[binding.host_port for binding in bindings],
         listening_ports=listening_ports,
     )
@@ -1084,7 +1153,7 @@ def _acquire_session_port_sync(
                 session_id=session_id,
                 runtime_user_id=runtime_user_id,
             )
-        elif not reused:
+        else:
             store.delete_port_lease(
                 host_id=get_host_id(),
                 lease_id=lease.id,
@@ -1093,39 +1162,45 @@ def _acquire_session_port_sync(
         raise
     final_scope_kind, final_scope_id = _app_dev_port_scope(session_id)
     if (scope_kind, str(scope_id)) == (final_scope_kind, str(final_scope_id)):
-        return lease, reused
+        return lease
     if scope_kind == "session" and final_scope_kind == "project":
-        try:
-            store.transfer_session_port_leases_to_project(
-                host_id=get_host_id(),
-                session_id=session_id,
-                project_id=int(final_scope_id),
-                runtime_user_id=runtime_user_id,
-            )
-        except IntegrityError as exc:
-            store.delete_session_port_leases(
-                host_id=get_host_id(),
-                session_id=session_id,
-                runtime_user_id=runtime_user_id,
-            )
-            raise HTTPException(
-                409,
-                "该项目已有同名服务端口；请重新申请以复用现有端口",
-            ) from exc
-        return lease, reused
-    if not reused:
-        store.delete_port_lease(
+        # 端口不变，只改归属，碰不上端口唯一约束，所以这里不需要冲突处理。
+        store.transfer_session_port_leases_to_project(
             host_id=get_host_id(),
-            lease_id=lease.id,
+            session_id=session_id,
+            project_id=int(final_scope_id),
             runtime_user_id=runtime_user_id,
         )
+        return lease
+    store.delete_port_lease(
+        host_id=get_host_id(),
+        lease_id=lease.id,
+        runtime_user_id=runtime_user_id,
+    )
     raise HTTPException(409, "项目挂载状态已变化；请重新申请端口")
+
+
+def _held_port_summaries(
+    session_id: str,
+    runtime_user_id: str,
+    exclude_port: int,
+) -> list[dict[str, Any]]:
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    return [
+        {"port": lease.host_port, "command": lease.last_command or ""}
+        for lease in get_agent_board_store().list_scope_port_leases(
+            host_id=get_host_id(),
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            runtime_user_id=runtime_user_id,
+        )
+        if lease.host_port != exclude_port
+    ]
 
 
 @router.post("/{session_id}/ports/acquire")
 async def acquire_session_port(
     session_id: str,
-    body: AcquireSessionPortRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
@@ -1134,19 +1209,24 @@ async def acquire_session_port(
         session_id,
         session.user_id,
     )
-    listening_ports = await _sandbox_listening_ports(session_id)
+    listeners = await _sandbox_listeners(session_id)
+    await run_in_threadpool(
+        _sync_port_observations,
+        session_id,
+        session.user_id,
+        listeners,
+    )
     try:
-        lease, reused = await run_in_threadpool(
+        lease = await run_in_threadpool(
             _acquire_session_port_sync,
             session_id,
             session.user_id,
-            body.service,
-            listening_ports,
+            listeners,
         )
     except PortLeaseExhaustedError as exc:
         raise HTTPException(
             409,
-            "没有可安全分配的端口；请停止不再使用的服务后重试",
+            "没有可安全分配的端口；请停止不再使用的服务并归还它的端口后重试",
         ) from exc
     access_host = get_session_access_host_store().get(session_id)
     access_url = (
@@ -1154,17 +1234,81 @@ async def acquire_session_port(
         if access_host is not None
         else None
     )
+    held = await run_in_threadpool(
+        _held_port_summaries,
+        session_id,
+        session.user_id,
+        lease.host_port,
+    )
+    message = f"这个应用可以使用端口 {lease.host_port}。"
+    if held:
+        # 智能体想重启已有服务时也可能来申请。把它已经持有的端口摆出来，让它
+        # 自己判断该复用哪个，而不是拿着新端口把老服务再起一份。
+        running = "；".join(
+            f"{item['port']}（{item['command'] or '暂无运行记录'}）" for item in held
+        )
+        message += f"这个应用已经持有：{running}。要重启其中某个服务就直接用它的端口。"
     return {
-        "service": lease.service_name,
         "port": lease.host_port,
-        "env_var": _port_env_var(lease.service_name),
-        "reused": reused,
         "access_url": access_url,
+        "held_ports": held,
+        "message": message,
+    }
+
+
+def _release_session_port_sync(
+    session_id: str,
+    runtime_user_id: str,
+    host_port: int,
+    listening_ports: set[int],
+) -> dict[str, Any]:
+    engine = get_engine()
+    _get_owned_session(engine, session_id, runtime_user_id)
+    scope_kind, scope_id = _app_dev_port_scope(session_id)
+    store = get_agent_board_store()
+    if host_port in listening_ports:
+        raise HTTPException(
+            409,
+            f"端口 {host_port} 上还有服务在运行；请先停止它再归还端口",
+        )
+    released = store.release_port_lease(
+        host_id=get_host_id(),
+        scope_kind=scope_kind,
+        scope_id=scope_id,
+        runtime_user_id=runtime_user_id,
+        host_port=host_port,
+    )
+    if released is None:
+        raise HTTPException(404, f"端口 {host_port} 不属于当前应用")
+    return {
+        "port": released.host_port,
         "message": (
-            f"服务 {lease.service_name} 使用端口 {lease.host_port}。"
-            f"启动时请设置 {_port_env_var(lease.service_name)}={lease.host_port}。"
+            f"已归还端口 {released.host_port}，它现在可以被其他应用申请。"
         ),
     }
+
+
+@router.delete("/{session_id}/ports/{host_port}")
+async def release_session_port(
+    session_id: str,
+    host_port: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    session = await run_in_threadpool(_require_app_dev_owner, session_id, user_id)
+    listeners = await _sandbox_listeners(session_id)
+    await run_in_threadpool(
+        _sync_port_observations,
+        session_id,
+        session.user_id,
+        listeners,
+    )
+    return await run_in_threadpool(
+        _release_session_port_sync,
+        session_id,
+        session.user_id,
+        host_port,
+        {listener.port for listener in listeners},
+    )
 
 
 @router.post("/{session_id}/preview-url")
@@ -1194,7 +1338,14 @@ async def register_session_preview(
     ).geturl()
     if session.solution_id == "app-dev":
         scope_kind, scope_id = _app_dev_port_scope(session_id)
-        listening_ports = await _sandbox_listening_ports(session_id)
+        listeners = await _sandbox_listeners(session_id)
+        await run_in_threadpool(
+            _sync_port_observations,
+            session_id,
+            session.user_id,
+            listeners,
+        )
+        listening_ports = {listener.port for listener in listeners}
         if port not in listening_ports:
             raise HTTPException(409, "该端口当前没有应用在监听")
         preview_path = parsed.path or "/"

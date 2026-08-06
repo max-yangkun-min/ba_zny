@@ -96,12 +96,13 @@ class AppDevPortLease:
     scope_kind: str
     scope_id: str
     runtime_user_id: str
-    service_name: str
     host_port: int
     preview_path: str | None
     acquired_at: str
     created_at: str
     updated_at: str
+    last_active_at: str | None = None
+    last_command: str | None = None
 
 
 @dataclass
