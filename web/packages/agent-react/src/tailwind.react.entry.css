@@ -1,0 +1,10 @@
+/* 构建期输入：style.full.css 里的 Tailwind 部分。
+ *
+ * 和 tailwind.entry.css 的唯一区别是**不要 preflight**。preflight 会重置整个页面
+ * （标题字号、列表符号、按钮外观、所有 margin），Shadow DOM 里无所谓，但 React
+ * 接入方是全局 import 这份文件的，宿主自己的业务界面会被一起推平。
+ * 组件真正需要的那点 reset 由 scoped-preflight.css 限定在 .blade-chat 子树内给。 */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@source "./components";
+@source "./context.tsx";

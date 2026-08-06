@@ -102,11 +102,10 @@ root.render(client
 选错的后果不会报错：只引 `style.css` 而项目没有 Tailwind 时，工具调用块、思考折叠块
 的内部结构会退化成没有布局的裸 HTML，看着像"样式丢了"。拿不准就用 `style.full.css`。
 
-页面是深色的话，还要在根元素上声明主题，否则会拿到默认的浅色变量（白底卡片贴在深色面板上）：
+两份都不会动应用自己的样式：里面的重置规则都限定在聊天组件内部，不含全局 reset。
 
-```ts
-document.documentElement.setAttribute("data-theme", "dark")
-```
+配色默认浅色。应用本身是深色的，给 `ChatView` 传 `theme="dark"`；写法和其余配色约定见
+[默认界面布局](layout.md) 的「配色」一节。
 
 通过页面的登录/连接入口按 `operations.md` 创建声明式会话；沙盒验证时由智能体自动点击该入口并完成新标签页授权。模型目录固定是 `{ default, models }`，不要把它当数组，也不要编造 `ModelCatalogItem`：
 

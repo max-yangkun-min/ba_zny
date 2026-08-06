@@ -1,0 +1,133 @@
+/* style.full.css 专用：把 Tailwind preflight 里组件真正依赖的几条，限定在 .blade-chat
+ * 子树内重放一遍。
+ *
+ * 为什么不直接用 preflight：它作用在整个文档上（`*`、`html`、`button`、`ol,ul`……），
+ * 而 React 接入方是全局 import 这份样式的，宿主自己的业务界面会被一起推平——标题塌成
+ * 正文、列表没有符号、按钮丢掉边框和背景。Shadow DOM 里的 embed-styles.css 不受影响，
+ * 所以那份仍然用完整 preflight。
+ *
+ * 两个优先级前提，改这个文件前先确认还成立：
+ * - 必须放在 style.css **之前**。`.blade-chat *` 和 style.css 里的 .blade-chat-xxx
+ *   同为 (0,1,0)，靠先后顺序分胜负；放后面会把输入框边框这类兜底样式抹掉。
+ * - 必须包在 @layer base 里。style.css 是无层样式，优先级高于任何 @layer；这里如果
+ *   也不分层，就会盖住 @layer utilities 里的 Tailwind 工具类，组件的 p-4、gap-2 全部失效。 */
+@layer theme, base, components, utilities;
+
+@layer base {
+  /* preflight 是在 html 上设 line-height 的，组件内所有排版都按它算。不补这一条，
+   * 行距会退回浏览器的 normal（约 1.2），整个聊天区比 Shadow DOM 版挤一圈。
+   * 字体不跟着设：让组件继承宿主的字体，和"宿主自己装了 Tailwind"那条路径一致。 */
+  .blade-chat {
+    line-height: 1.5;
+  }
+
+  .blade-chat,
+  .blade-chat *,
+  .blade-chat *::before,
+  .blade-chat *::after {
+    box-sizing: border-box;
+    border: 0 solid;
+    margin: 0;
+    padding: 0;
+  }
+
+  .blade-chat h1,
+  .blade-chat h2,
+  .blade-chat h3,
+  .blade-chat h4,
+  .blade-chat h5,
+  .blade-chat h6 {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  .blade-chat ol,
+  .blade-chat ul,
+  .blade-chat menu {
+    list-style: none;
+  }
+
+  .blade-chat img,
+  .blade-chat svg,
+  .blade-chat video,
+  .blade-chat canvas,
+  .blade-chat audio,
+  .blade-chat iframe,
+  .blade-chat embed,
+  .blade-chat object {
+    display: block;
+    vertical-align: middle;
+  }
+
+  .blade-chat img,
+  .blade-chat video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .blade-chat button,
+  .blade-chat input,
+  .blade-chat select,
+  .blade-chat optgroup,
+  .blade-chat textarea {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background-color: transparent;
+    border-radius: 0;
+    opacity: 1;
+  }
+
+  .blade-chat button,
+  .blade-chat input:where([type="button"], [type="reset"], [type="submit"]) {
+    appearance: button;
+  }
+
+  .blade-chat textarea {
+    resize: vertical;
+  }
+
+  .blade-chat ::placeholder {
+    opacity: 1;
+    color: color-mix(in oklab, currentcolor 50%, transparent);
+  }
+
+  .blade-chat a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  .blade-chat b,
+  .blade-chat strong {
+    font-weight: bolder;
+  }
+
+  .blade-chat code,
+  .blade-chat kbd,
+  .blade-chat samp,
+  .blade-chat pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+      "Courier New", monospace;
+    font-size: 1em;
+  }
+
+  .blade-chat table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+
+  .blade-chat hr {
+    height: 0;
+    color: inherit;
+    border-top-width: 1px;
+  }
+
+  .blade-chat summary {
+    display: list-item;
+  }
+
+  .blade-chat [hidden]:where(:not([hidden="until-found"])) {
+    display: none !important;
+  }
+}
