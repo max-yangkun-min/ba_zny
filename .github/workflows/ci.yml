@@ -316,6 +316,15 @@ jobs:
         working-directory: web
         run: pnpm test
 
+      # dist 整个进后端镜像，体积变大既拖慢发版的层导出，也不会有任何报错信号。
+      - name: Build web dist
+        working-directory: web
+        run: pnpm --filter @agent/web build
+
+      - name: Check dist size budget
+        working-directory: web
+        run: pnpm dist:check
+
   # SDK React 兼容 matrix：agent-react 声明支持 React 18/19，两个版本都必须绿
   sdk-react-compat:
     needs: changes

@@ -20,7 +20,6 @@ import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree as AIFileTree, FileTreeActions, FileTreeIcon, FileTreeName } from "../ai-elements/file-tree"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible"
-import "./file-icon-assets" // keep module referenced for future fallback use
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
