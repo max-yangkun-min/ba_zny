@@ -27,13 +27,13 @@ interface SessionWaiter {
 }
 
 /**
- * `<blade-chat base-url="https://..." session-id="可选">`
+ * `<blade-chat base-url="https://..." session-id="可选" theme="light|dark">`
  *
  * 纯静态页面的聊天入口：Shadow DOM 内渲染完整 ChatView，
  * 未登录时组件自带登录引导，不传 session-id 自动建会话。
  */
 export class BladeChatElement extends HTMLElement {
-  static observedAttributes = ["base-url", "session-id", "model"]
+  static observedAttributes = ["base-url", "session-id", "model", "theme"]
 
   private root: Root | null = null
   private shadow: ShadowRoot | null = null
@@ -109,6 +109,9 @@ export class BladeChatElement extends HTMLElement {
     const sessionId = this.getAttribute("session-id") ?? this.autoCreatedSessionId ?? undefined
     // model 属性：自动建会话时指定模型（不指定则用后端默认模型）
     const model = this.getAttribute("model") ?? undefined
+    // theme 属性：Shadow DOM 里的选择器匹配不到宿主页面上的 data-theme，
+    // 所以深浅主题只能由这个属性传进来，由 ChatView 落到聊天根节点上。
+    const theme = this.getAttribute("theme") === "dark" ? "dark" : undefined
 
     this.root ??= createRoot(this.mountPoint)
     this.root.render(
@@ -118,6 +121,7 @@ export class BladeChatElement extends HTMLElement {
         { client: clientFor(baseUrl) },
         createElement(ChatView, {
           sessionId,
+          theme,
           createOptions: model ? { model } : undefined,
           onSessionCreated: (id: string) => {
             this.autoCreatedSessionId = id

@@ -14,6 +14,7 @@
 
 - `base-url`：Blade Agent **后端**地址（形如 `http://<主机>:8020`），只要域名和端口、不带路径。注意别填成 Blade OS 页面地址。
 - `session-id`（可选）：不传自动新建会话；传了则接续既有会话。
+- `theme`（可选）：`dark` 切内置深色主题，不传或 `light` 为默认浅色。组件在 Shadow DOM 内，页面上的 `data-theme` 属性对它无效，只认这个属性。
 - 组件渲染在 Shadow DOM 内，样式与宿主页面互不干扰；给 `blade-chat` 设个高度即可（默认块级元素）。
 - 未登录时组件自带登录引导（弹窗授权）；同一 `base-url` 的多个 `<blade-chat>` 共享一条连接和一份鉴权。
 

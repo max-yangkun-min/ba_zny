@@ -306,6 +306,7 @@ placeholder: string | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
 slots: ChatViewSlots | undefined
+theme: "light" | "dark" | undefined
 ```
 
 ## `ChatViewRenderers` (interface)

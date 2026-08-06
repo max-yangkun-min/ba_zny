@@ -45,6 +45,13 @@ export interface ChatViewProps {
   renderers?: ChatViewRenderers
   slots?: ChatViewSlots
   placeholder?: string
+  /** 配色主题，默认浅色。宿主已经在祖先元素上写了 data-theme 时不用传。 */
+  theme?: "light" | "dark"
+}
+
+/** 主题落到聊天根节点上：深色变量挂在 [data-theme="dark"] 上，由它继承给整棵子树。 */
+function themeAttr(theme: ChatViewProps["theme"]): "dark" | undefined {
+  return theme === "dark" ? "dark" : undefined
 }
 
 function isUnauthorizedError(error: Error | null): boolean {
@@ -103,7 +110,10 @@ export function ChatView(props: ChatViewProps) {
 
   if (needLogin) {
     return (
-      <div className={cn("blade-chat flex min-h-0 flex-1 flex-col", props.classNames?.root)}>
+      <div
+        data-theme={themeAttr(props.theme)}
+        className={cn("blade-chat flex min-h-0 flex-1 flex-col", props.classNames?.root)}
+      >
         <LoginCard
           client={client}
           onLoggedIn={() => {
@@ -130,6 +140,7 @@ function ChatSessionView({
   renderers,
   slots,
   placeholder,
+  theme,
   onUnauthorized,
 }: ChatViewProps & { onUnauthorized: () => void }) {
   const { session, state, error } = useAgentSession(sessionId, {
@@ -200,6 +211,7 @@ function ChatSessionView({
 
   return (
     <div
+      data-theme={themeAttr(theme)}
       className={cn(
         "blade-chat flex min-h-0 flex-1 flex-col overflow-hidden",
         classNames?.root,
@@ -209,8 +221,10 @@ function ChatSessionView({
         connection={state?.connection ?? "connecting"}
         className={classNames?.banner}
       />
+      {/* 出错条的配色由 .blade-chat-error-bar 的 --destructive 变量给，别写死 red-*：
+          Tailwind 的 dark: 变体跟的是系统偏好，会和 data-theme 主题打架。 */}
       {errorMessage && (
-        <div className="blade-chat-error-bar flex items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800/30 dark:bg-red-950/30 dark:text-red-300">
+        <div className="blade-chat-error-bar flex items-start gap-2 border-b px-4 py-3 text-sm">
           <CircleAlert size={16} className="mt-0.5 shrink-0" />
           <span>{errorMessage}</span>
         </div>
