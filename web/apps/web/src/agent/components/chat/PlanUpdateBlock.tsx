@@ -25,12 +25,11 @@ export function isPlanUpdateTool(toolCall: ToolCallInfo): boolean {
 
 export interface PlanUpdateDisplayState {
   current: ToolCallInfo | null
-  latestAttempt: ToolCallInfo | null
   /**
-   * 最后一次更新所在的消息是否还在输出中。只有它成立时，pending 才真的是"正在更新"；
-   * 上一轮遗留的 pending 不会因为会话又开始新一轮而重新显示成进行中。
+   * 最后一次更新还在输出中，此时显示"正在更新"。失败、取消、内容不完整、上一轮遗留的
+   * pending 都不算——任务进度只是辅助信息，这些异常一律不提示，保留上次进度就够了。
    */
-  latestAttemptStreaming: boolean
+  updating: boolean
 }
 
 export function getPlanUpdateDisplayState(messages: ChatMessage[]): PlanUpdateDisplayState {
@@ -48,7 +47,10 @@ export function getPlanUpdateDisplayState(messages: ChatMessage[]): PlanUpdateDi
       }
     }
   }
-  return { current, latestAttempt, latestAttemptStreaming }
+  return {
+    current,
+    updating: latestAttempt?.status === "pending" && latestAttemptStreaming,
+  }
 }
 
 export function parsePlanUpdate(argumentsJson: string): PlanUpdateData | null {

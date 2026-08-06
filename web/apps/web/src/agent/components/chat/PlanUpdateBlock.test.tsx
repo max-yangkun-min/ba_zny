@@ -94,13 +94,11 @@ describe("update plan tool selection", () => {
 
     expect(getPlanUpdateDisplayState(messages)).toEqual({
       current: latestUpdate,
-      latestAttempt: latestUpdate,
-      latestAttemptStreaming: false,
+      updating: false,
     })
     expect(getPlanUpdateDisplayState([])).toEqual({
       current: null,
-      latestAttempt: null,
-      latestAttemptStreaming: false,
+      updating: false,
     })
   })
 
@@ -130,8 +128,7 @@ describe("update plan tool selection", () => {
 
     expect(getPlanUpdateDisplayState(messages)).toEqual({
       current: successful,
-      latestAttempt: malformed,
-      latestAttemptStreaming: false,
+      updating: false,
     })
   })
 })
@@ -207,7 +204,7 @@ describe("PlanUpdateBlock", () => {
     expect(stoppedHtml).toContain("已暂停")
   })
 
-  it("上一轮遗留的未完成更新不会因为会话又开始新一轮而复活", () => {
+  it("正在输出的更新显示转圈，上一轮遗留的未完成更新什么都不显示", () => {
     const attempt = {
       ...toolCall("update_plan", {
         plan: [{ step: "尚未生效任务", status: "in_progress" }],
@@ -226,8 +223,7 @@ describe("PlanUpdateBlock", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanPanelContent messages={[leftoverMessage]} running={true} />,
     )
-    expect(html).toContain("任务进度更新未完成")
-    expect(html).not.toContain("正在更新任务进度")
+    expect(html).toBe("")
 
     const streamingHtml = renderToStaticMarkup(
       <CurrentPlanPanelContent
@@ -238,13 +234,39 @@ describe("PlanUpdateBlock", () => {
     expect(streamingHtml).toContain("正在更新任务进度")
   })
 
-  it("将失败尝试和仍然有效的成功进度分开展示", () => {
-    const successful = {
-      ...toolCall("update_plan", {
-        plan: [{ step: "保留的任务", status: "completed" }],
-      }),
-      id: "successful",
-    }
+  it.each(["error", "cancelled", "pending"] as const)(
+    "%s 状态的更新只保留上次进度，不提示任何异常",
+    (status) => {
+      const successful = {
+        ...toolCall("update_plan", {
+          plan: [{ step: "保留的任务", status: "completed" }],
+        }),
+        id: "successful",
+      }
+      const attempt = {
+        ...toolCall("update_plan", {
+          plan: [{ step: "未生效任务", status: "in_progress" }],
+        }),
+        id: `attempt-${status}`,
+        status,
+      }
+      const html = renderToStaticMarkup(
+        <CurrentPlanPanelContent
+          messages={[
+            { role: "assistant", content: "", tool_calls: [successful] },
+            { role: "assistant", content: "", status: "completed", tool_calls: [attempt] },
+          ]}
+        />,
+      )
+
+      expect(html).toContain("保留的任务")
+      expect(html).not.toContain("未生效任务")
+      expect(html).not.toContain("任务进度更新")
+      expect(html).not.toContain("正在更新任务进度")
+    },
+  )
+
+  it("没有任何成功进度时，失败的更新什么都不显示", () => {
     const rejected = {
       ...toolCall("update_plan", {
         plan: [{ step: "未生效任务", status: "in_progress" }],
@@ -254,52 +276,10 @@ describe("PlanUpdateBlock", () => {
     }
     const html = renderToStaticMarkup(
       <CurrentPlanPanelContent
-        messages={[
-          { role: "assistant", content: "", tool_calls: [successful] },
-          { role: "assistant", content: "", tool_calls: [rejected] },
-        ]}
+        messages={[{ role: "assistant", content: "", tool_calls: [rejected] }]}
       />,
     )
 
-    expect(html).toContain("任务进度更新失败，已保留上次进度")
-    expect(html).toContain("保留的任务")
-    expect(html).not.toContain("未生效任务")
-  })
-
-  it.each([
-    ["pending", "正在更新任务进度…"],
-    ["cancelled", "任务进度更新已取消，已保留上次进度"],
-  ] as const)("%s 尝试不覆盖权威进度", (status, expectedNotice) => {
-    const successful = {
-      ...toolCall("update_plan", {
-        plan: [{ step: "当前权威任务", status: "completed" }],
-      }),
-      id: "successful",
-    }
-    const attempt = {
-      ...toolCall("update_plan", {
-        plan: [{ step: "尚未生效任务", status: "in_progress" }],
-      }),
-      id: `attempt-${status}`,
-      status,
-    }
-    const html = renderToStaticMarkup(
-      <CurrentPlanPanelContent
-        messages={[
-          { role: "assistant", content: "", tool_calls: [successful] },
-          {
-            role: "assistant",
-            content: "",
-            status: status === "pending" ? "streaming" : "completed",
-            tool_calls: [attempt],
-          },
-        ]}
-        running={status === "pending"}
-      />,
-    )
-
-    expect(html).toContain(expectedNotice)
-    expect(html).toContain("当前权威任务")
-    expect(html).not.toContain("尚未生效任务")
+    expect(html).toBe("")
   })
 })
