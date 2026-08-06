@@ -258,28 +258,49 @@ export type VisibleTurnRect = {
   bottom: number
 }
 
+/**
+ * 换掉当前高亮项所需的最小领先距离。
+ *
+ * 停在底部看流式回复时，新内容先把 turn 往下推、跟随滚动下一帧再把它拉回来，
+ * turn.top 于是每帧来回摆动几十像素。没有这段余量时，两个距离本来就接近的
+ * turn 会在每帧之间反复争到高亮，导航条看上去就是长短两条在闪。
+ */
+const ACTIVE_TURN_SWITCH_MARGIN_PX = 32
+
 /** 按原有 viewport 15% 位置语义，从已相交的 turn 中选择导航高亮项。 */
 export function selectActiveTurnAtViewportPosition({
   visibleTurns,
   containerTop,
   containerBottom,
   fallbackTurnId,
+  currentTurnId = null,
 }: {
   visibleTurns: Iterable<VisibleTurnRect>
   containerTop: number
   containerBottom: number
   fallbackTurnId: string | null
+  currentTurnId?: string | null
 }) {
   const targetY = containerTop + (containerBottom - containerTop) * 0.15
   let bestId = fallbackTurnId
   let bestDistance = Number.POSITIVE_INFINITY
+  let currentDistance = Number.POSITIVE_INFINITY
   for (const turn of visibleTurns) {
     if (turn.bottom < containerTop || turn.top > containerBottom) continue
     const distance = Math.abs(turn.top - targetY)
+    if (turn.turnId === currentTurnId) currentDistance = distance
     if (distance < bestDistance) {
       bestDistance = distance
       bestId = turn.turnId
     }
+  }
+  // 当前高亮项还在视口里时，新候选要明显更近才换，抖动量不足以翻转结果。
+  if (
+    currentTurnId != null &&
+    currentDistance !== Number.POSITIVE_INFINITY &&
+    bestDistance > currentDistance - ACTIVE_TURN_SWITCH_MARGIN_PX
+  ) {
+    return currentTurnId
   }
   return bestId
 }

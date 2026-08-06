@@ -393,15 +393,17 @@ export function MessageList({
       return
     }
     const containerRect = container.getBoundingClientRect()
-    setActiveTurnId(
+    const visibleTurns = Array.from(visibleTurnsRef.current, ([turnId, element]) => {
+      const rect = element.getBoundingClientRect()
+      return { turnId, top: rect.top, bottom: rect.bottom }
+    })
+    setActiveTurnId((current) =>
       selectActiveTurnAtViewportPosition({
-        visibleTurns: Array.from(visibleTurnsRef.current, ([turnId, element]) => {
-          const rect = element.getBoundingClientRect()
-          return { turnId, top: rect.top, bottom: rect.bottom }
-        }),
+        visibleTurns,
         containerTop: containerRect.top,
         containerBottom: containerRect.bottom,
         fallbackTurnId: lastTurnId,
+        currentTurnId: current,
       }),
     )
     boundaryAnchorRef.current = captureBoundaryAnchor()

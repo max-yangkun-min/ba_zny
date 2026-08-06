@@ -189,4 +189,45 @@ describe("15% active turn semantics", () => {
       }),
     ).toBe("turn-1")
   })
+
+  it("跟随流式滚动的小幅抖动不会让高亮项来回跳", () => {
+    // 停在底部时同一帧内 turn.top 会被推下去再拉回来，两个候选距离本就接近。
+    const frames = [
+      [
+        { turnId: "turn-1", top: 120, bottom: 900 },
+        { turnId: "turn-2", top: 184, bottom: 980 },
+      ],
+      [
+        { turnId: "turn-1", top: 96, bottom: 880 },
+        { turnId: "turn-2", top: 160, bottom: 960 },
+      ],
+    ]
+
+    let active: string | null = "turn-2"
+    for (const visibleTurns of [...frames, ...frames, ...frames]) {
+      active = selectActiveTurnAtViewportPosition({
+        visibleTurns,
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-2",
+        currentTurnId: active,
+      })
+      expect(active).toBe("turn-2")
+    }
+  })
+
+  it("高亮项被真正甩开时仍然会切换", () => {
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [
+          { turnId: "turn-1", top: 140, bottom: 900 },
+          { turnId: "turn-2", top: 600, bottom: 980 },
+        ],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-2",
+        currentTurnId: "turn-2",
+      }),
+    ).toBe("turn-1")
+  })
 })
