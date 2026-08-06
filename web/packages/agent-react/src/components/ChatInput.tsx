@@ -48,7 +48,7 @@ export function ChatInput({
   }
 
   return (
-    <div className={cn("blade-chat-input border-t border-[hsl(var(--border))] px-4 py-3", className)}>
+    <div className={cn("blade-chat-input border-t border-[hsl(var(--border))] py-3", className)}>
       <div className="blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
         <textarea
           value={value}

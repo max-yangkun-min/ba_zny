@@ -593,7 +593,7 @@ user: { id?: string; username?: string; display_name?: string; } | undefined
 ## `MarkdownContent` (function)
 
 ```ts
-MarkdownContent: ({ children, className, mode }: MarkdownContentProps) => JSX.Element
+MarkdownContent: ({ children, className, mode, sessionId }: MarkdownContentProps) => JSX.Element
 ```
 
 ## `MarkdownContentProps` (interface)
@@ -602,6 +602,7 @@ MarkdownContent: ({ children, className, mode }: MarkdownContentProps) => JSX.El
 children: string
 className: string | undefined
 mode: "streaming" | "static" | undefined
+sessionId: string | undefined
 ```
 
 ## `MemoryRef` (interface)

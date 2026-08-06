@@ -68,6 +68,8 @@ interface Props {
   toolCallRenderer?: ToolCallRenderer
   emptyState?: ReactNode
   className?: string
+  /** 传给助手消息的 Markdown 渲染，用于把 MEDIA 行折叠成文件下载卡片。 */
+  sessionId?: string
 }
 
 /**
@@ -83,6 +85,7 @@ export function MessageList({
   toolCallRenderer,
   emptyState,
   className,
+  sessionId,
 }: Props) {
   const renderBlocks = useMemo(() => {
     const visible = messages.filter((message) => {
@@ -171,12 +174,12 @@ export function MessageList({
   return (
     <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>
       <StickToBottom className="h-full overflow-y-hidden" initial="instant" resize="instant">
-        <StickToBottom.Content className="px-5 pb-7 pt-8 sm:px-10 sm:pt-10">
+        <StickToBottom.Content className="blade-chat-messages-scroll">
           <div className="blade-chat-messages-content mx-auto max-w-[748px]">
-            <div className="flex min-w-0 flex-col gap-9">
+            <div className="flex min-w-0 flex-col">
               {renderBlocks.length === 0
                 ? (emptyState ?? (
-                    <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
+                    <div className="blade-chat-empty">
                       <MessageSquare size={40} strokeWidth={1.5} />
                       <span className="text-base font-medium">开始对话</span>
                       <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
@@ -210,6 +213,7 @@ export function MessageList({
                               onAnswer={onAnswer}
                               sessionStatus={sessionStatus}
                               toolCallRenderer={toolCallRenderer}
+                              sessionId={sessionId}
                             />
                           </RenderErrorBoundary>
                         </div>
@@ -269,10 +273,12 @@ function ScrollToBottomButton() {
     <button
       type="button"
       onClick={() => scrollToBottom()}
-      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+      aria-label="滚动到底部"
+      className="blade-chat-scroll-bottom absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
     >
       <ChevronDown size={14} />
-      <span>滚动到底部</span>
+      {/* 窄容器里这行字会横跨近半个宽度，收起来只留图标；可访问名由 aria-label 保住。 */}
+      <span className="blade-chat-scroll-bottom-label">滚动到底部</span>
     </button>
   )
 }

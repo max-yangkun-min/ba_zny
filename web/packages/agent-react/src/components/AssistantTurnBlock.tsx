@@ -16,6 +16,8 @@ interface Props {
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   toolCallRenderer?: ToolCallRenderer
+  /** 传给 Markdown 渲染，用于把 MEDIA 行折叠成文件下载卡片。 */
+  sessionId?: string
 }
 
 /** 思考折叠块：折叠状态归组件自身，不依赖全局 store。 */
@@ -71,6 +73,7 @@ export function AssistantTurnBlock({
   onAnswer,
   sessionStatus,
   toolCallRenderer,
+  sessionId,
 }: Props) {
   const hasInterrupted = messages.some((message) => message.status === "interrupted")
   const hasAnyContent = messages.some(
@@ -109,6 +112,7 @@ export function AssistantTurnBlock({
                 <MarkdownContent
                   mode={streamingThis ? "streaming" : "static"}
                   className="blade-chat-prose"
+                  sessionId={sessionId}
                 >
                   {text}
                 </MarkdownContent>

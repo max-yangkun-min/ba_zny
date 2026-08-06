@@ -90,13 +90,20 @@ await session?.send("你好")
 
 - 必须引入 `@blade-hq/agent-react/style.css`。组件自带 `.blade-chat-*` 前缀的自包含样式，宿主没装 Tailwind 也开箱可用；颜色走 CSS 变量，可整体换肤/暗色。
 - `renderers.toolCall` 返回 `null` 时回落到默认工具卡片。
+- **内边距按容器宽度伸缩**，嵌进窄侧栏（300–400px）时会自动收窄，不看浏览器视口。代价是聊天容器需要有确定宽度——放在 flex/grid 里被拉伸，或显式给宽度都可以；放进 `width: fit-content`、`inline-flex` 这类由内容决定宽度的父容器会塌缩。
 
 ## MarkdownContent
 
-单独渲染一段智能体消息 Markdown（含代码复制按钮、XSS 消毒，不支持 raw HTML）：
+单独渲染一段智能体消息 Markdown（含代码复制按钮、XSS 消毒；HTML 经 sanitize 白名单处理，不接受任意 raw HTML）：
 
 ```tsx
 <MarkdownContent content={markdownText} />
+```
+
+传了 `sessionId` 才会把智能体产出文件的 `MEDIA:` 行折叠成下载卡片（下载要用它）。`ChatView` 内部已经传好，只有单独用 `MarkdownContent` 时需要自己给：
+
+```tsx
+<MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
 ```
 
 ## 选择模型

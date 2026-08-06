@@ -230,6 +230,9 @@ function ChatSessionView({
         toolCallRenderer={renderers?.toolCall}
         emptyState={slots?.emptyState}
         className={classNames?.messageList}
+        // 用 session 自己持有的 id，不是 sessionId prop——后者是可选的，
+        // 自动建会话时一直是 undefined，文件卡片会永远不可用。
+        sessionId={session?.sessionId}
       />
       <ChatInput
         value={inputText}
