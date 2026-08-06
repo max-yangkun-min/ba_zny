@@ -41,7 +41,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     string,
     { childLoopId: string; parentLoopId: string; parentToolCallId: string }
   >()
+  const answeredToolCallIds = new Set<string>()
   let latestRootMessage: FollowupTurn | null = null
+  // root loop 最后一条 assistant turn，用于收尾时恢复未作答的提问。
+  // 用户发言会清空它：此时提问已经被文字回复带过去了，不该再变回可作答。
+  let latestRootAssistant: TurnProjection | null = null
   let sequence = 0
 
   for (const entry of entries) {
@@ -113,6 +117,10 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       turns.push(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
+      if (loopId === "root") {
+        if (role === "assistant") latestRootAssistant = turn
+        else if (role === "user") latestRootAssistant = null
+      }
       for (const toolCall of toolCalls) toolOwners.set(toolCall.id, turn)
       continue
     }
@@ -211,6 +219,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     } else if (kind === "ask_user_answer") {
       const data = entry.data ?? {}
       const toolCallId = String(data.tool_call_id ?? "")
+      if (toolCallId) answeredToolCallIds.add(toolCallId)
       const pending = pendingChildPauses.get(toolCallId)
       if (pending) {
         setToolCallStatus(latestAssistantByLoop.get(pending.childLoopId), toolCallId, "done", null, null)
@@ -237,7 +246,50 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       )
     }
   }
+
+  // AskUserQuestion 暂停时历史里会留下一条 tool 结果消息，重建时被 inferToolStatus 判成 done。
+  // 未作答的提问必须还原成 awaiting_answer，否则卡片渲染成已作答、选项点不动。
+  // 与后端 _history_dispatch.py 的 build_turns_from_history 收尾保持一致——两边算不出同一个
+  // 结果时，流式刚置好的状态会在 chat:end 拉历史时被覆盖掉。
+  const rootAssistant = latestRootAssistant
+  if (rootAssistant) {
+    for (const toolCall of rootAssistant.tool_calls) {
+      if (answeredToolCallIds.has(toolCall.id)) continue
+      if (toolCall.tool_name.split(":").pop() !== "AskUserQuestion") continue
+      if (toolCall.status === "error" || toolCall.status === "cancelled") continue
+      const pauseArguments = parseToolArguments(toolCall.arguments)
+      if (typeof toolCall.result === "string") {
+        const resultArguments = parseToolArguments(toolCall.result)
+        if (Array.isArray(resultArguments.questions)) {
+          pauseArguments.questions = resultArguments.questions
+        }
+      }
+      applyAskUserPauseToTurn(
+        rootAssistant,
+        {
+          name: toolCall.tool_name,
+          tool_call_id: toolCall.id,
+          arguments: pauseArguments,
+        },
+        toolCall.id,
+        "",
+        "",
+        (name) => name,
+      )
+    }
+  }
+
   return turns
+}
+
+function parseToolArguments(value: string): Record<string, unknown> {
+  if (!value) return {}
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
 }
 
 function buildToolCalls(value: unknown): ToolCallProjection[] {

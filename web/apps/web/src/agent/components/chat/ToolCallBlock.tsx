@@ -78,21 +78,24 @@ interface Props {
   customization?: ChatViewCustomization
 }
 
+/**
+ * 只认工具状态。改这里必须同步 packages/agent-react/src/components/ToolCallBlock.tsx
+ * 的同名函数，否则同一份会话在内置页面能点、在 SDK 里点不动。
+ *
+ * 不要再拿 sessionStatus 兜底。历史投影算错时用 waiting_for_input 补救，
+ * 会同时把已经回答过的旧提问重新变成可作答（历史加载不会带回 answerData），
+ * 而且会盖住投影层的错误——PR #1597 的 bug 就是这么藏住的。
+ */
 export function resolveAskQuestionState({
   toolStatus,
-  sessionStatus,
   hasAnswerData,
   fallbackAnswered,
 }: {
   toolStatus: ToolCallInfo["status"]
-  sessionStatus?: string
   hasAnswerData: boolean
   fallbackAnswered?: boolean
 }) {
-  const awaitingAnswer =
-    !hasAnswerData &&
-    (toolStatus === "awaiting_answer" ||
-      (toolStatus === "done" && sessionStatus === "waiting_for_input"))
+  const awaitingAnswer = !hasAnswerData && toolStatus === "awaiting_answer"
   return {
     awaitingAnswer,
     answered:
@@ -162,7 +165,6 @@ export function ToolCallBlock({
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
     const questionState = resolveAskQuestionState({
       toolStatus: toolCall.status,
-      sessionStatus: resolvedSessionStatus,
       hasAnswerData: Boolean(resolvedAnswerData),
       fallbackAnswered: resolvedAnswered,
     })

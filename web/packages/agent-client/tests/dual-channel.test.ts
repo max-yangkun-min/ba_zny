@@ -599,3 +599,168 @@ describe("压缩降级为截断时的失败状态", () => {
     expect(update.turn.failure_reason).toBeFalsy()
   })
 })
+
+describe("提问卡片的流式与历史一致性", () => {
+  const questions = [
+    {
+      question: "您想测试哪个页面的按钮？",
+      options: [
+        { label: "我浏览器里打开的网页", description: "需要已安装浏览器插件" },
+        { label: "本地前端项目页面", description: "工作区里的项目" },
+      ],
+    },
+  ]
+  const toolName = "builtin:AskUserQuestion"
+  const toolResult = JSON.stringify({ questions })
+
+  /** 一次未作答的提问在历史里留下的记录：assistant 的 tool_call + tool 结果消息。 */
+  function pausedEntries() {
+    return [
+      {
+        id: "u1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "测试按钮能正常点击么" },
+      },
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_1",
+              function: {
+                name: toolName,
+                arguments: JSON.stringify({ description: "", questions }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "t1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "tool", tool_call_id: "call_1", content: toolResult },
+      },
+    ]
+  }
+
+  function askToolCall(turns: TurnProjection[]) {
+    return turns
+      .find((turn) => turn.turn_id === "a1")
+      ?.tool_calls.find((toolCall) => toolCall.id === "call_1")
+  }
+
+  it("未作答的提问重建后仍是待作答（否则选项会渲染成已选完且点不动）", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+
+    expect(askToolCall(projectHistory(pausedEntries() as never))?.status).toBe("awaiting_answer")
+  })
+
+  it("已作答的提问重建后是已完成", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      ...pausedEntries(),
+      {
+        id: "ans1",
+        kind: "ask_user_answer",
+        loop_name: "root",
+        data: { tool_call_id: "call_1", selections: { 0: [0] }, custom: {} },
+      },
+    ] as never)
+
+    expect(askToolCall(turns)?.status).toBe("done")
+  })
+
+  it("只有最后一次提问待作答，之前答过的保持已完成", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      ...pausedEntries(),
+      {
+        id: "ans1",
+        kind: "ask_user_answer",
+        loop_name: "root",
+        data: { tool_call_id: "call_1", selections: { 0: [0] }, custom: {} },
+      },
+      {
+        id: "a2",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_2",
+              function: {
+                name: toolName,
+                arguments: JSON.stringify({ description: "", questions }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "t2",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "tool", tool_call_id: "call_2", content: toolResult },
+      },
+    ] as never)
+
+    expect(askToolCall(turns)?.status).toBe("done")
+    expect(
+      turns
+        .find((turn) => turn.turn_id === "a2")
+        ?.tool_calls.find((toolCall) => toolCall.id === "call_2")?.status,
+    ).toBe("awaiting_answer")
+  })
+
+  it("用户改用文字回复后提问不再回到待作答", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      ...pausedEntries(),
+      {
+        id: "u2",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "第一个" },
+      },
+    ] as never)
+
+    expect(askToolCall(turns)?.status).not.toBe("awaiting_answer")
+  })
+
+  it("流式暂停与历史重建算出同一个提问状态", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+      {
+        type: "chat:end",
+        payload: {
+          loop_name: "root",
+          status: "paused",
+          pause_tool_data: {
+            name: toolName,
+            tool_call_id: "call_1",
+            arguments: { description: "", questions },
+          },
+        },
+      },
+    ])
+    const upserts = updates.filter((update) => update.kind === "upsert")
+    const streamed = upserts[upserts.length - 1]
+    if (!streamed || streamed.kind !== "upsert") throw new Error("missing paused turn")
+
+    const streamedToolCall = streamed.turn.tool_calls.find((item) => item.id === "call_1")
+    const historicalToolCall = askToolCall(projectHistory(pausedEntries() as never))
+
+    expect(streamedToolCall?.status).toBe("awaiting_answer")
+    expect(historicalToolCall?.status).toBe(streamedToolCall?.status)
+    expect(historicalToolCall?.result).toBe(streamedToolCall?.result)
+  })
+})

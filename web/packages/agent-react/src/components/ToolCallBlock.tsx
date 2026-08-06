@@ -26,6 +26,37 @@ interface Props {
 }
 
 /**
+ * 判断提问卡片该等待作答还是展示成已作答，只认工具状态。
+ * 与 apps/web 的 ToolCallBlock 里同名函数保持一致：两处算出不同结果时，
+ * 同一份会话在内置页面能点、在 SDK 里点不动。
+ *
+ * 不要再拿 sessionStatus 兜底。历史投影算错时用 waiting_for_input 补救，
+ * 会同时把已经回答过的旧提问重新变成可作答（历史加载不会带回 answerData），
+ * 而且会盖住投影层的错误——这个 bug 就是这么藏住的。
+ */
+export function resolveAskQuestionState({
+  toolStatus,
+  hasAnswerData,
+  fallbackAnswered,
+}: {
+  toolStatus: ToolCallInfo["status"]
+  hasAnswerData: boolean
+  fallbackAnswered?: boolean
+}) {
+  const awaitingAnswer = !hasAnswerData && toolStatus === "awaiting_answer"
+  return {
+    awaitingAnswer,
+    answered:
+      hasAnswerData ||
+      (!awaitingAnswer &&
+        (Boolean(fallbackAnswered) ||
+          toolStatus === "done" ||
+          toolStatus === "cancelled" ||
+          toolStatus === "error")),
+  }
+}
+
+/**
  * 极简工具调用块：状态 + 展示名一行，点开后是参数/结果的 <pre> 折叠展示。
  * AskUserQuestion 特殊处理为提问选项卡片。
  */
@@ -52,18 +83,17 @@ export function ToolCallBlock({
     const askData =
       parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
-    const canAnswer =
-      toolCall.status === "awaiting_answer" &&
-      Boolean(onAnswer)
+    const questionState = resolveAskQuestionState({
+      toolStatus: toolCall.status,
+      hasAnswerData: Boolean(answerData),
+      fallbackAnswered: answered,
+    })
+    const canAnswer = questionState.awaitingAnswer && Boolean(onAnswer)
     if (askData) {
       return (
         <AskUserQuestionBlock
           data={askData}
-          answered={
-            toolCall.status === "awaiting_answer"
-              ? false
-              : Boolean(answered) || toolCall.status === "done"
-          }
+          answered={questionState.answered}
           toolCallId={toolCall.id}
           sessionStatus={sessionStatus ?? ""}
           answerData={answerData}

@@ -82,6 +82,71 @@ describe("AskUserQuestion", () => {
       { selections: { 0: [0] }, custom: {} },
     )
   })
+
+  // 会话在等下一个问题的答案时，历史里已答过的旧提问不能跟着变回可作答。
+  it("已完成的提问在会话等待输入时保持只读", () => {
+    const onAnswer = vi.fn()
+    render(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-2",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                question: "您想测试哪个页面的按钮？",
+                options: [
+                  { label: "我浏览器里打开的网页", description: "需要已安装浏览器插件" },
+                  { label: "本地前端项目页面", description: "工作区里的项目" },
+                ],
+              },
+            ],
+          }),
+          status: "done",
+        }}
+        sessionStatus="waiting_for_input"
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /我浏览器里打开的网页\s+需要已安装浏览器插件/ }),
+    )
+
+    expect(screen.queryByRole("button", { name: "确认" })).toBeNull()
+    expect(onAnswer).not.toHaveBeenCalled()
+  })
+
+  it("会话已结束的提问保持只读", () => {
+    const onAnswer = vi.fn()
+    render(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-3",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                question: "要继续吗？",
+                options: [
+                  { label: "继续", description: "保持当前方式" },
+                  { label: "换一种", description: "切换方式" },
+                ],
+              },
+            ],
+          }),
+          status: "done",
+        }}
+        sessionStatus="completed"
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /继续\s+保持当前方式/ }))
+
+    expect(screen.queryByRole("button", { name: "确认" })).toBeNull()
+    expect(onAnswer).not.toHaveBeenCalled()
+  })
 })
 
 describe("ChatView 页面协作（React）", () => {
