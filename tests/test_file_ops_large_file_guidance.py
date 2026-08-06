@@ -46,7 +46,7 @@ async def test_large_text_read_returns_sample_and_native_cli_guidance(
     tmp_path: Path,
 ) -> None:
     marker = "tail-secret-marker"
-    content = "header\n" + ("large payload line\n" * 700) + marker
+    content = "header\n" + ("large payload line\n" * 2_000) + marker
     (tmp_path / "large.log").write_text(content, encoding="utf-8")
     provider = FileToolProvider(_FileSystem(content))
 
@@ -108,7 +108,7 @@ async def test_bounded_range_from_large_text_keeps_requested_content(
 
 @pytest.mark.asyncio
 async def test_many_short_lines_use_formatted_output_budget(tmp_path: Path) -> None:
-    content = "x\n" * 2_000
+    content = "xxxx\n" * 5_000
     (tmp_path / "events.log").write_text(content, encoding="utf-8")
     provider = FileToolProvider(_SlicedFileSystem(content))
 

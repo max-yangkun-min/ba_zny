@@ -9,7 +9,7 @@ from typing import Any
 from blade_agent.core.runtime.types import ToolResult
 
 
-_LARGE_TEXT_THRESHOLD = 8_000
+_LARGE_TEXT_THRESHOLD = 20_000
 _DOCUMENT_OUTPUT_MAX_BYTES = 64 * 1024
 
 
