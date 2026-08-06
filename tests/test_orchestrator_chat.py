@@ -622,13 +622,14 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert history_entries[1] == {
         "kind": "message",
         "loop_name": "root",
-        # 注入（记忆 / 技能提醒）只进发给 LLM 的那份，不写历史：写了的话后续每轮
-        # 都会把历轮旧提醒一起发回模型。runtime 与 display 相同，_runtime_content
-        # 不再落库。
+        # 注入（记忆 / 技能提醒）跟着发给 LLM 的那份一起落进 _runtime_content：
+        # 历史重建出来的内容要和当轮真正发出去的一致，前缀缓存才不会失效。
+        # content / _display_content 仍是干净的用户原文，界面上看不到注入。
         "message": {
             "role": "user",
             "content": "hello",
             "_display_content": "hello",
+            "_runtime_content": "inject-1\n\ninject-2\n\nhello",
         },
     }
     assert history_entries[2]["kind"] == "memory_inject"
@@ -653,6 +654,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
                 "role": "user",
                 "content": "hello",
                 "_display_content": "hello",
+                "_runtime_content": "inject-1\n\ninject-2\n\nhello",
             },
         },
         "branch-root",

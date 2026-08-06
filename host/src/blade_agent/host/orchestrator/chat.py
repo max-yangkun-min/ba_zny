@@ -753,15 +753,12 @@ class ChatOrchestrator:
                 ),
             }
             annotate_image_part_indices(runtime_user_message)
-            # 落库的是不含本轮注入的版本：user_message_injections（记忆、技能提醒）
-            # 是针对"这一条消息"的即时提醒，每轮重新算。写进历史的话后续每一轮都会
-            # 把历轮的旧提醒一起发回给模型——白烧 token，而且用户删掉或停用的记忆
-            # 仍会滞留在上下文里。图片下标要按落库的这份内容重算才对得上。
-            stored_runtime_message: dict[str, Any] = {
-                "role": "user",
-                "content": runtime_message,
-            }
-            annotate_image_part_indices(stored_runtime_message)
+            # 落库的就是发给模型的那一份，含本轮的 user_message_injections（记忆、
+            # 技能提醒）。剔除注入确实能省下历轮旧提醒的 token，但代价是下一轮从历史
+            # 重建出的这条消息和上一轮真正发出去的内容对不上，provider 的前缀缓存从
+            # 这里往后全部失效。命中缓存的价格只有未命中的十分之一，多留这点 token
+            # 更划算。图片下标按同一份内容算，注入的前缀会让下标整体后移。
+            stored_runtime_message: dict[str, Any] = dict(runtime_user_message)
             display_content = (
                 request.display_message
                 if request.display_message is not None
