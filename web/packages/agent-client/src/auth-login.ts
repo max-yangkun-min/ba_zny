@@ -112,10 +112,18 @@ export async function loginWithPopup(
   return new Promise<LoginResult>((resolve, reject) => {
     const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000
     let settled = false
+    let closeTimer: ReturnType<typeof globalThis.setTimeout> | undefined
+
+    // 收到合法回调之后弹窗是由回调页和 SDK 自己关掉的，不能再当成「用户放弃」，
+    // 否则换取令牌的请求稍慢一点就会被误判成失败。
+    const stopCloseWatch = () => {
+      globalThis.clearInterval(closeWatcher)
+      if (closeTimer !== undefined) globalThis.clearTimeout(closeTimer)
+    }
 
     const cleanup = () => {
       window.removeEventListener("message", onMessage)
-      globalThis.clearInterval(closeWatcher)
+      stopCloseWatch()
       globalThis.clearTimeout(timeoutHandle)
     }
     const settle = (fn: () => void) => {
@@ -132,6 +140,7 @@ export async function loginWithPopup(
       if (!isAuthCallbackMessage(event.data)) return
       if (event.data.state !== state) return
       const message = event.data
+      stopCloseWatch()
       try {
         popup.close()
       } catch {
@@ -166,12 +175,11 @@ export async function loginWithPopup(
     }
 
     const closeWatcher = globalThis.setInterval(() => {
-      if (popup.closed && !settled) {
-        // 回调消息可能仍在路上，稍等一拍再判定为用户关窗
-        globalThis.setTimeout(() => {
-          settle(() => reject(new Error("登录窗口已关闭，未完成授权。")))
-        }, 400)
-      }
+      if (!popup.closed || settled || closeTimer !== undefined) return
+      // 回调消息可能仍在路上，稍等一拍再判定为用户关窗
+      closeTimer = globalThis.setTimeout(() => {
+        settle(() => reject(new Error("登录窗口已关闭，未完成授权。")))
+      }, 400)
     }, 500)
 
     const timeoutHandle = globalThis.setTimeout(() => {
