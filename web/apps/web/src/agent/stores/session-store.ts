@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
+import { setSessionWorkspaceRootAccessor } from "../lib/session-workspace-root"
 import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
 import type { Task } from "../schemas/task"
@@ -632,3 +633,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
 // Wire up lazy accessor to break circular dependency with chat-store
 setChatStoreSessionAccessor(() => useSessionStore.getState().activeSessionId)
+
+// 文件预览用工作目录把绝对路径归一成相对路径，好让同一个文件只开一个页签。
+setSessionWorkspaceRootAccessor(
+  (sessionId) =>
+    useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.workspace_path ?? null,
+)

@@ -39,6 +39,7 @@ import {
   isOfficePdfPreviewable,
   isSqlitePreviewable,
   getAuthedUrl,
+  toSessionRelativeFilePath,
   type PreviewTarget,
 } from "@/agent"
 import type { PublishedApp } from "@/agent"
@@ -2088,8 +2089,14 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   )
 
   const openFile = useCallback(
-    async (path: string, name?: string) => {
-      setSelectedTreePath(path)
+    async (rawPath: string, name?: string) => {
+      // 文件树按绝对路径寻址，页签按工作区相对路径做身份。同一个文件可能以绝对
+      // 路径、家目录别名和相对路径几种形态到达，页签不归一就会开出好几个；而树
+      // 的选中态要拿原始路径去和 entry.path 比，归一了就高亮不上。
+      const path = sessionIdForWorkspace
+        ? toSessionRelativeFilePath(sessionIdForWorkspace, rawPath)
+        : rawPath.trim().replace(/^\.\//, "")
+      setSelectedTreePath(rawPath)
       setActiveFilePath(path)
       setSaveError(null)
 

@@ -3,6 +3,7 @@ import {
   isUserReadableFile,
   toSessionRelativeFilePath,
 } from "../src/agent/lib/session-file-preview"
+import { setSessionWorkspaceRootAccessor } from "../src/agent/lib/session-workspace-root"
 import { useUiStore } from "../src/agent/stores/ui-store"
 import { beforeEach, describe, expect, it } from "vitest"
 
@@ -13,7 +14,13 @@ function fileTarget(key: string, content: string) {
   return { type: "markdown" as const, content, title: key.split("/").pop(), key }
 }
 
+/** 模拟 session-store 把后端给的工作目录注入进来。传 null 表示它还没到达前端。 */
+function withWorkspaceRoot(root: string | null) {
+  setSessionWorkspaceRootAccessor(() => root)
+}
+
 beforeEach(() => {
+  withWorkspaceRoot(null)
   useUiStore.setState({
     artifacts: [],
     activeArtifactIndex: -1,
@@ -40,16 +47,54 @@ describe("workspace file path normalization", () => {
     expect(toSessionRelativeFilePath(SESSION_ID, "/tmp/other.md")).toBe("/tmp/other.md")
   })
 
-  it("opens one tab for the same file addressed by both path forms", () => {
-    const relPath = "output/report.md"
-    revealWorkspaceArtifact(fileTarget(relPath, "第一版"), relPath)
-    revealWorkspaceArtifact(
-      fileTarget(toSessionRelativeFilePath(SESSION_ID, `${WORKSPACE_ROOT}/${relPath}`), "第二版"),
-      toSessionRelativeFilePath(SESSION_ID, `${WORKSPACE_ROOT}/${relPath}`),
+  // 提示词写给智能体的工作目录本来就是 $HOME/… 形态，它照抄回来的路径最常见的
+  // 就是这两种；它们不以 / 开头，曾被当成相对路径原样保留，于是各开一个页签。
+  it("expands $HOME and ~ before matching the workspace", () => {
+    expect(toSessionRelativeFilePath(SESSION_ID, `$HOME/智能助手工作空间/${SESSION_ID}/a.md`)).toBe(
+      "a.md",
     )
+    expect(toSessionRelativeFilePath(SESSION_ID, `~/智能助手工作空间/${SESSION_ID}/a.md`)).toBe(
+      "a.md",
+    )
+    expect(
+      toSessionRelativeFilePath(SESSION_ID, `\${HOME}/智能助手工作空间/${SESSION_ID}/a.md`),
+    ).toBe("a.md")
+  })
+
+  // daemon 会话的目录由用户自己选、项目会话的目录用业务名称，两者都不含 session id。
+  it("uses the real workspace root when the path has no session id in it", () => {
+    withWorkspaceRoot("/Users/me/我的项目")
+    expect(toSessionRelativeFilePath(SESSION_ID, "/Users/me/我的项目/output/report.md")).toBe(
+      "output/report.md",
+    )
+    expect(toSessionRelativeFilePath(SESSION_ID, "/Users/me/别的地方/x.md")).toBe(
+      "/Users/me/别的地方/x.md",
+    )
+  })
+
+  it("matches a $HOME-style workspace root against an absolute path", () => {
+    withWorkspaceRoot(`$HOME/智能助手工作空间/${SESSION_ID}`)
+    expect(toSessionRelativeFilePath(SESSION_ID, `${WORKSPACE_ROOT}/output/report.md`)).toBe(
+      "output/report.md",
+    )
+  })
+
+  it("opens one tab for the same file addressed by every path form", () => {
+    const relPath = "output/report.md"
+    const forms = [
+      relPath,
+      `./${relPath}`,
+      `${WORKSPACE_ROOT}/${relPath}`,
+      `$HOME/智能助手工作空间/${SESSION_ID}/${relPath}`,
+      `~/智能助手工作空间/${SESSION_ID}/${relPath}`,
+    ]
+    forms.forEach((form, index) => {
+      const key = toSessionRelativeFilePath(SESSION_ID, form)
+      revealWorkspaceArtifact(fileTarget(key, `第 ${index + 1} 版`), key)
+    })
 
     expect(useUiStore.getState().artifacts).toHaveLength(1)
-    expect(useUiStore.getState().artifacts[0].content).toBe("第二版")
+    expect(useUiStore.getState().artifacts[0].content).toBe(`第 ${forms.length} 版`)
   })
 })
 

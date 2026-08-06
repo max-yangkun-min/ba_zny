@@ -1,5 +1,9 @@
 import { apiFetchResponse, getAuthedUrl } from "../api/client"
 import type { PreviewTarget } from "../stores/ui-store"
+import { getSessionWorkspaceRoot } from "./session-workspace-root"
+
+/** 沙盒里的用户家目录，与后端 `CONTAINER_AGENT_HOME` 一致。 */
+const CONTAINER_AGENT_HOME = "/root"
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const DOCX_EXTS = new Set(["docx", "doc"])
@@ -72,17 +76,44 @@ function getDisplayFileName(filePath: string, fileName?: string): string {
 }
 
 /**
- * 同一个文件可能以两种形态出现：工具参数里的绝对路径
- * （`/root/智能助手工作空间/<sessionId>/output/a.md`）和后端事件里的工作区相对路径
- * （`output/a.md`）。文件页签用路径做身份，不归一就会为同一个文件开两个页签。
- * 工作区目录固定以 session id 结尾，用它定位相对部分，沙盒和本地两种根目录都适用。
+ * 提示词写给智能体的工作目录是 `$HOME/智能助手工作空间/<sessionId>` 形态，
+ * 智能体常照抄成 `$HOME/...` 或 `~/...` 回传。先展开成真实家目录，否则它们不以
+ * `/` 开头，会被当作相对路径原样保留，和同一个文件的其它写法各开一个页签。
+ */
+function expandHomeAlias(filePath: string): string {
+  if (filePath === "~" || filePath === "$HOME" || filePath === "${HOME}") {
+    return CONTAINER_AGENT_HOME
+  }
+  for (const alias of ["~/", "$HOME/", "${HOME}/"]) {
+    if (filePath.startsWith(alias)) {
+      return `${CONTAINER_AGENT_HOME}/${filePath.slice(alias.length)}`
+    }
+  }
+  return filePath
+}
+
+/**
+ * 同一个文件会以多种形态出现：工具参数里的绝对路径
+ * （`/root/智能助手工作空间/<sessionId>/output/a.md`）、家目录别名形态
+ * （`$HOME/…`、`~/…`），以及后端事件里的工作区相对路径（`output/a.md`）。
+ * 文件页签用路径做身份，不归一就会为同一个文件开好几个页签。
  */
 export function toSessionRelativeFilePath(sessionId: string, filePath: string): string {
-  const trimmed = filePath.trim()
+  const trimmed = expandHomeAlias(filePath.trim())
   if (!trimmed.startsWith("/")) {
     return trimmed.replace(/^\.\//, "")
   }
+  // 优先用后端给的真实工作目录做锚点。daemon 会话的目录由用户自己选、项目会话的
+  // 目录用业务名称，这两种路径里根本没有 session id，靠猜是对不上的。
+  const workspaceRoot = getSessionWorkspaceRoot(sessionId)
+  if (workspaceRoot) {
+    const root = expandHomeAlias(workspaceRoot.trim()).replace(/\/+$/, "")
+    if (root && trimmed.startsWith(`${root}/`)) {
+      return trimmed.slice(root.length + 1)
+    }
+  }
   if (!sessionId) return trimmed
+  // 工作目录还没同步到前端时的退路：默认工作区固定以 session id 结尾。
   const marker = `/${sessionId}/`
   const index = trimmed.indexOf(marker)
   // 工作区外的文件保留绝对路径：它本来就没有相对形态，不存在重复风险。

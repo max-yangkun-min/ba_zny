@@ -166,6 +166,7 @@ export {
   isSqlitePreviewable,
   resolveSessionFilePreviewTarget,
   resolveTextPreviewType,
+  toSessionRelativeFilePath,
 } from "./lib/session-file-preview"
 export { locateHtmlElementSource } from "./lib/html-source-locator"
 export type { HtmlSourceLocation, HtmlSourceLocatorElement } from "./lib/html-source-locator"
