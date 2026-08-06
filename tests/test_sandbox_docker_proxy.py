@@ -137,3 +137,10 @@ def test_engine_config_uses_regional_registries_when_online(
 def test_default_sandbox_pids_limit_supports_fullstack_workloads() -> None:
     assert SandboxConfig().pids_limit == 2048
     assert build_sandbox_config(EngineConfig()).pids_limit == 2048
+
+
+def test_default_sandbox_cpu_limit_leaves_headroom_for_the_backend() -> None:
+    """一个沙盒最多拿走一半核心且封顶 4 核，后端和其他用户的沙盒才不会被饿死。"""
+    for config in (SandboxConfig(), build_sandbox_config(EngineConfig())):
+        assert config.cpu_limit_ratio == 0.5
+        assert config.cpu_limit_max_cores == 4.0

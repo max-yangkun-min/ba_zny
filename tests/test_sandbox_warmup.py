@@ -8,6 +8,7 @@ import pytest
 
 from blade_agent.host._engine_runtime import EngineRuntimeMixin
 from blade_agent.host import _engine_runtime as runtime_module
+from blade_agent.host.sandbox import SandboxResourceLimits
 
 
 class _SessionManager:
@@ -28,6 +29,7 @@ class _WarmupEngine(EngineRuntimeMixin):
         self._sandbox_skills_root = None
         self._sandbox_builtin_skills_root = root / ".builtin-skills"
         self._config = SimpleNamespace(sandbox_image="test-image")
+        self._sandbox_limits = SandboxResourceLimits()
         self._network_monitor = SimpleNamespace(current=None)
 
     def _resolve_user_home_host_path(self, session):  # noqa: ANN001

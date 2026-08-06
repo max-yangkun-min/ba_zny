@@ -213,14 +213,22 @@ class DockerContainerCreateMixin:
             "network_mode": "bridge",
             "extra_hosts": spec.extra_hosts,
             "mem_limit": mem_limit,
+            # 只给 mem_limit 时 Docker 默认 memswap = 2×mem：沙盒吃满内存不会被 cgroup
+            # 干净地 OOM kill 掉，而是转去吃宿主 swap，整机 swap 抖动会把后端和其他用户
+            # 的沙盒一起拖垮。设成与 mem_limit 相等即禁用 swap，超限只杀沙盒内的进程。
+            "memswap_limit": mem_limit,
             "cpu_shares": cpu_shares,
             "pids_limit": self._config.pids_limit,
         }
+        docker_info = await self._read_docker_info(client)
+        nano_cpus = self._cpu_nano_limit(docker_info)
+        if nano_cpus is not None:
+            run_kwargs["nano_cpus"] = nano_cpus
         # 浏览器镜像开启时放宽 seccomp：沙盒内 headless Chrome/node 才能创建线程
         # （详见 SandboxConfig.browser_seccomp 注释）。默认关闭 → security_opt 不设，行为不变。
         if self._config.browser_mirror_enabled and self._config.browser_seccomp:
             run_kwargs["security_opt"] = [f"seccomp={self._config.browser_seccomp}"]
-        if self._storage_quota_supported(client):
+        if self._storage_quota_supported(docker_info):
             run_kwargs["storage_opt"] = {"size": storage_size}
         if port_bindings:
             run_kwargs["ports"] = {

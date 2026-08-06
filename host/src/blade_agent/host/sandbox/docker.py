@@ -133,6 +133,7 @@ __all__ = [
     "SandboxCreateError",
     "SandboxDaemonClient",
     "SandboxError",
+    "SandboxResourceLimits",
     "UpgradeResult",
     "_persistent_deps_installed",
     "read_persistent_container_version",
@@ -164,6 +165,12 @@ class SandboxConfig:
     persistent_cpu_shares: int = 1024
     persistent_storage_size: str = "8G"
     pids_limit: int = 2048
+    #: 单个沙盒的 CPU 硬上限：取「宿主核数 × cpu_limit_ratio」并按 cpu_limit_max_cores 封顶。
+    #: cpu_shares 只是 cgroup 竞争时的相对权重，挡不住沙盒里一个死循环吃满所有核心——后端
+    #: 和其他用户的沙盒会一起被饿死，用户看到的现象就是整个产品卡住。ratio 或封顶值 <= 0
+    #: 表示不设硬上限。
+    cpu_limit_ratio: float = 0.5
+    cpu_limit_max_cores: float = 4.0
     #: 浏览器镜像功能总开关（默认关）。开启后：沙盒创建时注入并启动 browserd，
     #: 并按 browser_seccomp 放宽 seccomp（沙盒内 headless Chrome 才能起线程）。
     browser_mirror_enabled: bool = False
@@ -191,6 +198,25 @@ class SandboxConfig:
             "no_proxy",
         ]
     )
+
+
+@dataclass(frozen=True)
+class SandboxResourceLimits:
+    """管理员在「设置 → 运行时」里可调的沙盒资源上限。
+
+    单独一个对象而不是挂在 EngineConfig 上：管理员保存模型配置时
+    ``apply_model_configs`` 会整体替换 Engine 的 EngineConfig，而替换用的基线是
+    启动时的配置——沙盒限制放上去会在下一次保存模型配置时被静默改回启动值。
+
+    默认值与 :class:`SandboxConfig` 保持一致，代表「管理员没配过」。
+    """
+
+    persistent_mem_limit: str = SandboxConfig.persistent_mem_limit
+    persistent_storage_size: str = SandboxConfig.persistent_storage_size
+    temp_mem_limit: str = SandboxConfig.temp_mem_limit
+    temp_storage_size: str = SandboxConfig.temp_storage_size
+    cpu_limit_max_cores: float = SandboxConfig.cpu_limit_max_cores
+    pids_limit: int = SandboxConfig.pids_limit
 
 
 class SandboxError(Exception):
@@ -500,7 +526,7 @@ class DockerSandboxProvider(
             created_and_initialized = False
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
-                await self._ensure_persistent_pids_limit(container)
+                await self._ensure_persistent_resource_limits(container)
                 # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
@@ -584,7 +610,7 @@ class DockerSandboxProvider(
                 )
 
             if not created_and_initialized:
-                await self._ensure_persistent_pids_limit(container)
+                await self._ensure_persistent_resource_limits(container)
                 await self._install_sandbox_cli_assets(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
@@ -627,72 +653,113 @@ class DockerSandboxProvider(
             if key[0] == container_id:
                 _persistent_deps_installed.remove(key)
 
-    def _post_pids_limit(
+    def _post_host_resources(
         self,
         container: docker.models.containers.Container,
-        limit: int,
+        resources: Mapping[str, int],
     ) -> None:
-        """Set PidsLimit through the Engine API.
+        """Set HostConfig resource fields through the Engine API.
 
         docker-py's ``update_container`` filters keyword arguments against a
-        fixed whitelist that has no ``pids_limit``, so passing it raises
-        TypeError before any request goes out. The Engine endpoint itself
-        accepts the field, so the payload goes there directly.
+        fixed whitelist that has neither ``pids_limit`` nor ``nano_cpus``, so
+        passing them raises TypeError before any request goes out. The Engine
+        endpoint itself accepts the fields, so the payload goes there directly.
         """
         client = container.client
         if client is None:
-            raise SandboxCreateError("容器缺少 Docker 客户端，无法更新 PID 上限")
+            raise SandboxCreateError("容器缺少 Docker 客户端，无法更新资源限制")
         api: Any = client.api
         api._raise_for_status(
             api._post_json(
                 api._url("/containers/{0}/update", container.id),
-                data={"PidsLimit": limit},
+                data=dict(resources),
             )
         )
 
-    async def _ensure_persistent_pids_limit(
+    def _desired_host_resources(self, info: Mapping[str, Any] | None) -> dict[str, int]:
+        """复用持久容器时应该达到的 HostConfig 资源限制。
+
+        字段名用 Engine API 的大写形式，方便直接和 `container.attrs["HostConfig"]` 比对。
+        """
+        from docker.utils import parse_bytes
+
+        mem_limit, _cpu_shares, _storage_size = self._resource_limits()
+        mem_bytes = int(parse_bytes(mem_limit))
+        resources: dict[str, int] = {
+            "Memory": mem_bytes,
+            # 与 Memory 相等即禁用 swap，见 docker_container_create 里 memswap_limit 的说明。
+            "MemorySwap": mem_bytes,
+            "PidsLimit": self._config.pids_limit,
+        }
+        nano_cpus = self._cpu_nano_limit(info)
+        if nano_cpus is not None:
+            resources["NanoCpus"] = nano_cpus
+        return resources
+
+    async def _ensure_persistent_resource_limits(
         self,
         container: docker.models.containers.Container,
     ) -> None:
-        """Apply the configured PID limit to a reused persistent container.
+        """Apply the configured resource limits to a reused persistent container.
 
-        A limit we fail to raise is a weaker resource guard, not a broken
-        sandbox: the container keeps its previous limit and stays usable, and
-        tenant isolation does not depend on this value. Refusing to hand out
+        Persistent containers outlive config changes: one created before a limit
+        existed keeps running without it until someone deletes the container, so
+        the fix has to reach existing containers, not just new ones.
+
+        A limit we fail to apply is a weaker resource guard, not a broken
+        sandbox: the container keeps its previous limits and stays usable, and
+        tenant isolation does not depend on these values. Refusing to hand out
         the sandbox instead would take every command down with it, which is
         what happened to deployments whose containers predate a limit change.
         """
-        current_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
-        if current_limit == self._config.pids_limit:
+        try:
+            info = await self._read_docker_info(self._get_client())
+            desired = self._desired_host_resources(info)
+        except Exception:
+            logger.warning("无法计算沙盒资源限制，沿用容器当前限制", exc_info=True)
+            return
+
+        current = container.attrs.get("HostConfig") or {}
+        drift = {
+            field_name: value
+            for field_name, value in desired.items()
+            if current.get(field_name) != value
+        }
+        if not drift:
             return
 
         container_id = container.id or container.short_id or "unknown"
         try:
-            await _to_thread(self._post_pids_limit, container, self._config.pids_limit)
+            await _to_thread(self._post_host_resources, container, desired)
             await _to_thread(container.reload)
         except Exception:
             logger.warning(
-                "更新持久沙盒容器 %s 的 PID 上限失败，继续使用当前上限 %s",
+                "更新持久沙盒容器 %s 的资源限制失败，继续使用当前限制 %s",
                 container_id,
-                current_limit,
+                {field_name: current.get(field_name) for field_name in drift},
                 exc_info=True,
             )
             return
 
-        applied_limit = (container.attrs.get("HostConfig") or {}).get("PidsLimit")
-        if applied_limit != self._config.pids_limit:
+        applied = container.attrs.get("HostConfig") or {}
+        ignored = {
+            field_name: applied.get(field_name)
+            for field_name, value in desired.items()
+            if applied.get(field_name) != value
+        }
+        if ignored:
             logger.warning(
-                "持久沙盒容器 %s 的 PID 上限未生效: expected=%s, actual=%s",
+                "持久沙盒容器 %s 的部分资源限制未生效: expected=%s, actual=%s",
                 container_id,
-                self._config.pids_limit,
-                applied_limit,
+                {field_name: desired[field_name] for field_name in ignored},
+                ignored,
             )
             return
         logger.info(
-            "已将持久沙盒容器 %s 的 PID 上限从 %s 更新为 %s",
+            "已更新持久沙盒容器 %s 的资源限制: %s -> %s",
             container_id,
-            current_limit,
-            applied_limit,
+            {field_name: current.get(field_name) for field_name in drift},
+            drift,
         )
 
     def _needs_browserd_port_rebuild(
@@ -837,11 +904,37 @@ class DockerSandboxProvider(
             self._config.temp_storage_size,
         )
 
-    def _storage_quota_supported(self, client: Any) -> bool:
+    async def _read_docker_info(self, client: Any) -> Mapping[str, Any] | None:
+        """读一次 Docker info 供各资源限制共用；读不到返回 None。
+
+        info 是一次阻塞 HTTP 调用，放线程里跑，且每次创建容器只读一次——沙盒创建本来就
+        发生在事件循环上，多一次同步调用就多卡整个后端一次。
+        """
         try:
-            info = client.info()
+            return await _to_thread(client.info)
         except Exception:
-            logger.warning("无法读取 Docker info，跳过容器磁盘配额")
+            logger.warning("无法读取 Docker info，跳过按宿主能力设置的资源限制")
+            return None
+
+    def _cpu_nano_limit(self, info: Mapping[str, Any] | None) -> int | None:
+        """单个沙盒的 CPU 硬上限，换算成 Docker 的 NanoCpus（等同 `docker run --cpus`）。
+
+        读不到宿主核数就返回 None（不设上限）：限不住 CPU 只是防护变弱，而拒绝创建沙盒
+        会让整个会话不可用。
+        """
+        ratio = self._config.cpu_limit_ratio
+        max_cores = self._config.cpu_limit_max_cores
+        if info is None or ratio <= 0 or max_cores <= 0:
+            return None
+        host_cores = int(info.get("NCPU") or 0)
+        if host_cores <= 0:
+            return None
+        # 单核宿主上 ratio 会算出小于 1 核，沙盒里的构建会慢到不可用，兜底给满 1 核。
+        cores = max(min(host_cores * ratio, max_cores), 1.0)
+        return int(cores * 1_000_000_000)
+
+    def _storage_quota_supported(self, info: Mapping[str, Any] | None) -> bool:
+        if info is None:
             return False
         driver = str(info.get("Driver") or "").lower()
         status = {

@@ -48,8 +48,9 @@ class _FakeApi:
     """Stands in for docker-py's APIClient.
 
     ``update_container`` mirrors the real signature, which has a fixed keyword
-    whitelist with no ``pids_limit``. A fake that accepted it would report
-    success for a call that raises TypeError against the real client.
+    whitelist with neither ``pids_limit`` nor ``nano_cpus``. A fake that
+    accepted them would report success for a call that raises TypeError against
+    the real client.
     """
 
     def __init__(self) -> None:
@@ -71,7 +72,7 @@ class _FakeApi:
         kernel_memory: int | None = None,
         restart_policy: dict[str, object] | None = None,
     ) -> dict[str, object]:
-        raise AssertionError("PidsLimit must not go through update_container")
+        raise AssertionError("resource limits must not go through update_container")
 
     def _url(self, template: str, *args: object) -> str:
         return template.format(*args)
@@ -104,7 +105,12 @@ class _FakeContainer:
         self.put_archive_calls = []
         self.fail_put_archive = False
         self.attrs = {
-            "HostConfig": {"PidsLimit": 512},
+            "HostConfig": {
+                "PidsLimit": 512,
+                "Memory": 2 * 1024**3,
+                "MemorySwap": 4 * 1024**3,
+                "NanoCpus": 0,
+            },
             "Mounts": [],
         }
         self.removed = False
@@ -119,9 +125,12 @@ class _FakeContainer:
     def reload(self) -> None:
         self.reload_calls += 1
         for payload in self.client.api.update_payloads:
-            limit = payload.get("PidsLimit")
-            if limit is not None:
-                self.attrs["HostConfig"] = {"PidsLimit": limit}
+            applied = {k: v for k, v in payload.items() if k != "url"}
+            if applied:
+                self.attrs["HostConfig"] = {
+                    **(self.attrs["HostConfig"] or {}),
+                    **applied,
+                }
 
     def start(self) -> None:
         self.started = True
@@ -1759,58 +1768,129 @@ def test_current_container_id_returns_none_on_host_even_if_hostname_looks_like_i
     assert docker_runtime_module.current_container_id() is None
 
 
-def _pids_limit_provider(tmp_path: Path, limit: int) -> DockerSandboxProvider:
+def _limits_provider(
+    tmp_path: Path,
+    *,
+    pids_limit: int = 2048,
+    mem_limit: str = "4g",
+    host_cores: int = 24,
+) -> DockerSandboxProvider:
     provider = DockerSandboxProvider(tmp_path, session_id="s-pids", user_id="u-pids")
-    provider._config = SimpleNamespace(pids_limit=limit)  # type: ignore[assignment]
+    provider._config = SandboxConfig(  # type: ignore[assignment]
+        pids_limit=pids_limit,
+        persistent_mem_limit=mem_limit,
+    )
+    provider._docker_client = SimpleNamespace(  # type: ignore[assignment]
+        info=lambda: {"NCPU": host_cores}
+    )
     return provider
 
 
-def test_persistent_pids_limit_goes_through_engine_api(tmp_path: Path) -> None:
-    """docker-py rejects pids_limit as a keyword, so it must use the raw endpoint."""
-    provider = _pids_limit_provider(tmp_path, 2048)
+def test_persistent_limits_go_through_engine_api(tmp_path: Path) -> None:
+    """docker-py rejects PidsLimit/NanoCpus as keywords, so use the raw endpoint."""
+    provider = _limits_provider(tmp_path)
     container = _FakeContainer()
 
-    asyncio.run(provider._ensure_persistent_pids_limit(container))
+    asyncio.run(provider._ensure_persistent_resource_limits(container))
 
     assert container.update_payloads == [
-        {"url": "/containers/cid-1/update", "PidsLimit": 2048}
+        {
+            "url": "/containers/cid-1/update",
+            "Memory": 4 * 1024**3,
+            "MemorySwap": 4 * 1024**3,
+            "PidsLimit": 2048,
+            "NanoCpus": 4_000_000_000,
+        }
     ]
-    assert container.attrs["HostConfig"]["PidsLimit"] == 2048
 
 
-def test_persistent_pids_limit_skips_when_already_matching(tmp_path: Path) -> None:
-    provider = _pids_limit_provider(tmp_path, 512)
+def test_persistent_reuse_disables_swap_on_containers_that_predate_the_limit(
+    tmp_path: Path,
+) -> None:
+    """The fix has to reach existing containers, not just newly created ones.
+
+    A persistent container outlives config changes: created with the Docker
+    default memswap = 2x mem, it keeps burning host swap on every later session
+    until someone deletes it by hand.
+    """
+    provider = _limits_provider(tmp_path)
     container = _FakeContainer()
+    assert container.attrs["HostConfig"]["MemorySwap"] == 4 * 1024**3
+    assert container.attrs["HostConfig"]["Memory"] == 2 * 1024**3
 
-    asyncio.run(provider._ensure_persistent_pids_limit(container))
+    asyncio.run(provider._ensure_persistent_resource_limits(container))
+
+    host_config = container.attrs["HostConfig"]
+    assert host_config["Memory"] == host_config["MemorySwap"] == 4 * 1024**3
+    assert host_config["NanoCpus"] == 4_000_000_000
+
+
+def test_persistent_limits_skip_when_already_matching(tmp_path: Path) -> None:
+    provider = _limits_provider(tmp_path, pids_limit=512)
+    container = _FakeContainer()
+    container.attrs["HostConfig"] = {
+        "PidsLimit": 512,
+        "Memory": 4 * 1024**3,
+        "MemorySwap": 4 * 1024**3,
+        "NanoCpus": 4_000_000_000,
+    }
+
+    asyncio.run(provider._ensure_persistent_resource_limits(container))
 
     assert container.update_payloads == []
 
 
-def test_persistent_pids_limit_failure_keeps_sandbox_usable(tmp_path: Path) -> None:
-    """A limit we cannot raise must not take every sandbox command down with it.
+def test_persistent_limits_failure_keeps_sandbox_usable(tmp_path: Path) -> None:
+    """A limit we cannot apply must not take every sandbox command down with it.
 
     Containers created before the configured limit changed would otherwise fail
     every command after an upgrade, which is a total outage for a guard that is
     only defence in depth.
     """
-    provider = _pids_limit_provider(tmp_path, 2048)
+    provider = _limits_provider(tmp_path)
     container = _FakeContainer()
     container.client.api.fail_update = True
 
-    asyncio.run(provider._ensure_persistent_pids_limit(container))
+    asyncio.run(provider._ensure_persistent_resource_limits(container))
 
     assert container.attrs["HostConfig"]["PidsLimit"] == 512
 
 
-def test_persistent_pids_limit_tolerates_engine_ignoring_the_field(
+def test_persistent_limits_tolerate_engine_ignoring_the_fields(
     tmp_path: Path,
 ) -> None:
-    """Some engines accept the request but leave the limit alone."""
-    provider = _pids_limit_provider(tmp_path, 2048)
+    """Some engines accept the request but leave the limits alone."""
+    provider = _limits_provider(tmp_path)
     container = _FakeContainer()
     container.reload = lambda: None  # type: ignore[method-assign]
 
-    asyncio.run(provider._ensure_persistent_pids_limit(container))
+    asyncio.run(provider._ensure_persistent_resource_limits(container))
 
     assert container.attrs["HostConfig"]["PidsLimit"] == 512
+
+
+def test_cpu_limit_caps_at_configured_ceiling_on_a_big_host(tmp_path: Path) -> None:
+    provider = _limits_provider(tmp_path)
+
+    assert provider._cpu_nano_limit({"NCPU": 96}) == 4_000_000_000
+
+
+def test_cpu_limit_keeps_a_full_core_on_a_single_core_host(tmp_path: Path) -> None:
+    """Half of one core would make builds inside the sandbox unusably slow."""
+    provider = _limits_provider(tmp_path)
+
+    assert provider._cpu_nano_limit({"NCPU": 1}) == 1_000_000_000
+
+
+def test_cpu_limit_is_skipped_when_host_cores_are_unknown(tmp_path: Path) -> None:
+    """Failing to read the host core count weakens a guard; it must not fail creation."""
+    provider = _limits_provider(tmp_path)
+
+    def _boom() -> dict[str, int]:
+        raise RuntimeError("docker info unavailable")
+
+    info = asyncio.run(provider._read_docker_info(SimpleNamespace(info=_boom)))
+
+    assert info is None
+    assert provider._cpu_nano_limit(info) is None
+    assert provider._storage_quota_supported(info) is False

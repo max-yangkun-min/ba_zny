@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         SandboxConfig,
         SandboxCreateError,
         SandboxError,
+        SandboxResourceLimits,
     )
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "SandboxCreateError",
     "SandboxError",
     "SandboxExecChunk",
+    "SandboxResourceLimits",
     "SandboxProvider",
     "SandboxPreflightError",
     "SandboxPreflightResult",
@@ -51,6 +53,7 @@ def __getattr__(name: str):
         "SandboxConfig",
         "SandboxCreateError",
         "SandboxError",
+        "SandboxResourceLimits",
     }:
         from .docker import (
             DockerSandboxProvider,
@@ -58,6 +61,7 @@ def __getattr__(name: str):
             SandboxConfig,
             SandboxCreateError,
             SandboxError,
+            SandboxResourceLimits,
         )
 
         return {
@@ -66,5 +70,6 @@ def __getattr__(name: str):
             "SandboxConfig": SandboxConfig,
             "SandboxCreateError": SandboxCreateError,
             "SandboxError": SandboxError,
+            "SandboxResourceLimits": SandboxResourceLimits,
         }[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

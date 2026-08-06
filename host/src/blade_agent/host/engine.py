@@ -37,6 +37,7 @@ from ._engine_helpers import (
     prepare_sandbox_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
+from .sandbox import SandboxResourceLimits
 from ._engine_memory import EngineMemoryMixin
 from ._engine_model_config import EngineModelConfigMixin
 from ._engine_replay import EngineReplayMixin
@@ -144,6 +145,9 @@ class Engine(
         )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
+        # 管理员配的沙盒资源上限。刻意不放进 _config：保存模型配置会整体替换 _config，
+        # 基线是启动时的配置，放进去会被静默改回默认值。
+        self._sandbox_limits = SandboxResourceLimits()
         self._event_handler = event_handler
         self._default_model_resolver: Callable[[str], str | None] | None = None
         self._workspace.mkdir(parents=True, exist_ok=True)
@@ -437,6 +441,18 @@ class Engine(
     @property
     def browser_mirror_enabled(self) -> bool:
         return bool(getattr(self._config, "sandbox_browser_mirror_enabled", False))
+
+    @property
+    def sandbox_limits(self) -> SandboxResourceLimits:
+        return self._sandbox_limits
+
+    def apply_sandbox_limits(self, limits: SandboxResourceLimits) -> None:
+        """管理员保存「设置 → 运行时」的沙盒资源上限后调用。
+
+        对新建的沙盒立即生效；已经在跑的持久容器会在下次复用时被
+        ``_ensure_persistent_resource_limits`` 补齐，不需要重启后端。
+        """
+        self._sandbox_limits = limits
 
     async def run_self_test(self) -> dict[str, Any]:
         from .self_test import run_engine_self_test

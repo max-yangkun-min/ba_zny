@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from docker.utils import parse_bytes
 
 import blade_agent.host.sandbox.docker as docker_sandbox
 from blade_agent.host.sandbox.docker import (
@@ -110,7 +111,12 @@ class FakeContainers:
         self.run_calls.append(kwargs)
         container = FakeContainer(name=str(kwargs["name"]))
         container.labels = dict(kwargs["labels"])  # type: ignore[arg-type]
-        container.attrs["HostConfig"] = {"PidsLimit": kwargs["pids_limit"]}
+        container.attrs["HostConfig"] = {
+            "PidsLimit": kwargs["pids_limit"],
+            "Memory": int(parse_bytes(str(kwargs["mem_limit"]))),
+            "MemorySwap": int(parse_bytes(str(kwargs["memswap_limit"]))),
+            "NanoCpus": kwargs.get("nano_cpus", 0),
+        }
         self.by_name[container.name] = container
         return container
 
@@ -132,6 +138,7 @@ class FakeDockerClient:
         return {
             "Driver": "overlay2",
             "DriverStatus": [("Backing Filesystem", "xfs")],
+            "NCPU": 16,
         }
 
 
@@ -169,7 +176,11 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
     run_kwargs = client.containers.run_calls[0]
     assert run_kwargs["name"] == "blade-user-user-1-default"
     assert run_kwargs["mem_limit"] == "4g"
+    # 与 mem_limit 相等 = 禁用 swap，不然沙盒吃满内存会转去吃宿主 swap 把整机拖垮。
+    assert run_kwargs["memswap_limit"] == "4g"
     assert run_kwargs["cpu_shares"] == 1024
+    # 宿主 16 核 × 0.5 = 8，按封顶 4 核取 4。
+    assert run_kwargs["nano_cpus"] == 4_000_000_000
     assert run_kwargs["pids_limit"] == 2048
     assert run_kwargs["storage_opt"] == {"size": "8G"}
     assert run_kwargs["volumes"]["blade-home-user-1"] == {"bind": "/root", "mode": "rw"}  # type: ignore[index]
@@ -319,7 +330,9 @@ def test_temp_mode_keeps_session_name_and_limits(tmp_path: Path, monkeypatch: py
     run_kwargs = client.containers.run_calls[0]
     assert str(run_kwargs["name"]).startswith("blade-session-1-default-")
     assert run_kwargs["mem_limit"] == "768m"
+    assert run_kwargs["memswap_limit"] == "768m"
     assert run_kwargs["cpu_shares"] == 512
+    assert run_kwargs["nano_cpus"] == 4_000_000_000
     assert run_kwargs["storage_opt"] == {"size": "5G"}
     assert "blade-home-" not in run_kwargs["volumes"]  # type: ignore[operator]
 

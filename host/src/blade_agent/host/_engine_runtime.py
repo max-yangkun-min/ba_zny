@@ -217,6 +217,7 @@ class EngineRuntimeMixin:
                     session_id=".warmup",
                     config=build_sandbox_config(
                         self._config,
+                        limits=self._sandbox_limits,
                         network_env=getattr(
                             self._network_monitor,
                             "startup",
@@ -414,6 +415,7 @@ class EngineRuntimeMixin:
             session_id=session_id,
             config=build_sandbox_config(
                 self._config,
+                limits=self._sandbox_limits,
                 network_env=getattr(
                     self._network_monitor,
                     "startup",

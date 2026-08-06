@@ -58,6 +58,7 @@ from .runtime_model_config import (
     mark_runtime_model_unhealthy,
     merge_model_config,
 )
+from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ _session_access_host_store: SessionAccessHostStore | None = None
 _session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
+_runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
 _pat_mint_locks_guard = threading.Lock()
@@ -228,6 +230,7 @@ def init_deps(
     global _agent_platform_service
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
+    global _runtime_sandbox_limits_store
     init_start = time.perf_counter()
     last_stage = init_start
 
@@ -378,6 +381,9 @@ def init_deps(
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _runtime_model_config_store = runtime_model_config_store
+    _runtime_sandbox_limits_store = RuntimeSandboxLimitsStore(user_db)
+    # 管理员配过的沙盒资源上限要在启动时就装回引擎，否则重启一次就退回默认值。
+    engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
     _model_catalog_service = model_catalog_service
     _startup_model_config = startup_config
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
@@ -449,6 +455,11 @@ def get_engine() -> Engine:
 def get_user_db() -> UserDB:
     assert _user_db is not None, "UserDB not initialized"
     return _user_db
+
+
+def get_runtime_sandbox_limits_store() -> RuntimeSandboxLimitsStore:
+    assert _runtime_sandbox_limits_store is not None, "RuntimeSandboxLimitsStore not initialized"
+    return _runtime_sandbox_limits_store
 
 
 def get_runtime_model_config_store() -> RuntimeModelSettingsStore:

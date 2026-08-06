@@ -44,7 +44,7 @@ class EngineComputerMixin:
         *,
         on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
     ) -> None:
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         try:
             await DockerSandboxProvider.reap_orphans(
                 timeout_sec=cfg.session_cleanup_timeout_sec,
@@ -83,7 +83,7 @@ class EngineComputerMixin:
         import docker
         import docker.errors
 
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         client = docker.from_env()
         try:
             target = resolve_newest_local_sandbox_image(client, cfg.image)
@@ -105,7 +105,7 @@ class EngineComputerMixin:
             await asyncio.to_thread(client.close)
 
     async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         import docker
         import docker.errors
 
