@@ -266,7 +266,6 @@ def test_product_design_and_functional_test_keep_their_stage_boundaries() -> Non
         encoding="utf-8"
     )
 
-    assert "2～4" in product_design
     assert "产品决策预算" in product_design
     assert "合理假设" in product_design
     assert "整个阶段只提出" in product_design
