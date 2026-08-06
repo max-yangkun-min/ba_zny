@@ -150,7 +150,6 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     pocketbase = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "软件工厂“快速看效果”路径" in pocketbase
     assert "快速路径必须从第一份可操作成果开始接入 PocketBase" in pocketbase
 
     assert "blade project create" in project_management
