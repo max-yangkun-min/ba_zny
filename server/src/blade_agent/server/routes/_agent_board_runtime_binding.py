@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 class ProjectRuntime:
     runtime_type: str
     home_path: str
+    user_id: str = ""
     daemon_id: str | None = None
     daemon_os: str | None = None
     host_home: Path | None = None
@@ -48,6 +49,7 @@ def _sandbox_runtime(user_id: str) -> ProjectRuntime:
     return ProjectRuntime(
         runtime_type="sandbox",
         home_path="/root",
+        user_id=user_id,
         host_home=host_home.resolve(),
     )
 
@@ -78,6 +80,7 @@ def _daemon_runtime(user_id: str, daemon_id: str) -> ProjectRuntime:
     return ProjectRuntime(
         runtime_type="daemon",
         home_path=home_path,
+        user_id=user_id,
         daemon_id=daemon_id,
         daemon_os=instance.os,
         browse_roots=tuple(browse_roots),

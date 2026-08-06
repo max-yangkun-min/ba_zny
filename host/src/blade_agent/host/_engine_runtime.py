@@ -7,13 +7,19 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler
-from blade_agent.core.protocols.execution import CommandRunner, FileSystem, SkillRunner
+from blade_agent.core.protocols.execution import (
+    CommandRunner,
+    ExecuteResult,
+    FileSystem,
+    SkillRunner,
+)
 from blade_agent.core.runtime.types import ToolResult
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
@@ -36,6 +42,9 @@ logger = logging.getLogger(__name__)
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
 _SANDBOX_WARMUP_CONCURRENCY = 8
 _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
+# 平台自己借用户沙盒时用的 session 标识：预热和仓库维护都不属于任何会话，
+# 共用一个内部 runtime 目录，避免每种用途各留一个空目录。
+_PLATFORM_SESSION_ID = ".warmup"
 
 
 # 解析失败的负缓存：blade-os 短暂不可用、或用户目录尚未挂好时，成功结果由
@@ -159,6 +168,66 @@ class EngineRuntimeMixin:
         names = getattr(self, "_git_user_names", None)
         return names.get(user_id) if isinstance(names, dict) else None
 
+    def _ensure_user_home(self, user_id: str) -> Path:
+        session = SimpleNamespace(user_id=user_id)
+        user_home = self._resolve_user_home_host_path(session)
+        if user_home is None:
+            user_home = self._session_manager.local_user_home(user_id)
+        self._session_manager.register_user_home(user_id, user_home)
+        return user_home
+
+    def _build_user_sandbox_provider(
+        self,
+        user_id: str,
+        *,
+        root: Path,
+        user_home: Path,
+        port_bindings: Sequence[Any] | None = None,
+    ) -> DockerSandboxProvider:
+        return DockerSandboxProvider(
+            root,
+            skills_root=self._sandbox_skills_root,
+            builtin_skills_source_root=self._sandbox_builtin_skills_root,
+            image=self._config.sandbox_image,
+            session_id=_PLATFORM_SESSION_ID,
+            config=build_sandbox_config(
+                self._config,
+                limits=self._sandbox_limits,
+                network_env=getattr(
+                    self._network_monitor,
+                    "startup",
+                    self._network_monitor.current,
+                ),
+            ),
+            user_id=user_id,
+            git_user_name=self._resolve_git_user_name(user_id),
+            user_home_host_path=user_home,
+            port_bindings=port_bindings,
+        )
+
+    @asynccontextmanager
+    async def user_sandbox_commands(
+        self, user_id: str
+    ) -> AsyncIterator[Callable[[str, str, float], Awaitable[ExecuteResult]]]:
+        """Run platform-side commands in the user's sandbox over one connection.
+
+        平台自己的仓库维护命令要在仓库真正所在的地方跑：服务端进程不该执行用户仓库
+        的内容，而且沙盒里才和智能体看到同一套 `/root` 路径。一次准备或交接会连着发
+        好几条命令，所以按批次共用一个 provider，用完断开。
+        """
+        user_home = self._ensure_user_home(user_id)
+        provider = self._build_user_sandbox_provider(
+            user_id, root=user_home, user_home=user_home
+        )
+
+        async def execute(command: str, cwd: str, timeout: float) -> ExecuteResult:
+            return await provider.execute_command(command, cwd=cwd, timeout=timeout)
+
+        try:
+            yield execute
+        finally:
+            await provider.disconnect()
+
     async def warmup_user_sandbox(
         self,
         user_id: str,
@@ -202,31 +271,13 @@ class EngineRuntimeMixin:
             async with semaphore:
                 started = time.monotonic()
                 queue_ms = (started - queued_at) * 1000
-                session = SimpleNamespace(user_id=user_id)
-                user_home = self._resolve_user_home_host_path(session)
-                if user_home is None:
-                    user_home = self._session_manager.local_user_home(user_id)
-                self._session_manager.register_user_home(user_id, user_home)
+                user_home = self._ensure_user_home(user_id)
                 workspace = user_home / "智能助手工作空间" / ".warmup"
                 workspace.mkdir(parents=True, exist_ok=True)
-                provider = DockerSandboxProvider(
-                    workspace,
-                    skills_root=self._sandbox_skills_root,
-                    builtin_skills_source_root=self._sandbox_builtin_skills_root,
-                    image=self._config.sandbox_image,
-                    session_id=".warmup",
-                    config=build_sandbox_config(
-                        self._config,
-                        limits=self._sandbox_limits,
-                        network_env=getattr(
-                            self._network_monitor,
-                            "startup",
-                            self._network_monitor.current,
-                        ),
-                    ),
-                    user_id=user_id,
-                    git_user_name=self._resolve_git_user_name(user_id),
-                    user_home_host_path=user_home,
+                provider = self._build_user_sandbox_provider(
+                    user_id,
+                    root=workspace,
+                    user_home=user_home,
                     port_bindings=port_bindings,
                 )
                 try:

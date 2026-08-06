@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.agent_board.git_runner import LocalGitRunner, SandboxGitRunner
 from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
     cleanup_task_workspace,
@@ -680,12 +681,14 @@ async def test_cd_rejects_child_agent_without_changing_workspace(
     assert manager.index.get("s1").workspace_path == str(workspace)  # type: ignore[union-attr]
 
 
-def test_task_workspace_uses_shared_mode_for_non_git_and_dirty_git(
+@pytest.mark.asyncio
+async def test_task_workspace_uses_shared_mode_for_non_git_and_dirty_git(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "project"
     project.mkdir()
-    shared = prepare_task_workspace(
+    shared = await prepare_task_workspace(
+        git=LocalGitRunner(),
         user_home=tmp_path,
         project_workspace=project,
         visible_project_workspace="/root/project",
@@ -704,7 +707,8 @@ def test_task_workspace_uses_shared_mode_for_non_git_and_dirty_git(
     _git(project, "commit", "-m", "init")
     (project / "a.txt").write_text("dirty", encoding="utf-8")
 
-    dirty = prepare_task_workspace(
+    dirty = await prepare_task_workspace(
+        git=LocalGitRunner(),
         user_home=tmp_path,
         project_workspace=project,
         visible_project_workspace="/root/project",
@@ -904,7 +908,8 @@ async def test_workspace_lease_moves_to_changed_workspace(tmp_path: Path) -> Non
     await asyncio.gather(original_waiter, changed_waiter)
 
 
-def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
+@pytest.mark.asyncio
+async def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "project"
@@ -916,7 +921,8 @@ def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "init")
 
-    workspace = prepare_task_workspace(
+    workspace = await prepare_task_workspace(
+        git=LocalGitRunner(),
         user_home=tmp_path,
         project_workspace=project,
         visible_project_workspace="/root/project",
@@ -930,11 +936,11 @@ def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     assert "/.blade/worktrees/7/" in workspace.workspace_path
 
     (worktree / "a.txt").write_text("two", encoding="utf-8")
-    assert "未提交" in (validate_task_handoff(workspace, user_home=tmp_path) or "")
+    assert "未提交" in (await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) or "")
     _git(worktree, "add", "a.txt")
     _git(worktree, "commit", "-m", "task")
-    assert validate_task_handoff(workspace, user_home=tmp_path) is None
-    handoff = enrich_task_handoff(workspace, user_home=tmp_path)
+    assert await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) is None
+    handoff = await enrich_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
     assert handoff.head_sha and handoff.head_sha != handoff.base_sha
     assert handoff.target_branch == _git(
         project, "symbolic-ref", "--quiet", "--short", "HEAD"
@@ -953,13 +959,104 @@ def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     assert not task_workspace_is_registered(handoff, user_home=tmp_path)
     assert _git(project, "rev-parse", "--verify", handoff.branch) == handoff.head_sha
 
-    reopen_task_workspace(handoff, user_home=tmp_path)
+    await reopen_task_workspace(handoff, git=LocalGitRunner(), user_home=tmp_path)
     assert task_workspace_is_registered(handoff, user_home=tmp_path)
     assert (worktree / "a.txt").read_text(encoding="utf-8") == "two"
     cleanup_task_workspace(handoff, user_home=tmp_path)
 
 
-def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_sandbox_git_runner_speaks_container_paths(tmp_path: Path) -> None:
+    """沙盒里的 git 只认 /root 路径，回来的输出要滤掉提示行。
+
+    Git 会把执行时看到的绝对路径写进 worktree 元数据。在沙盒里跑，写下的就是智能体
+    之后要用的那套路径；换成服务端的宿主机路径，智能体的每条 git 命令都会得到
+    "not a git repository"。
+    """
+    calls: list[tuple[str, str]] = []
+    result = ExecuteResult(output="", exit_code=0)
+
+    async def execute(command: str, cwd: str, timeout: float) -> ExecuteResult:
+        calls.append((command, cwd))
+        return result
+
+    home = tmp_path / "home"
+    workspace = home / "智能助手工作空间" / "app"
+    workspace.mkdir(parents=True)
+    runner = SandboxGitRunner(execute, user_home=home)
+
+    assert runner.path(home) == "/root"
+    assert runner.path(workspace) == "/root/智能助手工作空间/app"
+
+    result = ExecuteResult(
+        output="warning: 忽略这行\n/root/智能助手工作空间/app",
+        exit_code=0,
+    )
+    assert await runner.run(workspace, "rev-parse", "--show-toplevel") == (
+        "/root/智能助手工作空间/app"
+    )
+    command, cwd = calls[-1]
+    assert cwd == "/root/智能助手工作空间/app"
+    # 仓库自带的钩子由项目内容决定，平台的维护命令不执行它。
+    assert command == "git -c core.hooksPath=/dev/null rev-parse --show-toplevel"
+
+    result = ExecuteResult(output="fatal: 坏了", exit_code=128)
+    assert await runner.run(workspace, "status", check=False) == ""
+    with pytest.raises(RuntimeError, match="坏了"):
+        await runner.run(workspace, "status")
+
+    result = ExecuteResult(output="", exit_code=None, timed_out=True)
+    with pytest.raises(RuntimeError, match="超时"):
+        await runner.run(workspace, "status")
+
+
+@pytest.mark.asyncio
+async def test_task_worktree_cleanup_removes_metadata_without_git(tmp_path: Path) -> None:
+    """清理只删文件，并且认得沙盒视角写下的 /root 指针。
+
+    孤儿清理在服务启动时遍历所有用户，那时没有沙盒可借，所以清理不能依赖
+    "服务端和沙盒看到的绝对路径一致"，也不该为此再对用户仓库跑 git。
+    """
+    home = tmp_path / "home"
+    project = home / "project"
+    project.mkdir(parents=True)
+    _git(project, "init")
+    _git(project, "config", "user.email", "test@example.com")
+    _git(project, "config", "user.name", "Test")
+    (project / "a.txt").write_text("one", encoding="utf-8")
+    _git(project, "add", "a.txt")
+    _git(project, "commit", "-m", "init")
+
+    workspace = await prepare_task_workspace(
+        git=LocalGitRunner(),
+        user_home=home,
+        project_workspace=project,
+        visible_project_workspace="/root/project",
+        project_id=7,
+        task_id=9,
+    )
+    worktree = home / workspace.worktree_root.removeprefix("/root/")
+    metadata = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
+    assert metadata.parent.name == "worktrees"
+
+    # Git 操作搬进沙盒后，指针写的会是容器里的绝对路径。
+    (worktree / ".git").write_text(
+        f"gitdir: /root/{metadata.relative_to(home).as_posix()}\n",
+        encoding="utf-8",
+    )
+    assert task_workspace_is_registered(workspace, user_home=home)
+
+    cleanup_task_workspace(workspace, user_home=home)
+    assert not worktree.exists()
+    assert not metadata.exists()
+    assert not task_workspace_is_registered(workspace, user_home=home)
+    assert str(worktree) not in _git(project, "worktree", "list")
+    # 分支要留给主智能体接手。
+    assert _git(project, "rev-parse", "--verify", workspace.branch)
+
+
+@pytest.mark.asyncio
+async def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     _git(project, "init")
@@ -968,7 +1065,8 @@ def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
     (project / "a.txt").write_text("one", encoding="utf-8")
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "init")
-    workspace = prepare_task_workspace(
+    workspace = await prepare_task_workspace(
+        git=LocalGitRunner(),
         user_home=tmp_path,
         project_workspace=project,
         visible_project_workspace="/root/project",
@@ -981,14 +1079,15 @@ def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) -> None:
     _git(worktree, "add", "a.txt")
     _git(worktree, "commit", "-m", "task")
 
-    error = validate_task_handoff(workspace, user_home=tmp_path)
+    error = await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
 
     assert error is not None
     assert workspace.branch in error
     cleanup_task_workspace(workspace, user_home=tmp_path)
 
 
-def test_task_handoff_records_target_movement_with_unchanged_task_branch(
+@pytest.mark.asyncio
+async def test_task_handoff_records_target_movement_with_unchanged_task_branch(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "project"
@@ -999,7 +1098,8 @@ def test_task_handoff_records_target_movement_with_unchanged_task_branch(
     (project / "a.txt").write_text("one", encoding="utf-8")
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "init")
-    workspace = prepare_task_workspace(
+    workspace = await prepare_task_workspace(
+        git=LocalGitRunner(),
         user_home=tmp_path,
         project_workspace=project,
         visible_project_workspace="/root/project",
@@ -1011,8 +1111,8 @@ def test_task_handoff_records_target_movement_with_unchanged_task_branch(
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "unexpected target commit")
 
-    assert validate_task_handoff(workspace, user_home=tmp_path) is None
-    handoff = enrich_task_handoff(workspace, user_home=tmp_path)
+    assert await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) is None
+    handoff = await enrich_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
 
     assert handoff.head_sha == handoff.base_sha
     assert handoff.commit_count == 0

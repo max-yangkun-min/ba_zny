@@ -10,9 +10,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from contextlib import suppress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+from blade_agent.host.agent_board.git_runner import (
+    GitRunner,
+    LocalGitRunner,
+    SandboxGitRunner,
+)
 from blade_agent.host.agent_board.models import (
     AgentBoardTask,
     AgentBoardTaskRun,
@@ -63,6 +69,25 @@ from ._daemon_session_assets import materialize_daemon_session_assets
 logger = logging.getLogger(__name__)
 
 _dispatch_tasks: dict[int, asyncio.Task[None]] = {}
+
+
+@asynccontextmanager
+async def _task_git(runtime: ProjectRuntime) -> AsyncIterator[GitRunner]:
+    """Run the platform's Git commands where the project repository lives.
+
+    容器沙盒里跑是常态：服务端进程不执行用户仓库的内容，路径也和智能体看到的一致。
+    没有沙盒可借时（daemon 运行时、本地开发）退回服务端执行，那些场景里两边看到的
+    本来就是同一个文件系统。
+    """
+    if (
+        runtime.runtime_type != "sandbox"
+        or runtime.host_home is None
+        or not runtime.user_id
+    ):
+        yield LocalGitRunner()
+        return
+    async with get_engine().user_sandbox_commands(runtime.user_id) as execute:
+        yield SandboxGitRunner(execute, user_home=runtime.host_home)
 
 
 def _record_run_event(
@@ -275,18 +300,15 @@ async def _load_run_workspace(
         return workspace
     if runtime.host_home is None:
         return None
-    if await asyncio.to_thread(
-        task_workspace_is_registered,
-        workspace,
-        user_home=runtime.host_home,
-    ):
+    if task_workspace_is_registered(workspace, user_home=runtime.host_home):
         return workspace
     if workspace.mode == "git_worktree":
-        return await asyncio.to_thread(
-            reopen_task_workspace,
-            workspace,
-            user_home=runtime.host_home,
-        )
+        async with _task_git(runtime) as git:
+            return await reopen_task_workspace(
+                workspace,
+                git=git,
+                user_home=runtime.host_home,
+            )
     return None
 
 
@@ -332,14 +354,15 @@ async def _start_run_background(
                         project.workspace_path,
                         runtime.host_home,
                     )
-                    task_workspace = await asyncio.to_thread(
-                        prepare_task_workspace,
-                        user_home=runtime.host_home,
-                        project_workspace=project_root,
-                        visible_project_workspace=project.workspace_path,
-                        project_id=project.id,
-                        task_id=task.id,
-                    )
+                    async with _task_git(runtime) as git:
+                        task_workspace = await prepare_task_workspace(
+                            git=git,
+                            user_home=runtime.host_home,
+                            project_workspace=project_root,
+                            visible_project_workspace=project.workspace_path,
+                            project_id=project.id,
+                            task_id=task.id,
+                        )
                 updated_run = store.update_task_run_workspace(
                     run.id,
                     execution_json=task_workspace.to_json(),
@@ -386,11 +409,12 @@ async def _start_run_background(
 
             async def _validate_submit(_arguments, _context):  # noqa: ANN001
                 assert task_workspace is not None
-                return await asyncio.to_thread(
-                    validate_task_handoff,
-                    task_workspace,
-                    user_home=runtime.host_home,
-                )
+                async with _task_git(runtime) as git:
+                    return await validate_task_handoff(
+                        task_workspace,
+                        git=git,
+                        user_home=runtime.host_home,
+                    )
 
             message = recovery_message or build_headless_message(
                 project,
@@ -417,11 +441,12 @@ async def _start_run_background(
                     or "智能体未提交有效结果"
                 )
             else:
-                task_workspace = await asyncio.to_thread(
-                    enrich_task_handoff,
-                    task_workspace,
-                    user_home=runtime.host_home,
-                )
+                async with _task_git(runtime) as git:
+                    task_workspace = await enrich_task_handoff(
+                        task_workspace,
+                        git=git,
+                        user_home=runtime.host_home,
+                    )
                 store.update_task_run_workspace(
                     run.id,
                     execution_json=task_workspace.to_json(),
@@ -611,11 +636,12 @@ async def _reconcile_terminal_session(
         workspace = await _load_run_workspace(run, runtime=runtime)
         if workspace is None:
             raise RuntimeError("已完成的智能体会话缺少任务工作区")
-        workspace = await asyncio.to_thread(
-            enrich_task_handoff,
-            workspace,
-            user_home=runtime.host_home,
-        )
+        async with _task_git(runtime) as git:
+            workspace = await enrich_task_handoff(
+                workspace,
+                git=git,
+                user_home=runtime.host_home,
+            )
         updated = get_agent_board_store().update_task_run_workspace(
             run.id,
             execution_json=workspace.to_json(),
