@@ -21,18 +21,18 @@ const LEVEL_STYLES: Record<
 > = {
   normal: {
     strokeClass: "stroke-slate-400",
-    textClass: "text-slate-300",
+    textClass: "text-[hsl(var(--muted-foreground))]",
     trackClass: "stroke-slate-500/20",
   },
   warn: {
-    strokeClass: "stroke-amber-400",
-    textClass: "text-amber-300",
-    trackClass: "stroke-amber-500/20",
+    strokeClass: "stroke-[hsl(var(--swf-warning))]",
+    textClass: "text-[hsl(var(--swf-warning))]",
+    trackClass: "stroke-[hsl(var(--swf-warning)/0.2)]",
   },
   critical: {
-    strokeClass: "stroke-rose-400",
-    textClass: "text-rose-300",
-    trackClass: "stroke-rose-500/20",
+    strokeClass: "stroke-[hsl(var(--swf-danger))]",
+    textClass: "text-[hsl(var(--swf-danger))]",
+    trackClass: "stroke-[hsl(var(--swf-danger)/0.2)]",
   },
 }
 
@@ -82,7 +82,7 @@ export function ProgressCircle({
       </button>
       {detail ? (
         <div className="absolute bottom-full left-0 z-40 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] pb-2 group-hover/context:block group-focus-within/context:block">
-          <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-xl">
+          <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
             {detail}
           </div>
         </div>

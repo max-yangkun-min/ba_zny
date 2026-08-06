@@ -56,7 +56,7 @@ export function SessionDetailTrigger({
           <Tooltip.Root>
             <Tooltip.Trigger asChild>
               <span
-                className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+                className="h-[5px] w-[5px] shrink-0 rounded-full bg-[hsl(var(--swf-warning))]"
                 aria-label="当前属于回放模式"
               />
             </Tooltip.Trigger>

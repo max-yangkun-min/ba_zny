@@ -11,7 +11,7 @@ function getBannerCopy(
     return {
       icon: <LoaderCircle size={14} className="animate-spin" />,
       toneClass:
-        "border-amber-500/25 bg-amber-500/10 text-amber-100",
+        "border-[hsl(var(--swf-warning)/0.25)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
       title: "连接已断开，正在重连…",
       detail:
         reconnectAttempt > 0
@@ -22,7 +22,7 @@ function getBannerCopy(
 
   return {
     icon: <AlertTriangle size={14} />,
-    toneClass: "border-rose-500/25 bg-rose-500/10 text-rose-100",
+    toneClass: "border-[hsl(var(--swf-danger)/0.25)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]",
     title: hasEverConnected ? "连接已断开，正在等待重连…" : "暂时无法建立连接",
     detail: hasEverConnected
       ? "消息同步可能会延迟，系统会继续自动重试"

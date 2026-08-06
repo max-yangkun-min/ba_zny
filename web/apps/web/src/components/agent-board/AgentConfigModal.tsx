@@ -149,7 +149,7 @@ export function AgentConfigModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="mx-4 flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl">
+      <div className="mx-4 flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-3">
           <h2 className="text-sm font-semibold">智能体配置</h2>
@@ -253,7 +253,7 @@ export function AgentConfigModal({
               className="flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
               onClick={startAdd}
             >
-              <Plus size={13} />
+              <Plus size={14} />
               添加智能体
             </button>
           </div>

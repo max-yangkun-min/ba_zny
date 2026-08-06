@@ -9,7 +9,6 @@ import {
 } from "@/agent"
 import {
   ChatInput,
-  ChatThemeProvider,
   type ChatSendOptions,
   type ComposerAttachment,
 } from "@/agent/components/chat"
@@ -1174,9 +1173,7 @@ export function AppDevPage() {
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
 
   return (
-    // 作用域挂在页面最外层，不是挂在 SoftwareFactoryLayout 上：新建 / 编辑 / 删除 /
-    // 导入这些对话框是 SoftwareFactoryLayout 的兄弟节点，挂在里面它们就取不到工厂令牌。
-    <div data-surface="factory" className="h-screen overflow-hidden bg-background text-foreground">
+    <div className="h-screen overflow-hidden bg-background text-foreground">
       <div className="flex h-screen w-full">
         <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-muted">
           <SoftwareFactoryLayout
@@ -1322,7 +1319,7 @@ export function AppDevPage() {
 
               <div className="factory-projects-toolbar flex flex-wrap items-center gap-2.5">
                 <label className="factory-project-search flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-[8px] border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary">
-                  <Search size={15} />
+                  <Search size={16} />
                   <input
                     type="search"
                     value={query}
@@ -1338,13 +1335,13 @@ export function AppDevPage() {
                   <SelectTrigger className="!h-9 min-w-[100px] rounded-[8px] border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary [&_svg]:ml-1.5">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end" className="swf-surface">
+                  <SelectContent align="end">
                     <SelectItem value="created">最新创建</SelectItem>
                     <SelectItem value="name">项目名称</SelectItem>
                   </SelectContent>
                 </Select>
                 <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-4 text-sm font-medium text-secondary-foreground hover:bg-accent">
-                  <Download size={15} />
+                  <Download size={16} />
                   导入项目
                   <input
                     type="file"
@@ -1691,9 +1688,6 @@ function SoftwareFactoryTemplateCenter({
           </p>
         </div>
 
-        {/* 这个 composer 直接用 ChatInput，没走 ChatView，所以拿不到它装的
-            ChatThemeProvider——不显式包一层的话，思考模式图标这些会退回智能助手的彩色。 */}
-        <ChatThemeProvider theme="factory">
         <div className="mx-auto mt-6 max-w-[760px] rounded-[16px] text-left sm:mt-8 sm:rounded-[16px]">
           <ChatInput
             onSend={handleComposerSend}
@@ -1710,7 +1704,6 @@ function SoftwareFactoryTemplateCenter({
             placeholderText="输入 / 调用技能，输入 @ 引用文件…"
           />
         </div>
-        </ChatThemeProvider>
 
         <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
           {/* 文件夹和 Git 地址是同一件事的两种来源，弹窗里本来就有切换，
@@ -1883,7 +1876,7 @@ function SoftwareFactoryTemplateCenter({
                         {meta ? ` · ${meta}` : ""}
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground">
-                        查看详情 <ChevronRight size={13} />
+                        查看详情 <ChevronRight size={14} />
                       </span>
                     </div>
                   </div>
@@ -2286,7 +2279,7 @@ function SoftwareFactoryTemplateDetail({
                   {outputs.map((output) => (
                     <div key={`${output.type ?? "output"}-${output.name}`} className="rounded-[12px] border border-border bg-card p-4">
                       <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                        <FileText size={15} className="text-foreground" />
+                        <FileText size={16} className="text-foreground" />
                         {output.name}
                       </div>
                       {output.description ? (
@@ -2482,7 +2475,7 @@ function SoftwareFactoryLayout({
             ) : null}
           </label>
           {sidebarKeyword ? (
-            <div className="absolute left-0 right-0 top-10 z-20 max-h-[380px] overflow-y-auto rounded-[12px] border border-border bg-card p-1.5 shadow-lg">
+            <div className="absolute left-0 right-0 top-10 z-20 max-h-[380px] overflow-y-auto rounded-[12px] border border-border bg-card p-1.5 shadow-[var(--swf-shadow-overlay)]">
               {matchedProjects.length === 0 && matchedTemplates.length === 0 ? (
                 <p className="px-3 py-5 text-center text-[13px] text-muted-foreground">没有找到与「{sidebarSearch}」相关的结果</p>
               ) : null}
@@ -2500,7 +2493,7 @@ function SoftwareFactoryLayout({
                   className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-muted"
                 >
                   <span className="grid h-[22px] w-[22px] shrink-0 place-items-center text-muted-foreground">
-                    <Folder size={15} />
+                    <Folder size={16} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{project.name}</span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">项目</span>
@@ -2530,14 +2523,14 @@ function SoftwareFactoryLayout({
           ) : null}
         </div>
         <nav className="mt-3 space-y-1 text-sm">
-          <FactoryNavItem active={active === "home"} icon={<Home size={15} />} label="首页" onClick={onOpenHome} />
-          <FactoryNavItem active={active === "projects"} icon={<FolderOpen size={15} />} label="项目" onClick={onOpenProjects} />
-          <FactoryNavItem active={active === "templates"} icon={<FileText size={15} />} label="模板" onClick={onOpenTemplates} />
+          <FactoryNavItem active={active === "home"} icon={<Home size={16} />} label="首页" onClick={onOpenHome} />
+          <FactoryNavItem active={active === "projects"} icon={<FolderOpen size={16} />} label="项目" onClick={onOpenProjects} />
+          <FactoryNavItem active={active === "templates"} icon={<FileText size={16} />} label="模板" onClick={onOpenTemplates} />
         </nav>
         <div className="my-4 border-t border-border" />
         <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-3 pt-1">
           <div className="flex items-center gap-1.5 rounded-[8px] px-2 py-[7px] text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">
-            <ChevronRight size={11} />
+            <ChevronRight size={12} />
             置顶
             <span className="ml-auto text-[11px]">{pinnedCount}</span>
           </div>
@@ -2550,7 +2543,7 @@ function SoftwareFactoryLayout({
                   onClick={() => onOpenProject(project.id)}
                   className="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] text-foreground hover:bg-muted"
                 >
-                  <Pin size={13} className="fill-current text-foreground" />
+                  <Pin size={14} className="fill-current text-foreground" />
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 </button>
               ))}
@@ -2574,7 +2567,7 @@ function SoftwareFactoryLayout({
                     className="flex w-full items-center gap-2 rounded-[8px] px-2 py-[7px] text-left hover:bg-muted"
                   >
                     <ChevronRight
-                      size={11}
+                      size={12}
                       className={`text-muted-foreground transition-transform ${isExpanded ? "rotate-90" : ""}`}
                     />
                     <span className="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground">
@@ -2596,7 +2589,7 @@ function SoftwareFactoryLayout({
                             className="flex w-full min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
                             title={session.summary}
                           >
-                            <MessageSquare size={11} className="shrink-0" />
+                            <MessageSquare size={12} className="shrink-0" />
                             <span className="min-w-0 flex-1 truncate">{session.summary}</span>
                             <span className="shrink-0 text-[11px]">{formatRelativeTime(session.created_at) || "刚刚"}</span>
                           </button>
@@ -2618,7 +2611,7 @@ function SoftwareFactoryLayout({
                             className="flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-left text-[12px] font-medium text-foreground hover:bg-muted"
                           >
                             <ChevronRight
-                              size={11}
+                              size={12}
                               className={isExpanded ? "-rotate-90 transition-transform" : "rotate-90 transition-transform"}
                             />
                             {isExpanded ? "收起" : `展开 ${hiddenSessionCount} 条`}
@@ -2627,7 +2620,7 @@ function SoftwareFactoryLayout({
                       </div>
                     ) : (
                       <p className="px-1.5 py-1 text-xs leading-5 text-muted-foreground">
-                        <CalendarClock size={11} className="mr-1 inline" />暂无最近对话
+                        <CalendarClock size={12} className="mr-1 inline" />暂无最近对话
                       </p>
                     )}
                   </div>
@@ -2780,7 +2773,7 @@ function ProjectCard({
                 : "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground hover:opacity-100 group-hover:opacity-100"
             }`}
           >
-            <Pin size={15} fill={project.is_favorite ? "currentColor" : "none"} />
+            <Pin size={16} fill={project.is_favorite ? "currentColor" : "none"} />
           </button>
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
@@ -2793,7 +2786,7 @@ function ProjectCard({
                 <MoreHorizontal size={16} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="swf-surface min-w-36">
+            <DropdownMenuContent className="min-w-36">
               <DropdownMenuItem onSelect={onRename}>
                 <Pencil size={14} />
                 重命名
@@ -2912,7 +2905,7 @@ function CreateProjectDialog({
       <button type="button" aria-label="关闭新建项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-[12px] bg-card shadow-xl"
+        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-[12px] bg-card shadow-[var(--swf-shadow-overlay)]"
       >
         <button
           type="button"
@@ -3094,7 +3087,7 @@ function CreateProjectDialog({
             onClick={onImportClick}
             className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60 hover:text-muted-foreground"
           >
-            <Upload size={11} />
+            <Upload size={12} />
             通过完整session创建
           </button>
           <div className="flex gap-3">
@@ -3167,7 +3160,7 @@ function EditProjectDialog({
       <button type="button" aria-label="关闭重命名项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-xl"
+        className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]"
       >
         <button
           type="button"
@@ -3242,7 +3235,7 @@ function DeleteProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭删除项目" className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
         <button
           type="button"
           onClick={onClose}
@@ -3350,7 +3343,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={onClose} />
-        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-[12px] bg-card p-6 shadow-xl">
+        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-[12px] bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
           <button
             type="button"
             onClick={onClose}
@@ -3424,7 +3417,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
               onClick={() => setExporting(true)}
               className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60 transition hover:text-muted-foreground"
             >
-              <Download size={11} />
+              <Download size={12} />
               导出完整 Session
             </button>
           </div>
@@ -3465,7 +3458,7 @@ function CollapsibleSessionGroup({
         onClick={onToggle}
         className="flex w-full items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition hover:text-foreground"
       >
-        <ChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
         {title}
       </button>
       {open ? <div className="border-t border-border px-1 py-1">{children}</div> : null}
@@ -3480,7 +3473,7 @@ function SessionLink({ label, time, onClick }: { label: string; time: string; on
       onClick={onClick}
       className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-sm transition hover:bg-accent"
     >
-      <MessageSquare size={13} className="shrink-0 text-muted-foreground" />
+      <MessageSquare size={14} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-foreground">{label}</span>
       <span className="shrink-0 text-[11px] text-muted-foreground">{new Date(time).toLocaleDateString("zh-CN")}</span>
       <ArrowUpRight size={12} className="shrink-0 text-muted-foreground/50" />
@@ -3504,7 +3497,7 @@ function ImportProjectZipDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={isPending ? undefined : onClose} />
-      <div className="relative w-full max-w-md rounded-[12px] bg-card p-6 shadow-xl">
+      <div className="relative w-full max-w-md rounded-[12px] bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
         <button
           type="button"
           onClick={onClose}

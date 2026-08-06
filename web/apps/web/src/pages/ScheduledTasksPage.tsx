@@ -482,7 +482,7 @@ function CalendarView({ onCreate }: { onCreate: () => void }) {
                 {entries.slice(0, 3).map((entry) => (
                   <div
                     key={`${entry.taskId}-${entry.time}`}
-                    className="truncate rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] leading-4 text-sky-900 dark:text-sky-100"
+                    className="truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]"
                     title={`${entry.time} ${entry.title}`}
                   >
                     <span className="mr-1 tabular-nums opacity-90">{entry.time}</span>
@@ -596,7 +596,7 @@ function TasksView({
                       className="group border-b border-[hsl(var(--border))] last:border-b-0 hover:bg-[hsl(var(--accent))/0.35]"
                     >
                       {isConfirming ? (
-                        <td colSpan={5} className="bg-red-500/5 px-5 py-3">
+                        <td colSpan={5} className="bg-[hsl(var(--swf-danger-soft))] px-5 py-3">
                           <div className="flex items-center gap-3">
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-sm text-[hsl(var(--foreground))]">
@@ -610,7 +610,7 @@ function TasksView({
                               type="button"
                               onClick={() => deleteMutation.mutate(task.id)}
                               disabled={deleteMutation.isPending}
-                              className="shrink-0 whitespace-nowrap rounded-md bg-red-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                              className="shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50 bg-[hsl(var(--swf-danger))] text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:opacity-90"
                             >
                               确认删除
                             </button>
@@ -689,7 +689,7 @@ function TasksView({
                                 aria-label={`编辑 ${task.title}`}
                                 title="编辑"
                               >
-                                <Pencil size={13} />
+                                <Pencil size={14} />
                               </button>
                               <button
                                 type="button"
@@ -699,16 +699,16 @@ function TasksView({
                                 aria-label={task.enabled ? `停止 ${task.title}` : `启动 ${task.title}`}
                                 title={task.enabled ? "停止" : "启动"}
                               >
-                                {task.enabled ? <Square size={13} /> : <PlayCircle size={13} />}
+                                {task.enabled ? <Square size={14} /> : <PlayCircle size={14} />}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(task.id)}
-                                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400"
+                                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--swf-danger))]"
                                 aria-label={`删除 ${task.title}`}
                                 title="删除"
                               >
-                                <Trash2 size={13} />
+                                <Trash2 size={14} />
                               </button>
                             </div>
                           </td>
@@ -799,7 +799,7 @@ function ScheduledTaskDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-8">
-      <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-2xl">
+      <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-overlay)]">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-4">
           <h2 className="text-base font-semibold">
             {isEditing ? "编辑定时任务" : "新建定时任务"}
@@ -926,7 +926,7 @@ function ScheduledTaskDialog({
             </CollapsibleContent>
           </Collapsible>
 
-          {formError ? <div className="text-sm text-red-500">{formError}</div> : null}
+          {formError ? <div className="text-sm text-[hsl(var(--swf-danger))]">{formError}</div> : null}
         </div>
 
         <div className="flex justify-end gap-3 border-t border-[hsl(var(--border))] px-6 py-4">
@@ -1069,7 +1069,7 @@ function TaskRuns({ taskId }: { taskId: string }) {
     )
   }
   if (runsQuery.isError) {
-    return <div className="text-xs text-red-500">运行记录加载失败，请稍后重试。</div>
+    return <div className="text-xs text-[hsl(var(--swf-danger))]">运行记录加载失败，请稍后重试。</div>
   }
   if (runs.length === 0) {
     return <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无运行记录。</div>
@@ -1125,11 +1125,11 @@ function TaskRuns({ taskId }: { taskId: string }) {
 function RunStatus({ status }: { status: string }) {
   const tone =
     status === "completed"
-      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+      ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
       : status === "failed"
-        ? "bg-red-500/10 text-red-600 dark:text-red-300"
+        ? "bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]"
         : status === "running"
-          ? "bg-sky-500/10 text-sky-600 dark:text-sky-300"
+          ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
           : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
   return <span className={`rounded-full px-2 py-0.5 ${tone}`}>{status}</span>
 }
@@ -1146,7 +1146,7 @@ function StatusLine({
   return (
     <div
       className={`flex items-center gap-2 border-t border-[hsl(var(--border))] px-5 py-3 text-xs ${
-        tone === "error" ? "text-red-500" : "text-[hsl(var(--muted-foreground))]"
+        tone === "error" ? "text-[hsl(var(--swf-danger))]" : "text-[hsl(var(--muted-foreground))]"
       }`}
     >
       {icon}

@@ -104,10 +104,10 @@ function buildLayout(
 // ── Color helpers ──────────────────────────────────────────────────────
 
 const ROLE_COLORS: Record<string, string> = {
-  user: "bg-blue-500",
-  assistant: "bg-green-500",
-  tool: "bg-amber-500",
-  system: "bg-purple-500",
+  user: "bg-[hsl(var(--secondary-foreground))]",
+  assistant: "bg-[hsl(var(--swf-success))]",
+  tool: "bg-[hsl(var(--swf-warning))]",
+  system: "bg-[hsl(var(--secondary-foreground))]",
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -121,15 +121,15 @@ const ROLE_LABELS: Record<string, string> = {
 
 const KIND_COLORS: Record<string, string> = {
   message: "",
-  compaction: "bg-red-400",
-  planning_summary: "bg-indigo-400",
-  mark_deprecated: "bg-gray-400",
-  restore_deprecated: "bg-gray-400",
+  compaction: "bg-[hsl(var(--swf-danger))]",
+  planning_summary: "bg-[hsl(var(--secondary-foreground))]",
+  mark_deprecated: "bg-[hsl(var(--muted-foreground))]",
+  restore_deprecated: "bg-[hsl(var(--muted-foreground))]",
 }
 
 function nodeColor(node: HistoryNode): string {
-  if (node.is_deprecated) return "bg-gray-400 opacity-50"
-  return KIND_COLORS[node.kind] || ROLE_COLORS[node.role] || "bg-gray-500"
+  if (node.is_deprecated) return "bg-[hsl(var(--muted-foreground))] opacity-50"
+  return KIND_COLORS[node.kind] || ROLE_COLORS[node.role] || "bg-[hsl(var(--muted-foreground))]"
 }
 
 function roleBadge(node: HistoryNode): string {
@@ -176,7 +176,7 @@ function NodeDetailDialog({
       }}
     >
       <div
-        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-xl"
+        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={() => {}}
       >
@@ -184,7 +184,7 @@ function NodeDetailDialog({
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <span
-              className={`inline-block rounded px-2 py-0.5 text-xs font-medium text-white ${nodeColor(node)}`}
+              className={`inline-block rounded px-2 py-0.5 text-xs font-medium text-[hsl(var(--background))] ${nodeColor(node)}`}
             >
               {roleBadge(node)}
             </span>
@@ -555,11 +555,11 @@ export function HistoryPage() {
           </span>
         ))}
         <span className="flex items-center gap-1">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-400" />
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[hsl(var(--swf-danger))]" />
           {ROLE_LABELS.compaction}
         </span>
         <span className="flex items-center gap-1">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-gray-400 opacity-50" />
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[hsl(var(--muted-foreground))] opacity-50" />
           {ROLE_LABELS.deprecated}
         </span>
       </div>
@@ -572,7 +572,7 @@ export function HistoryPage() {
           </div>
         )}
         {error && (
-          <div className="flex items-center justify-center py-20 text-sm text-red-500">
+          <div className="flex items-center justify-center py-20 text-sm text-[hsl(var(--swf-danger))]">
             加载失败: {String(error)}
           </div>
         )}
@@ -636,7 +636,7 @@ export function HistoryPage() {
                   key={ln.node.id}
                   className={`absolute flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors hover:border-[hsl(var(--ring))] ${
                     isActive
-                      ? "border-blue-500 bg-blue-500/5"
+                      ? "border-[hsl(var(--border))] bg-[hsl(var(--muted))]"
                       : "border-[hsl(var(--border))] bg-[hsl(var(--background))]"
                   } ${ln.node.is_deprecated ? "opacity-50" : ""}`}
                   style={{
@@ -659,23 +659,23 @@ export function HistoryPage() {
                   {/* Token badges: completion (this node) + prompt (next node) */}
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
                     {(ln.node.usage?.completion_tokens ?? 0) > 0 && (
-                      <span className="text-green-600" title="Completion tokens">
+                      <span className="text-[hsl(var(--swf-success))]" title="Completion tokens">
                         +{formatTokens(ln.node.usage!.completion_tokens!)}
                       </span>
                     )}
                     {ln.node.id === "__system_root__"
                       ? (ln.node.usage?.prompt_tokens ?? 0) > 0 && (
-                          <span className="text-blue-500" title="Prompt tokens">
+                          <span className="text-[hsl(var(--muted-foreground))]" title="Prompt tokens">
                             上下文 {formatTokens(ln.node.usage!.prompt_tokens!)}
                           </span>
                         )
                       : nextPromptMap.has(ln.node.id) && (() => {
                           const info = nextPromptMap.get(ln.node.id)!
                           return (
-                            <span className="text-blue-500" title="下一轮 Prompt tokens">
+                            <span className="text-[hsl(var(--muted-foreground))]" title="下一轮 Prompt tokens">
                               上下文 {formatTokens(info.prompt)}
                               {info.diff !== 0 && (
-                                <span className="text-green-600">
+                                <span className="text-[hsl(var(--swf-success))]">
                                   ({info.diff > 0 ? "+" : ""}{formatTokens(info.diff)})
                                 </span>
                               )}

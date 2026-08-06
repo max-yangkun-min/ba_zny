@@ -176,9 +176,9 @@ export function ProjectMembers({
             </span>
           )}
         </span>
-        <UserPlus size={13} className="ml-1 text-[hsl(var(--muted-foreground))]" />
+        <UserPlus size={14} className="ml-1 text-[hsl(var(--muted-foreground))]" />
       </PopoverTrigger>
-      <PopoverContent align="end" className="swf-surface w-72 p-0">
+      <PopoverContent align="end" className="w-72 p-0">
         <div className="border-b border-[hsl(var(--border))] px-3 py-2">
           <div className="text-xs font-semibold text-[hsl(var(--foreground))]">
             项目成员（{members.length}）
@@ -217,7 +217,7 @@ export function ProjectMembers({
 
         <div className="border-t border-[hsl(var(--border))]">
           <div className="flex items-center gap-1.5 px-3 py-2">
-            <Search size={13} className="text-[hsl(var(--muted-foreground))]" />
+            <Search size={14} className="text-[hsl(var(--muted-foreground))]" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -239,7 +239,7 @@ export function ProjectMembers({
                   <Avatar username={memberLabel(u)} avatarUrl={u.avatar_url} size={20} />
                   <span className="flex-1 truncate">{memberLabel(u)}</span>
                   {isMember && (
-                    <Check size={13} className="shrink-0 text-[hsl(var(--foreground))]" />
+                    <Check size={14} className="shrink-0 text-[hsl(var(--foreground))]" />
                   )}
                 </button>
               )
@@ -321,7 +321,7 @@ export function ProjectMembersPanel({
           </div>
           <div className="relative w-64 shrink-0">
             <div className="flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-2">
-              <Search size={13} className="text-[hsl(var(--muted-foreground))]" />
+              <Search size={14} className="text-[hsl(var(--muted-foreground))]" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -332,7 +332,7 @@ export function ProjectMembersPanel({
               />
             </div>
             {showSuggestions ? (
-              <div className="absolute right-0 top-full z-10 mt-1 max-h-72 w-full space-y-0.5 overflow-y-auto rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-lg">
+              <div className="absolute right-0 top-full z-10 mt-1 max-h-72 w-full space-y-0.5 overflow-y-auto rounded-[8px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-[var(--swf-shadow-overlay)]">
                 {candidates.length === 0 ? (
                   <div className="px-2.5 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
                     没有匹配的用户
@@ -353,9 +353,9 @@ export function ProjectMembersPanel({
                         <Avatar username={memberLabel(u)} avatarUrl={u.avatar_url} size={22} />
                         <span className="flex-1 truncate">{memberLabel(u)}</span>
                         {isMember ? (
-                          <Check size={13} className="shrink-0 text-[hsl(var(--foreground))]" />
+                          <Check size={14} className="shrink-0 text-[hsl(var(--foreground))]" />
                         ) : (
-                          <UserPlus size={13} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+                          <UserPlus size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                         )}
                       </button>
                     )

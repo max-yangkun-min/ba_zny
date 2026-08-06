@@ -126,7 +126,7 @@ function ExtractSkillDialog({
       }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -235,7 +235,7 @@ function GenerateAppDialog({
       }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -363,7 +363,7 @@ function PublicShareDialog({
       }}
     >
       <div
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -415,7 +415,7 @@ function PublicShareDialog({
             type="button"
             onClick={() => void handleRevokeShare()}
             disabled={!share || revoking}
-            className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/30 px-3 py-1.5 text-sm text-rose-400 transition-colors hover:bg-rose-500/10 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--swf-danger)/0.3)] px-3 py-1.5 text-sm text-[hsl(var(--swf-danger))] transition-colors hover:bg-[hsl(var(--swf-danger-soft))] disabled:opacity-50"
           >
             {revoking ? <Loader2 size={14} className="animate-spin" /> : null}
             撤销链接

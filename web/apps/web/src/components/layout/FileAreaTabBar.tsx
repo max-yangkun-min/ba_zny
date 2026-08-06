@@ -68,7 +68,7 @@ export function FileAreaTabBar({
               className={cn(
                 "relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border text-[13px] font-medium transition-colors",
                 active
-                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3.5 text-[hsl(var(--foreground))] shadow-sm"
+                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3.5 text-[hsl(var(--foreground))]"
                   : "w-9 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
               )}
             >

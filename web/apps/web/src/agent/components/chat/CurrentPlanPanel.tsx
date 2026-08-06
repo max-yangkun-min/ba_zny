@@ -41,13 +41,13 @@ function PlanUpdateAttemptNotice({
         "mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs",
         pending
           ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]"
-          : "border-amber-500/30 bg-amber-500/10 text-[hsl(var(--foreground))]",
+          : "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--foreground))]",
       )}
     >
       {pending ? (
         <Loader2 size={14} className="shrink-0 animate-spin" />
       ) : (
-        <AlertCircle size={14} className="shrink-0 text-amber-500" />
+        <AlertCircle size={14} className="shrink-0 text-[hsl(var(--swf-warning))]" />
       )}
       <span>{message}</span>
     </div>

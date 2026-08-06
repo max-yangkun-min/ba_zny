@@ -152,7 +152,7 @@ export function UnifiedShell({
       {isCompactScreen && sidebarCollapsed && (
         <button
           type="button"
-          className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 text-[hsl(var(--muted-foreground))] shadow-lg backdrop-blur transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 text-[hsl(var(--muted-foreground))] shadow-[var(--swf-shadow-overlay)] backdrop-blur transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           title="展开左侧栏"
           aria-label="展开左侧栏"
           onClick={toggleSidebar}

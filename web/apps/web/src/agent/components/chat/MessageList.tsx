@@ -1326,7 +1326,7 @@ function MessageListContent({
         )}
         {sessionStatus === "interrupted" && !hasInterruptedTurn ? (
           <div className="flex">
-            <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+            <div className="rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
               已中断
             </div>
           </div>
@@ -1368,7 +1368,7 @@ function ScrollToBottomButton() {
     <button
       type="button"
       onClick={() => scrollToBottom()}
-      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-[var(--swf-shadow-overlay)] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
     >
       <ChevronDown size={14} />
       <span>滚动到底部</span>
@@ -1382,7 +1382,7 @@ function PlanningDivider({ kind }: { kind: "enter" | "exit" }) {
   return (
     <div className="flex items-center gap-3 py-1">
       <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />
-      <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-300">
+      <div className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 py-1 text-[11px] text-[hsl(var(--swf-warning))]">
         <Lightbulb size={12} />
         <span>{isEnter ? "进入规划模式" : "规划完成"}</span>
       </div>

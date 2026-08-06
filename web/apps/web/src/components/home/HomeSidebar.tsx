@@ -171,7 +171,7 @@ export function HomeSidebar() {
             <Code2 size={14} aria-hidden="true" />
             <span>软件工厂</span>
             {onlineAppCount > 0 ? (
-              <span className="ml-auto shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium leading-snug text-emerald-600 ring-1 ring-emerald-500/20">
+              <span className="ml-auto shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-[10px] font-medium leading-snug text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
                 {onlineAppCount} 个在线
               </span>
             ) : null}
@@ -199,7 +199,7 @@ export function HomeSidebar() {
               type="button"
               onClick={() => sessionImport.openImportFile()}
               disabled={sessionImport.importing || sessionImport.previewing}
-              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] disabled:opacity-50 group-hover/history:opacity-100 group-focus-within/history:opacity-100"
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] opacity-0 transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] disabled:opacity-50 group-hover/history:opacity-100 group-focus-within/history:opacity-100"
               aria-label="导入对话"
               title="导入对话"
             >
@@ -212,7 +212,7 @@ export function HomeSidebar() {
             </button>
             <Link
               href="/chat"
-              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
               aria-label="新建对话"
               title="新建对话"
             >
@@ -269,7 +269,7 @@ export function HomeSidebar() {
                         SIDEBAR_SECONDARY_TEXT_CLASS,
                       )}
                     >
-                      {group.key === "pinned" ? <Pin size={11} aria-hidden="true" /> : null}
+                      {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
                       {group.label}
                     </div>
                     <div className="space-y-1">

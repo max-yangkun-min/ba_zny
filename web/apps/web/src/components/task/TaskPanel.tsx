@@ -99,7 +99,7 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
         </span>
         <div className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
           <div
-            className="h-full rounded-full bg-emerald-500 transition-[width]"
+            className="h-full rounded-full bg-[hsl(var(--swf-success))] transition-[width]"
             style={{ width: `${progress}%` }}
           />
         </div>

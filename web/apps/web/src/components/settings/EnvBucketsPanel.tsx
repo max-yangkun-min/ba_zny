@@ -116,7 +116,7 @@ function PlatformBucketEditor({ active }: { active: boolean }) {
 
   return (
     <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-      <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-600">
+      <div className="rounded-md border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 py-2 text-[11px] leading-relaxed text-[hsl(var(--swf-warning))]">
         ⚠️ 所有用户都能读到这里的值（含明文）。密钥类配置请只放该平台所有用户都应该共享的内容，敏感凭据请放「我的」。
       </div>
       <Hint>

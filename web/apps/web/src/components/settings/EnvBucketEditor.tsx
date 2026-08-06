@@ -188,10 +188,10 @@ function EditorBody({
                 const preset = presetMap.get(keyTrim)
                 const keyClass = [
                   "w-full rounded-md border bg-[hsl(var(--background))] px-2 py-1.5 font-mono text-xs outline-none focus:border-[hsl(var(--ring))]",
-                  error ? "border-red-400" : "border-[hsl(var(--border))]",
+                  error ? "border-[hsl(var(--swf-danger)/0.3)]" : "border-[hsl(var(--border))]",
                   isPreset ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" :
                   overrideHint
-                    ? "text-amber-500 underline decoration-amber-500/60 decoration-dotted underline-offset-2"
+                    ? "text-[hsl(var(--swf-warning))] underline decoration-[hsl(var(--swf-warning))] decoration-dotted underline-offset-2"
                     : "text-[hsl(var(--foreground))]",
                 ].join(" ")
                 return (
@@ -222,7 +222,7 @@ function EditorBody({
                                     href={preset.helpUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="mt-1 block text-blue-400 underline"
+                                    className="mt-1 block text-[hsl(var(--muted-foreground))] underline"
                                   >
                                     前往生成
                                   </a>
@@ -258,14 +258,14 @@ function EditorBody({
                           </button>
                         )}
                       </div>
-                      {error && <div className="mt-1 text-[10px] text-red-400">{error}</div>}
+                      {error && <div className="mt-1 text-[10px] text-[hsl(var(--swf-danger))]">{error}</div>}
                     </td>
                     <td className="pb-2">
                       {!readonly && !isPreset && (
                         <button
                           type="button"
                           onClick={() => removeRow(row.uid)}
-                          className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400"
+                          className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--swf-danger))]"
                           aria-label="删除这一行"
                           title="删除"
                         >

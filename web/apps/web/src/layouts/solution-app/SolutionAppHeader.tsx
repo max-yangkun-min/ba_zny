@@ -29,8 +29,10 @@ export function SolutionAppHeader({
         >
           <div
             className={cn(
-              "flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold text-white shadow-lg",
-              branding.icon_gradient ? `bg-gradient-to-br ${branding.icon_gradient}` : "bg-primary",
+              "flex h-8 w-8 items-center justify-center rounded-lg text-xs font-semibold",
+              branding.icon_gradient
+                ? `bg-gradient-to-br ${branding.icon_gradient} text-white`
+                : "bg-primary text-primary-foreground",
             )}
           >
             {branding.icon_text}

@@ -30,7 +30,7 @@ export function PlanningToggle({ enabled, onChange, disabled }: PlanningTogglePr
           }`}
           aria-hidden="true"
         >
-          <span className="h-3 w-3 rounded-full bg-[hsl(var(--background))] shadow-sm" />
+          <span className="h-3 w-3 rounded-full bg-[hsl(var(--background))]" />
         </span>
       </span>
     </button>

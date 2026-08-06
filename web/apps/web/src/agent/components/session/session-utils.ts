@@ -125,32 +125,37 @@ export function getStatusMeta(status: SessionInfo["status"]) {
   switch (status) {
     case "running":
       return {
-        dotClass: "bg-emerald-400",
-        toneClass: "border-emerald-500/20 bg-emerald-500/8 text-emerald-300",
+        dotClass: "bg-[hsl(var(--secondary-foreground))]",
+        toneClass:
+          "border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--secondary-foreground))]",
         label: "运行中",
       }
     case "failed":
       return {
-        dotClass: "bg-rose-400",
-        toneClass: "border-rose-500/20 bg-rose-500/8 text-rose-300",
+        dotClass: "bg-[hsl(var(--swf-danger))]",
+        toneClass:
+          "border-[hsl(var(--swf-danger)/0.2)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]",
         label: "异常",
       }
     case "waiting_for_input":
       return {
-        dotClass: "bg-violet-400",
-        toneClass: "border-violet-500/20 bg-violet-500/8 text-violet-300",
+        dotClass: "bg-[hsl(var(--swf-warning))]",
+        toneClass:
+          "border-[hsl(var(--swf-warning)/0.2)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
         label: "待补充",
       }
     case "completed":
       return {
-        dotClass: "bg-sky-400",
-        toneClass: "border-sky-500/20 bg-sky-500/8 text-sky-300",
+        dotClass: "bg-[hsl(var(--swf-success))]",
+        toneClass:
+          "border-[hsl(var(--swf-success)/0.2)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
         label: "已完成",
       }
     case "interrupted":
       return {
-        dotClass: "bg-amber-400",
-        toneClass: "border-amber-500/20 bg-amber-500/8 text-amber-300",
+        dotClass: "bg-[hsl(var(--swf-warning))]",
+        toneClass:
+          "border-[hsl(var(--swf-warning)/0.2)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
         label: "已中断",
       }
     default:

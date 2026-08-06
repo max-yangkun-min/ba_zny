@@ -24,12 +24,12 @@ export function SessionListItem({ session, active, onClick }: Props) {
     >
       <div className="flex items-center gap-2">
         {session.status === "running" && (
-          <Loader2 size={11} className="shrink-0 animate-spin text-blue-400" />
+          <Loader2 size={12} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
         )}
         <span className="truncate text-[13px] font-medium leading-snug">{getSessionLabel(session)}</span>
         {isReplay ? (
           <span
-            className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+            className="h-[5px] w-[5px] shrink-0 rounded-full bg-[hsl(var(--swf-warning))]"
             title="当前属于回放模式"
             aria-label="当前属于回放模式"
           />

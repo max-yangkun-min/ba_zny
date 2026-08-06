@@ -5,20 +5,38 @@ const statusConfig: Record<string, { className: string; label: string }> = {
     className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
     label: "已创建",
   },
-  running: { className: "bg-blue-500/15 text-blue-400", label: "运行中" },
-  completed: { className: "bg-emerald-500/15 text-emerald-400", label: "已完成" },
+  running: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--secondary-foreground))]",
+    label: "运行中",
+  },
+  completed: {
+    className: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+    label: "已完成",
+  },
   failed: {
     className: "bg-[hsl(var(--destructive)/0.15)] text-[hsl(var(--destructive))]",
     label: "失败",
   },
-  interrupted: { className: "bg-amber-500/15 text-amber-400", label: "已中断" },
-  waiting_for_input: { className: "bg-violet-500/15 text-violet-400", label: "等待输入" },
+  interrupted: {
+    className: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
+    label: "已中断",
+  },
+  waiting_for_input: {
+    className: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
+    label: "等待输入",
+  },
   pending: {
     className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
     label: "待处理",
   },
-  in_progress: { className: "bg-blue-500/15 text-blue-400", label: "进行中" },
-  done: { className: "bg-emerald-500/15 text-emerald-400", label: "完成" },
+  in_progress: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--secondary-foreground))]",
+    label: "进行中",
+  },
+  done: {
+    className: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+    label: "完成",
+  },
   info: {
     className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
     label: "信息",

@@ -1,6 +1,6 @@
 import { reasoningLevelLabel } from "../../lib/reasoning-levels"
 import { Brain } from "lucide-react"
-import { useChatTone } from "./chat-theme"
+import { chatTone } from "./chat-theme"
 
 interface ReasoningModeSelectProps {
   level: string
@@ -15,10 +15,9 @@ export function ReasoningModeSelect({
   disabled,
   onChange,
 }: ReasoningModeSelectProps) {
-  const reasoningTone = useChatTone("reasoning")
   return (
     <label className="flex w-full items-center gap-2 px-3 py-2">
-      <Brain size={14} className={`shrink-0 ${reasoningTone.text}`} aria-hidden="true" />
+      <Brain size={14} className={`shrink-0 ${chatTone("reasoning").text}`} aria-hidden="true" />
       <span className="shrink-0">思考模式</span>
       <select
         value={level}

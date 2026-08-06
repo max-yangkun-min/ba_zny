@@ -48,7 +48,7 @@ export function ProjectTasksView({
                   : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
-              <Icon size={15} />
+              <Icon size={16} />
               {t.label}
             </button>
           )

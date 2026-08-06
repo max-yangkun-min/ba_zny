@@ -11,7 +11,7 @@ import {
   ThinkingBadge,
 } from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
-import { chatToneStyle, useChatTheme, type ChatTheme, type ChatTone } from "./chat-theme"
+import { chatTone, type ChatTone } from "./chat-theme"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
@@ -173,8 +173,7 @@ export function AgentLoopBlock({
         : "done"
   const latestReasoningIndex =
     status === "running" ? findLatestReasoningMessageIndex(childMessages) : -1
-  const chatTheme = useChatTheme()
-  const cardStyles = getLoopCardStyles(status, chatTheme)
+  const cardStyles = getLoopCardStyles(status)
   return (
     <div
       className={cn(
@@ -198,9 +197,9 @@ export function AgentLoopBlock({
             >
               <span className="min-w-0 flex items-center gap-2">
                 {status === "awaiting_answer" ? (
-                  <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
+                  <MessageSquareMore size={14} className="shrink-0 text-[hsl(var(--swf-warning))]" />
                 ) : (
-                  <Bot size={14} className="shrink-0 text-blue-500" />
+                  <Bot size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                 )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
                   {description}
@@ -210,7 +209,7 @@ export function AgentLoopBlock({
             </button>
             {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
             <Bot
-              size={13}
+              size={14}
               className="shrink-0 text-[hsl(var(--muted-foreground))]/70"
               aria-label="子智能体"
             />
@@ -242,7 +241,7 @@ export function AgentLoopBlock({
                 ))
               ) : (
                 <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                  <Loader2 size={12} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
                   <span>正在启动...</span>
                 </div>
               )}
@@ -270,7 +269,7 @@ export function AgentLoopBlock({
               className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
-                <Check size={14} className="shrink-0 text-emerald-500" />
+                <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
                   {description}
                 </span>
@@ -278,7 +277,7 @@ export function AgentLoopBlock({
             </button>
             {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
             <Bot
-              size={13}
+              size={14}
               className="shrink-0 text-[hsl(var(--muted-foreground))]/70"
               aria-label="子智能体"
             />
@@ -305,12 +304,7 @@ export function AgentLoopBlock({
                     item.kind === "file" ? (
                       <span
                         key={item.key}
-                        className="inline-flex min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300"
-                        style={{
-                          backgroundColor: "#DCFCE7",
-                          borderColor: "#15803D",
-                          color: "#14532D",
-                        }}
+                        className="inline-flex min-w-0 items-center gap-1 rounded-[6px] bg-[hsl(var(--muted))] px-2 py-0.5 text-xs font-medium text-[hsl(var(--secondary-foreground))]"
                         title={item.label}
                       >
                         <FileText size={12} className="shrink-0" aria-hidden="true" />
@@ -319,12 +313,7 @@ export function AgentLoopBlock({
                     ) : (
                       <span
                         key={item.key}
-                        className="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-blue-300 dark:bg-blue-400/10 dark:text-blue-300"
-                        style={{
-                          backgroundColor: "#DBEAFE",
-                          borderColor: "#1D4ED8",
-                          color: "#1D4ED8",
-                        }}
+                        className="inline-flex items-center rounded-[6px] bg-[hsl(var(--muted))] px-2 py-0.5 text-xs font-medium text-[hsl(var(--secondary-foreground))]"
                       >
                         {item.label}
                       </span>
@@ -382,7 +371,7 @@ export function AgentLoopBlock({
                   ) : message.role === "error" ? (
                     <div
                       key={message.entry_id ?? `${message.timestamp ?? "error"}-${index}`}
-                      className="border-l-[2px] border-l-red-500 px-3 py-2 text-[11px] text-red-200"
+                      className="border-l-[2px] border-l-[hsl(var(--swf-danger))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]"
                     >
                       {typeof message.content === "string" ? message.content : "子智能体执行出错"}
                     </div>
@@ -528,9 +517,9 @@ function ChildText({
   )
 }
 
-function getLoopCardStyles(status: LoopStatus, theme: ChatTheme) {
+function getLoopCardStyles(status: LoopStatus) {
   const toneOf = (tone: ChatTone) => {
-    const style = chatToneStyle(theme, tone)
+    const style = chatTone(tone)
     return { borderClass: style.border, headerClass: style.surface, iconClass: style.text }
   }
 

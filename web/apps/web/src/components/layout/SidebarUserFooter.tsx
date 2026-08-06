@@ -1,6 +1,5 @@
 import { SettingsDialog } from "@/components/settings/SettingsDialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { useSurfaceScope } from "./use-surface-scope"
 import {
   resolveEffectiveTheme,
   useAuthStore,
@@ -16,7 +15,6 @@ interface SidebarUserFooterProps {
 }
 
 export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterProps) {
-  const [surfaceAnchorRef, surfaceScopeClass] = useSurfaceScope()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
@@ -53,7 +51,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
       side={variant === "rail" ? "right" : "top"}
       align={variant === "rail" ? "end" : "start"}
       sideOffset={8}
-      className={`w-56 gap-0 p-1 text-[13px] ${surfaceScopeClass}`}
+      className="w-56 gap-0 p-1 text-[13px]"
     >
       <button
         type="button"
@@ -63,7 +61,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         }}
         className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
       >
-        <Settings size={15} aria-hidden="true" />
+        <Settings size={16} aria-hidden="true" />
         设置
       </button>
       {memoryEnabled ? (
@@ -75,7 +73,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           }}
           className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
         >
-          <BookMarked size={15} aria-hidden="true" />
+          <BookMarked size={16} aria-hidden="true" />
           我的记忆
         </button>
       ) : null}
@@ -87,7 +85,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         }}
         className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
       >
-        {effectiveTheme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+        {effectiveTheme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
         {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
       </button>
       <button
@@ -98,15 +96,14 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         }}
         className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.1]"
       >
-        <LogOut size={15} aria-hidden="true" />
+        <LogOut size={16} aria-hidden="true" />
         退出登录
       </button>
     </PopoverContent>
   )
 
   return (
-    // display:contents 不产生布局盒，只用来给 useSurfaceScope 提供一个定位锚点。
-    <div ref={surfaceAnchorRef} className="contents">
+    <div className="contents">
       <Popover open={menuOpen} onOpenChange={setMenuOpen}>
         {variant === "rail" ? (
           <PopoverTrigger asChild>
@@ -149,7 +146,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         >
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
           <div
-            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] px-4">

@@ -169,9 +169,9 @@ function WorkspaceTabBar({
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`workspace-tab-button relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-all ${
+              className={`workspace-tab-button relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-colors ${
                 active
-                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 font-medium text-[hsl(var(--foreground))] shadow-sm"
+                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 font-medium text-[hsl(var(--foreground))]"
                   : "w-9 border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
               }`}
               title={label}
@@ -601,15 +601,15 @@ export function RightPanel({
         <span
           className={
             rightPanelAutoJump
-              ? "flex h-4 w-7 items-center rounded-full bg-emerald-500 px-0.5 transition-colors"
+              ? "flex h-4 w-7 items-center rounded-full bg-[hsl(var(--swf-success))] px-0.5 transition-colors"
               : "flex h-4 w-7 items-center rounded-full bg-[hsl(var(--muted-foreground))]/30 px-0.5 transition-colors"
           }
         >
           <span
             className={
               rightPanelAutoJump
-                ? "h-3 w-3 translate-x-3 rounded-full bg-white shadow-sm transition-transform"
-                : "h-3 w-3 rounded-full bg-white shadow-sm transition-transform"
+                ? "h-3 w-3 translate-x-3 rounded-full bg-white transition-transform"
+                : "h-3 w-3 rounded-full bg-white transition-transform"
             }
           />
         </span>
@@ -635,7 +635,7 @@ export function RightPanel({
               : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
           }`}
         >
-          <Upload size={13} />
+          <Upload size={14} />
           <span className="right-panel-publish-label">发布到应用市场</span>
         </button>
       ) : null}

@@ -79,7 +79,7 @@ export function SkillTestPanel() {
   if (error) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 px-6">
-        <p className="text-sm text-red-500">{error}</p>
+        <p className="text-sm text-[hsl(var(--swf-danger))]">{error}</p>
       </div>
     )
   }

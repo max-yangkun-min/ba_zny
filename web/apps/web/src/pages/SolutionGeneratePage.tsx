@@ -233,7 +233,7 @@ export function SolutionGenerateWorkspace({
           <button
             type="button"
             onClick={() => setLocation("/chat")}
-            className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600"
+            className="rounded px-4 py-2 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             Back to home
           </button>

@@ -114,13 +114,13 @@ export function CompactionCard({
                 正在压缩上下文
               </span>
             ) : source.status === "failed" ? (
-              <span className="inline-flex items-center gap-1 text-rose-500/80">
+              <span className="inline-flex items-center gap-1 text-[hsl(var(--swf-danger))]">
                 <XCircle size={12} />
                 上下文压缩失败
               </span>
             ) : source.status === "interrupted" ? (
-              <span className="inline-flex items-center gap-1 text-amber-500/80">
-                <Square size={11} />
+              <span className="inline-flex items-center gap-1 text-[hsl(var(--swf-warning))]">
+                <Square size={12} />
                 上下文压缩已取消
               </span>
             ) : (
@@ -141,7 +141,7 @@ export function CompactionCard({
       </div>
 
       {expanded ? (
-        <div className="mt-1 max-w-3xl rounded-lg border border-[hsl(var(--border))]/70 bg-[hsl(var(--card))]/80 px-3 py-2 text-[11px] leading-relaxed shadow-sm">
+        <div className="mt-1 max-w-3xl rounded-lg border border-[hsl(var(--border))]/70 bg-[hsl(var(--card))]/80 px-3 py-2 text-[11px] leading-relaxed">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[hsl(var(--muted-foreground))]">
             <span>#{shortId(source.compaction_id)}</span>
             <span>
@@ -186,7 +186,7 @@ export function CompactionCard({
           ) : null}
 
           {source.status === "failed" && source.failure_reason ? (
-            <div className="mt-2 text-rose-500/90">失败原因：{source.failure_reason}</div>
+            <div className="mt-2 text-[hsl(var(--swf-danger))]">失败原因：{source.failure_reason}</div>
           ) : null}
         </div>
       ) : null}

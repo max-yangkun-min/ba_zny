@@ -153,7 +153,7 @@ function PayloadCard({
         className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-[hsl(var(--muted))]/45"
       >
         <span className="mt-0.5 text-[hsl(var(--muted-foreground))]">
-          {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
@@ -167,13 +167,13 @@ function PayloadCard({
             <span>{payload.message_count} messages</span>
             <span>{payload.tools_count} tools</span>
             <span
-              className={payload.error != null ? "text-red-600 dark:text-red-400" : undefined}
+              className={payload.error != null ? "text-[hsl(var(--swf-danger))]" : undefined}
             >
               {payload.error != null ? "失败" : payload.finish_reason || "未完成"}
             </span>
             {payload.dialect ? <span>{payload.dialect}</span> : null}
             {payload.repair_count ? (
-              <span className="text-amber-600 dark:text-amber-400">
+              <span className="text-[hsl(var(--swf-warning))]">
                 自愈 {payload.repair_count} 处
               </span>
             ) : null}
@@ -315,7 +315,7 @@ function PayloadMeta({
       {payload.error != null ? (
         <div
           role="alert"
-          className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          className="rounded-md border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-xs text-[hsl(var(--swf-danger))]"
         >
           <span className="font-medium">请求失败：</span>
           <span className="break-all">{payload.error || "未知错误"}</span>
@@ -361,7 +361,7 @@ function DecisionTraceBlock({ trace }: { trace?: PayloadDecisionTrace | null }) 
         <Meta label="推理回放" value={trace.requires_reasoning_replay ? "需要" : "不需要"} />
       </div>
       {repairs.length ? (
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        <div className="rounded-md border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 py-2 text-xs text-[hsl(var(--swf-warning))]">
           <div className="font-medium">本次发送前自愈了 {repairs.length} 处：</div>
           <ul className="mt-1 space-y-0.5">
             {repairs.map((repair, index) => (
@@ -477,7 +477,7 @@ function AnnotationEditor({
   return (
     <div className="mb-4 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
       <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--foreground))]">
-        <Plus size={13} />
+        <Plus size={14} />
         新建标注
       </div>
       <div className="mb-2 max-h-24 overflow-y-auto rounded-md bg-[hsl(var(--muted))]/50 px-2 py-1.5 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
@@ -593,7 +593,7 @@ function AnnotationCard({
   })
 
   return (
-    <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs shadow-sm">
+    <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs">
       {editingId === annotation.id ? (
         <div className="flex flex-col gap-2">
           <textarea

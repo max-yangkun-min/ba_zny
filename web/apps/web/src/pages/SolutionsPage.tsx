@@ -196,16 +196,16 @@ export function SolutionsPage() {
                     className="inline-flex h-9 items-center gap-2 rounded-md bg-[hsl(var(--primary))] px-3 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-wait disabled:opacity-70"
                   >
                     {creatingSolutionId === selectedSolution.id ? (
-                      <Loader2 size={15} className="animate-spin" />
+                      <Loader2 size={16} className="animate-spin" />
                     ) : (
-                      <Plus size={15} />
+                      <Plus size={16} />
                     )}
                     新建对话
                   </button>
                   {roleMenu && roleMenu.solution.id === selectedSolution.id ? (
                     <div
                       role="menu"
-                      className="absolute right-0 top-[calc(100%+8px)] z-20 w-48 overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-sm shadow-lg"
+                      className="absolute right-0 top-[calc(100%+8px)] z-20 w-48 overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-sm shadow-[var(--swf-shadow-overlay)]"
                     >
                       {roleMenu.roles.map((role) => (
                         <button
@@ -307,7 +307,7 @@ function SolutionNavItem({
       className={cn(
         "mb-1 flex w-full items-start justify-between gap-3 rounded-md px-3 py-2.5 text-left transition-colors",
         active
-          ? "bg-[hsl(var(--background))] shadow-sm"
+          ? "bg-[hsl(var(--background))]"
           : "hover:bg-[hsl(var(--background)/0.72)]",
       )}
     >
@@ -544,7 +544,7 @@ function SessionRow({
                   type="button"
                   onClick={() => void submitDelete()}
                   disabled={deleting}
-                  className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:opacity-50"
+                  className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--destructive-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
                 >
                   {deleting ? <Loader2 size={12} className="animate-spin" /> : null}
                   删除
@@ -559,7 +559,7 @@ function SessionRow({
             title="打开对话"
           >
             <ChevronRight
-              size={15}
+              size={16}
               className="transition-transform group-hover:translate-x-0.5"
             />
           </button>

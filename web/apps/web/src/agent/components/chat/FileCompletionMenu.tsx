@@ -233,7 +233,7 @@ const FileCompletionMenuContent = forwardRef<
   )
 
   return (
-    <div className="max-h-64 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+    <div className="max-h-64 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-[var(--swf-shadow-overlay)]">
       {!sessionId ? (
         <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无会话</div>
       ) : filteredEntries.length === 0 ? (

@@ -110,13 +110,13 @@ function PlanStepIcon({
   running?: boolean
 }) {
   if (status === "completed") {
-    return <Check size={size} strokeWidth={2.2} className="shrink-0 text-emerald-500" />
+    return <Check size={size} strokeWidth={2} className="shrink-0 text-[hsl(var(--swf-success))]" />
   }
   if (status === "in_progress") {
     return running ? (
-      <Loader2 size={size} className="shrink-0 animate-spin text-blue-500" />
+      <Loader2 size={size} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
     ) : (
-      <CircleDot size={size} className="shrink-0 text-amber-500" />
+      <CircleDot size={size} className="shrink-0 text-[hsl(var(--swf-warning))]" />
     )
   }
   return <Circle size={size} className="shrink-0 text-[hsl(var(--muted-foreground))]/60" />
@@ -154,15 +154,15 @@ export function PlanUpdateBlock({
             <PlanStepIcon status={currentStep.status} size={14} running={running} />
             <span className="truncate">{currentStep.step}</span>
             {pausedAtCurrentStep ? (
-              <span className="shrink-0 text-[11px] text-amber-600">已暂停</span>
+              <span className="shrink-0 text-[11px] text-[hsl(var(--swf-warning))]">已暂停</span>
             ) : null}
           </span>
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
-            <ListChecks size={13} className="shrink-0" aria-hidden="true" />
+            <ListChecks size={14} className="shrink-0" aria-hidden="true" />
             <span className="truncate">任务进度</span>
             {pausedAtCurrentStep ? (
-              <span className="shrink-0 text-amber-600">已暂停</span>
+              <span className="shrink-0 text-[hsl(var(--swf-warning))]">已暂停</span>
             ) : null}
           </span>
         )}

@@ -162,7 +162,7 @@ export function HomeSessionItem({
               />
             ) : (
               <MessagesSquare
-                size={15}
+                size={16}
                 className="shrink-0 text-[hsl(var(--muted-foreground))]"
                 aria-hidden="true"
               />
@@ -200,11 +200,11 @@ export function HomeSessionItem({
               title={isPinned ? "取消置顶" : "置顶"}
             >
               {pinning ? (
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
               ) : isPinned ? (
-                <PinOff size={13} aria-hidden="true" />
+                <PinOff size={14} aria-hidden="true" />
               ) : (
-                <Pin size={13} aria-hidden="true" />
+                <Pin size={14} aria-hidden="true" />
               )}
             </button>
             <button
@@ -217,7 +217,7 @@ export function HomeSessionItem({
               aria-label="修改对话名称"
               title="修改名称"
             >
-              <Pencil size={13} aria-hidden="true" />
+              <Pencil size={14} aria-hidden="true" />
             </button>
             <Popover
               open={deleteOpen}
@@ -236,7 +236,7 @@ export function HomeSessionItem({
                   aria-label="删除对话"
                   title="删除对话"
                 >
-                  <Trash2 size={13} aria-hidden="true" />
+                  <Trash2 size={14} aria-hidden="true" />
                 </button>
               </PopoverTrigger>
               <PopoverContent align="end" sideOffset={6} className="w-64 gap-3">
@@ -278,7 +278,7 @@ export function HomeSessionItem({
                     type="button"
                     onClick={(event) => void handleConfirmDelete(event)}
                     disabled={deleting}
-                    className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:opacity-50"
+                    className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--destructive-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
                   >
                     {deleting ? (
                       <Loader2 size={12} className="animate-spin" aria-hidden="true" />
@@ -301,7 +301,7 @@ export function HomeSessionItem({
           <HighlightedText
             text={session.match.snippet.text}
             query={highlightQuery}
-            highlightClassName="rounded-sm bg-yellow-200/70 px-0.5 font-medium text-[hsl(var(--foreground))] dark:bg-yellow-400/40"
+            highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 font-medium text-[hsl(var(--foreground))]"
           />
         </div>
       ) : null}

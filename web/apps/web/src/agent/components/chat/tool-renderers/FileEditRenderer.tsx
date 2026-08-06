@@ -298,7 +298,7 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
       ) : null}
 
       {errorMessage ? (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">
+        <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]">
           {errorMessage}
         </div>
       ) : null}
@@ -323,8 +323,8 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
                     normalizedName === "Write"
                       ? "grid grid-cols-[2.25rem_minmax(0,1fr)] gap-0 px-2"
                       : "grid grid-cols-[2.25rem_2.25rem_minmax(0,1fr)] gap-0 px-2",
-                    line.type === "added" && "bg-emerald-500/10 text-emerald-200",
-                    line.type === "removed" && "bg-red-500/10 text-red-200",
+                    line.type === "added" && "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
+                    line.type === "removed" && "bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]",
                     line.type === "unchanged" && "text-[hsl(var(--foreground))]",
                   )}
                 >

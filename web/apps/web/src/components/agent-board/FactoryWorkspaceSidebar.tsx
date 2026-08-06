@@ -674,7 +674,7 @@ export function FactoryWorkspaceSidebar({
           ) : null}
           <SidebarAction
             collapsed={collapsed}
-            icon={<FolderOpen size={17} />}
+            icon={<FolderOpen size={18} />}
             label="项目"
             onClick={() => {
               setPinnedOnly(false)
@@ -683,14 +683,14 @@ export function FactoryWorkspaceSidebar({
           />
           <SidebarAction
             collapsed={collapsed}
-            icon={<FileText size={17} />}
+            icon={<FileText size={18} />}
             label="模板"
             onClick={() => navigate("/projects/templates")}
           />
           <SidebarAction
             collapsed={collapsed}
             active={pinnedOnly}
-            icon={<Pin size={17} />}
+            icon={<Pin size={18} />}
             label="置顶"
             onClick={() => setPinnedOnly((current) => !current)}
           />
@@ -755,7 +755,7 @@ export function FactoryWorkspaceSidebar({
               sideOffset={2}
               onMouseEnter={keepHistoryOpen}
               onMouseLeave={scheduleHistoryClose}
-              className="swf-surface max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
+              className="max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
             >
               <div className="min-h-0 overflow-y-auto p-2">
                 {projectsQuery.isPending ? (
@@ -790,7 +790,7 @@ export function FactoryWorkspaceSidebar({
                             aria-label={expanded ? "收起历史对话" : "展开历史对话"}
                           >
                             <ChevronRight
-                              size={13}
+                              size={14}
                               className={expanded ? "rotate-90 transition-transform" : "transition-transform"}
                             />
                           </button>
@@ -946,7 +946,7 @@ export function FactoryWorkspaceSidebar({
                               <MoreHorizontal size={14} />
                             </button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="swf-surface min-w-32">
+                          <DropdownMenuContent align="end" className="min-w-32">
                             <DropdownMenuItem
                               variant="destructive"
                               onSelect={() => setDeletingProject(project)}
@@ -1084,7 +1084,7 @@ export function FactoryWorkspaceSidebar({
             onEscapeKeyDown={(event) => {
               if (deleteDraftMutation.isPending) event.preventDefault()
             }}
-            className="swf-surface fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
           >
             <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
               删除草稿“{deletingDraft ? getSessionTitle(deletingDraft) : ""}”？
@@ -1134,7 +1134,7 @@ export function FactoryWorkspaceSidebar({
             onEscapeKeyDown={(event) => {
               if (deleteProjectMutation.isPending) event.preventDefault()
             }}
-            className="swf-surface fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
           >
             <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
               删除项目“{deletingProject?.name}”？
@@ -1187,7 +1187,7 @@ export function FactoryWorkspaceSidebar({
           }}
         >
           <div
-            className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-2xl"
+            className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[var(--swf-shadow-overlay)]"
           >
             <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
               <Search size={18} className="text-[hsl(var(--muted-foreground))]" />

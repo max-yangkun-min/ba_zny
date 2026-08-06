@@ -98,7 +98,7 @@ export function MyTodosView({
           <div className="grid gap-4 lg:grid-cols-2">
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
-                <User size={15} className="text-foreground" />
+                <User size={16} className="text-foreground" />
                 指派给我的任务
                 <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
                   {assignedToMe.length}
@@ -161,7 +161,7 @@ export function MyTodosView({
 
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
-                <CheckCircle2 size={15} className="text-[hsl(var(--swf-warning))]" />
+                <CheckCircle2 size={16} className="text-[hsl(var(--swf-warning))]" />
                 待我确认的会话
                 <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
                   {toReview.length}
@@ -199,7 +199,7 @@ export function MyTodosView({
                         </div>
                       </div>
                       <span className="inline-flex shrink-0 items-center gap-1 self-center text-[12px] font-semibold text-[hsl(var(--swf-warning))]">
-                        去确认 <ArrowUpRight size={13} />
+                        去确认 <ArrowUpRight size={14} />
                       </span>
                     </button>
                   ))}

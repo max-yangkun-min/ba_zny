@@ -319,7 +319,7 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
               >
                 <span className="min-w-0 max-w-[130px] truncate">{tabTitles[i]}</span>
                 {unreadArtifactKeys.includes(getArtifactId(art)) ? (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--foreground))]" />
                 ) : null}
                 <button
                   type="button"

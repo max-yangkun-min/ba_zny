@@ -424,7 +424,7 @@ function FolderNode({
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
               <FolderPathHoverLabel path={getFolderPath(entry.path)} />
               {isCurrentSessionDir ? (
-                <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-[2px] text-[11px] font-medium leading-[14px] text-emerald-700">
+                <span className="shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-[2px] text-[11px] font-medium leading-[14px] text-[hsl(var(--swf-success))]">
                   当前对话
                 </span>
               ) : null}

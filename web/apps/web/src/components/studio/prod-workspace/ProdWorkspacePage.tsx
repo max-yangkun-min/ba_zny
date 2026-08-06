@@ -1078,7 +1078,7 @@ export function ProdWorkspacePage({
                 <button
                   type="button"
                   disabled={!workspaceName.trim() || workspaceCreateMutation.isPending}
-                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-60"
+                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-60"
                   onClick={() => workspaceCreateMutation.mutate()}
                 >
                   {workspaceCreateMutation.isPending ? "创建中..." : "确认创建"}

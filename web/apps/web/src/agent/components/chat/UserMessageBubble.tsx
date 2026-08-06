@@ -266,7 +266,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         {trimmedClean &&
           (isSending(message) ? (
             <div className="flex items-center gap-1 pr-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))/0.85]">
-              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
               <span>发送中</span>
             </div>
           ) : (

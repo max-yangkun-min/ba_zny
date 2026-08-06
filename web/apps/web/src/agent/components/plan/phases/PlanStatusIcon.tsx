@@ -30,7 +30,7 @@ export function PlanStatusIcon({
     return (
       <CheckCircle2
         size={size}
-        className="shrink-0 scale-105 text-green-500 transition-transform duration-300"
+        className="shrink-0 scale-105 text-[hsl(var(--swf-success))] transition-transform duration-300"
       />
     )
   }

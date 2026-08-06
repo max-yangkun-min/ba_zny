@@ -116,12 +116,12 @@ export function MemberPicker({
           disabled={disabled}
           className="inline-flex items-center gap-1 rounded-full border border-dashed border-[hsl(var(--border))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--foreground))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
         >
-          <UserPlus size={11} />
+          <UserPlus size={12} />
           加协作者
         </PopoverTrigger>
-        <PopoverContent align="start" className="swf-surface w-64 p-0">
+        <PopoverContent align="start" className="w-64 p-0">
           <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border))] px-2.5 py-2">
-            <Search size={13} className="text-[hsl(var(--muted-foreground))]" />
+            <Search size={14} className="text-[hsl(var(--muted-foreground))]" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -147,7 +147,7 @@ export function MemberPicker({
                     <Avatar user={u} />
                     <span className="flex-1 truncate">{displayName(u)}</span>
                     {checked && (
-                      <Check size={13} className="shrink-0 text-[hsl(var(--foreground))]" />
+                      <Check size={14} className="shrink-0 text-[hsl(var(--foreground))]" />
                     )}
                   </button>
                 )

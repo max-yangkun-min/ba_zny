@@ -200,7 +200,7 @@ export function ModelSelector({
 
       {isOpen && (
         <div
-          className={`absolute z-50 w-[380px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${compact ? "right-0" : "left-0"} ${
+          className={`absolute z-50 w-[380px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[var(--swf-shadow-overlay)] ${compact ? "right-0" : "left-0"} ${
             dropdownPosition
           } max-[767px]:fixed max-[767px]:inset-x-2 max-[767px]:bottom-2 max-[767px]:top-auto max-[767px]:w-auto`}
         >

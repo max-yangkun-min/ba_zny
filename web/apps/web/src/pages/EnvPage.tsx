@@ -289,7 +289,7 @@ export function EnvPage() {
             <Loader2 className="h-6 w-6 animate-spin text-[hsl(var(--muted-foreground))]" />
           </div>
         ) : error ? (
-          <div className="py-20 text-center text-sm text-red-400">
+          <div className="py-20 text-center text-sm text-[hsl(var(--swf-danger))]">
             加载失败: {error instanceof Error ? error.message : "未知错误"}
           </div>
         ) : data && data.length > 0 ? (
@@ -355,7 +355,7 @@ export function EnvPage() {
       {/* Check Dialog */}
       {dialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-[960px] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl">
+          <div className="w-full max-w-[960px] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
             {/* Dialog Header */}
             <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
               <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">环境检查</h3>
@@ -513,11 +513,11 @@ function CheckRow({
           )}
           {/* Recommendation */}
           {item.recommendation && (
-            <div className="rounded-md bg-amber-500/10 px-3 py-2">
-              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-400/80">
+            <div className="rounded-md bg-[hsl(var(--swf-warning-soft))] px-3 py-2">
+              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--swf-warning))]">
                 建议
               </p>
-              <p className="text-xs text-amber-300/90">{item.recommendation}</p>
+              <p className="text-xs text-[hsl(var(--swf-warning))]">{item.recommendation}</p>
             </div>
           )}
         </div>
@@ -573,7 +573,7 @@ function ProbeAttemptsTable({ attempts }: { attempts: ProbeAttempt[] }) {
         试探记录
       </p>
       {overflowAttempts.length > 0 && (
-        <p className="mb-1.5 text-xs text-amber-300/90">
+        <p className="mb-1.5 text-xs text-[hsl(var(--swf-warning))]">
           超限轮次:{" "}
           {overflowAttempts.map((attempt) => `#${attempt.attempt}`).join("、")}
         </p>
@@ -661,11 +661,11 @@ function ModeDetailsTable({ details }: { details: Record<string, ModeDetail> }) 
 
 function StatusBadge({ ok }: { ok: boolean }) {
   return ok ? (
-    <span className="inline-flex items-center gap-1 text-emerald-400">
+    <span className="inline-flex items-center gap-1 text-[hsl(var(--swf-success))]">
       <CheckCircle2 className="h-3 w-3" /> 是
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 text-red-400">
+    <span className="inline-flex items-center gap-1 text-[hsl(var(--swf-danger))]">
       <XCircle className="h-3 w-3" /> 否
     </span>
   )
@@ -682,9 +682,9 @@ function CheckSummary({ checks }: { checks: CheckItem[] }) {
   const skip = checks.filter((c) => c.status === "skip").length
   return (
     <div className="flex items-center gap-4 text-xs">
-      <span className="text-emerald-400">{pass} 通过</span>
-      {warn > 0 && <span className="text-amber-400">{warn} 警告</span>}
-      <span className="text-red-400">{fail} 失败</span>
+      <span className="text-[hsl(var(--swf-success))]">{pass} 通过</span>
+      {warn > 0 && <span className="text-[hsl(var(--swf-warning))]">{warn} 警告</span>}
+      <span className="text-[hsl(var(--swf-danger))]">{fail} 失败</span>
       <span className="text-[hsl(var(--muted-foreground))]">{skip} 跳过</span>
     </div>
   )
@@ -692,12 +692,12 @@ function CheckSummary({ checks }: { checks: CheckItem[] }) {
 
 function StatusIcon({ status }: { status: CheckStatus }) {
   if (status === "pass")
-    return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-  if (status === "fail") return <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+    return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--swf-success))]" />
+  if (status === "fail") return <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--swf-danger))]" />
   if (status === "warn")
-    return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+    return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--swf-warning))]" />
   if (status === "running")
-    return <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-blue-400" />
+    return <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
   if (status === "skip") return <SkipForward className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />
   // pending
   return <Circle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />

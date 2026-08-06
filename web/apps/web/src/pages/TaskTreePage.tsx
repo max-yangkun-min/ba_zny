@@ -168,7 +168,7 @@ function SessionNode({
           {data.title}
         </span>
         <span className="inline-flex items-center gap-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-          <User size={9} />
+          <User size={10} />
           {data.owner || "对话"}
         </span>
       </div>
@@ -222,7 +222,7 @@ function TaskNode({
       >
         <div className="flex flex-1 flex-col justify-between px-3 py-2.5">
         <div className="flex items-start gap-2">
-          <Kanban size={13} className="mt-0.5 shrink-0 text-foreground" />
+          <Kanban size={14} className="mt-0.5 shrink-0 text-foreground" />
           <span className="line-clamp-2 flex-1 text-[12.5px] font-semibold leading-5 text-[hsl(var(--foreground))]">
             {data.title}
           </span>
@@ -233,9 +233,9 @@ function TaskNode({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex min-w-0 items-center gap-1 text-[10.5px] text-[hsl(var(--muted-foreground))]">
             {data.assigneeType === "agent" ? (
-              <Bot size={11} className="shrink-0" />
+              <Bot size={12} className="shrink-0" />
             ) : (
-              <User size={11} className="shrink-0" />
+              <User size={12} className="shrink-0" />
             )}
             <span className="max-w-[110px] truncate">
               {data.assigneeType === "agent"
@@ -902,7 +902,7 @@ export function TaskTreePage() {
   const projectId = params?.projectId
   if (!projectId) return null
   return (
-    <div data-surface="factory" className="h-full min-h-0">
+    <div className="h-full min-h-0">
       <ReactFlowProvider>
         <TaskTreeInner projectId={projectId} />
       </ReactFlowProvider>

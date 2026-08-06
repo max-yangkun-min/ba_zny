@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react"
 import { forwardRef, type ButtonHTMLAttributes } from "react"
 
 /**
- * 软件工厂的图标按钮（见仓库根 SWF_DESIGN.md §5.2）。
+ * 全站统一的图标按钮（见仓库根 DESIGN.md §5.2）。
  *
  * 容器与图标尺寸成对固定，差值恒为偶数——奇偶不匹配时单边留白是 x.5px，
  * 图标内容盒落在半像素上，描边被反锯齿摊到相邻两列物理像素，看起来发虚且偏移。

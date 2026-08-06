@@ -16,7 +16,7 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
       {followup.recaption ? (
         <div className="w-full rounded-xl border border-[hsl(var(--border)/0.75)] bg-[hsl(var(--muted)/0.38)] px-3 py-2.5 sm:w-fit sm:min-w-[340px] sm:max-w-[680px]">
           <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
-            <Sparkles size={13} aria-hidden="true" />
+            <Sparkles size={14} aria-hidden="true" />
             本轮小结
           </div>
           <p className="text-[13px] leading-5 text-[hsl(var(--foreground)/0.9)]">

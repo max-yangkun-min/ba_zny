@@ -19,9 +19,9 @@ export function ModelServicePage() {
             onClick={() => navigate("/chat")}
             className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           >
-            <ArrowLeft size={17} />
+            <ArrowLeft size={18} />
           </button>
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-950 text-xs font-bold text-white dark:bg-white dark:text-slate-950">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-xs font-semibold text-[hsl(var(--primary-foreground))]">
             B
           </div>
           <div className="flex min-w-0 flex-1 items-baseline gap-3">

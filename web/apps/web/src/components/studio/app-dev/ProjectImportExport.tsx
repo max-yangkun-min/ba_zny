@@ -74,7 +74,7 @@ function DirTreeNode({
             <Loader2 size={12} className="animate-spin" />
           ) : (
             <ChevronRight
-              size={13}
+              size={14}
               className={`transition-transform ${expanded ? "rotate-90" : ""}`}
             />
           )}
@@ -309,7 +309,7 @@ export function ExportProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={exporting ? undefined : onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
         <button
           type="button"
           onClick={onClose}
@@ -544,7 +544,7 @@ export function ImportProjectDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={importing ? undefined : onClose} />
-      <div className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-xl">
+      <div className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
         <button
           type="button"
           onClick={onClose}

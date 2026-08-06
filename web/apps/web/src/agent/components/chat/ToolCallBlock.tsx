@@ -53,7 +53,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
     <button
       type="button"
       onClick={handleClick}
-      className="flex min-w-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer font-mono"
+      className="flex min-w-0 cursor-pointer items-center gap-1 font-mono text-[hsl(var(--swf-link-text))] hover:underline"
       title={`预览 ${filePath}`}
     >
       <span className="truncate">{fileName}</span>
@@ -192,7 +192,7 @@ export function ToolCallBlock({
     }
     if (toolCall.status === "error") {
       return (
-        <div className="ml-4 max-w-lg rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
+        <div className="ml-4 max-w-lg rounded-xl border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-4 text-sm text-[hsl(var(--foreground))]">
           <div className="font-semibold">这次提问未能生成</div>
           <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
             提问选项的格式不正确，当前没有等待你回答。请让智能体重新提问。
@@ -209,7 +209,7 @@ export function ToolCallBlock({
       )
     }
     return (
-      <div className="ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
+      <div className="ml-4 max-w-lg rounded-xl border border-[hsl(var(--swf-warning)/0.35)] bg-[hsl(var(--swf-warning-soft))] p-4 text-sm text-[hsl(var(--foreground))]">
         <div className="font-semibold">选择题内容暂时无法显示</div>
         <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
           收到的交互数据不完整或版本不兼容。请重试；若问题持续，请提供交互编号
@@ -226,32 +226,32 @@ export function ToolCallBlock({
   const borderWidthClass = level === 2 ? "border-l-[2px]" : "border-l-[3px]"
   const indentClass = level === 2 ? "ml-3" : "ml-4"
   const toneClass =
-    tone === "red"
-      ? "border-l-[hsl(var(--muted-foreground)/0.5)]"
-      : tone === "amber"
-        ? "border-l-amber-400"
-        : tone === "blue"
-          ? "border-l-blue-500"
+    tone === "failed"
+      ? "border-l-[hsl(var(--swf-danger))]"
+      : tone === "awaiting"
+        ? "border-l-[hsl(var(--swf-warning))]"
+        : tone === "running"
+          ? "border-l-[hsl(var(--swf-border-strong))]"
           : "border-l-[hsl(var(--primary))]"
 
   const statusIcon =
     toolCall.status === "pending" ? (
-      <Loader2 size={11} className="animate-spin" />
+      <Loader2 size={12} className="animate-spin" />
     ) : toolCall.status === "awaiting_answer" ? (
-      <MessageSquareMore size={11} />
+      <MessageSquareMore size={12} />
     ) : toolCall.status === "cancelled" || toolCall.status === "error" ? (
-      <X size={11} />
+      <X size={12} />
     ) : (
-      <Check size={11} />
+      <Check size={12} />
     )
 
   const statusTextClass =
-    tone === "red"
-      ? "text-[hsl(var(--muted-foreground))]"
-      : tone === "amber"
-        ? "text-amber-300"
-        : tone === "blue"
-          ? "text-blue-300"
+    tone === "failed"
+      ? "text-[hsl(var(--swf-danger))]"
+      : tone === "awaiting"
+        ? "text-[hsl(var(--swf-warning))]"
+        : tone === "running"
+          ? "text-[hsl(var(--muted-foreground))]"
           : "text-[hsl(var(--primary))]"
 
   return (
@@ -260,11 +260,11 @@ export function ToolCallBlock({
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-[hsl(var(--swf-fill-light))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
           aria-expanded={expanded}
         >
           <ChevronRight
-            size={11}
+            size={12}
             className={cn(
               "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
               expanded && "rotate-90",
@@ -308,10 +308,10 @@ export function ToolCallBlock({
                 bridgeSessionId: resolvedSessionId,
               })
             }}
-            className="inline-flex shrink-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[hsl(var(--swf-link-text))] hover:underline"
             title={`打开 ${uiMeta.title ?? displayName}`}
           >
-            <PanelRightOpen size={11} />
+            <PanelRightOpen size={12} />
             <span>{uiMeta.title ?? displayName}</span>
           </button>
         ) : null}

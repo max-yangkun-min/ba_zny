@@ -442,7 +442,7 @@ export function AgentMonitorPage() {
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {project?.workspace_path ? (
             <span
-              className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400"
+              className="truncate rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-0.5 font-mono text-xs font-semibold text-[hsl(var(--muted-foreground))]"
               title={project.workspace_path}
             >
               {project.workspace_path}
@@ -461,7 +461,7 @@ export function AgentMonitorPage() {
             )}
             回溯
           </button>
-          <div className="flex h-7 items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 text-emerald-700 text-xs font-semibold dark:text-emerald-300">
+          <div className="flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 text-[hsl(var(--swf-success))] text-xs font-semibold">
             <Radio className="h-3.5 w-3.5 animate-pulse" />
             实时监听
           </div>
@@ -472,7 +472,7 @@ export function AgentMonitorPage() {
         <section className="grid h-full min-w-0 grid-cols-[240px_minmax(0,1fr)] gap-3">
           <aside className="flex min-h-0 flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
             <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-[hsl(var(--foreground))]">
-              <Bot className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+              <Bot className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
               智能体会话
             </div>
             <div className="min-h-0 flex-1 space-y-1.5 overflow-auto">
@@ -488,7 +488,7 @@ export function AgentMonitorPage() {
                     <span
                       className={
                         activeSessionIds.has(session.session_id)
-                          ? "h-2 w-2 rounded-full bg-emerald-500"
+                          ? "h-2 w-2 rounded-full bg-[hsl(var(--swf-success))]"
                           : "h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]/40"
                       }
                     />
@@ -509,7 +509,7 @@ export function AgentMonitorPage() {
           <section className="flex min-h-0 min-w-0 flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[12px] font-medium">
-                <FileCode2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <FileCode2 className="h-3.5 w-3.5 text-[hsl(var(--swf-success))]" />
                 文件写入
               </div>
               <div className="text-[12px] text-[hsl(var(--muted-foreground))]">{tabs.length} 个正在显示的文件</div>
@@ -530,9 +530,9 @@ export function AgentMonitorPage() {
                       title={tab.path}
                     >
                       {tab.status === "writing" ? (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[hsl(var(--swf-success))]" />
                       ) : (
-                        <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                        <Check className="h-3 w-3 shrink-0 text-[hsl(var(--swf-success))]" />
                       )}
                       <span className="truncate font-mono">{fileNameFromPath(tab.path)}</span>
                     </button>
@@ -582,7 +582,7 @@ function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
             <span
               className={
                 tab.status === "writing"
-                  ? "rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300"
+                  ? "rounded bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-[11px] text-[hsl(var(--swf-success))]"
                   : "rounded bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] text-[hsl(var(--muted-foreground))]"
               }
             >

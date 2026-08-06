@@ -52,30 +52,22 @@ interface QuickScenarioCardsProps {
 export const BUILTIN_SCENARIOS = [
   {
     icon: FileSearch,
-    iconColor: "#8B5CF6",
     label: "合同审查",
-    labelColor: "hsl(var(--muted-foreground))",
     prompt: "帮我审查以下合同，找出潜在的法律风险和不合理条款",
   },
   {
     icon: BarChart3,
-    iconColor: "#3B82F6",
     label: "数据分析",
-    labelColor: "hsl(var(--muted-foreground))",
     prompt: "帮我分析以下数据，提炼关键洞察并整理成简明结论",
   },
   {
     icon: FileText,
-    iconColor: "#22C55E",
     label: "报告撰写",
-    labelColor: "hsl(var(--muted-foreground))",
     prompt: "帮我撰写一份结构清晰、表达专业的报告初稿",
   },
   {
     icon: Search,
-    iconColor: "#F97316",
     label: "信息检索",
-    labelColor: "hsl(var(--muted-foreground))",
     prompt: "帮我检索并整理这个主题的关键信息、来源和结论",
   },
 ] as const
@@ -194,7 +186,7 @@ function LabelWithTip({ htmlFor, label, tip }: { htmlFor: string; label: string;
           className="text-[hsl(var(--muted-foreground))] opacity-80 transition-opacity group-hover:opacity-100"
           aria-label="字段说明"
         />
-        <span className="pointer-events-none absolute left-1/2 top-5 z-30 w-56 -translate-x-1/2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-[11px] leading-4 text-[hsl(var(--foreground))] opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
+        <span className="pointer-events-none absolute left-1/2 top-5 z-30 w-56 -translate-x-1/2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-[11px] leading-4 text-[hsl(var(--foreground))] opacity-0 shadow-[var(--swf-shadow-overlay)] transition-opacity group-hover:opacity-100">
           {tip}
         </span>
       </span>
@@ -367,7 +359,7 @@ function CustomScenarioModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
+      <div className="w-full max-w-xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)]">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">
             {isEditMode ? "编辑自定义场景" : "新增自定义场景"}
@@ -397,7 +389,7 @@ function CustomScenarioModal({
                 </button>
 
                 {iconMenuOpen && (
-                  <div className="absolute left-0 top-12 z-20 grid grid-cols-5 gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 shadow-lg">
+                  <div className="absolute left-0 top-12 z-20 grid grid-cols-5 gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 shadow-[var(--swf-shadow-overlay)]">
                     {CUSTOM_ICON_OPTIONS.map((item) => {
                       const ItemIcon = item.icon
                       return (
@@ -477,7 +469,7 @@ function CustomScenarioModal({
 
               <div className="relative">
                 {(skillSearchLoading || skillOptions.length > 0) && (
-                  <div className="absolute left-0 right-0 top-1 z-20 max-h-40 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
+                  <div className="absolute left-0 right-0 top-1 z-20 max-h-40 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]">
                     {skillSearchLoading && (
                       <p className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">搜索中...</p>
                     )}
@@ -601,7 +593,7 @@ function CustomScenarioModal({
             />
           </div>
 
-          {(localError || errorText) && <p className="text-xs text-red-400">{localError ?? errorText}</p>}
+          {(localError || errorText) && <p className="text-xs text-[hsl(var(--swf-danger))]">{localError ?? errorText}</p>}
 
           <div className="flex justify-end gap-2 pt-1">
             <button
@@ -624,7 +616,7 @@ function CustomScenarioModal({
 
       {hubDialogOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 shadow-xl">
+          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 shadow-[var(--swf-shadow-overlay)]">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">从 BladeHub 导入场景</h3>
               <button
@@ -648,7 +640,7 @@ function CustomScenarioModal({
               {hubLoading ? (
                 <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">加载 BladeHub 场景中...</p>
               ) : hubError ? (
-                <p className="px-3 py-3 text-sm text-red-400">{hubError}</p>
+                <p className="px-3 py-3 text-sm text-[hsl(var(--swf-danger))]">{hubError}</p>
               ) : filteredHubResources.length === 0 ? (
                 <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">暂无可导入场景</p>
               ) : (
@@ -710,7 +702,7 @@ function CustomScenarioCard({
         title={scenario.skills.length > 0 ? `skills: ${scenario.skills.join(", ")}` : undefined}
       >
         {Icon ? (
-          <Icon size={15} color="hsl(var(--muted-foreground))" aria-hidden="true" />
+          <Icon size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
         ) : (
           <span className="inline-flex h-4 w-4 items-center justify-center text-sm" aria-hidden="true">
             {scenario.icon || "✨"}
@@ -791,15 +783,15 @@ export function QuickScenarioCards({
     <>
       <div className="flex w-full flex-col items-center gap-2">
         <div className="flex w-full flex-wrap items-center justify-center gap-2">
-          {BUILTIN_SCENARIOS.map(({ icon: Icon, iconColor, label, labelColor, prompt }) => (
+          {BUILTIN_SCENARIOS.map(({ icon: Icon, label, prompt }) => (
             <button
               key={label}
               type="button"
               onClick={() => onSelectScenarioPrompt(prompt)}
               className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
             >
-              <Icon size={15} color={iconColor} aria-hidden="true" />
-              <span className="text-[12px] font-medium" style={{ color: labelColor }}>
+              <Icon size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+              <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
                 {label}
               </span>
             </button>
@@ -828,8 +820,8 @@ export function QuickScenarioCards({
             onClick={onSelectAppDev}
             className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
-            <Code2 size={15} color="#06B6D4" aria-hidden="true" />
-            <span className="text-[12px] font-medium text-[hsl(var(--muted-foreground))]">软件工厂</span>
+            <Code2 size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">软件工厂</span>
           </button>
 
           <button
@@ -840,8 +832,8 @@ export function QuickScenarioCards({
             }}
             className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
-            <Plus size={15} color="hsl(var(--muted-foreground))" aria-hidden="true" />
-            <span className="text-[12px] font-medium text-[hsl(var(--muted-foreground))]">
+            <Plus size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
               自定义
             </span>
           </button>

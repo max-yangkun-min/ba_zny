@@ -139,7 +139,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
   return (
     <div
-      data-surface="factory"
       className="relative flex h-screen min-w-0 overflow-hidden bg-[hsl(var(--background))]"
     >
       {isMobile && mobileSessionLoading ? <MobileFactoryNavigationLoading /> : null}
@@ -241,7 +240,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               <CenterPanel
                 sessionId={sessionId}
                 chatClassNames={factoryChatClassNames(isMobile)}
-                chatTheme="factory"
               />
             </div>
           </Panel>

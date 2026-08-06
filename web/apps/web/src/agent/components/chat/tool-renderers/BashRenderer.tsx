@@ -87,7 +87,7 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
       <div
         className={cn(
           "overflow-hidden rounded-lg border bg-muted/50",
-          hasFailure ? "border-red-500/50" : "border-border",
+          hasFailure ? "border-[hsl(var(--swf-danger)/0.5)]" : "border-border",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">

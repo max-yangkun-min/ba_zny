@@ -41,27 +41,27 @@ function getConnectionMeta(
 ) {
   if (status === "connected") {
     return {
-      dotClass: "bg-emerald-400",
+      dotClass: "bg-[hsl(var(--swf-success))]",
       label: "连接正常",
       toneClass:
-        "border-emerald-500/20 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300",
+        "border-[hsl(var(--swf-success)/0.2)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
     }
   }
 
   if (status === "connecting") {
     return {
-      dotClass: "bg-amber-400 animate-pulse",
+      dotClass: "bg-[hsl(var(--swf-warning))] animate-pulse",
       label:
         reconnectAttempt > 0 ? `重连中 ${reconnectAttempt}` : "连接中",
       toneClass:
-        "border-amber-500/20 bg-amber-500/8 text-amber-700 dark:text-amber-300",
+        "border-[hsl(var(--swf-warning)/0.2)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
     }
   }
 
   return {
-    dotClass: "bg-rose-400",
+    dotClass: "bg-[hsl(var(--swf-danger))]",
     label: hasEverConnected ? "连接断开" : "尚未连接",
-    toneClass: "border-rose-500/20 bg-rose-500/8 text-rose-700 dark:text-rose-300",
+    toneClass: "border-[hsl(var(--swf-danger)/0.2)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]",
   }
 }
 
@@ -74,7 +74,7 @@ function HoverPanel({
 }) {
   return (
     <div className="absolute bottom-full left-0 z-40 hidden w-80 max-w-[min(22rem,calc(100vw-2rem))] pb-2 group-hover/skill:block group-focus-within/skill:block">
-      <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-xl">
+      <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
         <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
           {title}
         </div>
@@ -125,12 +125,12 @@ export function SkillStatusBar({
   const items = [
     {
       key: "loaded",
-      dotClass: statsReady ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]",
+      dotClass: statsReady ? "bg-[hsl(var(--swf-success))]" : "bg-[hsl(var(--muted-foreground))]",
       text: statsReady ? `已加载 ${skillStats.loaded_skill_count} 个技能` : "技能状态不可用",
     },
     {
       key: "total",
-      dotClass: skillStoreConnected ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]",
+      dotClass: skillStoreConnected ? "bg-[hsl(var(--swf-success))]" : "bg-[hsl(var(--muted-foreground))]",
       text: skillStoreConnected
         ? `已安装 ${skillStats.installed_skill_count} 个技能`
         : "尚未登录技能商店",
@@ -194,7 +194,7 @@ export function SkillStatusBar({
               />
               <span className="font-mono">{tokenSummary.label}</span>
               {tokenSummary.warn ? (
-                <span className="rounded-full border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300">
+                <span className="rounded-full border border-[hsl(var(--swf-danger)/0.25)] bg-[hsl(var(--swf-danger-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-danger))]">
                   建议整理对话
                 </span>
               ) : null}
@@ -231,7 +231,7 @@ export function SkillStatusBar({
                       aria-label="同步技能"
                       className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <RefreshCw size={11} className={isResyncing ? "animate-spin" : ""} />
+                      <RefreshCw size={12} className={isResyncing ? "animate-spin" : ""} />
                     </button>
                   ) : null}
                   {statsReady && sessionSkills.length > 0 ? (
@@ -242,7 +242,7 @@ export function SkillStatusBar({
                             key={skill.skill_id}
                             className="flex items-start gap-2 py-1 leading-relaxed"
                           >
-                            <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-emerald-300 bg-transparent" />
+                            <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-[hsl(var(--swf-success))] bg-transparent" />
                             <span className="break-words">{skillDisplayName(skill)}</span>
                           </div>
                         ))}

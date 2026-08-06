@@ -8,7 +8,6 @@ import {
   useSessionStore,
 } from "@/agent"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { useSurfaceScope } from "@/components/layout/use-surface-scope"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Archive,
@@ -619,7 +618,6 @@ export function AgentBoardPanel({
    */
   mineOnly?: boolean
 }) {
-  const [surfaceAnchorRef, surfaceScopeClass] = useSurfaceScope()
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
@@ -1170,8 +1168,7 @@ export function AgentBoardPanel({
   const isRouteTaskDetail = Boolean(initialTaskId)
 
   return (
-    // display:contents 不产生布局盒，只用来给 useSurfaceScope 提供定位锚点。
-    <div ref={surfaceAnchorRef} className="contents">
+    <div className="contents">
       {externalDialogTaskId != null ? null : isRouteTaskDetail ? (
         !dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
@@ -1198,7 +1195,7 @@ export function AgentBoardPanel({
                 className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                 title="查看项目全部任务"
               >
-                <Maximize2 size={11} />
+                <Maximize2 size={12} />
                 全部任务
               </button>
             </div>
@@ -1260,12 +1257,12 @@ export function AgentBoardPanel({
                         </div>
                         {runtime ? (
                           <span className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-[8px] border px-2 py-1 text-[10px] ${getRuntimeLineClass(runtime.kind)}`}>
-                            {runtime.kind === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
+                            {runtime.kind === "running" ? <Loader2 size={12} className="animate-spin" /> : null}
                             <span className="truncate">{displayTaskText(runtime.text)}</span>
                           </span>
                         ) : item.session_id ? (
                           <span className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-1.5 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-                            <ArrowUpRight size={11} />
+                            <ArrowUpRight size={12} />
                             会话
                           </span>
                         ) : (
@@ -1377,7 +1374,7 @@ export function AgentBoardPanel({
                   ) : null}
                 </button>
               </PopoverTrigger>
-              <PopoverContent align="end" className={`w-52 p-2 ${surfaceScopeClass}`}>
+              <PopoverContent align="end" className="w-52 p-2">
                 <div className="px-2 pb-2 pt-1 text-xs font-medium text-[hsl(var(--foreground))]">显示状态</div>
                 <div className="grid gap-1">
                   {BOARD_COLUMNS.map((column) => {
@@ -1519,7 +1516,7 @@ export function AgentBoardPanel({
                             <div className="flex justify-end gap-1.5">
                               {runtime ? (
                                 <span className={`inline-flex max-w-full items-center gap-1 rounded-[8px] border px-2 py-1 text-[11px] ${getRuntimeLineClass(runtime.kind)}`}>
-                                  {runtime.kind === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
+                                  {runtime.kind === "running" ? <Loader2 size={12} className="animate-spin" /> : null}
                                   <span className="truncate">{displayTaskText(runtime.text)}</span>
                                 </span>
                               ) : (
@@ -1642,7 +1639,7 @@ export function AgentBoardPanel({
                           <div
                             className={`mt-2.5 flex items-center gap-1.5 rounded-[6px] border px-2 py-1.5 text-[11px] ${getRuntimeLineClass(runtime.kind)}`}
                           >
-                            {runtime.kind === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
+                            {runtime.kind === "running" ? <Loader2 size={12} className="animate-spin" /> : null}
                             <span className="truncate">{displayTaskText(runtime.text)}</span>
                           </div>
                         ) : item.assignee_type === "agent" ? (
@@ -1860,7 +1857,7 @@ export function AgentBoardPanel({
                         {activeProcessEvents.length > 0 ? (
                           <div className="mt-3 overflow-hidden rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-card">
                             <div className="flex items-center gap-2 border-b border-[hsl(var(--swf-success)/0.3)] px-3 py-2">
-                              <ChevronDown size={13} className="text-[hsl(var(--swf-success))]" />
+                              <ChevronDown size={14} className="text-[hsl(var(--swf-success))]" />
                               <span className="text-[11.5px] text-[hsl(var(--swf-success))]">执行过程</span>
                               <span className="font-mono text-[10.5px] text-[hsl(var(--swf-success))]">
                                 {activeProcessEvents.length} 步处理过程
@@ -1947,12 +1944,12 @@ export function AgentBoardPanel({
                   <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--muted-foreground))]">状态</div>
                   {dialogState.mode === "create" ? (
                     <div className="flex h-10 w-full items-center gap-2 rounded-[8px] border border-[hsl(var(--border))] bg-card px-3 text-sm text-[hsl(var(--foreground))]">
-                      <StatusFlowIcon status="todo" size={15} />
+                      <StatusFlowIcon status="todo" size={16} />
                       <span>{PROGRESS_STATUS_LABEL.todo}</span>
                     </div>
                   ) : (
                     <div className="flex h-10 w-full items-center gap-2 rounded-[8px] border border-[hsl(var(--border))] bg-card px-3 text-sm text-[hsl(var(--foreground))]">
-                      <StatusFlowIcon status={displayStatus} size={15} />
+                      <StatusFlowIcon status={displayStatus} size={16} />
                       <span>{PROGRESS_STATUS_LABEL[displayStatus]}</span>
                     </div>
                   )}
@@ -1976,7 +1973,7 @@ export function AgentBoardPanel({
                         ) : null}
                       </button>
                     </PopoverTrigger>
-                    <PopoverContent align="start" className={`max-h-[320px] w-64 overflow-y-auto p-1 ${surfaceScopeClass}`}>
+                    <PopoverContent align="start" className="max-h-[320px] w-64 overflow-y-auto p-1">
                       <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
                       {assigneeOptions
                         .filter((item) => item.type === "user")
@@ -2079,9 +2076,9 @@ export function AgentBoardPanel({
                   onClick={() => void handleAcceptTask()}
                 >
                   {updateTaskMutation.isPending ? (
-                    <Loader2 size={13} className="animate-spin" />
+                    <Loader2 size={14} className="animate-spin" />
                   ) : (
-                    <CircleCheck size={13} />
+                    <CircleCheck size={14} />
                   )}
                   确认完成
                 </button>

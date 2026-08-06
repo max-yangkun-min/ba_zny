@@ -171,12 +171,12 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
       <div className="flex-1 overflow-y-auto">
         {/* 一次性密钥展示横幅（创建成功后） */}
         {revealed && (
-          <div className="border-b border-amber-500/40 bg-amber-500/10 px-5 py-4">
+          <div className="border-b border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-5 py-4">
             <div className="mb-2 flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle
                   size={14}
-                  className="mt-0.5 shrink-0 text-amber-500 dark:text-amber-400"
+                  className="mt-0.5 shrink-0 text-[hsl(var(--swf-warning))]"
                 />
                 <div className="space-y-0.5">
                   <div className="text-xs font-semibold text-[hsl(var(--foreground))]">
@@ -199,7 +199,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                 <X size={13} />
               </button>
             </div>
-            <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[hsl(var(--background))] px-3 py-2">
+            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--background))] px-3 py-2">
               <code className="flex-1 select-all break-all font-mono text-xs text-[hsl(var(--foreground))]">
                 {revealed.plaintext}
               </code>
@@ -269,7 +269,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                   创建
                 </button>
               </div>
-              {submitError && <p className="text-xs text-red-400">{submitError}</p>}
+              {submitError && <p className="text-xs text-[hsl(var(--swf-danger))]">{submitError}</p>}
             </div>
           </div>
         )}
@@ -358,7 +358,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                         </div>
                       </td>
                     ) : isConfirming ? (
-                      <td colSpan={5} className="bg-red-500/5 px-5 py-3">
+                      <td colSpan={5} className="bg-[hsl(var(--swf-danger-soft))] px-5 py-3">
                         <div className="flex items-center gap-3">
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm text-[hsl(var(--foreground))]">
@@ -373,12 +373,12 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                               type="button"
                               onClick={() => deleteMutation.mutate(key.id)}
                               disabled={deleteMutation.isPending}
-                              className="shrink-0 whitespace-nowrap rounded-md bg-red-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                              className="shrink-0 whitespace-nowrap rounded-md bg-[hsl(var(--swf-danger))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-on-semantic))] hover:opacity-90 disabled:opacity-50"
                             >
                               确认撤销
                             </button>
                           ) : (
-                            <div className="shrink-0 text-xs text-red-500">
+                            <div className="shrink-0 text-xs text-[hsl(var(--swf-danger))]">
                               至少需要保留一个 API key
                             </div>
                           )}
@@ -446,7 +446,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                                     }
                                   }}
                                   disabled={!canDelete}
-                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
+                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--swf-danger))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
                                   aria-label={`撤销 ${key.name}`}
                                   title={canDelete ? "撤销" : "至少需要保留一个 API key"}
                                 >

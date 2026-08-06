@@ -424,7 +424,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -594,7 +594,7 @@ export function HomeInput({
         <div
           className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
-              ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+              ? "border-[hsl(var(--swf-success))]!"
               : "border-[hsl(var(--border))]"
           }`}
         >
@@ -692,7 +692,7 @@ export function HomeInput({
               >
                 <Plus size={18} aria-hidden="true" />
               </summary>
-              <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
+              <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
                 <button
                   type="button"
                   onClick={() => {
@@ -749,7 +749,7 @@ export function HomeInput({
 
             {isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
-                <Lightbulb size={13} aria-hidden="true" />
+                <Lightbulb size={14} aria-hidden="true" />
                 <span className="home-input-mode-label">规划模式</span>
                 <button
                   type="button"
@@ -758,30 +758,30 @@ export function HomeInput({
                   aria-label="关闭规划模式"
                   title="关闭规划模式"
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               </div>
             )}
 
             {skillStoreConnected ? (
               <span className="home-input-status-chip hidden shrink-0 items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 text-xs text-[hsl(var(--muted-foreground))] sm:inline-flex">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
                 已安装 {skillStats.installed_skill_count} 个技能
               </span>
             ) : null}
 
             {isAppDevMode && (
-              <div className="flex items-center gap-1 rounded-lg bg-cyan-500/12 px-2.5 py-[5px] text-xs font-medium text-cyan-700 dark:text-cyan-300">
-                <Code2 size={13} aria-hidden="true" />
+              <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--muted))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--muted-foreground))]">
+                <Code2 size={14} aria-hidden="true" />
                 <span>软件工厂</span>
                 <button
                   type="button"
                   onClick={onClearAppDevMode}
-                  className="ml-0.5 rounded transition-colors hover:text-cyan-800 dark:hover:text-cyan-200"
+                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--foreground))]"
                   aria-label="取消软件工厂模式"
                   title="取消软件工厂模式"
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               </div>
             )}
@@ -792,11 +792,11 @@ export function HomeInput({
                 <button
                   type="button"
                   onClick={onClearSelectedScenario}
-                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--muted-foreground))]"
+                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--foreground))]"
                   aria-label="取消自定义场景"
                   title="取消自定义场景"
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               </div>
             )}
@@ -815,7 +815,7 @@ export function HomeInput({
                 !asrEnabled
                   ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
                   : isRecording
-                    ? "h-11 w-11 bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2),0_0_16px_rgba(52,211,153,0.35)]"
+                    ? "h-11 w-11 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                     : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
               }`}
             >

@@ -121,12 +121,12 @@ export class AppCrashBoundary extends Component<
         <div className="absolute inset-0 bg-[linear-gradient(135deg,transparent_0%,rgba(255,255,255,0.02)_50%,transparent_100%)]" />
         <div className="relative w-full max-w-2xl rounded-[28px] border border-[hsl(var(--border))] bg-[hsl(var(--card))/0.92] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.35)] backdrop-blur">
           <div className="flex items-start gap-4">
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/12 p-3 text-amber-300">
+            <div className="rounded-2xl border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] p-3 text-[hsl(var(--swf-warning))]">
               <AlertTriangle className="h-6 w-6" />
             </div>
             <div className="min-w-0 flex-1 space-y-3">
               <div className="space-y-1">
-                <p className="text-xs font-medium uppercase tracking-[0.32em] text-amber-300/80">
+                <p className="text-xs font-medium uppercase tracking-[0.32em] text-[hsl(var(--swf-warning))]">
                   应用异常
                 </p>
                 <h1 className="text-2xl font-semibold text-[hsl(var(--foreground))]">
@@ -136,7 +136,7 @@ export class AppCrashBoundary extends Component<
                   {error.message || "发生了未预期的渲染错误，请刷新页面后重试。"}
                 </p>
                 {componentName ? (
-                  <p className="text-xs text-amber-300/75">出错组件：{componentName}</p>
+                  <p className="text-xs text-[hsl(var(--swf-warning))]">出错组件：{componentName}</p>
                 ) : null}
               </div>
 
@@ -144,7 +144,7 @@ export class AppCrashBoundary extends Component<
                 <button
                   type="button"
                   onClick={() => void this.handleCopy()}
-                  className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-amber-400/40 hover:bg-amber-500/10"
+                  className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--swf-warning)/0.3)] hover:bg-[hsl(var(--swf-warning-soft))]"
                 >
                   <Copy className="h-4 w-4" />
                   {copied ? "已复制错误信息" : "复制错误信息"}

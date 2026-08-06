@@ -309,7 +309,7 @@ export function FloatingAgentChat({
       ) : (
         <button
           type="button"
-          className="flex h-11 items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 text-sm font-medium shadow-lg transition-colors hover:bg-[hsl(var(--accent))]"
+          className="flex h-11 items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 text-sm font-medium shadow-[var(--swf-shadow-overlay)] transition-colors hover:bg-[hsl(var(--accent))]"
           onClick={() => setOpenState(!open)}
         >
           {loading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
@@ -319,7 +319,7 @@ export function FloatingAgentChat({
       {open ? (
         <section
           className={cn(
-            "absolute bottom-14 right-0 flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-32px)] flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-2xl",
+            "absolute bottom-14 right-0 flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-32px)] flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-[var(--swf-shadow-overlay)]",
             panelClassName,
           )}
         >
@@ -364,7 +364,7 @@ export function FloatingAgentChat({
           </div>
           <div className="mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
             {error ? (
-              <div className="rounded-lg border border-red-500/25 bg-red-500/10 p-3 text-xs text-red-500">
+              <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
                 {error}
               </div>
             ) : loading || !resolvedSessionId ? (

@@ -114,7 +114,7 @@ function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: str
       >
         <span className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]">
           {opening ? (
-            <Loader2 size={21} className="animate-spin" aria-hidden="true" />
+            <Loader2 size={22} className="animate-spin" aria-hidden="true" />
           ) : (
             <FileGlyph />
           )}

@@ -139,7 +139,7 @@ export function MemoryCreateDialog({
               <span
                 className={
                   content.length > MAX_CONTENT_LENGTH
-                    ? "text-red-400"
+                    ? "text-[hsl(var(--swf-danger))]"
                     : "text-[hsl(var(--muted-foreground))]"
                 }
               >
@@ -147,7 +147,7 @@ export function MemoryCreateDialog({
               </span>
             </div>
             {contentError && content.length > 0 && (
-              <p className="text-xs text-red-400">{contentError}</p>
+              <p className="text-xs text-[hsl(var(--swf-danger))]">{contentError}</p>
             )}
           </div>
 
@@ -235,11 +235,11 @@ export function MemoryCreateDialog({
           </div>
 
           {submitError && (
-            <div className="rounded-md border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-400">
+            <div className="rounded-md border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-xs text-[hsl(var(--swf-danger))]">
               {submitError}
             </div>
           )}
-          {ownerError && <p className="text-xs text-red-400">{ownerError}</p>}
+          {ownerError && <p className="text-xs text-[hsl(var(--swf-danger))]">{ownerError}</p>}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">

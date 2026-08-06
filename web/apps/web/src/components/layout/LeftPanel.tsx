@@ -53,7 +53,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
           onClick={() => setLocation({ type: "workspace" })}
           className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
             location.type === "workspace"
-              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
               : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
           }`}
         >
@@ -65,7 +65,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
           onClick={() => setLocation({ type: "home" })}
           className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
             location.type === "home"
-              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
               : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
           }`}
         >

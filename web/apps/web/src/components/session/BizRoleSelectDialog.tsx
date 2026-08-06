@@ -15,7 +15,7 @@ export function BizRoleSelectDialog({ roles, onSelect, onClose }: BizRoleSelectD
         role="dialog"
         aria-modal="true"
         aria-labelledby="biz-role-dialog-title"
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl"
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[var(--swf-shadow-overlay)]"
       >
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
           <h2 id="biz-role-dialog-title" className="text-sm font-semibold text-[hsl(var(--foreground))]">

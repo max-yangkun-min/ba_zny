@@ -77,12 +77,14 @@ const PRIORITY_FILE_KEYS = [
 ]
 
 
-export type ToolTone = "emerald" | "blue" | "amber" | "red"
+/** 工具调用的状态语气。用语义命名而不是颜色名——颜色由设计令牌决定，见仓库根 DESIGN.md。 */
+export type ToolTone = "done" | "running" | "awaiting" | "failed"
 
 export interface ToolSummaryTag {
   key: string
   label: string
-  tone: "emerald" | "blue"
+  /** file = 产出了文件，action = 执行了一个动作。决定 chip 是否带文件图标。 */
+  tone: "file" | "action"
 }
 
 const INDIVIDUAL_SUMMARY_TOOL_NAMES = new Set(["Bash", "BgBash"])
@@ -197,10 +199,10 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
 }
 
 export function getToolTone(status?: ToolCallInfo["status"]): ToolTone {
-  if (status === "error" || status === "cancelled") return "red"
-  if (status === "awaiting_answer") return "amber"
-  if (status === "pending") return "blue"
-  return "emerald"
+  if (status === "error" || status === "cancelled") return "failed"
+  if (status === "awaiting_answer") return "awaiting"
+  if (status === "pending") return "running"
+  return "done"
 }
 
 export function getToolStatusLabel(status?: ToolCallInfo["status"]): string {
@@ -209,21 +211,6 @@ export function getToolStatusLabel(status?: ToolCallInfo["status"]): string {
   if (status === "error") return "错误"
   if (status === "cancelled") return "已取消"
   return "完成"
-}
-
-export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
-  if (
-    toolCalls.some((toolCall) => toolCall.status === "error" || toolCall.status === "cancelled")
-  ) {
-    return "red"
-  }
-  if (toolCalls.some((toolCall) => toolCall.status === "awaiting_answer")) {
-    return "amber"
-  }
-  if (toolCalls.some((toolCall) => toolCall.status === "pending")) {
-    return "blue"
-  }
-  return "emerald"
 }
 
 export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
@@ -249,7 +236,7 @@ export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null 
   return {
     key: `${toolCall.id}-${filePath}`,
     label: `${icon} ${filePath.split("/").pop() ?? filePath}`,
-    tone: "blue",
+    tone: "file",
   }
 }
 
@@ -290,7 +277,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
         individualTags.push({
           key: `${individualTags.length}-${toolCall.id}`,
           label: getCommandDescription(args) || "执行命令行操作",
-          tone: "emerald",
+          tone: "action",
         })
         continue
       }
@@ -299,7 +286,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
         individualTags.push({
           key: `${individualTags.length}-${toolCall.id}`,
           label: getCommandDescription(args) || "后台执行命令",
-          tone: "emerald",
+          tone: "action",
         })
         continue
       }
@@ -334,7 +321,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
     aggregatedCountTags.push({
       key: `${normalized}-${count}`,
       label,
-      tone: "emerald",
+      tone: "action",
     })
   }
 
@@ -353,7 +340,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
     {
       key: `overflow-${merged.length - 5}`,
       label: `+${merged.length - 5} 更多`,
-      tone: "emerald",
+      tone: "action",
     },
   ]
 }

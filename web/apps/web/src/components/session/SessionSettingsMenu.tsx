@@ -123,7 +123,7 @@ export function SessionSettingsMenu({
         sideOffset={10}
         collisionPadding={12}
         onOpenAutoFocus={(event) => event.preventDefault()}
-        className="z-50 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-[hsl(var(--popover-foreground))] shadow-2xl"
+        className="z-50 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
       >
         <div className="space-y-2">
           <label
@@ -159,9 +159,9 @@ export function SessionSettingsMenu({
               aria-label="保存名称"
             >
               {isSavingName ? (
-                <Loader2 size={13} className="animate-spin" />
+                <Loader2 size={14} className="animate-spin" />
               ) : (
-                <Check size={13} />
+                <Check size={14} />
               )}
             </button>
           </div>
@@ -198,9 +198,9 @@ export function SessionSettingsMenu({
             className="flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-2.5 text-[11px] font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isStartingReplay ? (
-              <Loader2 size={13} className="animate-spin" />
+              <Loader2 size={14} className="animate-spin" />
             ) : (
-              <Play size={13} />
+              <Play size={14} />
             )}
             <span className="truncate">{isStartingReplay ? "创建中..." : "开启回放模式的新会话"}</span>
           </button>
@@ -210,7 +210,7 @@ export function SessionSettingsMenu({
             disabled={isExporting}
             className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {isExporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            {isExporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
             导出会话
           </button>
           <Tooltip.Provider delayDuration={150}>
@@ -222,13 +222,13 @@ export function SessionSettingsMenu({
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   aria-label="复制回放模式链接"
                 >
-                  {linkCopied ? <Check size={13} /> : <Link2 size={13} />}
+                  {linkCopied ? <Check size={14} /> : <Link2 size={14} />}
                 </button>
               </Tooltip.Trigger>
               <Tooltip.Portal>
                 <Tooltip.Content
                   side="top"
-                  className="z-[60] max-w-56 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1.5 text-[11px] leading-4 text-[hsl(var(--popover-foreground))] shadow-lg"
+                  className="z-[60] max-w-56 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1.5 text-[11px] leading-4 text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
                 >
                   可以通过这个链接直接创建回放模式的对话。
                   <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />

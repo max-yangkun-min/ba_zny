@@ -4,7 +4,6 @@ import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { useSurfaceScope } from "./use-surface-scope"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 
 // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
@@ -30,7 +29,6 @@ export function FilePreviewTab({
   /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
 }) {
-  const [surfaceAnchorRef, surfaceScopeClass] = useSurfaceScope()
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
@@ -125,7 +123,7 @@ export function FilePreviewTab({
             onClick={() => setBrowseLocation("workspace")}
             className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 transition-colors ${
               browseLocation === "workspace"
-                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             }`}
           >
@@ -137,7 +135,7 @@ export function FilePreviewTab({
             onClick={() => setBrowseLocation("home")}
             className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 transition-colors ${
               browseLocation === "home"
-                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             }`}
           >
@@ -207,7 +205,7 @@ export function FilePreviewTab({
   }
 
   return (
-    <div ref={surfaceAnchorRef} className="relative flex h-full min-h-0">
+    <div className="relative flex h-full min-h-0">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{previewPane}</div>
 
       <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
@@ -224,7 +222,7 @@ export function FilePreviewTab({
               onFocus={compactLayout ? undefined : openTree}
               className={
                 compactLayout
-                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:text-[hsl(var(--foreground))]"
+                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
                   : "pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
               }
               style={compactLayout ? undefined : { writingMode: "vertical-rl", letterSpacing: "0.08em" }}
@@ -244,7 +242,7 @@ export function FilePreviewTab({
           onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
-          className={`h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0 ${surfaceScopeClass}`}
+          className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
         >
           {fileTreePane}
         </PopoverContent>

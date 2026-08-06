@@ -125,7 +125,7 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
     <section>
       <div className="box-border flex h-[calc(100vh-190px)] min-h-[460px] items-center justify-center p-4">
         <div
-          className="box-border flex max-h-full max-w-full items-center justify-center rounded-[22px] bg-neutral-300 p-2.5 shadow-inner"
+          className="box-border flex max-h-full max-w-full items-center justify-center rounded-[22px] bg-[hsl(var(--muted))] p-2.5"
           style={{
             aspectRatio: `${PREVIEW_CANVAS_WIDTH} / ${PREVIEW_CANVAS_HEIGHT}`,
             width: `min(100%, calc((100vh - 190px) * ${PREVIEW_CANVAS_WIDTH / PREVIEW_CANVAS_HEIGHT}))`,

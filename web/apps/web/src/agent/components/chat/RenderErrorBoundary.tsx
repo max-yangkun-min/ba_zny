@@ -54,17 +54,17 @@ export class RenderErrorBoundary extends Component<Props, State> {
     const componentName = getFirstComponentName(componentStack)
 
     return (
-      <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 text-sm text-amber-100">
+      <div className="rounded-xl border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-4 py-3 text-sm text-[hsl(var(--foreground))]">
         <div className="flex items-start gap-2">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--swf-warning))]" />
           <div className="min-w-0 flex-1">
             <div className="font-medium">{label}渲染失败</div>
-            <div className="mt-1 break-words text-xs leading-5 text-amber-100/75">
+            <div className="mt-1 break-words text-xs leading-5 text-[hsl(var(--secondary-foreground))]">
               {componentName ? `组件：${componentName}。` : null}
               {error.message || "发生了未预期的渲染错误。"}
             </div>
             {details ? (
-              <div className="mt-1 truncate text-xs text-amber-100/55">{details}</div>
+              <div className="mt-1 truncate text-xs text-[hsl(var(--muted-foreground))]">{details}</div>
             ) : null}
           </div>
         </div>

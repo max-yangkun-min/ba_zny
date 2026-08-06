@@ -350,7 +350,7 @@ function AssistantTurnBlockBase({
         <MemoryRefsHint refs={memoryRefs} />
       )}
       {hasInterruptedState && (
-        <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+        <div className="ml-4 w-fit rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
           已中断
         </div>
       )}
@@ -362,7 +362,7 @@ function AssistantTurnBlockBase({
           aria-expanded={effectiveMode === "detail"}
           className="inline-flex h-[30px] shrink-0 select-none items-center gap-1.5 self-start rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pl-2.5 pr-3 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
         >
-          <Check size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
+          <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" aria-hidden="true" />
           <span>详情 · {detailToolCalls.length} 个步骤</span>
           <ChevronDown
             size={14}
@@ -709,7 +709,7 @@ function CompactToolGroupBlock({
           aria-expanded={expanded}
         >
           <ChevronRight
-            size={11}
+            size={12}
             className={cn(
               "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
               expanded && "rotate-90",
@@ -717,12 +717,12 @@ function CompactToolGroupBlock({
           />
           {hasError ? (
             <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--destructive))]">
-              <AlertCircle size={11} />
+              <AlertCircle size={12} />
               <span>失败</span>
             </span>
           ) : (
             <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--primary))]">
-              <Check size={11} />
+              <Check size={12} />
               <span>完成</span>
             </span>
           )}
@@ -917,7 +917,7 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
         />
       </button>
       {expanded && (
-        <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--muted)/0.28)] p-2.5 shadow-sm">
+        <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--muted)/0.28)] p-2.5">
           {refs.map((ref) => (
             <div
               key={ref.id}

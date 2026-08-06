@@ -49,7 +49,7 @@ function TaskCard({
         </span>
       </div>
       {task.status === "lost" ? (
-        <div className="mt-1 text-[11px] text-amber-600">平台重启后跟丢了，程序可能仍在运行</div>
+        <div className="mt-1 text-[11px] text-[hsl(var(--swf-warning))]">平台重启后跟丢了，程序可能仍在运行</div>
       ) : null}
       <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]/60">
         <span>{formatStartedAt(task.started_at)}</span>
@@ -61,14 +61,14 @@ function TaskCard({
           onClick={onOpenLog}
           className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
         >
-          <FileText size={11} />
+          <FileText size={12} />
           日志
         </button>
         {STOPPABLE_STATUSES.has(task.status) ? (
           <button
             type="button"
             onClick={onStop}
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/35 px-2 text-[11px] text-rose-500 hover:bg-rose-500/10"
+            className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-[hsl(var(--swf-danger)/0.35)] px-2 text-[11px] text-[hsl(var(--swf-danger))] hover:bg-[hsl(var(--swf-danger-soft))]"
           >
             <Square size={10} />
             停止
@@ -80,7 +80,7 @@ function TaskCard({
             onClick={onDismiss}
             className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
           >
-            <EyeOff size={11} />
+            <EyeOff size={12} />
             隐藏
           </button>
         ) : null}
@@ -175,7 +175,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           role="presentation"
           tabIndex={-1}
         >
-          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl">
+          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
             <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
@@ -227,7 +227,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           ) : attentionCount > 0 ? (
             <span
               data-attention-dot="true"
-              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500"
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[hsl(var(--swf-warning))]"
             />
           ) : null}
         </button>
@@ -235,7 +235,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           // before 那层透明桥接盖住浮层和按钮之间 mb-2 的空隙：没有它，鼠标从按钮
           // 移向浮层会先穿过一段"两者都不在"的空白，onMouseLeave 立刻收起浮层，
           // 里面的日志/停止按钮根本点不到。
-          <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-xl before:absolute before:inset-x-0 before:top-full before:h-2 before:content-['']">
+          <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] before:absolute before:inset-x-0 before:top-full before:h-2 before:content-['']">
             <div className="max-h-72 space-y-2 overflow-y-auto">
               {activeTasks.map((task) => (
                 <TaskCard
@@ -261,7 +261,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
                     className="flex w-full items-center gap-1 px-1 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
                   >
                     <ChevronDown
-                      size={11}
+                      size={12}
                       className={cn("transition-transform", historyOpen ? "" : "-rotate-90")}
                     />
                     历史后台任务（{historyTasks.length}）

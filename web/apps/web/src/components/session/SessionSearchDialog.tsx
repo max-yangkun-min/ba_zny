@@ -105,13 +105,13 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
             onClick={() => goTo("/chat")}
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
           >
-            <MessageSquarePlus size={17} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <MessageSquarePlus size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
             新建对话
           </button>
 
           {isPending ? (
             <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
               搜索中…
             </div>
           ) : isError ? (
@@ -155,7 +155,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
                               <HighlightedText
                                 text={session.match.snippet.text}
                                 query={trimmedQuery}
-                                highlightClassName="rounded-sm bg-yellow-200/70 px-0.5 text-[hsl(var(--foreground))] dark:bg-yellow-400/40"
+                                highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 text-[hsl(var(--foreground))]"
                               />
                             </span>
                           ) : null}

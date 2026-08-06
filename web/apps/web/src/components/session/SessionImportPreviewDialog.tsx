@@ -37,7 +37,7 @@ export function ImportPreviewDialog({
       }}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -107,7 +107,7 @@ export function ImportPreviewDialog({
                     className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3 py-2.5"
                   >
                     <div className="flex items-center gap-2">
-                      <Wrench size={12} className="shrink-0 text-blue-400" />
+                      <Wrench size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                       <span className="text-xs font-medium text-[hsl(var(--foreground))]">{skill.name}</span>
                       <span className="ml-auto font-mono text-[10px] text-[hsl(var(--muted-foreground))]">{skill.path}</span>
                     </div>
@@ -131,7 +131,7 @@ export function ImportPreviewDialog({
             <div className="space-y-3">
               <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-4 py-3">
                 <div className="flex items-center gap-2">
-                  <Layout size={14} className="shrink-0 text-amber-400" />
+                  <Layout size={14} className="shrink-0 text-[hsl(var(--swf-warning))]" />
                   <span className="text-sm font-semibold text-[hsl(var(--foreground))]">
                     {preview.scenario.scenario?.name || "未命名场景"}
                   </span>
@@ -155,7 +155,7 @@ export function ImportPreviewDialog({
                     {preview.scenario.skills.map((s) => (
                       <span
                         key={s}
-                        className="inline-block rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[10px] text-blue-300"
+                        className="inline-block rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]"
                       >
                         {s}
                       </span>

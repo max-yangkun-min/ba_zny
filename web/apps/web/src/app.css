@@ -1,5 +1,7 @@
 @import url("/fonts/fonts.css");
 @import "tailwindcss";
+/* 全站设计令牌的唯一来源，SDK 侧的 src/agent/style.css 也 import 同一份。 */
+@import "./design-tokens.css";
 @plugin "@tailwindcss/typography";
 @source "./agent";
 
@@ -12,194 +14,6 @@
   summary {
     cursor: pointer;
   }
-}
-
-:root {
-  /* 正文/次要文字取自原型（#21252b / #8a90a0）：正文近黑微冷调，次要明显更浅。
-     原先是 27% / 40%，只差 13 个点，主次几乎同灰、整屏发虚；拉开到 15% / 58% 才有层次。 */
-  --background: 0 0% 100%;
-  --foreground: 215 13% 15%;
-  --card: 0 0% 100%;
-  --card-foreground: 215 13% 15%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 215 13% 15%;
-  --primary: 223 100% 54%;
-  --primary-foreground: 0 0% 100%;
-  /* 身份标识色。头像和 Logo 表达的是"这是谁"，不是界面语义，所以不跟随
-     软件工厂作用域一起变灰——那边把 --primary 覆盖成了近黑。故意不放进
-     [data-surface="factory"] 的覆盖清单里。 */
-  --brand: 223 100% 54%;
-  --brand-foreground: 0 0% 100%;
-  --secondary: 220 100% 96%;
-  --secondary-foreground: 220 40% 30%;
-  --muted: 220 40% 95%;
-  --muted-foreground: 220 9% 52%;
-  --accent: 220 100% 92%;
-  --accent-foreground: 215 13% 15%;
-  --destructive: 0 85% 45%;
-  --destructive-foreground: 0 0% 100%;
-  --border: 220 20% 90%;
-  --input: 220 20% 96%;
-  --ring: 223 100% 54%;
-  --radius: 0.4rem;
-  --sidebar: 220 20% 97%;
-  --sidebar-foreground: 215 13% 15%;
-
-  --sidebar-bg: 220 20% 97%;
-  --sidebar-border: 220 20% 90%;
-  --sidebar-item-hover: 220 20% 93%;
-  --sidebar-item-active: 220 20% 90%;
-
-  /* Message bubble colors（原型：底 #f2f3f5 / 字 #21252b）。 */
-  --user-msg-bg: 220 16% 97%;
-  --user-msg-fg: 215 13% 15%;
-  --user-msg-border: 220 16% 91%;
-
-  /* Header */
-  --header-bg: 0 0% 100%;
-
-  /* --- 通用语义与交互令牌（见仓库根 SWF_DESIGN.md）------------------
-     软件工厂在 [data-surface="factory"] 里覆盖其中的中性项；这里是全局默认值，
-     保证共用组件（例如嵌进普通聊天右侧面板的 app-dev 看板）在工厂作用域外
-     也能拿到值——否则 hsl(var(--swf-*)) 整条声明失效，状态标签会安静地失色。 */
-  --swf-border-strong: 220 15% 82%;
-  --swf-surface-active: 220 20% 92%;
-  --swf-disabled-foreground: 220 10% 68%;
-  --swf-primary-hover: 223 100% 47%;
-  --swf-fill-light: 45 8% 20% / 0.04;
-  --swf-fill-main: 45 8% 20% / 0.06;
-  --swf-fill-dark: 45 8% 20% / 0.08;
-  --swf-line-light: 0 0% 0% / 0.04;
-  --swf-line-main: 0 0% 0% / 0.06;
-  --swf-line-dark: 0 0% 0% / 0.14;
-  --swf-link: 208 100% 47%;
-  --swf-link-text: 208 100% 35%;
-  --swf-link-soft: 208 100% 47% / 0.08;
-  --swf-selection: 215 82% 85%;
-  --swf-radius-nav: 10px;
-  --swf-success: 129 67% 28%;
-  --swf-success-soft: 129 67% 28% / 0.1;
-  --swf-warning: 41 99% 27%;
-  --swf-warning-soft: 41 99% 27% / 0.12;
-  --swf-danger: 358 68% 46%;
-  --swf-danger-soft: 358 68% 50% / 0.1;
-  /* 实心语义底上的前景色。浅色主题下 success / warning / danger 都是深色底
-     （配白字 5.65~5.74:1，配深字只有 3.0），所以统一用白。 */
-  --swf-on-semantic: 0 0% 100%;
-  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.08), 0 1px 2px hsl(0 0% 0% / 0.04);
-  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.05);
-}
-
-[data-theme="dark"] {
-  --background: 222 22% 5%;
-  --foreground: 210 18% 88%;
-  --card: 222 20% 8%;
-  --card-foreground: 210 18% 88%;
-  --popover: 222 18% 10%;
-  --popover-foreground: 210 18% 88%;
-  --primary: 38 88% 60%;
-  --primary-foreground: 222 22% 6%;
-  --secondary: 222 16% 12%;
-  --secondary-foreground: 210 18% 75%;
-  --muted: 222 16% 11%;
-  --muted-foreground: 220 8% 68%;
-  --accent: 222 16% 13%;
-  --accent-foreground: 210 18% 88%;
-  --destructive: 0 65% 48%;
-  --destructive-foreground: 210 18% 95%;
-  --border: 222 12% 17%;
-  --input: 222 12% 13%;
-  --ring: 38 88% 60%;
-  --radius: 0.4rem;
-  --sidebar: 222 20% 8%;
-  --sidebar-foreground: 210 18% 88%;
-
-  --sidebar-bg: 222 20% 8%;
-  --sidebar-border: 222 12% 14%;
-  --sidebar-item-hover: 222 16% 13%;
-  --sidebar-item-active: 222 16% 15%;
-
-  /* Message bubble colors */
-  --user-msg-bg: 38 22% 12%;
-  --user-msg-fg: 38 65% 80%;
-  --user-msg-border: 38 30% 19%;
-
-  /* Header */
-  --header-bg: 0 0% 0%;
-
-  /* 通用语义与交互令牌的深色默认值（同上，供工厂作用域外的共用组件使用）。 */
-  --swf-border-strong: 222 12% 26%;
-  --swf-surface-active: 222 16% 18%;
-  --swf-disabled-foreground: 220 8% 45%;
-  --swf-primary-hover: 38 88% 54%;
-  --swf-fill-light: 0 0% 100% / 0.04;
-  --swf-fill-main: 0 0% 100% / 0.06;
-  --swf-fill-dark: 0 0% 100% / 0.08;
-  --swf-line-light: 0 0% 100% / 0.03;
-  --swf-line-main: 0 0% 100% / 0.06;
-  --swf-line-dark: 0 0% 100% / 0.12;
-  --swf-link: 208 99% 55%;
-  --swf-link-text: 208 76% 59%;
-  --swf-link-soft: 208 99% 55% / 0.12;
-  --swf-selection: 215 26% 52%;
-  --swf-success: 95 55% 52%;
-  --swf-success-soft: 95 55% 52% / 0.14;
-  --swf-warning: 41 100% 61%;
-  --swf-warning-soft: 41 100% 61% / 0.14;
-  --swf-danger: 0 80% 70%;
-  --swf-danger-soft: 0 80% 70% / 0.14;
-  --swf-on-semantic: 0 0% 10%;
-  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.45), 0 1px 2px hsl(0 0% 0% / 0.3);
-  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.3);
-}
-
-[data-theme="light"] {
-  /* 与 :root 亮色保持一致（正文 #21252b / 次要 #8a90a0 一档）。 */
-  --background: 0 0% 100%;
-  --foreground: 215 13% 15%;
-  --card: 0 0% 100%;
-  --card-foreground: 215 13% 15%;
-  --primary: 223 100% 54%;
-  --primary-foreground: 0 0% 100%;
-  --secondary: 220 100% 96%;
-  --secondary-foreground: 220 40% 30%;
-  --muted: 220 40% 95%;
-  --muted-foreground: 220 9% 52%;
-  --accent: 220 100% 92%;
-  --accent-foreground: 215 13% 15%;
-  --destructive: 0 85% 45%;
-  --destructive-foreground: 0 0% 100%;
-  --border: 220 20% 90%;
-  --input: 220 20% 96%;
-  --ring: 223 100% 54%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 215 13% 15%;
-  --sidebar: 220 20% 97%;
-  --sidebar-foreground: 215 13% 15%;
-  --sidebar-bg: 220 20% 97%;
-  --sidebar-border: 220 20% 90%;
-  --sidebar-item-hover: 220 20% 93%;
-  --sidebar-item-active: 220 20% 90%;
-  --user-msg-bg: 220 16% 97%;
-  --user-msg-fg: 215 13% 15%;
-  --user-msg-border: 220 16% 91%;
-  --header-bg: 0 0% 100%;
-}
-
-[data-theme="light"] * {
-  scrollbar-color: hsl(220 8% 72% / 0.6) hsl(220 14% 92% / 0.3);
-}
-
-[data-theme="light"] ::-webkit-scrollbar-track {
-  background: hsl(220 14% 92% / 0.3);
-}
-
-[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: hsl(220 8% 72% / 0.6);
-}
-
-[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: hsl(220 8% 58% / 0.8);
 }
 
 [data-theme="light"] .prose-invert {
@@ -404,16 +218,6 @@
 }
 [data-theme="light"] .text-zinc-700 {
   color: hsl(var(--border));
-}
-
-/* --- selection colors for light theme --------------------------- */
-[data-theme="light"] ::selection {
-  background: hsl(214 80% 80% / 0.6);
-  color: hsl(0 0% 10%);
-}
-[data-theme="light"] ::-moz-selection {
-  background: hsl(214 80% 80% / 0.6);
-  color: hsl(0 0% 10%);
 }
 
 /* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
@@ -744,90 +548,26 @@
 [data-theme="dark"] .ring-slate-200 {
   --tw-ring-color: hsl(var(--border));
 }
+/* Studio 的强调色历史上是一支独立的紫色渐变。全站统一到中性体系后，这里让它
+   直接指向全局主色——渐变两端取同一个值，等于纯色，调用方一行都不用改。 */
 .studio {
-  --studio-primary: 265 70% 55%;
-  --studio-primary-hover: 265 70% 50%;
-  --studio-primary-fg: 0 0% 100%;
-  --studio-accent: 265 30% 15%;
-  --studio-accent-fg: 265 60% 80%;
-  --studio-cta-from: 278 82% 63%;
-  --studio-cta-to: 260 78% 56%;
+  --studio-primary: var(--primary);
+  --studio-primary-hover: var(--swf-primary-hover);
+  --studio-primary-fg: var(--primary-foreground);
+  --studio-accent: var(--accent);
+  --studio-accent-fg: var(--accent-foreground);
+  --studio-cta-from: var(--primary);
+  --studio-cta-to: var(--primary);
 }
 
-[data-theme="light"] .studio {
-  --studio-primary: 258 78% 52%;
-  --studio-primary-hover: 258 78% 47%;
-  --studio-primary-fg: 0 0% 100%;
-  --studio-accent: 263 88% 95%;
-  --studio-accent-fg: 263 38% 38%;
-  --studio-cta-from: 266 84% 59%;
-  --studio-cta-to: 247 76% 61%;
-}
-
-/* Register CSS variables as Tailwind theme values (v4)
-   so classes like bg-background, text-muted-foreground work
-   in streamdown, ai-elements, and other third-party components */
-@theme inline {
-  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，西文用它；
-     中文优先用系统原生字体（Windows 雅黑 / macOS 苹方，带平台级 hinting，小字号更清晰），
-     系统缺失时再回退到本地 Noto Sans SC（离线兜底）。 */
-  --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, monospace;
-
-  /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
-     （该项目 text-sm 主导 = 14px）。blade-agent 原本大量使用 text-xs，
-     对财务/法务/产品经理等非技术用户偏小。
-     xs: 12→14 / sm: 14→16 / base: 16→18 / lg: 18→20。text-xl 及以上保留 Tailwind 默认。 */
-  --text-xs: 0.875rem;
-  --text-xs--line-height: 1.25rem;
-  --text-sm: 1rem;
-  --text-sm--line-height: 1.5rem;
-  --text-base: 1.125rem;
-  --text-base--line-height: 1.75rem;
-  --text-lg: 1.25rem;
-  --text-lg--line-height: 1.875rem;
-
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
-  --color-card: hsl(var(--card));
-  --color-card-foreground: hsl(var(--card-foreground));
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
-  --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-ring: hsl(var(--ring));
-  --color-sidebar: hsl(var(--sidebar));
-  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
-  --color-sidebar-bg: hsl(var(--sidebar-bg));
-  --color-sidebar-border: hsl(var(--sidebar-border));
-  --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
-  --color-sidebar-item-active: hsl(var(--sidebar-item-active));
-  --color-header-bg: hsl(var(--header-bg));
-  --radius-sm: calc(var(--radius) - 0.125rem);
-  --radius-md: var(--radius);
-  --radius-lg: calc(var(--radius) + 0.125rem);
-  --radius-xl: calc(var(--radius) + 0.25rem);
-}
 
 * {
   border-color: hsl(var(--border));
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: hsl(220 8% 72% / 0.6) hsl(220 14% 92% / 0.3);
-}
-
-[data-theme="dark"] * {
-  scrollbar-color: hsl(222 12% 28% / 0.6) hsl(222 12% 10% / 0.3);
+  /* 滑块用正文色的半透明版：浅色下是暖黑、深色下是浅灰，一条规则两个主题都成立。
+     滑轨透明，避免在四层背景上各出现一条颜色对不上的槽。 */
+  scrollbar-color: hsl(var(--foreground) / 0.2) transparent;
 }
 
 body {
@@ -850,24 +590,13 @@ select:not(:disabled) {
   cursor: pointer;
 }
 
+/* 文本选中高亮。只设底色不设文字色，让正文保持自己的颜色。 */
 ::selection {
-  background: hsl(214 80% 80% / 0.6);
-  color: hsl(0 0% 10%);
+  background-color: hsl(var(--swf-selection));
 }
 
 ::-moz-selection {
-  background: hsl(214 80% 80% / 0.6);
-  color: hsl(0 0% 10%);
-}
-
-[data-theme="dark"] ::selection {
-  background: hsl(214 72% 34% / 0.9);
-  color: hsl(210 18% 96%);
-}
-
-[data-theme="dark"] ::-moz-selection {
-  background: hsl(214 72% 34% / 0.9);
-  color: hsl(210 18% 96%);
+  background-color: hsl(var(--swf-selection));
 }
 
 /* Custom scrollbar — always visible, semi-transparent */
@@ -924,7 +653,7 @@ select:not(:disabled) {
   scrollbar-color: transparent transparent;
 }
 .hover-scrollbar:hover {
-  scrollbar-color: hsl(220 8% 72% / 0.6) transparent;
+  scrollbar-color: hsl(var(--foreground) / 0.2) transparent;
 }
 .hover-scrollbar::-webkit-scrollbar-track {
   background: transparent !important;
@@ -933,39 +662,20 @@ select:not(:disabled) {
   background: transparent !important;
 }
 .hover-scrollbar:hover::-webkit-scrollbar-thumb {
-  background: hsl(220 8% 72% / 0.6) !important;
-}
-[data-theme="dark"] .hover-scrollbar:hover {
-  scrollbar-color: hsl(222 12% 28% / 0.6) transparent;
-}
-[data-theme="dark"] .hover-scrollbar:hover::-webkit-scrollbar-thumb {
-  background: hsl(222 12% 28% / 0.6) !important;
+  background: hsl(var(--foreground) / 0.2) !important;
 }
 
 ::-webkit-scrollbar-track {
-  background: hsl(220 14% 92% / 0.3);
-  border-radius: 3px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: hsl(220 8% 72% / 0.6);
+  background: hsl(var(--foreground) / 0.2);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(220 8% 58% / 0.8);
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-track {
-  background: hsl(222 12% 10% / 0.3);
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-thumb {
-  background: hsl(222 12% 28% / 0.6);
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
-  background: hsl(222 12% 40% / 0.8);
+  background: hsl(var(--foreground) / 0.32);
 }
 
 /* Plan tree node entrance */
@@ -1575,206 +1285,6 @@ select:not(:disabled) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-/* ============================================================
-   软件工厂作用域令牌（见仓库根 SWF_DESIGN.md）
-
-   全局 data-theme 继续决定明暗，这里只在软件工厂作用域内把中性色
-   替换成黑白体系，智能助手与 Studio 不受影响。
-   @theme inline 里的色板是 hsl(var(--x)) 运行时引用，所以覆盖变量
-   就能让 bg-background / text-foreground 这些工具类自动跟着变。
-
-   .swf-surface 供 Portal 弹层手动挂载：Popover / DropdownMenu /
-   Select / Tooltip / Toaster 都渲染到 body 下，拿不到 [data-surface]。
-   ============================================================ */
-
-[data-surface="factory"],
-.swf-surface {
-  /* 背景四层：侧栏 → 页面底 → 卡片 → 浮层。
-     侧栏比页面底更深是浅色下的关系，深色里反过来（见下面深色段）——
-     不变的是"侧栏永远比主区更靠前"，不是固定的明暗方向。 */
-  --background: 60 7% 97%;
-  --card: 0 0% 98%;
-  --popover: 0 0% 100%;
-  --muted: 60 3% 94%;
-  --input: 0 0% 100%;
-
-  /* 文字四级 */
-  --foreground: 43 7% 19%;
-  --card-foreground: 43 7% 19%;
-  --popover-foreground: 43 7% 19%;
-  --secondary: 60 3% 94%;
-  --secondary-foreground: 60 2% 36%;
-  /* Manus 原值是 #858481，在页面底上只有 3.52:1、侧栏底上 3.28:1。这里调深到
-     #6b6a66（5.12:1）——面向财务法务这类长时间读文字的用户，三级文字承载
-     时间、路径、计数，看不清是功能问题不是观感问题。 */
-  --muted-foreground: 45 2% 41%;
-  --swf-disabled-foreground: 60 1% 72%;
-
-  /* 边框两档（实色版，供既有 border-border / border-[hsl(var(--swf-border-strong))] 用）。
-     取值是下面 --swf-line-* 半透明值合成到页面底之后的实色。 */
-  --border: 60 2% 91%;
-  --swf-border-strong: 60 1% 84%;
-
-  /* 交互面（实色版，同上） */
-  --accent: 60 3% 94%;
-  --accent-foreground: 43 7% 19%;
-  --swf-surface-active: 60 5% 93%;
-
-  /* 半透明填充与描边。同一组值叠在侧栏、页面底、卡片、浮层上都能保持相同
-     的层次差，这是 Manus 分层的实现方式——新写的悬停、选中、分隔线一律用
-     这一组，不要用上面的实色版。
-     实色版之所以还留着：聊天视图里有大量 hsl(var(--border)/0.5) 这类 alpha
-     修饰，而聊天视图会嵌进工厂作用域。令牌自身带 alpha 会拼成
-     hsl(0 0% 0% / 0.06 / 0.5)，语法错误后整条声明失效，边框会安静地消失。
-     所以 --border / --accent 这些被 /alpha 修饰过的令牌必须保持无 alpha。 */
-  --swf-fill-light: 45 8% 20% / 0.04;
-  --swf-fill-main: 45 8% 20% / 0.06;
-  --swf-fill-dark: 45 8% 20% / 0.08;
-  --swf-line-light: 0 0% 0% / 0.04;
-  --swf-line-main: 0 0% 0% / 0.06;
-  --swf-line-dark: 0 0% 0% / 0.14;
-
-  /* 蓝色是唯一的非语义色相，只给链接和文本选中，不作强调色、不作主色。
-     --swf-link 和 --swf-link-text 分开是照搬 Manus：亮蓝当文字只有 3.64:1，
-     所以它自己另有一支 --text-blue-dark 专门给文字用（6.01:1）。
-     图标、边框、进度条用 --swf-link，任何文字用 --swf-link-text。 */
-  --swf-link: 208 100% 47%;
-  --swf-link-text: 208 100% 35%;
-  --swf-link-soft: 208 100% 47% / 0.08;
-  --swf-selection: 215 82% 85%;
-
-  /* 主操作：浅色下近黑实心 */
-  --primary: 60 2% 10%;
-  --primary-foreground: 0 0% 100%;
-  --swf-primary-hover: 60 2% 16%;
-
-  --sidebar: 0 0% 94%;
-  --sidebar-bg: 0 0% 94%;
-  --sidebar-foreground: 43 7% 19%;
-  --sidebar-border: 60 2% 91%;
-  --sidebar-item-hover: 60 2% 91%;
-  --sidebar-item-active: 0 0% 90%;
-
-  --user-msg-bg: 60 3% 94%;
-  --user-msg-fg: 43 7% 19%;
-  --user-msg-border: 60 2% 91%;
-
-  --header-bg: 60 7% 97%;
-
-  /* 焦点环用前景色，不用彩色 */
-  --ring: 43 7% 19%;
-
-  /* 语义色：只用于状态，不作强调色。
-     比 Manus 原值深：它们要放在 8%~12% 的同色透明底上当文字用（状态标签、
-     提示条），合成之后底色很浅，直接用 Manus 原值只有 1.85~2.95:1。
-     调深后浅色标签是 4.65 / 4.60 / 4.61:1。 */
-  --swf-success: 129 67% 28%;
-  --swf-success-soft: 129 67% 28% / 0.1;
-  --swf-warning: 41 99% 27%;
-  --swf-warning-soft: 41 99% 27% / 0.12;
-  --swf-danger: 358 68% 46%;
-  --swf-danger-soft: 358 68% 50% / 0.1;
-  /* 实心语义底上的前景色。浅色下三种底都是深色（配白字 5.65~5.74:1，配深字
-     只有 3.0），统一用白。改语义色亮度时必须回头重算这一项，两者是联动的。 */
-  --swf-on-semantic: 0 0% 100%;
-  --destructive: 358 68% 46%;
-  --destructive-foreground: 0 0% 100%;
-
-  --radius: 0.5rem;
-  --swf-radius-sm: 6px;
-  --swf-radius-md: 8px;
-  --swf-radius-nav: 10px;
-  --swf-radius-lg: 12px;
-  --swf-radius-xl: 16px;
-
-  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.06), 0 1px 2px hsl(0 0% 0% / 0.04);
-  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.02);
-}
-
-[data-theme="dark"] [data-surface="factory"],
-[data-theme="dark"] .swf-surface {
-  --background: 0 0% 10%;
-  --card: 0 0% 11%;
-  --popover: 0 0% 14%;
-  --muted: 0 0% 11%;
-  --input: 0 0% 14%;
-
-  --foreground: 0 0% 85%;
-  --card-foreground: 0 0% 85%;
-  --popover-foreground: 0 0% 85%;
-  --secondary: 0 0% 14%;
-  --secondary-foreground: 0 0% 67%;
-  /* Manus 原值 #7f7f7f 是 4.35:1，略低于 AA；调到 #8a8a8a。 */
-  --muted-foreground: 0 0% 54%;
-  --swf-disabled-foreground: 0 0% 37%;
-
-  --border: 0 0% 15%;
-  --swf-border-strong: 0 0% 21%;
-
-  --accent: 0 0% 14%;
-  --accent-foreground: 0 0% 85%;
-  --swf-surface-active: 0 0% 16%;
-
-  --swf-fill-light: 0 0% 100% / 0.04;
-  --swf-fill-main: 0 0% 100% / 0.06;
-  --swf-fill-dark: 0 0% 100% / 0.08;
-  --swf-line-light: 0 0% 100% / 0.03;
-  --swf-line-main: 0 0% 100% / 0.06;
-  --swf-line-dark: 0 0% 100% / 0.12;
-
-  --swf-link: 208 99% 55%;
-  --swf-link-text: 208 76% 59%;
-  --swf-link-soft: 208 99% 55% / 0.12;
-  --swf-selection: 215 26% 52%;
-
-  /* 主操作：深色下近白实心，与浅色反转 */
-  --primary: 0 0% 95%;
-  --primary-foreground: 0 0% 10%;
-  --swf-primary-hover: 0 0% 88%;
-
-  /* 深色下侧栏比页面底更浅——与浅色相反，但"侧栏更靠前"的关系不变 */
-  --sidebar: 0 0% 12%;
-  --sidebar-bg: 0 0% 12%;
-  --sidebar-foreground: 0 0% 85%;
-  --sidebar-border: 0 0% 15%;
-  --sidebar-item-hover: 0 0% 16%;
-  --sidebar-item-active: 0 0% 18%;
-
-  --user-msg-bg: 0 0% 14%;
-  --user-msg-fg: 0 0% 85%;
-  --user-msg-border: 0 0% 18%;
-
-  --header-bg: 0 0% 10%;
-  --ring: 0 0% 85%;
-
-  /* 深色下 Manus 原值本身就够（4.17~8.15:1），这里再提亮一档到 5.05~7.84:1。 */
-  --swf-success: 95 55% 52%;
-  --swf-success-soft: 95 55% 52% / 0.14;
-  --swf-warning: 41 100% 61%;
-  --swf-warning-soft: 41 100% 61% / 0.14;
-  --swf-danger: 0 80% 70%;
-  --swf-danger-soft: 0 80% 70% / 0.14;
-  /* 深色下三种语义底都偏亮（配深字 6.23~10.65:1），统一用深字。 */
-  --swf-on-semantic: 0 0% 10%;
-  --destructive: 0 80% 70%;
-  --destructive-foreground: 0 0% 10%;
-
-  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.28), 0 1px 2px hsl(0 0% 0% / 0.16);
-  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.08);
-}
-
-/* 兜底：作用域内禁用悬停位移，避免漏改的地方还在跳 */
-[data-surface="factory"] .hover\:-translate-y-0\.5:hover,
-[data-surface="factory"] .hover\:-translate-y-\[3px\]:hover {
-  transform: none;
-}
-
-/* 文本选中高亮。只设底色不设文字色，让正文保持自己的颜色。 */
-[data-surface="factory"] ::selection,
-.swf-surface ::selection {
-  background-color: hsl(var(--swf-selection));
 }
 
 /* 软件工厂主标题的衬线。**只给主标题一个元素用**，全产品不应有第二处。

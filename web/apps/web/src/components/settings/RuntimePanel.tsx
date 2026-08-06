@@ -282,8 +282,8 @@ function DaemonCard({
             </span>
           ) : null}
           {instance.online ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-600">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-green-500" />
+            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
               在线
             </span>
           ) : (
@@ -361,8 +361,8 @@ function RuntimeCard({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-[hsl(var(--foreground))]">{name}</span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-600">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-green-500" />
+          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
             默认
           </span>
         </div>

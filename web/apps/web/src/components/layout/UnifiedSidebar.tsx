@@ -211,7 +211,7 @@ export function UnifiedSidebar({
             <PanelLeft size={16} aria-hidden="true" />
           </button>
           <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
-            <MessageSquarePlus size={17} aria-hidden="true" />
+            <MessageSquarePlus size={18} aria-hidden="true" />
           </Link>
           <button
             type="button"
@@ -256,7 +256,7 @@ export function UnifiedSidebar({
               aria-label="历史会话"
               aria-expanded={historyOpen}
             >
-              <ListTodo size={17} aria-hidden="true" />
+              <ListTodo size={18} aria-hidden="true" />
             </button>
           </PopoverAnchor>
           <PopoverContent
@@ -271,7 +271,7 @@ export function UnifiedSidebar({
             <div className="min-h-0 overflow-y-auto p-2">
               {isPending ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-sm text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={15} className="animate-spin" />
+                  <Loader2 size={16} className="animate-spin" />
                   正在加载会话…
                 </div>
               ) : isError ? (
@@ -287,7 +287,7 @@ export function UnifiedSidebar({
                   {groupedSessions.map((group) => (
                     <div key={group.key}>
                       <div className="flex items-center gap-1 px-2 pb-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
-                        {group.key === "pinned" ? <Pin size={11} aria-hidden="true" /> : null}
+                        {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
                         {group.label}
                       </div>
                       <div className="space-y-0.5">
@@ -397,7 +397,7 @@ export function UnifiedSidebar({
           <Code2 size={18} aria-hidden="true" />
           <span>软件工厂</span>
           {onlineAppCount > 0 ? (
-            <span className="ml-auto rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-600 ring-1 ring-emerald-500/20">
+            <span className="ml-auto rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
               {onlineAppCount} 个在线
             </span>
           ) : null}
@@ -449,7 +449,7 @@ export function UnifiedSidebar({
                         SIDEBAR_SECONDARY_TEXT_CLASS,
                       )}
                     >
-                      {group.key === "pinned" ? <Pin size={11} aria-hidden="true" /> : null}
+                      {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
                       {group.label}
                     </div>
                     <div className="space-y-0.5">

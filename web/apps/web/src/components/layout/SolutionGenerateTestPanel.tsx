@@ -239,7 +239,7 @@ export function SkillTestPanel({
     return (
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex min-h-14 items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 text-violet-400">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]">
             <FlaskConical size={16} />
           </div>
           <div className="min-w-0 flex-1">
@@ -252,7 +252,7 @@ export function SkillTestPanel({
             type="button"
             onClick={handleStartNewConversation}
             disabled={isLoading}
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-violet-500 px-3 text-xs font-medium text-white transition-colors hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             {isLoading ? <Loader2 size={12} className="animate-spin" /> : <FlaskConical size={12} />}
             开启新对话
@@ -274,11 +274,11 @@ export function SkillTestPanel({
             aria-label="全屏显示"
             title="全屏显示"
           >
-            <Maximize2 size={13} />
+            <Maximize2 size={14} />
           </button>
         </div>
         {error && (
-          <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+          <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
             <AlertCircle size={14} className="mt-0.5 shrink-0" />
             <span className="leading-relaxed">{error}</span>
           </div>
@@ -296,14 +296,14 @@ export function SkillTestPanel({
       <section
         className={`rounded-xl border p-4 transition-colors ${
           isInTestMode
-            ? "border-violet-500/30 bg-violet-500/5"
+            ? "border-[hsl(var(--border))] bg-[hsl(var(--muted))]"
             : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
         }`}
       >
         <div className="flex items-center gap-3">
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-              isInTestMode ? "bg-violet-500/20 text-violet-400" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+              isInTestMode ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
             }`}
           >
             <FlaskConical size={18} />
@@ -316,7 +316,7 @@ export function SkillTestPanel({
           </div>
           <div
             className={`flex h-6 shrink-0 items-center gap-1 rounded-full px-2 ${
-              isInTestMode ? "bg-violet-500/15 text-violet-400" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+              isInTestMode ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
             }`}
           >
             <span className="text-[10px] font-medium">
@@ -329,7 +329,7 @@ export function SkillTestPanel({
         {isMultiRole && selectedRole && (
           <div className="mt-3 flex items-center gap-2 border-t border-[hsl(var(--border))]/60 pt-3 text-xs">
             <span className="text-[hsl(var(--muted-foreground))]">当前测试角色</span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 font-medium text-violet-300">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 font-medium text-[hsl(var(--muted-foreground))]">
               <User size={10} />
               {selectedRole.name || selectedRole.id}
             </span>
@@ -359,7 +359,7 @@ export function SkillTestPanel({
                   key={role.id}
                   className={`overflow-hidden rounded-lg border transition-colors ${
                     isSelected
-                      ? "border-violet-500 bg-violet-500/10"
+                      ? "border-[hsl(var(--border))] bg-[hsl(var(--muted))]"
                       : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring))]/40"
                   }`}
                 >
@@ -390,13 +390,13 @@ export function SkillTestPanel({
                         {role.name || role.id}
                       </span>
                       {(role.skill_count ?? 0) > 0 && (
-                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-400">
-                          <BookOpen size={9} />
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[hsl(var(--swf-warning-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-warning))]">
+                          <BookOpen size={10} />
                           {role.skill_count}
                         </span>
                       )}
                       {isSelected && (
-                        <CheckCircle2 size={12} className="shrink-0 text-violet-400" />
+                        <CheckCircle2 size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                       )}
                       <ChevronDown
                         size={12}
@@ -420,7 +420,7 @@ export function SkillTestPanel({
           type="button"
           onClick={handleStartNewConversation}
           disabled={isLoading || !resolveEffectiveRoleId()}
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-violet-500 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
         >
           {isLoading ? (
             <Loader2 size={14} className="animate-spin" />
@@ -448,7 +448,7 @@ export function SkillTestPanel({
 
       {/* 错误提示 */}
       {error && (
-        <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+        <div className="flex items-start gap-2 rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
           <span className="leading-relaxed">{error}</span>
         </div>
@@ -461,19 +461,19 @@ export function SkillTestPanel({
         </h4>
         <ul className="space-y-1.5 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
           <li className="flex items-start gap-2">
-            <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
+            <ChevronRight size={12} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
             <span>选择/更换角色后点「开启新对话」生效</span>
           </li>
           <li className="flex items-start gap-2">
-            <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
+            <ChevronRight size={12} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
             <span>左侧和中间保持编辑会话，测试对话只在右侧预览中运行</span>
           </li>
           <li className="flex items-start gap-2">
-            <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
+            <ChevronRight size={12} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
             <span>点击「刷新 UI」会重新构建并刷新预览界面，不清空测试对话</span>
           </li>
           <li className="flex items-start gap-2">
-            <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
+            <ChevronRight size={12} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
             <span>需要全新测试上下文时，再次点击「开启新对话」</span>
           </li>
         </ul>
@@ -504,7 +504,7 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
       </div>
 
       {/* 描述 */}
-      <Section icon={<FileText size={11} />} title="职责描述">
+      <Section icon={<FileText size={12} />} title="职责描述">
         {description ? (
           <p className="text-[11px] leading-relaxed text-[hsl(var(--foreground))]/85">
             {description}
@@ -515,11 +515,11 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
       </Section>
 
       {/* 提示词摘要 */}
-      <Section icon={<MessageSquare size={11} />} title="角色提示词">
+      <Section icon={<MessageSquare size={12} />} title="角色提示词">
         {role.has_prompt ? (
           <>
             <div className="mb-1 flex items-center gap-1.5">
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-400">
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-success))]">
                 <CheckCircle2 size={8} />
                 已配置
               </span>
@@ -534,8 +534,8 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
             )}
           </>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-400">
-            <AlertCircle size={9} />
+          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-warning-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
+            <AlertCircle size={10} />
             尚未配置角色提示词
           </span>
         )}
@@ -543,11 +543,11 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
 
       {/* 关联技能 */}
       {(localSkills.length > 0 || importedSkills.length > 0) && (
-        <Section icon={<BookOpen size={11} />} title="关联技能">
+        <Section icon={<BookOpen size={12} />} title="关联技能">
           <div className="space-y-2">
             {localSkills.length > 0 && (
               <SkillCardGroup
-                icon={<BookOpen size={11} className="text-amber-400" />}
+                icon={<BookOpen size={12} className="text-[hsl(var(--swf-warning))]" />}
                 label="工作区"
                 skillIds={localSkills}
                 skillInfo={localInfo}
@@ -556,7 +556,7 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
             )}
             {importedSkills.length > 0 && (
               <SkillCardGroup
-                icon={<Download size={11} className="text-violet-400" />}
+                icon={<Download size={12} className="text-[hsl(var(--muted-foreground))]" />}
                 label="BladeHub"
                 skillIds={importedSkills}
                 skillInfo={importedInfo}
@@ -569,7 +569,7 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
 
       {/* 初始消息 */}
       {initialMessage && (
-        <Section icon={<MessageSquare size={11} />} title="初始消息">
+        <Section icon={<MessageSquare size={12} />} title="初始消息">
           <div className="rounded-md border border-[hsl(var(--border))]/50 bg-[hsl(var(--background))] p-2">
             <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[hsl(var(--foreground))]/80">
               {initialMessage}
@@ -617,9 +617,9 @@ function SkillCardGroup({
 }) {
   const groupCls =
     accent === "amber"
-      ? "border-amber-500/20 bg-amber-500/5"
-      : "border-violet-500/20 bg-violet-500/5"
-  const nameCls = accent === "amber" ? "text-amber-300" : "text-violet-300"
+      ? "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))]"
+      : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]"
+  const nameCls = accent === "amber" ? "text-[hsl(var(--swf-warning))]" : "text-[hsl(var(--muted-foreground))]"
   return (
     <div className={`rounded-md border p-2 ${groupCls}`}>
       <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium text-[hsl(var(--muted-foreground))]">

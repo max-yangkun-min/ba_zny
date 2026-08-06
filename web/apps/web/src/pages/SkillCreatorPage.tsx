@@ -373,7 +373,7 @@ export function SkillCreatorWorkspace({
           <button
             type="button"
             onClick={() => setLocation("/chat")}
-            className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600"
+            className="rounded px-4 py-2 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             Back to home
           </button>
@@ -587,7 +587,7 @@ function SkillCreatorLeftPanel({
         key: "tools" as const,
         icon: <Wrench size={14} />,
         label: "工具",
-        colorClass: "text-orange-500",
+        colorClass: "text-[hsl(var(--swf-warning))]",
         items: filterItems(sortItems(toolProviders.map(toResourceItem))),
         apiType: "tools",
       },
@@ -595,7 +595,7 @@ function SkillCreatorLeftPanel({
         key: "database" as const,
         icon: <Database size={14} />,
         label: "数据源",
-        colorClass: "text-blue-500",
+        colorClass: "text-[hsl(var(--muted-foreground))]",
         items: filterItems(sortItems(dataSources.map(toResourceItem))),
         apiType: "datasource",
       },
@@ -603,7 +603,7 @@ function SkillCreatorLeftPanel({
         key: "knowledge" as const,
         icon: <BookOpen size={14} />,
         label: "知识库",
-        colorClass: "text-green-500",
+        colorClass: "text-[hsl(var(--swf-success))]",
         items: filterItems(sortItems(knowledgeBases.map(toResourceItem))),
         apiType: "knowledge",
       },
@@ -611,7 +611,7 @@ function SkillCreatorLeftPanel({
         key: "agent" as const,
         icon: <Bot size={14} />,
         label: "智能体",
-        colorClass: "text-violet-500",
+        colorClass: "text-[hsl(var(--muted-foreground))]",
         items: filterItems(sortItems(agents.map(toResourceItem))),
         apiType: "agent",
       },
@@ -724,7 +724,7 @@ function SkillCreatorLeftPanel({
               </div>
             </div>
             {hasError ? (
-              <div className="px-3 pb-2 text-xs text-amber-300">
+              <div className="px-3 pb-2 text-xs text-[hsl(var(--swf-warning))]">
                 部分资源加载失败，请检查网络或后端代理配置
               </div>
             ) : null}
@@ -769,7 +769,7 @@ function ResourceCategory({
     if (value.startsWith("text-")) {
       return `bg-${value.slice(5)}`
     }
-    return "bg-slate-400"
+    return "bg-[hsl(var(--muted-foreground))]"
   }
 
   return (
@@ -802,12 +802,12 @@ function ResourceCategory({
                   key={item.id}
                   className={`group flex items-center gap-2 px-2 py-1 text-sm rounded transition-colors ${
                     isAdded
-                      ? "text-emerald-400 bg-emerald-500/10"
+                      ? "text-[hsl(var(--swf-success))] bg-[hsl(var(--swf-success-soft))]"
                       : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
                   }`}
                 >
                   {isAdded ? (
-                    <Check size={12} className="text-emerald-400 shrink-0" />
+                    <Check size={12} className="text-[hsl(var(--swf-success))] shrink-0" />
                   ) : (
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${resolveDotClass(colorClass)}`} />
                   )}
@@ -816,19 +816,19 @@ function ResourceCategory({
                     <button
                       type="button"
                       onClick={() => onRemoveClick(item)}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-500/20 transition-opacity"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[hsl(var(--swf-danger-soft))] transition-opacity"
                       title="从 SKILL 移除"
                     >
-                      <Minus size={14} className="text-red-400" />
+                      <Minus size={14} className="text-[hsl(var(--swf-danger))]" />
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onAddClick(item)}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-blue-500/20 transition-opacity"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[hsl(var(--muted))] transition-opacity"
                       title="交给智能体处理"
                     >
-                      <Plus size={14} className="text-blue-400" />
+                      <Plus size={14} className="text-[hsl(var(--muted-foreground))]" />
                     </button>
                   )}
                 </div>
@@ -882,7 +882,7 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
       onKeyDown={(e) => { if (e.key === "Escape") onClose() }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -918,8 +918,8 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
           {result && (
             <div className={`rounded-md px-3 py-2 text-sm ${
               result.success
-                ? "bg-emerald-500/10 text-emerald-400"
-                : "bg-red-500/10 text-red-400"
+                ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                : "bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]"
             }`}>
               {result.message}
             </div>
@@ -939,7 +939,7 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
             type="button"
             onClick={handlePublish}
             disabled={publishing || !org}
-            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             <Upload size={14} />
             {publishing ? "发布中..." : "确认发布"}

@@ -132,7 +132,7 @@ export function PlanVisualization({
                             hasError
                               ? "bg-[hsl(var(--destructive))]"
                               : isInterrupted
-                                ? "bg-orange-400"
+                                ? "bg-[hsl(var(--swf-warning))]"
                                 : "bg-[hsl(var(--primary))]",
                           )}
                         />
@@ -141,7 +141,7 @@ export function PlanVisualization({
                         <span
                           className={cn(
                             "h-1.5 w-1.5 rounded-full",
-                            hasError ? "bg-[hsl(var(--destructive))]" : "bg-orange-400",
+                            hasError ? "bg-[hsl(var(--destructive))]" : "bg-[hsl(var(--swf-warning))]",
                           )}
                         />
                       )}
@@ -159,7 +159,7 @@ export function PlanVisualization({
                 </span>
               )}
               {isInterrupted && (
-                <span className="rounded-full bg-orange-500/10 px-2.5 py-1 text-xs font-medium text-orange-300">
+                <span className="rounded-full bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--swf-warning))]">
                   已中断
                 </span>
               )}

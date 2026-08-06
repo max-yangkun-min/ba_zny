@@ -315,8 +315,8 @@ export function MemoriesPage() {
         </div>
 
         {memoryDisabled && (
-          <div className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
-            <p className="font-medium text-amber-600 dark:text-amber-300">记忆服务不可用</p>
+          <div className="mb-6 rounded-lg border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-4 py-3 text-sm">
+            <p className="font-medium text-[hsl(var(--swf-warning))]">记忆服务不可用</p>
             <p className="mt-1 text-muted-foreground">
               请联系管理员检查 mem0、Chroma 和 embedding 模型配置。
             </p>
@@ -337,7 +337,7 @@ export function MemoriesPage() {
                     setKeyword(e.target.value)
                     setPage(0)
                   }}
-                  className="w-full rounded-lg border border-border/80 bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground shadow-sm transition focus:border-ring focus:outline-none"
+                  className="w-full rounded-lg border border-border/80 bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-ring focus:outline-none"
                 />
               </div>
               <select
@@ -346,7 +346,7 @@ export function MemoriesPage() {
                   setTypeFilter(e.target.value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none"
+                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
                 <option value="">全部类型</option>
                 <option value="feedback">用户反馈</option>
@@ -358,7 +358,7 @@ export function MemoriesPage() {
                   setScopeFilter(e.target.value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none"
+                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
                 <option value="">全部归属</option>
                 <option value="user">我的记忆</option>
@@ -371,7 +371,7 @@ export function MemoriesPage() {
                   setSkillFilter(e.target.value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none"
+                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
                 <option value={SKILL_FILTER_ALL}>全部来源</option>
                 <option value={SKILL_FILTER_GENERAL}>通用记忆</option>
@@ -387,7 +387,7 @@ export function MemoriesPage() {
                   setStatusFilter(e.target.value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none"
+                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
                 <option value="">全部状态</option>
                 <option value="active">启用中</option>
@@ -397,7 +397,7 @@ export function MemoriesPage() {
 
             {/* Batch actions */}
             {selectedIds.size > 0 && (
-              <div className="mb-4 flex items-center gap-2 rounded-lg border border-border/80 bg-card px-4 py-2 shadow-sm">
+              <div className="mb-4 flex items-center gap-2 rounded-lg border border-border/80 bg-card px-4 py-2">
                 <span className="text-sm text-muted-foreground">已选 {selectedIds.size} 条</span>
                 <div className="ml-auto flex gap-2">
                   <button
@@ -420,7 +420,7 @@ export function MemoriesPage() {
                     type="button"
                     onClick={() => batchMutation.mutate({ action: "delete" })}
                     disabled={batchMutation.isPending}
-                    className="rounded-md bg-red-600/80 px-3 py-1 text-xs text-white transition hover:bg-red-500"
+                    className="rounded-md px-3 py-1 text-xs bg-[hsl(var(--swf-danger))] text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:opacity-90"
                   >
                     删除
                   </button>
@@ -459,7 +459,7 @@ export function MemoriesPage() {
                   return (
                     <article
                       key={mem.id}
-                      className={`group rounded-lg border border-border/80 bg-card px-4 py-4 text-sm shadow-sm transition hover:border-border hover:bg-muted/20 ${
+                      className={`group rounded-lg border border-border/80 bg-card px-4 py-4 text-sm transition hover:border-border hover:bg-muted/20 ${
                         mem.disabled ? "opacity-65" : ""
                       }`}
                     >
@@ -485,7 +485,7 @@ export function MemoriesPage() {
                                 className="w-full rounded-md border border-border bg-muted px-3 py-2 text-sm leading-6 text-foreground focus:border-ring focus:outline-none"
                               />
                               {editContentError && (
-                                <p className="text-xs text-red-400">{editContentError}</p>
+                                <p className="text-xs text-[hsl(var(--swf-danger))]">{editContentError}</p>
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 <select
@@ -513,7 +513,7 @@ export function MemoriesPage() {
                                     type="button"
                                     onClick={submitEdit}
                                     disabled={!!editContentError || updateMutation.isPending}
-                                    className="rounded-md p-1 text-emerald-400 transition hover:bg-emerald-400/10 disabled:opacity-40"
+                                    className="rounded-md p-1 text-[hsl(var(--swf-success))] transition hover:bg-[hsl(var(--swf-success-soft))] disabled:opacity-40"
                                     title={editContentError ?? "保存"}
                                   >
                                     <Check className="h-4 w-4" />
@@ -551,7 +551,7 @@ export function MemoriesPage() {
                             className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                               mem.disabled
                                 ? "bg-muted text-muted-foreground"
-                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                                : "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                             }`}
                           >
                             {mem.disabled ? "已停用" : "启用中"}
@@ -587,7 +587,7 @@ export function MemoriesPage() {
                               <button
                                 type="button"
                                 onClick={() => deleteMutation.mutate(mem.id)}
-                                className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-red-400"
+                                className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-[hsl(var(--swf-danger))]"
                                 title="删除"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />

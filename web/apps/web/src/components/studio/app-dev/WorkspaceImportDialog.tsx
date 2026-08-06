@@ -225,7 +225,7 @@ export function WorkspaceImportDialog({
         className="absolute inset-0"
         onClick={submitting ? undefined : onClose}
       />
-      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-[12px] border border-border bg-card p-6 shadow-2xl">
+      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-[12px] border border-border bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
         <button
           type="button"
           aria-label="关闭"

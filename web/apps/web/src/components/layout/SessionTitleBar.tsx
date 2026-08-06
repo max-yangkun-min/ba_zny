@@ -131,7 +131,7 @@ export function SessionTitleBar() {
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 sm:px-4">
       {activeSessionId && mode === "planning" && (
-        <span className="hidden h-6 shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 text-[11px] text-amber-600 dark:text-amber-300 sm:inline-flex">
+        <span className="hidden h-6 shrink-0 items-center gap-1 rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2 text-[11px] text-[hsl(var(--swf-warning))] sm:inline-flex">
           <Lightbulb size={12} />
           规划模式
         </span>

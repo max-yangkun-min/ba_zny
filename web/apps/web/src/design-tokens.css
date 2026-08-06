@@ -1,0 +1,249 @@
+/* ============================================================
+   全站设计令牌（见仓库根 DESIGN.md）
+
+   一套中性米黄 / 黑白体系，浅色深色各一份，全产品共用——没有第二套
+   作用域令牌。@theme inline 里的色板是 hsl(var(--x)) 运行时引用，
+   所以改这里就能让 bg-background / text-foreground 这些工具类跟着变。
+   ============================================================ */
+
+:root,
+[data-theme="light"] {
+  /* 背景四层：侧栏 → 页面底 → 卡片 → 浮层。
+     浅色下侧栏比页面底深，深色下反过来——不变的是"侧栏永远比主区更靠前"。 */
+  --background: 60 7% 97%;
+  --card: 0 0% 98%;
+  --popover: 0 0% 100%;
+  --muted: 60 3% 94%;
+  --input: 0 0% 100%;
+
+  /* 文字四级：正文 → 次要 → 三级 → 禁用 */
+  --foreground: 43 7% 19%;
+  --card-foreground: 43 7% 19%;
+  --popover-foreground: 43 7% 19%;
+  --secondary: 60 3% 94%;
+  --secondary-foreground: 60 2% 36%;
+  /* 参照原值是 #858481，在页面底上只有 3.52:1、侧栏底上 3.28:1。这里调深到
+     #6b6a66（5.12:1）——面向财务法务这类长时间读文字的用户，三级文字承载
+     时间、路径、计数，看不清是功能问题不是观感问题。 */
+  --muted-foreground: 45 2% 41%;
+  --swf-disabled-foreground: 60 1% 72%;
+
+  /* 主操作：浅色下近黑实心，一屏一个 */
+  --primary: 60 2% 10%;
+  --primary-foreground: 0 0% 100%;
+  --swf-primary-hover: 60 2% 16%;
+
+  /* 身份标识色。头像和 Logo 表达的是"这是谁"，不是界面语义，所以不跟着
+     --primary 变成近黑。这是全站唯一还带品牌色相的令牌。 */
+  --brand: 223 100% 54%;
+  --brand-foreground: 0 0% 100%;
+
+  /* 边框两档（实色版，供 border-border / --swf-border-strong 用）。
+     取值是下面 --swf-line-* 半透明值合成到页面底之后的实色。 */
+  --border: 60 2% 91%;
+  --swf-border-strong: 60 1% 84%;
+
+  /* 交互面（实色版，同上） */
+  --accent: 60 3% 94%;
+  --accent-foreground: 43 7% 19%;
+  --swf-surface-active: 60 5% 93%;
+
+  /* 半透明填充与描边。同一组值叠在侧栏、页面底、卡片、浮层上都能保持相同
+     的层次差——新写的悬停、选中、分隔线一律用这一组，不要用上面的实色版。
+     实色版之所以还留着：代码里有大量 hsl(var(--border)/0.5) 这类 alpha 修饰，
+     令牌自身带 alpha 会拼成 hsl(0 0% 0% / 0.06 / 0.5)，语法错误后整条声明
+     失效，边框会安静地消失。所以被 /alpha 修饰过的令牌必须保持无 alpha。 */
+  --swf-fill-light: 45 8% 20% / 0.04;
+  --swf-fill-main: 45 8% 20% / 0.06;
+  --swf-fill-dark: 45 8% 20% / 0.08;
+  --swf-line-light: 0 0% 0% / 0.04;
+  --swf-line-main: 0 0% 0% / 0.06;
+  --swf-line-dark: 0 0% 0% / 0.14;
+
+  /* 蓝色是唯一的非语义色相，只给链接和文本选中，不作强调色、不作主色。
+     --swf-link 和 --swf-link-text 分开：亮蓝当文字只有 3.64:1，
+     图标、边框、进度条用 --swf-link，任何文字用 --swf-link-text。 */
+  --swf-link: 208 100% 47%;
+  --swf-link-text: 208 100% 35%;
+  --swf-link-soft: 208 100% 47% / 0.08;
+  --swf-selection: 215 82% 85%;
+
+  --sidebar: 0 0% 94%;
+  --sidebar-bg: 0 0% 94%;
+  --sidebar-foreground: 43 7% 19%;
+  --sidebar-border: 60 2% 91%;
+  --sidebar-item-hover: 60 2% 91%;
+  --sidebar-item-active: 0 0% 90%;
+
+  --user-msg-bg: 60 3% 94%;
+  --user-msg-fg: 43 7% 19%;
+  --user-msg-border: 60 2% 91%;
+
+  --header-bg: 60 7% 97%;
+
+  /* 焦点环用前景色，不用彩色 */
+  --ring: 43 7% 19%;
+
+  /* 语义色：只用于状态，不作强调色。
+     它们要放在 8%~12% 的同色透明底上当文字用（状态标签、提示条），合成之后
+     底色很浅，所以取值比常见的品牌绿/黄/红更深，浅色标签是 4.60~4.65:1。 */
+  --swf-success: 129 67% 28%;
+  --swf-success-soft: 129 67% 28% / 0.1;
+  --swf-warning: 41 99% 27%;
+  --swf-warning-soft: 41 99% 27% / 0.12;
+  --swf-danger: 358 68% 46%;
+  --swf-danger-soft: 358 68% 50% / 0.1;
+  /* 实心语义底上的前景色。浅色下三种底都是深色（配白字 5.65~5.74:1，配深字
+     只有 3.0），统一用白。改语义色亮度时必须回头重算这一项，两者是联动的。 */
+  --swf-on-semantic: 0 0% 100%;
+  --destructive: 358 68% 46%;
+  --destructive-foreground: 0 0% 100%;
+
+  --radius: 0.5rem;
+  --swf-radius-sm: 6px;
+  --swf-radius-md: 8px;
+  --swf-radius-nav: 10px;
+  --swf-radius-lg: 12px;
+  --swf-radius-xl: 16px;
+
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.06), 0 1px 2px hsl(0 0% 0% / 0.04);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.02);
+}
+
+[data-theme="dark"] {
+  --background: 0 0% 10%;
+  --card: 0 0% 11%;
+  --popover: 0 0% 14%;
+  --muted: 0 0% 11%;
+  --input: 0 0% 14%;
+
+  --foreground: 0 0% 85%;
+  --card-foreground: 0 0% 85%;
+  --popover-foreground: 0 0% 85%;
+  --secondary: 0 0% 14%;
+  --secondary-foreground: 0 0% 67%;
+  /* 参照原值 #7f7f7f 是 4.35:1，略低于 AA；调到 #8a8a8a。 */
+  --muted-foreground: 0 0% 54%;
+  --swf-disabled-foreground: 0 0% 37%;
+
+  /* 主操作：深色下近白实心，与浅色反转 */
+  --primary: 0 0% 95%;
+  --primary-foreground: 0 0% 10%;
+  --swf-primary-hover: 0 0% 88%;
+
+  --brand: 223 100% 66%;
+  --brand-foreground: 0 0% 10%;
+
+  --border: 0 0% 15%;
+  --swf-border-strong: 0 0% 21%;
+
+  --accent: 0 0% 14%;
+  --accent-foreground: 0 0% 85%;
+  --swf-surface-active: 0 0% 16%;
+
+  --swf-fill-light: 0 0% 100% / 0.04;
+  --swf-fill-main: 0 0% 100% / 0.06;
+  --swf-fill-dark: 0 0% 100% / 0.08;
+  --swf-line-light: 0 0% 100% / 0.03;
+  --swf-line-main: 0 0% 100% / 0.06;
+  --swf-line-dark: 0 0% 100% / 0.12;
+
+  --swf-link: 208 99% 55%;
+  --swf-link-text: 208 76% 59%;
+  --swf-link-soft: 208 99% 55% / 0.12;
+  --swf-selection: 215 26% 52%;
+
+  /* 深色下侧栏比页面底更浅——与浅色相反，但"侧栏更靠前"的关系不变 */
+  --sidebar: 0 0% 12%;
+  --sidebar-bg: 0 0% 12%;
+  --sidebar-foreground: 0 0% 85%;
+  --sidebar-border: 0 0% 15%;
+  --sidebar-item-hover: 0 0% 16%;
+  --sidebar-item-active: 0 0% 18%;
+
+  --user-msg-bg: 0 0% 14%;
+  --user-msg-fg: 0 0% 85%;
+  --user-msg-border: 0 0% 18%;
+
+  --header-bg: 0 0% 10%;
+  --ring: 0 0% 85%;
+
+  --swf-success: 95 55% 52%;
+  --swf-success-soft: 95 55% 52% / 0.14;
+  --swf-warning: 41 100% 61%;
+  --swf-warning-soft: 41 100% 61% / 0.14;
+  --swf-danger: 0 80% 70%;
+  --swf-danger-soft: 0 80% 70% / 0.14;
+  /* 深色下三种语义底都偏亮（配深字 6.23~10.65:1），统一用深字。 */
+  --swf-on-semantic: 0 0% 10%;
+  --destructive: 0 80% 70%;
+  --destructive-foreground: 0 0% 10%;
+
+  --swf-shadow-overlay: 0 8px 24px hsl(0 0% 0% / 0.28), 0 1px 2px hsl(0 0% 0% / 0.16);
+  --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.08);
+}
+
+/* Register CSS variables as Tailwind theme values (v4)
+   so classes like bg-background, text-muted-foreground work
+   in streamdown, ai-elements, and other third-party components */
+@theme inline {
+  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，西文用它；
+     中文优先用系统原生字体（Windows 雅黑 / macOS 苹方，带平台级 hinting，小字号更清晰），
+     系统缺失时再回退到本地 Noto Sans SC（离线兜底）。 */
+  --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+
+  /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
+     （该项目 text-sm 主导 = 14px）。blade-agent 原本大量使用 text-xs，
+     对财务/法务/产品经理等非技术用户偏小。
+     xs: 12→14 / sm: 14→16 / base: 16→18 / lg: 18→20。text-xl 及以上保留 Tailwind 默认。 */
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 1rem;
+  --text-sm--line-height: 1.5rem;
+  --text-base: 1.125rem;
+  --text-base--line-height: 1.75rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.875rem;
+
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-sidebar: hsl(var(--sidebar));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-bg: hsl(var(--sidebar-bg));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
+  --color-sidebar-item-active: hsl(var(--sidebar-item-active));
+  --color-header-bg: hsl(var(--header-bg));
+  --radius-sm: calc(var(--radius) - 0.125rem);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 0.125rem);
+  --radius-xl: calc(var(--radius) + 0.25rem);
+}
+
+/* 原生表单控件的选中色。不设的话 accent-color 走浏览器默认蓝，在整套中性
+   配色里就成了全站唯一一处对不上的颜色——复选框、单选框、range 都会中招，
+   而且不会有任何报错。 */
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"],
+progress {
+  accent-color: hsl(var(--primary));
+}

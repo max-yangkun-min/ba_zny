@@ -339,7 +339,7 @@ function CommitDetail({
               title={restoreDisabledReason ?? undefined}
               onClick={() => onRestore(sha)}
             >
-              <Undo2 size={13} />
+              <Undo2 size={14} />
               恢复到这个版本
             </button>
             {detailQuery.isLoading ? (

@@ -125,7 +125,7 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
       ) : null}
 
       {errorMessage ? (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">
+        <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]">
           {errorMessage}
         </div>
       ) : null}

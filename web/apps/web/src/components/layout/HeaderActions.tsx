@@ -97,13 +97,13 @@ export function HeaderActions({
               {roleLabel}
             </span>
           ) : null}
-          <ChevronDown size={13} className="text-[hsl(var(--muted-foreground))]" />
+          <ChevronDown size={14} className="text-[hsl(var(--muted-foreground))]" />
         </button>
 
         {menuOpen && (
           <div
             role="menu"
-            className="absolute right-0 top-[calc(100%+8px)] z-40 min-w-40 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+            className="absolute right-0 top-[calc(100%+8px)] z-40 min-w-40 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
           >
             <button
               type="button"
@@ -114,7 +114,7 @@ export function HeaderActions({
               className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
               role="menuitem"
             >
-              <Settings size={13} />
+              <Settings size={14} />
               设置
             </button>
             {memoryEnabled && (
@@ -127,7 +127,7 @@ export function HeaderActions({
                 className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                 role="menuitem"
               >
-                <BookMarked size={13} />
+                <BookMarked size={14} />
                 我的记忆
               </button>
             )}
@@ -140,7 +140,7 @@ export function HeaderActions({
               className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
               role="menuitem"
             >
-              {effectiveTheme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+              {effectiveTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
               {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
             </button>
             <button
@@ -152,7 +152,7 @@ export function HeaderActions({
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--accent))]"
               role="menuitem"
             >
-              <LogOut size={13} />
+              <LogOut size={14} />
               退出登录
             </button>
           </div>
@@ -167,7 +167,7 @@ export function HeaderActions({
         >
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
           <div
-            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] px-4">

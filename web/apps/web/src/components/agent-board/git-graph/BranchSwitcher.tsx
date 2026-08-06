@@ -147,7 +147,7 @@ export function BranchSwitcher({
       </button>
 
       {open ? (
-        <div className="absolute left-0 top-full z-20 mt-1 max-h-72 w-64 overflow-y-auto overscroll-contain border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+        <div className="absolute left-0 top-full z-20 mt-1 max-h-72 w-64 overflow-y-auto overscroll-contain border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
           {branchesQuery.isLoading ? (
             <div className="flex items-center gap-2 px-2.5 py-2 text-xs text-[hsl(var(--muted-foreground))]">
               <Loader2 size={12} className="animate-spin" /> 加载中...

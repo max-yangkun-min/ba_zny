@@ -471,7 +471,6 @@ export function AgentBoardProjectPage() {
             : undefined
   return (
     <div
-      data-surface="factory"
       className="h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
     >
       <ChatPanel
@@ -1519,7 +1518,7 @@ function ProjectOverview({
             <div className="mt-5 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 p-4">
               {repositoryState === "loading" ? (
                 <span className="inline-flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={15} className="animate-spin" />
+                  <Loader2 size={16} className="animate-spin" />
                   正在读取 Git 信息…
                 </span>
               ) : null}
@@ -1619,7 +1618,7 @@ function ProjectOverview({
                   项目成员
                 </span>
                 <ChevronRight
-                  size={17}
+                  size={18}
                   className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-hover:translate-x-0.5"
                 />
               </span>
@@ -1693,7 +1692,7 @@ function ProjectMetricCard({
         <span className="mt-1 block text-sm font-semibold">{label}</span>
         <span className="mt-2 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] group-hover:text-foreground dark:group-hover:text-muted-foreground">
           {description}
-          <ChevronRight size={13} />
+          <ChevronRight size={14} />
         </span>
       </button>
     </div>
@@ -1932,7 +1931,6 @@ function SessionPreview({
             emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
             composerBanner={taskProgressBanner}
             chatClassNames={chatClassNames}
-            chatTheme="factory"
           />
         )}
       </div>
@@ -2253,7 +2251,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
           <div className="border-b border-[hsl(var(--border))] bg-card px-3 py-3">
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <GitBranch size={15} className="shrink-0 text-foreground" />
+                <GitBranch size={16} className="shrink-0 text-foreground" />
                 <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
                   项目文件
                 </h3>
@@ -2367,7 +2365,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         ) : null}
 
         <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-4">
-          <Code2 size={13} className="text-[hsl(var(--muted-foreground))]" />
+          <Code2 size={14} className="text-[hsl(var(--muted-foreground))]" />
           <div className="truncate font-mono text-[11.5px] text-[hsl(var(--muted-foreground))]">
             {activeDisplayPath || "请选择文件树中的文件以打开文件。"}
           </div>
@@ -2708,7 +2706,7 @@ export function GitHistoryPanel({
           title="刷新"
           onClick={refreshGit}
         >
-          <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
+          <RefreshCw size={14} className={gitQuery.isFetching ? "animate-spin" : ""} />
         </button>
       </div>
       <div className="min-h-0 flex-1">
@@ -2805,7 +2803,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
           </div>
 
           <div className="mb-3 flex items-center gap-2 rounded-[8px] border border-border bg-muted/30 px-3 py-2.5">
-            <ArrowUpRight size={15} className="text-primary" />
+            <ArrowUpRight size={16} className="text-primary" />
             <span className="min-w-0 flex-1 truncate font-mono text-sm text-primary">
               {serviceUrl || "等待开发会话发布预览地址"}
             </span>
@@ -3287,7 +3285,7 @@ function ServiceSessionGroup({
               className="flex items-center gap-1 px-1 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
               onClick={() => setShowClosed((v) => !v)}
             >
-              <ChevronRight size={11} className={`transition-transform ${showClosed ? "rotate-90" : ""}`} />
+              <ChevronRight size={12} className={`transition-transform ${showClosed ? "rotate-90" : ""}`} />
               未开启 ({closedPorts.length})
             </button>
             {showClosed

@@ -126,7 +126,7 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
 
   if (errorMessage) {
     return (
-      <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">
+      <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]">
         {errorMessage}
       </div>
     )
@@ -150,7 +150,7 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {item.isDir ? (
-                    <Folder size={14} className="shrink-0 text-blue-300" />
+                    <Folder size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                   ) : (
                     <FileText size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                   )}
@@ -252,7 +252,7 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
               )}
             >
               <div className="flex items-start gap-3">
-                <Globe2 size={15} className="mt-0.5 shrink-0 text-blue-300" />
+                <Globe2 size={16} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-3">
                     <span className="line-clamp-2 text-[11px] font-medium text-[hsl(var(--foreground))]">

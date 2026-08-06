@@ -307,7 +307,7 @@ export function PreviewNotReady({
 }) {
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] shadow-sm">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
         <MonitorOff size={20} />
       </div>
       <div className="mt-4 max-w-sm">
@@ -321,7 +321,7 @@ export function PreviewNotReady({
           type="button"
           disabled={actionDisabled}
           onClick={onAction}
-          className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 text-xs font-medium text-[hsl(var(--primary-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--primary))]/90 disabled:cursor-not-allowed disabled:opacity-60"
+          className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--primary))]/90 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Play size={14} />
           {actionLabel}
@@ -592,7 +592,7 @@ function PreviewBrowser({
           src={iframeSrc}
           title="页面预览"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
-          className="app-dev-preview-frame h-full border-0 transition-all"
+          className="app-dev-preview-frame h-full border-0 transition-colors"
           style={{ width: viewport === "mobile" ? "min(390px, 100%)" : "100%" }}
           onLoad={() => setIframeLoaded(true)}
         />
@@ -708,7 +708,7 @@ function NavBar({
         <button
           type="button"
           onClick={onCancelSelection}
-          className="flex shrink-0 items-center gap-1 rounded-lg bg-blue-500 px-2 py-1.5 text-xs text-white transition-colors hover:bg-blue-600"
+          className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           style={{ color: "#fff" }}
         >
           <X size={12} />

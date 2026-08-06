@@ -14,8 +14,8 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
 const STATUS_STYLES = {
-  pass: { icon: Check, className: "text-emerald-600 dark:text-emerald-400", label: "通过" },
-  warn: { icon: AlertTriangle, className: "text-amber-600 dark:text-amber-400", label: "注意" },
+  pass: { icon: Check, className: "text-[hsl(var(--swf-success))]", label: "通过" },
+  warn: { icon: AlertTriangle, className: "text-[hsl(var(--swf-warning))]", label: "注意" },
   fail: { icon: X, className: "text-[hsl(var(--destructive))]", label: "失败" },
   skip: { icon: Minus, className: "text-[hsl(var(--muted-foreground))]", label: "跳过" },
 } as const
@@ -252,12 +252,12 @@ export function ModelProbeReport({
                 {activeRun ? `${activeRun.current_step} / ${activeRun.total_steps}` : "准备中"}
               </span>
             </div>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">
               {activeRun?.current_title || "正在准备检测…"}
             </p>
-            <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+            <div className="mt-5 h-2 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
               <div
-                className="h-full rounded-full bg-violet-600 transition-all duration-300"
+                className="h-full rounded-full bg-[hsl(var(--primary))] transition-[width] duration-300"
                 style={{
                   width: activeRun
                     ? `${Math.max(4, (activeRun.current_step / activeRun.total_steps) * 100)}%`
@@ -265,7 +265,7 @@ export function ModelProbeReport({
                 }}
               />
             </div>
-            <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm leading-5 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            <p className="mt-4 rounded-xl bg-[hsl(var(--swf-warning-soft))] p-3 text-sm leading-5 text-[hsl(var(--swf-warning))]">
               将使用当前管理员可用凭据执行 9 项检测，可能产生少量费用。检测不会修改任何配置。
             </p>
           </div>
@@ -313,8 +313,8 @@ export function ModelProbeReport({
 
       {report && showReport ? (
         <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))]">
-          <div className="border-b border-violet-200 bg-violet-50 p-5 dark:border-violet-900 dark:bg-violet-950/30">
-            <p className="text-[10px] font-bold text-violet-700 dark:text-violet-300">
+          <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-5">
+            <p className="text-[10px] font-bold text-[hsl(var(--muted-foreground))]">
               检测已完成
             </p>
             <h3 className="mt-1 text-lg font-bold">审核 {suggestions.length} 项兼容设置建议</h3>
@@ -347,15 +347,15 @@ export function ModelProbeReport({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-xs font-semibold">{suggestion.label}</span>
-                        <span className="rounded bg-violet-500/10 px-2 py-1 text-[9px] font-semibold text-violet-700 dark:text-violet-300">
+                        <span className="rounded bg-[hsl(var(--muted))] px-2 py-1 text-[9px] font-semibold text-[hsl(var(--muted-foreground))]">
                           探针验证
                         </span>
                       </div>
                       <div className="mt-3 grid gap-2 font-mono text-[10px] sm:grid-cols-2">
-                        <div className="rounded-lg bg-red-500/10 px-3 py-2 text-red-700 dark:text-red-300">
+                        <div className="rounded-lg bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-[hsl(var(--swf-danger))]">
                           − {JSON.stringify(suggestion.before)}
                         </div>
-                        <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">
+                        <div className="rounded-lg bg-[hsl(var(--swf-success-soft))] px-3 py-2 text-[hsl(var(--swf-success))]">
                           ＋ {JSON.stringify(suggestion.after)}
                         </div>
                       </div>
@@ -382,7 +382,7 @@ export function ModelProbeReport({
             {report.warnings.map((warning) => (
               <p
                 key={warning}
-                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[10px] text-amber-800 dark:text-amber-200"
+                className="rounded-md border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 py-2 text-[10px] text-[hsl(var(--swf-warning))]"
               >
                 {warning}
               </p>
@@ -415,7 +415,7 @@ export function ModelProbeReport({
               type="button"
               disabled={applyMutation.isPending}
               onClick={() => applyMutation.mutate()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-violet-600 px-5 text-xs font-semibold text-white disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-5 text-xs font-semibold disabled:opacity-50 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
             >
               {applyMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
               {selectedSuggestionIds.size > 0
@@ -440,7 +440,7 @@ function BackendKindNotice({ strict }: { strict: boolean | null }) {
     )
   }
   return (
-    <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+    <p className="rounded-md border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 py-2 text-[11px] text-[hsl(var(--swf-warning))]">
       这个服务会默默忽略它不认识的参数。因此下面各项不是靠"有没有报错"判断的，
       而是看返回内容里是否真的出现了对应效果。
     </p>

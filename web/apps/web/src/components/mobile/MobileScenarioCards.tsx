@@ -21,14 +21,14 @@ export function MobileScenarioCards({
 
   return (
     <div className="flex flex-wrap justify-center gap-2">
-      {BUILTIN_SCENARIOS.map(({ icon: Icon, iconColor, label, prompt }) => (
+      {BUILTIN_SCENARIOS.map(({ icon: Icon, label, prompt }) => (
         <button
           key={label}
           type="button"
           onClick={() => onSelectPrompt(prompt)}
           className="flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-[hsl(var(--border))] px-3 text-[13px] text-[hsl(var(--foreground))]"
         >
-          <Icon size={14} color={iconColor} aria-hidden="true" />
+          <Icon size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
           {label}
         </button>
       ))}

@@ -16,8 +16,8 @@ const STATUS_LABELS: Record<PublishedAppStatus, string> = {
 }
 
 const STATUS_CLASS: Record<PublishedAppStatus, string> = {
-  running: "bg-emerald-500/10 text-emerald-600 ring-emerald-500/20",
-  restarting: "bg-amber-500/10 text-amber-600 ring-amber-500/20",
+  running: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-[hsl(var(--swf-success)/0.3)]",
+  restarting: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
   exited: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] ring-[hsl(var(--border))]",
 }
 
@@ -190,7 +190,7 @@ function PublishedAppRow({
           }`}
         >
           <span className="truncate">{url}</span>
-          <ExternalLink size={13} className="shrink-0" />
+          <ExternalLink size={14} className="shrink-0" />
         </a>
       </td>
       <td className="px-5 py-4 text-[hsl(var(--muted-foreground))]">
@@ -248,7 +248,7 @@ function UnpublishDialog({
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-      <div className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-xl">
+      <div className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
           <h2 className="text-base font-semibold">下线应用</h2>
           <button

@@ -95,7 +95,6 @@ import {
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
-import { useChatTheme } from "./chat-theme"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 
@@ -448,7 +447,7 @@ function ComposerFilePill({
     <div
       className={`relative flex shrink-0 items-center gap-1.5 overflow-hidden rounded-full border px-2.5 py-1 text-[11px] ${
         isFailed
-          ? "border-red-500/30 bg-red-500/5 text-red-400"
+          ? "border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]"
           : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
       }`}
     >
@@ -477,7 +476,7 @@ function ComposerFilePill({
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
         title="移除"
-        className="relative z-10 ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+        className="relative z-10 ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-[hsl(var(--swf-danger))]"
       >
         <X size={10} />
       </button>
@@ -638,7 +637,7 @@ function AddContextDialog({
       }}
     >
       <div
-        className="w-full max-w-lg flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="w-full max-w-lg flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -666,7 +665,7 @@ function AddContextDialog({
               <ChevronDown size={10} className={`transition-transform ${showSessionPicker ? "rotate-180" : ""}`} />
             </button>
             {showSessionPicker && (
-              <div className="absolute left-0 top-full z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+              <div className="absolute left-0 top-full z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
                 {loadingSessions ? (
                   <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]">
                     <Loader2 size={12} className="animate-spin" />
@@ -715,7 +714,7 @@ function AddContextDialog({
             </label>
             {isImportProcessing && (
               <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
-                <Loader2 size={11} className="animate-spin" />
+                <Loader2 size={12} className="animate-spin" />
                 正在处理导入内容并写入 workspace/context，完成后可点击“确定”
               </div>
             )}
@@ -747,7 +746,7 @@ function AddContextDialog({
               }
             }}
             disabled={isImportProcessing || !label.trim() || !content.trim()}
-            className="rounded-md bg-blue-500 px-3 py-1.5 text-xs text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+            className="rounded-[8px] bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-50"
           >
             确定
           </button>
@@ -789,7 +788,7 @@ function ComposerContextPill({
         <button
           type="button"
           onClick={() => setShowDetail(true)}
-          className="max-w-40 truncate hover:text-blue-400 transition-colors"
+          className="max-w-40 truncate transition-colors hover:text-[hsl(var(--foreground))]"
           title="点击查看完整内容"
         >
           {label}
@@ -805,7 +804,7 @@ function ComposerContextPill({
           onClick={() => onRemove(id)}
           aria-label={`移除上下文 ${label}`}
           title="移除"
-          className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+          className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-[hsl(var(--swf-danger))]"
         >
           <X size={10} />
         </button>
@@ -819,7 +818,7 @@ function ComposerContextPill({
           }}
         >
           <div
-            className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+            className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
           >
@@ -1055,7 +1054,6 @@ export function ChatInput({
   initialDraft,
   initialDraftKey,
 }: Props) {
-  const chatTheme = useChatTheme()
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
@@ -1972,8 +1970,8 @@ export function ChatInput({
 
   return (
     <>
-      {/* 工厂里输入框区域不自己刷底色，直接透出面板背景，跟上面的消息区保持同色 */}
-      <div className={`${chatTheme === "factory" ? "" : "bg-[hsl(var(--background))]"} px-5 pb-3 pt-0 ${className ?? ""}`}>
+      {/* 输入区不自己刷底色，直接透出所在面板的背景，跟上面的消息区保持同色 */}
+      <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
@@ -2024,18 +2022,14 @@ export function ChatInput({
             <div
               className={`overflow-visible rounded-[22px] border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
                 isRecording
-                  ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
-                  : dragging
+                  ? "border-[hsl(var(--swf-success))]!"
+                  : dragging || isEditorFocused
                     ? isPlanning
-                      ? "border-amber-400/60"
-                      : "border-[hsl(var(--primary)/0.6)]"
-                    : isEditorFocused
-                      ? isPlanning
-                        ? "border-amber-400/60"
-                        : "border-[hsl(var(--primary)/0.6)]"
-                      : isPlanning
-                        ? "border-amber-400/30"
-                        : "border-[hsl(var(--border))]"
+                      ? "border-[hsl(var(--swf-warning)/0.6)]"
+                      : "border-[hsl(var(--ring)/0.6)]"
+                    : isPlanning
+                      ? "border-[hsl(var(--swf-warning)/0.3)]"
+                      : "border-[hsl(var(--border))]"
               }`}
             >
             {dragging && (
@@ -2186,7 +2180,7 @@ export function ChatInput({
                   >
                     <Plus size={14} />
                   </summary>
-                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
+                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
                     <button
                       type="button"
                       onClick={() => {
@@ -2195,7 +2189,7 @@ export function ChatInput({
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                     >
-                      <Paperclip size={13} />
+                      <Paperclip size={14} />
                       上传文件
                     </button>
                     <button
@@ -2206,7 +2200,7 @@ export function ChatInput({
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                     >
-                      <FolderUp size={13} />
+                      <FolderUp size={14} />
                       上传文件夹
                     </button>
                     {onDoubleEscape ? (
@@ -2220,7 +2214,7 @@ export function ChatInput({
                         }}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                       >
-                        <RotateCcw size={13} />
+                        <RotateCcw size={14} />
                         回到之前的某一步
                       </button>
                     ) : null}
@@ -2236,9 +2230,9 @@ export function ChatInput({
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {isCompacting ? (
-                            <Loader2 size={13} className="animate-spin" />
+                            <Loader2 size={14} className="animate-spin" />
                           ) : (
-                            <Scissors size={13} />
+                            <Scissors size={14} />
                           )}
                           整理对话
                         </button>
@@ -2250,7 +2244,7 @@ export function ChatInput({
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                         >
-                          <Download size={13} />
+                          <Download size={14} />
                           导出会话
                         </button>
                         {canShareSession ? (
@@ -2262,7 +2256,7 @@ export function ChatInput({
                             }}
                             className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                           >
-                            <Share2 size={13} />
+                            <Share2 size={14} />
                             分享会话
                           </button>
                         ) : null}
@@ -2274,7 +2268,7 @@ export function ChatInput({
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                         >
-                          <FlaskConical size={13} />
+                          <FlaskConical size={14} />
                           提取技能
                         </button>
                         <button
@@ -2285,7 +2279,7 @@ export function ChatInput({
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                         >
-                          <Rocket size={13} />
+                          <Rocket size={14} />
                           生成应用
                         </button>
                       </>
@@ -2361,16 +2355,16 @@ export function ChatInput({
                     !asrEnabled
                       ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
                       : isRecording
-                        ? "h-10 w-10 bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
+                        ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                         : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   }`}
                 >
                   {!asrEnabled ? (
-                    <MicOff size={19} />
+                    <MicOff size={20} />
                   ) : isRecording ? (
                     <VoiceWaveform level={voiceLevel} size={20} />
                   ) : (
-                    <Mic size={19} />
+                    <Mic size={20} />
                   )}
                 </button>
                 {slotBeforeSend}
@@ -2412,7 +2406,7 @@ export function ChatInput({
                           ? modelAvailabilityMessage
                           : "发送消息"
                     }
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-80 disabled:opacity-25 disabled:shadow-none"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-25"
                   >
                     {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                   </button>

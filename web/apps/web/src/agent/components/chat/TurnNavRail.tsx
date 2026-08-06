@@ -36,14 +36,14 @@ export function TurnNavRail({
             aria-current={isActive ? "true" : undefined}
             className="group relative flex h-3.5 items-center"
           >
-            <span className="pointer-events-none absolute right-full mr-2 hidden max-w-48 truncate whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2.5 py-1.5 text-xs text-[hsl(var(--popover-foreground))] shadow-lg group-hover:block">
+            <span className="pointer-events-none absolute right-full mr-2 hidden max-w-48 truncate whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2.5 py-1.5 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] group-hover:block">
               {item.title || `第 ${index + 1} 轮`}
             </span>
             <span
               className={cn(
-                "block rounded-full transition-all",
+                "block rounded-full transition-colors",
                 isActive
-                  ? "h-1 w-5 bg-[hsl(var(--primary))]"
+                  ? "h-1 w-5 bg-[hsl(var(--muted-foreground))]"
                   : "h-0.5 w-3 bg-[hsl(var(--muted-foreground)/0.3)] group-hover:h-1 group-hover:w-5 group-hover:bg-[hsl(var(--muted-foreground)/0.6)]",
               )}
             />

@@ -960,7 +960,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               className="w-full rounded-xl border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.08)] px-3.5 py-3 text-left transition-colors hover:border-[hsl(var(--primary)/0.55)] disabled:cursor-wait disabled:opacity-80"
             >
               <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[hsl(var(--primary))]">
-                <Star size={12} className="fill-amber-400 text-amber-500" />
+                <Star size={12} className="fill-[hsl(var(--swf-warning))] text-[hsl(var(--swf-warning))]" />
                 新会话默认模型
                 <span className="ml-auto inline-flex items-center gap-0.5">
                   {defaultMutation.isPending ? (
@@ -1084,7 +1084,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                     </button>
                     <button type="button" onClick={() => { setModelProviderId(provider.id); setProviderExpanded((value) => ({ ...value, [provider.id]: true })) }} className="min-w-0 flex-1 text-left">
                       <span className="flex items-center gap-2">
-                        <span className={`h-2 w-2 rounded-full ${provider.enabled ? "bg-emerald-500" : "bg-slate-400"}`} />
+                        <span className={`h-2 w-2 rounded-full ${provider.enabled ? "bg-[hsl(var(--swf-success))]" : "bg-slate-400"}`} />
                         <span className="truncate text-xs font-semibold">{provider.name}</span>
                         <span className="ml-auto rounded bg-[hsl(var(--background))] px-1.5 py-0.5 text-[10px]">{provider.model_count}</span>
                       </span>
@@ -1114,12 +1114,12 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                             <button type="button" onClick={() => choose(item.id)} className="min-w-0 flex-1 text-left">
                               <span className="flex items-center gap-2">
                                 <span className="min-w-0 flex-1 truncate text-xs font-semibold">{item.model.label || item.model.id}</span>
-                                {isDefault ? <span title="新会话默认模型" className="shrink-0"><Star size={12} className="fill-amber-400 text-amber-500" /></span> : null}
-                                {availability.probePassed ? <span title="自动检测已通过" className="shrink-0"><Check size={12} className="text-emerald-600" /></span> : null}
+                                {isDefault ? <span title="新会话默认模型" className="shrink-0"><Star size={12} className="fill-[hsl(var(--swf-warning))] text-[hsl(var(--swf-warning))]" /></span> : null}
+                                {availability.probePassed ? <span title="自动检测已通过" className="shrink-0"><Check size={12} className="text-[hsl(var(--swf-success))]" /></span> : null}
                               </span>
                               <span className="mt-1 block truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))]">{item.model.id}</span>
                               {availability.listLabel ? (
-                                <span className={`mt-1 block truncate text-[10px] ${availability.probePassed ? "text-emerald-600" : "text-amber-600"}`}>
+                                <span className={`mt-1 block truncate text-[10px] ${availability.probePassed ? "text-[hsl(var(--swf-success))]" : "text-[hsl(var(--swf-warning))]"}`}>
                                   {availability.listLabel}
                                 </span>
                               ) : null}
@@ -1165,7 +1165,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
             <span className="text-[hsl(var(--border))] max-[640px]:hidden">|</span>
             <span className="min-w-0 flex-1 truncate font-mono text-[10px] max-[640px]:basis-full">{currentProvider?.service.base_url || "尚未设置服务地址"}</span>
             {currentProvider?.last_sync_error ? (
-              <span className="shrink-0 font-semibold text-amber-600">连接需要检查</span>
+              <span className="shrink-0 font-semibold text-[hsl(var(--swf-warning))]">连接需要检查</span>
             ) : null}
             <button
               type="button"
@@ -1181,13 +1181,13 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                 <p className="truncate text-[11px] font-semibold text-[hsl(var(--primary))]">{providerName} / {modelForm.model || "新模型"}</p>
                 <div className="mt-1 flex items-center gap-2">
                   <h2 className="min-w-0 flex-1 truncate text-2xl font-bold max-[640px]:text-xl">{selectedId === null ? "添加模型" : modelForm.displayName || selected?.model.label || modelForm.model || "配置模型"}</h2>
-                  <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${selectedEnabled ? "bg-emerald-500/10 text-emerald-700" : "bg-slate-500/10 text-slate-600"}`}>{selectedEnabled ? "已启用" : "已停用"}</span>
+                  <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${selectedEnabled ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]" : "bg-slate-500/10 text-slate-600"}`}>{selectedEnabled ? "已启用" : "已停用"}</span>
                 </div>
                 <p className="mt-1 truncate text-xs text-[hsl(var(--muted-foreground))]">模型 ID 与目录信息来自 Provider · {selectedAvailability?.probePassed ? "自动检测已通过" : selected?.model.probed_at ? "自动检测未通过" : "尚未检测"}</p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-[760px]:w-full max-[760px]:justify-start">
                 {modelDirty ? (
-                  <span className="text-[11px] font-semibold text-amber-600">有未保存的修改</span>
+                  <span className="text-[11px] font-semibold text-[hsl(var(--swf-warning))]">有未保存的修改</span>
                 ) : null}
                 <button
                   type="button"
@@ -1197,7 +1197,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                     setSettingsTab("request")
                     setProbeStartRequestId((value) => value + 1)
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-violet-600 px-4 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-50"
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-xs font-semibold disabled:opacity-50 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
                 >
                   <Sparkles size={13} /> 自动检测兼容设置
                 </button>
@@ -1418,7 +1418,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               </div>
               <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
                 <p className="min-w-0 flex-1 text-[10px] leading-4 text-[hsl(var(--muted-foreground))]">{inspectorTab === "config" ? "当前表单保存后，运行时读取的完整配置。" : "与真实请求同源构造，随表单实时更新；只预览，不产生调用费用。"}</p>
-                {modelDirty ? <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-1 text-[9px] font-semibold text-amber-700">未保存的模型修改</span> : null}
+                {modelDirty ? <span className="shrink-0 rounded-full bg-[hsl(var(--swf-warning-soft))] px-2 py-1 text-[9px] font-semibold text-[hsl(var(--swf-warning))]">未保存的模型修改</span> : null}
               </div>
             </div>
 
@@ -1436,7 +1436,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                   <>
                     <details open className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">请求体</summary><JsonInspector value={requestPreview.request_body} baseline={previewBaseline?.request_body} compact onCopy={() => { void navigator.clipboard.writeText(JSON.stringify(requestPreview.request_body, null, 2)); toast.success("已复制请求体") }} /></details>
                     <details className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">构造依据</summary><JsonInspector value={requestPreview.decision_trace} baseline={previewBaseline?.decision_trace} compact onCopy={() => { void navigator.clipboard.writeText(JSON.stringify(requestPreview.decision_trace, null, 2)); toast.success("已复制构造依据") }} /></details>
-                    <div className="bg-sky-500/10 p-4 text-[10px] leading-4 text-sky-900 dark:text-sky-200"><b>构造说明</b><p className="mt-1">应用身份与会话亲和性请求头由运行时加入；真实密钥不会显示在预览中。</p></div>
+                    <div className="bg-[hsl(var(--muted))] p-4 text-[10px] leading-4 text-[hsl(var(--muted-foreground))]"><b>构造说明</b><p className="mt-1">应用身份与会话亲和性请求头由运行时加入；真实密钥不会显示在预览中。</p></div>
                   </>
                 ) : null}
               </div>
@@ -1497,7 +1497,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               {editingProviderId ? (
                 <>
                   {providerDeleteBlockedReason ? (
-                    <span className="order-first w-full text-left text-[10px] leading-4 text-amber-700 dark:text-amber-300">
+                    <span className="order-first w-full text-left text-[10px] leading-4 text-[hsl(var(--swf-warning))]">
                       {providerDeleteBlockedReason}
                     </span>
                   ) : null}
@@ -1672,9 +1672,9 @@ function JsonInspector({
                 key={`${index}-${line.type}`}
                 className={
                   line.type === "added"
-                    ? "-mx-4 bg-emerald-500/15 px-4 text-emerald-300"
+                    ? "-mx-4 bg-[hsl(var(--swf-success-soft))] px-4 text-[hsl(var(--swf-success))]"
                     : line.type === "removed"
-                      ? "-mx-4 bg-red-500/15 px-4 text-red-400"
+                      ? "-mx-4 bg-[hsl(var(--swf-danger-soft))] px-4 text-[hsl(var(--swf-danger))]"
                       : undefined
                 }
               >

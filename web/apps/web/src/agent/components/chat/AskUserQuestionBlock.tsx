@@ -281,7 +281,7 @@ function QuestionCard({
               disabled={answered}
               onClick={() => onToggle(qIdx, optIdx, multi)}
               className={cn(
-                "flex items-start gap-2.5 rounded-lg border text-left transition-all",
+                "flex items-start gap-2.5 rounded-lg border text-left transition-colors",
                 answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
                 isSel && !answered
                   ? "border-[hsl(var(--primary)/0.8)] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
@@ -289,7 +289,8 @@ function QuestionCard({
                     ? "border-[hsl(var(--primary)/0.45)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))]"
                     : "border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.2)]",
                 !answered && !isSel && "hover:border-[hsl(var(--ring)/0.4)] hover:bg-[hsl(var(--accent))]",
-                answered && "cursor-default opacity-70",
+                answered && "cursor-default",
+                answered && !isSel && "text-[hsl(var(--muted-foreground))]",
               )}
             >
               {multi && (
@@ -305,7 +306,7 @@ function QuestionCard({
                 >
                   {isSel && (
                     <Check
-                      size={9}
+                      size={10}
                       className={
                         answered
                           ? "text-[hsl(var(--primary))]"
@@ -324,7 +325,7 @@ function QuestionCard({
                     className={cn(
                       "mt-0.5",
                       answered ? "text-[11px]" : "text-xs",
-                      isSel && !answered ? "opacity-75" : "text-[hsl(var(--muted-foreground))]",
+                      isSel && !answered ? "opacity-80" : "text-[hsl(var(--muted-foreground))]",
                     )}
                   >
                     {opt.description}
@@ -339,12 +340,12 @@ function QuestionCard({
         {answered && !isCustom ? null : (
           <div
             className={cn(
-              "flex items-center gap-2 rounded-lg border transition-all",
+              "flex items-center gap-2 rounded-lg border transition-colors",
               answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
               isCustom
                 ? "border-[hsl(var(--ring)/0.6)] bg-[hsl(var(--accent))]"
                 : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.3)] hover:bg-[hsl(var(--accent))]",
-              answered && "cursor-default opacity-70",
+              answered && "cursor-default",
             )}
           >
             <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">其他：</span>

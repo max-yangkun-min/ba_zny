@@ -155,7 +155,8 @@ function segmentClass(status: PhaseStatus, isCurrent: boolean): string {
 
 function chipClass(status: PhaseStatus, isCurrent: boolean): string {
   if (status === "failed") return "bg-red-100 text-red-700"
-  if (isCurrent || status === "running") return "bg-white !text-blue-700 shadow-[0_0_0_3px_rgba(255,255,255,0.22)]"
+  if (isCurrent || status === "running")
+    return "bg-[hsl(var(--primary))] !text-[hsl(var(--primary-foreground))]"
   if (status === "success") return "bg-emerald-100 text-emerald-700"
   return "border border-dashed border-slate-400 bg-slate-200 text-slate-400"
 }

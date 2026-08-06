@@ -78,11 +78,11 @@ async function listDir(dirPath: string): Promise<DirEntry[]> {
 const STATUS_MAP: Record<string, { label: string; className: string }> = {
   running: {
     label: "服务运行中",
-    className: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    className: "border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
   },
   pending: {
     label: "待提交",
-    className: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    className: "border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
   },
   stopped: {
     label: "已停止",
@@ -191,7 +191,7 @@ function DirPicker({
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[hsl(var(--muted))]"
               onClick={() => navigate(dir.path)}
             >
-              <Folder size={15} className="shrink-0 text-[hsl(var(--primary))]" />
+              <Folder size={16} className="shrink-0 text-[hsl(var(--primary))]" />
               <span className="truncate">{dir.name}</span>
             </button>
           ))
@@ -217,7 +217,7 @@ function DirPicker({
               </p>
             ) : null}
             {!folderConflict && folderSuffix ? (
-              <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">可用</p>
+              <p className="mt-1 text-xs text-[hsl(var(--swf-success))]">可用</p>
             ) : null}
           </>
         ) : (
@@ -341,7 +341,7 @@ function CreateLocalDialog({
           <DirPicker currentPath="/root" onSelect={handleDirSelect} />
           {selectedDir ? (
             <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
-              <FolderOpen size={13} />
+              <FolderOpen size={14} />
               {selectedDir}
             </p>
           ) : null}
@@ -388,7 +388,7 @@ function DialogShell({
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-[var(--swf-shadow-overlay)]">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
           <button
@@ -475,28 +475,28 @@ export function AgentBoardPage() {
           <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
             <button
               type="button"
-              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition-colors duration-[120ms] ease-out hover:border-[hsl(var(--swf-border-strong))]"
               onClick={() => setCreateMode("blank")}
             >
               <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] dark:bg-[hsl(var(--primary))] dark:text-white">+</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--primary))]/10 text-sm font-semibold text-[hsl(var(--primary))]">+</span>
                 <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">新目录</span>
               </div>
               <p className="text-lg font-extrabold">完全新建</p>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">创建本地目录、初始化模板、生成首个对话。</p>
               <div className="mt-auto flex flex-wrap gap-1.5 pt-5">
-                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">Golden Path</span>
+                <span className="rounded-full border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 py-1 text-xs font-semibold text-[hsl(var(--swf-success))]">Golden Path</span>
               </div>
             </button>
 
             <button
               type="button"
-              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition-colors duration-[120ms] ease-out hover:border-[hsl(var(--swf-border-strong))]"
               onClick={() => setCreateMode("local")}
             >
               <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-amber-500/10 text-sm font-extrabold text-amber-600 dark:bg-amber-500 dark:text-white">D</span>
-                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-400">选择目录</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--swf-warning-soft))] text-sm font-semibold text-[hsl(var(--swf-warning))]">D</span>
+                <span className="rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-xs font-semibold text-[hsl(var(--swf-warning))]">选择目录</span>
               </div>
               <p className="text-lg font-extrabold">从本地目录新建</p>
               <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">扫描已有代码结构，补齐项目索引和会话上下文。</p>
@@ -516,7 +516,7 @@ export function AgentBoardPage() {
               <p className="text-[13px] text-[hsl(var(--muted-foreground))]">进入后固定当前项目上下文</p>
             </div>
             {projects.length > 0 ? (
-              <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <span className="rounded-full border border-[hsl(var(--swf-success)/0.3)] bg-[hsl(var(--swf-success-soft))] px-2.5 py-1 text-xs font-semibold text-[hsl(var(--swf-success))]">
                 {projects.length} 个可用
               </span>
             ) : null}
@@ -536,7 +536,7 @@ export function AgentBoardPage() {
                   <button
                     key={project.id}
                     type="button"
-                    className="group flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+                    className="group flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition-colors duration-[120ms] ease-out hover:border-[hsl(var(--swf-border-strong))]"
                     onClick={() => navigate(factoryProjectPath(project.id))}
                   >
                     <div className="mb-4 flex w-full items-center justify-between">
@@ -633,7 +633,7 @@ export function AgentBoardPage() {
             </button>
             <button
               type="button"
-              className="rounded-lg bg-[hsl(var(--destructive))] px-4 py-2 text-sm font-medium text-[hsl(var(--destructive-foreground))] shadow-sm hover:opacity-90 disabled:opacity-50"
+              className="rounded-lg bg-[hsl(var(--destructive))] px-4 py-2 text-sm font-medium text-[hsl(var(--destructive-foreground))] hover:opacity-90 disabled:opacity-50"
               disabled={deleteMutation.isPending}
               onClick={() => deleteMutation.mutate(pendingDeleteId)}
             >

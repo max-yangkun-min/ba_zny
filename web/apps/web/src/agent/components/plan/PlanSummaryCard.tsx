@@ -75,7 +75,8 @@ export function PlanSummaryCard({
                       "bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]",
                     summaryState.kind === "failed" &&
                       "bg-[hsl(var(--destructive)/0.12)] text-[hsl(var(--destructive))]",
-                    summaryState.kind === "interrupted" && "bg-orange-500/12 text-orange-300",
+                    summaryState.kind === "interrupted" &&
+                      "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]",
                   )}
                 >
                   {summaryState.label}

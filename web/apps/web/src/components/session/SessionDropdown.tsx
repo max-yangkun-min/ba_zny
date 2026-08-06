@@ -423,7 +423,7 @@ export function SessionDropdown({
         <div
           role="menu"
           style={menuStyle}
-          className="z-50 m-0 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))] shadow-2xl"
+          className="z-50 m-0 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
         >
           <div className="border-b border-[hsl(var(--border))] p-2">
             <label className="flex items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]">
@@ -501,7 +501,7 @@ export function SessionDropdown({
                 disabled={creating}
                 className="flex flex-[3] items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
                 <span>新建对话</span>
               </button>
               <button
@@ -514,9 +514,9 @@ export function SessionDropdown({
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[hsl(var(--border))] px-2 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {sessionImport.importing || sessionImport.previewing ? (
-                  <Loader2 size={13} className="animate-spin" />
+                  <Loader2 size={14} className="animate-spin" />
                 ) : (
-                  <Upload size={13} />
+                  <Upload size={14} />
                 )}
                 <span>导入</span>
               </button>
@@ -625,14 +625,14 @@ function SessionItem({
                 <Tooltip.Root>
                   <Tooltip.Trigger asChild>
                     <span
-                      className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+                      className="h-[5px] w-[5px] shrink-0 rounded-full bg-[hsl(var(--swf-warning))]"
                       aria-label="当前属于回放模式"
                     />
                   </Tooltip.Trigger>
                   <Tooltip.Portal>
                     <Tooltip.Content
                       side="top"
-                      className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+                      className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
                     >
                       当前属于回放模式
                       <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
@@ -675,11 +675,11 @@ function SessionItem({
             title={isPinned ? "取消置顶" : "置顶"}
           >
             {pinning ? (
-              <Loader2 size={13} className="animate-spin" />
+              <Loader2 size={14} className="animate-spin" />
             ) : isPinned ? (
-              <PinOff size={13} />
+              <PinOff size={14} />
             ) : (
-              <Pin size={13} />
+              <Pin size={14} />
             )}
           </button>
           <button
@@ -692,7 +692,7 @@ function SessionItem({
             aria-label="修改对话名称"
             title="修改名称"
           >
-            <Pencil size={13} />
+            <Pencil size={14} />
           </button>
           <button
             type="button"
@@ -700,7 +700,7 @@ function SessionItem({
             className="rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))] group-hover:opacity-100"
             aria-label="删除会话"
           >
-            <Trash2 size={13} />
+            <Trash2 size={14} />
           </button>
         </div>
       ) : null}

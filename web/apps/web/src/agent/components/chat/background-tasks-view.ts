@@ -27,10 +27,10 @@ export function statusLabel(status: string) {
 }
 
 export function statusClass(status: string) {
-  if (status === "failed") return "border-rose-500/35 bg-rose-500/10 text-rose-500"
+  if (status === "failed") return "border-[hsl(var(--swf-danger)/0.35)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]"
   // 琥珀而不是红：状态未知的任务没有确定失败，用红色会让人以为它挂了。
-  if (status === "lost") return "border-amber-500/35 bg-amber-500/10 text-amber-600"
-  if (LIVE_STATUSES.has(status)) return "border-blue-500/35 bg-blue-500/10 text-blue-500"
+  if (status === "lost") return "border-[hsl(var(--swf-warning)/0.35)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]"
+  if (LIVE_STATUSES.has(status)) return "border-[hsl(var(--swf-border-strong))] bg-[hsl(var(--muted))] text-[hsl(var(--secondary-foreground))]"
   return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 text-[hsl(var(--muted-foreground))]"
 }
 
