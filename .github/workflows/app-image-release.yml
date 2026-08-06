@@ -188,6 +188,18 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # SDK 的 dist 传给 publish-packages 复用。它以前自己重装依赖再构建一遍
+      # 同样的两个包，那份重复构建现在没有了。
+      - uses: actions/upload-artifact@v4
+        if: steps.detect_js_sdk.outputs.has_js_sdk == 'true'
+        with:
+          name: sdk-dist
+          path: |
+            web/packages/agent-client/dist
+            web/packages/agent-react/dist
+          retention-days: 1
+          if-no-files-found: error
+
   build-and-push:
     needs:
       - prepare
@@ -205,7 +217,6 @@ jobs:
             uv_index_url: https://pypi.org/simple
 
             python_index_trusted_host: ""
-            npm_registry: https://registry.npmjs.org
           # arm64 用 GitHub hosted ARM runner: 跨境推阿里云慢但稳定(实测 ~25min)。
           # 自托管 ARM 机器目前没有,先这样。
           - arch: arm64
@@ -215,16 +226,16 @@ jobs:
             uv_index_url: https://pypi.org/simple
 
             python_index_trusted_host: ""
-            npm_registry: https://registry.npmjs.org
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       actions: write
       packages: write
     steps:
+      # 这个 job 只需要 HEAD 的 sha 打进镜像标签，不需要历史。
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           ref: ${{ needs.prepare.outputs.source_ref }}
 
       - name: Resolve source metadata
@@ -337,7 +348,11 @@ jobs:
             --from cython==3.2.9 --with setuptools==80.9.0 \
             python scripts/build_native_extensions.py \
               --build-dir "${GITHUB_WORKSPACE}/.native-build-cache"
-          ccache -s
+          # -v 才会分开列出 direct / preprocessed 命中。这一步慢下来的时候，
+          # 先看这两个数字，别猜。实测 direct 一直是 0%：Cython 每次重新生成的 .c
+          # 内容不稳定，只有预处理之后的哈希才对得上，所以每个模块都要完整跑一遍
+          # C 预处理器。试过 CCACHE_DEPEND 想跳过预处理，实测没生效，已放弃。
+          ccache -s -v
           echo "compiled=true" >> "${GITHUB_OUTPUT}"
 
       - name: Save ccache to GHCR
@@ -355,13 +370,7 @@ jobs:
             --artifact-type application/vnd.blade.ccache.v1 \
             ccache.tar.zst:application/vnd.blade.ccache.layer.v1.tar+zstd
 
-      - name: Set up Buildx on GitHub hosted amd64
-        if: matrix.arch == 'amd64'
-        uses: docker/setup-buildx-action@v3
-
-      - name: Set up Buildx on GitHub hosted arm64
-        if: matrix.arch == 'arm64'
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
       - name: Login to Aliyun registry
         shell: bash
@@ -383,23 +392,6 @@ jobs:
           done
           echo "::error::Aliyun registry login failed after 3 attempts."
           exit 1
-
-      - name: Configure Node.js on GitHub hosted amd64
-        if: matrix.arch == 'amd64'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Configure Node.js on GitHub hosted arm64
-        if: matrix.arch == 'arm64'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          package_json_file: web/package.json
 
       - uses: actions/download-artifact@v4
         with:
@@ -503,7 +495,6 @@ jobs:
     needs:
       - prepare
       - build-web
-      - publish-manifest
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -532,16 +523,19 @@ jobs:
         with:
           package_json_file: web/package.json
 
-      - name: Build NPM package
+      # 装依赖不能省：prepare-sdk-publish.mjs 要从 web/packages/*/node_modules
+      # 把运行时依赖平铺进发布目录（离线 tgz 得自带这些包）。省掉的是构建——
+      # build-web 已经编译过同样的两个包，这里直接取它的 dist。
+      - name: Install web dependencies
         if: needs.build-web.outputs.has_js_sdk == 'true'
         working-directory: web
-        env:
-          BLADE_SDK_VERSION: ${{ needs.prepare.outputs.package_version }}
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm --filter @blade-hq/agent-client build
-          pnpm --filter @blade-hq/agent-react build
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        if: needs.build-web.outputs.has_js_sdk == 'true'
+        with:
+          name: sdk-dist
+          path: web/packages
 
       - name: Prepare NPM publish artifacts
         if: needs.build-web.outputs.has_js_sdk == 'true'
