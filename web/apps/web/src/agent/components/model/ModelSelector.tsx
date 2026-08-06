@@ -165,6 +165,8 @@ export function ModelSelector({
 
   return (
     <div ref={rootRef} className={`relative min-w-0 ${compact ? "ml-auto" : ""}`}>
+      {/* w-full：button 的宽度按 fit-content 算，下限是 min-content，父容器的 min-w-0 压不住它，
+          长模型名会把整个触发器顶出「+」菜单。显式 100% 才会退回父容器宽度让文字截断。 */}
       <button
         type="button"
         disabled={disabled}
@@ -176,7 +178,7 @@ export function ModelSelector({
           setIsOpen(true)
           void refresh()
         }}
-        className={`flex min-w-0 items-center gap-1 rounded-lg py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "px-1.5" : "px-2.5"}`}
+        className={`flex w-full min-w-0 items-center gap-1 rounded-lg py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "px-1.5" : "px-2.5"}`}
         title={selectorTitle}
       >
         {compact ? null : <Sparkles size={14} aria-hidden="true" />}
