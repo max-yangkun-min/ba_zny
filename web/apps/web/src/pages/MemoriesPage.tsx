@@ -1,4 +1,6 @@
 import { memoriesApi, type Memory } from "@/agent"
+import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
+import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,
@@ -107,6 +109,15 @@ export function MemoriesPage() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
 
+  // 记忆页从对话和软件工厂都进得来，返回按钮要回到来处；直接输网址打开时才兜底去对话。
+  const goBack = () => {
+    if (window.history.length > 1) {
+      window.history.back()
+      return
+    }
+    navigate("/chat")
+  }
+
   // Filters
   const [keyword, setKeyword] = useState("")
   const [typeFilter, setTypeFilter] = useState("")
@@ -121,6 +132,12 @@ export function MemoriesPage() {
 
   // Create dialog
   const [createOpen, setCreateOpen] = useState(false)
+
+  // 删除是不可逆的，先确认再执行；失败也要说清楚，否则用户只会看到"点了没反应"。
+  const [pendingDelete, setPendingDelete] = useState<
+    { kind: "single"; memory: Memory } | { kind: "batch"; count: number } | null
+  >(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   // Edit state
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -178,17 +195,29 @@ export function MemoriesPage() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["memories"] })
     setSelectedIds(new Set())
+    setActionError(null)
+  }
+
+  const failWith = (prefix: string) => (err: Error) => {
+    // 先收起确认弹窗，否则它会盖住页面顶部的失败提示。
+    setPendingDelete(null)
+    setActionError(`${prefix}：${err.message || "请稍后重试"}`)
   }
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => memoriesApi.deleteMemory(id),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setPendingDelete(null)
+      invalidate()
+    },
+    onError: failWith("删除失败"),
   })
 
   const patchMutation = useMutation({
     mutationFn: ({ id, disabled }: { id: number; disabled: boolean }) =>
       memoriesApi.patchMemory(id, disabled),
     onSuccess: invalidate,
+    onError: failWith("操作失败"),
   })
 
   const updateMutation = useMutation({
@@ -212,13 +241,31 @@ export function MemoriesPage() {
       setEditingId(null)
       invalidate()
     },
+    onError: failWith("保存失败"),
   })
 
   const batchMutation = useMutation({
     mutationFn: ({ action }: { action: "delete" | "disable" | "enable" }) =>
       memoriesApi.batchMemories(action, Array.from(selectedIds)),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setPendingDelete(null)
+      invalidate()
+    },
+    onError: failWith("批量操作失败"),
   })
+
+  const deletePending =
+    pendingDelete?.kind === "batch" ? batchMutation.isPending : deleteMutation.isPending
+
+  const confirmDelete = () => {
+    if (!pendingDelete || deletePending) return
+    setActionError(null)
+    if (pendingDelete.kind === "single") {
+      deleteMutation.mutate(pendingDelete.memory.id)
+    } else {
+      batchMutation.mutate({ action: "delete" })
+    }
+  }
 
   const startEdit = (mem: Memory) => {
     setEditingId(mem.id)
@@ -232,8 +279,8 @@ export function MemoriesPage() {
   const editContentTrimmed = editContent.trim()
   const editContentError = !editContentTrimmed
     ? "内容不能为空"
-    : editContent.length > 500
-      ? "内容不能超过 500 字"
+    : editContent.length > MEMORY_CONTENT_MAX_LENGTH
+      ? `内容不能超过 ${MEMORY_CONTENT_MAX_LENGTH} 字`
       : null
 
   const submitEdit = () => {
@@ -288,14 +335,15 @@ export function MemoriesPage() {
   }
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground">
       <div className="mx-auto max-w-[960px] px-6 py-8">
         {/* Header */}
         <div className="mb-6 flex items-center gap-3">
           <button
             type="button"
-            onClick={() => navigate("/chat")}
+            onClick={goBack}
             className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            title="返回"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
@@ -313,6 +361,20 @@ export function MemoriesPage() {
             新增记忆
           </button>
         </div>
+
+        {actionError && (
+          <div className="mb-5 flex items-start gap-3 rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger)/0.08)] px-4 py-3 text-sm text-[hsl(var(--swf-danger))]">
+            <span className="flex-1">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="rounded-md p-0.5 transition hover:opacity-70"
+              aria-label="关闭提示"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {memoryDisabled && (
           <div className="mb-6 rounded-lg border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-4 py-3 text-sm">
@@ -418,7 +480,7 @@ export function MemoriesPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => batchMutation.mutate({ action: "delete" })}
+                    onClick={() => setPendingDelete({ kind: "batch", count: selectedIds.size })}
                     disabled={batchMutation.isPending}
                     className="rounded-md px-3 py-1 text-xs bg-[hsl(var(--swf-danger))] text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:opacity-90"
                   >
@@ -481,7 +543,7 @@ export function MemoriesPage() {
                                 value={editContent}
                                 onChange={(e) => setEditContent(e.target.value)}
                                 rows={4}
-                                maxLength={500}
+                                maxLength={MEMORY_CONTENT_MAX_LENGTH + 1}
                                 className="w-full rounded-md border border-border bg-muted px-3 py-2 text-sm leading-6 text-foreground focus:border-ring focus:outline-none"
                               />
                               {editContentError && (
@@ -506,7 +568,7 @@ export function MemoriesPage() {
                                   className="rounded-md border border-border bg-muted px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
                                 />
                                 <span className="text-xs text-muted-foreground">
-                                  {editContent.length}/500
+                                  {editContent.length}/{MEMORY_CONTENT_MAX_LENGTH}
                                 </span>
                                 <div className="ml-auto flex gap-1">
                                   <button
@@ -586,7 +648,7 @@ export function MemoriesPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => deleteMutation.mutate(mem.id)}
+                                onClick={() => setPendingDelete({ kind: "single", memory: mem })}
                                 className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-[hsl(var(--swf-danger))]"
                                 title="删除"
                               >
@@ -630,6 +692,61 @@ export function MemoriesPage() {
         )}
 
         <MemoryCreateDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={invalidate} />
+
+        <AlertDialog.Root
+          open={pendingDelete !== null}
+          onOpenChange={(open) => {
+            if (!open && !deletePending) setPendingDelete(null)
+          }}
+        >
+          <AlertDialog.Portal>
+            <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+            <AlertDialog.Content
+              onEscapeKeyDown={(event) => {
+                if (deletePending) event.preventDefault()
+              }}
+              className="fixed left-1/2 top-1/2 z-[71] max-h-[calc(100vh-2rem)] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[12px] border border-border bg-background p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+            >
+              <AlertDialog.Title className="text-lg font-semibold text-foreground">
+                {pendingDelete?.kind === "batch"
+                  ? `删除选中的 ${pendingDelete.count} 条记忆？`
+                  : "删除这条记忆？"}
+              </AlertDialog.Title>
+              <AlertDialog.Description className="mt-3 text-sm leading-6 text-muted-foreground">
+                删除后无法恢复，智能体也不会再参考它。只是暂时不想让它生效的话，用「停用」。
+              </AlertDialog.Description>
+              {pendingDelete?.kind === "single" && (
+                <p className="mt-4 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 text-sm leading-6 text-foreground">
+                  {pendingDelete.memory.content}
+                </p>
+              )}
+              <div className="mt-6 flex justify-end gap-2">
+                <AlertDialog.Cancel asChild>
+                  <button
+                    type="button"
+                    disabled={deletePending}
+                    className="inline-flex h-9 items-center rounded-[8px] border border-border px-4 text-sm font-semibold transition hover:bg-accent disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                </AlertDialog.Cancel>
+                <button
+                  type="button"
+                  disabled={deletePending}
+                  onClick={confirmDelete}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[hsl(var(--swf-danger))] px-4 text-sm font-semibold text-[hsl(var(--swf-on-semantic))] transition hover:opacity-90 disabled:opacity-50"
+                >
+                  {deletePending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  {deletePending ? "删除中" : "删除"}
+                </button>
+              </div>
+            </AlertDialog.Content>
+          </AlertDialog.Portal>
+        </AlertDialog.Root>
       </div>
     </div>
   )

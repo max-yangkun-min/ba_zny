@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from blade_agent.host.memory import MEMORY_CONTENT_MAX_LENGTH
 from blade_agent.host.solutions import BuiltinSolutionRef, HubSolutionRef
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
@@ -201,7 +202,7 @@ class TestUpdateMemory:
 
         resp = client.put(
             f"/api/memories/{ids[0]}",
-            json={"content": "x" * 501},
+            json={"content": "x" * (MEMORY_CONTENT_MAX_LENGTH + 1)},
             headers=_auth(),
         )
         assert resp.status_code == 422
@@ -541,7 +542,7 @@ class TestCreateMemory:
         client = _make_client(tmp_path)
         resp = client.post(
             "/api/memories",
-            json={"content": "x" * 501},
+            json={"content": "x" * (MEMORY_CONTENT_MAX_LENGTH + 1)},
             headers=_auth(),
         )
         assert resp.status_code == 422

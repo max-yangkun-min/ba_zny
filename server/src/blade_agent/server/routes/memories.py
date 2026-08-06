@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from blade_agent.host.memory import MemoryServiceError
+from blade_agent.host.memory import MEMORY_CONTENT_MAX_LENGTH, MemoryServiceError
 from blade_agent.host.solutions import (
     SolutionNotFound,
     solution_ref_manifest_id,
@@ -56,7 +56,7 @@ class MemoryListResponse(BaseModel):
 
 
 class MemoryUpdateBody(BaseModel):
-    content: str | None = Field(None, min_length=1, max_length=500)
+    content: str | None = Field(None, min_length=1, max_length=MEMORY_CONTENT_MAX_LENGTH)
     type: Literal["feedback", "experience"] | None = None
     skill_name: str | None = Field(None, max_length=255)
     record_type: Literal["memory", "skill_comment"] | None = None
@@ -68,7 +68,7 @@ class MemoryUpdateBody(BaseModel):
 
 
 class MemoryCreateBody(BaseModel):
-    content: str = Field(..., min_length=1, max_length=500)
+    content: str = Field(..., min_length=1, max_length=MEMORY_CONTENT_MAX_LENGTH)
     type: Literal["feedback", "experience"] = "feedback"
     skill_name: str | None = Field(None, max_length=255)
     record_type: Literal["memory", "skill_comment"] | None = None
@@ -454,7 +454,16 @@ def batch_operation(
 ):
     store = _get_memory_store()
     if body.action == "delete":
-        count = store.batch_delete(body.ids, user_id=user_id)
+        # 走 service 逐条删，向量库那边才会跟着清干净；没有 service 时退回批量 SQL。
+        service = _get_memory_service()
+        if service is not None:
+            count = sum(
+                1
+                for memory_id in body.ids
+                if service.delete_memory(memory_id=memory_id, user_id=user_id)
+            )
+        else:
+            count = store.batch_delete(body.ids, user_id=user_id)
     elif body.action == "disable":
         count = store.batch_update_disabled(body.ids, user_id=user_id, disabled=1)
     elif body.action == "enable":

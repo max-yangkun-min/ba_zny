@@ -10,7 +10,7 @@ from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
 
 from .service import MemoryService
-from .store import MemoryStore
+from .store import MEMORY_CONTENT_MAX_LENGTH, MemoryStore
 
 _MAX_TOOL_CALLS = 6
 
@@ -221,7 +221,7 @@ class MemoryManagerAgent:
         content = str(args.get("content") or "").strip()
         if not content:
             return {"ok": False, "error": "content is required"}
-        if len(content) > 500:
+        if len(content) > MEMORY_CONTENT_MAX_LENGTH:
             return {"ok": False, "error": "content is too long"}
 
         memory_type = str(args.get("type") or "feedback")

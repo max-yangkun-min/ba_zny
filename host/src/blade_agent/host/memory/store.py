@@ -33,6 +33,9 @@ class _Sentinel:
 
 _UNSET = _Sentinel()
 
+# 单条记忆内容的长度上限。写入侧（记忆管理智能体、REST 接口）和记忆页都按这个值校验。
+MEMORY_CONTENT_MAX_LENGTH = 1000
+
 _MEMORY_REQUEST_KEYWORDS = re.compile(
     r"记下|记住|记录|remember|偏好|喜欢用|习惯用|而非|而不是|优先用"
 )

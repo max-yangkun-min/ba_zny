@@ -222,6 +222,29 @@ def test_memory_service_update_and_delete_sync_mem0() -> None:
     assert store.get(memory_id, user_id="u1") is None
 
 
+def test_memory_service_delete_survives_mem0_failure() -> None:
+    """向量库删不掉也要把记忆删干净，否则用户点了删除毫无反应。"""
+    store = _store()
+    client = FakeMem0Client()
+    service = MemoryService(store=store, client=client)
+    memory_id = service.add_memory(
+        type="feedback",
+        content="旧内容",
+        source_session="s1",
+        user_id="u1",
+        scope="user",
+        owner="u1",
+    )
+
+    def _boom(memory_id: str) -> None:
+        raise RuntimeError("mem0 unreachable")
+
+    client.delete = _boom  # type: ignore[method-assign]
+
+    assert service.delete_memory(memory_id=memory_id, user_id="u1")
+    assert store.get(memory_id, user_id="u1") is None
+
+
 def test_memory_service_reindexes_when_reenabled() -> None:
     store = _store()
     client = FakeMem0Client()

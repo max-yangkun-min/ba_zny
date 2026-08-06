@@ -7,12 +7,15 @@ canonical rows, and score normalization stay under blade-agent control.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from .relevance import normalize_vector_score
 from .store import _UNSET, MemoryStore
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryServiceError(RuntimeError):
@@ -391,7 +394,9 @@ class MemoryService:
             try:
                 self._client.delete(str(row["mem0_id"]))
             except Exception as exc:
-                raise MemoryServiceError(f"mem0 delete failed: {exc}") from exc
+                # 向量库删不掉不该拦住用户删记忆：召回只认本地库里还活着的行，
+                # 向量残留检索不到，而报错会让用户点了删除毫无反应。
+                logger.warning("mem0 delete failed, dropping local memory anyway: %s", exc)
         return self._store.delete(memory_id, user_id=user_id)
 
     def search_memory(

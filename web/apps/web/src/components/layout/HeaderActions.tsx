@@ -5,6 +5,7 @@ import {
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
+import { MEMORIES_ROUTE } from "@/agent/routes"
 import {
   BookMarked,
   ChevronDown,
@@ -12,9 +13,9 @@ import {
   Moon,
   Settings,
   Sun,
-  X,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
+import { useLocation } from "wouter"
 
 interface HeaderActionsProps {
   className?: string
@@ -39,9 +40,9 @@ export function HeaderActions({
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
   const effectiveTheme = resolveEffectiveTheme(theme)
+  const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [memoryOpen, setMemoryOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
   const rawRoleLabel = bizRoleName?.trim() || null
@@ -122,7 +123,7 @@ export function HeaderActions({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false)
-                  setMemoryOpen(true)
+                  navigate(MEMORIES_ROUTE)
                 }}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                 role="menuitem"
@@ -158,39 +159,6 @@ export function HeaderActions({
           </div>
         )}
       </div>
-
-      {memoryOpen && (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setMemoryOpen(false)}
-        >
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
-          <div
-            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] px-4">
-              <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
-                我的记忆
-              </div>
-              <button
-                type="button"
-                onClick={() => setMemoryOpen(false)}
-                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                aria-label="关闭记忆弹窗"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <iframe
-              title="我的记忆"
-              src="/memories"
-              className="h-[calc(100%-2.75rem)] w-full border-0 bg-[hsl(var(--background))]"
-            />
-          </div>
-        </div>
-      )}
 
       <SettingsDialog
         open={settingsOpen}

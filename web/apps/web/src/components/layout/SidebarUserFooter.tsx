@@ -7,8 +7,10 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { BookMarked, LogOut, MoreHorizontal, Moon, Settings, Sun, X } from "lucide-react"
+import { MEMORIES_ROUTE } from "@/agent/routes"
+import { BookMarked, LogOut, MoreHorizontal, Moon, Settings, Sun } from "lucide-react"
 import { useState } from "react"
+import { useLocation } from "wouter"
 
 interface SidebarUserFooterProps {
   variant?: "expanded" | "rail"
@@ -26,9 +28,9 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
     state.sessions.find((item) => item.id === activeSessionId),
   )
 
+  const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [memoryOpen, setMemoryOpen] = useState(false)
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"
@@ -69,7 +71,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           type="button"
           onClick={() => {
             setMenuOpen(false)
-            setMemoryOpen(true)
+            navigate(MEMORIES_ROUTE)
           }}
           className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
         >
@@ -137,37 +139,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         )}
         {menu}
       </Popover>
-
-      {memoryOpen ? (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setMemoryOpen(false)}
-        >
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
-          <div
-            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] px-4">
-              <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">我的记忆</div>
-              <button
-                type="button"
-                onClick={() => setMemoryOpen(false)}
-                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                aria-label="关闭记忆弹窗"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <iframe
-              title="我的记忆"
-              src="/memories"
-              className="h-[calc(100%-2.75rem)] w-full border-0 bg-[hsl(var(--background))]"
-            />
-          </div>
-        </div>
-      ) : null}
 
       <SettingsDialog
         open={settingsOpen}

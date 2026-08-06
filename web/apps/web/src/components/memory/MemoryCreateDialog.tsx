@@ -1,4 +1,5 @@
 import { memoriesApi } from "@/agent"
+import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
 import { useMutation } from "@tanstack/react-query"
 import { Loader2, X } from "lucide-react"
 import { useState } from "react"
@@ -9,7 +10,6 @@ interface MemoryCreateDialogProps {
   onCreated: () => void
 }
 
-const MAX_CONTENT_LENGTH = 500
 type MemoryScope = "user" | "biz_role" | "skill_comment"
 
 export function MemoryCreateDialog({
@@ -27,8 +27,8 @@ export function MemoryCreateDialog({
   const trimmed = content.trim()
   const contentError = !trimmed
     ? "内容不能为空"
-    : content.length > MAX_CONTENT_LENGTH
-      ? `内容不能超过 ${MAX_CONTENT_LENGTH} 字`
+    : content.length > MEMORY_CONTENT_MAX_LENGTH
+      ? `内容不能超过 ${MEMORY_CONTENT_MAX_LENGTH} 字`
       : null
   const ownerError =
     scope !== "user" && !owner.trim()
@@ -83,17 +83,18 @@ export function MemoryCreateDialog({
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onClick={() => {
         if (!mutation.isPending) closeDialog()
       }}
     >
+      {/* 弹窗高度封顶、表单区自己滚：窗口矮或表单变长时，底部的取消/保存不能被裁掉。 */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
       <div
-        className="mt-20 w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
           <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
             新增记忆
           </div>
@@ -108,7 +109,7 @@ export function MemoryCreateDialog({
           </button>
         </div>
 
-        <div className="space-y-4 px-4 py-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
           <div className="space-y-2">
             <label
               htmlFor="memory-content-input"
@@ -127,7 +128,7 @@ export function MemoryCreateDialog({
                 }
               }}
               rows={4}
-              maxLength={MAX_CONTENT_LENGTH + 1}
+              maxLength={MEMORY_CONTENT_MAX_LENGTH + 1}
               placeholder="例如：所有 PPT 默认使用蓝白配色"
               className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
               disabled={mutation.isPending}
@@ -138,12 +139,12 @@ export function MemoryCreateDialog({
               </span>
               <span
                 className={
-                  content.length > MAX_CONTENT_LENGTH
+                  content.length > MEMORY_CONTENT_MAX_LENGTH
                     ? "text-[hsl(var(--swf-danger))]"
                     : "text-[hsl(var(--muted-foreground))]"
                 }
               >
-                {content.length}/{MAX_CONTENT_LENGTH}
+                {content.length}/{MEMORY_CONTENT_MAX_LENGTH}
               </span>
             </div>
             {contentError && content.length > 0 && (
@@ -242,7 +243,7 @@ export function MemoryCreateDialog({
           {ownerError && <p className="text-xs text-[hsl(var(--swf-danger))]">{ownerError}</p>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
           <button
             type="button"
             onClick={closeDialog}

@@ -42,6 +42,7 @@ from .service import (
     create_mem0_client,
 )
 from .store import (
+    MEMORY_CONTENT_MAX_LENGTH,
     MemoryStore,
     dedupe_memories,
     extract_memories,
@@ -58,6 +59,7 @@ __all__ = [
     "MemoryManagerAgent",
     "MemoryManagerContext",
     "MemoryManagerResult",
+    "MEMORY_CONTENT_MAX_LENGTH",
     "MODELSCOPE_EMBEDDING_GEMMA_ID",
     "Mem0Client",
     "DEFAULT_MEMORY_REVIEW_IDLE_SECONDS",
