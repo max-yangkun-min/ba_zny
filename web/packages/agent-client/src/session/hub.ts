@@ -44,6 +44,8 @@ export class SessionHub {
   private readonly client: BladeClient
   private readonly sessions = new Map<string, AgentSession>()
   private readonly bootstrapPending = new Map<string, Promise<AgentSession>>()
+  /** 每个会话当前有多少方持有（connect 一次 +1，dispose 一次 -1）。 */
+  private readonly holdCounts = new Map<string, number>()
   private connection: ConnectionStatus = "disconnected"
   private readonly connectionListeners = new Set<(status: ConnectionStatus) => void>()
   private bound = false
@@ -66,22 +68,31 @@ export class SessionHub {
     }
   }
 
-  /** 取得（或复用）一个会话的 AgentSession，并完成历史加载 + 房间订阅。 */
+  /**
+   * 取得（或复用）一个会话的 AgentSession，并完成历史加载 + 房间订阅。
+   *
+   * 每次调用都算一份持有，调用方用完必须 `dispose()` 归还。复用同一实例时
+   * 只有最后一份归还才退订房间——否则 StrictMode 双跑、路由抖动这类"连两次
+   * 只释放一次"的场景会把仍在用的会话退订掉，之后所有 turn/chat 事件静默丢失。
+   */
   async connect(sessionId: string): Promise<AgentSession> {
     const existing = this.sessions.get(sessionId)
     if (existing && !existing.isDisposed) {
+      this.hold(sessionId)
       return this.bootstrapPending.get(sessionId) ?? existing
     }
     this.ensureBound()
     const session = new AgentSession(sessionId, this.runtimeFor(), this.connection)
     this.sessions.set(sessionId, session)
+    this.hold(sessionId)
     this.ensureConnected()
     const bootstrap = session._bootstrap().then(() => session)
     this.bootstrapPending.set(sessionId, bootstrap)
     try {
       return await bootstrap
     } catch (error) {
-      session.dispose()
+      // 启动失败的会话不留给任何人，连同其它在途持有一起清掉
+      this.forceRelease(session)
       throw error
     } finally {
       if (this.bootstrapPending.get(sessionId) === bootstrap) {
@@ -118,7 +129,8 @@ export class SessionHub {
   disposeAll(): void {
     this.bootstrapPending.clear()
     for (const session of [...this.sessions.values()]) {
-      session.dispose()
+      // 换身份后旧会话一律作废，不看还有几方持有
+      this.forceRelease(session)
     }
   }
 
@@ -163,14 +175,38 @@ export class SessionHub {
         this.client.sessions.downloadFile(sessionId, filePath, downloadName),
       attachAppCli: (sessionId, definition) =>
         this.client.sessions.attachAppCli(sessionId, definition),
-      onDispose: (session) => {
-        if (this.sessions.get(session.sessionId) === session) {
-          this.sessions.delete(session.sessionId)
-        }
-        // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
-        ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
-      },
+      onDispose: (session) => this.release(session),
     }
+  }
+
+  /** 记一份持有。 */
+  private hold(sessionId: string): void {
+    this.holdCounts.set(sessionId, (this.holdCounts.get(sessionId) ?? 0) + 1)
+  }
+
+  /**
+   * 归还一份持有；还剩别的持有者时返回 false，让 AgentSession 保持可用。
+   * 归零才退订房间并从路由表移除。
+   */
+  private release(session: AgentSession): boolean {
+    const remaining = (this.holdCounts.get(session.sessionId) ?? 0) - 1
+    if (remaining > 0) {
+      this.holdCounts.set(session.sessionId, remaining)
+      return false
+    }
+    this.holdCounts.delete(session.sessionId)
+    if (this.sessions.get(session.sessionId) === session) {
+      this.sessions.delete(session.sessionId)
+    }
+    // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
+    ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
+    return true
+  }
+
+  /** 不管还有几方持有都立即释放（启动失败、切换身份）。 */
+  private forceRelease(session: AgentSession): void {
+    this.holdCounts.delete(session.sessionId)
+    session.dispose()
   }
 
   private ensureConnected(): void {

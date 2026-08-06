@@ -265,6 +265,44 @@ describe("AgentSession + SessionHub", () => {
     expect(socket.emittedEvents("session:subscribe")).toHaveLength(1)
   })
 
+  it("连两次同一会话只归还一次时不退订，仍能收到服务端事件", async () => {
+    // StrictMode 双跑、路由抖动都会走这条路径：第二次 connect 复用同一实例，
+    // 第一次的结果被判定过期而 dispose。若按一次持有释放，房间就被退订，
+    // 之后 chat 照样发得出去、turn/chat 事件却全部收不到，UI 永远停在"正在生成"。
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+
+    const first = await hub.connect("s1")
+    const second = await hub.connect("s1")
+    expect(second).toBe(first)
+
+    first.dispose()
+
+    expect(socket.emittedEvents("session:unsubscribe")).toHaveLength(0)
+    expect(second.isDisposed).toBe(false)
+    expect(hub.peek("s1")).toBe(second)
+
+    socket.fire("chat:start", { session_id: "s1" })
+    expect(second.getState().isStreaming).toBe(true)
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    expect(second.getState().isStreaming).toBe(false)
+  })
+
+  it("最后一方归还时才退订房间", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const first = await hub.connect("s1")
+    const second = await hub.connect("s1")
+
+    first.dispose()
+    second.dispose()
+
+    expect(socket.emittedEvents("session:unsubscribe")).toHaveLength(1)
+    expect(second.isDisposed).toBe(true)
+    expect(hub.peek("s1")).toBeUndefined()
+  })
+
   it("bootstrap 失败时驱逐缓存实例，后续 connect 可以重新初始化", async () => {
     const socket = new FakeSocket()
     socket.ackErrors["session:subscribe"] = new Error("订阅超时")

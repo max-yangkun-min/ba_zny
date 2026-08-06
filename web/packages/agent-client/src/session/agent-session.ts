@@ -38,7 +38,11 @@ export interface SessionRuntime {
   countFiles(sessionId: string, dirPath?: string): Promise<number>
   downloadFile(sessionId: string, filePath: string, downloadName?: string): Promise<void>
   attachAppCli(sessionId: string, definition: AppCliDefinition): Promise<AppCliAttachment>
-  onDispose(session: AgentSession): void
+  /**
+   * 归还一份持有。返回 true 表示这是最后一份、实例可以真正释放；
+   * 返回 false 表示还有别的持有者，实例必须继续工作。
+   */
+  onDispose(session: AgentSession): boolean
 }
 
 export interface AttachAppOptions {
@@ -214,7 +218,7 @@ export class AgentSession {
         countFiles: async () => readonlyError(),
         downloadFile: async () => readonlyError(),
         attachAppCli: async () => readonlyError(),
-        onDispose: () => undefined,
+        onDispose: () => true,
       },
       "connected",
     )
@@ -529,15 +533,18 @@ export class AgentSession {
     return this.runtime.downloadFile(this.sessionId, filePath, downloadName)
   }
 
-  /** 释放订阅与监听器。之后该实例不再接收任何事件。 */
+  /**
+   * 归还一份持有。同一个会话被多处 connect 时按引用计数释放：只有最后
+   * 一份归还才真正断开订阅与监听器，之前的归还不影响仍在使用的一方。
+   */
   dispose(): void {
     if (this.disposed) return
+    if (!this.runtime.onDispose(this)) return
     this.disposed = true
     this.cancelPatchFlush()
     this.listeners.clear()
     this.emitter.clear()
     this.commands.clear()
-    this.runtime.onDispose(this)
   }
 
   get isDisposed(): boolean {
