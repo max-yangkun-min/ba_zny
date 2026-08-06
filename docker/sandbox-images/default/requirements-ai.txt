@@ -24,4 +24,10 @@ faiss-cpu
 
 # ---- 文本切分 / 工具 ----
 sentence-splitter
-mcp2cli
+mcp2cli==3.3.1
+# mcp SDK 必须锁在 1.x：2.0 移除了 mcp.server.lowlevel.Server 的
+# @list_tools() / @call_tool() 装饰器，而 legacy_skill_mcp.py 用的就是它们，
+# 装到 2.x 会让所有 tools.py 技能在 mcp2cli 调用时直接崩掉。
+# 版本与宿主 uv.lock 对齐。mcp2cli 只声明 mcp>=1.0，不 pin 就会拉到 2.x，
+# 所以这一行必须放在 mcp2cli 之后，覆盖它带上来的版本。
+mcp==1.27.1
