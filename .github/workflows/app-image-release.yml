@@ -419,7 +419,11 @@ jobs:
             org.opencontainers.image.created=${{ steps.source.outputs.created }}
           provenance: false
           cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max,compression=zstd,compression-level=1
+          # ignore-error=true：缓存导出排在镜像推送之后，它失败时镜像其实已经进了
+          # ACR 和 GHCR，但整个 job 会判失败，publish-manifest 被跳过，多架构 tag
+          # 就没了——发布等于白跑一次。v1.2.1-beta.14 就是这么挂的（GHCR 写 buildcache
+          # blob 偶发 403）。缓存是加速手段，不该决定发布成败。
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max,compression=zstd,compression-level=1,ignore-error=true
           build-args: |
             ENCRYPT=true
             BLADE_AGENT_VERSION=${{ needs.prepare.outputs.release_tag }}

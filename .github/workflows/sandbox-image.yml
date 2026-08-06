@@ -140,7 +140,9 @@ jobs:
           # mode=min 只缓存最终镜像层, 不导出 builder 中间层。mode=max 会把所有
           # 中间层物化压缩上传, 在 16GB 的 hosted ARM runner 上导出阶段可能 OOM
           # (buildkit 被无声 SIGKILL)。与主镜像保持一致, 用 min 换导出稳定。
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
+          # ignore-error=true 的理由同主镜像：导出缓存失败不该判整个构建失败，
+          # 那时镜像已经推上去了。
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min,ignore-error=true
           build-args: |
             PYTHON_IMAGE=python:3.12-slim
             NODE_IMAGE=node:24-slim
