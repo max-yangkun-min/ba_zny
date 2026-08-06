@@ -65,7 +65,11 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
     assert "mode prompt" in result.system_prompt
     assert "历史压缩归档" in result.system_prompt
     assert "solution=default session=sess-1 mode=executing" in result.system_prompt
-    assert "memory text" in result.system_prompt
+    # Solution 会话同样不把记忆放进 system prompt，它走 user message 的 system-reminder。
+    assert "memory text" not in result.system_prompt
+    assert result.user_message_injections == (
+        "<system-reminder>\nmemory text\n</system-reminder>",
+    )
     assert str(tmp_path) in result.system_prompt
     assert "2026-05-06" in result.system_prompt
     assert result.system_prompt.index("base prompt") < result.system_prompt.index(

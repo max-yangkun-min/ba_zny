@@ -10,6 +10,7 @@ import pytest
 import blade_agent.host._engine_helpers as helpers_module
 import blade_agent.host._engine_fork_helper as fork_helper_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
+from blade_agent.host.memory import MemoryStore
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.solutions import (
@@ -395,3 +396,125 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     assert ports[0].container_port == 21000
     assert ports[0].host_port == 21000
     assert ports[0].access_url == "https://session-1.example.com:21000"
+
+
+@pytest.mark.asyncio
+async def test_fork_agent_puts_memory_in_user_message_not_system_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """记忆走 user message 的 system-reminder，system prompt 保持稳定以便命中前缀缓存。
+
+    子 agent 自己拼 user prompt，不经过主对话那条注入路径，所以单独回归一次——
+    漏掉这里的表现是子 agent 静默拿不到任何记忆。
+    """
+    session_manager = SessionManager(tmp_path / "workspace", default_model="m")
+    session_id = "session-1"
+    session_manager.create_session(session_id, "intent", user_id="user-1")
+    memory_store = MemoryStore(tmp_path / "memory.db")
+    memory_store.add(
+        type="feedback",
+        content="报销单先看发票抬头",
+        source_session="past-session",
+        user_id="user-1",
+    )
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(session_manager.user_workspace(session_id)),
+            mode="executing",
+            max_turns=7,
+        ),
+        tool_registry=_ToolRegistryStub(),
+        max_turns=7,
+    )
+
+    result = await fork_helper_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=type(
+            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
+        )(),
+        solution_registry=SolutionRegistry.scan_builtin(),
+        prompt_builder=PromptBuilder(),
+        llm=object(),
+        event_handler=None,
+        memory_store=memory_store,
+    )
+
+    assert result.output == "done"
+    assert "报销单先看发票抬头" not in captured["system_prompt"]
+    user_message = captured["history"][0]["content"]
+    assert "<system-reminder>" in user_message
+    assert "报销单先看发票抬头" in user_message
+    assert user_message.index("报销单先看发票抬头") < user_message.index("# 你的任务")
+
+
+@pytest.mark.asyncio
+async def test_fork_agent_skips_memory_when_session_memory_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """会话关掉记忆后，子 agent 也不该拿到记忆——主对话和 use_skill 都按这个开关判断。"""
+    session_manager = SessionManager(tmp_path / "workspace", default_model="m")
+    session_id = "session-1"
+    session_manager.create_session(session_id, "intent", user_id="user-1")
+    session_manager.index.update_memory_enabled(session_id, False)
+    memory_store = MemoryStore(tmp_path / "memory.db")
+    memory_store.add(
+        type="feedback",
+        content="报销单先看发票抬头",
+        source_session="past-session",
+        user_id="user-1",
+    )
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(session_manager.user_workspace(session_id)),
+            mode="executing",
+            max_turns=7,
+        ),
+        tool_registry=_ToolRegistryStub(),
+        max_turns=7,
+    )
+
+    result = await fork_helper_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=type(
+            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
+        )(),
+        solution_registry=SolutionRegistry.scan_builtin(),
+        prompt_builder=PromptBuilder(),
+        llm=object(),
+        event_handler=None,
+        memory_store=memory_store,
+    )
+
+    assert result.output == "done"
+    assert "报销单先看发票抬头" not in captured["system_prompt"]
+    assert "报销单先看发票抬头" not in captured["history"][0]["content"]

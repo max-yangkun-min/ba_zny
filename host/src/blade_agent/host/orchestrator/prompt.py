@@ -350,7 +350,6 @@ class PromptBuilder:
             # 询问用户必须用 AskUserQuestion 的约束已在 base_prompt 内声明，
             # 不再单独重复一段（root 走 DEFAULT_BASE_PROMPT，child 走 child base）。
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
-            memory,
             self._build_cwd_info(
                 cwd,
                 runtime_home=runtime_home,
@@ -374,9 +373,15 @@ class PromptBuilder:
                 else None
             ),
         )
+        # 记忆随每条消息重新召回，内容轮轮不同。留在 system prompt 里会让 prompt
+        # 前缀每轮都变，provider 侧的前缀缓存持续不命中；作为 user message 的
+        # system-reminder 追加，前缀保持稳定，缓存才有意义。
         user_message_injections = tuple(
             part
-            for part in (self._build_auto_search_reminder(auto_search_skills),)
+            for part in (
+                self._build_memory_reminder(memory),
+                self._build_auto_search_reminder(auto_search_skills),
+            )
             if part
         )
         return PromptBuildResult(
@@ -977,6 +982,12 @@ class PromptBuilder:
     @staticmethod
     def build_date_reminder(today: date | None = None) -> str:
         return PromptBuilder._build_date_reminder(today)
+
+    @staticmethod
+    def _build_memory_reminder(memory: str | None) -> str:
+        if not memory or not memory.strip():
+            return ""
+        return f"<system-reminder>\n{memory.strip()}\n</system-reminder>"
 
     @staticmethod
     def _build_auto_search_reminder(skills: Sequence[SkillMeta]) -> str:

@@ -753,6 +753,15 @@ class ChatOrchestrator:
                 ),
             }
             annotate_image_part_indices(runtime_user_message)
+            # 落库的是不含本轮注入的版本：user_message_injections（记忆、技能提醒）
+            # 是针对"这一条消息"的即时提醒，每轮重新算。写进历史的话后续每一轮都会
+            # 把历轮的旧提醒一起发回给模型——白烧 token，而且用户删掉或停用的记忆
+            # 仍会滞留在上下文里。图片下标要按落库的这份内容重算才对得上。
+            stored_runtime_message: dict[str, Any] = {
+                "role": "user",
+                "content": runtime_message,
+            }
+            annotate_image_part_indices(stored_runtime_message)
             display_content = (
                 request.display_message
                 if request.display_message is not None
@@ -784,9 +793,9 @@ class ChatOrchestrator:
             # must not live in the public content field. Projection consumers may
             # legitimately fall back to ``content``; keeping it user-visible by
             # construction prevents an internal prompt from flashing in the UI.
-            runtime_content = (runtime_user_message or {}).get("content")
+            runtime_content = stored_runtime_message.get("content")
             stored_user_message = {
-                **(runtime_user_message or {}),
+                **stored_runtime_message,
                 "content": display_content,
                 "_display_content": display_content,
             }
@@ -920,7 +929,9 @@ class ChatOrchestrator:
                 session_dir=refreshed_workspace,
                 tools=available_tools,
                 current_skill=current_skill,
-                memory_enabled=memory_enabled,
+                # 记忆走 user message 的 system-reminder，不进 system prompt，
+                # 刷新时再检索一次只会白跑一遍召回并把 hit_count 记重。
+                memory_enabled=False,
                 registry_token=request.registry_token,
                 registry_allowed=registry_allowed,
                 sandbox_agents_md=refreshed_agents_md,
@@ -1332,7 +1343,10 @@ class ChatOrchestrator:
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
-        if memory_enabled and self._memory_store is not None:
+        # 没有 user message 就没有承载记忆的地方（fork 暂停恢复、后台唤醒都是
+        # message=None）。此时仍去召回只会白记 hit_count 并发出一个模型根本没收到的
+        # 注入事件。
+        if memory_enabled and message is not None and self._memory_store is not None:
             coordinator = MemoryInjectionCoordinator(
                 self._memory_store, self._memory_service
             )

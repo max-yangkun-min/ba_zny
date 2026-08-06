@@ -20,6 +20,7 @@ from blade_agent.core.tracing import (
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
+from .orchestrator.chat_messages import inject_user_message
 from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.chat_solution_setup import (
@@ -227,7 +228,9 @@ async def spawn_fork_agent(
 
     # Inject memories for child agent via Coordinator
     memories_text = ""
-    if memory_store is not None:
+    # 会话关掉记忆后，子 agent 也不该再拿到记忆——主对话与 use_skill 都按这个开关
+    # 判断，这里漏掉的话用户在界面上关了记忆，子 agent 照样注入。
+    if memory_store is not None and getattr(session_info, "memory_enabled", True):
         coordinator = MemoryInjectionCoordinator(memory_store)
         mem_result = coordinator.inject(
             user_id=session_info.user_id,
@@ -296,7 +299,13 @@ async def spawn_fork_agent(
     if parent_history_summary:
         user_prompt_parts.append(parent_history_summary)
     user_prompt_parts.append(f"# 你的任务\n\n{request.prompt}")
-    user_prompt = "\n\n---\n\n".join(user_prompt_parts)
+    # 记忆已不在 system prompt 里，改由 user_message_injections 承载（见
+    # PromptBuilder.build_prompt）。子 agent 自己拼 user prompt，必须一并消费，
+    # 否则子 agent 拿不到任何记忆。
+    user_prompt = inject_user_message(
+        "\n\n---\n\n".join(user_prompt_parts),
+        prompt.user_message_injections,
+    )
 
     handler = request.context.event_handler or event_handler
     ok = True

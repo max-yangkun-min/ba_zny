@@ -622,11 +622,13 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert history_entries[1] == {
         "kind": "message",
         "loop_name": "root",
+        # 注入（记忆 / 技能提醒）只进发给 LLM 的那份，不写历史：写了的话后续每轮
+        # 都会把历轮旧提醒一起发回模型。runtime 与 display 相同，_runtime_content
+        # 不再落库。
         "message": {
             "role": "user",
             "content": "hello",
             "_display_content": "hello",
-            "_runtime_content": "inject-1\n\ninject-2\n\nhello",
         },
     }
     assert history_entries[2]["kind"] == "memory_inject"
@@ -651,7 +653,6 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
                 "role": "user",
                 "content": "hello",
                 "_display_content": "hello",
-                "_runtime_content": "inject-1\n\ninject-2\n\nhello",
             },
         },
         "branch-root",
@@ -1619,3 +1620,39 @@ async def test_stop_during_final_snapshot_emits_interrupted_end_after_snapshot(
     assert len(chat_end) == 1
     assert chat_end[0].payload["status"] == "interrupted"
     assert "session-1" not in orchestrator.running_tasks
+
+
+@pytest.mark.asyncio
+async def test_chat_without_user_message_skips_memory_recall(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """message=None（fork 暂停恢复、后台唤醒）不该召回记忆。
+
+    记忆挂在 user message 上，没有 user message 就没有承载它的地方；此时仍去召回
+    只会白记一次 hit_count，并发出一个模型根本没收到的 memory:inject:done。
+    """
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="resumed", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    memory_store = _RecordingMemoryStore()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path),
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=memory_store,
+    )
+    handler = _RecordingEventHandler()
+
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message=None),
+        event_handler=handler,
+    )
+
+    assert result.status == "completed"
+    assert memory_store.increment_calls == []
+    assert "memory:inject:done" not in [event.type for event in handler.events]

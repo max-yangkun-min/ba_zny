@@ -65,12 +65,15 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
             ]
         ),
         PromptBuilder.build_skills_prompt([skill]),
-        "memory",
         PromptBuilder.build_runtime_context(network_env=NetworkEnv.OFFLINE),
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
+    # 记忆每轮召回结果都不同，留在 system prompt 会让前缀缓存持续失效，
+    # 所以它作为 user message 的 system-reminder 注入。
+    assert "memory" not in result.system_prompt
     assert result.user_message_injections == (
+        "<system-reminder>\nmemory\n</system-reminder>",
         PromptBuilder.build_auto_search_prompt([remote_skill]),
     )
 
