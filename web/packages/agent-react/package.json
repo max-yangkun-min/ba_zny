@@ -13,7 +13,8 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./style.css": "./src/style.css"
+    "./style.css": "./src/style.css",
+    "./style.full.css": "./src/style.full.css"
   },
   "publishConfig": {
     "exports": {
@@ -21,7 +22,8 @@
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
       },
-      "./style.css": "./dist/style.css"
+      "./style.css": "./dist/style.css",
+      "./style.full.css": "./dist/style.full.css"
     }
   },
   "files": [
@@ -30,7 +32,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup && pnpm run build:dts && node -e \"require('node:fs').copyFileSync('src/style.css','dist/style.css')\" && pnpm run build:embed",
+    "build": "tsup && pnpm run build:dts && pnpm run build:embed && node scripts/copy-styles.mjs",
     "build:embed": "node scripts/gen-embed-styles.mjs && tsup --config tsup.embed.config.ts && node scripts/copy-embed.mjs",
     "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",

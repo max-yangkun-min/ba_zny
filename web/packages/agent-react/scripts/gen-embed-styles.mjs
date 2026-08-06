@@ -1,6 +1,11 @@
-// 生成 src/embed/embed-styles.css（gitignored）：
+// 生成两份完整样式（都 gitignored）：
 // = 手写基础样式（CSS 变量、布局兜底） + Tailwind 编译出的组件工具类。
-// Shadow DOM 注入这一份，宿主页面装不装 Tailwind 都能得到完整视觉。
+//
+// - src/embed/embed-styles.css：Shadow DOM 注入这一份，<blade-chat> 的宿主页面
+//   装不装 Tailwind 都能得到完整视觉。
+// - src/style.full.css：React 直接引组件时用这一份。只引 style.css 的话，组件上
+//   的 Tailwind class 需要宿主自己的 Tailwind 扫描本包才会生成，宿主没装就只剩
+//   blade-chat-* 那点布局兜底——工具块、思考块内部会退化成裸 HTML。
 import { execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -28,8 +33,9 @@ const base = readFileSync(join(pkgDir, "src", "style.css"), "utf8")
 const tailwind = readFileSync(out, "utf8")
 rmSync(tmp, { recursive: true, force: true })
 
-writeFileSync(
-  join(pkgDir, "src", "embed", "embed-styles.css"),
-  `/* 本文件由 scripts/gen-embed-styles.mjs 生成，请勿手改（已 gitignore）。 */\n${base}\n\n/* ---- Tailwind 编译产物 ---- */\n${tailwind}`,
-)
-console.log("[agent-react] embed-styles.css 已生成")
+const full = `${base}\n\n/* ---- Tailwind 编译产物 ---- */\n${tailwind}`
+const header = "/* 本文件由 scripts/gen-embed-styles.mjs 生成，请勿手改（已 gitignore）。 */\n"
+
+writeFileSync(join(pkgDir, "src", "embed", "embed-styles.css"), `${header}${full}`)
+writeFileSync(join(pkgDir, "src", "style.full.css"), `${header}${full}`)
+console.log("[agent-react] embed-styles.css / style.full.css 已生成")

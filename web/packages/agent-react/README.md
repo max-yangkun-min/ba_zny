@@ -13,7 +13,7 @@ pnpm add @blade-hq/agent-client @blade-hq/agent-react
 ```tsx
 import { BladeClient } from "@blade-hq/agent-client"
 import { BladeProvider, ChatView } from "@blade-hq/agent-react"
-import "@blade-hq/agent-react/style.css"
+import "@blade-hq/agent-react/style.full.css"
 
 const client = new BladeClient({ baseUrl: "https://blade.example.com" })
 
@@ -88,7 +88,10 @@ await session?.send("你好")
 
 全部 props 见 `ChatViewProps`。样式说明：
 
-- 必须引入 `@blade-hq/agent-react/style.css`。组件自带 `.blade-chat-*` 前缀的自包含样式，宿主没装 Tailwind 也开箱可用；颜色走 CSS 变量，可整体换肤/暗色。
+- 必须引入一份样式，按宿主有没有 Tailwind 二选一：
+  - **`style.full.css`**（默认选它）：布局兜底 + 编译好的 Tailwind 产物，自包含，宿主没装 Tailwind 也是完整视觉。
+  - **`style.css`**：只有 `.blade-chat-*` 布局兜底。宿主自己装了 Tailwind、且 `content` 配了扫描 `node_modules/@blade-hq/agent-react` 时用它，可以少一份重复 CSS。选错不会报错，只是工具块、思考块内部会退化成没有布局的裸 HTML。
+- 颜色走 CSS 变量，可整体换肤；深色页面要在根元素上写 `data-theme="dark"`，否则拿到的是默认的浅色变量。
 - `renderers.toolCall` 返回 `null` 时回落到默认工具卡片。
 - **内边距按容器宽度伸缩**，嵌进窄侧栏（300–400px）时会自动收窄，不看浏览器视口。代价是聊天容器需要有确定宽度——放在 flex/grid 里被拉伸，或显式给宽度都可以；放进 `width: fit-content`、`inline-flex` 这类由内容决定宽度的父容器会塌缩。
 

@@ -82,13 +82,30 @@ export function resetBaUrl() {
 
 ```tsx
 import { BladeProvider } from "@blade-hq/agent-react"
-import "@blade-hq/agent-react/style.css"
+import "@blade-hq/agent-react/style.full.css"
 import { client } from "./blade"
 
 root.render(client
   ? <BladeProvider client={client}><App /></BladeProvider>
   : <App />
 )
+```
+
+## 样式：默认用 style.full.css
+
+聊天组件同时带 Tailwind class 和 `blade-chat-*` 类，两份样式覆盖范围不同：
+
+- **`style.full.css`**：布局兜底 + 编译好的 Tailwind 产物，自包含。**项目没装 Tailwind 就用它。**
+- **`style.css`**：只有布局兜底。项目自己装了 Tailwind、且 `content` 配了扫描
+  `node_modules/@blade-hq/agent-react` 时才用它，可以少一份重复 CSS。
+
+选错的后果不会报错：只引 `style.css` 而项目没有 Tailwind 时，工具调用块、思考折叠块
+的内部结构会退化成没有布局的裸 HTML，看着像"样式丢了"。拿不准就用 `style.full.css`。
+
+页面是深色的话，还要在根元素上声明主题，否则会拿到默认的浅色变量（白底卡片贴在深色面板上）：
+
+```ts
+document.documentElement.setAttribute("data-theme", "dark")
 ```
 
 通过页面的登录/连接入口按 `operations.md` 创建声明式会话；沙盒验证时由智能体自动点击该入口并完成新标签页授权。模型目录固定是 `{ default, models }`，不要把它当数组，也不要编造 `ModelCatalogItem`：

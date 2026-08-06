@@ -12,7 +12,8 @@
       "e2e-sdk/fixtures/vendor/**",
       "e2e-sdk/fixtures/sdk/**",
       "**/public/sdk/**",
-      "**/embed/embed-styles.css"
+      "**/embed/embed-styles.css",
+      "**/agent-react/src/style.full.css"
     ]
   },
   "organizeImports": {
