@@ -416,17 +416,26 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
 
 
 @pytest.mark.asyncio
-async def test_connect_rejects_client_without_sdk_identity() -> None:
+async def test_connect_does_not_check_sdk_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未声明 SDK 身份的旧客户端照常走鉴权，不再被握手直接拒掉。"""
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
-    with pytest.raises(ConnectionRefusedError) as caught:
-        await sio.handlers["/"]["connect"]("sid-old-sdk", {}, {"token": "token"})
+    async def _reject_verify(token: str):
+        raise RuntimeError("invalid token")
 
-    detail = caught.value.args[0]
-    assert detail["code"] == "sdk_version_mismatch"
-    assert detail["client_sdk"] == "undeclared"
-    assert "1.1.1" in detail["hint"]
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_auth",
+        lambda: SimpleNamespace(
+            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
+            verify=_reject_verify,
+            provision=lambda claims: _async_result(None),
+        ),
+    )
+
+    # token 无效所以最终仍返回 False，但拒绝原因是鉴权而非缺少 SDK 身份声明。
+    assert await sio.handlers["/"]["connect"]("sid-old-sdk", {}, {"token": "token"}) is False
 
 
 @pytest.mark.asyncio

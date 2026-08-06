@@ -47,7 +47,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 ### 兼容性
 
 - **不要默认支持向前兼容**。历史数据、历史会话、旧接口、旧配置、旧行为的兼容需求，都要先跟用户确认。确认要做之后，优先选只升级镜像版本就生效的方案，避免新增环境变量（部分既有部署无法人工调整配置）。
-- **SDK 与 Server 之间只有 `1.1.1` 这一条破坏性变更规则**：Server ≥ `1.1.1` 拒绝低于 `1.1.1` 的 JavaScript SDK，也拒绝未声明 SDK 身份或版本的 Socket.IO 客户端；集群内部代理必须显式声明 `blade-server`。**除此之外禁止新增任何版本校验**——包括版本相等校验、滚动最低版本、独立握手协议版本、SDK 预检 Server 版本、面向未来的通用协商机制。构建脚本和 CI 也不得再比较各处 package.json 与 SDK 自报版本。
+- **SDK 与 Server 之间只有 `1.1.1` 这一条破坏性变更规则，且它的握手校验已暂时去掉**：Server 不再因 SDK 身份或版本拒绝 Socket.IO 连接，为的是让 `1.0.x` 存量接入方继续连得上——它们的事件协议与当前 Server 一致，只有大文件工具结果、LLM 重试等少数渲染细节降级。集群内部代理仍显式声明 `blade-server`。**禁止新增任何版本校验**——包括版本相等校验、滚动最低版本、独立握手协议版本、SDK 预检 Server 版本、面向未来的通用协商机制。构建脚本和 CI 也不得再比较各处 package.json 与 SDK 自报版本。
 
 ## 做决定的方式
 
@@ -64,6 +64,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
 - **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `browser-control`（23236）仍然超标。
+- **`GET /api/version` 不能动，也不能挪到鉴权后面**。`connect-blade-agent-frontend` 技能要求智能体先读它的 `version`，再按这个号装 `@blade-hq/agent-client` 并在 `package.json` 里钉死（NPM 的 `latest` 常落后于 Server）。改字段名、下线接口或加上鉴权，智能体都不会报错，只会装错版本，等接入方跑起来才暴露。它在鉴权白名单里，保持公开可读。
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。
 - **调 blade-agent 后端 API 必须走 `BladeClient`**（`@blade-hq/agent-client`），它会带 bearer token。`apps/web` 里用 `@/agent` 导出的 `apiFetch` / `apiFetchText` / `apiFetchResponse`——它们只是 `BladeClient` 的薄封装，带 token 的是 `BladeClient` 而不是这层封装。原生 `fetch` 只靠浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，返回 403/404，线上曾因此导致项目创建、导出、删除接连失败。例外只有两类：`packages/agent-client` 自身（它就是那个客户端的实现），以及非 blade-agent 的外部请求（如 `probePort`）。
 - **悬停才出现的行内操作按钮不能占布局宽度**。`opacity-0` 的按钮照样撑开盒子，把同一行的名字挤成截断，而那块空间在不悬停时永远是空的——软件工厂侧栏的项目名就这么被吃掉了小半行，看上去只是"名字有点长"，不会有任何报错。用 `web/apps/web/src/app.css` 里的 `.hover-row` / `.hover-row-actions`：操作条绝对定位浮在行右端，下面垫一层同色渐变盖住文字。行背景不是侧栏底色时，在行容器上覆盖 `--hover-row-surface`。
