@@ -136,9 +136,11 @@ uv run python scripts/check_test_shards.py
 
 ## Git 与 PR
 
-- **禁止直接推 main**，一律走 PR。**禁止自行 `git push`**——push、merge、rebase、`reset --hard`、打 tag 都需要用户明确指示。
-- `git add` / `git commit` 可以自行执行：完成一个阶段性且已验证（相关 lint/测试通过）的改动就提交，保持小而聚焦。提交前确认不在 main 分支。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
-- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。
+- **禁止直接推 main**，一律走 PR。
+- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
+- **PR 开出来之后用 `.claude/skills/babysit-pr/SKILL.md` 跟到底**：盯 review 和 CI，判断反馈该不该修，逐条回复。
+- **`merge`、`rebase`、`reset --hard`、打 tag 仍需用户明确指示**——这几个会改写已有历史或直接影响 main。
+- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。合并动作本身要用户确认。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
 - **PR 建议控制在 8 个变更文件以内。** 文件数是 review 意见数最强的预测变量（1–2 文件平均 1.60 条 → 20–49 文件 7.59 条 → 50+ 文件 12.97 条），所以这是建议不是硬指标——**按可交付的用户价值拆，不要按架构层拆**，按层拆会制造"另一层没跟上"的问题。确实拆不动的大改动，在描述里说清为什么不拆。
