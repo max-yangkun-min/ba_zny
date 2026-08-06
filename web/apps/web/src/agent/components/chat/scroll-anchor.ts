@@ -27,13 +27,37 @@ export function calculateTrailingSpacerHeight({
   targetScrollTop,
   scrollHeight,
   clientHeight,
+  currentScrollTop = 0,
 }: {
   targetScrollTop: number
   scrollHeight: number
   clientHeight: number
+  /** 当前滚动位置：空白不能收到把它挤出可滚动范围，否则浏览器会把页面拽回去。 */
+  currentScrollTop?: number
 }) {
   const maxScrollTop = Math.max(0, scrollHeight - clientHeight)
-  return Math.max(0, targetScrollTop - maxScrollTop)
+  const anchorNeed = Math.max(0, targetScrollTop - maxScrollTop)
+  const keepCurrentReachable = Math.max(0, currentScrollTop - maxScrollTop)
+  return Math.max(anchorNeed, keepCurrentReachable)
+}
+
+/** 交还跟随时允许的位置误差：顶置落位有取整误差，太严格会漏掉正常情况。 */
+export const PIN_HANDOVER_TOLERANCE_PX = 24
+
+/**
+ * 尾部空白收完时是否把“跟随到底”交还给滚动库。
+ * 只有用户还停在顶置位置（或更靠下）才交还；他自己往上翻去看前文时不打扰。
+ */
+export function shouldHandOverToFollow({
+  currentScrollTop,
+  targetScrollTop,
+  tolerance = PIN_HANDOVER_TOLERANCE_PX,
+}: {
+  currentScrollTop: number
+  targetScrollTop: number
+  tolerance?: number
+}) {
+  return currentScrollTop >= targetScrollTop - tolerance
 }
 
 export const NEW_TURN_SCROLL_DURATION_MS = 320

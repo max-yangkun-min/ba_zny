@@ -46,6 +46,7 @@ import {
   normalizeScrollEntryKey,
   resolveNewUserMessageKey,
   shouldAnimateNewTurnScroll,
+  shouldHandOverToFollow,
 } from "./scroll-anchor"
 import {
   type AssistantTurnRenderBlock,
@@ -298,6 +299,8 @@ export function MessageList({
   const newTurnAnimationFrameRef = useRef<number | null>(null)
   const newTurnAnimationCleanupRef = useRef<(() => void) | null>(null)
   const isAnimatingNewTurnRef = useRef(false)
+  /** 顶置期间是否按住了滚动库的跟随到底，用来在空白收完时交还一次。 */
+  const heldStickToBottomRef = useRef(false)
   const appliedNewUserMessageKeyRef = useRef(0)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
@@ -670,8 +673,29 @@ export function MessageList({
       targetScrollTop,
       scrollHeight: container.scrollHeight - spacer.getBoundingClientRect().height,
       clientHeight: container.clientHeight,
+      currentScrollTop: container.scrollTop,
     })
     spacer.style.height = `${spacerHeight}px`
+    // 这块空白让“发言贴顶”正好落在滚动条最底部，use-stick-to-bottom 会据此
+    // 认定用户想跟随流式，重新接管滚动：它按内容增量往下弹，我们按锚点收空白
+    // 把页面夹回来，就是持续抖动。空白还在时把它按住，锚点由我们独占。
+    const stick = stickContextRef.current
+    if (spacerHeight > 0) {
+      if (stick?.state.isAtBottom) stick.stopScroll()
+      heldStickToBottomRef.current = true
+    } else if (heldStickToBottomRef.current) {
+      // 空白收完说明回复已经填满屏幕，顶置使命结束，把跟随到底交还回去。
+      // 交还要主动唤醒：按住期间页面一直没滚动过，滚动库等不到唤醒它的滚动事件。
+      heldStickToBottomRef.current = false
+      if (
+        shouldHandOverToFollow({
+          currentScrollTop: container.scrollTop,
+          targetScrollTop,
+        })
+      ) {
+        stick?.scrollToBottom()
+      }
+    }
     return { container, targetScrollTop }
   })
 

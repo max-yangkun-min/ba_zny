@@ -7,6 +7,7 @@ import {
   calculateTrailingSpacerHeight,
   resolveNewUserMessageKey,
   shouldAnimateNewTurnScroll,
+  shouldHandOverToFollow,
 } from "./scroll-anchor"
 
 describe("聊天消息滚动锚点", () => {
@@ -43,6 +44,38 @@ describe("聊天消息滚动锚点", () => {
         clientHeight: 600,
       }),
     ).toBe(0)
+  })
+
+  it("空白不会收到把当前滚动位置挤出可滚动范围", () => {
+    // 内容高 1200、视口 600，最多滚到 600；当前已经滚到 700，
+    // 空白至少要留 100，否则浏览器会把页面拽回去。
+    expect(
+      calculateTrailingSpacerHeight({
+        targetScrollTop: 0,
+        scrollHeight: 1200,
+        clientHeight: 600,
+        currentScrollTop: 700,
+      }),
+    ).toBe(100)
+  })
+
+  it("空白收完时按用户所在位置决定要不要交还跟随", () => {
+    // 还停在顶置位置：交还，让回复继续跟随到底
+    expect(
+      shouldHandOverToFollow({ currentScrollTop: 760, targetScrollTop: 760 }),
+    ).toBe(true)
+    // 落位取整带来的小误差不算“用户翻上去了”
+    expect(
+      shouldHandOverToFollow({ currentScrollTop: 748, targetScrollTop: 760 }),
+    ).toBe(true)
+    // 自己往下滚过：本来就想跟随
+    expect(
+      shouldHandOverToFollow({ currentScrollTop: 900, targetScrollTop: 760 }),
+    ).toBe(true)
+    // 自己往上翻去看前文：不打扰，也不把人拽到底部
+    expect(
+      shouldHandOverToFollow({ currentScrollTop: 400, targetScrollTop: 760 }),
+    ).toBe(false)
   })
 
   it("只在距离适中且用户未关闭动效时播放滚动动画", () => {
