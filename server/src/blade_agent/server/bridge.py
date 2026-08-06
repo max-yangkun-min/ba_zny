@@ -467,35 +467,54 @@ class SocketBridge(EventHandler):
         self._pending_raw_events = []
         asyncio.create_task(self._emit_raw_events(pending))
 
-    def _raw_event_payloads(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        payloads: list[dict[str, Any]] = []
+    def _raw_event_frames(
+        self, events: list[dict[str, Any]]
+    ) -> list[tuple[dict[str, Any], int]]:
+        """把原始事件切成不超过帧上限的批次，并附带每批的序列化字节数。
+
+        每个事件只序列化一次，批次体积由各事件的编码长度累加得出。早先的写法是
+        每追加一个事件就把整个批次重新 dumps 一遍，一个 512KB 批次能装约 3200 条
+        delta，于是同一批数据被序列化了约 3200 次——有效吞吐只有 0.4 MB/s。一次
+        长会话的 replay 就能把事件循环独占几分钟，服务对所有用户停止响应（#1578）。
+        """
+        if not events:
+            return []
+        envelope = len(
+            json.dumps(
+                {"session_id": self.session_id, "events": []}, separators=(",", ":")
+            ).encode("utf-8")
+        )
+        frames: list[tuple[dict[str, Any], int]] = []
         batch: list[dict[str, Any]] = []
+        used = envelope
         for event in events:
-            candidate = {"session_id": self.session_id, "events": [*batch, event]}
-            size = len(
-                json.dumps(candidate, separators=(",", ":")).encode("utf-8")
-            )
-            if batch and size > _RAW_SOCKET_PAYLOAD_LIMIT:
-                payloads.append({"session_id": self.session_id, "events": batch})
+            size = len(json.dumps(event, separators=(",", ":")).encode("utf-8"))
+            # 批次里每多一个事件，JSON 数组就多一个分隔逗号
+            extra = size + (1 if batch else 0)
+            # batch 为空时无条件收下：单个事件本身超限也必须独占一帧，不能被丢弃
+            if batch and used + extra > _RAW_SOCKET_PAYLOAD_LIMIT:
+                frames.append(({"session_id": self.session_id, "events": batch}, used))
                 batch = [event]
+                used = envelope + size
             else:
                 batch.append(event)
+                used += extra
         if batch:
-            payloads.append({"session_id": self.session_id, "events": batch})
-        return payloads
+            frames.append(({"session_id": self.session_id, "events": batch}, used))
+        return frames
 
     async def _emit_raw_events(self, events: list[dict[str, Any]]) -> None:
         async with self._raw_emit_lock:
-            payloads = self._raw_event_payloads(events)
-            for payload in payloads:
-                observe_socket_emit("turn:events", payload)
+            frames = self._raw_event_frames(events)
+            for payload, size in frames:
+                observe_socket_emit("turn:events", size)
                 await self.sio.emit(
                     "turn:events",
                     payload,
                     room=self.session_id,
                 )
             if self._session_is_shared():
-                for payload in payloads:
+                for payload, _ in frames:
                     await self.sio.emit(
                         "turn:events",
                         payload,
@@ -513,16 +532,16 @@ class SocketBridge(EventHandler):
 
         async def emit_ordered() -> None:
             async with self._raw_emit_lock:
-                payloads = self._raw_event_payloads(pending)
-                for raw_payload in payloads:
-                    observe_socket_emit("turn:events", raw_payload)
+                frames = self._raw_event_frames(pending)
+                for raw_payload, size in frames:
+                    observe_socket_emit("turn:events", size)
                     await self.sio.emit(
                         "turn:events",
                         raw_payload,
                         room=self.session_id,
                     )
                 if shared:
-                    for raw_payload in payloads:
+                    for raw_payload, _ in frames:
                         await self.sio.emit(
                             "turn:events",
                             raw_payload,
@@ -553,9 +572,9 @@ class SocketBridge(EventHandler):
         """返回当前 streaming turn 的事件缓冲区，供 subscribe 时 replay。"""
         return list(self._event_buffer)
 
-    def get_event_payloads(self) -> list[dict[str, Any]]:
+    def get_event_frames(self) -> list[tuple[dict[str, Any], int]]:
         """Return frame-safe batches for replaying the active turn."""
-        return self._raw_event_payloads(self.get_event_buffer())
+        return self._raw_event_frames(self.get_event_buffer())
 
     async def replay_and_subscribe(self, sid: str, room: str) -> None:
         """Replay the active turn before atomically joining its live room."""
@@ -570,19 +589,18 @@ class SocketBridge(EventHandler):
             pending = self._pending_raw_events
             self._pending_raw_events = []
             await self.sio.leave_room(sid, room)
-            pending_payloads = self._raw_event_payloads(pending)
-            for event_payload in pending_payloads:
-                observe_socket_emit("turn:events", event_payload)
+            pending_frames = self._raw_event_frames(pending)
+            for event_payload, size in pending_frames:
+                observe_socket_emit("turn:events", size)
                 await self.sio.emit("turn:events", event_payload, room=self.session_id)
             if self._session_is_shared():
-                for event_payload in pending_payloads:
+                for event_payload, _ in pending_frames:
                     await self.sio.emit(
                         "turn:events",
                         event_payload,
                         room=shared_viewer_room(self.session_id),
                     )
-            payloads = self.get_event_payloads()
-            for event_payload in payloads:
+            for event_payload, _ in self.get_event_frames():
                 await self.sio.emit("turn:events", event_payload, to=sid)
             await self.sio.enter_room(sid, room)
 

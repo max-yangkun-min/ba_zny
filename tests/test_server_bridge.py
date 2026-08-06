@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.server import bridge as bridge_module
 from blade_agent.server.bridge import (
     SocketBridge,
     _RAW_EVENT_FLUSH_INTERVAL,
@@ -771,3 +773,96 @@ def test_bridge_keeps_single_shot_guard_without_run_id() -> None:
     assert bridge._already_ended(_event("chat:end")) is False
     bridge._mark_chat_ended(_event("chat:end"))
     assert bridge._already_ended(_event("chat:end")) is True
+
+
+def _delta_events(count: int, *, text: str = "文字片段abc") -> list[dict[str, object]]:
+    return [
+        {
+            "type": "llm:content:delta",
+            "payload": {"loop_name": "main", "content": text},
+            "stream_sequence": index,
+        }
+        for index in range(count)
+    ]
+
+
+def test_raw_event_frames_keep_frames_under_limit_with_accurate_sizes() -> None:
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    events = _delta_events(8000)
+
+    frames = bridge._raw_event_frames(events)
+
+    assert len(frames) > 1
+    for payload, size in frames:
+        encoded = len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        # 报告给 metric 的大小必须就是这一帧真实的序列化体积
+        assert size == encoded
+        assert size <= _RAW_SOCKET_PAYLOAD_LIMIT
+    # 分帧不得丢事件、不得重排
+    assert [event for payload, _ in frames for event in payload["events"]] == events
+
+
+def test_raw_event_frames_give_an_oversized_event_its_own_frame() -> None:
+    """单个事件本身就超限时必须独占一帧，而不是被丢弃或与他人合并。"""
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    huge = {
+        "type": "tool:result:delta",
+        "payload": {"content": "x" * (_RAW_SOCKET_PAYLOAD_LIMIT + 1000)},
+    }
+    events = [*_delta_events(2), huge, *_delta_events(2)]
+
+    frames = bridge._raw_event_frames(events)
+
+    assert [event for payload, _ in frames for event in payload["events"]] == events
+    huge_frames = [payload for payload, _ in frames if huge in payload["events"]]
+    assert len(huge_frames) == 1
+    assert huge_frames[0]["events"] == [huge]
+
+
+def _serialization_ratio(count: int) -> float:
+    """分帧一批事件时，内部序列化的总字节数相对于事件本身数据量的倍数。"""
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    events = _delta_events(count)
+    payload_bytes = sum(
+        len(json.dumps(event, separators=(",", ":")).encode("utf-8")) for event in events
+    )
+
+    serialized_bytes = 0
+
+    def counting_dumps(*args: object, **kwargs: object) -> str:
+        nonlocal serialized_bytes
+        result = json.dumps(*args, **kwargs)
+        serialized_bytes += len(result)
+        return result
+
+    # 只替换 bridge 模块里的 json 名字绑定。早先这里打的是 stdlib json 模块本身
+    # 的 dumps 属性，补丁期间任何后台线程的 json.dumps 都会被计进来——一旦这个
+    # 文件将来引入会调 json 的守护线程（exporter、watchdog 之类），测试就会静默
+    # 变 flaky。
+    with mock.patch.object(bridge_module, "json", SimpleNamespace(dumps=counting_dumps)):
+        bridge._raw_event_frames(events)
+
+    return serialized_bytes / payload_bytes
+
+
+def test_raw_event_frames_serialize_each_event_once() -> None:
+    """回归 #1578。
+
+    早先的分帧对每个事件都把整个累积批次重新 dumps 一遍。一个 512KB 批次装得下
+    约 3200 条 delta，于是同一批数据被序列化了约 3200 次，有效吞吐掉到 0.4 MB/s，
+    一次长会话 replay 就把事件循环独占几分钟，服务对所有用户停止响应。
+
+    这里守的是序列化的总字节数，而不是调用次数——旧写法的调用次数同样是每事件
+    一次，差别全在每次喂进去多少数据。
+
+    两个规模都要测：单看一个规模只能守住"这个输入下的常数倍"，守不住渐进行为。
+    「每 K 条重新 dumps 迄今全部事件」这类退化写法在 N=8000 时只有 1.6 倍，看着
+    像线性，到 N=50 万就是 51 倍。真正的线性实现比值不随规模变化。
+    """
+    small = _serialization_ratio(8000)
+    large = _serialization_ratio(32000)
+
+    # 线性实现约等于 1.0 倍；旧写法在 N=8000 时实测约 2025 倍
+    assert small < 3
+    # 规模翻两番，比值必须持平
+    assert large < small * 1.5

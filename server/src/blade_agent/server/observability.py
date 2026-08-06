@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import shutil
@@ -166,13 +165,14 @@ def observe_stream_delta(session_id: str, payload: dict[str, Any]) -> None:
         _first_delta_seen.add(session_id)
 
 
-def observe_socket_emit(channel: str, payload: Any) -> None:
+def observe_socket_emit(channel: str, size_bytes: int) -> None:
+    """记录一次 socket 发送。
+
+    调用方在分帧时已经算出过字节数，这里直接复用，不再把整个 payload 重新
+    序列化一遍——那等于把发送路径上最贵的一步平白做两次。
+    """
     _socket_emit_total.labels(channel=channel).inc()
-    try:
-        size = len(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:
-        return
-    _socket_payload_bytes.labels(channel=channel).observe(size)
+    _socket_payload_bytes.labels(channel=channel).observe(size_bytes)
 
 
 def observe_frontend_event(event: str, latency_ms: float | None = None) -> None:

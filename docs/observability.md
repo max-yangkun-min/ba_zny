@@ -94,6 +94,12 @@ blade-agent-diagnostics-*.tar.gz
 - `blade_agent_event_loop_lag_seconds`
 - `blade_agent_pyroscope_enabled`
 
+`blade_agent_socket_payload_bytes` 统计的是 `ensure_ascii=True` 下的序列化体积，与
+`python-socketio` 真正发送时的编码口径一致（`packet.py` 用 `json.dumps(data,
+separators=(',', ':'))`）。非 ASCII 内容因此按 `\uXXXX` 转义后的 6 字节/字符计，
+而不是 UTF-8 的 3 字节。#1582 之前这个指标按 `ensure_ascii=False` 计，所以历史数据
+在该 PR 上线处会出现一个向上的台阶，中文为主的会话约 2 倍——是口径变化，不是流量变化。
+
 ## Trace 与 profiling 入口
 
 服务器环境：
