@@ -1,12 +1,107 @@
 # 原生 HTML
 
 ```html
-<script src="http://BA地址/sdk/blade-agent.js"></script>
+<label>Blade Agent 服务地址 <input id="ba-url" /></label>
+<button id="save-ba-url">保存</button>
+<button id="reset-ba-url">恢复默认</button>
+<p id="ba-url-error" role="alert"></p>
 <button id="start">开始</button>
+<p id="agent-error" role="alert"></p>
 <div id="chat"></div>
 <script>
-  const baUrl = "http://BA地址"
-  const client = new BladeAgent.BladeClient({ baseUrl: baUrl })
+  // 必须替换成整体提示词注入的真实浏览器访问地址；没有 hostname 时写成空字符串。
+  const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+  const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
+  const normalizeBaUrl = (raw) => {
+    const url = new URL(raw.trim())
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("服务地址只支持 HTTP 或 HTTPS")
+    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+      throw new Error("请填写 Blade Agent Server 根地址")
+    }
+    if (url.hostname === "host.docker.internal") {
+      throw new Error("host.docker.internal 只有沙盒内部可访问，请填写浏览器可访问的地址")
+    }
+    return url.origin
+  }
+  const loadBaUrl = () => {
+    let fallback = ""
+    try {
+      fallback = DEFAULT_BA_URL ? normalizeBaUrl(DEFAULT_BA_URL) : ""
+    } catch {
+      // 注入值缺失或无效时保持可渲染，由用户在 UI 中填写。
+    }
+    let saved = null
+    let storageError = ""
+    try {
+      saved = localStorage.getItem(BA_URL_STORAGE_KEY)
+    } catch {
+      storageError = fallback
+        ? "浏览器存储不可用，当前使用默认地址"
+        : "浏览器存储不可用，请填写服务地址"
+    }
+    if (!saved) return fallback
+      ? { value: fallback, error: storageError }
+      : { value: "", error: storageError || "Blade Agent 服务地址未配置" }
+    try {
+      return { value: normalizeBaUrl(saved), error: "" }
+    } catch {
+      return {
+        value: fallback,
+        error: fallback
+          ? "已忽略无效的已保存地址，请重新保存或恢复默认"
+          : "已保存的地址无效，请重新填写或恢复默认",
+      }
+    }
+  }
+  const { value: baUrl, error: baUrlLoadError } = loadBaUrl()
+  const baUrlInput = document.querySelector("#ba-url")
+  const baUrlError = document.querySelector("#ba-url-error")
+  baUrlInput.value = baUrl
+  baUrlError.textContent = baUrlLoadError
+
+  document.querySelector("#save-ba-url").onclick = () => {
+    try {
+      localStorage.setItem(BA_URL_STORAGE_KEY, normalizeBaUrl(baUrlInput.value))
+      location.reload()
+    } catch (error) {
+      baUrlError.textContent = error instanceof Error ? error.message : "服务地址无效"
+    }
+  }
+  document.querySelector("#reset-ba-url").onclick = () => {
+    try {
+      localStorage.removeItem(BA_URL_STORAGE_KEY)
+      location.reload()
+    } catch (error) {
+      baUrlError.textContent = error instanceof Error ? error.message : "无法清除已保存的服务地址"
+    }
+  }
+
+  window.__BLADE_CONFIG__ = {
+    baUrl,
+    ready: baUrl ? new Promise((resolve, reject) => {
+      const sdk = document.createElement("script")
+      sdk.src = baUrl + "/sdk/blade-agent.js"
+      sdk.onload = () => resolve(window.BladeAgent)
+      sdk.onerror = () => reject(new Error("Agent SDK 加载失败"))
+      document.head.appendChild(sdk)
+    }) : null,
+  }
+</script>
+<script type="module">
+  const { baUrl, ready } = window.__BLADE_CONFIG__
+  const agentError = document.querySelector("#agent-error")
+  const showError = (error) => {
+    agentError.textContent = error instanceof Error ? error.message : "连接 Blade Agent 失败"
+  }
+  let BladeAgent
+  let client
+  try {
+    if (!ready) throw new Error("请先配置 Blade Agent 服务地址")
+    BladeAgent = await ready
+    client = new BladeAgent.BladeClient({ baseUrl: baUrl })
+  } catch (error) {
+    showError(error)
+  }
   let session
 
   async function showSession(sessionId) {
@@ -20,6 +115,7 @@
 
   document.querySelector("#start").onclick = async () => {
     try {
+      if (!client) throw new Error("Agent SDK 尚未加载，请检查服务地址后重试")
       if (!client.hasToken()) await client.auth.login()
       const created = await client.sessions.create({
         solution: { files: solutionFiles, role: "resume-writer" },
@@ -83,40 +179,8 @@ addEventListener("beforeunload", () => clearInterval(fileTimer))
 
 Context 按钮使用固定、可理解的名称：`session.attach("求职目标", { role: contextInput.value })`。
 
-## BA 地址来自运行时配置时
+## BA 地址设置
 
-应用部署后由用户浏览器打开，`BA_URL` 必须是那台浏览器能解析的地址。沙盒里的 `BLADE_API_URL`（`host.docker.internal`、`127.0.0.1`）只给沙盒内的命令用，写进前端配置会让登录授权页打不开。没有确定的对外地址时，按当前页面主机名推导：
+默认地址必须是整体提示词给出的真实浏览器访问协议、IP 和端口 `8020`，不能用 `location.hostname` 猜测。整体提示词没有 hostname 时把 `DEFAULT_BA_URL` 写成空字符串；上例会保持地址编辑器可用，不加载 SDK。localStorage key 中的 `resume-assistant` 要替换成应用自己的稳定 ID，避免同源预览的应用互相覆盖。上例先读取用户保存的覆盖值，再动态加载对应 Server 的 SDK；必须等待 `ready` 后才能读取 `window.BladeAgent`。地址输入框、保存和恢复默认始终可见；切换地址通过刷新页面重建唯一客户端，不在同一页面并存多个客户端。
 
-```js
-const configured = window.__APP_AGENT_CONFIG__?.baseUrl || ""
-const baUrl = (() => {
-  if (!configured) throw new Error("未配置 Agent 服务地址")
-  const url = new URL(configured)
-  // 沙盒内部主机名在用户浏览器里解析不到：换成当前页面的主机名，端口保持不变。
-  if (["host.docker.internal", "localhost", "127.0.0.1"].includes(url.hostname)) {
-    url.hostname = location.hostname
-    // 页面是 https 时，http 的 SDK 和接口会被浏览器按混合内容拦掉，协议也要跟上。
-    if (location.protocol === "https:") url.protocol = "https:"
-  }
-  return url.origin
-})()
-```
-
-SDK 地址只能在运行时拼出来时，先建就绪 Promise，业务代码 `await` 它再用；不要 `async` 注入后立刻读 `window.BladeAgent`：
-
-```html
-<script>
-  window.__BLADE_SDK_READY__ = new Promise((resolve, reject) => {
-    const sdk = document.createElement("script")
-    sdk.src = baUrl + "/sdk/blade-agent.js"
-    sdk.onload = () => resolve(window.BladeAgent)
-    sdk.onerror = () => reject(new Error("Agent SDK 加载失败"))
-    document.head.appendChild(sdk)
-  })
-</script>
-<script type="module">
-  const BladeAgent = await window.__BLADE_SDK_READY__
-</script>
-```
-
-加载失败、未登录、授权被拒、会话创建失败都要把原因显示在页面上并留重试入口。不要写"本地规则助手"这类兜底分支——它会把真实故障伪装成正常。
+加载失败、地址无效、未登录、授权被拒、会话创建失败都要把原因显示在页面上并留重试入口。不要写"本地规则助手"这类兜底分支——它会把真实故障伪装成正常。

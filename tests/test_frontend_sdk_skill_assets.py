@@ -171,3 +171,54 @@ def test_frontend_skill_requires_sandbox_login_authorization_automation() -> Non
     assert "/api/auth/sdk/authorize" in operations
     assert "允许替用户点击“允许并连接”" in operations
     assert "SDK 还在加载" in operations
+
+
+def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url() -> None:
+    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    operations = (skill_root / "references" / "operations.md").read_text(
+        encoding="utf-8"
+    )
+    references = [
+        (skill_root / "references" / name).read_text(encoding="utf-8")
+        for name in ("html.md", "react.md", "vue.md")
+    ]
+
+    assert "整体提示词" in skill
+    assert "当前浏览器 hostname" in skill
+    assert "不要用 `location.hostname`" in skill
+    assert "Blade Agent 服务地址" in skill
+    assert "允许用户修改" in skill
+    assert "稳定应用 ID" in skill
+
+    assert "localStorage" in operations
+    assert "location.reload()" in operations
+    assert "恢复默认" in operations
+    assert "DEFAULT_BA_URL" in operations
+    assert "baUrlLoadError" in operations
+    assert "浏览器存储异常以及损坏或过期的覆盖值" in operations
+
+    for reference in references:
+        assert "DEFAULT_BA_URL" in reference
+        assert "http://127.0.0.1:8020" not in reference
+        assert "http://192.168.130.22:8020" not in reference
+        assert "url.hostname = location.hostname" not in reference
+
+    html, react, vue = references
+    assert 'id="agent-error"' in html
+    assert "baUrl, baUrlLoadError, client, resetBaUrl, saveBaUrl" in react
+    assert "baUrl, baUrlLoadError, client" in vue
+    for reference in references:
+        assert "loadBaUrl" in reference
+        assert "已忽略无效的已保存地址" in reference
+        assert "Blade Agent 服务地址未配置" in reference
+        assert 'fallback = ""' in reference
+        assert '"host.docker.internal"' in reference
+        assert "浏览器存储不可用" in reference
+        assert "blade-app:resume-assistant:ba-url" in reference
+        assert '"blade-app:ba-url"' not in reference
+    assert "export let client: BladeClient | null = null" in react
+    assert "export let client: BladeClient | null = null" in vue
+    assert "clientError = error instanceof Error" in react
+    assert "clientError = error instanceof Error" in vue
+    assert "ready: baUrl ? new Promise" in html

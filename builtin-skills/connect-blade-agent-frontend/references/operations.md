@@ -45,6 +45,76 @@ async function createResumeSession(model: string) {
 
 Solution 和 Skill 使用同一种文本文件格式。Solution 必须包含根目录 `solution.yaml`；Skill 必须包含根目录 `SKILL.md`，安装 `name` 必须是小写 `组织/名称`。SDK 自动准备 Solution、创建会话、安装 Skill，成功返回时可以立即聊天。使用 Server 已有 Solution 时改写为 `solution: { id: "solution-id", role: "role-id" }`。不要制作 ZIP，也不要手写 `/api/session-assets/solutions` 或 `skills:upload`。
 
+## 可修改的 Blade Agent 服务地址
+
+把整体提示词给出的访问协议、`当前浏览器 hostname` 和端口 `8020` 组成字面量默认值；不要在源码里保留占位符，也不要用 `location.hostname` 或沙盒 `BLADE_API_URL` 推导。统一使用下面的地址状态：
+
+```ts
+// 必须替换成整体提示词中的真实值；没有注入 hostname 时写成空字符串。
+export const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+// 使用应用自己的稳定 ID；不要让同源预览的不同应用共享这个 key。
+export const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
+
+export function normalizeBaUrl(raw: string): string {
+  const url = new URL(raw.trim())
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error("服务地址只支持 HTTP 或 HTTPS")
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error("请填写 Blade Agent Server 根地址，不要包含凭据、路径、参数或锚点")
+  }
+  if (url.hostname === "host.docker.internal") {
+    throw new Error("host.docker.internal 只有沙盒内部可访问，请填写浏览器可访问的地址")
+  }
+  return url.origin
+}
+
+export function loadBaUrl() {
+  let fallback = ""
+  try {
+    fallback = DEFAULT_BA_URL ? normalizeBaUrl(DEFAULT_BA_URL) : ""
+  } catch {
+    // 注入值缺失或无效时保持可渲染，由用户在 UI 中填写。
+  }
+  let saved: string | null = null
+  let storageError = ""
+  try {
+    saved = localStorage.getItem(BA_URL_STORAGE_KEY)
+  } catch {
+    storageError = fallback
+      ? "浏览器存储不可用，当前使用默认地址"
+      : "浏览器存储不可用，请填写服务地址"
+  }
+  if (!saved) {
+    return fallback
+      ? { value: fallback, error: storageError }
+      : { value: "", error: storageError || "Blade Agent 服务地址未配置" }
+  }
+  try {
+    return { value: normalizeBaUrl(saved), error: "" }
+  } catch {
+    return {
+      value: fallback,
+      error: fallback
+        ? "已忽略无效的已保存地址，请重新保存或恢复默认"
+        : "已保存的地址无效，请重新填写或恢复默认",
+    }
+  }
+}
+
+export const { value: baUrl, error: baUrlLoadError } = loadBaUrl()
+
+export function saveBaUrl(raw: string) {
+  localStorage.setItem(BA_URL_STORAGE_KEY, normalizeBaUrl(raw))
+  location.reload()
+}
+
+export function resetBaUrl() {
+  localStorage.removeItem(BA_URL_STORAGE_KEY)
+  location.reload()
+}
+```
+
+在应用连接区或设置区始终显示标签为“Blade Agent 服务地址”的输入框，并显示“保存”和“恢复默认”按钮。输入框初值是 `baUrl`；错误区域初值是 `baUrlLoadError`，保证缺失的注入值、SDK 禁止的沙盒地址、浏览器存储异常以及损坏或过期的覆盖值都不会阻止页面和“恢复默认”按钮渲染。`baUrl` 为空时不加载 SDK、不创建 `BladeClient`，连接入口显示“请先配置 Blade Agent 服务地址”；用户保存有效地址并刷新后再创建客户端。`saveBaUrl` / `resetBaUrl` 的存储异常也要由点击处理器捕获并在原处显示，不刷新。保存或恢复后刷新页面，再由模块按新地址创建唯一的 `BladeClient`，不要在当前页面并存新旧两个客户端。SDK 登录 token 按 Server 地址隔离，切换机器后会在新地址重新登录。界面只允许编辑 URL，不显示 token 或 API Key。
+
 ## 登录自动化、对话和模型
 
 应用保留明确的登录/连接入口，并在该点击事件中执行：

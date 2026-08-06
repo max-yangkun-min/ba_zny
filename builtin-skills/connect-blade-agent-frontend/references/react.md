@@ -4,14 +4,76 @@
 npm install @blade-hq/agent-client @blade-hq/agent-react
 ```
 
-在独立模块创建唯一客户端；其他文件只导入它，禁止再次 `new BladeClient`：
+在独立模块创建唯一客户端；其他文件只导入它，禁止再次 `new BladeClient`。`DEFAULT_BA_URL` 必须在开发时替换成整体提示词注入的真实浏览器访问地址，不要保留示例值；没有注入 hostname 时写成空字符串：
 
 ```ts
 // src/blade.ts
 import { BladeClient } from "@blade-hq/agent-client"
-export const client = new BladeClient({
-  baseUrl: import.meta.env.VITE_BA_URL ?? "http://127.0.0.1:8020",
-})
+export const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
+
+function normalizeBaUrl(raw: string) {
+  const url = new URL(raw.trim())
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error("服务地址只支持 HTTP 或 HTTPS")
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error("请填写 Blade Agent Server 根地址")
+  }
+  if (url.hostname === "host.docker.internal") {
+    throw new Error("host.docker.internal 只有沙盒内部可访问，请填写浏览器可访问的地址")
+  }
+  return url.origin
+}
+
+function loadBaUrl() {
+  let fallback = ""
+  try {
+    fallback = DEFAULT_BA_URL ? normalizeBaUrl(DEFAULT_BA_URL) : ""
+  } catch {
+    // 注入值缺失或无效时保持可渲染，由用户在 UI 中填写。
+  }
+  let saved: string | null = null
+  let storageError = ""
+  try {
+    saved = localStorage.getItem(BA_URL_STORAGE_KEY)
+  } catch {
+    storageError = fallback
+      ? "浏览器存储不可用，当前使用默认地址"
+      : "浏览器存储不可用，请填写服务地址"
+  }
+  if (!saved) return fallback
+    ? { value: fallback, error: storageError }
+    : { value: "", error: storageError || "Blade Agent 服务地址未配置" }
+  try {
+    return { value: normalizeBaUrl(saved), error: "" }
+  } catch {
+    return {
+      value: fallback,
+      error: fallback
+        ? "已忽略无效的已保存地址，请重新保存或恢复默认"
+        : "已保存的地址无效，请重新填写或恢复默认",
+    }
+  }
+}
+const loadedBaUrl = loadBaUrl()
+export const baUrl = loadedBaUrl.value
+let clientError = loadedBaUrl.error
+export let client: BladeClient | null = null
+if (baUrl) {
+  try {
+    client = new BladeClient({ baseUrl: baUrl })
+  } catch (error) {
+    clientError = error instanceof Error ? error.message : "Blade Agent 服务地址不可用"
+  }
+}
+export const baUrlLoadError = clientError
+export function saveBaUrl(value: string) {
+  localStorage.setItem(BA_URL_STORAGE_KEY, normalizeBaUrl(value))
+  location.reload()
+}
+export function resetBaUrl() {
+  localStorage.removeItem(BA_URL_STORAGE_KEY)
+  location.reload()
+}
 ```
 
 在 `main.tsx` 使用同一客户端：
@@ -21,7 +83,10 @@ import { BladeProvider } from "@blade-hq/agent-react"
 import "@blade-hq/agent-react/style.css"
 import { client } from "./blade"
 
-root.render(<BladeProvider client={client}><App /></BladeProvider>)
+root.render(client
+  ? <BladeProvider client={client}><App /></BladeProvider>
+  : <App />
+)
 ```
 
 通过页面的登录/连接入口按 `operations.md` 创建声明式会话；沙盒验证时由智能体自动点击该入口并完成新标签页授权。模型目录固定是 `{ default, models }`，不要把它当数组，也不要编造 `ModelCatalogItem`：
@@ -29,15 +94,34 @@ root.render(<BladeProvider client={client}><App /></BladeProvider>)
 ```tsx
 import type { AgentSession, ModelOption } from "@blade-hq/agent-client"
 import { ChatView } from "@blade-hq/agent-react"
-import { client } from "./blade"
+import { baUrl, baUrlLoadError, client, resetBaUrl, saveBaUrl } from "./blade"
 
 const [sessionId, setSessionId] = useState<string>()
 const [session, setSession] = useState<AgentSession | null>(null)
 const [models, setModels] = useState<ModelOption[]>([])
 const [selectedModel, setSelectedModel] = useState("")
 const [jobTarget, setJobTarget] = useState("")
+const [baUrlDraft, setBaUrlDraft] = useState(baUrl)
+const [baUrlError, setBaUrlError] = useState(baUrlLoadError)
+
+function applyBaUrl() {
+  try {
+    saveBaUrl(baUrlDraft)
+  } catch (error) {
+    setBaUrlError(error instanceof Error ? error.message : "服务地址无效")
+  }
+}
+
+function applyResetBaUrl() {
+  try {
+    resetBaUrl()
+  } catch (error) {
+    setBaUrlError(error instanceof Error ? error.message : "无法清除已保存的服务地址")
+  }
+}
 
 async function start(model?: string) {
+  if (!client) throw new Error("请先配置 Blade Agent 服务地址")
   if (!client.hasToken()) await client.auth.login()
   const catalog = await client.models.list()
   const selected = model ?? catalog.default
@@ -55,16 +139,22 @@ async function addContext() {
   await visible.attach("求职目标", { role })
 }
 
+<label>Blade Agent 服务地址
+  <input value={baUrlDraft} onChange={(event) => setBaUrlDraft(event.target.value)} />
+</label>
+<button onClick={applyBaUrl}>保存</button>
+<button onClick={applyResetBaUrl}>恢复默认</button>
+{baUrlError && <p role="alert">{baUrlError}</p>}
 {sessionId ? (
   <ChatView key={sessionId} sessionId={sessionId} onSessionReady={setSession} />
 ) : (
-  <button onClick={() => void start()} disabled={loading}>开始</button>
+  <button onClick={() => void start()} disabled={!client || loading}>开始</button>
 )}
 <input value={jobTarget} onChange={(event) => setJobTarget(event.target.value)} />
 <button onClick={addContext} disabled={!session || !jobTarget.trim()}>添加求职目标</button>
 ```
 
-模型选择器遍历 `models`，显示 `model.label`、提交 `model.id`，切换时调用 `start(model.id)` 创建新会话。`BladeClient`、`AgentSession`、`ModelOption` 只从 `@blade-hq/agent-client` 导入；`BladeProvider`、`ChatView` 只从 `@blade-hq/agent-react` 导入。不要传 `createOptions`，否则会创建第二个会话。`onSessionReady` 只能保存 `session`；禁止在其中自动添加 Context。Context 必须来自输入框并由用户点击添加。
+地址设置始终可见；localStorage key 中的 `resume-assistant` 要替换成应用自己的稳定 ID。`client` 为空时不要渲染 `BladeProvider` 或调用 SDK，仍渲染包含地址编辑器的 `App`。保存或恢复后通过刷新页面按新地址重建单例客户端；不要在事件里再次 `new BladeClient`。模型选择器遍历 `models`，显示 `model.label`、提交 `model.id`，切换时调用 `start(model.id)` 创建新会话。`BladeClient`、`AgentSession`、`ModelOption` 只从 `@blade-hq/agent-client` 导入；`BladeProvider`、`ChatView` 只从 `@blade-hq/agent-react` 导入。不要传 `createOptions`，否则会创建第二个会话。`onSessionReady` 只能保存 `session`；禁止在其中自动添加 Context。Context 必须来自输入框并由用户点击添加。
 
 轮询时先固定已判空的会话，避免 TypeScript 报 nullable：
 

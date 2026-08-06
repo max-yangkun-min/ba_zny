@@ -32,6 +32,7 @@ metadata:
 9. Vue/HTML 必须把 `BladeAgent.getChat(<blade-chat>)` 返回值作为可见 `session`；否则 `attach()` 不会进入输入框，`getContext` 也不会绑定到实际发送消息的会话实例。
 10. 只在用户点击下载按钮时调用 `downloadFile()`，不要轮询并反复自动下载。
 11. 完成前运行类型检查或构建，确认没有占位函数。
-12. `BA_URL` 必须是**最终用户浏览器**能打开的地址。沙盒里的 `BLADE_API_URL` 通常是 `http://host.docker.internal:8020` 或 `127.0.0.1`，那只是沙盒内部地址，写进前端会让登录授权页在用户电脑上打不开。取应用自身访问地址的主机名 + Blade Server 端口，或在浏览器里按 `location.hostname` 推导；绝不把 `host.docker.internal`、`localhost`、`127.0.0.1` 交给用户浏览器。
-13. SDK 必须先就绪、业务代码才能用。优先用同步 `<script src="${BA_URL}/sdk/blade-agent.js"></script>`，放在业务脚本之前。只有地址来自运行时配置、必须动态注入时，才用就绪 Promise（见 [原生 HTML](references/html.md)），业务代码 `await` 它再读 `window.BladeAgent`。禁止 `async` 注入后立刻读 `window.BladeAgent`——SDK 约 1MB，那一刻它必然是 `undefined`。
-14. 禁止任何"假装能用"的降级路径。连不上 Agent 时直接把失败原因显示出来（未配置地址 / SDK 加载失败 / 未登录 / 授权被拒 / 会话创建失败），并保留重试入口。不要写"本地规则助手""内置问答""离线兜底"这类分支，也不要静默 catch 后照常渲染——降级会把真实故障伪装成正常，让集成 bug 长期发现不了。
+12. `BA_URL` 默认值使用整体提示词给出的访问协议和`当前浏览器 hostname`（盒子部署中就是用户访问 IP），加 Blade Server 端口 `8020`，并把本轮得到的完整地址字面量写入应用。不要复制文档里的占位符，不要用 `location.hostname` 猜测，也不要读取沙盒里的 `BLADE_API_URL`；后者通常是 `host.docker.internal` 或 loopback，只供沙盒命令使用。整体提示词尚未给出 hostname 时明确显示“未配置”，不要猜地址。
+13. UI 必须始终提供“Blade Agent 服务地址”设置：显示当前 `BA_URL`，允许用户修改为另一台机器上浏览器可访问的 HTTP(S) Server 根地址，并提供“恢复默认”。默认值就是上一条的注入地址；保存覆盖值时使用包含稳定应用 ID 的 localStorage key，避免同源预览的多个应用互相覆盖，然后刷新页面，以新地址重建唯一的 `BladeClient`。存储不可用、覆盖值无效或 SDK 拒绝地址时仍要保留设置 UI。不要把 token、API Key 或其他密钥放进 UI。
+14. SDK 必须先就绪、业务代码才能用。优先用同步 `<script src="${BA_URL}/sdk/blade-agent.js"></script>`，放在业务脚本之前。只有地址来自运行时配置、必须动态注入时，才用就绪 Promise（见 [原生 HTML](references/html.md)），业务代码 `await` 它再读 `window.BladeAgent`。禁止 `async` 注入后立刻读 `window.BladeAgent`——SDK 约 1MB，那一刻它必然是 `undefined`。
+15. 禁止任何"假装能用"的降级路径。连不上 Agent 时直接把失败原因显示出来（未配置地址 / SDK 加载失败 / 未登录 / 授权被拒 / 会话创建失败），并保留重试入口。不要写"本地规则助手""内置问答""离线兜底"这类分支，也不要静默 catch 后照常渲染——降级会把真实故障伪装成正常，让集成 bug 长期发现不了。
