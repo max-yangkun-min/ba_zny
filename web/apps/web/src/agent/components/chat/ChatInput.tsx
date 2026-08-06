@@ -2186,7 +2186,7 @@ export function ChatInput({
                   >
                     <Plus size={14} />
                   </summary>
-                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(320px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
+                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
                     <button
                       type="button"
                       onClick={() => {
