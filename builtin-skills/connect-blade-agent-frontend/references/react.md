@@ -1,7 +1,9 @@
 # React
 
+先按 SKILL.md「安装」一节取到 Server 版本，两个包都钉死这个版本：
+
 ```bash
-npm install @blade-hq/agent-client @blade-hq/agent-react
+npm install @blade-hq/agent-client@<version> @blade-hq/agent-react@<version>
 ```
 
 在独立模块创建唯一客户端；其他文件只导入它，禁止再次 `new BladeClient`。`DEFAULT_BA_URL` 必须在开发时替换成整体提示词注入的真实浏览器访问地址，不要保留示例值；没有注入 hostname 时写成空字符串：

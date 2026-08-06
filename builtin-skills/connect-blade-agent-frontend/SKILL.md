@@ -15,8 +15,9 @@ metadata:
 
 ## 安装
 
-- 联网：React/Vue 从 NPM 安装 `@blade-hq/agent-client`；React 再安装 `@blade-hq/agent-react`。
-- 断网：React/Vue 读取 `${BA_URL}/sdk/npm/manifest.json` 并安装其中的 tgz。Vue/HTML 的聊天 UI 加载 `${BA_URL}/sdk/blade-agent.js`。
+- 先 `curl ${BA_URL}/api/version` 读出 `version`，SDK 装这个版本并在 `package.json` 里钉死，不要用 `^`、`latest` 或手填版本号——NPM 的 `latest` 常落后于 Server，装错版本会出现授权、事件与工具行为对不上的问题。这个版本号只用于决定装哪个包，不要写进应用代码做版本比较。
+- 联网：`pnpm add @blade-hq/agent-client@<version>`；React 再装 `@blade-hq/agent-react@<version>`。
+- 断网：React/Vue 读取 `${BA_URL}/sdk/npm/manifest.json` 并安装其中的 tgz（版本已与 Server 一致）。Vue/HTML 的聊天 UI 加载 `${BA_URL}/sdk/blade-agent.js`。
 - Git Release Tag 同时决定镜像和 SDK 包版本；Server ≥1.1.1 要求 SDK ≥1.1.1，未声明版本的旧 SDK 会被拒绝。
 
 ## 规则

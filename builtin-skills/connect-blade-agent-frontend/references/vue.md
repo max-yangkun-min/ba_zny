@@ -1,6 +1,6 @@
 # Vue
 
-安装 `@blade-hq/agent-client` 获得官方类型；断网时改装 BA `manifest.json` 中的 client tgz。在独立模块创建唯一客户端并加载 BA 内置 Web Component：
+安装 `@blade-hq/agent-client@<version>` 获得官方类型，版本按 SKILL.md「安装」一节取到的 Server 版本钉死；断网时改装 BA `manifest.json` 中的 client tgz。在独立模块创建唯一客户端并加载 BA 内置 Web Component：
 新建项目的工具版本使用 Vue `^3.5`、TypeScript `^5.7`、Vite `^6`、`@vitejs/plugin-vue` `^5.2`、`vue-tsc` `^2.2`，避免旧版 `vue-tsc` 与新版 TypeScript 冲突。
 
 ```ts
