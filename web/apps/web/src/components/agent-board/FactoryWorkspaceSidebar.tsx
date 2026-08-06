@@ -613,7 +613,7 @@ export function FactoryWorkspaceSidebar({
           <img
             src={SOFTWARE_FACTORY_SCENE.icon}
             alt=""
-            className={`block h-8 w-8 shrink-0 object-contain ${
+            className={`block h-8 w-8 shrink-0 object-contain grayscale ${
               collapsed
                 ? "transition-opacity group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0"
                 : ""

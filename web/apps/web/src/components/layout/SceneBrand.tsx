@@ -30,7 +30,8 @@ export function SceneBrand({ scene, className, iconOnly = false }: SceneBrandPro
       )}
       title={scene.title}
     >
-      <img src={scene.icon} alt="" className="block h-8 w-8 shrink-0 object-contain" />
+      {/* 场景图标是彩色 PNG，去色后才和中性米黄的整体配色一致 */}
+      <img src={scene.icon} alt="" className="block h-8 w-8 shrink-0 object-contain grayscale" />
       {iconOnly ? null : (
         <span className="flex min-w-0 flex-col items-start">
           <span className="max-w-full truncate text-[15px] font-semibold leading-tight">

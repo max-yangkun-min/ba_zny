@@ -17,8 +17,8 @@ import {
 interface DiffLine {
   type: "added" | "removed" | "unchanged"
   value: string
-  oldLine: number | null
-  newLine: number | null
+  /** 变更后的行号；被删除的行在新内容里不存在，所以为 null */
+  line: number | null
 }
 
 const MAX_DIFF_LINES = 200
@@ -30,17 +30,15 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
 
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return [
-      ...oldLines.slice(0, MAX_DIFF_LINES).map((line, i) => ({
+      ...oldLines.slice(0, MAX_DIFF_LINES).map((line) => ({
         type: "removed" as const,
         value: line,
-        oldLine: i + 1,
-        newLine: null,
+        line: null,
       })),
       ...newLines.slice(0, MAX_DIFF_LINES).map((line, i) => ({
         type: "added" as const,
         value: line,
-        oldLine: null,
-        newLine: i + 1,
+        line: i + 1,
       })),
     ]
   }
@@ -58,7 +56,7 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
     }
   }
 
-  const diff: Array<Omit<DiffLine, "oldLine" | "newLine">> = []
+  const diff: Array<Omit<DiffLine, "line">> = []
   let row = rows
   let col = cols
 
@@ -83,25 +81,16 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
   }
 
   const numbered: DiffLine[] = []
-  let oldLine = 0
-  let newLine = 0
+  let lineNumber = 0
 
   for (const line of diff.reverse()) {
-    if (line.type === "unchanged") {
-      oldLine += 1
-      newLine += 1
-      numbered.push({ ...line, oldLine, newLine })
-      continue
-    }
-
     if (line.type === "removed") {
-      oldLine += 1
-      numbered.push({ ...line, oldLine, newLine: null })
+      numbered.push({ ...line, line: null })
       continue
     }
 
-    newLine += 1
-    numbered.push({ ...line, oldLine: null, newLine })
+    lineNumber += 1
+    numbered.push({ ...line, line: lineNumber })
   }
 
   return numbered
@@ -111,8 +100,7 @@ function buildWritePreview(content: string): DiffLine[] {
   return content.split("\n").map((line, index) => ({
     type: "added",
     value: line,
-    oldLine: null,
-    newLine: index + 1,
+    line: index + 1,
   }))
 }
 
@@ -129,7 +117,7 @@ function buildEditPreview(args: Record<string, unknown> | null, rawArguments: st
       return index === 0
         ? lines
         : [
-            { type: "unchanged", value: "", oldLine: null, newLine: null },
+            { type: "unchanged", value: "", line: null },
             ...lines,
           ]
     })
@@ -150,7 +138,7 @@ function buildPartialEditPreview(rawArguments: string): DiffLine[] {
   const rows: DiffLine[] = []
   for (let index = 0; index < Math.max(oldValues.length, newValues.length); index += 1) {
     if (index > 0) {
-      rows.push({ type: "unchanged", value: "", oldLine: null, newLine: null })
+      rows.push({ type: "unchanged", value: "", line: null })
     }
     const oldText = oldValues[index] ?? ""
     const newText = newValues[index] ?? ""
@@ -318,23 +306,16 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
 
               return (
                 <div
-                  key={`${line.type}-${line.oldLine}-${line.newLine}-${index}`}
+                  key={`${line.type}-${line.line}-${index}`}
                   className={cn(
-                    normalizedName === "Write"
-                      ? "grid grid-cols-[2.25rem_minmax(0,1fr)] gap-0 px-2"
-                      : "grid grid-cols-[2.25rem_2.25rem_minmax(0,1fr)] gap-0 px-2",
+                    "grid grid-cols-[2.25rem_minmax(0,1fr)] gap-0 px-2",
                     line.type === "added" && "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]",
                     line.type === "removed" && "bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]",
                     line.type === "unchanged" && "text-[hsl(var(--foreground))]",
                   )}
                 >
-                  {normalizedName === "Write" ? null : (
-                    <span className="select-none py-0.5 text-right text-[10px] text-[hsl(var(--muted-foreground))]">
-                      {line.oldLine ?? ""}
-                    </span>
-                  )}
                   <span className="select-none py-0.5 text-right text-[10px] text-[hsl(var(--muted-foreground))]">
-                    {line.newLine ?? ""}
+                    {line.line ?? ""}
                   </span>
                   <span className="min-w-0 whitespace-pre-wrap break-words py-0.5">
                     {prefix}

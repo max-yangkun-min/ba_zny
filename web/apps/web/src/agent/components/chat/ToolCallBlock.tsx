@@ -223,16 +223,7 @@ export function ToolCallBlock({
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = customization?.renderers?.tool?.[normalizedName] ?? getRenderer(normalizedName)
-  const borderWidthClass = level === 2 ? "border-l-[2px]" : "border-l-[3px]"
   const indentClass = level === 2 ? "ml-3" : "ml-4"
-  const toneClass =
-    tone === "failed"
-      ? "border-l-[hsl(var(--swf-danger))]"
-      : tone === "awaiting"
-        ? "border-l-[hsl(var(--swf-warning))]"
-        : tone === "running"
-          ? "border-l-[hsl(var(--swf-border-strong))]"
-          : "border-l-[hsl(var(--primary))]"
 
   const statusIcon =
     toolCall.status === "pending" ? (
@@ -256,7 +247,7 @@ export function ToolCallBlock({
 
   return (
     <div className={cn(indentClass, "text-xs", customization?.classNames?.toolCall)}>
-      <div className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2")}>
+      <div className="flex items-center gap-2 px-3 py-2">
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
