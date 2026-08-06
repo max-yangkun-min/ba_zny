@@ -10,6 +10,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,6 +32,16 @@ import (
 
 // CDPBase 是 Chrome 远程调试根地址，沙盒内固定本机端口。
 var CDPBase = envOr("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
+
+// cdpHTTP 给所有打向 Chrome 的 HTTP 调用兜一个超时。http.Get / http.DefaultClient
+// 没有超时，而 Chrome 会进入"TCP 还 accept、HTTP 不回包"的半死状态（内存压力下实际
+// 发生过，/health 的 lastErr 就是为这类情况准备的）。认证同步是在 browserAuthMu 里
+// 发这些请求的，一旦永久挂住，锁跟着永不释放，launchChrome 和 Shutdown 里的
+// resetBrowserAuthSync 会连同 launchMu / procMu 一起被拖死。
+var cdpHTTP = &http.Client{Timeout: 10 * time.Second}
+
+// cdpDialer 同理，给 CDP WebSocket 握手一个比 gorilla 默认值（45s）更贴合本地回环的上限。
+var cdpDialer = &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 
 // 仅登记「本进程亲手拉起」的 Chrome，用于回收；附着到已存在的 Chrome 时为 nil，不回收。
 var (
@@ -136,12 +148,38 @@ var (
 	// 反复写）。改成按 origin 记录，已经成功的直接跳过，只重试还没成功的
 	// （Codex review #1536 第三轮抓到的问题）。fingerprint 变了（配置内容变化）
 	// 就整体清空重来。
-	browserAuthSyncedOrigins map[string]struct{}
+	//
+	// 记的是时刻而不是"做过了"：写进去的 token 会被消费方删掉——授权页在自动授权失败
+	// 或拿到 401 时会 localStorage.removeItem（server 的 sdk_auth.py）。旧实现"成功即
+	// 永久跳过"从来没暴露过这个问题，只是因为它一次都没成功过；真的写成功之后，被删
+	// 掉就再也没人补，这台 Chrome 活着的期间用户只能一直手动登录。所以过了
+	// browserAuthRefreshInterval 就重新写一次。
+	browserAuthSyncedOrigins map[string]time.Time
+
+	// browserAuthRetryAfter：引导标签失败的 origin 在这个时刻之前不再开引导标签。地址
+	// 在沙盒里根本不通时（比如用户可见地址的 :8020 被反代挡在外面），每次都要白等一个
+	// 加载超时；不退避的话 ensureChrome 每轮（前端 3s 轮询就会触发）都来一遍，纯烧时间。
+	// 注意它只挡引导标签这条贵路径，不挡"标签已经开着、直接就地写"——后者几乎零成本，
+	// 而用户的授权页真的打开的那一刻，恰恰可能落在退避窗口里。
+	browserAuthRetryAfter map[string]time.Time
+
+	// browserAuthSyncing：后台同步是否正在进行，见 syncBrowserAuthBestEffort。
+	browserAuthSyncing atomic.Bool
+)
+
+const (
+	// browserAuthRetryBackoff 是引导标签失败后的重试间隔。
+	browserAuthRetryBackoff = time.Minute
+	// browserAuthRefreshInterval 是重写已同步 origin 的间隔，用来补回被消费方删掉的 token。
+	browserAuthRefreshInterval = 2 * time.Minute
+	// browserAuthBootstrapTimeout 是等引导标签落到目标 origin 的上限。
+	browserAuthBootstrapTimeout = 3 * time.Second
 )
 
 func resetBrowserAuthSync() {
 	browserAuthMu.Lock()
 	browserAuthSyncedOrigins = nil
+	browserAuthRetryAfter = nil
 	browserAuthMu.Unlock()
 }
 
@@ -161,12 +199,16 @@ func syncBrowserAuth() error {
 	fingerprint := sha256.Sum256(raw)
 	if fingerprint != browserAuthFingerprint {
 		// 配置内容变了（token 换了/URL 列表变了）：旧的"已同步 origin"记录对新配置
-		// 不再有效，清空重来。
+		// 不再有效，清空重来；退避也一起清掉，新配置值得立刻试一次。
 		browserAuthFingerprint = fingerprint
 		browserAuthSyncedOrigins = nil
+		browserAuthRetryAfter = nil
 	}
 	if browserAuthSyncedOrigins == nil {
-		browserAuthSyncedOrigins = make(map[string]struct{})
+		browserAuthSyncedOrigins = make(map[string]time.Time)
+	}
+	if browserAuthRetryAfter == nil {
+		browserAuthRetryAfter = make(map[string]time.Time)
 	}
 
 	var config browserAuthConfig
@@ -185,7 +227,7 @@ func syncBrowserAuth() error {
 		if err != nil {
 			continue
 		}
-		currentOrigins[targetURL.Scheme+"://"+targetURL.Host] = struct{}{}
+		currentOrigins[browserAuthOrigin(targetURL)] = struct{}{}
 	}
 	if len(currentOrigins) == 0 {
 		return fmt.Errorf("浏览器认证配置没有有效 HTTP(S) 地址")
@@ -202,6 +244,10 @@ func syncBrowserAuth() error {
 	// review #1536 第一轮抓到的问题）。必须继续记着，等哪次真的找到标签、清理成功了
 	// 才能从持久化文件里去掉。
 	staleUncleared := make(map[string]struct{})
+	// 一个 origin 失败不该拖累其它 origin：收集起来最后一起报，别中途 return 把还没
+	// 处理的 origin 丢下。
+	var failures []error
+	now := time.Now()
 	for origin := range previousOrigins {
 		if _, exists := currentOrigins[origin]; exists {
 			continue
@@ -214,23 +260,32 @@ func syncBrowserAuth() error {
 			continue
 		}
 		if err := updateBrowserAuthStorage(origin, config.StorageKey, ""); err != nil {
-			return err
-		}
-		browserAuthSyncedOrigins[origin] = struct{}{}
-	}
-	for origin := range currentOrigins {
-		if _, done := browserAuthSyncedOrigins[origin]; done {
-			continue // 上一轮已经写入成功，不用再发一次 CDP 调用（第三轮 review 抓到的问题）
-		}
-		// findTabForOrigin 找不到标签本身不是错误，只是"现在没什么可同步的"——
-		// 不落错误日志，也不加入 browserAuthSyncedOrigins，下一轮继续重试。
-		if findTabForOrigin(origin) == "" {
+			staleUncleared[origin] = struct{}{}
+			failures = append(failures, fmt.Errorf("清除 %s: %w", origin, err))
 			continue
 		}
-		if err := updateBrowserAuthStorage(origin, config.StorageKey, config.Token); err != nil {
-			return err
+		browserAuthSyncedOrigins[origin] = now
+	}
+	for origin := range currentOrigins {
+		if at, done := browserAuthSyncedOrigins[origin]; done &&
+			now.Sub(at) < browserAuthRefreshInterval {
+			continue // 刚写过，还没到该确认它是否被消费方删掉的时候
 		}
-		browserAuthSyncedOrigins[origin] = struct{}{}
+		tab := findTabForOrigin(origin)
+		if tab == "" {
+			if until, backoff := browserAuthRetryAfter[origin]; backoff && now.Before(until) {
+				continue // 上次开引导标签就没成，先别再开
+			}
+		}
+		if err := updateBrowserAuthStorage(origin, config.StorageKey, config.Token); err != nil {
+			if tab == "" {
+				browserAuthRetryAfter[origin] = now.Add(browserAuthRetryBackoff)
+			}
+			failures = append(failures, fmt.Errorf("写入 %s: %w", origin, err))
+			continue
+		}
+		delete(browserAuthRetryAfter, origin)
+		browserAuthSyncedOrigins[origin] = now
 	}
 	toPersist := make(map[string]struct{}, len(currentOrigins)+len(staleUncleared))
 	for origin := range currentOrigins {
@@ -239,41 +294,157 @@ func syncBrowserAuth() error {
 	for origin := range staleUncleared {
 		toPersist[origin] = struct{}{}
 	}
-	return saveBrowserAuthOrigins(toPersist)
+	if err := saveBrowserAuthOrigins(toPersist); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
-// updateBrowserAuthStorage 把 token 写进指定 origin 的 localStorage。CDP 的
-// DOMStorage.setDOMStorageItem 要求 securityOrigin 匹配某个"已经存在的 frame"——
-// 之前这里用 withTab("") 无脑挑 Chrome /json 列表里排第一的标签，如果那个标签是
-// browserd 自己的导航主页(/home，新标签默认打开的就是它)或任何别的 origin，CDP
-// 会报 "Frame not found for the given storage id"，且只要"排第一的标签"一直不是
-// 目标 origin，这个失败会持续复读，不会自愈。改成先在当前标签里找一个 URL 真的
-// 匹配这个 origin 的，只在找到时才发 CDP 调用；没有匹配标签就是"暂时没什么可
-// 同步的"，不是错误，不打日志，等下一轮（或对应标签真的打开后）自然成功。
+// browserAuthProbePath 是引导标签要打开的路径。/api/version 在 Blade Server 的
+// 鉴权白名单里（公开只读、响应极小），拿它当"把目标 origin 装进一个真实文档"的
+// 最省事载体；打不开也没关系，下面只要求文档最终落在目标 origin 上。
+const browserAuthProbePath = "/api/version"
+
+// updateBrowserAuthStorage 把 token 写进指定 origin 的 localStorage；token 为空表示清除。
+//
+// 两件事踩过坑，改动机都记在这里：
+//
+//  1. 不用 DOMStorage.setDOMStorageItem。它按 storageId 找已注册的 frame，而 frame
+//     只有在这条连接上 DOMStorage.enable 之后才会注册进来，否则一律回 "Frame not
+//     found for the given storage id"——线上实测**即使目标 origin 的标签就开着也照样
+//     失败**，注入从来没成功过一次。改用 Runtime.evaluate 直接在页面里操作
+//     localStorage，页面自己的 origin 就是权限依据，不需要额外的 domain 状态。
+//  2. 不再"没有标签就跳过"。沙盒里唯一会出现 API origin 标签的时刻，就是 SDK 弹出的
+//     那个授权页自己，而它一加载就同步读 localStorage，读到空立刻跳登录页（实测 19ms），
+//     任何异步重试都追不上；跳走之后该 origin 又没标签了，于是永远注入不上、永远要
+//     手动登录。所以这里主动开一个引导标签把 token 提前放进 profile，等授权页真正打开
+//     时直接就能读到。
+//
+// 清除路径仍然只在已有标签时做：清除的对象是"已经不再使用的旧 API 地址"，为它专门开
+// 标签大概率连不上、白等一个超时，而漏清的旧 token 会由 browserAuthOriginsPath 继续
+// 记着，下次那个 origin 真的被打开时再清。
 func updateBrowserAuthStorage(origin, key, token string) error {
-	id := findTabForOrigin(origin)
-	if id == "" {
+	if id := findTabForOrigin(origin); id != "" {
+		return withTab(id, func(conn *cdp) error {
+			return writeBrowserAuthStorage(conn, key, token)
+		})
+	}
+	if token == "" {
 		return nil
 	}
-	return withTab(id, func(conn *cdp) error {
-		storageID := map[string]any{
-			"securityOrigin": origin,
-			"isLocalStorage": true,
-		}
-		if token == "" {
-			_, err := conn.call("DOMStorage.removeDOMStorageItem", map[string]any{
-				"storageId": storageID,
-				"key":       key,
-			})
+	return withBootstrapTab(origin, func(conn *cdp) error {
+		return writeBrowserAuthStorage(conn, key, token)
+	})
+}
+
+// writeBrowserAuthStorage 在当前页面上下文里写入或删除认证存储项。
+func writeBrowserAuthStorage(conn *cdp, key, token string) error {
+	keyJSON, err := json.Marshal(key)
+	if err != nil {
+		return err
+	}
+	expression := fmt.Sprintf("localStorage.removeItem(%s)", keyJSON)
+	if token != "" {
+		tokenJSON, err := json.Marshal(token)
+		if err != nil {
 			return err
 		}
-		_, err := conn.call("DOMStorage.setDOMStorageItem", map[string]any{
-			"storageId": storageID,
-			"key":       key,
-			"value":     token,
-		})
+		expression = fmt.Sprintf("localStorage.setItem(%s, %s)", keyJSON, tokenJSON)
+	}
+	_, err = evaluate(conn, expression)
+	return err
+}
+
+// bootstrapTabSession 是引导标签的归属会话名。它必须是一个真实会话不可能取到的值：
+// browserd 里好几处逻辑专门挑"无主标签"下手——adoptNewestOrphan 会把无主标签收养给
+// 刚弹窗的会话（sessions.go）、enforceTabCaps 优先关无主标签、chrome-cli 点击后找新
+// 标签时也把无主的算作自己刚打开的。引导标签只活几百毫秒就被关掉，被这些逻辑挑中的
+// 后果是它们各自认错了对象。登记一个保留归属，这些逻辑就都会跳过它。
+const bootstrapTabSession = "__blade-browserd-bootstrap__"
+
+// withBootstrapTab 开一个临时标签把目标 origin 装进一个真实文档，执行 fn 后关掉。
+//
+// 关于抢焦点：这个标签不 markFront，所以 browserd 记的前台不变，镜像和录屏都跟着
+// frontSnapshot() 走，不会切过去。至于 Chrome 侧——沙盒用的是 headless shell，每个
+// target 独立渲染，新建标签不会让别的标签停止出帧（在 prod212 沙盒实测：对一个动画页
+// 采集，新建标签前后是 119 / 121 / 120 帧每 2 秒，无差异）。
+func withBootstrapTab(origin string, fn func(*cdp) error) error {
+	id, err := newTabQuiet(origin + browserAuthProbePath)
+	if err != nil {
 		return err
+	}
+	tabOwners.claim(id, bootstrapTabSession)
+	defer func() { _ = closeTab(id) }()
+	return withTab(id, func(conn *cdp) error {
+		if err := waitDocumentOrigin(conn, origin); err != nil {
+			return err
+		}
+		return fn(conn)
 	})
+}
+
+// waitDocumentOrigin 等标签的文档真的落到目标 origin。新建标签返回时导航往往还没
+// commit，这时执行上下文还是那个初始空白文档——它是 opaque origin，碰 localStorage
+// 会直接 SecurityError("Access is denied for this document")，看起来像权限问题、
+// 其实只是早了几百毫秒。
+//
+// evaluate 报错也要继续等：正是在这个 commit 窗口里，不带 contextId 的
+// Runtime.evaluate 会回 "Cannot find default execution context" / "Execution context
+// was destroyed"。那恰恰是本函数要等过去的东西，遇错就放弃等于自断退路。
+func waitDocumentOrigin(conn *cdp, origin string) error {
+	deadline := time.Now().Add(browserAuthBootstrapTimeout)
+	var current string
+	var lastErr error
+	for {
+		value, err := evaluate(conn, "location.origin")
+		lastErr = err
+		if err == nil {
+			if err := json.Unmarshal(value, &current); err == nil && current == origin {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("引导标签没能落到 %s: %w", origin, lastErr)
+			}
+			return fmt.Errorf("引导标签没能落到 %s（当前 %q）", origin, current)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// evaluate 在页面里跑一小段 JS 并返回按值序列化的结果。JS 抛出的异常不会体现在 CDP
+// 协议错误上，只出现在 exceptionDetails 里，不看就会把失败当成功。
+func evaluate(conn *cdp, expression string) (json.RawMessage, error) {
+	res, err := conn.call("Runtime.evaluate", map[string]any{
+		"expression":    expression,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Result struct {
+			Value json.RawMessage `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text      string `json:"text"`
+			Exception *struct {
+				Description string `json:"description"`
+			} `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := json.Unmarshal(res, &payload); err != nil {
+		return nil, err
+	}
+	if payload.ExceptionDetails != nil {
+		detail := payload.ExceptionDetails.Text
+		if payload.ExceptionDetails.Exception != nil {
+			detail = payload.ExceptionDetails.Exception.Description
+		}
+		return nil, fmt.Errorf("页面脚本执行失败: %s", detail)
+	}
+	return payload.Result.Value, nil
 }
 
 // findTabForOrigin 在当前打开的标签里找一个 URL 落在 origin(scheme://host[:port])
@@ -284,11 +455,30 @@ func findTabForOrigin(origin string) string {
 		if err != nil {
 			continue
 		}
-		if u.Scheme+"://"+u.Host == origin {
+		if browserAuthOrigin(u) == origin {
 			return t.ID
 		}
 	}
 	return ""
+}
+
+// browserAuthOrigin 按浏览器的写法拼 origin：主机名小写、省略默认端口。这个形式要跟
+// 页面里 location.origin 的返回值逐字相等——waitDocumentOrigin 拿它俩做比较，配置里
+// 写成 http://Host:80 而这里原样保留的话，永远匹配不上，表现是引导标签一直"没能落到
+// 目标 origin"，看着像网络问题。
+func browserAuthOrigin(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]" // IPv6 字面量
+	}
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host
 }
 
 func loadBrowserAuthOrigins() (map[string]struct{}, error) {
@@ -325,79 +515,35 @@ func saveBrowserAuthOrigins(origins map[string]struct{}) error {
 	return os.WriteFile(browserAuthOriginsPath, raw, 0o600)
 }
 
-func syncBrowserAuthBestEffort() error {
-	if err := syncBrowserAuth(); err != nil {
-		log.Printf("同步 Blade Agent 浏览器登录态失败: %v", err)
-	}
-	return nil
-}
-
-// syncBrowserAuthAfterNavigate 在标签导航到新 URL 后短暂重试同步。Page.navigate
-// 只确认「导航已发起」，不确认新文档已经 commit——Chrome /json 上报的 url 字段
-// 这时候大概率还是旧的，导航请求返回后立即同步一次基本还是会落空（findTabForOrigin
-// 找不到匹配），跟完全不触发没有实质区别（Codex review #1536 第二轮抓到的问题）。
+// syncBrowserAuthBestEffort 同步一次登录态，错误只记日志。
 //
-// 精确的修法是在同一条 CDP 连接上订阅 Page.frameNavigated 事件、等主 frame 真正
-// 提交到目标 URL 再同步；但 cdp.call() 目前的实现是「发命令、等匹配 id 的响应、
-// 其它消息一律丢弃」，事件到达时机还可能早于 navigate 的响应本身，要把这套换成
-// 能同时处理响应与事件的读循环，复杂度和风险都明显更高。改成有限时间窗口内间隔
-// 重试更简单：反正 syncBrowserAuth 本身就是 best-effort、可重复调用、内部有
-// fingerprint 去重，多试几次代价很小；真的没配置认证同步（绝大多数场景）第一步
-// 文件存在性检查就直接退出，零额外开销。异步执行，不拖慢标签导航/新建本身的响应。
-// syncBrowserAuthAfterNavigate 只关心 targetURL 这一个具体 origin 是否同步成功——
-// 不是笼统等"配置里所有 origin 都同步完"（那样任何一个 origin 暂时没标签打开，都会
-// 让重试跑满整个超时窗口，即使这次导航要等的那个 origin 早就成功了，见 Codex review
-// #1536 第三轮）。targetURL 解析不出 origin，或者这个 origin 压根不在当前认证配置
-// 里（绝大多数普通网页导航），跟同步无关，直接返回，不进重试循环。
-func syncBrowserAuthAfterNavigate(targetURL string) {
-	origin := browserAuthOriginOf(targetURL)
-	if origin == "" {
-		return
-	}
-	if _, wanted := currentBrowserAuthOrigins()[origin]; !wanted {
-		return
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_ = syncBrowserAuthBestEffort()
-		browserAuthMu.Lock()
-		_, done := browserAuthSyncedOrigins[origin]
-		browserAuthMu.Unlock()
-		if done || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// browserAuthOriginOf 提取 targetURL 的 scheme://host 形式；不是合法 http(s) URL
-// 时返回空串（不算错误——很多导航目标本来就不是 http(s)，比如 about:blank）。
-func browserAuthOriginOf(targetURL string) string {
-	u, err := normalizeBrowserAuthURL(targetURL)
-	if err != nil {
-		return ""
-	}
-	return u.Scheme + "://" + u.Host
-}
-
-// currentBrowserAuthOrigins 从认证配置文件解析出当前要处理的 origin 集合；文件不
-// 存在或内容无效时返回 nil，不算错误——调用方按"没什么好等的"处理。
-func currentBrowserAuthOrigins() map[string]struct{} {
-	raw, err := os.ReadFile(browserAuthPath)
-	if err != nil {
+// background 决定放不放后台：写入路径可能要开一个引导标签并等它加载（见
+// updateBrowserAuthStorage），常规调用方是各 HTTP handler 里的 ensureChrome，不该为
+// 此多等几百毫秒。但 Chrome 刚拉起来那一次必须同步做完——那正是"用户第一次点开应用"
+// 的路径：POST /tabs 先 ensureChrome、紧接着就把应用页开出去，而应用弹出的授权页一
+// 加载就读 localStorage。放后台就成了引导标签和授权页赛跑，赢不赢全看运气。
+// 同一时刻只跑一次：并发进来的都读同一份配置，排队重做没有意义。
+func syncBrowserAuthBestEffort(background bool) error {
+	// 没有配置文件时（绝大多数场景，也包括所有单测）连 goroutine 都不派：省掉无谓的
+	// 后台任务，也避免它活过调用方的生命周期。
+	if _, err := os.Stat(browserAuthPath); err != nil {
 		return nil
 	}
-	var config browserAuthConfig
-	if json.Unmarshal(raw, &config) != nil {
+	if !browserAuthSyncing.CompareAndSwap(false, true) {
 		return nil
 	}
-	origins := make(map[string]struct{})
-	for _, rawURL := range config.URLs {
-		if o := browserAuthOriginOf(rawURL); o != "" {
-			origins[o] = struct{}{}
+	run := func() {
+		defer browserAuthSyncing.Store(false)
+		if err := syncBrowserAuth(); err != nil {
+			log.Printf("同步 Blade Agent 浏览器登录态失败: %v", err)
 		}
 	}
-	return origins
+	if background {
+		go run()
+		return nil
+	}
+	run()
+	return nil
 }
 
 func normalizeBrowserAuthURL(raw string) (*url.URL, error) {
@@ -531,12 +677,12 @@ func reapChildren() {
 // （详细动机见 ttmux 原注释：并发/轮询期间重复拉起会导致多实例互踢）。
 func ensureChrome() error {
 	if alive() {
-		return syncBrowserAuthBestEffort()
+		return syncBrowserAuthBestEffort(true)
 	}
 	launchMu.Lock()
 	defer launchMu.Unlock()
 	if alive() { // 双检：等锁期间可能已被别的请求拉起
-		return syncBrowserAuthBestEffort()
+		return syncBrowserAuthBestEffort(true)
 	}
 	procMu.Lock()
 	running := chrome != nil && chrome.Process != nil
@@ -544,7 +690,7 @@ func ensureChrome() error {
 	if running || time.Since(lastLaunch) < 12*time.Second {
 		for i := 0; i < 30; i++ {
 			if alive() {
-				return syncBrowserAuthBestEffort()
+				return syncBrowserAuthBestEffort(true)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -585,7 +731,8 @@ func ensureChrome() error {
 		return err
 	}
 	setLastErr("")
-	return syncBrowserAuthBestEffort()
+	// 刚拉起的 Chrome：同步注入完再返回，理由见 syncBrowserAuthBestEffort。
+	return syncBrowserAuthBestEffort(false)
 }
 
 // launchChrome 拉起一个 Chrome 并等调试端口就绪。exited 报告失败时进程是否已退出
@@ -672,7 +819,7 @@ func cdpClientCount() int {
 }
 
 func alive() bool {
-	resp, err := http.Get(CDPBase + "/json/version")
+	resp, err := cdpHTTP.Get(CDPBase + "/json/version")
 	if err != nil {
 		return false
 	}
@@ -683,7 +830,7 @@ func alive() bool {
 // browserUA 取 Chrome 原生 User-Agent，手机模式切回桌面时复位 UA 用
 // （CDP 没有 clearUserAgentOverride，只能再 set 回默认值）。
 func browserUA() string {
-	resp, err := http.Get(CDPBase + "/json/version")
+	resp, err := cdpHTTP.Get(CDPBase + "/json/version")
 	if err != nil {
 		return ""
 	}
@@ -698,7 +845,7 @@ func browserUA() string {
 
 // listPages 返回所有 page 类型的标签页（过滤 service worker / iframe 等其它 target）。
 func listPages() []target {
-	resp, err := http.Get(CDPBase + "/json")
+	resp, err := cdpHTTP.Get(CDPBase + "/json")
 	if err != nil {
 		return nil
 	}
@@ -771,12 +918,23 @@ func newTabURL(rawURL string) string {
 // newTab 新建标签页（Chrome ≥111 要求 PUT /json/new），返回新 target 的 id
 // 供归属登记。标签上限由调用方先经 enforceTabCaps 腾位（按会话计）。
 func newTab(rawURL string) (string, error) {
+	id, err := newTabQuiet(rawURL)
+	if err != nil {
+		return "", err
+	}
+	markFront(id) // 新标签即前置，watcher 据此广播让面板跟到新标签
+	return id, nil
+}
+
+// newTabQuiet 只新建标签，不动前台焦点。browserd 自用的临时标签（如认证引导页）
+// 走这条，免得几百毫秒的内部动作把镜像画面从用户正在看的标签上抢走。
+func newTabQuiet(rawURL string) (string, error) {
 	u := newTabURL(rawURL)
 	req, err := http.NewRequest(http.MethodPut, u, nil)
 	if err != nil {
 		return "", fmt.Errorf("构造新建标签页请求失败: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cdpHTTP.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -787,19 +945,16 @@ func newTab(rawURL string) (string, error) {
 	b, _ := io.ReadAll(resp.Body)
 	var t target
 	_ = json.Unmarshal(b, &t)
-	markFront(t.ID) // 新标签即前置，watcher 据此广播让面板跟到新标签
-	if rawURL != "" {
-		// 新标签直接带了目标 URL：如果正好是某个 SDK auth origin，短暂重试同步，
-		// 别等下一次 ensureChrome（前端 3s 轮询 /tabs 间接触发）才想起来——SDK 页面
-		// 的登录检查逻辑通常是页面一加载就读一次 localStorage，读到空就直接跳手动
-		// 登录，等不到那几秒后的下一轮同步。异步执行，不拖慢这次创建标签的响应。
-		go syncBrowserAuthAfterNavigate(rawURL)
+	if t.ID == "" {
+		// 空 id 不能当成功返回：调用方拿它去 withTab("") 会连到"列表里第一个标签"，
+		// 也就是用户正在用的那个页面，还会在上面白跑一轮；而 closeTab("") 什么也关不掉。
+		return "", fmt.Errorf("新建标签页没有返回 target id")
 	}
 	return t.ID, nil
 }
 
 func closeTab(id string) error {
-	resp, err := http.Get(CDPBase + "/json/close/" + id)
+	resp, err := cdpHTTP.Get(CDPBase + "/json/close/" + id)
 	if err != nil {
 		return err
 	}
@@ -845,7 +1000,7 @@ func frontSnapshot() (string, uint64) {
 
 // activateTab 把指定标签页在 Chrome 里前置（让 agent 的前台焦点与正在镜像的一致）。
 func activateTab(id string) error {
-	resp, err := http.Get(CDPBase + "/json/activate/" + id)
+	resp, err := cdpHTTP.Get(CDPBase + "/json/activate/" + id)
 	if err != nil {
 		return err
 	}
@@ -894,7 +1049,7 @@ func withTab(id string, fn func(*cdp) error) error {
 	if err != nil {
 		return err
 	}
-	back, _, err := websocket.DefaultDialer.Dial(ws, nil)
+	back, _, err := cdpDialer.Dial(ws, nil)
 	if err != nil {
 		return err
 	}
@@ -907,16 +1062,10 @@ func tabReload(id string) error {
 }
 
 func tabNavigate(id, url string) error {
-	err := withTab(id, func(c *cdp) error {
+	return withTab(id, func(c *cdp) error {
 		_, err := c.call("Page.navigate", map[string]any{"url": url})
 		return err
 	})
-	if err == nil {
-		// 同上：导航到目标 origin 后短暂重试同步，不等下一次 ensureChrome。异步执行，
-		// 不拖慢这次导航请求的响应。
-		go syncBrowserAuthAfterNavigate(url)
-	}
-	return err
 }
 
 // tabHistory 按 delta（-1 后退 / +1 前进）走导航历史；到边界则静默不动。

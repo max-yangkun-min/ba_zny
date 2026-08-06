@@ -46,6 +46,28 @@ make build-all     # CGO_ENABLED=0 Linux 静态二进制 → dist/blade-browserd
 - 安全：profile 含各站 cookie（等价代登录态），按用户持久卷天然隔离，
   随用户 HOME 卷生命周期回收；TTL 是从登录起算的硬上限。
 
+## Blade Agent 登录态注入（browser.go 的 syncBrowserAuth）
+
+后端把当前用户的 PAT 写进 `/root/.blade/browser-auth.json`，browserd 负责把它放进
+**API origin 专属的 localStorage**，让 SDK 授权页能自动完成授权、不必让用户手动登录。
+
+两条容易踩的约束：
+
+- **写入用 `Runtime.evaluate`，不用 `DOMStorage.setDOMStorageItem`。** 后者按 storageId
+  找已注册的 frame，而 frame 只有在同一条连接上 `DOMStorage.enable` 之后才注册进来，
+  否则一律回 `Frame not found for the given storage id`——**目标 origin 的标签开着也照样
+  失败**，线上就是这么静默不工作了一整个版本。
+- **没有标签时会自己开一个引导标签**（`${origin}/api/version`，写完立刻关掉）。沙盒里
+  唯一会打开 API origin 的就是 SDK 授权页本身，而它一加载就读 localStorage、读到空立刻
+  跳手动登录（实测 19ms），等标签出现再写永远来不及。因此这条路径对目标 origin 有两个
+  要求：**从沙盒容器内可达**，且**响应会 commit 成同 origin 的文档**（被 302 到别的 host
+  就写不成，代码会检查 `location.origin` 后放弃）。引导标签归属保留会话
+  `__blade-browserd-bootstrap__`，好让那些"挑无主标签下手"的逻辑（收养弹窗、标签上限、
+  chrome-cli 找新标签）都跳过它。
+
+写进去的 token 会被消费方删掉——授权页在自动授权失败或拿到 401 时会 `removeItem`。所以
+同步侧不是"成功即永久跳过"，而是过了刷新间隔重写一次。
+
 ## 接口
 
 REST 响应统一 `{"data": ...}` / `{"error": {"message": ...}}`。

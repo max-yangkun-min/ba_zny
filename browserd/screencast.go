@@ -816,10 +816,6 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			if ev.URL != "" {
 				conn.send("Page.navigate", map[string]any{"url": ev.URL})
 				scheduleForceFrame()
-				// 镜像面板地址栏直接导航也是"标签到达目标 origin"的一条入口，跟
-				// newTab/tabNavigate 一样短暂重试同步，理由见 browser.go 里
-				// syncBrowserAuthAfterNavigate 的注释。异步执行，不拖慢镜像画面。
-				go syncBrowserAuthAfterNavigate(ev.URL)
 			}
 			continue
 		case "refresh":

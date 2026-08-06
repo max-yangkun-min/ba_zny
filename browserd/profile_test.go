@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,564 +179,571 @@ func TestNormalizeBrowserAuthURL(t *testing.T) {
 	}
 }
 
-func TestSyncBrowserAuthUsesOriginStorageAndClearsStaleOrigins(t *testing.T) {
-	var mu sync.Mutex
-	var calls []map[string]any
-	// updateBrowserAuthStorage 现在只对"真的有标签打开在目标 origin 上"才发 CDP 调用
-	// （见 findTabForOrigin），所以这台 mock Chrome 的标签得把 URL 设成跟测试当前断言
-	// 的 origin 一致，才能让同步逻辑找到它们；origin 切换时测试会跟着更新这份列表。
-	// 支持多个标签同时存在，好覆盖"旧 origin 的标签还开着、同时新 origin 的标签也已
-	// 打开"这种真实场景（清理旧的 + 写入新的要在同一轮 syncBrowserAuth 里都发生）。
-	pageURLs := []string{"http://host.docker.internal:8020/"}
-	setPageURLs := func(us ...string) {
-		mu.Lock()
-		pageURLs = us
-		mu.Unlock()
+// fakeChrome 是一台够用的假 Chrome：能列标签、能按 CDP 的 PUT /json/new 开标签、
+// 能关标签，并在标签的 WebSocket 上应答 Runtime.evaluate。localStorage 用 map 存，
+// 按 origin 隔离，这样断言可以直接看"某个 origin 最后到底存了什么"，而不是数 CDP
+// 调用条数。
+type fakeChrome struct {
+	server *httptest.Server
+
+	mu sync.Mutex
+	// tabs：target id -> 标签当前 URL。
+	tabs map[string]string
+	// docOrigins：target id -> 文档当前 origin。
+	docOrigins map[string]string
+	// pendingCommits：target id -> 还要报几次 "null" 才算导航 commit。用来复现"新标签
+	// 返回时文档还停在初始空白页（opaque origin），太早写 localStorage 会 SecurityError"
+	// 这个真实时序。按次数而不是按时间，免得在慢机器上变成 flaky。
+	pendingCommits map[string]int
+	storage        map[string]map[string]string
+	evaluated      []string
+	// failOrigins：这些 origin 上的页面脚本一律报错，用来构造单个 origin 失败。
+	failOrigins map[string]bool
+	nextID      int
+	newTabCount int
+	commitDelay int
+}
+
+func newFakeChrome(t *testing.T) *fakeChrome {
+	t.Helper()
+	chrome := &fakeChrome{
+		tabs:           map[string]string{},
+		docOrigins:     map[string]string{},
+		pendingCommits: map[string]int{},
+		storage:        map[string]map[string]string{},
+		failOrigins:    map[string]bool{},
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chrome.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/json":
-			mu.Lock()
-			urls := append([]string(nil), pageURLs...)
-			mu.Unlock()
-			pages := make([]target, len(urls))
-			for i, u := range urls {
-				id := fmt.Sprintf("T%d", i+1)
-				pages[i] = target{
-					ID:                   id,
-					Type:                 "page",
-					URL:                  u,
-					WebSocketDebuggerURL: "ws://" + r.Host + "/devtools/page/" + id,
-				}
+			_ = json.NewEncoder(w).Encode(chrome.pages(r.Host))
+		case r.URL.Path == "/json/new":
+			// CDP 的约定是把目标 URL 整个塞进 query（不是 ?url=<...>）。
+			raw, err := neturl.QueryUnescape(r.URL.RawQuery)
+			if err != nil {
+				http.Error(w, "bad url", http.StatusBadRequest)
+				return
 			}
-			_ = json.NewEncoder(w).Encode(pages)
+			_ = json.NewEncoder(w).Encode(chrome.openTab(r.Host, raw))
+		case strings.HasPrefix(r.URL.Path, "/json/close/"):
+			chrome.closeTab(strings.TrimPrefix(r.URL.Path, "/json/close/"))
 		case strings.HasPrefix(r.URL.Path, "/devtools/page/"):
 			conn, err := upgrader.Upgrade(w, r, nil)
 			if err != nil {
 				return
 			}
 			defer conn.Close()
-			for {
-				var message map[string]any
-				if err := conn.ReadJSON(&message); err != nil {
-					return
-				}
-				mu.Lock()
-				calls = append(calls, message)
-				mu.Unlock()
-				_ = conn.WriteJSON(map[string]any{
-					"id":     message["id"],
-					"result": map[string]any{"success": true},
-				})
-			}
+			chrome.serveCDP(conn, strings.TrimPrefix(r.URL.Path, "/devtools/page/"))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(chrome.server.Close)
+	return chrome
+}
 
-	oldBase, oldPath, oldOriginsPath := CDPBase, browserAuthPath, browserAuthOriginsPath
+func (f *fakeChrome) pages(host string) []target {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make([]string, 0, len(f.tabs))
+	for id := range f.tabs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	pages := make([]target, 0, len(ids))
+	for _, id := range ids {
+		pages = append(pages, target{
+			ID:                   id,
+			Type:                 "page",
+			URL:                  f.tabs[id],
+			WebSocketDebuggerURL: "ws://" + host + "/devtools/page/" + id,
+		})
+	}
+	return pages
+}
+
+// addTab 登记一个"用户本来就开着的"标签，文档已经在目标 URL 上。
+func (f *fakeChrome) addTab(rawURL string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	id := fmt.Sprintf("T%d", f.nextID)
+	f.tabs[id] = rawURL
+	f.docOrigins[id] = originOf(rawURL)
+	return id
+}
+
+// openTab 走 PUT /json/new 的路径：文档要过 commitDelay 次询问才算落到目标 origin。
+func (f *fakeChrome) openTab(host, rawURL string) target {
+	id := f.addTab(rawURL)
+	f.mu.Lock()
+	f.newTabCount++
+	if f.commitDelay > 0 {
+		f.pendingCommits[id] = f.commitDelay
+	}
+	f.mu.Unlock()
+	return target{
+		ID:                   id,
+		Type:                 "page",
+		URL:                  rawURL,
+		WebSocketDebuggerURL: "ws://" + host + "/devtools/page/" + id,
+	}
+}
+
+func (f *fakeChrome) closeTab(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tabs, id)
+	delete(f.docOrigins, id)
+	delete(f.pendingCommits, id)
+}
+
+func (f *fakeChrome) openTabCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.tabs)
+}
+
+func (f *fakeChrome) newTabsOpened() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.newTabCount
+}
+
+func (f *fakeChrome) storedToken(origin, key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.storage[origin][key]
+}
+
+// forgetToken 模拟消费方删掉 token：授权页在自动授权失败或拿到 401 时就会
+// localStorage.removeItem（server 的 sdk_auth.py）。
+func (f *fakeChrome) forgetToken(origin, key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.storage[origin], key)
+}
+
+func (f *fakeChrome) failOrigin(origin string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failOrigins[origin] = true
+}
+
+func (f *fakeChrome) evaluations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.evaluated...)
+}
+
+// serveCDP 只实现 Runtime.evaluate，并且只认真解释这两类表达式：读 location.origin、
+// 读写 localStorage——够覆盖同步逻辑，不用把 JS 引擎搬进测试。别的 CDP 方法一律回错误：
+// 被修的 bug 本身就是"用错了 CDP 方法"，这道防线得设在方法名上，不能只靠参数长得像。
+func (f *fakeChrome) serveCDP(conn *websocket.Conn, id string) {
+	for {
+		var message map[string]any
+		if err := conn.ReadJSON(&message); err != nil {
+			return
+		}
+		if method, _ := message["method"].(string); method != "Runtime.evaluate" {
+			_ = conn.WriteJSON(map[string]any{
+				"id":    message["id"],
+				"error": map[string]any{"message": "unsupported method: " + method},
+			})
+			continue
+		}
+		params, _ := message["params"].(map[string]any)
+		expression, _ := params["expression"].(string)
+
+		f.mu.Lock()
+		f.evaluated = append(f.evaluated, expression)
+		docOrigin := f.docOrigins[id]
+		if f.pendingCommits[id] > 0 {
+			f.pendingCommits[id]--
+			docOrigin = "null" // 导航还没 commit，仍停在初始空白文档
+		}
+		failed := f.failOrigins[docOrigin]
+		f.mu.Unlock()
+
+		result := map[string]any{"result": map[string]any{}}
+		switch {
+		case expression == "location.origin":
+			result["result"] = map[string]any{"type": "string", "value": docOrigin}
+		case failed || docOrigin == "null":
+			// 未 commit 的空白文档是 opaque origin，碰 localStorage 就是这个错。
+			result["exceptionDetails"] = map[string]any{
+				"text":      "Uncaught",
+				"exception": map[string]any{"description": "SecurityError: Access is denied for this document."},
+			}
+		default:
+			key, value, ok := parseStorageExpression(expression)
+			if ok {
+				f.mu.Lock()
+				if f.storage[docOrigin] == nil {
+					f.storage[docOrigin] = map[string]string{}
+				}
+				if value == "" {
+					delete(f.storage[docOrigin], key)
+				} else {
+					f.storage[docOrigin][key] = value
+				}
+				f.mu.Unlock()
+			}
+		}
+		_ = conn.WriteJSON(map[string]any{"id": message["id"], "result": result})
+	}
+}
+
+// parseStorageExpression 从 localStorage.setItem("k", "v") / removeItem("k") 里取出
+// 键值；删除时 value 为空串。
+func parseStorageExpression(expression string) (key, value string, ok bool) {
+	var args string
+	switch {
+	case strings.HasPrefix(expression, "localStorage.setItem("):
+		args = strings.TrimSuffix(strings.TrimPrefix(expression, "localStorage.setItem("), ")")
+	case strings.HasPrefix(expression, "localStorage.removeItem("):
+		args = strings.TrimSuffix(strings.TrimPrefix(expression, "localStorage.removeItem("), ")")
+	default:
+		return "", "", false
+	}
+	parts := strings.SplitN(args, ", ", 2)
+	if json.Unmarshal([]byte(parts[0]), &key) != nil {
+		return "", "", false
+	}
+	if len(parts) == 2 && json.Unmarshal([]byte(parts[1]), &value) != nil {
+		return "", "", false
+	}
+	return key, value, true
+}
+
+func originOf(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return "null"
+	}
+	return browserAuthOrigin(u)
+}
+
+// useFakeChrome 把全局的 CDP 地址和各处落盘路径指向测试自己的临时环境。
+func useFakeChrome(t *testing.T, chrome *fakeChrome) {
+	t.Helper()
+	oldBase, oldPath := CDPBase, browserAuthPath
+	oldOriginsPath, oldOwnersFile := browserAuthOriginsPath, ownersFile
 	authDir := t.TempDir()
-	CDPBase = server.URL
+	CDPBase = chrome.server.URL
 	browserAuthPath = filepath.Join(authDir, "browser-auth.json")
 	browserAuthOriginsPath = filepath.Join(authDir, "browser-auth-origins.json")
+	ownersFile = filepath.Join(authDir, "tab-sessions.json")
 	t.Cleanup(func() {
 		CDPBase = oldBase
 		browserAuthPath = oldPath
 		browserAuthOriginsPath = oldOriginsPath
+		ownersFile = oldOwnersFile
 		resetBrowserAuthSync()
 	})
-	config := browserAuthConfig{
+	resetBrowserAuthSync()
+}
+
+func writeBrowserAuthConfig(t *testing.T, config browserAuthConfig) {
+	t.Helper()
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func originSynced(origin string) bool {
+	browserAuthMu.Lock()
+	defer browserAuthMu.Unlock()
+	_, done := browserAuthSyncedOrigins[origin]
+	return done
+}
+
+// ageSyncedOrigins 把已同步时刻往前拨，模拟"过了刷新间隔"，避免测试里真的等分钟级。
+func ageSyncedOrigins(by time.Duration) {
+	browserAuthMu.Lock()
+	defer browserAuthMu.Unlock()
+	for origin, at := range browserAuthSyncedOrigins {
+		browserAuthSyncedOrigins[origin] = at.Add(-by)
+	}
+}
+
+func testAuthConfig(urls ...string) browserAuthConfig {
+	return browserAuthConfig{
 		Token:      "sk-blade-v3-current-user",
 		StorageKey: "blade-sandbox-auth-token",
-		URLs:       []string{"http://host.docker.internal:8020"},
-	}
-	raw, _ := json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	resetBrowserAuthSync()
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	if len(calls) != 1 {
-		t.Fatalf("expected one deduplicated CDP call, got %d", len(calls))
-	}
-	mu.Unlock()
-
-	// Chrome 重启会重置同步标记，同一份持久配置必须再次写入新实例。
-	resetBrowserAuthSync()
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	gotCalls := append([]map[string]any(nil), calls...)
-	mu.Unlock()
-	if len(gotCalls) != 2 {
-		t.Fatalf("expected storage reinjection after restart, got %d calls", len(gotCalls))
-	}
-	if gotCalls[0]["method"] != "DOMStorage.setDOMStorageItem" {
-		t.Fatalf("unexpected CDP method: %v", gotCalls[0]["method"])
-	}
-	params := gotCalls[0]["params"].(map[string]any)
-	storageID := params["storageId"].(map[string]any)
-	if params["key"] != config.StorageKey || params["value"] != config.Token ||
-		storageID["securityOrigin"] != config.URLs[0] || storageID["isLocalStorage"] != true {
-		t.Fatalf("unexpected storage params: %#v", params)
-	}
-
-	// Origin 变化时先清理旧 Origin，再为新 Origin 写入，历史记录随之更新。两个 origin
-	// 对应的标签都得开着（现实中常见：旧标签还没关，新标签已经导航过去），否则
-	// findTabForOrigin 找不到标签、这一步会被跳过而不是清理/写入。
-	oldOrigin := config.URLs[0]
-	config.URLs = []string{"https://new.example.com:8020"}
-	raw, _ = json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	setPageURLs(oldOrigin+"/", "https://new.example.com:8020/")
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	gotCalls = append([]map[string]any(nil), calls...)
-	mu.Unlock()
-	if len(gotCalls) != 4 {
-		t.Fatalf("expected stale-origin removal and new-origin write, got %d calls", len(gotCalls))
-	}
-	if gotCalls[2]["method"] != "DOMStorage.removeDOMStorageItem" {
-		t.Fatalf("unexpected stale-origin method: %v", gotCalls[2]["method"])
-	}
-	staleStorageID := gotCalls[2]["params"].(map[string]any)["storageId"].(map[string]any)
-	if staleStorageID["securityOrigin"] != oldOrigin {
-		t.Fatalf("unexpected stale origin: %#v", staleStorageID)
-	}
-	if gotCalls[3]["method"] != "DOMStorage.setDOMStorageItem" {
-		t.Fatalf("unexpected new-origin method: %v", gotCalls[3]["method"])
-	}
-
-	// Token 消失时持久配置改为清除指令，Origin 存储中的旧值不得保留。
-	config.Token = ""
-	raw, _ = json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	gotCalls = append([]map[string]any(nil), calls...)
-	mu.Unlock()
-	if len(gotCalls) != 5 {
-		t.Fatalf("expected storage removal after token disappears, got %d calls", len(gotCalls))
-	}
-	if gotCalls[4]["method"] != "DOMStorage.removeDOMStorageItem" {
-		t.Fatalf("unexpected clear method: %v", gotCalls[4]["method"])
-	}
-	clearParams := gotCalls[4]["params"].(map[string]any)
-	clearStorageID := clearParams["storageId"].(map[string]any)
-	if clearParams["key"] != config.StorageKey ||
-		clearStorageID["securityOrigin"] != config.URLs[0] {
-		t.Fatalf("unexpected clear params: %#v", clearParams)
+		URLs:       urls,
 	}
 }
 
-// TestSyncBrowserAuthAfterNavigateNoOpWithoutConfig 覆盖零开销这条：没配置浏览器
-// 认证同步（绝大多数场景），或者这次导航去的 origin 压根不在配置里（普通网页导航）时，
-// currentBrowserAuthOrigins 判断"跟同步无关"就该立即返回，不会傻等到 2s 超时。
-func TestSyncBrowserAuthAfterNavigateNoOpWithoutConfig(t *testing.T) {
-	oldPath := browserAuthPath
-	browserAuthPath = filepath.Join(t.TempDir(), "does-not-exist.json")
-	t.Cleanup(func() { browserAuthPath = oldPath })
-
-	start := time.Now()
-	syncBrowserAuthAfterNavigate("http://host.docker.internal:8020")
-	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
-		t.Fatalf("expected immediate return when no auth config exists, took %v", elapsed)
-	}
-}
-
-// TestSyncBrowserAuthAfterNavigateRetriesUntilTabAppears 覆盖 Codex review（PR
-// #1536）第二轮抓到的问题：Page.navigate 只确认导航已发起，标签立即同步一次基本
-// 还是会落空。这里模拟"导航还在路上，标签延迟一小会儿才真正出现在 /json 里"，
-// 断言 syncBrowserAuthAfterNavigate 会重试到命中为止，而不是第一次没找到就放弃。
-func TestSyncBrowserAuthAfterNavigateRetriesUntilTabAppears(t *testing.T) {
-	var mu sync.Mutex
-	var calls []map[string]any
-	pageURLs := []string{} // 一开始没有任何标签——模拟导航还没提交
-	setPageURLs := func(us ...string) {
-		mu.Lock()
-		pageURLs = us
-		mu.Unlock()
-	}
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/json":
-			mu.Lock()
-			urls := append([]string(nil), pageURLs...)
-			mu.Unlock()
-			pages := make([]target, len(urls))
-			for i, u := range urls {
-				id := fmt.Sprintf("T%d", i+1)
-				pages[i] = target{
-					ID:                   id,
-					Type:                 "page",
-					URL:                  u,
-					WebSocketDebuggerURL: "ws://" + r.Host + "/devtools/page/" + id,
-				}
-			}
-			_ = json.NewEncoder(w).Encode(pages)
-		case strings.HasPrefix(r.URL.Path, "/devtools/page/"):
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.Close()
-			for {
-				var message map[string]any
-				if err := conn.ReadJSON(&message); err != nil {
-					return
-				}
-				mu.Lock()
-				calls = append(calls, message)
-				mu.Unlock()
-				_ = conn.WriteJSON(map[string]any{
-					"id":     message["id"],
-					"result": map[string]any{"success": true},
-				})
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	oldBase, oldPath, oldOriginsPath := CDPBase, browserAuthPath, browserAuthOriginsPath
-	authDir := t.TempDir()
-	CDPBase = server.URL
-	browserAuthPath = filepath.Join(authDir, "browser-auth.json")
-	browserAuthOriginsPath = filepath.Join(authDir, "browser-auth-origins.json")
-	t.Cleanup(func() {
-		CDPBase = oldBase
-		browserAuthPath = oldPath
-		browserAuthOriginsPath = oldOriginsPath
-		resetBrowserAuthSync()
-	})
+// TestSyncBrowserAuthWritesIntoExistingTab：目标 origin 已经有标签时就地写入，一个新
+// 标签都不开；同一份配置在刷新间隔内不重复写，Chrome 重启（重置同步标记）后必须重新
+// 写进新实例。
+func TestSyncBrowserAuthWritesIntoExistingTab(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
 
 	origin := "http://host.docker.internal:8020"
-	config := browserAuthConfig{
-		Token:      "sk-blade-v3-current-user",
-		StorageKey: "blade-sandbox-auth-token",
-		URLs:       []string{origin},
-	}
-	raw, _ := json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	resetBrowserAuthSync()
-
-	// 150ms 后标签才真正出现在 /json 里——模拟 Page.navigate 返回时新文档还没 commit。
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		setPageURLs(origin + "/")
-	}()
-
-	start := time.Now()
-	syncBrowserAuthAfterNavigate(origin)
-	elapsed := time.Since(start)
-
-	browserAuthMu.Lock()
-	_, synced := browserAuthSyncedOrigins[origin]
-	browserAuthMu.Unlock()
-	if !synced {
-		t.Fatalf("expected sync to succeed once the tab appeared (elapsed=%v)", elapsed)
-	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("expected early return once matched instead of waiting out the full timeout, took %v", elapsed)
-	}
-	mu.Lock()
-	gotCalls := len(calls)
-	mu.Unlock()
-	if gotCalls == 0 {
-		t.Fatalf("expected at least one DOMStorage.setDOMStorageItem call once the tab appeared")
-	}
-}
-
-// TestSyncBrowserAuthSkipsAlreadySyncedOriginOnRetry 覆盖 Codex review（PR #1536）
-// 第三轮抓到的问题：配置里有两个 origin，只有一个当时有标签打开。旧实现用一个全局
-// bool 记"是否全部 origin 都同步完"，只要有一个 origin 一直没标签，这个 bool 就永远
-// 是 false，导致已经成功的那个 origin 每次调用都被重新写一次 CDP，纯属浪费。
-// 断言：第一次调用后，已有标签的 origin 收到一次写入；第二次调用（origin B 依然没
-// 标签）后，origin A 不应该再收到任何新的 CDP 调用——它已经同步过了，应该被跳过。
-func TestSyncBrowserAuthSkipsAlreadySyncedOriginOnRetry(t *testing.T) {
-	var mu sync.Mutex
-	var calls []map[string]any
-	originA := "http://a.example.com:8020"
-	pageURLs := []string{originA + "/"} // 只有 origin A 有标签，origin B 从头到尾都没有
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/json":
-			mu.Lock()
-			urls := append([]string(nil), pageURLs...)
-			mu.Unlock()
-			pages := make([]target, len(urls))
-			for i, u := range urls {
-				id := fmt.Sprintf("T%d", i+1)
-				pages[i] = target{
-					ID:                   id,
-					Type:                 "page",
-					URL:                  u,
-					WebSocketDebuggerURL: "ws://" + r.Host + "/devtools/page/" + id,
-				}
-			}
-			_ = json.NewEncoder(w).Encode(pages)
-		case strings.HasPrefix(r.URL.Path, "/devtools/page/"):
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.Close()
-			for {
-				var message map[string]any
-				if err := conn.ReadJSON(&message); err != nil {
-					return
-				}
-				mu.Lock()
-				calls = append(calls, message)
-				mu.Unlock()
-				_ = conn.WriteJSON(map[string]any{
-					"id":     message["id"],
-					"result": map[string]any{"success": true},
-				})
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	oldBase, oldPath, oldOriginsPath := CDPBase, browserAuthPath, browserAuthOriginsPath
-	authDir := t.TempDir()
-	CDPBase = server.URL
-	browserAuthPath = filepath.Join(authDir, "browser-auth.json")
-	browserAuthOriginsPath = filepath.Join(authDir, "browser-auth-origins.json")
-	t.Cleanup(func() {
-		CDPBase = oldBase
-		browserAuthPath = oldPath
-		browserAuthOriginsPath = oldOriginsPath
-		resetBrowserAuthSync()
-	})
-
-	originB := "https://b.example.com:8020"
-	config := browserAuthConfig{
-		Token:      "sk-blade-v3-current-user",
-		StorageKey: "blade-sandbox-auth-token",
-		URLs:       []string{originA, originB},
-	}
-	raw, _ := json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	resetBrowserAuthSync()
+	chrome.addTab(origin + "/")
+	config := testAuthConfig(origin)
+	writeBrowserAuthConfig(t, config)
 
 	if err := syncBrowserAuth(); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	afterFirst := len(calls)
-	mu.Unlock()
-	if afterFirst != 1 {
-		t.Fatalf("expected exactly one write for origin A on the first call, got %d", afterFirst)
+	if got := chrome.storedToken(origin, config.StorageKey); got != config.Token {
+		t.Fatalf("expected token stored for %s, got %q", origin, got)
 	}
-	browserAuthMu.Lock()
-	_, aDone := browserAuthSyncedOrigins[originA]
-	_, bDone := browserAuthSyncedOrigins[originB]
-	browserAuthMu.Unlock()
-	if !aDone {
-		t.Fatalf("expected origin A to be marked synced after its tab was found")
+	if opened := chrome.newTabsOpened(); opened != 0 {
+		t.Fatalf("existing tab must be reused, got %d new tabs", opened)
 	}
-	if bDone {
-		t.Fatalf("origin B has no tab open, must not be marked synced")
+
+	before := len(chrome.evaluations())
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
 	}
+	if after := len(chrome.evaluations()); after != before {
+		t.Fatalf("expected deduplicated sync within the refresh window, got %d new evaluations", after-before)
+	}
+
+	resetBrowserAuthSync()
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(chrome.evaluations()); after <= before {
+		t.Fatal("expected reinjection after Chrome restart cleared the synced marks")
+	}
+}
+
+// TestSyncBrowserAuthBootstrapsTabWhenNoneOpen 是这套机制最要紧的一条回归：沙盒里
+// 平时根本没有 API origin 的标签，唯一会打开它的就是 SDK 授权页自己，而授权页一加载
+// 就读 localStorage、读到空立刻跳手动登录，任何"等标签出现再写"的做法都追不上。所以
+// 没有标签时必须自己开一个引导标签把 token 提前放进去，写完再关掉，不留痕迹。
+func TestSyncBrowserAuthBootstrapsTabWhenNoneOpen(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
+
+	origin := "http://124.174.10.212:8020"
+	config := testAuthConfig(origin)
+	writeBrowserAuthConfig(t, config)
 
 	if err := syncBrowserAuth(); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	afterSecond := len(calls)
-	mu.Unlock()
-	if afterSecond != afterFirst {
-		t.Fatalf("origin A was already synced, expected no new CDP calls on retry, got %d new calls",
-			afterSecond-afterFirst)
+	if got := chrome.storedToken(origin, config.StorageKey); got != config.Token {
+		t.Fatalf("expected token stored via bootstrap tab, got %q", got)
+	}
+	if !originSynced(origin) {
+		t.Fatal("expected origin to be marked synced after bootstrap write")
+	}
+	if opened := chrome.newTabsOpened(); opened != 1 {
+		t.Fatalf("expected exactly one bootstrap tab, got %d", opened)
+	}
+	if count := chrome.openTabCount(); count != 0 {
+		t.Fatalf("bootstrap tab must be closed again, got %d leftover tabs", count)
 	}
 }
 
-// TestSyncBrowserAuthKeepsStaleOriginTrackedWhenNoTabOpen 覆盖 Codex review（PR
-// #1536）抓到的问题：一个 origin 从配置里消失时，如果当时没有标签开在那个 origin
-// 上，清理会被跳过（findTabForOrigin 找不到标签）——但 Chrome profile 的
-// localStorage 不随标签关闭而消失，这个 origin 必须继续留在持久化文件里，等哪次
-// 真找到标签、清理成功了才能移除；不能因为这一轮没清成就把它从记录里彻底丢掉，
-// 否则那个残留的旧 token 永远没人再去清。
-func TestSyncBrowserAuthKeepsStaleOriginTrackedWhenNoTabOpen(t *testing.T) {
-	var mu sync.Mutex
-	var calls []map[string]any
-	pageURLs := []string{"http://host.docker.internal:8020/"}
-	setPageURLs := func(us ...string) {
-		mu.Lock()
-		pageURLs = us
-		mu.Unlock()
-	}
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/json":
-			mu.Lock()
-			urls := append([]string(nil), pageURLs...)
-			mu.Unlock()
-			pages := make([]target, len(urls))
-			for i, u := range urls {
-				id := fmt.Sprintf("T%d", i+1)
-				pages[i] = target{
-					ID:                   id,
-					Type:                 "page",
-					URL:                  u,
-					WebSocketDebuggerURL: "ws://" + r.Host + "/devtools/page/" + id,
-				}
-			}
-			_ = json.NewEncoder(w).Encode(pages)
-		case strings.HasPrefix(r.URL.Path, "/devtools/page/"):
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.Close()
-			for {
-				var message map[string]any
-				if err := conn.ReadJSON(&message); err != nil {
-					return
-				}
-				mu.Lock()
-				calls = append(calls, message)
-				mu.Unlock()
-				_ = conn.WriteJSON(map[string]any{
-					"id":     message["id"],
-					"result": map[string]any{"success": true},
-				})
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+// TestSyncBrowserAuthWaitsForBootstrapDocumentOrigin 覆盖踩过的坑：新标签返回时导航
+// 往往还没 commit，执行上下文还是初始空白文档（opaque origin），这时候碰 localStorage
+// 会直接 SecurityError。必须等文档真的落到目标 origin 再写。
+func TestSyncBrowserAuthWaitsForBootstrapDocumentOrigin(t *testing.T) {
+	chrome := newFakeChrome(t)
+	chrome.commitDelay = 2 // 前两次问 location.origin 都还停在空白文档
+	useFakeChrome(t, chrome)
 
-	oldBase, oldPath, oldOriginsPath := CDPBase, browserAuthPath, browserAuthOriginsPath
-	authDir := t.TempDir()
-	CDPBase = server.URL
-	browserAuthPath = filepath.Join(authDir, "browser-auth.json")
-	browserAuthOriginsPath = filepath.Join(authDir, "browser-auth-origins.json")
-	t.Cleanup(func() {
-		CDPBase = oldBase
-		browserAuthPath = oldPath
-		browserAuthOriginsPath = oldOriginsPath
-		resetBrowserAuthSync()
-	})
+	origin := "http://124.174.10.212:8020"
+	config := testAuthConfig(origin)
+	writeBrowserAuthConfig(t, config)
+
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	if got := chrome.storedToken(origin, config.StorageKey); got != config.Token {
+		t.Fatalf("expected token stored after the document committed, got %q", got)
+	}
+	evaluations := chrome.evaluations()
+	if len(evaluations) != 4 {
+		t.Fatalf("expected three origin probes then the write, got %#v", evaluations)
+	}
+	for _, expression := range evaluations[:3] {
+		if expression != "location.origin" {
+			t.Fatalf("expected origin polling before the write, got %#v", evaluations)
+		}
+	}
+}
+
+// TestSyncBrowserAuthRewritesTokenDroppedByConsumer：写进去的 token 会被消费方删掉——
+// 授权页在自动授权失败或拿到 401 时就 localStorage.removeItem。同步侧如果"成功即永久
+// 跳过"，删掉之后就再没人补，这台 Chrome 活着的期间用户只能一直手动登录。
+func TestSyncBrowserAuthRewritesTokenDroppedByConsumer(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
+
+	origin := "http://host.docker.internal:8020"
+	chrome.addTab(origin + "/")
+	config := testAuthConfig(origin)
+	writeBrowserAuthConfig(t, config)
+
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	chrome.forgetToken(origin, config.StorageKey)
+
+	// 刷新间隔内不重写：这段时间的重复写入没有意义，只是噪音。
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	if got := chrome.storedToken(origin, config.StorageKey); got != "" {
+		t.Fatalf("no rewrite expected inside the refresh window, got %q", got)
+	}
+
+	ageSyncedOrigins(browserAuthRefreshInterval + time.Second)
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	if got := chrome.storedToken(origin, config.StorageKey); got != config.Token {
+		t.Fatalf("expected the dropped token to be rewritten, got %q", got)
+	}
+}
+
+// TestSyncBrowserAuthBacksOffBootstrapButNotExistingTab：引导标签失败要退避，否则地址
+// 在沙盒里根本不通时每轮 ensureChrome（前端 3s 轮询就会带起来）都白等一次加载超时。
+// 但退避只能挡这条贵路径——标签已经开着时的就地写入几乎零成本，而用户的授权页真的
+// 打开的那一刻，恰恰可能落在退避窗口里。
+func TestSyncBrowserAuthBacksOffBootstrapButNotExistingTab(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
+
+	origin := "http://unreachable.example.com:8020"
+	chrome.failOrigin(origin)
+	config := testAuthConfig(origin)
+	writeBrowserAuthConfig(t, config)
+
+	if err := syncBrowserAuth(); err == nil {
+		t.Fatal("expected the failing write to surface as an error")
+	}
+	if originSynced(origin) {
+		t.Fatal("failed write must not be marked synced, otherwise it never retries")
+	}
+	opened := chrome.newTabsOpened()
+
+	// 退避窗口内不再开引导标签。
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatalf("backoff round should be a no-op, got %v", err)
+	}
+	if after := chrome.newTabsOpened(); after != opened {
+		t.Fatalf("expected bootstrap backoff, got %d more tabs", after-opened)
+	}
+
+	// 但只要该 origin 有标签开着，就地写入不受退避影响。
+	chrome.addTab(origin + "/")
+	if err := syncBrowserAuth(); err == nil {
+		t.Fatal("expected the existing-tab write to be attempted despite the backoff")
+	}
+}
+
+// TestSyncBrowserAuthKeepsGoingWhenOneOriginFails：配置里通常有两个 origin（沙盒内部
+// 地址和用户可见地址），其中一个不通是常态。一个失败不能拖累另一个——#1536 反复踩的
+// 就是这一类"一处不成、整轮作废"。
+func TestSyncBrowserAuthKeepsGoingWhenOneOriginFails(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
+
+	broken := "http://unreachable.example.com:8020"
+	healthy := "http://host.docker.internal:8020"
+	chrome.failOrigin(broken)
+	config := testAuthConfig(broken, healthy)
+	writeBrowserAuthConfig(t, config)
+
+	if err := syncBrowserAuth(); err == nil {
+		t.Fatal("expected the failing origin to be reported")
+	}
+	if got := chrome.storedToken(healthy, config.StorageKey); got != config.Token {
+		t.Fatalf("healthy origin must still be written, got %q", got)
+	}
+	if !originSynced(healthy) || originSynced(broken) {
+		t.Fatal("expected only the healthy origin to be marked synced")
+	}
+}
+
+// TestSyncBrowserAuthKeepsStaleOriginTrackedUntilCleared：一个 origin 从配置里消失时
+// 要清掉它残留的 token，但清理只在那个 origin 恰好有标签开着时做——为一个多半已经不
+// 可达的旧地址专门开引导标签只会白等超时。清不掉就得继续记在持久化文件里，等它的标签
+// 再出现时补清；一旦这里被覆盖丢掉，那份残留 token 就永远没人再去动。
+func TestSyncBrowserAuthKeepsStaleOriginTrackedUntilCleared(t *testing.T) {
+	chrome := newFakeChrome(t)
+	useFakeChrome(t, chrome)
 
 	oldOrigin := "http://host.docker.internal:8020"
-	config := browserAuthConfig{
-		Token:      "sk-blade-v3-current-user",
-		StorageKey: "blade-sandbox-auth-token",
-		URLs:       []string{oldOrigin},
-	}
-	raw, _ := json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	resetBrowserAuthSync()
-	if err := syncBrowserAuth(); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	if len(calls) != 1 {
-		t.Fatalf("expected initial write, got %d calls", len(calls))
-	}
-	mu.Unlock()
-
-	// origin 换掉，且换掉之后唯一开着的标签只在新 origin 上——旧 origin 一个标签
-	// 都没有，清理没法真的发生。
 	newOrigin := "https://new.example.com:8020"
-	config.URLs = []string{newOrigin}
-	raw, _ = json.Marshal(config)
-	if err := os.WriteFile(browserAuthPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	setPageURLs(newOrigin + "/")
+	oldTab := chrome.addTab(oldOrigin + "/")
+	config := testAuthConfig(oldOrigin)
+	writeBrowserAuthConfig(t, config)
 	if err := syncBrowserAuth(); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	gotCalls := append([]map[string]any(nil), calls...)
-	mu.Unlock()
-	if len(gotCalls) != 2 {
-		t.Fatalf("expected only the new-origin write (stale cleanup skipped), got %d calls", len(gotCalls))
-	}
-	if gotCalls[1]["method"] != "DOMStorage.setDOMStorageItem" {
-		t.Fatalf("unexpected method for new origin: %v", gotCalls[1]["method"])
-	}
 
-	// 关键断言：旧 origin 没能力清理，但必须仍然留在持久化文件里，不能被
-	// saveBrowserAuthOrigins 悄悄冲掉。
+	// 旧 origin 的标签关掉，配置换成新地址：这一轮清不了旧的，但新的照样要写进去。
+	chrome.closeTab(oldTab)
+	config.URLs = []string{newOrigin}
+	writeBrowserAuthConfig(t, config)
+	if err := syncBrowserAuth(); err != nil {
+		t.Fatal(err)
+	}
+	if got := chrome.storedToken(newOrigin, config.StorageKey); got != config.Token {
+		t.Fatalf("expected token stored for the new origin, got %q", got)
+	}
+	if got := chrome.storedToken(oldOrigin, config.StorageKey); got != config.Token {
+		t.Fatalf("stale token should still be there while no tab is open, got %q", got)
+	}
 	persisted, err := loadBrowserAuthOrigins()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := persisted[oldOrigin]; !ok {
-		t.Fatalf("stale origin %q must stay tracked until actually cleared, got %#v", oldOrigin, persisted)
-	}
-	if _, ok := persisted[newOrigin]; !ok {
-		t.Fatalf("current origin %q must be tracked, got %#v", newOrigin, persisted)
+		t.Fatalf("stale origin must stay tracked until actually cleared, got %#v", persisted)
 	}
 
-	// 旧标签终于打开了：这一轮应该把残留的旧 origin 真正清掉，并从持久化文件移除。
-	// newOrigin 在上一轮已经同步成功过了（进了 browserAuthSyncedOrigins），这一轮
-	// 不应该再对它重复发 CDP 调用——只有这一次新增的 oldOrigin 清理调用，总共 3 次
-	// （不是 4 次：如果这里退回到 4，说明"已同步的 origin 不该被重复调用"这个修复
-	// 又失效了，见 Codex review #1536 第三轮）。
-	setPageURLs(oldOrigin+"/", newOrigin+"/")
+	// 旧 origin 的标签又出现了：这一轮补清，并从持久化记录里去掉。
+	chrome.addTab(oldOrigin + "/")
 	if err := syncBrowserAuth(); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	gotCalls = append([]map[string]any(nil), calls...)
-	mu.Unlock()
-	if len(gotCalls) != 3 {
-		t.Fatalf("expected only the stale-origin cleanup (newOrigin already synced, must not be re-sent), got %d calls", len(gotCalls))
-	}
-	foundRemoval := false
-	for _, c := range gotCalls[2:] {
-		if c["method"] != "DOMStorage.removeDOMStorageItem" {
-			continue
-		}
-		sid := c["params"].(map[string]any)["storageId"].(map[string]any)
-		if sid["securityOrigin"] == oldOrigin {
-			foundRemoval = true
-		}
-	}
-	if !foundRemoval {
-		t.Fatalf("expected a DOMStorage.removeDOMStorageItem for %q once its tab reappeared, got %#v", oldOrigin, gotCalls[2:])
+	if got := chrome.storedToken(oldOrigin, config.StorageKey); got != "" {
+		t.Fatalf("expected stale token cleared once its tab reappeared, got %q", got)
 	}
 	persisted, err = loadBrowserAuthOrigins()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := persisted[oldOrigin]; ok {
-		t.Fatalf("stale origin %q should be dropped once cleanup actually succeeded, got %#v", oldOrigin, persisted)
+		t.Fatalf("cleared origin should be dropped from the record, got %#v", persisted)
+	}
+}
+
+// TestBrowserAuthOriginMatchesBrowserForm：目标 origin 要跟页面里 location.origin 的
+// 返回值逐字相等，所以得按浏览器的写法归一化——主机名小写、省略默认端口。写错了不会
+// 报错，只会让引导标签永远"落不到"目标 origin，看着像网络问题。
+func TestBrowserAuthOriginMatchesBrowserForm(t *testing.T) {
+	cases := map[string]string{
+		"http://Host.Docker.Internal:8020/": "http://host.docker.internal:8020",
+		"http://example.com:80/":            "http://example.com",
+		"https://example.com:443/":          "https://example.com",
+		"https://Example.COM/":              "https://example.com",
+		"http://[::1]:8020/":                "http://[::1]:8020",
+	}
+	for raw, want := range cases {
+		parsed, err := normalizeBrowserAuthURL(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got := browserAuthOrigin(parsed); got != want {
+			t.Fatalf("%s: got %q, want %q", raw, got, want)
+		}
 	}
 }
