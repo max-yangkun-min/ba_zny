@@ -6,7 +6,8 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl } from "@/agent"
-import { Bot, Hand, Loader2 } from "lucide-react"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ArrowRight, Bot, ChevronDown, Hand, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -48,6 +49,35 @@ const QUALITY_OPTS: { label: string; value: Quality }[] = [
 function fmtRate(bytesPerSec: number) {
   if (bytesPerSec >= 1 << 20) return `${(bytesPerSec / (1 << 20)).toFixed(1)} MB/s`
   return `${Math.round(bytesPerSec / 1024)} KB/s`
+}
+
+// 延迟/码率/fps 每帧都在变，位数也跟着变（7ms 和 156ms 宽度不一样）。外面套一个
+// 固定 width（不是 minWidth——minWidth 只挡下限，数值一多还是会把盒子撑宽）+
+// overflow hidden，渲染宽度彻底跟内容脱钩，挨着它的 flex 兄弟（比如地址栏里的
+// 「前往」）就不会被带着左右跳。正常取值范围内不会触发裁切，只有极端值才会被
+// 吃掉开头几位，可接受。inline-flex + justifyContent:flex-end 让内容贴着盒子
+// 右边界（配合盒子本身贴着面板右侧 padding，数字就是顶到头的），gap 撑开三段
+// 之间的间隔——原来单靠一个空格字符分隔「·」，挤在一起看不清。
+function ConnStats({ latency, bw, fps }: { latency: number | null; bw: number; fps: number }) {
+  return (
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        gap: 6,
+        width: "12.5em",
+        overflow: "hidden",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <span>{latency == null ? "—" : `${latency}ms`}</span>
+      <span>·</span>
+      <span>{fmtRate(bw)}</span>
+      <span>·</span>
+      <span>{fps}fps</span>
+    </span>
+  )
 }
 
 // browserd 自带导航主页的 URL 形如 http://127.0.0.1:<port>/home；地址栏显示为空。
@@ -678,9 +708,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     send({ type: "key", sub: "up", key: e.key, modifiers: mods(e) })
   }
 
+  // flexShrink:0 + whiteSpace:nowrap 兜底：这些按钮是地址栏 flex 行里的子项，
+  // 容器被拖窄时默认会被压缩，中文标签又没有词边界，压到临界宽度就逐字换行
+  // （曾经在这发生过，参见画质选择器改造前的版本）。
   const toolBtn: React.CSSProperties = {
     height: 26,
-    minWidth: 26,
     padding: "0 8px",
     fontSize: 12,
     borderRadius: 6,
@@ -688,6 +720,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     background: "transparent",
     color: "var(--muted-foreground, #9aa4ae)",
     cursor: "pointer",
+    flexShrink: 0,
+    whiteSpace: "nowrap",
   }
 
   return (
@@ -788,69 +822,55 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           {followPaused ? <Hand size={13} /> : <Bot size={13} />}
           {followPaused ? "手动模式" : "Agent 模式"}
         </button>
-        <div
-          className="browser-mirror-status"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            flex: "0 0 auto",
-            // 和左边的模式按钮同高，两者共用一条中线
-            height: 26,
-            fontSize: 12,
-            // 这个 token 存的是裸 HSL 三元组，必须 hsl() 包一层才是合法颜色
-            color: "hsl(var(--muted-foreground))",
-            whiteSpace: "nowrap",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {/* 连上是预期状态，不带信息量，所以不占位置；只有断开才出现。
-              用一个点而不是标签——它和右边的延迟、码率是同一类只读信息，
-              做成带边框的 tag 会看着像个能点的按钮。 */}
-          {connected ? null : (
-            <>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "hsl(var(--swf-danger))" }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
-                未连接
-              </span>
-              <span>·</span>
-            </>
-          )}
-          {quality === "auto" && levelName ? (
-            <>
-              <span>{levelName}</span>
-              <span>·</span>
-            </>
-          ) : null}
-          <span style={{ display: "inline-block", minWidth: "3em", textAlign: "right" }}>
-            {latency == null ? "—" : `${latency}ms`}
-          </span>
-          <span>·</span>
-          <span style={{ display: "inline-block", minWidth: "5.5em", textAlign: "right" }}>
-            {fmtRate(bw)}
-          </span>
-          <span>·</span>
-          <span style={{ display: "inline-block", minWidth: "2.5em", textAlign: "right" }}>{fps}fps</span>
-        </div>
       </div>
-      {/* 地址栏 */}
+      {/* 地址栏：连接状态 + 画质档位合并成一个常驻触发器，点开弹出面板才展示四档
+          选项和统计数字——四档横排本身不再挤在这条行里，容器被拖窄也不会再把
+          中文标签压到逐字换行（原来的画质四连按钮 + 独立统计行就是被这样挤爆的）。 */}
       <div
         className="browser-mirror-address-row"
-        style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px", flex: "0 0 auto" }}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 4,
+          padding: "6px 8px",
+          flex: "0 0 auto",
+          // 各按钮已经 flexShrink:0 不再被压变形，但真拖到极窄时行内容总宽度还是会
+          // 超出面板——横向滚动兜底，不然超出部分会被外层直接裁掉、看不见也点不到。
+          overflowX: "auto",
+        }}
       >
-        <button type="button" onClick={() => act("back")} title="后退" style={toolBtn}>
+        <button
+          type="button"
+          onClick={() => act("back")}
+          title="后退"
+          className="browser-mirror-tool-btn"
+          style={toolBtn}
+        >
           ←
         </button>
-        <button type="button" onClick={() => act("forward")} title="前进" style={toolBtn}>
+        <button
+          type="button"
+          onClick={() => act("forward")}
+          title="前进"
+          className="browser-mirror-tool-btn"
+          style={toolBtn}
+        >
           →
         </button>
-        <button type="button" onClick={() => act("reload")} title="刷新" style={toolBtn}>
+        <button
+          type="button"
+          onClick={() => act("reload")}
+          title="刷新"
+          className="browser-mirror-tool-btn"
+          style={toolBtn}
+        >
           ⟳
         </button>
         <button
           type="button"
           onClick={() => act("navigate", { url: "home" })}
           title="回到导航起始页"
+          className="browser-mirror-tool-btn"
           style={{ ...toolBtn, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: "block" }}>
@@ -858,21 +878,118 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             <path d="M5.5 10 V19.5 H18.5 V10" />
           </svg>
         </button>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              title="连接状态与画质"
+              className="browser-mirror-tool-btn"
+              style={{ ...toolBtn, display: "inline-flex", alignItems: "center", gap: 4 }}
+            >
+              {/* 连上是预期状态，不带信息量，不占位置；只有断开才出现——正常时不用
+                  一直提醒"你连着呢"，只在异常时才需要显式提示。 */}
+              {connected ? null : (
+                <>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      color: "hsl(var(--swf-danger))",
+                    }}
+                  >
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
+                    未连接
+                  </span>
+                  <span style={{ opacity: 0.5 }}>·</span>
+                </>
+              )}
+              <span>{QUALITY_OPTS.find((o) => o.value === quality)?.label ?? "自适应"}</span>
+              <ChevronDown size={12} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-64">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {/* 和触发器同一条原则：连上是预期状态不占位置，只有断开才出现。
+                  统计数字用 marginLeft:auto 自己贴右——不靠 justify-content:space-between，
+                  不然左边这个状态提示一隐藏，右边就跟着从右对齐掉回左对齐。 */}
+              {connected ? null : (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    color: "hsl(var(--swf-danger))",
+                  }}
+                >
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
+                  未连接
+                </span>
+              )}
+              <span style={{ color: "hsl(var(--muted-foreground))", marginLeft: "auto" }}>
+                <ConnStats latency={latency} bw={bw} fps={fps} />
+              </span>
+            </div>
+            {quality === "auto" && levelName ? (
+              <div style={{ fontSize: 11, color: "hsl(var(--muted-foreground))" }}>
+                自适应当前实际画质：{levelName}
+              </div>
+            ) : null}
+            <div style={{ display: "flex", gap: 4 }}>
+              {QUALITY_OPTS.map((o) => {
+                const on = quality === o.value
+                return (
+                  <button
+                    type="button"
+                    key={String(o.value)}
+                    onClick={() => changeQuality(o.value)}
+                    style={{
+                      flex: 1,
+                      height: 28,
+                      fontSize: 12,
+                      borderRadius: 6,
+                      whiteSpace: "nowrap",
+                      cursor: "pointer",
+                      // 选中态用描边凸起而不是实心：规范要求一屏之内实心深色块最多一个，
+                      // 那一个已经给了「发布到应用市场」（挪进 popover 也不例外）。
+                      border: on ? "1px solid hsl(var(--swf-border-strong))" : "1px solid transparent",
+                      background: on ? "hsl(var(--card))" : "transparent",
+                      color: on ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))",
+                      fontWeight: on ? 600 : 400,
+                    }}
+                  >
+                    {o.label}
+                  </button>
+                )
+              })}
+            </div>
+          </PopoverContent>
+        </Popover>
         <input
           placeholder="输入网址后回车，如 http://localhost:5173"
           value={url}
           style={{
-            // 不设 maxWidth：让输入框吃掉行内剩余空间，「前往」和画质档才能像上面
-            // 状态行一样贴住面板右边界（marginLeft:auto 会在宽面板上拉出巨大空隙，
-            // 不设上限则输入框自己撑满，画质档紧跟在后面，天然贴右）。
+            // 不设 maxWidth：让输入框吃掉行内剩余空间，「前往」才能贴住面板右边界
+            // （marginLeft:auto 会在宽面板上拉出巨大空隙，不设上限则输入框自己撑满，
+            // 「前往」紧跟在后面，天然贴右）。背景用专门的 --input token（比地址栏
+            // 背景更深一档），不然和周围一样透明，看不出这是个能点进去输入的框。
             flex: "1 1 260px",
-            minWidth: 160,
+            minWidth: 110,
             height: 26,
             padding: "0 8px",
             fontSize: 12,
             borderRadius: 6,
             border: "1px solid var(--border, #3d444d)",
-            background: "var(--background, #1c2128)",
+            background: "hsl(var(--input))",
             color: "var(--foreground, #e6e6e6)",
           }}
           onChange={(e) => setUrl(e.target.value)}
@@ -886,43 +1003,25 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             if (e.key === "Enter") navigate()
           }}
         />
-        <button type="button" onClick={navigate} style={toolBtn}>
-          前往
+        <button
+          type="button"
+          onClick={navigate}
+          title="前往"
+          aria-label="前往"
+          className="browser-mirror-tool-btn"
+          style={{ ...toolBtn, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+        >
+          <ArrowRight size={14} />
         </button>
-        <div style={{ display: "flex" }}>
-          {QUALITY_OPTS.map((o) => {
-            const on = quality === o.value
-            return (
-              <button
-                type="button"
-                key={String(o.value)}
-                onClick={() => changeQuality(o.value)}
-                style={{
-                  ...toolBtn,
-                  // 选中态用描边凸起而不是实心：规范要求一屏之内实心深色块最多一个，
-                  // 那一个已经给了「发布到应用市场」。
-                  ...(on
-                    ? {
-                        background: "hsl(var(--card))",
-                        border: "1px solid hsl(var(--swf-border-strong))",
-                        color: "hsl(var(--foreground))",
-                        fontWeight: 600,
-                      }
-                    : {}),
-                }}
-              >
-                <span className="browser-mirror-quality-label" data-short-label={o.label.slice(0, 1)}>
-                  {o.label}
-                </span>
-              </button>
-            )
-          })}
-        </div>
       </div>
       <style>{`
         .bv-ripple{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;
           border:2px solid #58a6ff;pointer-events:none;animation:bvRip .45s ease-out forwards;}
         @keyframes bvRip{from{transform:scale(.3);opacity:.9}to{transform:scale(2.6);opacity:0}}
+        /* toolBtn 是内联样式设的 background/color，普通 class 选择器覆盖不动它——
+           hover 态改用 !important，和 app.css 里 .factory-mobile-panel 的覆盖手法一致。
+           没有这个，「前往」这类图标按钮鼠标移上去毫无反应，看不出是能点的。 */
+        .browser-mirror-tool-btn:hover{background:hsl(var(--muted)) !important;color:hsl(var(--foreground)) !important;}
       `}</style>
       <div
         ref={stageRef}

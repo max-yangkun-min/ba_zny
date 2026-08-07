@@ -1243,12 +1243,6 @@ select:not(:disabled) {
     gap: 4px !important;
     padding: 4px 6px 0 !important;
   }
-  .factory-mobile-panel .browser-mirror-status {
-    gap: 2px !important;
-  }
-  .factory-mobile-panel .browser-mirror-status > span:not(:first-child) {
-    display: none;
-  }
   .factory-mobile-panel .browser-mirror-address-row {
     flex-wrap: wrap;
     gap: 3px !important;
@@ -1265,13 +1259,6 @@ select:not(:disabled) {
     height: 24px !important;
     padding-inline: 5px !important;
     font-size: 11px !important;
-  }
-  .factory-mobile-panel .browser-mirror-quality-label {
-    font-size: 0;
-  }
-  .factory-mobile-panel .browser-mirror-quality-label::after {
-    content: attr(data-short-label);
-    font-size: 11px;
   }
 }
 
