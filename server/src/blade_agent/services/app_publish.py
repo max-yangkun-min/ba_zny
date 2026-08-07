@@ -21,8 +21,7 @@ from typing import Any
 
 import yaml
 
-from blade_agent.host.deploy import DeployAppSpec, DeployManager, DeployRecord
-from blade_agent.host.deploy.manager import DeployError
+from blade_agent.host.deploy import DeployManager, DeployRecord
 
 from .blade_os_client import BladeOsClient
 
@@ -710,74 +709,12 @@ class PublishService:
         app_dir: str | None = None,
         working_dir: str | None = None,
     ) -> PublishResult:
-        async with self._sync_lock:
-            self._require_owned_session(session_id, user_id)
-            if app_dir:
-                source_dir = self._resolve_app_dir(session_id, user_id, app_dir)
-                manifest, source = load_manifest_with_source(source_dir)
-            else:
-                workspace = self._engine.session_manager.sandbox_workspace_for_session(session_id)
-                manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
-            release_root = self._engine.session_manager.workspace / ".v2_app_release"
-            release_dir = await asyncio.to_thread(
-                snapshot_workspace, source, release_root, session_id, manifest,
-            )
-            os_app_id = generate_os_app_id(session_id, manifest.name)
-            deploy_spec = DeployAppSpec(
-                name=manifest.name,
-                start=manifest.start,
-                port=manifest.port,
-                icon=manifest.icon,
-                open_in=manifest.open_in,
-                volumes=manifest.volumes,
-            )
-            configured = self._blade_os_client.is_configured()
-            try:
-                record = await self._deploy_manager.deploy(
-                    session_id=session_id,
-                    user_id=user_id,
-                    manifest=deploy_spec,
-                    release_dir=release_dir,
-                    os_app_id=os_app_id if configured else "",
-                    username=username or "",
-                )
-            except DeployError as exc:
-                await asyncio.to_thread(shutil.rmtree, release_dir, True)
-                raise PublishError(f"发布容器启动失败：{exc}") from exc
-            except Exception as exc:
-                await asyncio.to_thread(shutil.rmtree, release_dir, True)
-                raise PublishError(f"发布容器启动失败：{exc}") from exc
-            try:
-                await asyncio.to_thread(
-                    cleanup_release_versions,
-                    release_root / session_id / _safe_app_key(manifest.name), release_dir,
-                )
-            except Exception:
-                logger.warning("failed to cleanup old app release versions: session=%s", session_id, exc_info=True)
-            visible = await self._deploy_manager.get_deploy(session_id, app_name=manifest.name)
-            if visible is None:
-                logger.warning("published app container is not visible after deploy: session=%s", session_id)
-            self._invalidate_deploy_cache()
-            if not configured:
-                return self._publish_result(record, registered=False, reason="未配置")
-
-            install_result = await self._blade_os_client.install(
-                os_app_id=os_app_id,
-                title=record.name,
-                icon=record.icon,
-                external_url=self._url(record.host_port),
-                open_in=record.open_in,
-                username=username,
-            )
-            if install_result.ok:
-                return self._publish_result(record, registered=True, reason="")
-
-            logger.warning(
-                "Blade OS install failed; keeping app container without icon: session=%s reason=%s",
-                session_id,
-                install_result.reason,
-            )
-            return self._publish_result(record, registered=False, reason=install_result.reason or "不可达")
+        raise PublishError(
+            "blade deploy 已废弃：应用上线请改用软件工厂的 deploy 技能"
+            "（生成 Dockerfile/docker-compose.yaml 后提交 Blade OS 托管，"
+            "这样 Blade OS 的服务管理/应用管理才能感知到该应用）。"
+            "已发布的旧应用可继续用 blade undeploy 下线。"
+        )
 
     async def unpublish(
         self,

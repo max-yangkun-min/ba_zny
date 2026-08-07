@@ -8,34 +8,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
 
-const deployTimeout = 3 * time.Minute
-
 const envSessionID = "BLADE_SESSION_ID"
 
 const manifestFile = "blade-app.yaml"
-
-type publishRequest struct {
-	SessionID string `json:"session_id"`
-	AppDir    string `json:"app_dir,omitempty"`
-}
-
-type publishResp struct {
-	SessionID    string `json:"session_id"`
-	AppName      string `json:"app_name"`
-	URL          string `json:"url"`
-	HostPort     int    `json:"host_port"`
-	Status       string `json:"status"`
-	OSRegistered bool   `json:"os_registered"`
-	IsRedeploy   bool   `json:"is_redeploy"`
-	OSReason     string `json:"os_reason,omitempty"`
-}
 
 type publishedAppResp struct {
 	SessionID    string  `json:"session_id"`
@@ -68,81 +49,20 @@ type undeployResp struct {
 func newDeployCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "deploy",
-		Short: "发布当前会话的应用",
-		Long: `从当前目录向上查找 blade-app.yaml（类似 npm 查找 package.json），
-找到后将该目录作为应用根目录发布为独立线上实例。
+		Short: "（已废弃）发布当前会话的应用",
+		Long: `blade deploy 已废弃，请改用软件工厂的 deploy 技能：
+生成 Dockerfile/docker-compose.yaml/meta.yaml 后提交 Blade OS 托管，
+这样 Blade OS 的服务管理/应用管理才能感知到该应用。
 
-重新部署机制：
-  同一会话内，对同名应用（blade-app.yaml 的 name 字段）执行 blade deploy 是「重新部署」，
-  会保留原有的访问端口和持久化数据（volumes），仅更新应用代码。
-  如果 name 不同，则视为全新应用，分配新端口独立运行。
-
-用法：
-  1. 在应用目录下创建 blade-app.yaml
-  2. cd 到该目录（或其子目录）
-  3. 执行 blade deploy
-  4. 修改代码后再次执行 blade deploy 即可重新部署
-
-blade-app.yaml 字段说明：
-
-  name:     应用显示名（必填）。同时作为重新部署的身份标识
-  start:    启动命令（必填）。在 blade-app.yaml 所在目录下执行，应用须监听 0.0.0.0:<port>
-  port:     监听端口（必填）。应用在容器内监听的端口号
-  icon:     图标 emoji（可选，默认 🧩）。展示在应用列表和桌面图标
-  include:  文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
-  exclude:  文件黑名单（可选，glob 列表）。排除匹配的文件
-  version:  清单版本（可选，默认 1）。控制 YAML 的解析版本
-  volumes:  持久化目录（可选，相对路径列表）。重新部署后数据仍保留，适用于 SQLite 等场景
-
-示例 - 纯 Python 应用：
-
-  name: 报销审批助手
-  start: python app.py
-  port: 8080
-  icon: "📋"
-
-示例 - 带持久化数据的应用：
-
-  name: 任务管理系统
-  start: python app.py
-  port: 8080
-  icon: "📝"
-  volumes:
-    - data
-    - uploads
-
-示例 - 前后端分离（前端构建后交后端托管）：
-
-  name: 住宿登记系统
-  start: cd backend && python -m uvicorn app:app --host 0.0.0.0 --port 5001
-  port: 5001
-  icon: "🏨"
-  include:
-    - backend/**
-    - frontend/dist/**
-    - blade-app.yaml
-
-若当前目录及父目录中没有 blade-app.yaml，命令会报错并提示如何创建。`,
+已用 blade deploy 发布的旧应用仍可用 blade undeploy 下线、
+blade deploy status / blade deploy logs 查看状态与日志。`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sessionID, err := currentSessionID()
-			if err != nil {
-				return err
-			}
-			cli, err := newClient()
-			if err != nil {
-				return err
-			}
-			appDir, err := findManifestRoot()
-			if err != nil {
-				return err
-			}
-			req := publishRequest{SessionID: sessionID, AppDir: appDir}
-			var resp publishResp
-			if err := cli.PostWithTimeout("/api/published-apps", req, &resp, deployTimeout); err != nil {
-				return err
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployResult)
+			return client.NewInputError(
+				"blade deploy 已废弃：应用上线请改用软件工厂的 deploy 技能" +
+					"（生成 Dockerfile/docker-compose.yaml 后提交 Blade OS 托管）。" +
+					"已发布的旧应用可继续用 blade undeploy 下线。",
+			)
 		},
 	}
 	c.AddCommand(newDeployStatusCmd())
@@ -246,26 +166,6 @@ func currentSessionID() (string, error) {
 		return "", client.NewInputError("%s 未设置；请在 Blade Agent 会话沙盒内运行 blade", envSessionID)
 	}
 	return sessionID, nil
-}
-
-func renderDeployResult(data any) string {
-	resp, ok := data.(publishResp)
-	if !ok {
-		return fmt.Sprintf("%v\n", data)
-	}
-	var b strings.Builder
-	if resp.IsRedeploy {
-		fmt.Fprintf(&b, "应用已重新部署：%s（端口和持久化数据已保留）\n", resp.AppName)
-	} else {
-		fmt.Fprintf(&b, "应用已发布：%s\n", resp.AppName)
-	}
-	fmt.Fprintf(&b, "访问地址：%s\n", resp.URL)
-	fmt.Fprintf(&b, "运行状态：%s\n", resp.Status)
-	if !resp.OSRegistered && resp.OSReason != "" {
-		fmt.Fprintf(&b, "桌面图标：未注册（%s）\n", resp.OSReason)
-	}
-	fmt.Fprintln(&b, "可以使用 blade deploy logs 查看运行日志，blade deploy status 查看发布状态")
-	return b.String()
 }
 
 func renderDeployStatus(data any) string {

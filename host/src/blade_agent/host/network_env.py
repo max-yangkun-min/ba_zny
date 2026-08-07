@@ -35,7 +35,7 @@ class ServiceInfo:
 
 _SERVICE_DEFS: list[tuple[str, str, str, str]] = [
     # (name, env_var, health_path, description)
-    ("Blade OS", "BLADE_OS_BASE_URL", "/api/health", "桌面系统，可通过 blade deploy 发布应用到上面"),
+    ("Blade OS", "BLADE_OS_BASE_URL", "/api/health", "桌面系统，应用上线走 deploy 技能（生成 Dockerfile/docker-compose 后提交 Blade OS 托管）"),
     ("Blade Hub", "BLADE_HUB_URL,SKILL_REGISTRY_URL", "/api/skills/search?text=test&size=1", "技能注册中心，可搜索和下载远程技能"),
     ("Mock Center", "MOCK_CENTER_URL", "/health", "演示数据中心，包含各类业务场景的示例数据，可用于引导用户体验系统功能。直接访问该服务的根路由即可获取数据使用指南"),
 ]

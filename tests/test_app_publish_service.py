@@ -267,42 +267,14 @@ def test_generate_os_app_id_keeps_valid_short_ids_and_hashes_unsafe_ids() -> Non
 
 
 @pytest.mark.asyncio
-async def test_publish_checks_ownership_snapshots_and_deploys(tmp_path: Path) -> None:
+async def test_publish_is_deprecated_and_always_rejected(tmp_path: Path) -> None:
+    """blade deploy 已废弃：publish() 对任何请求都直接拒绝，不再触碰快照/部署流程。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "blade-app.yaml").write_text(
-        "name: 报销助手\nstart: python app.py\nport: 3000\nicon: R\n",
-        encoding="utf-8",
-    )
-    (workspace / "app.py").write_text("print('ok')", encoding="utf-8")
-    deploy_manager = _FakeDeployManager()
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=BladeOsClient(base_url=""),
-    )
-
-    result = await service.publish(session_id="s1", user_id="u1")
-
-    assert result.url == "http://{HOST}:25001"
-    assert result.os_registered is False
-    call = deploy_manager.deploy_calls[0]
-    assert call["manifest"].name == "报销助手"
-    assert call["release_dir"].parent.parent == tmp_path / ".v2_app_release" / "s1"
-    assert (call["release_dir"] / "app.py").exists()
-
-
-@pytest.mark.asyncio
-async def test_publish_uses_project_subdirectory_manifest_as_release_root(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    project = workspace / "expense-approval"
-    project.mkdir(parents=True)
-    (project / "blade-app.yaml").write_text(
         "name: 报销助手\nstart: python app.py\nport: 3000\n",
         encoding="utf-8",
     )
-    (project / "app.py").write_text("print('ok')", encoding="utf-8")
-    (workspace / "root-only.txt").write_text("not part of app", encoding="utf-8")
     deploy_manager = _FakeDeployManager()
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -310,87 +282,10 @@ async def test_publish_uses_project_subdirectory_manifest_as_release_root(tmp_pa
         blade_os_client=BladeOsClient(base_url=""),
     )
 
-    await service.publish(session_id="s1", user_id="u1")
-
-    release_dir = deploy_manager.deploy_calls[0]["release_dir"]
-    assert (release_dir / "app.py").exists()
-    assert (release_dir / "blade-app.yaml").exists()
-    assert not (release_dir / "root-only.txt").exists()
-
-
-@pytest.mark.asyncio
-async def test_publish_uses_working_dir_when_workspace_has_multiple_project_manifests(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    first = workspace / "first-app"
-    second = workspace / "second-app"
-    first.mkdir(parents=True)
-    second.mkdir()
-    (first / "blade-app.yaml").write_text(
-        "name: 第一个应用\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-    (second / "blade-app.yaml").write_text(
-        "name: 第二个应用\nstart: python app.py\nport: 3001\n",
-        encoding="utf-8",
-    )
-    (second / "app.py").write_text("print('second')", encoding="utf-8")
-    deploy_manager = _FakeDeployManager()
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=BladeOsClient(base_url=""),
-    )
-
-    await service.publish(session_id="s1", user_id="u1", working_dir="second-app")
-
-    call = deploy_manager.deploy_calls[0]
-    assert call["manifest"].name == "第二个应用"
-    assert (call["release_dir"] / "app.py").read_text(encoding="utf-8") == "print('second')"
-
-
-@pytest.mark.asyncio
-async def test_publish_rejects_other_users_session(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="owner")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
-        blade_os_client=BladeOsClient(base_url=""),
-    )
-
-    with pytest.raises(PublishError, match="无权发布该会话"):
-        await service.publish(session_id="s1", user_id="other")
-
-
-@pytest.mark.asyncio
-async def test_failed_republish_keeps_old_release_version(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "blade-app.yaml").write_text(
-        "name: App\nstart: bad-command\nport: 3000\ninclude:\n  - app.py\n",
-        encoding="utf-8",
-    )
-    (workspace / "app.py").write_text("new broken code", encoding="utf-8")
-    old_release = tmp_path / ".v2_app_release" / "s1" / "old-version"
-    old_release.mkdir(parents=True)
-    (old_release / "app.py").write_text("old working code", encoding="utf-8")
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.fail_deploy = True
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=BladeOsClient(base_url=""),
-    )
-
-    with pytest.raises(PublishError, match="发布容器启动失败：deploy failed"):
+    with pytest.raises(PublishError, match="已废弃"):
         await service.publish(session_id="s1", user_id="u1")
 
-    assert (old_release / "app.py").read_text(encoding="utf-8") == "old working code"
-    assert old_release.is_dir()
-    new_release = deploy_manager.deploy_calls[0]["release_dir"]
-    assert not new_release.exists()
+    assert deploy_manager.deploy_calls == []
 
 
 def test_env_resolver_keeps_blade_vars_in_final_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -642,49 +537,6 @@ class _FakeBladeOsClient:
         if not self.market_screenshot_ok:
             return BladeOsResult(ok=False, reason="上传失败", state="client_error")
         return BladeOsResult(ok=True, data={"id": "shot-1", "seq": len(self.market_screenshots)})
-
-
-@pytest.mark.asyncio
-async def test_publish_installs_icon_when_blade_os_configured(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "blade-app.yaml").write_text("name: App\nstart: python app.py\nport: 3000\n", encoding="utf-8")
-    deploy_manager = _FakeDeployManager()
-    blade_os = _FakeBladeOsClient(configured=True, install_ok=True)
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-    )
-
-    result = await service.publish(session_id="s1", user_id="u1")
-
-    expected_id = generate_os_app_id("s1", "App")
-    assert result.os_registered is True
-    assert blade_os.installed == [expected_id]
-    assert deploy_manager.records["s1"].os_app_id == expected_id
-
-
-@pytest.mark.asyncio
-async def test_publish_keeps_container_when_icon_install_fails(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "blade-app.yaml").write_text("name: App\nstart: python app.py\nport: 3000\n", encoding="utf-8")
-    deploy_manager = _FakeDeployManager()
-    blade_os = _FakeBladeOsClient(configured=True, install_ok=False)
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-    )
-
-    result = await service.publish(session_id="s1", user_id="u1")
-
-    expected_id = generate_os_app_id("s1", "App")
-    assert result.os_registered is False
-    assert result.os_reason == "鉴权失败"
-    assert [call["os_app_id"] for call in deploy_manager.deploy_calls] == [expected_id]
-    assert deploy_manager.records["s1"].os_app_id == expected_id
 
 
 @pytest.mark.asyncio
