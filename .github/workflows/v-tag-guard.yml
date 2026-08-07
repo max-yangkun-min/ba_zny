@@ -51,7 +51,7 @@ jobs:
       summary: "检测到不符合规则的 v* tag。alpha、beta 和正式版 tag 都应通过 GitHub Release 创建。"
       details: "${{ format('tag: {0}, 推送者: {1}', github.ref_name, github.actor) }}"
       button_label: "查看分支策略"
-      button_url: "https://github.com/blade-hq/blade-agent/blob/main/docs/branching-strategy.md"
+      button_url: "https://github.com/blade-hq/blade-agent/blob/main/.claude/skills/release/SKILL.md"
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
       FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
