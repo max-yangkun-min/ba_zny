@@ -1899,8 +1899,13 @@ export function ChatInput({
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
+      // 乐观清空：消息离手立即清空输入框，不等服务端 ack（弱网/握手慢时
+      // ack 可达数秒，旧文本滞留会让用户以为没发出去）。失败时用提交时的
+      // 编辑器快照 json 恢复原文（保留技能/文件提及药丸）与附件。
+      resetComposer()
+      let accepted: boolean
       try {
-        const accepted = await onSend(nextPayload, {
+        accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
           model: selectedModel || null,
           thinkingOverride:
@@ -1908,18 +1913,30 @@ export function ChatInput({
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         })
-        if (!accepted) return
-        if (activeSessionId && activePendingContexts.length > 0) {
-          consumePendingContexts(activeSessionId)
-        }
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")
+        accepted = false
+      }
+      if (!accepted) {
+        // 等待期间用户可能已开始输入新内容，此时不用旧快照覆盖。
+        if (
+          editor &&
+          !getEditorText(editor).trim() &&
+          composerAttachmentsRef.current.length === 0
+        ) {
+          if (json) editor.commands.setContent(json)
+          editor.commands.focus("end")
+          setInput(getEditorText(editor))
+          setComposerAttachments(updatedAttachments)
+        }
         return
+      }
+      if (activeSessionId && activePendingContexts.length > 0) {
+        consumePendingContexts(activeSessionId)
       }
       if (text.trim()) {
         inputHistory.addEntry(text)
       }
-      resetComposer()
     } finally {
       submittingRef.current = false
       setIsSubmitting(false)

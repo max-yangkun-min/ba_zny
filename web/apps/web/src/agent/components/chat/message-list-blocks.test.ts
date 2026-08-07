@@ -133,6 +133,35 @@ describe("message list block planning", () => {
     expect(findStablePrefixEnd(completedBlocks)).toBe(2)
   })
 
+  it("assistant turn 记住本轮用户发言的 entry_id，供导航跳转到用户发言", () => {
+    const renderBlocks = blocks([
+      message("user", "user-1"),
+      message("assistant", "assistant-1"),
+      // 同一发言后被压缩卡切开的第二个回复块不应再指向 user-1
+      message("assistant", "compact-1", "压缩", {
+        kind: "compaction",
+        compaction: { compaction_id: "compact-1" },
+      }),
+      message("assistant", "assistant-2"),
+    ])
+
+    expect(renderBlocks[1]).toMatchObject({
+      type: "assistant_turn",
+      userEntryId: "user-1",
+    })
+    expect(renderBlocks[3]).toMatchObject({
+      type: "assistant_turn",
+      userEntryId: null,
+    })
+
+    // 流式 pending 占位块也要指向刚发出的用户发言
+    const withPending = blocks([message("user", "user-2")], true)
+    expect(withPending.at(-1)).toMatchObject({
+      type: "assistant_turn",
+      userEntryId: "user-2",
+    })
+  })
+
   it("assistant 内所有 entry 都映射到同一个全局 blockIndex", () => {
     const renderBlocks = blocks([
       message("user", "user-1"),
@@ -214,6 +243,75 @@ describe("15% active turn semantics", () => {
       })
       expect(active).toBe("turn-2")
     }
+  })
+
+  it("视口里没有任何 turn 时保持当前高亮，不回落到最后一轮", () => {
+    // 用户停在某条发言上时，流式布局抖动会让边界上的 turn 隔帧从候选集消失，
+    // 此时不能弹到 fallback（最后一轮），否则导航条两条来回闪。
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-9",
+        currentTurnId: "turn-3",
+      }),
+    ).toBe("turn-3")
+
+    // 相交集合非空但全部在视口外（测量时机差）同样保持当前高亮。
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [{ turnId: "turn-3", top: 1200, bottom: 1800 }],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-9",
+        currentTurnId: "turn-3",
+      }),
+    ).toBe("turn-3")
+
+    // 从未高亮过（currentTurnId 为 null）才用 fallback。
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-9",
+        currentTurnId: null,
+      }),
+    ).toBe("turn-9")
+  })
+
+  it("滚到底部时无条件高亮最后一轮，即使上一轮更贴近 15% 线", () => {
+    // 最后一轮很短时它的顶部在视口下半，上一轮顶部离 15% 线更近；
+    // 按距离规则会错选倒数第二条，atBottom 直通规则要压过它和迟滞保护。
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [
+          { turnId: "turn-1", top: 100, bottom: 700 },
+          { turnId: "turn-2", top: 720, bottom: 980 },
+        ],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-2",
+        currentTurnId: "turn-1",
+        atBottom: true,
+      }),
+    ).toBe("turn-2")
+
+    // 未到底时行为不变，仍按距离 + 迟滞选择。
+    expect(
+      selectActiveTurnAtViewportPosition({
+        visibleTurns: [
+          { turnId: "turn-1", top: 100, bottom: 700 },
+          { turnId: "turn-2", top: 720, bottom: 980 },
+        ],
+        containerTop: 0,
+        containerBottom: 1000,
+        fallbackTurnId: "turn-2",
+        currentTurnId: "turn-1",
+        atBottom: false,
+      }),
+    ).toBe("turn-1")
   })
 
   it("高亮项被真正甩开时仍然会切换", () => {

@@ -96,13 +96,15 @@ export function ChatView({
       message: MessageContent,
       options?: ChatSendOptions,
     ) => {
-      const accepted = await send(message, mode, undefined, {
+      // 乐观置顶：key 先行递增，乐观用户消息一渲染就顶置，不等服务端 ack
+      // （弱网/握手慢时 ack 可达数秒）。发送被拒时不会出现新的用户消息锚点，
+      // MessageList 的去重守卫（observedLatestUserAnchorRef）会自动忽略这次递增。
+      setNewUserMessageKey((key) => key + 1)
+      return send(message, mode, undefined, {
         model: options?.model || undefined,
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
       })
-      if (accepted) setNewUserMessageKey((key) => key + 1)
-      return accepted
     },
     [mode, send],
   )

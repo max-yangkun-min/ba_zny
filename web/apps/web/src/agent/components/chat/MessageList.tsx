@@ -50,6 +50,7 @@ import {
 } from "./scroll-anchor"
 import {
   type AssistantTurnRenderBlock,
+  NAV_AT_BOTTOM_EPSILON_PX,
   type RenderBlock,
   buildMessageListBlockIndexes,
   buildMessageListBlocks,
@@ -301,6 +302,13 @@ export function MessageList({
   const isAnimatingNewTurnRef = useRef(false)
   /** 顶置期间是否按住了滚动库的跟随到底，用来在空白收完时交还一次。 */
   const heldStickToBottomRef = useRef(false)
+  /**
+   * 本轮“最新发言顶置”是否仍在生效。用户点“滚动到底部”是明确放弃顶置，
+   * 置 false 后 spacer 维护停止，否则它会在流式期间每帧 stopScroll 掉滚动库的
+   * 跟随动画，把“滚动到底部”掐死在半路。不能只靠 observedLatestUserAnchorRef
+   * 做开关：乐观 entry 被服务端 entry 替换时 placement effect 会重写它。
+   */
+  const newTurnPinActiveRef = useRef(false)
   const appliedNewUserMessageKeyRef = useRef(0)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
@@ -396,10 +404,19 @@ export function MessageList({
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const visibleTurns = Array.from(visibleTurnsRef.current, ([turnId, element]) => {
+    // 从同步维护的已挂载集合里选，不用 IntersectionObserver 的相交集合：
+    // 虚拟行重建时旧元素同步移除、新元素的相交回调却要下一帧才送达，
+    // 间隙里测量会看不到当前 turn，高亮被旁的 turn 或 fallback 抢走一帧就是闪。
+    // 视口内外的过滤由 selectActiveTurnAtViewportPosition 按 rect 自己做。
+    const visibleTurns = Array.from(mountedTurnElementsRef.current, ([turnId, element]) => {
       const rect = element.getBoundingClientRect()
       return { turnId, top: rect.top, bottom: rect.bottom }
     })
+    // 已滚到底时直接高亮最后一轮：上一轮还在视口里且更贴近 15% 线时，
+    // 按距离规则高亮会错停在倒数第二条。
+    const atBottom =
+      container.scrollTop + container.clientHeight >=
+      container.scrollHeight - NAV_AT_BOTTOM_EPSILON_PX
     setActiveTurnId((current) =>
       selectActiveTurnAtViewportPosition({
         visibleTurns,
@@ -407,6 +424,7 @@ export function MessageList({
         containerBottom: containerRect.bottom,
         fallbackTurnId: lastTurnId,
         currentTurnId: current,
+        atBottom,
       }),
     )
     boundaryAnchorRef.current = captureBoundaryAnchor()
@@ -790,6 +808,34 @@ export function MessageList({
     }
   }, [])
 
+  /**
+   * 释放“最新发言顶置”：用户点“滚动到底部”时顶置使命结束。取消待执行的
+   * 顶置滚动/动画，收掉尾部空白，关掉 spacer 维护，让滚动库的 scrollToBottom
+   * 动画不再被 updateNewTurnSpacer 的 stopScroll 打断。
+   * 不回退去重守卫（applied/observed）：释放后锚点变化（乐观 entry 被服务端
+   * entry 替换）不应该重新触发顶置；下一次真实发言会重新开启。
+   */
+  const releaseNewTurnPin = useCallback(() => {
+    if (!newTurnPinActiveRef.current) return
+    newTurnPinActiveRef.current = false
+    if (newTurnScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnScrollFrameRef.current)
+      newTurnScrollFrameRef.current = null
+    }
+    if (newTurnScrollTimeoutRef.current != null) {
+      window.clearTimeout(newTurnScrollTimeoutRef.current)
+      newTurnScrollTimeoutRef.current = null
+    }
+    if (newTurnSpacerFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
+      newTurnSpacerFrameRef.current = null
+    }
+    stopNewTurnScrollAnimation()
+    heldStickToBottomRef.current = false
+    const spacer = newTurnSpacerRef.current
+    if (spacer) spacer.style.height = "0px"
+  }, [stopNewTurnScrollAnimation])
+
   useEffect(
     () => () => {
       cancelPendingNewTurnScroll()
@@ -815,6 +861,7 @@ export function MessageList({
     cancelPendingNewTurnScroll()
     appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
     observedLatestUserAnchorRef.current = latestUserAnchorId
+    newTurnPinActiveRef.current = true
     newTurnScrollFrameRef.current = window.requestAnimationFrame(() => {
       newTurnScrollFrameRef.current = null
       if (placeLatestUserAtTop(latestUserAnchorId)) return
@@ -834,6 +881,7 @@ export function MessageList({
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature intentionally triggers spacer re-measurement
   useEffect(() => {
     const anchorId = observedLatestUserAnchorRef.current
+    if (!newTurnPinActiveRef.current) return
     if (appliedNewUserMessageKeyRef.current <= 0 || !anchorId) return
     if (newTurnSpacerFrameRef.current != null) {
       window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
@@ -996,16 +1044,37 @@ export function MessageList({
   ])
 
   const handleSelectTurn = useCallback((turnId: string) => {
-    const blockIndex = turnIdToBlockIndex.get(turnId)
-    if (blockIndex === undefined) return
+    const turnBlockIndex = turnIdToBlockIndex.get(turnId)
+    if (turnBlockIndex === undefined) return
+    // 导航条条目以用户发言命名，跳转也落到用户发言上；找不到对应用户
+    // 发言（开场即智能体发言等）时回退到回复块自身。
+    const turnBlock = renderBlocks[turnBlockIndex]
+    const userEntryId =
+      turnBlock?.type === "assistant_turn" ? turnBlock.userEntryId : null
+    const userBlockIndex =
+      userEntryId != null ? entryIdToBlockIndex.get(userEntryId) : undefined
+    const targetBlockIndex = userBlockIndex ?? turnBlockIndex
+    const targetElementId =
+      userBlockIndex !== undefined && userEntryId != null
+        ? `chat-entry-${userEntryId}`
+        : turnId
     stopNewTurnScrollAnimation()
-    if (blockIndex < stablePrefixEnd) {
-      virtualizer.scrollToIndex(blockIndex, { align: "start" })
+    if (targetBlockIndex < stablePrefixEnd) {
+      virtualizer.scrollToIndex(targetBlockIndex, { align: "start" })
     }
     window.requestAnimationFrame(() => {
-      document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
+      document
+        .getElementById(targetElementId)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" })
     })
-  }, [stablePrefixEnd, stopNewTurnScrollAnimation, turnIdToBlockIndex, virtualizer])
+  }, [
+    entryIdToBlockIndex,
+    renderBlocks,
+    stablePrefixEnd,
+    stopNewTurnScrollAnimation,
+    turnIdToBlockIndex,
+    virtualizer,
+  ])
 
   return (
     <div
@@ -1060,7 +1129,7 @@ export function MessageList({
           />
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
-        <ScrollToBottomButton />
+        <ScrollToBottomButton onBeforeScroll={releaseNewTurnPin} />
       </StickToBottom>
     </div>
   )
@@ -1386,14 +1455,19 @@ function HistoryLoadingPlaceholder() {
   )
 }
 
-function ScrollToBottomButton() {
+function ScrollToBottomButton({ onBeforeScroll }: { onBeforeScroll?: () => void }) {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
   if (isAtBottom) return null
 
   return (
     <button
       type="button"
-      onClick={() => scrollToBottom()}
+      onClick={() => {
+        // 先释放“最新发言顶置”：否则流式期间 spacer 维护会每帧 stopScroll，
+        // 把滚动库的到底动画掐死在半路（只往下滚一点就停）。
+        onBeforeScroll?.()
+        scrollToBottom()
+      }}
       className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-[var(--swf-shadow-overlay)] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
     >
       <ChevronDown size={14} />

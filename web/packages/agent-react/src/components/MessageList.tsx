@@ -1,7 +1,7 @@
 import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
 import { isHiddenInternalMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
-import { useEffect, useMemo, useRef, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
@@ -267,12 +267,54 @@ function AutoScrollOnUserSend({ userMessageCount }: { userMessageCount: number }
 
 function ScrollToBottomButton() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
-  if (isAtBottom) return null
+  const [visible, setVisible] = useState(false)
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // 防抖：isAtBottom 变为 true 时不立即隐藏，等 300ms 确认稳定后再隐藏
+  // 避免流式内容高度变化导致 isAtBottom 在 true/false 之间快速切换闪烁
+  useEffect(() => {
+    if (isAtBottom) {
+      // 启动延迟隐藏定时器
+      if (!hideTimerRef.current) {
+        hideTimerRef.current = setTimeout(() => {
+          setVisible(false)
+          hideTimerRef.current = null
+        }, 300)
+      }
+    } else {
+      // 不在底部，取消所有待执行的隐藏，立即显示
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current)
+        hideTimerRef.current = null
+      }
+      setVisible(true)
+    }
+
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current)
+        hideTimerRef.current = null
+      }
+    }
+  }, [isAtBottom])
+
+  // hook 必须在任何早退之前调用，否则 visible 变化时 hook 顺序不一致
+  const handleClick = useCallback(() => {
+    // 点击滚动到底部时立即隐藏按钮，避免闪烁
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = null
+    }
+    setVisible(false)
+    scrollToBottom()
+  }, [scrollToBottom])
+
+  if (!visible) return null
 
   return (
     <button
       type="button"
-      onClick={() => scrollToBottom()}
+      onClick={handleClick}
       aria-label="滚动到底部"
       className="blade-chat-scroll-bottom absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
     >
