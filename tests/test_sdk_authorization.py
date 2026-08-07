@@ -3,15 +3,14 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
 from blade_agent.server.app import create_app
 from blade_agent.server.auth import UserDB
-from blade_agent.server.session_access import SessionAccessHost
 from blade_agent.server.sdk_authorization import (
     AUTHORIZATION_CODE_KIND,
     CONFIRMATION_KIND,
@@ -20,7 +19,6 @@ from blade_agent.server.sdk_authorization import (
 
 CLIENT_ORIGIN = "https://app.example.com"
 STATE = "state-1234567890abcdef"
-AUTO_ORIGIN = "http://testserver:23000"
 
 
 @pytest.fixture
@@ -82,41 +80,6 @@ def _issue_sdk_pat(client: TestClient) -> str:
     return str(exchanged.json()["access_token"])
 
 
-def _install_preview_origin(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    port: int = 23000,
-    preview_path: str | None = "/",
-    access_host: SessionAccessHost | None = SessionAccessHost("http", "testserver"),
-) -> None:
-    lease = SimpleNamespace(
-        host_port=port,
-        preview_path=preview_path,
-        scope_kind="session",
-        scope_id="session-1",
-    )
-
-    class Store:
-        def list_port_leases(self, *, host_id: str, runtime_user_id: str):
-            assert host_id == "host-1"
-            return [lease] if runtime_user_id == "sdk-user" else []
-
-    class AccessHosts:
-        def get(self, session_id: str):
-            assert session_id == "session-1"
-            return access_host
-
-    monkeypatch.setattr(
-        "blade_agent.server.routes.sdk_auth.get_agent_board_store", Store
-    )
-    monkeypatch.setattr(
-        "blade_agent.server.routes.sdk_auth.get_session_access_host_store",
-        AccessHosts,
-    )
-    monkeypatch.setattr(
-        "blade_agent.server.routes.sdk_auth.get_host_id", lambda: "host-1"
-    )
-
 
 def test_sdk_authorization_flow_issues_and_consumes_code(
     sdk_client: TestClient,
@@ -132,13 +95,11 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     assert "connect-src 'self'" in authorize.headers["content-security-policy"]
     assert '<form method="post">' in authorize.text
     assert '<form method="post" action=' not in authorize.text
-    assert "blade-sandbox-auth-token" in authorize.text
-    assert "X-Blade-Sandbox-Auto-Authorize" in authorize.text
-    assert 'form.addEventListener("submit"' in authorize.text
-    assert "new FormData(form)" in authorize.text
-    assert "replaceDocument(await response.text())" in authorize.text
-    assert "response.status === 401" in authorize.text
-    assert "localStorage.removeItem" in authorize.text
+    # 授权页只做原生表单提交：不再用 fetch + document.write 假装导航。那条链路会把
+    # 服务端下发的 CSP 一起丢掉，导致后续页面的内联脚本被 nonce 不匹配挡下来。
+    assert "document.write" not in authorize.text
+    assert "replaceDocument" not in authorize.text
+    assert "localStorage" not in authorize.text
 
     confirmation_token = _confirmation_token(authorize.text)
     approved = sdk_client.post(
@@ -295,151 +256,89 @@ def test_sdk_authorization_login_navigation_preserves_proxy_prefix(
     assert response.status_code == 200
     assert 'new URL("../login", window.location.href)' in response.text
     assert 'loginUrl.searchParams.set("next", window.location.href)' in response.text
-    assert "blade-sandbox-auth-token" in response.text
-    assert "Authorization: `Bearer ${sandboxToken}`" in response.text
-    assert 'credentials: "omit"' in response.text
-    assert 'method: "POST"' in response.text
-    assert "X-Blade-Sandbox-Auto-Authorize" in response.text
-    assert "showManualAuthorization" in response.text
-    assert ".catch(showManualAuthorization)" in response.text
-    assert "fetch(authorizeUrl" in response.text
-    assert ".then(replaceDocument)" in response.text
-    assert "localStorage.removeItem" in response.text
+    # 未登录就只是跳登录页。沙盒浏览器不会走到这里——它带着 cookie 导航，直接拿到授权页。
+    assert "localStorage" not in response.text
+    assert "document.write" not in response.text
 
 
-def test_sandbox_auto_authorization_uses_registered_preview_and_v3_pat(
+def test_authorization_pages_inline_script_matches_own_csp_nonce(
     sdk_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    token = _issue_sdk_pat(sdk_client)
-    _install_preview_origin(monkeypatch)
-    sdk_client.cookies.clear()
+    """每个页面的内联脚本 nonce 必须和它自己响应头里的 CSP nonce 对得上。
 
-    response = sdk_client.post(
-        "/api/auth/sdk/authorize/auto",
-        json={"client_origin": AUTO_ORIGIN, "state": STATE},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "X-Blade-Sandbox-Auto-Authorize": "1",
-        },
+    这是上一版沙盒授权失效的根因：页面靠 fetch + document.write 塞进来时，服务端
+    下发的 CSP 跟着响应头一起丢了，页面继承的是上一个文档的 CSP，于是内联脚本的
+    nonce 对不上、被 script-src 静默拦掉。表现是完成页显示"连接成功"，但负责
+    postMessage 和 window.close() 的那段脚本一行都没跑——窗口关不掉，发起方永远
+    停在"连接中"直到超时。页面改回真实导航后两者必然同源，这里把它钉死。
+    """
+
+    def assert_nonce_matches(response, label: str) -> None:
+        policy = response.headers["content-security-policy"]
+        csp_nonce = re.search(r"'nonce-([^']+)'", policy)
+        assert csp_nonce is not None, f"{label} 的 CSP 里没有 nonce"
+        script_nonces = re.findall(r'<script nonce="([^"]+)"', response.text)
+        assert script_nonces, f"{label} 里没有带 nonce 的内联脚本"
+        for got in script_nonces:
+            assert got == csp_nonce.group(1), (
+                f"{label} 的脚本 nonce 与自己的 CSP 对不上，会被浏览器静默拦掉"
+            )
+
+    authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
     )
+    assert_nonce_matches(authorize, "授权页")
 
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    payload = response.json()
-    assert payload["status"] == "success"
-    assert payload["state"] == STATE
-    assert "access_token" not in payload
-
-    exchanged = sdk_client.post(
-        "/api/auth/sdk/token",
-        json={
-            "code": payload["code"],
-            "client_origin": AUTO_ORIGIN,
+    completion = sdk_client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            "confirmation_token": _confirmation_token(authorize.text),
+            "client_origin": CLIENT_ORIGIN,
             "state": STATE,
+            "decision": "allow",
         },
-        headers=_exchange_headers(AUTO_ORIGIN),
     )
-    assert exchanged.status_code == 200
-    assert exchanged.json()["access_token"].startswith("sk-blade-v3-")
+    assert_nonce_matches(completion, "完成页")
+    # 收尾动作就在这段脚本里，它必须真的能跑。
+    assert "window.opener.postMessage" in completion.text
+    assert "window.close()" in completion.text
 
 
-def test_sandbox_auto_authorization_matches_bracketed_ipv6_access_host(
+def test_sandbox_pat_cookie_authorizes_navigation_only_under_sdk_path(
     sdk_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """沙盒浏览器靠 cookie 完成授权页导航，但这个 cookie 不该在别处生效。
+
+    cookie 按域名共享、不区分端口，沙盒里智能体开发的应用页（另一个端口）发往 Server
+    的请求也会带上它。路径限制是唯一拦着它被拿去调其它接口的东西，所以这里要钉死。
+    """
     token = _issue_sdk_pat(sdk_client)
-    _install_preview_origin(
-        monkeypatch, access_host=SessionAccessHost("http", "[::1]")
-    )
     sdk_client.cookies.clear()
+    sdk_client.cookies.set(SDK_PAT_COOKIE_NAME, token)
 
-    response = sdk_client.post(
-        "/api/auth/sdk/authorize/auto",
-        json={"client_origin": "http://[::1]:23000", "state": STATE},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "X-Blade-Sandbox-Auto-Authorize": "1",
-        },
+    authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
     )
+    assert authorize.status_code == 200
+    assert "SDK User" in authorize.text
 
+    # 同一个 cookie 拿去调授权页之外的接口必须无效，否则授权这道关形同虚设。
+    assert sdk_client.get("/api/sessions").status_code == 401
+
+
+def test_sandbox_pat_cookie_rejects_non_v3_value(sdk_client: TestClient) -> None:
+    sdk_client.cookies.clear()
+    sdk_client.cookies.set(SDK_PAT_COOKIE_NAME, "sk-blade-legacy-not-a-v3-pat")
+    response = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
+        follow_redirects=False,
+    )
+    # 认不出来就当没登录，走跳登录页那条路，而不是拿一个来路不明的值去鉴权。
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
-
-
-@pytest.mark.parametrize(
-    ("origin", "port", "preview_path", "access_host"),
-    [
-        (
-            "http://evil.example:23000",
-            23000,
-            "/",
-            SessionAccessHost("http", "testserver"),
-        ),
-        (
-            "http://testserver:23001",
-            23000,
-            "/",
-            SessionAccessHost("http", "testserver"),
-        ),
-        (
-            "http://testserver:23000",
-            23000,
-            None,
-            SessionAccessHost("http", "testserver"),
-        ),
-        ("http://testserver:23000", 23000, "/", None),
-        ("null", 23000, "/", SessionAccessHost("http", "testserver")),
-    ],
-)
-def test_sandbox_auto_authorization_fails_closed_for_untrusted_origin(
-    sdk_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-    origin: str,
-    port: int,
-    preview_path: str | None,
-    access_host: SessionAccessHost | None,
-) -> None:
-    token = _issue_sdk_pat(sdk_client)
-    _install_preview_origin(
-        monkeypatch, port=port, preview_path=preview_path, access_host=access_host
-    )
-    sdk_client.cookies.clear()
-
-    response = sdk_client.post(
-        "/api/auth/sdk/authorize/auto",
-        json={"client_origin": origin, "state": STATE},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "X-Blade-Sandbox-Auto-Authorize": "1",
-            "X-Forwarded-Host": "evil.example",
-        },
-    )
-
-    assert response.status_code == 403
-    assert response.json() == {"detail": "sandbox_auto_authorization_not_allowed"}
-
-
-def test_sandbox_auto_authorization_rejects_cookie_or_missing_marker(
-    sdk_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_preview_origin(monkeypatch)
-    cookie_response = sdk_client.post(
-        "/api/auth/sdk/authorize/auto",
-        json={"client_origin": AUTO_ORIGIN, "state": STATE},
-        headers={"X-Blade-Sandbox-Auto-Authorize": "1"},
-    )
-    assert cookie_response.status_code == 403
-
-    token = _issue_sdk_pat(sdk_client)
-    sdk_client.cookies.clear()
-    missing_marker = sdk_client.post(
-        "/api/auth/sdk/authorize/auto",
-        json={"client_origin": AUTO_ORIGIN, "state": STATE},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    assert missing_marker.status_code == 403
+    assert "正在前往登录" in response.text
 
 
 def test_sdk_authorization_store_consumes_once_across_threads(tmp_path: Path) -> None:
@@ -526,8 +425,6 @@ def test_sdk_authorization_supports_opaque_file_origin(
     )
     assert authorize.status_code == 200
     assert "本地文件页面" in authorize.text
-    assert 'form.addEventListener("submit"' in authorize.text
-    assert "Authorization: `Bearer ${sandboxToken}`" in authorize.text
 
     confirmation_token = _confirmation_token(authorize.text)
     approved = sdk_client.post(

@@ -133,7 +133,16 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 class EngineRuntimeMixin:
     def _browser_auth_for_session(self, session_id: str) -> dict[str, Any]:
-        """组装沙箱内置浏览器使用的当前用户认证配置。"""
+        """组装沙箱内置浏览器使用的当前用户认证配置。
+
+        cookie 名与路径必须和服务端识别它的那一处逐字一致，所以直接引用同一个定义，
+        不在这里另抄一份。延迟 import 是为了不让 host 在模块加载期就依赖 server。
+        """
+        from blade_agent.server.api_key_middleware import (
+            SDK_PAT_COOKIE_NAME,
+            SDK_PAT_COOKIE_PATH,
+        )
+
         if not session_id:
             return {}
         env = self._resolve_tool_env(session_id, None)
@@ -151,7 +160,8 @@ class EngineRuntimeMixin:
 
         return {
             "token": token,
-            "storage_key": "blade-sandbox-auth-token",
+            "cookie_name": SDK_PAT_COOKIE_NAME,
+            "cookie_path": SDK_PAT_COOKIE_PATH,
             "urls": list(dict.fromkeys(urls)),
         }
 

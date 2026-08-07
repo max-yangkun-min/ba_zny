@@ -10,7 +10,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,64 +125,49 @@ type target struct {
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 }
 
-var (
-	browserAuthPath        = "/root/.blade/browser-auth.json"
-	browserAuthOriginsPath = "/root/.blade/browser-auth-origins.json"
-)
+var browserAuthPath = "/root/.blade/browser-auth.json"
 
 type browserAuthConfig struct {
 	Token      string   `json:"token"`
-	StorageKey string   `json:"storage_key"`
+	CookieName string   `json:"cookie_name"`
+	CookiePath string   `json:"cookie_path"`
 	URLs       []string `json:"urls"`
 }
 
 var (
 	browserAuthMu          sync.Mutex
 	browserAuthFingerprint [sha256.Size]byte
-	// browserAuthSyncedOrigins：当前 fingerprint 下，已经成功发过 CDP 调用的 origin。
-	// 原来是一个全局 bool（"是不是所有 origin 都同步完了"），粒度太粗——只要配置里
-	// 有任何一个 origin 暂时没有标签打开，这个 bool 就永远是 false，导致已经成功
-	// 的其它 origin 也被反复重新同步（每 100ms 一次，直到 2s 超时；常规 3s 轮询同样
-	// 反复写）。改成按 origin 记录，已经成功的直接跳过，只重试还没成功的
-	// （Codex review #1536 第三轮抓到的问题）。fingerprint 变了（配置内容变化）
-	// 就整体清空重来。
-	//
-	// 记的是时刻而不是"做过了"：写进去的 token 会被消费方删掉——授权页在自动授权失败
-	// 或拿到 401 时会 localStorage.removeItem（server 的 sdk_auth.py）。旧实现"成功即
-	// 永久跳过"从来没暴露过这个问题，只是因为它一次都没成功过；真的写成功之后，被删
-	// 掉就再也没人补，这台 Chrome 活着的期间用户只能一直手动登录。所以过了
-	// browserAuthRefreshInterval 就重新写一次。
-	browserAuthSyncedOrigins map[string]time.Time
-
-	// browserAuthRetryAfter：引导标签失败的 origin 在这个时刻之前不再开引导标签。地址
-	// 在沙盒里根本不通时（比如用户可见地址的 :8020 被反代挡在外面），每次都要白等一个
-	// 加载超时；不退避的话 ensureChrome 每轮（前端 3s 轮询就会触发）都来一遍，纯烧时间。
-	// 注意它只挡引导标签这条贵路径，不挡"标签已经开着、直接就地写"——后者几乎零成本，
-	// 而用户的授权页真的打开的那一刻，恰恰可能落在退避窗口里。
-	browserAuthRetryAfter map[string]time.Time
-
+	// browserAuthApplied：当前 fingerprint 的 cookie 是否已经写进去了。cookie 装的是
+	// 不会过期的 PAT，写一次就一直有效，所以不需要按 origin 记状态、也不需要定期重写。
+	browserAuthApplied bool
 	// browserAuthSyncing：后台同步是否正在进行，见 syncBrowserAuthBestEffort。
 	browserAuthSyncing atomic.Bool
 )
 
-const (
-	// browserAuthRetryBackoff 是引导标签失败后的重试间隔。
-	browserAuthRetryBackoff = time.Minute
-	// browserAuthRefreshInterval 是重写已同步 origin 的间隔，用来补回被消费方删掉的 token。
-	browserAuthRefreshInterval = 2 * time.Minute
-	// browserAuthBootstrapTimeout 是等引导标签落到目标 origin 的上限。
-	browserAuthBootstrapTimeout = 3 * time.Second
-)
+// browserAuthCookieMaxAge 是 cookie 的存活时长。设一个明确的过期时间而不是留成
+// session cookie，是为了让它在 Chrome 重启后仍然留在 profile 里；PAT 本身不过期，
+// 这个值只决定"多久之后需要 browserd 再写一次"，而每次拉起 Chrome 都会重写。
+const browserAuthCookieMaxAge = 365 * 24 * time.Hour
 
 func resetBrowserAuthSync() {
 	browserAuthMu.Lock()
-	browserAuthSyncedOrigins = nil
-	browserAuthRetryAfter = nil
+	browserAuthFingerprint = [sha256.Size]byte{}
+	browserAuthApplied = false
 	browserAuthMu.Unlock()
 }
 
-// syncBrowserAuth 把 provider 写入的当前用户认证状态同步到 API Origin 专属存储。
-// Origin 包含端口，不会像 Cookie 一样被同主机的预览服务收到；Token 为空表示清除。
+// syncBrowserAuth 把 provider 写入的当前用户认证状态写成 cookie。
+//
+// 为什么是 cookie 而不是 localStorage：沙盒 Chrome 要用这份登录态的场合是**导航**
+// （SDK 弹出的授权页），而导航带不了 Authorization 头，localStorage 也不参与导航。
+// 历史实现为此绕出过一条 fetch + document.write 的假导航链路，那条链路把服务端下发
+// 的 CSP 一起丢掉了，最终表现是授权页的收尾脚本被 CSP 挡住、窗口关不掉也发不出消息。
+// 换成 cookie 之后导航天然带鉴权，那一整套（引导标签、等文档落地、按 origin 退避、
+// 已同步 origin 记录）都不再需要。
+//
+// cookie 限定在 Server 的授权页路径下（见 CookiePath）。cookie 按域名共享、不区分
+// 端口，不限路径的话，沙盒里智能体开发的应用页（另一个端口）也能带着它调 Server 的
+// 任意接口，授权这道关就形同虚设了。
 func syncBrowserAuth() error {
 	browserAuthMu.Lock()
 	defer browserAuthMu.Unlock()
@@ -198,17 +181,11 @@ func syncBrowserAuth() error {
 	}
 	fingerprint := sha256.Sum256(raw)
 	if fingerprint != browserAuthFingerprint {
-		// 配置内容变了（token 换了/URL 列表变了）：旧的"已同步 origin"记录对新配置
-		// 不再有效，清空重来；退避也一起清掉，新配置值得立刻试一次。
 		browserAuthFingerprint = fingerprint
-		browserAuthSyncedOrigins = nil
-		browserAuthRetryAfter = nil
+		browserAuthApplied = false
 	}
-	if browserAuthSyncedOrigins == nil {
-		browserAuthSyncedOrigins = make(map[string]time.Time)
-	}
-	if browserAuthRetryAfter == nil {
-		browserAuthRetryAfter = make(map[string]time.Time)
+	if browserAuthApplied {
+		return nil
 	}
 
 	var config browserAuthConfig
@@ -216,303 +193,78 @@ func syncBrowserAuth() error {
 		return fmt.Errorf("解析浏览器认证配置失败: %w", err)
 	}
 	config.Token = strings.TrimSpace(config.Token)
-	config.StorageKey = strings.TrimSpace(config.StorageKey)
-	if config.StorageKey == "" {
-		config.StorageKey = "blade-sandbox-auth-token"
+	config.CookieName = strings.TrimSpace(config.CookieName)
+	config.CookiePath = strings.TrimSpace(config.CookiePath)
+	if config.CookieName == "" || config.CookiePath == "" {
+		return fmt.Errorf("浏览器认证配置缺少 cookie 名或路径")
 	}
 
-	currentOrigins := make(map[string]struct{})
+	// Token 为空表示清除登录态：写一条已经过期的同名 cookie，浏览器收到就把它删掉。
+	// 不用 Storage.clearCookies——那会连沙盒里其它站点的 cookie 一起清掉。
+	expires := time.Now().Add(browserAuthCookieMaxAge)
+	if config.Token == "" {
+		expires = time.Now().Add(-time.Hour)
+	}
+
+	cookies := make([]map[string]any, 0, len(config.URLs))
 	for _, rawURL := range config.URLs {
 		targetURL, err := normalizeBrowserAuthURL(rawURL)
 		if err != nil {
 			continue
 		}
-		currentOrigins[browserAuthOrigin(targetURL)] = struct{}{}
+		cookies = append(cookies, map[string]any{
+			"name":     config.CookieName,
+			"value":    config.Token,
+			"domain":   strings.ToLower(targetURL.Hostname()),
+			"path":     config.CookiePath,
+			"secure":   targetURL.Scheme == "https",
+			"httpOnly": true,
+			"sameSite": "Lax",
+			"expires":  float64(expires.Unix()),
+		})
 	}
-	if len(currentOrigins) == 0 {
+	if len(cookies) == 0 {
 		return fmt.Errorf("浏览器认证配置没有有效 HTTP(S) 地址")
 	}
 
-	previousOrigins, err := loadBrowserAuthOrigins()
-	if err != nil {
-		return err
-	}
-	// staleUncleared：本轮想清理但没找到标签、真正没能清掉 token 的旧 origin。
-	// Chrome profile 的 localStorage 不随标签关闭而消失——如果这里直接按
-	// currentOrigins 覆盖持久化文件，这些清理失败的 origin 就从记录里彻底消失了，
-	// 之后哪怕对应标签重新打开，也再没人知道该去清那个还留着的旧 token（Codex
-	// review #1536 第一轮抓到的问题）。必须继续记着，等哪次真的找到标签、清理成功了
-	// 才能从持久化文件里去掉。
-	staleUncleared := make(map[string]struct{})
-	// 一个 origin 失败不该拖累其它 origin：收集起来最后一起报，别中途 return 把还没
-	// 处理的 origin 丢下。
-	var failures []error
-	now := time.Now()
-	for origin := range previousOrigins {
-		if _, exists := currentOrigins[origin]; exists {
-			continue
-		}
-		if _, done := browserAuthSyncedOrigins[origin]; done {
-			continue // 上一轮已经清理成功，不用再发一次 CDP 调用
-		}
-		if findTabForOrigin(origin) == "" {
-			staleUncleared[origin] = struct{}{}
-			continue
-		}
-		if err := updateBrowserAuthStorage(origin, config.StorageKey, ""); err != nil {
-			staleUncleared[origin] = struct{}{}
-			failures = append(failures, fmt.Errorf("清除 %s: %w", origin, err))
-			continue
-		}
-		browserAuthSyncedOrigins[origin] = now
-	}
-	for origin := range currentOrigins {
-		if at, done := browserAuthSyncedOrigins[origin]; done &&
-			now.Sub(at) < browserAuthRefreshInterval {
-			continue // 刚写过，还没到该确认它是否被消费方删掉的时候
-		}
-		tab := findTabForOrigin(origin)
-		if tab == "" {
-			if until, backoff := browserAuthRetryAfter[origin]; backoff && now.Before(until) {
-				continue // 上次开引导标签就没成，先别再开
-			}
-		}
-		if err := updateBrowserAuthStorage(origin, config.StorageKey, config.Token); err != nil {
-			if tab == "" {
-				browserAuthRetryAfter[origin] = now.Add(browserAuthRetryBackoff)
-			}
-			failures = append(failures, fmt.Errorf("写入 %s: %w", origin, err))
-			continue
-		}
-		delete(browserAuthRetryAfter, origin)
-		browserAuthSyncedOrigins[origin] = now
-	}
-	toPersist := make(map[string]struct{}, len(currentOrigins)+len(staleUncleared))
-	for origin := range currentOrigins {
-		toPersist[origin] = struct{}{}
-	}
-	for origin := range staleUncleared {
-		toPersist[origin] = struct{}{}
-	}
-	if err := saveBrowserAuthOrigins(toPersist); err != nil {
-		failures = append(failures, err)
-	}
-	return errors.Join(failures...)
-}
-
-// browserAuthProbePath 是引导标签要打开的路径。/api/version 在 Blade Server 的
-// 鉴权白名单里（公开只读、响应极小），拿它当"把目标 origin 装进一个真实文档"的
-// 最省事载体；打不开也没关系，下面只要求文档最终落在目标 origin 上。
-const browserAuthProbePath = "/api/version"
-
-// updateBrowserAuthStorage 把 token 写进指定 origin 的 localStorage；token 为空表示清除。
-//
-// 两件事踩过坑，改动机都记在这里：
-//
-//  1. 不用 DOMStorage.setDOMStorageItem。它按 storageId 找已注册的 frame，而 frame
-//     只有在这条连接上 DOMStorage.enable 之后才会注册进来，否则一律回 "Frame not
-//     found for the given storage id"——线上实测**即使目标 origin 的标签就开着也照样
-//     失败**，注入从来没成功过一次。改用 Runtime.evaluate 直接在页面里操作
-//     localStorage，页面自己的 origin 就是权限依据，不需要额外的 domain 状态。
-//  2. 不再"没有标签就跳过"。沙盒里唯一会出现 API origin 标签的时刻，就是 SDK 弹出的
-//     那个授权页自己，而它一加载就同步读 localStorage，读到空立刻跳登录页（实测 19ms），
-//     任何异步重试都追不上；跳走之后该 origin 又没标签了，于是永远注入不上、永远要
-//     手动登录。所以这里主动开一个引导标签把 token 提前放进 profile，等授权页真正打开
-//     时直接就能读到。
-//
-// 清除路径仍然只在已有标签时做：清除的对象是"已经不再使用的旧 API 地址"，为它专门开
-// 标签大概率连不上、白等一个超时，而漏清的旧 token 会由 browserAuthOriginsPath 继续
-// 记着，下次那个 origin 真的被打开时再清。
-func updateBrowserAuthStorage(origin, key, token string) error {
-	if id := findTabForOrigin(origin); id != "" {
-		return withTab(id, func(conn *cdp) error {
-			return writeBrowserAuthStorage(conn, key, token)
-		})
-	}
-	if token == "" {
-		return nil
-	}
-	return withBootstrapTab(origin, func(conn *cdp) error {
-		return writeBrowserAuthStorage(conn, key, token)
-	})
-}
-
-// writeBrowserAuthStorage 在当前页面上下文里写入或删除认证存储项。
-func writeBrowserAuthStorage(conn *cdp, key, token string) error {
-	keyJSON, err := json.Marshal(key)
-	if err != nil {
-		return err
-	}
-	expression := fmt.Sprintf("localStorage.removeItem(%s)", keyJSON)
-	if token != "" {
-		tokenJSON, err := json.Marshal(token)
-		if err != nil {
-			return err
-		}
-		expression = fmt.Sprintf("localStorage.setItem(%s, %s)", keyJSON, tokenJSON)
-	}
-	_, err = evaluate(conn, expression)
-	return err
-}
-
-// bootstrapTabSession 是引导标签的归属会话名。它必须是一个真实会话不可能取到的值：
-// browserd 里好几处逻辑专门挑"无主标签"下手——adoptNewestOrphan 会把无主标签收养给
-// 刚弹窗的会话（sessions.go）、enforceTabCaps 优先关无主标签、chrome-cli 点击后找新
-// 标签时也把无主的算作自己刚打开的。引导标签只活几百毫秒就被关掉，被这些逻辑挑中的
-// 后果是它们各自认错了对象。登记一个保留归属，这些逻辑就都会跳过它。
-const bootstrapTabSession = "__blade-browserd-bootstrap__"
-
-// withBootstrapTab 开一个临时标签把目标 origin 装进一个真实文档，执行 fn 后关掉。
-//
-// 关于抢焦点：这个标签不 markFront，所以 browserd 记的前台不变，镜像和录屏都跟着
-// frontSnapshot() 走，不会切过去。至于 Chrome 侧——沙盒用的是 headless shell，每个
-// target 独立渲染，新建标签不会让别的标签停止出帧（在 prod212 沙盒实测：对一个动画页
-// 采集，新建标签前后是 119 / 121 / 120 帧每 2 秒，无差异）。
-func withBootstrapTab(origin string, fn func(*cdp) error) error {
-	id, err := newTabQuiet(origin + browserAuthProbePath)
-	if err != nil {
-		return err
-	}
-	tabOwners.claim(id, bootstrapTabSession)
-	defer func() { _ = closeTab(id) }()
-	return withTab(id, func(conn *cdp) error {
-		if err := waitDocumentOrigin(conn, origin); err != nil {
-			return err
-		}
-		return fn(conn)
-	})
-}
-
-// waitDocumentOrigin 等标签的文档真的落到目标 origin。新建标签返回时导航往往还没
-// commit，这时执行上下文还是那个初始空白文档——它是 opaque origin，碰 localStorage
-// 会直接 SecurityError("Access is denied for this document")，看起来像权限问题、
-// 其实只是早了几百毫秒。
-//
-// evaluate 报错也要继续等：正是在这个 commit 窗口里，不带 contextId 的
-// Runtime.evaluate 会回 "Cannot find default execution context" / "Execution context
-// was destroyed"。那恰恰是本函数要等过去的东西，遇错就放弃等于自断退路。
-func waitDocumentOrigin(conn *cdp, origin string) error {
-	deadline := time.Now().Add(browserAuthBootstrapTimeout)
-	var current string
-	var lastErr error
-	for {
-		value, err := evaluate(conn, "location.origin")
-		lastErr = err
-		if err == nil {
-			if err := json.Unmarshal(value, &current); err == nil && current == origin {
-				return nil
-			}
-		}
-		if time.Now().After(deadline) {
-			if lastErr != nil {
-				return fmt.Errorf("引导标签没能落到 %s: %w", origin, lastErr)
-			}
-			return fmt.Errorf("引导标签没能落到 %s（当前 %q）", origin, current)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// evaluate 在页面里跑一小段 JS 并返回按值序列化的结果。JS 抛出的异常不会体现在 CDP
-// 协议错误上，只出现在 exceptionDetails 里，不看就会把失败当成功。
-func evaluate(conn *cdp, expression string) (json.RawMessage, error) {
-	res, err := conn.call("Runtime.evaluate", map[string]any{
-		"expression":    expression,
-		"returnByValue": true,
+	err = withBrowser(func(conn *cdp) error {
+		_, callErr := conn.call("Storage.setCookies", map[string]any{"cookies": cookies})
+		return callErr
 	})
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("写入浏览器登录态失败: %w", err)
 	}
-	var payload struct {
-		Result struct {
-			Value json.RawMessage `json:"value"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text      string `json:"text"`
-			Exception *struct {
-				Description string `json:"description"`
-			} `json:"exception"`
-		} `json:"exceptionDetails"`
-	}
-	if err := json.Unmarshal(res, &payload); err != nil {
-		return nil, err
-	}
-	if payload.ExceptionDetails != nil {
-		detail := payload.ExceptionDetails.Text
-		if payload.ExceptionDetails.Exception != nil {
-			detail = payload.ExceptionDetails.Exception.Description
-		}
-		return nil, fmt.Errorf("页面脚本执行失败: %s", detail)
-	}
-	return payload.Result.Value, nil
+	browserAuthApplied = true
+	return nil
 }
 
-// findTabForOrigin 在当前打开的标签里找一个 URL 落在 origin(scheme://host[:port])
-// 下的，返回其 target id；没有就返回空串。
-func findTabForOrigin(origin string) string {
-	for _, t := range listPages() {
-		u, err := url.Parse(t.URL)
-		if err != nil {
-			continue
-		}
-		if browserAuthOrigin(u) == origin {
-			return t.ID
-		}
-	}
-	return ""
-}
-
-// browserAuthOrigin 按浏览器的写法拼 origin：主机名小写、省略默认端口。这个形式要跟
-// 页面里 location.origin 的返回值逐字相等——waitDocumentOrigin 拿它俩做比较，配置里
-// 写成 http://Host:80 而这里原样保留的话，永远匹配不上，表现是引导标签一直"没能落到
-// 目标 origin"，看着像网络问题。
-func browserAuthOrigin(u *url.URL) string {
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]" // IPv6 字面量
-	}
-	port := u.Port()
-	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-		port = ""
-	}
-	if port != "" {
-		host += ":" + port
-	}
-	return u.Scheme + "://" + host
-}
-
-func loadBrowserAuthOrigins() (map[string]struct{}, error) {
-	origins := make(map[string]struct{})
-	raw, err := os.ReadFile(browserAuthOriginsPath)
-	if os.IsNotExist(err) {
-		return origins, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var values []string
-	if err := json.Unmarshal(raw, &values); err != nil {
-		return nil, fmt.Errorf("解析浏览器认证 Origin 记录失败: %w", err)
-	}
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			origins[value] = struct{}{}
-		}
-	}
-	return origins, nil
-}
-
-func saveBrowserAuthOrigins(origins map[string]struct{}) error {
-	values := make([]string, 0, len(origins))
-	for origin := range origins {
-		values = append(values, origin)
-	}
-	sort.Strings(values)
-	raw, err := json.Marshal(values)
+// withBrowser 连到 Chrome 的浏览器级 CDP 端点，执行 fn 后断开。cookie 是浏览器级
+// 状态，不依赖任何标签页，所以这里不需要（也不该）去开一个标签。
+func withBrowser(fn func(*cdp) error) error {
+	resp, err := cdpHTTP.Get(CDPBase + "/json/version")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(browserAuthOriginsPath, raw, 0o600)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	var version struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.Unmarshal(body, &version); err != nil {
+		return err
+	}
+	if version.WebSocketDebuggerURL == "" {
+		return fmt.Errorf("没拿到浏览器级 CDP 地址")
+	}
+	back, _, err := cdpDialer.Dial(version.WebSocketDebuggerURL, nil)
+	if err != nil {
+		return err
+	}
+	defer back.Close()
+	return fn(&cdp{ws: back})
 }
 
 // syncBrowserAuthBestEffort 同步一次登录态，错误只记日志。

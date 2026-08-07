@@ -18,12 +18,23 @@ class SessionAccessHostStore:
 
     def __init__(self) -> None:
         self._store: dict[str, SessionAccessHost] = {}
+        self._latest: SessionAccessHost | None = None
 
     def set(self, session_id: str, access_host: SessionAccessHost) -> None:
         self._store[session_id] = access_host
+        self._latest = access_host
 
     def get(self, session_id: str) -> SessionAccessHost | None:
-        return self._store.get(session_id)
+        """取这个会话的对外访问地址；没有就回退到最近一次见到的那个。
+
+        这里存的是"用户是从哪个地址访问本 Server 的"，靠 Socket.IO 握手刷新，进程重启
+        即清空。没有回退的话，Server 重启后、用户还没重新打开那个会话页面的这段时间里，
+        沙盒浏览器的登录态就会漏掉用户实际访问用的地址（线上表现是只注入了容器内部的
+        host.docker.internal，授权页所在的对外地址一个都没有）。
+
+        回退是安全的：这些地址都是同一个 Server 的不同外部名字，不区分用户。
+        """
+        return self._store.get(session_id) or self._latest
 
     def clear(self, session_id: str) -> None:
         self._store.pop(session_id, None)

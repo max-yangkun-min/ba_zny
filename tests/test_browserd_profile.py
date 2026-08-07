@@ -16,6 +16,11 @@ from typing import Any
 
 import pytest
 
+from blade_agent.server.api_key_middleware import (
+    SDK_PAT_COOKIE_NAME,
+    SDK_PAT_COOKIE_PATH,
+)
+
 from blade_agent.host.sandbox._docker_browserd import (
     BROWSERD_AUTH_CONTAINER_PATH,
     BROWSERD_PROFILE_CONTAINER_PATH,
@@ -97,7 +102,8 @@ async def test_write_browser_auth_uses_private_persistent_file() -> None:
     m = _mixin(browser_persist_profile=False)
     browser_auth = {
         "token": "sk-blade-v3-current-user",
-        "storage_key": "blade-sandbox-auth-token",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["http://host.docker.internal:8020"],
     }
     m._browser_auth_resolver = lambda: browser_auth
@@ -134,7 +140,8 @@ def test_engine_builds_browser_auth_from_internal_and_visible_urls() -> None:
 
     assert runtime._browser_auth_for_session("session-1") == {
         "token": "sk-blade-v3-current-user",
-        "storage_key": "blade-sandbox-auth-token",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": [
             "http://host.docker.internal:8020",
             "https://blade.example.com:8020",
@@ -153,7 +160,8 @@ def test_engine_keeps_browser_auth_urls_when_token_disappears() -> None:
 
     assert runtime._browser_auth_for_session("session-1") == {
         "token": "",
-        "storage_key": "blade-sandbox-auth-token",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["http://host.docker.internal:8020"],
     }
 
@@ -163,6 +171,8 @@ async def test_health_cache_still_refreshes_changed_browser_auth() -> None:
     m = _mixin(browser_mirror_enabled=True)
     browser_auth = {
         "token": "sk-blade-v3-before-rotation",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["http://host.docker.internal:8020"],
     }
     m._browser_auth_resolver = lambda: browser_auth
@@ -205,6 +215,8 @@ async def test_write_browser_auth_resolves_current_session_credentials() -> None
     m = _mixin(browser_persist_profile=False)
     browser_auth = {
         "token": "sk-blade-v3-before-rotation",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["http://host.docker.internal:8020"],
     }
     m._browser_auth_resolver = lambda: browser_auth
@@ -243,10 +255,14 @@ async def test_browser_auth_deduplication_is_shared_by_container() -> None:
     second = _mixin(browser_persist_profile=False)
     first_auth = {
         "token": "sk-blade-v3-current-user",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["https://first.example.com:8020"],
     }
     second_auth = {
         "token": "sk-blade-v3-current-user",
+        "cookie_name": SDK_PAT_COOKIE_NAME,
+        "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": ["https://second.example.com:8020"],
     }
     first._browser_auth_resolver = lambda: first_auth

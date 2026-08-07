@@ -31,6 +31,25 @@ logger = logging.getLogger(__name__)
 
 _API_PREFIX = "/api/"
 
+SDK_PAT_COOKIE_NAME = "blade_sdk_pat"
+"""沙盒内置浏览器的登录态 cookie，值是一条 v3 PAT。
+
+沙盒 Chrome 拿不到 Casdoor 的 JWT cookie，而浏览器**导航**又带不了
+``Authorization`` 头，于是授权页一导航过去就是 401。放 localStorage 里同样解决
+不了导航，历史上为此绕出过一条 fetch + ``document.write`` 的假导航链路。
+
+改用 cookie 之后导航天然带鉴权。cookie 用的还是那条不会过期的 PAT，所以不需要
+任何续期逻辑——JWT 会过期而沙盒里没人能重走 OAuth，这是它不能装 JWT 的原因。
+"""
+
+SDK_PAT_COOKIE_PATH = "/api/auth/sdk/"
+"""这个 cookie 只在授权页自己的路径下生效。
+
+cookie 按域名共享、**不区分端口**，所以沙盒里智能体开发的应用页（另一个端口）
+发往 Server 的请求也会自动带上它。限定 Path 之后，只有授权页导航带得到，业务
+页调 ``/api/sessions`` 之类一律带不上，授权这道关才不会形同虚设。
+"""
+
 _AUTH_WHITELIST: tuple[str, ...] = (
     "/api/auth/login",
     "/api/auth/logout",
@@ -84,6 +103,14 @@ def _extract_bearer(header_value: str | None) -> str | None:
         return None
     token = stripped[7:].strip()
     return token or None
+
+
+def _extract_sdk_pat_cookie(request: Request) -> str | None:
+    """取沙盒注入的 PAT cookie；不在授权页路径上、或不是 v3 PAT 一律当没有。"""
+    if not request.url.path.startswith(SDK_PAT_COOKIE_PATH):
+        return None
+    token = request.cookies.get(SDK_PAT_COOKIE_NAME, "").strip()
+    return token if token.startswith(KEY_V3_PREFIX) else None
 
 
 def _is_revoked_attempt(store: ApiKeyStore, plaintext: str) -> bool:
@@ -148,6 +175,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
 
         header = request.headers.get("authorization")
         token = _extract_bearer(header)
+        if token is None:
+            # 沙盒内置浏览器导航到授权页时带不了 Authorization 头，回退到 cookie。
+            token = _extract_sdk_pat_cookie(request)
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
 

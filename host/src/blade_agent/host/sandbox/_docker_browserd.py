@@ -235,12 +235,15 @@ class DockerBrowserdMixin:
         ]
         if not urls:
             return
+        cookie_name = str(raw.get("cookie_name") or "").strip()
+        cookie_path = str(raw.get("cookie_path") or "").strip()
+        if not cookie_name or not cookie_path:
+            return
         payload = json.dumps(
             {
                 "token": token,
-                "storage_key": str(
-                    raw.get("storage_key") or "blade-sandbox-auth-token"
-                ),
+                "cookie_name": cookie_name,
+                "cookie_path": cookie_path,
                 "urls": urls,
             },
             ensure_ascii=False,
