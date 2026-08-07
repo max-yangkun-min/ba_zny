@@ -45,6 +45,7 @@ vi.hoisted(() => {
 const virtualState = vi.hoisted(() => ({
   indexes: [] as number[],
   scrollToIndex: vi.fn(),
+  getOffsetForIndex: vi.fn(),
   measureElement: vi.fn(),
   requireScrollElement: false,
 }))
@@ -76,6 +77,9 @@ vi.mock("@tanstack/react-virtual", () => ({
         virtualState.scrollToIndex(...args)
       }
     },
+    getOffsetForIndex: (index: number, align = "start" as const) =>
+      virtualState.getOffsetForIndex(index, align) ??
+      ([index * options.estimateSize(index), align] as const),
     measureElement: virtualState.measureElement,
   }),
 }))
@@ -269,6 +273,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   virtualState.indexes = []
   virtualState.scrollToIndex.mockReset()
+  virtualState.getOffsetForIndex.mockReset()
   virtualState.measureElement.mockReset()
   virtualState.requireScrollElement = false
   FakeIntersectionObserver.instances = []
@@ -365,9 +370,12 @@ describe("MessageList hybrid rendering", () => {
 
     expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
     virtualState.scrollToIndex.mockClear()
+    virtualState.getOffsetForIndex.mockClear()
     const firstTurnButton = view.container.querySelector("nav button") as HTMLButtonElement
     act(() => firstTurnButton.click())
-    expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
+    // 点击 TurnNav 跳转虚拟前缀：改用 getOffsetForIndex 估算 + 自绘平滑，而非瞬时 scrollToIndex。
+    // 首轮的用户发言在 block 0，粗定位到 0。
+    expect(virtualState.getOffsetForIndex).toHaveBeenCalledWith(0, "start")
   })
 
   it("滚动元素后挂载时仍能粗定位虚拟前缀锚点", () => {

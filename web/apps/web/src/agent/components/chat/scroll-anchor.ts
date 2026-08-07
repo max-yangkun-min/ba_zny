@@ -112,3 +112,20 @@ export function resolveNewUserMessageKey({
   if (requestedKey > 0) return requestedKey
   return latestEntryId?.startsWith("local-user-") ? 1 : 0
 }
+
+/** 导航跳转（点击右侧发言导航）用的平滑滚动时长。
+ *  距离越远给的时间越长，让向上跳回前文也保持顺滑，但又封顶避免长距离久拖。 */
+export const NAV_TURN_SCROLL_MIN_DISTANCE_PX = 8
+export const NAV_TURN_SCROLL_BASE_DURATION_MS = 320
+export const NAV_TURN_SCROLL_PER_SCREEN_MS = 120
+export const NAV_TURN_SCROLL_MAX_DURATION_MS = 880
+
+export function calculateNavScrollDuration(distance = 0, screenPx = 900): number {
+  if (distance < NAV_TURN_SCROLL_MIN_DISTANCE_PX) return 0
+  const extra = Math.round(distance / screenPx) * NAV_TURN_SCROLL_PER_SCREEN_MS
+  return Math.min(NAV_TURN_SCROLL_MAX_DURATION_MS, NAV_TURN_SCROLL_BASE_DURATION_MS + extra)
+}
+
+/** 导航收敛阶段逐段向上爬的步长与间隔：越过估算低估，强制目标行挂载到虚拟窗口。 */
+export const SETTLE_CREEP_PX = 140
+export const SETTLE_STEP_MS = 24

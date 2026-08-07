@@ -41,10 +41,13 @@ import {
   NEW_TURN_SCROLL_DURATION_MS,
   calculateAnchoredScrollTop,
   calculateAnimatedScrollTop,
+  calculateNavScrollDuration,
   calculateStickyAwareMargin,
   calculateTrailingSpacerHeight,
   normalizeScrollEntryKey,
   resolveNewUserMessageKey,
+  SETTLE_CREEP_PX,
+  SETTLE_STEP_MS,
   shouldAnimateNewTurnScroll,
   shouldHandOverToFollow,
 } from "./scroll-anchor"
@@ -767,6 +770,113 @@ export function MessageList({
     },
   )
 
+  /** 导航跳转到虚拟前缀里的旧发言：先用估算偏移做自绘 rAF 平滑滚动，
+   *  每帧用已挂载目标行或重新取到的虚拟器偏移收敛；落定后再逐段上爬
+   *  确保目标行真正挂载、精确吸附，避免 estimateSize 低估差一轮。 */
+  const animateScrollToTurn = useEffectEvent(
+    (
+      container: HTMLElement,
+      targetBlockIndex: number,
+      targetElementId: string,
+      initialTargetScrollTop: number,
+    ) => {
+      stopNewTurnScrollAnimation()
+      // 导航期间按住“跟随到底”库，否则它会每帧覆盖 scrollTop 抢滚动。
+      stickContextRef.current?.stopScroll()
+      const fromScrollTop = container.scrollTop
+      const startedAt = performance.now()
+      isAnimatingNewTurnRef.current = true
+
+      const abortByUser = () => stopNewTurnScrollAnimation()
+      container.addEventListener("wheel", abortByUser, { passive: true })
+      container.addEventListener("touchstart", abortByUser, { passive: true })
+      newTurnAnimationCleanupRef.current = () => {
+        container.removeEventListener("wheel", abortByUser)
+        container.removeEventListener("touchstart", abortByUser)
+      }
+      // 清理：动画/收敛期间留下的 timeout 一并清掉。
+      const pendingTimeouts = new Set<ReturnType<typeof setTimeout>>()
+      const trackTimeout = (fn: () => void, ms: number) => {
+        const id = setTimeout(fn, ms)
+        pendingTimeouts.add(id)
+        return id
+      }
+      const prevCleanup = newTurnAnimationCleanupRef.current
+      newTurnAnimationCleanupRef.current = () => {
+        prevCleanup?.()
+        container.removeEventListener("wheel", abortByUser)
+        container.removeEventListener("touchstart", abortByUser)
+        for (const id of pendingTimeouts) clearTimeout(id)
+        pendingTimeouts.clear()
+      }
+
+      const duration = calculateNavScrollDuration(Math.abs(initialTargetScrollTop - fromScrollTop))
+      if (duration <= 0) {
+        // 距离太近（小于一屏判断的最小值），直接落位后吸附真实元素。
+        container.scrollTop = initialTargetScrollTop
+        document.getElementById(targetElementId)?.scrollIntoView({ block: "start" })
+        stopNewTurnScrollAnimation()
+        return
+      }
+
+      const step = (now: number) => {
+        newTurnAnimationFrameRef.current = null
+        // 目标行一旦挂载，就用它当下的精确落点；否则每帧从虚拟器重新取
+        // 偏移（滚动途中新测的行越多，估算越接近真实），逐步收敛到位。
+        const el = document.getElementById(targetElementId)
+        const elRect = el?.getBoundingClientRect()
+        const containerRect = container.getBoundingClientRect()
+        const realTarget = el && elRect ? Math.max(0, container.scrollTop + elRect.top - containerRect.top) : null
+        const freshEstimate = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
+        const targetScrollTop = realTarget ?? freshEstimate ?? initialTargetScrollTop
+        const elapsedMs = now - startedAt
+        container.scrollTop = calculateAnimatedScrollTop({
+          fromScrollTop,
+          targetScrollTop,
+          elapsedMs,
+          durationMs: duration,
+        })
+        if (elapsedMs < duration) {
+          newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
+          return
+        }
+        settleToTarget()
+      }
+
+      // 动画落定后收敛到精确位置：对齐后校验几何，若被虚拟器重排偏移则重吸附；
+      // 目标未挂载则逐段向上爬令其挂载，直到对齐。这样即便 estimateSize 严重
+      // 低估也能落到正确轮次，而不是差一轮。
+      let settleTries = 0
+      const settleToTarget = () => {
+        settleTries += 1
+        const el = document.getElementById(targetElementId)
+        if (el) {
+          el.scrollIntoView({ block: "start" })
+          // 校验吸附是否真的对齐（虚拟器可能下一帧重排把它拉开）。
+          const elRect = el.getBoundingClientRect()
+          const containerRect = container.getBoundingClientRect()
+          if (Math.abs(elRect.top - containerRect.top) <= 2 || settleTries >= 8) {
+            stopNewTurnScrollAnimation()
+            return
+          }
+          trackTimeout(settleToTarget, 16)
+          return
+        }
+        if (settleTries >= 30) {
+          stopNewTurnScrollAnimation()
+          return
+        }
+        // 目标未挂载：向上分段爬，令虚拟器逐段挂载，直到目标出现。
+        const fresh = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
+        const aim = fresh ?? initialTargetScrollTop
+        container.scrollTop = Math.min(container.scrollTop, Math.max(0, aim - settleTries * SETTLE_CREEP_PX))
+        trackTimeout(settleToTarget, SETTLE_STEP_MS)
+      }
+
+      newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
+    },
+  )
+
   const placeLatestUserAtTop = useEffectEvent((anchorId: string) => {
     const placement = updateNewTurnSpacer(anchorId)
     if (!placement) return false
@@ -1058,16 +1168,37 @@ export function MessageList({
       userBlockIndex !== undefined && userEntryId != null
         ? `chat-entry-${userEntryId}`
         : turnId
+
     stopNewTurnScrollAnimation()
-    if (targetBlockIndex < stablePrefixEnd) {
-      virtualizer.scrollToIndex(targetBlockIndex, { align: "start" })
-    }
-    window.requestAnimationFrame(() => {
+    const container = scrollContainerRef.current ?? findScrollContainer(containerRef.current)
+    if (!container) return
+    // 先把高亮给到目标轮，不等滚动落定，消除延迟感。
+    setActiveTurnId(turnId)
+
+    // 目标在实时区（未进压缩前缀）内，行已挂载：直接原生平滑滚到元素上。
+    // 这也是“向下跳很丝滑”的来源，保留。
+    if (targetBlockIndex >= stablePrefixEnd) {
       document
         .getElementById(targetElementId)
         ?.scrollIntoView({ behavior: "smooth", block: "start" })
-    })
+      return
+    }
+
+    // 目标在虚拟压缩前缀里，行还没挂载。不能只靠瞬时 scrollToIndex（会闪），
+    // 用估算偏移 + 自绘 rAF 平滑滚动：滚动过程中让行逐帧挂载并逐步校准落点。
+    const estimatedTarget = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
+    if (estimatedTarget === undefined) return
+    if (prefersReducedMotion()) {
+      // 用户偏好减少动画：瞬时定位，再用真实元素吸附一次误差。
+      virtualizer.scrollToIndex(targetBlockIndex, { align: "start" })
+      window.requestAnimationFrame(() => {
+        document.getElementById(targetElementId)?.scrollIntoView({ block: "start" })
+      })
+      return
+    }
+    animateScrollToTurn(container, targetBlockIndex, targetElementId, estimatedTarget)
   }, [
+    animateScrollToTurn,
     entryIdToBlockIndex,
     renderBlocks,
     stablePrefixEnd,
