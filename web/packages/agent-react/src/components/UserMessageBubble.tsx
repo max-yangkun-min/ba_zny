@@ -85,7 +85,8 @@ export function ErrorMessageBlock({
   const text = getTextContent(message.content)
   return (
     <div className={cn("blade-chat-error-row flex justify-center", className)}>
-      <div className="blade-chat-error-block max-w-[85%] border-l-[3px] border-[hsl(var(--destructive))] px-4 py-1 text-sm leading-7 text-[hsl(var(--destructive))]">
+      {/* 与内置 Web 的 ErrorMessageBlock 保持一致：消息流里的错误不用红色。 */}
+      <div className="blade-chat-error-block max-w-[85%] border-l-[3px] border-[hsl(var(--border))] px-4 py-1 text-sm leading-7 text-[hsl(var(--muted-foreground))]">
         {text}
       </div>
     </div>

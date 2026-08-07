@@ -34,7 +34,7 @@ describe("右侧页签落位优先级", () => {
     expect(resolveEffectiveTab("files", FACTORY_TABS_WITH_BROWSER, "vibe-preview")).toBe("files")
   })
 
-  // 记着「软件工厂正在使用电脑」，但这个会话智能体还没开过浏览器：不能直接掉到第一个
+  // 记着「AI 正在使用电脑」，但这个会话智能体还没开过浏览器：不能直接掉到第一个
   // 页签，否则「有应用预览就落在预览、否则落在文件」那条默认判断整个被跳过。
   it("记住的页签在本会话不存在时，听默认落位建议", () => {
     expect(resolveEffectiveTab("browser", FACTORY_TABS_WITHOUT_BROWSER, "files")).toBe("files")

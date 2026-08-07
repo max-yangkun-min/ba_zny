@@ -212,11 +212,11 @@
 
 .blade-chat-error-block {
   max-width: 85%;
-  border-left: 3px solid hsl(var(--destructive));
+  border-left: 3px solid hsl(var(--border));
   padding: 0.25rem 1rem;
   font-size: 0.875rem;
   line-height: 1.75rem;
-  color: hsl(var(--destructive));
+  color: hsl(var(--muted-foreground));
 }
 
 .blade-chat-error-bar {

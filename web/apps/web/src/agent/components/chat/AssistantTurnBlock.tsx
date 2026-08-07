@@ -377,7 +377,7 @@ function AssistantTurnBlockBase({
           className={cn(
             "flex flex-col gap-3",
             detailToolCalls.length > 0 &&
-              "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-4",
+              "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-2",
           )}
         >
           <AssistantMessages
@@ -681,7 +681,7 @@ function CompactToolGroupBlock({
   customization?: ChatViewCustomization
 }) {
   const [expanded, setExpanded] = useState(false)
-  const indentClass = level === 2 ? "ml-3" : "ml-4"
+  const indentClass = level === 2 ? "ml-3" : ""
   const hasError = toolCalls.some(
     (tc) => tc.status === "error" || tc.status === "cancelled",
   )
@@ -698,10 +698,7 @@ function CompactToolGroupBlock({
 
   return (
     <div className={cn(indentClass, "text-xs")}>
-      <div className={cn(
-        "flex items-center gap-2 border-l-[3px] px-3 py-2",
-        hasError ? "border-l-[hsl(var(--destructive))]" : "border-l-[hsl(var(--primary))]",
-      )}>
+      <div className="flex items-center gap-2 py-2 pr-3">
         <button
           type="button"
           onClick={() => setExpanded((value) => !value)}

@@ -291,7 +291,8 @@ export function ErrorMessageBlock({
   const looksLikeModelUnavailable = /no source matches this model|404/i.test(text)
   return (
     <div className={cn("flex justify-center", className)}>
-      <div className="max-w-[85%] border-l-[3px] border-[hsl(var(--destructive))] px-4 py-1 text-sm leading-7 text-[hsl(var(--destructive))]">
+      {/* 错误在消息流里不用红色：它多数是可重试的临时状况，红色会把整段对话变成事故现场。 */}
+      <div className="max-w-[85%] border-l-[3px] border-[hsl(var(--border))] px-4 py-1 text-sm leading-7 text-[hsl(var(--muted-foreground))]">
         {text}
         {looksLikeModelUnavailable ? (
           <div className="mt-1 opacity-80">模型可能未启动，请稍后重试。</div>

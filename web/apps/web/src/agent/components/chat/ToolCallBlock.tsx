@@ -225,7 +225,7 @@ export function ToolCallBlock({
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = customization?.renderers?.tool?.[normalizedName] ?? getRenderer(normalizedName)
-  const indentClass = level === 2 ? "ml-3" : "ml-4"
+  const indentClass = level === 2 ? "ml-3" : ""
 
   const statusIcon =
     toolCall.status === "pending" ? (
@@ -249,7 +249,7 @@ export function ToolCallBlock({
 
   return (
     <div className={cn(indentClass, "text-xs", customization?.classNames?.toolCall)}>
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className="flex items-center gap-2 py-2 pr-3">
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}

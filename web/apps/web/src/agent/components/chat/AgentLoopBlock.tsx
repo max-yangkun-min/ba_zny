@@ -177,7 +177,7 @@ export function AgentLoopBlock({
   return (
     <div
       className={cn(
-        "ml-4 overflow-visible rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
+        "overflow-visible rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
         cardStyles.borderClass,
       )}
     >
@@ -371,7 +371,7 @@ export function AgentLoopBlock({
                   ) : message.role === "error" ? (
                     <div
                       key={message.entry_id ?? `${message.timestamp ?? "error"}-${index}`}
-                      className="border-l-[2px] border-l-[hsl(var(--swf-danger))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]"
+                      className="border-l-[2px] border-l-[hsl(var(--border))] px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]"
                     >
                       {typeof message.content === "string" ? message.content : "子智能体执行出错"}
                     </div>

@@ -196,7 +196,7 @@ function WorkspaceTabBar({
  *
  * 优先级：当前选择（含用户记住的那个）→ 调用方给的默认落位建议 → 第一个可用页签。
  * 中间这一层是必需的：换会话后沿用上次选择很常见，而上次那个页签可能在这个会话
- * 根本不存在（记着「软件工厂正在使用电脑」但这个会话智能体还没开过浏览器）。
+ * 根本不存在（记着「AI 正在使用电脑」但这个会话智能体还没开过浏览器）。
  * 少了它就会直接掉到第一个页签，把「有应用预览就落在预览、否则落在文件」那条
  * 默认判断整个跳过。
  */
@@ -344,7 +344,7 @@ export function RightPanel({
   )
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
-  // 「软件工厂正在使用电脑」只在智能体真的开过沙盒里的浏览器之后才出现。判定直接读
+  // 「AI 正在使用电脑」只在智能体真的开过沙盒里的浏览器之后才出现。判定直接读
   // 会话消息里的工具调用参数，所以流式和历史加载得出同一个结论。一旦成立就锁定，
   // 既避免长会话每帧重扫，也避免页签在智能体切换动作时闪现又消失。
   const [agentUsedBrowser, setAgentUsedBrowser] = useState(false)
@@ -477,9 +477,9 @@ export function RightPanel({
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
-      // 点开永远空着的页签。名字要说清「谁在用」，用户看的是软件工厂在操作电脑。
+      // 点开永远空着的页签。名字要说清「谁在用」，用户看的是 AI 在操作电脑。
       if (activeSessionId && hasBrowserMirror && agentUsedBrowser) {
-        result.push(["browser", "软件工厂正在使用电脑"])
+        result.push(["browser", "AI 正在使用电脑"])
       }
       if (showAppDevBoard) {
         result.push(["vibe-board", "看板（任务进度）"])

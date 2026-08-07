@@ -26,7 +26,7 @@ describe("智能体是否在操作内置浏览器", () => {
 
   // 对话整理压的是发给 LLM 的上下文（ContextBuilder.build_llm_context_entries），
   // 不是 UI 历史：REST 历史走 get_messages → history_store.entries()，不做归档折叠。
-  // 所以整理过的长会话刷新后，「软件工厂正在使用电脑」页签不该跟着消失。
+  // 所以整理过的长会话刷新后，「AI 正在使用电脑」页签不该跟着消失。
   it("会话被整理过之后，历史里仍然认得出智能体开过浏览器", () => {
     const sessionId = "session-compacted-browser"
     const browserTurn: TurnProjection = {
