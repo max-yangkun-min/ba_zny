@@ -1,6 +1,7 @@
 import { ArrowRight, Sparkles } from "lucide-react"
 import type { PostChatFollowup } from "../../schemas/projection"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
+import { FinalArtifactCards } from "./FinalArtifactCards"
 
 interface Props {
   sessionId: string
@@ -9,7 +10,9 @@ interface Props {
 }
 
 export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) {
-  if (!followup || (!followup.recaption && followup.suggestions.length === 0)) return null
+  const artifacts = followup?.final_artifacts ?? []
+  if (!followup || (!followup.recaption && followup.suggestions.length === 0 && artifacts.length === 0))
+    return null
 
   return (
     <div className="flex flex-col gap-2">
@@ -22,6 +25,12 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
           <p className="text-[13px] leading-5 text-[hsl(var(--foreground)/0.9)]">
             {followup.recaption}
           </p>
+        </div>
+      ) : null}
+      {artifacts.length > 0 ? (
+        <div className="flex flex-col items-start gap-1.5">
+          <div className="px-1 text-xs text-[hsl(var(--muted-foreground))]">本轮成果：</div>
+          <FinalArtifactCards artifacts={artifacts} sessionId={sessionId} />
         </div>
       ) : null}
       {followup.suggestions.length > 0 ? (

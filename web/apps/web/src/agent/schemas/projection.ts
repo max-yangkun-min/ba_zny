@@ -44,10 +44,19 @@ export interface MemoryRef {
   skill_name?: string | null
 }
 
+/** 本轮交付给用户的成果：工作区里的文件，或可以打开的网址。 */
+export interface FinalArtifact {
+  kind: "file" | "link"
+  /** file 是文件路径（相对工作目录或容器内绝对路径）；link 是 http/https 网址。 */
+  target: string
+  label: string
+}
+
 export interface PostChatFollowup {
   assistant_entry_id: string
   recaption?: string
   suggestions: string[]
+  final_artifacts?: FinalArtifact[]
 }
 
 export interface TurnProjection {

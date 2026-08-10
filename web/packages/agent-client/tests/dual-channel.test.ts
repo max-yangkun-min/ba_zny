@@ -444,6 +444,61 @@ describe("回答后整理实时与历史一致性", () => {
     )
   })
 
+  it("产物卡片两条通道一致，打不开的目标被丢掉", async () => {
+    // recaption 和 suggestions 都为空：只有产物时这条小结也要留下来。
+    const followup = {
+      assistant_entry_id: "a1",
+      recaption: "",
+      suggestions: [],
+      final_artifacts: [
+        // 绝对路径要留着：项目会话的工作目录用业务名称，取文件那一层认它。
+        { kind: "file", target: "/root/年度经营/报告.md", label: "年度总结" },
+        { kind: "link", target: "https://demo.example.com/app", label: "在线演示" },
+        { kind: "file", target: "../别的会话/x.md", label: "越界" },
+      ],
+    }
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "完整分析" },
+      },
+      {
+        id: "post-chat-followup:a1",
+        kind: "post_chat_followup",
+        loop_name: "root",
+        data: followup,
+      },
+    ] as never)
+
+    type FollowupTurn = TurnProjection & {
+      post_chat_followup?: { final_artifacts: unknown[] }
+    }
+    const historicalAssistant = historical.find(
+      (turn) => turn.turn_id === "a1",
+    ) as FollowupTurn | undefined
+    expect(historicalAssistant?.post_chat_followup?.final_artifacts).toEqual([
+      { kind: "file", target: "/root/年度经营/报告.md", label: "年度总结" },
+      { kind: "link", target: "https://demo.example.com/app", label: "在线演示" },
+    ])
+
+    const builder = new ClientProjectionBuilder()
+    builder._seedTurns(
+      historical.map((turn) => ({ ...turn, post_chat_followup: undefined })),
+    )
+    const update = builder
+      .processBatch([{ type: "session:post_chat_followup", payload: followup }])
+      .find((item) => item.kind === "upsert")
+    if (!update || update.kind !== "upsert") {
+      throw new Error("missing follow-up projection")
+    }
+    expect((update.turn as FollowupTurn).post_chat_followup).toEqual(
+      historicalAssistant?.post_chat_followup,
+    )
+  })
+
   it("后续用户消息会清除历史结果并拒绝迟到事件", async () => {
     const { projectHistory } = await import("../src/shared/projection/history")
     type FollowupTurn = TurnProjection & {

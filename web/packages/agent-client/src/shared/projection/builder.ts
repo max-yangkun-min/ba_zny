@@ -11,6 +11,7 @@ import {
   buildSystemNotificationBlock,
   buildSystemNotificationTurn,
   type ChildPauseInfo,
+  type FinalArtifact,
   normalizeChildPause,
   normalizePostChatFollowup,
   setToolCallStatus,
@@ -38,6 +39,7 @@ interface PostChatFollowup {
   assistant_entry_id: string
   recaption: string
   suggestions: string[]
+  final_artifacts: FinalArtifact[]
 }
 
 type FollowupTurn = TurnProjection & {

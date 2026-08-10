@@ -9,6 +9,7 @@ import {
   applyChildPauseToParent,
   buildCompactionTurn,
   buildSystemNotificationTurn,
+  type FinalArtifact,
   normalizePostChatFollowup,
   setToolCallStatus,
 } from "./helpers"
@@ -27,6 +28,7 @@ interface PostChatFollowup {
   assistant_entry_id: string
   recaption: string
   suggestions: string[]
+  final_artifacts: FinalArtifact[]
 }
 
 type FollowupTurn = TurnProjection & {

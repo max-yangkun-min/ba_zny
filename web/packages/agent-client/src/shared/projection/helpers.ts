@@ -593,6 +593,44 @@ export function sourceLoopFor(
   return { loop_name: loopId, description }
 }
 
+/** 本轮交付给用户的成果：工作区里的文件，或可以打开的网址。 */
+export interface FinalArtifact {
+  kind: "file" | "link"
+  /** file 是文件路径（相对工作目录或容器内绝对路径）；link 是 http/https 网址。 */
+  target: string
+  label: string
+}
+
+const MAX_FINAL_ARTIFACTS = 3
+
+/**
+ * 服务端已经清洗过一遍，这里只挡住渲染不了的形态。绝对路径要留着：会话的真实
+ * 工作目录可能是项目目录或用户自己切过的目录，取文件那一层认绝对路径，在这里
+ * 拦掉反而会让对的卡片消失。
+ */
+function normalizeFinalArtifacts(raw: unknown): FinalArtifact[] {
+  if (!Array.isArray(raw)) return []
+  const artifacts: FinalArtifact[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue
+    const record = item as Record<string, unknown>
+    const target = String(record.target ?? "").trim()
+    if (!target || seen.has(target)) continue
+    const isLink = /^https?:\/\//i.test(target)
+    // 越界路径没有能打开它的形态，留下来只会变成点了报错的卡片。
+    if (!isLink && target.split("/").includes("..")) continue
+    seen.add(target)
+    artifacts.push({
+      kind: isLink ? "link" : "file",
+      target,
+      label: String(record.label ?? "").trim(),
+    })
+    if (artifacts.length === MAX_FINAL_ARTIFACTS) break
+  }
+  return artifacts
+}
+
 /**
  * Shared by the streaming and history channels — both must decide "is this
  * follow-up showable" identically. Returns null when there is nothing to show.
@@ -600,7 +638,12 @@ export function sourceLoopFor(
 export function normalizePostChatFollowup(
   data: Record<string, unknown>,
   assistantEntryId: string,
-): { assistant_entry_id: string; recaption: string; suggestions: string[] } | null {
+): {
+  assistant_entry_id: string
+  recaption: string
+  suggestions: string[]
+  final_artifacts: FinalArtifact[]
+} | null {
   const raw = data.suggestions
   const suggestions: string[] = []
   if (Array.isArray(raw)) {
@@ -611,11 +654,13 @@ export function normalizePostChatFollowup(
     }
   }
   const recaption = String(data.recaption ?? "")
-  if (suggestions.length === 0 && !recaption) return null
+  const finalArtifacts = normalizeFinalArtifacts(data.final_artifacts)
+  if (suggestions.length === 0 && !recaption && finalArtifacts.length === 0) return null
   return {
     assistant_entry_id: assistantEntryId,
     recaption,
     suggestions: suggestions.slice(0, 3),
+    final_artifacts: finalArtifacts,
   }
 }
 

@@ -1038,9 +1038,11 @@ class Engine(
         raw_suggestions = result.get("suggestions")
         suggestions = list(raw_suggestions) if isinstance(raw_suggestions, list) else []
         recaption = str(result.get("recaption") or "")
+        raw_artifacts = result.get("final_artifacts")
+        final_artifacts = list(raw_artifacts) if isinstance(raw_artifacts, list) else []
         # The recaption stands on its own — don't drop it just because the
         # suggestions came back empty.
-        valid_followup = bool(suggestions or recaption)
+        valid_followup = bool(suggestions or recaption or final_artifacts)
         entries = history_store.entries()
         latest_user_id, latest_assistant_id = _latest_root_exchange_ids(entries)
         user_entry_id = str(pending.get("user_entry_id") or "")
@@ -1063,6 +1065,8 @@ class Engine(
                 recaption=recaption,
                 suggestions=suggestions,
             )
+            if final_artifacts:
+                event_data["final_artifacts"] = final_artifacts
         if title_updated:
             event_data["auto_title_generated"] = True
         if not event_data:

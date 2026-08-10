@@ -358,6 +358,9 @@ export function MessageList({
         postChatFollowup
           ? `${postChatFollowup.assistant_entry_id}:${postChatFollowup.recaption ?? ""}:${postChatFollowup.suggestions.join("\u0001")}`
           : ""
+      }|${
+        // 产物卡片也占高度：漏了它，卡片出现后虚拟列表不会重新测量这一行。
+        (postChatFollowup?.final_artifacts ?? []).map((artifact) => artifact.target).join(",")
       }`,
     [messages, postChatFollowup],
   )

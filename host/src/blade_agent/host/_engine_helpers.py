@@ -43,6 +43,8 @@ from .skills.registry import copy_skill_common
 logger = logging.getLogger(__name__)
 
 _POST_CHAT_FOLLOWUP_TOOL_NAME = "submit_conversation_followup"
+_MAX_FINAL_ARTIFACTS = 3
+_LINK_PREFIXES = ("http://", "https://")
 
 
 def _is_internal_user_message(message: dict[str, Any]) -> bool:
@@ -395,6 +397,40 @@ def build_loop_turn_id_factory(loop_name: str) -> Callable[[int], str]:
     return _factory
 
 
+def normalize_final_artifacts(raw: Any) -> list[dict[str, str]]:
+    """把模型报的产物清成前端可直接渲染的 file / link 卡片数据。
+
+    文件路径按模型给出的形态原样保留，绝对路径也不动：会话的真实工作目录可能
+    是项目目录、用户自己切过的目录或 daemon 选的目录，在这里按默认工作区剥前缀
+    只会把对的路径判成越界，卡片就静默消失了。剥前缀交给前端——它拿得到后端
+    同步的真实工作目录，取文件的接口本身也认容器内的绝对路径。
+    """
+    artifacts: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        target = str(item.get("target") or "").strip()
+        label = " ".join(str(item.get("label") or "").split())[:40].strip()
+        if not target:
+            continue
+        if target.lower().startswith(_LINK_PREFIXES):
+            kind = "link"
+        else:
+            kind = "file"
+            target = target.removeprefix("./")
+            # 越界路径没有能打开它的形态，留下来只会变成点了报错的卡片。
+            if not target or ".." in target.split("/"):
+                continue
+        if target in seen:
+            continue
+        seen.add(target)
+        artifacts.append({"kind": kind, "target": target, "label": label})
+        if len(artifacts) == _MAX_FINAL_ARTIFACTS:
+            break
+    return artifacts
+
+
 async def generate_conversation_followup(
     llm: LLMClientProtocol,
     conversation: list[dict[str, Any]],
@@ -416,6 +452,27 @@ async def generate_conversation_followup(
             "minItems": 3,
             "maxItems": 3,
             "items": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+        "final_artifacts": {
+            "type": "array",
+            "description": "本轮真正交付给用户、值得打开来看的成果；没有就传空数组",
+            "maxItems": _MAX_FINAL_ARTIFACTS,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "工作区内的文件路径，或 http/https 网址",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "这个成果是什么，5 词以内",
+                        "maxLength": 40,
+                    },
+                },
+                "required": ["target", "label"],
+                "additionalProperties": False,
+            },
         },
     }
     required = ["recaption", "suggestions"]
@@ -461,6 +518,12 @@ async def generate_conversation_followup(
             "并写清这次具体做的是什么，例如「把刚才做考勤统计工具的流程存成技能」；"
             "总数仍然是三条。工作还在进行中、卡住了、在等用户决定，"
             "或者这一轮只是一问一答、单次查询时，不要提沉淀技能。"
+            "final_artifacts 只在这一轮确实产出了用户会想打开来看的东西时才填："
+            "写好的报告、表格、文档，导出的数据文件，做出来的网站或应用地址。"
+            "target 填工作区内的文件路径，或 http/https 网址；"
+            "label 用 5 词以内说明它是什么。最多三项，最重要的排最前。"
+            "只是回答问题、查资料、读代码、改了几行实现，或者东西还没做完时，传空数组。"
+            "不要列中间过程文件、日志、临时脚本、调试产物，也不要把同一个东西列两遍。"
             "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"
             f"{title_instruction}"
         ),
@@ -562,6 +625,9 @@ async def generate_conversation_followup(
             suggestions.append(text)
     if suggestions:
         result["suggestions"] = suggestions[:3]
+    artifacts = normalize_final_artifacts(submitted.get("final_artifacts"))
+    if artifacts:
+        result["final_artifacts"] = artifacts
     return result
 
 

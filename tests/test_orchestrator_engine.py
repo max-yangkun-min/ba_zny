@@ -567,6 +567,9 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
             **({"title": "生成标题"} if needs_title else {}),
             "recaption": "本轮工作已经完成",
             "suggestions": ["继续验证", "查看结果", "开始下一项"],
+            "final_artifacts": [
+                {"kind": "file", "target": "报告.md", "label": "分析报告"}
+            ],
         }
 
     monkeypatch.setattr(
@@ -625,6 +628,9 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
     projected_history = engine.get_messages(session_id)
     assert projected_history[-1]["kind"] == "post_chat_followup"
     assert projected_history[-1]["data"]["recaption"] == "本轮工作已经完成"
+    assert projected_history[-1]["data"]["final_artifacts"] == [
+        {"kind": "file", "target": "报告.md", "label": "分析报告"}
+    ]
     assert projected_history[-1]["data"]["auto_title_generated"] is True
 
     await engine.chat(session_id, "second")
@@ -911,6 +917,36 @@ async def test_followup_reuses_llm_config_and_structured_tool() -> None:
     assert captured["tools"][0]["function"]["name"] == "submit_conversation_followup"
     assert captured["config"].model == "turn-model"
     assert captured["config"].enable_thinking is False
+
+
+def test_final_artifacts_keep_absolute_paths_and_drop_unopenable_targets() -> None:
+    artifacts = helpers_module.normalize_final_artifacts(
+        [
+            # 项目会话、用户切过的目录、daemon 选的目录都不在默认工作区下，
+            # 绝对路径必须留着交给前端，按默认前缀判越界会让卡片静默消失。
+            {"target": "/root/年度经营/报告.md", "label": " 年度  报告 "},
+            {"target": "./看板.html", "label": "看板"},
+            {"target": "https://demo.example.com/app", "label": "在线演示"},
+            # 以下都渲染不出来：越界、空 target、重复项
+            {"target": "../别的会话/x.md", "label": "越界"},
+            {"target": "  ", "label": "空"},
+            {"target": "./看板.html", "label": "重复"},
+        ]
+    )
+
+    assert artifacts == [
+        {"kind": "file", "target": "/root/年度经营/报告.md", "label": "年度 报告"},
+        {"kind": "file", "target": "看板.html", "label": "看板"},
+        {"kind": "link", "target": "https://demo.example.com/app", "label": "在线演示"},
+    ]
+
+
+def test_final_artifacts_are_capped_at_three() -> None:
+    artifacts = helpers_module.normalize_final_artifacts(
+        [{"target": f"f{index}.md", "label": str(index)} for index in range(6)]
+    )
+
+    assert [item["target"] for item in artifacts] == ["f0.md", "f1.md", "f2.md"]
 
 
 @pytest.mark.asyncio

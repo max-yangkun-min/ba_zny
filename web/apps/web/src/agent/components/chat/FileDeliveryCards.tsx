@@ -75,14 +75,26 @@ export function collectDeliveredFiles(
   return files
 }
 
-function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: string; sessionId: string }) {
+export function DeliveryCard({
+  path,
+  name,
+  sessionId,
+  description,
+}: {
+  /** 文件路径：工作目录下的相对路径，或容器内的绝对路径。 */
+  path: string
+  name: string
+  sessionId: string
+  /** 副标题；不传时按扩展名显示「Markdown · AI 生成」这类默认说明。 */
+  description?: string
+}) {
   const [opening, setOpening] = useState(false)
 
   const handleOpen = async () => {
     if (opening) return
     setOpening(true)
     try {
-      const target = await resolveSessionFilePreviewTarget(sessionId, relPath, name)
+      const target = await resolveSessionFilePreviewTarget(sessionId, path, name)
       const uiStore = useUiStore.getState()
       // 需求 10.2：点击卡片 → 打开文件区并定位到该文件。
       uiStore.setRightPanelCollapsed(false)
@@ -99,8 +111,8 @@ function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: str
   }
 
   const downloadUrl = useMemo(
-    () => getAuthedUrl(getSessionFilePath(sessionId, relPath)),
-    [sessionId, relPath],
+    () => getAuthedUrl(getSessionFilePath(sessionId, path)),
+    [sessionId, path],
   )
 
   return (
@@ -121,10 +133,16 @@ function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: str
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">{name}</span>
-          <span className="flex items-center gap-1.5 text-[12.5px] text-[hsl(var(--muted-foreground))]">
-            <span className="font-mono">{getExtLabel(name)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[hsl(var(--primary))]">AI 生成</span>
+          <span className="flex items-center gap-1.5 truncate text-[12.5px] text-[hsl(var(--muted-foreground))]">
+            {description ? (
+              <span className="truncate">{description}</span>
+            ) : (
+              <>
+                <span className="font-mono">{getExtLabel(name)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-[hsl(var(--primary))]">AI 生成</span>
+              </>
+            )}
           </span>
         </span>
       </button>
@@ -177,7 +195,7 @@ export function FileDeliveryCards({
   return (
     <div className="flex flex-col gap-2">
       {files.map((file) => (
-        <DeliveryCard key={file.relPath} relPath={file.relPath} name={file.name} sessionId={sessionId} />
+        <DeliveryCard key={file.relPath} path={file.relPath} name={file.name} sessionId={sessionId} />
       ))}
     </div>
   )
