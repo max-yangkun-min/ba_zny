@@ -31,9 +31,10 @@ from .tool_host import (
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
-    JinaWebFetchProvider,
     SearchToolProvider,
     SkillReadToolProvider,
+    WebAccessConfig,
+    WebFetchProvider,
     WorkspaceToolProvider,
 )
 
@@ -365,6 +366,7 @@ class EngineRuntimeMixin:
         return _resolve_user_home_host_path(session)
 
     def _register_builtin_providers(self, runtime: Any) -> None:
+        self._web_access_config = WebAccessConfig()
         self._tool_registry.register(
             BuiltinToolProvider(
                 enable_html_render_tool=self._config.enable_html_render_tool,
@@ -413,23 +415,43 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
-        brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
-        if brave_key:
-            self._tool_registry.register(
-                SearchToolProvider(
-                    api_key=brave_key,
-                    base_url=os.environ.get(
-                        "BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"
-                    ),
-                )
-            )
-        jina_key = os.environ.get("JINA_API_KEY", "").strip()
-        if jina_key:
-            jina_base_url = os.environ.get("JINA_BASE_URL", "").strip()
-            kwargs: dict[str, Any] = {"api_key": jina_key}
-            if jina_base_url:
-                kwargs["base_url"] = jina_base_url
-            self._tool_registry.register(JinaWebFetchProvider(**kwargs))
+        # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
+
+    def apply_web_access_config(self, config: WebAccessConfig) -> None:
+        """按运行时配置增删联网检索工具。
+
+        没配就不注册：与其给智能体一个调用必然失败的工具，不如让它从
+        工具列表里就知道这个环境没有联网检索，据此改用别的办法。
+        工具列表每轮从注册表现读，所以改完下一轮对话即生效。
+
+        provider 拿的是读配置的函数，所以只在"有没有"变化时才动注册表；
+        换密钥、改代理不必重建 provider，正在跑的那一轮下次调用就用新值——
+        一次运行会把 provider 复制进自己的工具表，重建对它是不生效的。
+        """
+        normalized = config.normalized()
+        previous = getattr(self, "_web_access_config", None)
+        if normalized == previous:
+            return
+        self._web_access_config = normalized
+        if previous is not None and previous.enabled == normalized.enabled:
+            logger.info("web access config updated")
+            return
+        self._tool_registry.unregister(SearchToolProvider.name)
+        self._tool_registry.unregister(WebFetchProvider.name)
+        if normalized.enabled:
+
+            def get_config() -> WebAccessConfig:
+                return self._web_access_config
+
+            self._tool_registry.register(SearchToolProvider(get_config))
+            self._tool_registry.register(WebFetchProvider(get_config))
+        logger.info(
+            "web access tools %s", "enabled" if normalized.enabled else "disabled"
+        )
+
+    @property
+    def web_access_enabled(self) -> bool:
+        return getattr(self, "_web_access_config", WebAccessConfig()).enabled
 
     def _create_sandbox_provider(
         self,

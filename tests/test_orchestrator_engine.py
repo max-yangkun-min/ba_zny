@@ -147,8 +147,6 @@ async def test_engine_assembles_services_and_delegates_chat(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
-    monkeypatch.delenv("JINA_API_KEY", raising=False)
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
@@ -1005,8 +1003,6 @@ def test_engine_registers_tool_providers_by_capability(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
-    monkeypatch.delenv("JINA_API_KEY", raising=False)
 
     engine = Engine(
         tmp_path / "skills",

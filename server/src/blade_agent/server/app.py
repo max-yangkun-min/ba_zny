@@ -59,6 +59,7 @@ from .routes import (
     admin_model_probe,
     admin_env,
     admin_sandbox_limits,
+    admin_web_access,
     api_keys,
     blade_os_deploy,
     config,
@@ -825,6 +826,7 @@ def create_app(
     app.include_router(admin_env.router)
     app.include_router(admin_model_config.router)
     app.include_router(admin_sandbox_limits.router)
+    app.include_router(admin_web_access.router)
     app.include_router(admin_model_probe.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)

@@ -60,6 +60,7 @@ from .runtime_model_config import (
 )
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
+from .web_access_config import WebAccessSettingsStore
 
 if TYPE_CHECKING:
     import socketio
@@ -94,6 +95,7 @@ _session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
+_web_access_store: WebAccessSettingsStore | None = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
 _pat_mint_locks_guard = threading.Lock()
@@ -230,7 +232,7 @@ def init_deps(
     global _agent_platform_service
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
-    global _runtime_sandbox_limits_store
+    global _runtime_sandbox_limits_store, _web_access_store
     init_start = time.perf_counter()
     last_stage = init_start
 
@@ -380,6 +382,9 @@ def init_deps(
     _runtime_sandbox_limits_store = RuntimeSandboxLimitsStore(user_db)
     # 管理员配过的沙盒资源上限要在启动时就装回引擎，否则重启一次就退回默认值。
     engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
+    _web_access_store = WebAccessSettingsStore(user_db)
+    # 同理：没配过就不注册联网检索工具，配过的要在启动时装回去。
+    engine.apply_web_access_config(_web_access_store.load())
     _model_catalog_service = model_catalog_service
     _startup_model_config = startup_config
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
@@ -456,6 +461,11 @@ def get_user_db() -> UserDB:
 def get_runtime_sandbox_limits_store() -> RuntimeSandboxLimitsStore:
     assert _runtime_sandbox_limits_store is not None, "RuntimeSandboxLimitsStore not initialized"
     return _runtime_sandbox_limits_store
+
+
+def get_web_access_store() -> WebAccessSettingsStore:
+    assert _web_access_store is not None, "WebAccessSettingsStore not initialized"
+    return _web_access_store
 
 
 def get_runtime_model_config_store() -> RuntimeModelSettingsStore:

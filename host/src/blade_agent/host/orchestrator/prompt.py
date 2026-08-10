@@ -12,7 +12,7 @@ from datetime import date
 from itertools import islice
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import ToolSpec
@@ -43,6 +43,37 @@ _MAX_AGENTS_MD_BYTES = 64 * 1024
 
 _tool_guidance_cache: dict[tuple[tuple[str, str], ...], str] = {}
 _tool_guidance_cache_lock = threading.Lock()
+
+_WEB_TOOL_NAMES = frozenset({"WebSearch", "WebFetch"})
+
+
+def _available_web_tools(
+    tools: Sequence[ToolSpec | dict[str, Any]],
+) -> frozenset[str]:
+    """本轮模型真正拿得到哪几个联网检索工具。
+
+    唯一依据是传进来的工具列表，不看全局配置：Mode 的白名单（如规划模式）
+    会把这两个工具滤掉，只看配置就会出现"提示词让它去搜、schema 里却没有
+    这个工具"的矛盾。以模型实际看到的为准，任何一层过滤都自动对齐。
+
+    返回的是具体名字而不是一个布尔：两个工具各自可能被滤掉，坍缩成
+    "有/没有"就会把只剩一个的情况说成两个都能用。
+
+    列表里可能是 ToolSpec（`search:WebSearch`）也可能是 LLM schema
+    （`WebSearch`，还可能裹在 function 里），统一归一化后再比。
+    """
+    found: set[str] = set()
+    for tool in tools:
+        if isinstance(tool, ToolSpec):
+            name = tool.name
+        else:
+            function = tool.get("function")
+            nested = function.get("name") if isinstance(function, dict) else None
+            name = str(tool.get("name") or nested or "")
+        visible = llm_visible_tool_name(name)
+        if visible in _WEB_TOOL_NAMES:
+            found.add(visible)
+    return frozenset(found)
 
 
 DEFAULT_BASE_PROMPT_COMMON = """\
@@ -363,6 +394,7 @@ class PromptBuilder:
             self._build_runtime_context(
                 network_env=self._network_env_getter(),
                 services=self._services_getter(),
+                web_tools=_available_web_tools(tools),
             ),
             self._build_env_keys_hint(available_env_keys),
             self._build_headless_constraint(output_schema) if headless else None,
@@ -911,27 +943,63 @@ class PromptBuilder:
 
     @staticmethod
     def _build_runtime_context(
-        *, network_env: NetworkEnv, services: list[ServiceInfo] | None = None
+        *,
+        network_env: NetworkEnv,
+        services: list[ServiceInfo] | None = None,
+        web_tools: Collection[str] = (),
     ) -> str:
+        # 这里是两个互不推导的维度，各说各的，任何一段都不许替另一段下结论：
+        #   直连能力 —— 这台机器自己能访问到哪，决定命令行 curl、下载依赖能不能用
+        #   联网检索 —— 平台有没有配检索服务，它可能走自己的代理
+        # 把两者混成一句话已经出过两次矛盾：离线时否定掉了可用的检索工具，
+        # 联网时又否定掉了可用的 curl。所以下面分两段，各自只讲自己那一维。
+        lines = ["<runtime-context>"]
+
         if network_env == NetworkEnv.INTERNATIONAL:
-            lines = [
-                "<runtime-context>",
-                "当前网络状态：联网（国际网络）",
-                "可访问全球互联网。如果工具列表里有 WebSearch / WebFetch 等联网工具，可直接使用。",
-            ]
+            lines.append("这台机器的直连能力：可以直接访问全球互联网。")
         elif network_env == NetworkEnv.CHINA:
-            lines = [
-                "<runtime-context>",
-                "当前网络状态：联网（国内网络）",
-                "可访问国内互联网，但无法访问 Google、GitHub 等境外服务。",
-                "如果工具列表里有 WebSearch / WebFetch 等联网工具，可以使用，但只能访问国内可达的网站。",
-            ]
+            lines.append(
+                "这台机器的直连能力：可以直接访问国内互联网，"
+                "但访问不了 Google、GitHub 等境外服务。"
+            )
         else:
-            lines = [
-                "<runtime-context>",
-                "当前网络状态：离线",
-                "当前环境无法访问互联网，不要尝试调用 WebSearch、WebFetch 或任何外部 HTTP API。",
-            ]
+            lines.append(
+                "这台机器的直连能力：不能直连互联网，"
+                "命令行里的 curl、下载依赖包等都会失败。"
+            )
+
+        # 每句话都只说有依据的事实：两个工具各自在不在，按实际列表讲。
+        # 不替智能体判断"还能不能用别的办法"——建议命令行就要先确认 Bash 在
+        # 工具列表里（规划模式下就不在），说"什么都查不了"又会否定掉可用的手段。
+        has_search = "WebSearch" in web_tools
+        has_fetch = "WebFetch" in web_tools
+
+        lines.append("")
+        if has_search or has_fetch:
+            usage = []
+            if has_search:
+                usage.append("用 WebSearch 搜索资料")
+            if has_fetch:
+                usage.append("用 WebFetch 读取具体网页的正文")
+            lines.append("联网检索：可用。" + "，".join(usage) + "。")
+            subject = "这两个工具" if len(usage) > 1 else "它"
+            lines.append(f"{subject}由平台单独接管，上面的直连限制不影响。")
+            if has_search:
+                lines.append(
+                    "搜索结果自带正文片段，多数问题看片段就能回答，不必再逐个读网页。"
+                )
+                if not has_fetch:
+                    lines.append("当前没有 WebFetch，读不了指定网页的完整正文。")
+            if has_fetch:
+                lines.append(
+                    "WebFetch 默认可能返回近期缓存的版本，"
+                    "需要确认是不是最新内容时把 fresh 设为 true。"
+                )
+                if not has_search:
+                    lines.append("当前没有 WebSearch，只能读你已经知道地址的网页。")
+        else:
+            lines.append("联网检索：当前没有 WebSearch / WebFetch 工具。")
+            lines.append("查不到的信息不要凭印象编造，如实说明。")
 
         online_services = [s for s in (services or []) if s.online]
         if online_services:
@@ -945,10 +1013,15 @@ class PromptBuilder:
 
     @staticmethod
     def build_runtime_context(
-        *, network_env: NetworkEnv, services: list[ServiceInfo] | None = None
+        *,
+        network_env: NetworkEnv,
+        services: list[ServiceInfo] | None = None,
+        web_tools: Collection[str] = (),
     ) -> str:
         return PromptBuilder._build_runtime_context(
-            network_env=network_env, services=services
+            network_env=network_env,
+            services=services,
+            web_tools=web_tools,
         )
 
     @staticmethod

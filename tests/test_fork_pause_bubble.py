@@ -85,8 +85,6 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
-    monkeypatch.delenv("JINA_API_KEY", raising=False)
     llm = _ScriptedLLM(
         [
             {

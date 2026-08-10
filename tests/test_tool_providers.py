@@ -23,7 +23,8 @@ from blade_agent.host.tool_host import (
     BuiltinToolProvider,
     FileToolProvider,
     ForkToolProvider,
-    JinaWebFetchProvider,
+    WebAccessConfig,
+    WebFetchProvider,
     SearchToolProvider,
     SkillReadToolProvider,
 )
@@ -305,9 +306,9 @@ def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
         FileToolProvider(FakeFileSystem()),
         BuiltinToolProvider(enable_html_render_tool=True),
         ForkToolProvider(lambda _: ""),
-        SearchToolProvider(api_key="search-key"),
+        SearchToolProvider(lambda: WebAccessConfig(api_key="search-key")),
         SkillReadToolProvider(lambda: None),
-        JinaWebFetchProvider(api_key="webfetch-key"),
+        WebFetchProvider(lambda: WebAccessConfig(api_key="search-key")),
     ]
 
     specs = [spec for provider in providers for spec in provider.list_tools()]

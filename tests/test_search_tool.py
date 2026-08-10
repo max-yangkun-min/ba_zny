@@ -10,23 +10,23 @@ import pytest
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
-from blade_agent.host.tool_host import SearchToolProvider
+from blade_agent.host.tool_host import (
+    SearchToolProvider,
+    WebAccessConfig,
+    WebFetchProvider,
+)
 
 from tests.test_orchestrator_chat import _StubLLM
 from tests.test_orchestrator_engine import _FileOnlyRuntime
 
+_CONFIG = WebAccessConfig(api_key="exa-key")
+
 
 class _FakeResponse:
-    def __init__(
-        self,
-        payload: dict[str, Any],
-        *,
-        status_code: int = 200,
-        url: str = "https://api.search.brave.com/res/v1/web/search",
-    ) -> None:
+    def __init__(self, payload: dict[str, Any], *, status_code: int = 200) -> None:
         self._payload = payload
         self.status_code = status_code
-        self.request = httpx.Request("GET", url)
+        self.request = httpx.Request("POST", "https://api.exa.ai/search")
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -57,8 +57,8 @@ class _AsyncClientFactory:
             async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
                 return None
 
-            async def get(self, url: str, *, params: dict[str, Any]) -> _FakeResponse:
-                factory.calls.append({"url": url, "params": params})
+            async def post(self, url: str, *, json: dict[str, Any]) -> _FakeResponse:
+                factory.calls.append({"url": url, "body": json})
                 response = factory._responses.pop(0)
                 if isinstance(response, Exception):
                     raise response
@@ -67,254 +67,330 @@ class _AsyncClientFactory:
         return _FakeAsyncClient()
 
 
-def _context(tmp_path: Path) -> ToolCallContext:
-    return ToolCallContext(
-        session_id="s1",
-        loop_name="root",
-        cwd=str(tmp_path),
+def _patch(monkeypatch: pytest.MonkeyPatch, factory: _AsyncClientFactory) -> None:
+    monkeypatch.setattr(
+        "blade_agent.host.tool_host.web.exa_client.httpx.AsyncClient", factory
     )
 
 
+def _context(tmp_path: Path) -> ToolCallContext:
+    return ToolCallContext(session_id="s1", loop_name="root", cwd=str(tmp_path))
+
+
 @pytest.mark.asyncio
-async def test_web_search_returns_results(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_web_search_maps_filters_and_returns_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     factory = _AsyncClientFactory(
         [
             _FakeResponse(
                 {
-                    "web": {
-                        "results": [
-                            {
-                                "title": "Blade Agent",
-                                "url": "https://example.com/blade",
-                                "description": "搜索结果摘要",
-                            }
-                        ]
-                    }
+                    "results": [
+                        {
+                            "title": "增值税加计抵减",
+                            "url": "https://www.chinatax.gov.cn/a.htm",
+                            "text": "政策正文片段",
+                            "publishedDate": "2026-02-03T00:00:00.000Z",
+                        }
+                    ],
+                    "costDollars": {"total": 0.007},
                 }
             )
         ]
     )
-    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
-    provider = SearchToolProvider(api_key="brave-key")
+    _patch(monkeypatch, factory)
 
-    result = await provider.call_tool(
-        "WebSearch",
-        {"query": "blade agent", "count": 50},
+    result = await SearchToolProvider(lambda: _CONFIG).call_tool(
+        "search:WebSearch",
+        {
+            "description": "查政策",
+            "query": "增值税加计抵减",
+            "count": 3,
+            "domains": ["chinatax.gov.cn"],
+            "published_after": "2026-01-01",
+        },
         context=_context(tmp_path),
     )
 
     assert result.is_error is False
-    assert json.loads(result.output) == [
-        {
-            "title": "Blade Agent",
-            "url": "https://example.com/blade",
-            "description": "搜索结果摘要",
-        }
-    ]
-    assert factory.client_kwargs == [
-        {
-            "headers": {
-                "Accept": "application/json",
-                "X-Subscription-Token": "brave-key",
-            }
-        }
-    ]
-    assert factory.calls == [
-        {
-            "url": "https://api.search.brave.com/res/v1/web/search",
-            "params": {"q": "blade agent", "count": 20},
-        }
-    ]
+    body = factory.calls[0]["body"]
+    assert factory.calls[0]["url"] == "https://api.exa.ai/search"
+    assert body["numResults"] == 3
+    assert body["includeDomains"] == ["chinatax.gov.cn"]
+    # 只写日期时补成 Exa 要的 ISO 8601，否则过滤条件会被整条忽略。
+    assert body["startPublishedDate"] == "2026-01-01T00:00:00.000Z"
+    assert factory.client_kwargs[0]["headers"]["x-api-key"] == "exa-key"
 
-
-def test_search_provider_lists_only_web_search() -> None:
-    provider = SearchToolProvider(api_key="brave-key")
-
-    assert [tool.name for tool in provider.list_tools()] == ["WebSearch"]
+    payload = json.loads(result.output)
+    assert payload[0]["url"] == "https://www.chinatax.gov.cn/a.htm"
+    assert payload[0]["text"] == "政策正文片段"
 
 
 @pytest.mark.asyncio
-async def test_search_tool_returns_error_on_httpx_exception(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+async def test_web_search_reports_auth_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    factory = _AsyncClientFactory(
-        [
-            httpx.ConnectError(
-                "network down",
-                request=httpx.Request("GET", "https://api.search.brave.com/res/v1/web/search"),
-            )
-        ]
-    )
-    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
-    provider = SearchToolProvider(api_key="brave-key")
+    _patch(monkeypatch, _AsyncClientFactory([_FakeResponse({}, status_code=401)]))
 
-    result = await provider.call_tool(
-        "WebSearch",
-        {"query": "blade agent"},
+    result = await SearchToolProvider(lambda: _CONFIG).call_tool(
+        "search:WebSearch",
+        {"description": "查资料", "query": "test"},
         context=_context(tmp_path),
     )
 
     assert result.is_error is True
-    assert json.loads(result.output) == {"error": "搜索失败: network down"}
+    # 分类要落到 auth，不能表现成"网上没有结果"。
+    assert "auth" in json.loads(result.output)["error"]
 
 
 @pytest.mark.asyncio
-async def test_search_tool_uses_configured_base_url(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+async def test_web_fetch_surfaces_per_url_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exa 抓不到时整体仍是 HTTP 200，错误只在 statuses 里。"""
+    _patch(
+        monkeypatch,
+        _AsyncClientFactory(
+            [
+                _FakeResponse(
+                    {
+                        "results": [],
+                        "statuses": [
+                            {
+                                "id": "https://www.mof.gov.cn",
+                                "status": "error",
+                                "error": {"message": "fetch failed"},
+                            }
+                        ],
+                    }
+                )
+            ]
+        ),
+    )
+
+    result = await WebFetchProvider(lambda: _CONFIG).call_tool(
+        "webfetch:WebFetch",
+        {"description": "读网页", "url": "https://www.mof.gov.cn"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert "fetch failed" in json.loads(result.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_tells_agent_when_content_is_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     factory = _AsyncClientFactory(
         [
             _FakeResponse(
                 {
-                    "web": {
-                        "results": [
-                            {
-                                "title": "Blade Agent",
-                                "url": "https://example.com/blade",
-                                "description": "搜索结果摘要",
-                            }
-                        ]
-                    }
-                },
-                url="https://search-proxy.example.com/res/v1/web/search",
+                    "results": [
+                        {
+                            "url": "https://example.com/policy",
+                            "title": "公告",
+                            "text": "正文",
+                        }
+                    ],
+                    "statuses": [
+                        {
+                            "id": "https://example.com/policy",
+                            "status": "success",
+                            "source": "cached",
+                        }
+                    ],
+                }
             )
         ]
     )
-    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
-    provider = SearchToolProvider(
-        api_key="brave-key",
-        base_url="https://search-proxy.example.com/",
-    )
+    _patch(monkeypatch, factory)
 
-    result = await provider.call_tool(
-        "WebSearch",
-        {"query": "blade agent"},
+    result = await WebFetchProvider(lambda: _CONFIG).call_tool(
+        "webfetch:WebFetch",
+        {"description": "读网页", "url": "https://example.com/policy"},
         context=_context(tmp_path),
     )
 
     assert result.is_error is False
-    assert json.loads(result.output)[0]["title"] == "Blade Agent"
-    assert factory.calls == [
-        {
-            "url": "https://search-proxy.example.com/res/v1/web/search",
-            "params": {"q": "blade agent", "count": 5},
-        }
-    ]
+    # 内容可能是旧的这件事必须让智能体看见，否则它无从判断要不要重取。
+    assert "缓存" in result.output
+    assert factory.calls[0]["body"]["livecrawl"] == "fallback"
 
 
 @pytest.mark.asyncio
-async def test_search_tool_logs_and_falls_back_when_exception_str_is_empty(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
+async def test_web_fetch_fresh_requests_live_crawl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     factory = _AsyncClientFactory(
         [
-            httpx.ConnectTimeout(
-                "",
-                request=httpx.Request("GET", "https://api.search.brave.com/res/v1/web/search"),
+            _FakeResponse(
+                {
+                    "results": [
+                        {"url": "https://example.com/x", "title": "", "text": "正文"}
+                    ],
+                    "statuses": [
+                        {
+                            "id": "https://example.com/x",
+                            "status": "success",
+                            "source": "crawled",
+                        }
+                    ],
+                }
             )
         ]
     )
-    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
-    provider = SearchToolProvider(api_key="brave-key")
+    _patch(monkeypatch, factory)
 
-    with caplog.at_level("WARNING", logger="blade_agent.host.tool_host.search"):
-        result = await provider.call_tool(
-            "WebSearch",
-            {"query": "blade agent"},
-            context=_context(tmp_path),
-        )
+    await WebFetchProvider(lambda: _CONFIG).call_tool(
+        "webfetch:WebFetch",
+        {"description": "读网页", "url": "https://example.com/x", "fresh": True},
+        context=_context(tmp_path),
+    )
+
+    assert factory.calls[0]["body"]["livecrawl"] == "always"
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_matches_result_by_requested_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exa 跟完重定向后返回的 url 与请求地址不同，不能因此判成抓取失败。"""
+    _patch(
+        monkeypatch,
+        _AsyncClientFactory(
+            [
+                _FakeResponse(
+                    {
+                        "results": [
+                            {
+                                "id": "https://example.com/a",
+                                "url": "https://www.example.com/a?from=redirect",
+                                "title": "公告",
+                                "text": "正文",
+                            }
+                        ],
+                        "statuses": [
+                            {
+                                "id": "https://example.com/a",
+                                "status": "success",
+                                "source": "crawled",
+                            }
+                        ],
+                    }
+                )
+            ]
+        ),
+    )
+
+    result = await WebFetchProvider(lambda: _CONFIG).call_tool(
+        "webfetch:WebFetch",
+        {"description": "读网页", "url": "https://example.com/a"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert "正文" in result.output
+
+
+@pytest.mark.asyncio
+async def test_bad_proxy_is_not_reported_as_invalid_json(tmp_path: Path) -> None:
+    """代理写错是配置问题，不能报成响应读不懂——设置页要靠这句话给管理员指路。"""
+    bad = WebAccessConfig(api_key="exa-key", proxy="not a url")
+    provider = SearchToolProvider(lambda: bad)
+
+    result = await provider.call_tool(
+        "search:WebSearch",
+        {"description": "查资料", "query": "test"},
+        context=_context(tmp_path),
+    )
 
     assert result.is_error is True
-    assert json.loads(result.output) == {"error": "搜索失败: ConnectTimeout"}
-    assert any("Brave search failed" in record.message for record in caplog.records)
+    error = json.loads(result.output)["error"]
+    assert "代理地址" in error
+    assert "JSON" not in error
 
 
-def test_engine_does_not_register_search_provider_without_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
-    monkeypatch.delenv("BRAVE_SEARCH_BASE_URL", raising=False)
-
-    engine = Engine(
+def _engine(tmp_path: Path) -> Engine:
+    return Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
         execution_runtime=_FileOnlyRuntime(),
     )
+
+
+def test_web_tools_absent_until_configured(tmp_path: Path) -> None:
+    engine = _engine(tmp_path)
 
     assert "search" not in engine.tool_registry.provider_names()
+    assert "webfetch" not in engine.tool_registry.provider_names()
+    assert engine.web_access_enabled is False
 
 
-def test_engine_does_not_register_search_provider_with_base_url_only(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@pytest.mark.asyncio
+async def test_running_session_picks_up_the_new_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
-    monkeypatch.setenv("BRAVE_SEARCH_BASE_URL", "https://search-proxy.example.com")
+    """一次会话运行会把 provider 复制进自己的工具表（ToolRegistry.subset）。
 
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=_FileOnlyRuntime(),
+    换密钥不能只对新会话生效，否则正在跑的那一轮会一直用旧密钥到结束。
+    """
+    engine = _engine(tmp_path)
+    engine.apply_web_access_config(WebAccessConfig(api_key="old-key"))
+    run_registry = engine.tool_registry.subset(include_providers={"search"})
+
+    engine.apply_web_access_config(WebAccessConfig(api_key="new-key"))
+
+    factory = _AsyncClientFactory([_FakeResponse({"results": []})])
+    _patch(monkeypatch, factory)
+    await run_registry.call_tool(
+        "search:WebSearch",
+        {"description": "查资料", "query": "test"},
+        context=_context(tmp_path),
     )
 
-    assert "search" not in engine.tool_registry.provider_names()
+    assert factory.client_kwargs[0]["headers"]["x-api-key"] == "new-key"
 
 
-def test_engine_registers_search_provider_with_api_key(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.asyncio
+async def test_running_session_reports_disabled_web_access(
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "brave-key")
+    """关掉之后，已经复制出去的工具调用要明确报未配置，而不是继续用旧密钥。"""
+    engine = _engine(tmp_path)
+    engine.apply_web_access_config(WebAccessConfig(api_key="old-key"))
+    run_registry = engine.tool_registry.subset(include_providers={"search"})
 
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=_FileOnlyRuntime(),
+    engine.apply_web_access_config(WebAccessConfig())
+
+    result = await run_registry.call_tool(
+        "search:WebSearch",
+        {"description": "查资料", "query": "test"},
+        context=_context(tmp_path),
     )
 
+    assert result.is_error is True
+    assert "不可用" in json.loads(result.output)["error"]
+    # 工具已经复制进这次运行的工具表里撤不掉，只能靠这句话让它别再调。
+    assert "不要重复调用" in json.loads(result.output)["error"]
+
+
+def test_web_tools_appear_and_disappear_with_config(tmp_path: Path) -> None:
+    """配置改完不重启就要生效，清空后工具也要跟着消失。"""
+    engine = _engine(tmp_path)
+
+    engine.apply_web_access_config(WebAccessConfig(api_key="exa-key"))
+    assert "search" in engine.tool_registry.provider_names()
+    assert "webfetch" in engine.tool_registry.provider_names()
+    assert engine.web_access_enabled is True
+
+    # 重复应用同一份配置不应该抛 ToolConflictError。
+    engine.apply_web_access_config(WebAccessConfig(api_key="exa-key"))
     assert "search" in engine.tool_registry.provider_names()
 
-
-def test_engine_passes_configured_search_base_url(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, str] = {}
-
-    class _FakeSearchToolProvider:
-        name = "search"
-
-        def __init__(self, api_key: str, *, base_url: str) -> None:
-            captured["api_key"] = api_key
-            captured["base_url"] = base_url
-
-        def list_tools(self, *, include_providers=None) -> list[Any]:
-            return []
-
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "brave-key")
-    monkeypatch.setenv("BRAVE_SEARCH_BASE_URL", "https://search-proxy.example.com")
-    monkeypatch.setattr("blade_agent.host._engine_runtime.SearchToolProvider", _FakeSearchToolProvider)
-
-    Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=_FileOnlyRuntime(),
-    )
-
-    assert captured == {
-        "api_key": "brave-key",
-        "base_url": "https://search-proxy.example.com",
-    }
+    engine.apply_web_access_config(WebAccessConfig())
+    assert "search" not in engine.tool_registry.provider_names()
+    assert "webfetch" not in engine.tool_registry.provider_names()
+    assert engine.web_access_enabled is False

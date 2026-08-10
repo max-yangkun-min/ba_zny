@@ -25,6 +25,7 @@ interface GrepMatch {
 
 interface SearchResultItem {
   description: string | null
+  publishedDate: string | null
   title: string | null
   url: string | null
 }
@@ -83,30 +84,21 @@ function parseGrepResult(result?: string | null): {
 }
 
 function parseWebResults(result?: string | null): SearchResultItem[] {
-  return toRecordArray(parseJsonValue(result)).map((item) => ({
-    description: typeof item.description === "string" ? item.description : null,
+  const value = parseJsonValue(result)
+  // 没搜到结果时返回的是 { results: [], note } 对象，其余情况是结果数组。
+  const items = isPlainObject(value) ? toRecordArray(value.results) : toRecordArray(value)
+  return items.map((item) => ({
+    // text 是当前字段；description 只为读旧会话保留，那时的结果没有正文片段。
+    description:
+      typeof item.text === "string"
+        ? item.text
+        : typeof item.description === "string"
+          ? item.description
+          : null,
+    publishedDate: typeof item.published_date === "string" ? item.published_date : null,
     title: typeof item.title === "string" ? item.title : null,
     url: typeof item.url === "string" ? item.url : null,
   }))
-}
-
-function parseWebFetchResult(result?: string | null): {
-  results: SearchResultItem[]
-  summary: string | null
-} {
-  const value = parseJsonValue(result)
-  if (!isPlainObject(value)) {
-    return { results: [], summary: null }
-  }
-
-  return {
-    results: toRecordArray(value.results).map((item) => ({
-      description: typeof item.description === "string" ? item.description : null,
-      title: typeof item.title === "string" ? item.title : null,
-      url: typeof item.url === "string" ? item.url : null,
-    })),
-    summary: typeof value.summary === "string" && value.summary.trim() ? value.summary.trim() : null,
-  }
 }
 
 function renderEmptyState(label: string) {
@@ -215,27 +207,45 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
     )
   }
 
-  const { results, summary } =
-    normalizedName === "WebFetch"
-      ? parseWebFetchResult(resultStr)
-      : { results: parseWebResults(resultStr), summary: null }
+  // WebFetch 返回的是网页正文纯文本，没有结构可拆，直接展示。
+  if (normalizedName === "WebFetch") {
+    const url = getStringValue(args, "url")
+    const text = resultStr?.trim()
+
+    return (
+      <div className="space-y-3">
+        {url ? (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center gap-2 truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          >
+            <Globe2 size={12} className="shrink-0" />
+            <span className="truncate">{url}</span>
+            <ExternalLink size={11} className="shrink-0" />
+          </a>
+        ) : null}
+        {text ? (
+          <div className="max-h-80 overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-3">
+            <p className="whitespace-pre-wrap text-[11px] leading-5 text-[hsl(var(--foreground))]">
+              {text}
+            </p>
+          </div>
+        ) : (
+          renderEmptyState("这个网页没有可展示的正文。")
+        )}
+      </div>
+    )
+  }
+
+  const results = parseWebResults(resultStr)
   const query = getStringValue(args, "query")
 
   return (
     <div className="space-y-3">
       {query ? (
         <div className="text-[11px] text-[hsl(var(--muted-foreground))]">查询：{query}</div>
-      ) : null}
-
-      {summary ? (
-        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-3">
-          <div className="mb-2 text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
-            摘要
-          </div>
-          <p className="whitespace-pre-wrap text-[11px] leading-5 text-[hsl(var(--foreground))]">
-            {summary}
-          </p>
-        </div>
       ) : null}
 
       {results.length > 0 ? (
@@ -268,6 +278,11 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
                   {item.url ? (
                     <div className="mt-1 truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
                       {item.url}
+                    </div>
+                  ) : null}
+                  {item.publishedDate ? (
+                    <div className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+                      发布于 {item.publishedDate.slice(0, 10)}
                     </div>
                   ) : null}
                   {item.description ? (

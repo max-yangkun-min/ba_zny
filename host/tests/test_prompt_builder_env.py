@@ -7,12 +7,14 @@ from pathlib import Path
 
 import pytest
 
+from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 
 
 _MODE = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
+_ALL_WEB_TOOLS = ("search:WebSearch", "webfetch:WebFetch")
 
 
 def _build(
@@ -20,10 +22,17 @@ def _build(
     network_env: NetworkEnv = NetworkEnv.OFFLINE,
     user_workspace: Path | None = None,
     sandbox_agents_md: str | None = None,
+    web_tools: tuple[str, ...] = (),
 ) -> str:
     builder = PromptBuilder(network_env_getter=lambda: network_env)
+    # 提示词以模型实际拿到的工具列表为准，所以这里用 tools 表达有没有联网检索。
+    tools = [
+        ToolSpec(name=name, display_name=name, description="", parameters={})
+        for name in web_tools
+    ]
     return builder.build_prompt(
         mode=_MODE,
+        tools=tools,
         base_prompt="base prompt",
         today=date(2026, 5, 24),
         cwd="/root/智能助手工作空间/test-session",
@@ -38,19 +47,52 @@ def _build(
 def test_runtime_context_offline_by_default() -> None:
     prompt = _build()
     assert "<runtime-context>" in prompt
-    assert "当前网络状态：离线" in prompt
+    assert "不能直连互联网" in prompt
 
 
 def test_runtime_context_china() -> None:
     prompt = _build(network_env=NetworkEnv.CHINA)
-    assert "国内网络" in prompt
-    assert "当前网络状态：离线" not in prompt
+    assert "国内互联网" in prompt
+    assert "不能直连互联网" not in prompt
 
 
 def test_runtime_context_international() -> None:
     prompt = _build(network_env=NetworkEnv.INTERNATIONAL)
-    assert "国际网络" in prompt
-    assert "当前网络状态：离线" not in prompt
+    assert "全球互联网" in prompt
+    assert "不能直连互联网" not in prompt
+
+
+def test_runtime_context_keeps_direct_access_and_search_independent() -> None:
+    """直连能力和联网检索互不推导，任一段都不能替另一段下结论。
+
+    混着说已经出过两轮问题：离线时否定掉可用的检索工具，联网时否定掉可用的
+    命令行取数。
+    """
+    offline_with_search = _build(web_tools=_ALL_WEB_TOOLS)
+    assert "不能直连互联网" in offline_with_search
+    assert "联网检索：可用" in offline_with_search
+
+    # 机器能直连、只是没有检索工具时，不能让智能体以为什么都查不了，
+    # 也不能建议它去用未必存在的手段（规划模式下连 Bash 都没有）。
+    online_without_search = _build(network_env=NetworkEnv.INTERNATIONAL)
+    assert "全球互联网" in online_without_search
+    assert "没有 WebSearch / WebFetch 工具" in online_without_search
+    assert "命令行" not in online_without_search
+
+
+def test_runtime_context_reports_each_web_tool_separately() -> None:
+    """两个工具各自可能被 Mode 白名单滤掉，不能坍缩成"有/没有"。"""
+    only_search = _build(web_tools=("search:WebSearch",))
+    assert "用 WebSearch 搜索资料" in only_search
+    assert "当前没有 WebFetch" in only_search
+    assert "用 WebFetch" not in only_search.replace("当前没有 WebFetch", "")
+
+    only_fetch = _build(web_tools=("webfetch:WebFetch",))
+    assert "用 WebFetch 读取具体网页的正文" in only_fetch
+    assert "当前没有 WebSearch" in only_fetch
+
+    both = _build(web_tools=_ALL_WEB_TOOLS)
+    assert "当前没有 Web" not in both
 
 
 # ---------- AGENTS.md injection ----------

@@ -18,7 +18,8 @@ from .registry import (DynamicToolEntry, MutableLoopToolRegistry,
 from .search import SearchToolProvider
 from .skill import SkillKernel
 from .skill_read import SkillReadToolProvider
-from .webfetch import JinaWebFetchProvider
+from .web import WebAccessConfig
+from .webfetch import WebFetchProvider
 from .workspace import WorkspaceToolProvider
 
 __all__ = [
@@ -32,7 +33,8 @@ __all__ = [
     "SUBMIT_RESULT_RUNTIME_NAME",
     "SubmitResultToolProvider",
     "build_submit_result_spec",
-    "JinaWebFetchProvider",
+    "WebAccessConfig",
+    "WebFetchProvider",
     "WorkspaceToolProvider",
     "LangChainToolAdapter",
     "DynamicToolEntry",
