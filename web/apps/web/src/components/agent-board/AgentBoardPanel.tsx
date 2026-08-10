@@ -1028,6 +1028,14 @@ export function AgentBoardPanel({
     }
   }, [navigate, routeBase, onExternalDialogClose])
 
+  // 「卡片后台对话」是要跳到那个会话去看的，弹层留在原地会把刚切过去的对话整个
+  // 盖住，用户以为点了没反应。跳转交给 Link，这里只负责让弹层退场；不能直接用
+  // closeTaskDetail，它在任务详情路由下会先跳回看板，多压一格历史。
+  const dismissDialogForConversation = useCallback(() => {
+    setDialogState(null)
+    onExternalDialogClose?.()
+  }, [onExternalDialogClose])
+
   const updateFullView = useCallback(
     (view: "board" | "list") => {
       setFullView(view)
@@ -1891,6 +1899,7 @@ export function AgentBoardPanel({
                           {activeTaskConversationUrl ? (
                             <Link
                               href={activeTaskConversationUrl}
+                              onClick={dismissDialogForConversation}
                               className="inline-flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-card px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-success))]"
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >

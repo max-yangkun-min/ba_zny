@@ -59,7 +59,67 @@ vi.mock("wouter", () => ({
   useLocation: () => ["/projects", vi.fn()],
 }))
 
-import { FactoryWorkspaceSidebar } from "../src/components/agent-board/FactoryWorkspaceSidebar"
+import {
+  type SidebarSession,
+  buildFactorySessionTree,
+  FactoryWorkspaceSidebar,
+} from "../src/components/agent-board/FactoryWorkspaceSidebar"
+
+function session(
+  sessionId: string,
+  boardTaskOriginSessionId: string | null = null,
+): SidebarSession {
+  return {
+    session_id: sessionId,
+    session_type: boardTaskOriginSessionId ? "agent_board_task" : "coding",
+    label: sessionId,
+    biz_role_id: "default",
+    created_at: "2026-07-29T00:00:00Z",
+    board_task_origin_session_id: boardTaskOriginSessionId,
+  }
+}
+
+describe("软件工厂侧栏会话树", () => {
+  it("把看板对话挂到发起它的对话下面", () => {
+    const tree = buildFactorySessionTree([
+      session("chat-1"),
+      session("board-1", "chat-1"),
+      session("board-2", "chat-1"),
+      session("chat-2"),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual(["chat-1", "chat-2"])
+    expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
+      "board-1",
+      "board-2",
+    ])
+  })
+
+  it("发起对话不在列表里的看板对话仍然当根节点显示", () => {
+    const tree = buildFactorySessionTree([
+      session("board-1", "chat-removed"),
+      session("board-2", null),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual(["board-1", "board-2"])
+  })
+
+  it("父链成环时不吞掉任何会话", () => {
+    const tree = buildFactorySessionTree([
+      session("a", "b"),
+      session("b", "a"),
+      session("c", "b"),
+    ])
+
+    const rendered = new Set([
+      ...tree.roots.map((item) => item.session_id),
+      ...[...tree.childrenByParent.values()].flatMap((items) =>
+        items.map((item) => item.session_id),
+      ),
+    ])
+    expect(rendered).toEqual(new Set(["a", "b", "c"]))
+  })
+})
 
 describe("软件工厂侧栏层级", () => {
   beforeEach(() => {
@@ -100,6 +160,37 @@ describe("软件工厂侧栏层级", () => {
     expect(html.slice(projectsStart, draftsStart)).toContain("图书管理系统")
     expect(html.slice(projectsStart, draftsStart)).not.toContain("草稿")
     expect(html.slice(draftsStart)).toContain("我要做一个图书管理系统")
+  })
+
+  it("默认收起看板对话，只留展开入口", () => {
+    const html = renderToStaticMarkup(
+      <FactoryWorkspaceSidebar
+        currentProject={{
+          id: 7,
+          name: "图书管理系统",
+          description: "",
+          user_id: "owner-1",
+          created_at: "2026-07-29T00:00:00Z",
+          updated_at: "2026-07-29T00:00:00Z",
+        }}
+        currentSessions={[
+          { ...session("chat-1"), label: "梳理借阅流程" },
+          { ...session("board-1", "chat-1"), label: "看板任务 - 建借阅表" },
+        ]}
+        activeSessionId={null}
+        collapsed={false}
+        creatingConversation={false}
+        onToggle={() => undefined}
+        onCreateConversation={() => undefined}
+        onSelectSession={() => undefined}
+        onRenameSession={async () => undefined}
+        onRemoveSession={() => undefined}
+      />,
+    )
+
+    expect(html).toContain("梳理借阅流程")
+    expect(html).not.toContain("看板任务 - 建借阅表")
+    expect(html).toContain('aria-label="展开看板对话（1）"')
   })
 
   it("只向项目创建者显示项目操作入口", () => {

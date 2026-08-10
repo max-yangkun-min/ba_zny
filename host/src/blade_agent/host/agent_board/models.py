@@ -87,6 +87,9 @@ class AgentBoardSession:
     solution_id: str
     biz_role_id: str
     created_at: str
+    # 看板任务会话专有：建链接时快照下来的任务号和发起它的那次对话
+    board_task_id: int | None = None
+    board_task_origin_session_id: str | None = None
 
 
 @dataclass(frozen=True)

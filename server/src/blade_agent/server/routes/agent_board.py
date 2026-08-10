@@ -1684,8 +1684,10 @@ async def list_project_sessions(
             else "shared_workspace"
         )
         data["is_headless"] = bool(linked_session.is_headless) if linked_session else False
-        bound_task = store.get_task_by_session(session.session_id)
-        data["board_task_id"] = bound_task.id if bound_task is not None else None
+        # board_task_id / board_task_origin_session_id 直接来自会话链接行，是建会话
+        # 那一刻记下来的。侧栏靠 origin 把看板对话挂到发起它的那次对话下面，而这个
+        # 关系不能从任务反查：任务上的 session_id 会被返工和接管覆盖成最新一次，
+        # origin_session_id 会在改派给人时被清空，两者都会让历史会话掉出这棵树。
         owner_id = linked_session.user_id if linked_session else None
         data["owner_user_id"] = owner_id
         username, display_name = names(owner_id) if owner_id is not None else (None, None)
@@ -1818,6 +1820,10 @@ async def remove_project_session(
                 label=linked_record.label,
                 solution_id=linked_record.solution_id,
                 biz_role_id=linked_record.biz_role_id,
+                board_task_id=linked_record.board_task_id,
+                board_task_origin_session_id=(
+                    linked_record.board_task_origin_session_id
+                ),
             )
             engine.session_manager.clear_standalone_workspace_path(session_id)
             engine.rebind_session_workspace(session_id)
@@ -2216,6 +2222,8 @@ async def start_board_task(
         label=task.title,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
+        board_task_id=task.id,
+        board_task_origin_session_id=task.origin_session_id,
     )
     previous_session_id = (task.session_id or "").strip()
     if previous_session_id and previous_session_id != session_id:

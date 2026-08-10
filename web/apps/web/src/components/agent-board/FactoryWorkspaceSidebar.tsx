@@ -81,9 +81,66 @@ export interface SidebarSession {
   created_at: string
   is_headless?: boolean
   board_task_id?: number | null
+  board_task_origin_session_id?: string | null
   owner_user_id?: string | null
   owner_username?: string | null
   owner_display_name?: string | null
+}
+
+export interface FactorySessionTree {
+  /** 用户自己开的对话；看板任务会话不在这里，它们挂在各自的发起对话下面 */
+  roots: SidebarSession[]
+  childrenByParent: Map<string, SidebarSession[]>
+  parentOf: Map<string, string>
+}
+
+/**
+ * 把一个项目的会话列表收成两层以上的树：看板任务会话挂到发起它的那次对话下面。
+ * 发起对话不在本项目列表里（被移出项目、任务是在看板上直接建的）时，这条会话
+ * 仍然当根节点显示——宁可多一行，也不能让它整个消失、没法点进去。
+ */
+export function buildFactorySessionTree(sessions: SidebarSession[]): FactorySessionTree {
+  const byId = new Map(sessions.map((session) => [session.session_id, session]))
+  const parentOf = new Map<string, string>()
+  for (const session of sessions) {
+    const parentId = session.board_task_origin_session_id
+    if (!parentId || parentId === session.session_id || !byId.has(parentId)) continue
+    // 顺着父链往上走一遍：绕回自己说明数据成了环，这时当它没有父节点，
+    // 否则环上的会话谁都不是根，整组都会从侧栏里消失。
+    let cursor: string | undefined = parentId
+    const walked = new Set<string>([session.session_id])
+    while (cursor && !walked.has(cursor)) {
+      walked.add(cursor)
+      cursor = byId.get(cursor)?.board_task_origin_session_id ?? undefined
+    }
+    if (cursor) continue
+    parentOf.set(session.session_id, parentId)
+  }
+
+  const childrenByParent = new Map<string, SidebarSession[]>()
+  const roots: SidebarSession[] = []
+  for (const session of sessions) {
+    const parentId = parentOf.get(session.session_id)
+    if (!parentId) {
+      roots.push(session)
+      continue
+    }
+    const siblings = childrenByParent.get(parentId)
+    if (siblings) siblings.push(session)
+    else childrenByParent.set(parentId, [session])
+  }
+  return { roots, childrenByParent, parentOf }
+}
+
+/** 从某个会话一路往上取到根，用来在选中看板对话时自动展开它的祖先。 */
+export function factorySessionAncestors(tree: FactorySessionTree, sessionId: string) {
+  const ancestors: string[] = []
+  let cursor = tree.parentOf.get(sessionId)
+  while (cursor) {
+    ancestors.push(cursor)
+    cursor = tree.parentOf.get(cursor)
+  }
+  return ancestors
 }
 
 interface FactoryWorkspaceSidebarProps {
@@ -196,6 +253,8 @@ export function FactoryWorkspaceSidebar({
   // 在数据到达后把 id 灌进去——那种同步迟早会漏（新建的项目、切换用户后重新
   // 拉取的列表），漏了的表现就是某个项目莫名其妙是收起的。
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
+  // 反过来记「被展开的对话」：看板对话默认藏起来，展开是用户主动做的动作。
+  const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
   const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
@@ -323,8 +382,34 @@ export function FactoryWorkspaceSidebar({
     return result
   }, [currentProject?.id, currentSessions, projects, sessionQueries])
 
+  const sessionTreeByProjectId = useMemo(() => {
+    const result = new Map<number, FactorySessionTree>()
+    for (const [projectId, sessions] of sessionsByProjectId) {
+      result.set(projectId, buildFactorySessionTree(sessions))
+    }
+    return result
+  }, [sessionsByProjectId])
+
   // 这里原来有个 effect 负责「把当前项目补进展开集合」。默认全展开之后它没有
   // 意义了——不需要谁去补，展开是默认值本身。
+
+  // 看板对话默认收起：平时只看自己开的对话。选中的正好是某条看板对话时（比如
+  // 从看板卡片点进来），把它的祖先展开，否则侧栏里看不到自己现在停在哪。
+  useEffect(() => {
+    if (!activeSessionId) return
+    let ancestors: string[] = []
+    for (const tree of sessionTreeByProjectId.values()) {
+      ancestors = factorySessionAncestors(tree, activeSessionId)
+      if (ancestors.length > 0) break
+    }
+    if (ancestors.length === 0) return
+    setExpandedSessionIds((current) => {
+      if (ancestors.every((id) => current.has(id))) return current
+      const next = new Set(current)
+      for (const id of ancestors) next.add(id)
+      return next
+    })
+  }, [activeSessionId, sessionTreeByProjectId])
 
   useEffect(() => {
     if (!searchOpen) return
@@ -468,94 +553,145 @@ export function FactoryWorkspaceSidebar({
     },
   })
 
-  const renderSessionRow = (project: SidebarProject, session: SidebarSession) => {
+  const renderSessionRow = (project: SidebarProject, session: SidebarSession, depth = 0) => {
     const active = project.id === currentProject?.id && session.session_id === activeSessionId
+    const boardSessions =
+      sessionTreeByProjectId.get(project.id)?.childrenByParent.get(session.session_id) ?? []
+    const boardSessionsExpanded = expandedSessionIds.has(session.session_id)
     return (
-      // 底色挂在整行上，不是挂在文字那层。原来选中态是文字外面一个小圆角块，
-      // 和悬停时整行变色对不上；Manus 两种状态都是整行。
-      <div
-        key={session.session_id}
-        className={`hover-row group/session flex items-center rounded-[10px] ${
-          active
-            ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
-            : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
-        }`}
-      >
-        {editingSessionId === session.session_id ? (
-          <input
-            // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
-            autoFocus
-            value={sessionTitleDraft}
-            disabled={sessionTitleSaving}
-            onChange={(event) => setSessionTitleDraft(event.target.value)}
-            onBlur={() => setEditingSessionId(null)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault()
-                void saveSessionTitle()
+      <div key={session.session_id} className="flex flex-col gap-px">
+        {/* 底色挂在整行上，不是挂在文字那层。原来选中态是文字外面一个小圆角块，
+            和悬停时整行变色对不上；Manus 两种状态都是整行。 */}
+        <div
+          className={`hover-row group/session flex items-center rounded-[10px] ${
+            active
+              ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
+              : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
+          }`}
+          style={depth > 0 ? { marginLeft: depth * 14 } : undefined}
+        >
+          {boardSessions.length > 0 ? (
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedSessionIds((current) => {
+                  const next = new Set(current)
+                  if (next.has(session.session_id)) next.delete(session.session_id)
+                  else next.add(session.session_id)
+                  return next
+                })
               }
-              if (event.key === "Escape") {
-                event.preventDefault()
-                setEditingSessionId(null)
+              className="grid h-9 w-6 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              title={
+                boardSessionsExpanded
+                  ? "收起看板对话"
+                  : `展开看板对话（${boardSessions.length}）`
               }
-            }}
-            className="mx-1 h-8 min-w-0 flex-1 rounded-[8px] border border-sidebar-border bg-[hsl(var(--background))] px-2 text-xs outline-none focus:border-[hsl(var(--ring))]"
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => onSelectSession(project.id, session.session_id)}
-            className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-6 pr-2 text-left"
-          >
-            <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-            <span
-              className={`min-w-0 flex-1 truncate text-xs ${
-                active ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--secondary-foreground))]"
-              }`}
+              aria-label={
+                boardSessionsExpanded
+                  ? "收起看板对话"
+                  : `展开看板对话（${boardSessions.length}）`
+              }
+              aria-expanded={boardSessionsExpanded}
             >
-              {getSessionTitle(session)}
-            </span>
-            {session.board_task_id != null ? (
+              <ChevronRight
+                size={12}
+                className={
+                  boardSessionsExpanded ? "rotate-90 transition-transform" : "transition-transform"
+                }
+              />
+            </button>
+          ) : (
+            // 没有看板对话的行也留出同宽的位置，否则同一层的会话名会错开。
+            <span className="h-9 w-6 shrink-0" aria-hidden="true" />
+          )}
+          {editingSessionId === session.session_id ? (
+            <input
+              // biome-ignore lint/a11y/noAutofocus: inline rename should be immediately editable
+              autoFocus
+              value={sessionTitleDraft}
+              disabled={sessionTitleSaving}
+              onChange={(event) => setSessionTitleDraft(event.target.value)}
+              onBlur={() => setEditingSessionId(null)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  void saveSessionTitle()
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  setEditingSessionId(null)
+                }
+              }}
+              className="mx-1 h-8 min-w-0 flex-1 rounded-[8px] border border-sidebar-border bg-[hsl(var(--background))] px-2 text-xs outline-none focus:border-[hsl(var(--ring))]"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => onSelectSession(project.id, session.session_id)}
+              className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2 text-left"
+            >
+              <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
               <span
-                className="shrink-0 rounded-full border border-border bg-muted px-1 py-0.5 text-[8px] font-medium text-foreground"
-                title={`看板任务 #${session.board_task_id}`}
+                className={`min-w-0 flex-1 truncate text-xs ${
+                  active ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--secondary-foreground))]"
+                }`}
               >
-                #{session.board_task_id}
+                {getSessionTitle(session)}
               </span>
-            ) : null}
-            {session.owner_user_id && session.owner_user_id !== currentUserId
-              ? (() => {
-                  const ownerName =
-                    session.owner_display_name?.trim() || session.owner_username || "他人"
-                  return (
-                    <span
-                      className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-1 py-0.5 text-[8px] text-[hsl(var(--muted-foreground))]"
-                      title={`会话拥有者：${ownerName}`}
-                    >
-                      {Array.from(ownerName).length > 3
-                        ? `${Array.from(ownerName).slice(0, 3).join("")}…`
-                        : ownerName}
-                    </span>
-                  )
-                })()
-              : null}
-          </button>
-        )}
-        <div className="hover-row-actions pr-1">
-          <IconButton
-            icon={Pencil}
-            label="修改对话名称"
-            size="sm"
-            onClick={() => beginRenameSession(project.id, session)}
-          />
-          <IconButton
-            icon={Trash2}
-            label="从项目中移除"
-            size="sm"
-            tone="danger"
-            onClick={() => onRemoveSession(project.id, session.session_id)}
-          />
+              {boardSessions.length > 0 && !boardSessionsExpanded ? (
+                <span
+                  className="shrink-0 rounded-full border border-border bg-muted px-1 py-0.5 text-[8px] font-medium text-[hsl(var(--muted-foreground))]"
+                  title={`这次对话发起了 ${boardSessions.length} 个看板对话`}
+                >
+                  看板 {boardSessions.length}
+                </span>
+              ) : null}
+              {session.board_task_id != null ? (
+                <span
+                  className="shrink-0 rounded-full border border-border bg-muted px-1 py-0.5 text-[8px] font-medium text-foreground"
+                  title={`看板任务 #${session.board_task_id}`}
+                >
+                  #{session.board_task_id}
+                </span>
+              ) : null}
+              {session.owner_user_id && session.owner_user_id !== currentUserId
+                ? (() => {
+                    const ownerName =
+                      session.owner_display_name?.trim() || session.owner_username || "他人"
+                    return (
+                      <span
+                        className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-1 py-0.5 text-[8px] text-[hsl(var(--muted-foreground))]"
+                        title={`会话拥有者：${ownerName}`}
+                      >
+                        {Array.from(ownerName).length > 3
+                          ? `${Array.from(ownerName).slice(0, 3).join("")}…`
+                          : ownerName}
+                      </span>
+                    )
+                  })()
+                : null}
+            </button>
+          )}
+          <div className="hover-row-actions pr-1">
+            <IconButton
+              icon={Pencil}
+              label="修改对话名称"
+              size="sm"
+              onClick={() => beginRenameSession(project.id, session)}
+            />
+            <IconButton
+              icon={Trash2}
+              label="从项目中移除"
+              size="sm"
+              tone="danger"
+              onClick={() => onRemoveSession(project.id, session.session_id)}
+            />
+          </div>
         </div>
+        {boardSessionsExpanded
+          ? boardSessions.map((child) => renderSessionRow(project, child, depth + 1))
+          : null}
       </div>
     )
   }
@@ -771,7 +907,12 @@ export function FactoryWorkspaceSidebar({
                 ) : (
                   visibleProjects.map((project) => {
                     const expanded = !collapsedProjectIds.has(project.id)
-                    const sessions = sessionsByProjectId.get(project.id) ?? []
+                    // 这个悬浮层是收起态的快速跳转入口，只列根对话；看板对话要展开
+                    // 侧栏才看得到，跟展开态的规则保持一致。
+                    const sessions =
+                      sessionTreeByProjectId.get(project.id)?.roots ??
+                      sessionsByProjectId.get(project.id) ??
+                      []
                     return (
                       <div key={project.id} className="mb-1">
                         <div className="flex items-center rounded-[8px] hover:bg-sidebar-item-hover">
@@ -866,12 +1007,28 @@ export function FactoryWorkspaceSidebar({
               ? currentSessionsLoading
               : Boolean(sessionQueries[projectIndex]?.isPending)
             const showAllSessions = showAllSessionProjectIds.has(project.id)
-            const ownSessions = sessions.filter(isOwnSession)
-            const otherSessions = sessions.filter((item) => !isOwnSession(item))
-            // 折叠时仍保留当前选中的他人会话（可能是正在只读查看的会话）
+            // 只铺开根节点：看板对话跟在各自的发起对话下面，由那一行自己控制展开。
+            const tree = sessionTreeByProjectId.get(project.id)
+            const rootSessions = tree?.roots ?? sessions
+            // 按整棵子树判「本人」：任务可能是别人的对话发起、指派给我，我认领后
+            // 那条看板对话归我。只看根节点的话，我自己的对话会跟着别人的根一起被
+            // 折进「其他人会话」，在自己的列表里凭空消失。
+            const isOwnSubtree = (item: SidebarSession): boolean =>
+              isOwnSession(item) ||
+              (tree?.childrenByParent.get(item.session_id) ?? []).some(isOwnSubtree)
+            const ownSessions = rootSessions.filter(isOwnSubtree)
+            const otherSessions = rootSessions.filter((item) => !isOwnSubtree(item))
+            const activeAncestors = new Set(
+              tree && activeSessionId ? factorySessionAncestors(tree, activeSessionId) : [],
+            )
+            // 折叠时仍保留当前选中的他人会话（可能是正在只读查看的会话）；选中的
+            // 是它底下的看板对话时也要留着，否则那条链整个看不见。
             const shownOtherSessions = showAllSessions
               ? otherSessions
-              : otherSessions.filter((item) => item.session_id === activeSessionId)
+              : otherSessions.filter(
+                  (item) =>
+                    item.session_id === activeSessionId || activeAncestors.has(item.session_id),
+                )
             return (
               <div key={project.id}>
                 <div className="hover-row group/project flex items-center rounded-[8px] hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">

@@ -8,7 +8,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from blade_agent.host.agent_board import AgentBoardStore
+from blade_agent.host.agent_board import AgentBoardStore, _schema
+from blade_agent.host.agent_board.models import (
+    AgentBoardTaskRunState,
+    AgentBoardTaskStatus,
+)
 
 
 def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> None:
@@ -322,3 +326,80 @@ def test_workspace_key_migration_backfills_projects_without_runtime_rows(
         (1, '["daemon:desktop-a","/projects/desktop"]'),
         (2, '["sandbox","/projects/sandbox"]'),
     ]
+
+
+def test_board_session_link_backfill_recovers_task_and_origin(
+    tmp_path: Path,
+) -> None:
+    """老库里的看板会话没有这两列，升级时要从任务和运行记录倒推回来。
+
+    任务上只留得住最新一次运行的会话，所以历史会话必须走运行记录那一路；
+    两头都查不到的（被人工接管替换掉的）保持空值，表现和升级前一样。
+    """
+    db_path = tmp_path / "sessions.db"
+    store = AgentBoardStore(db_path)
+    project = store.create(
+        user_id="u1",
+        name="Backfill",
+        description="",
+        workspace_path="/root/backfill",
+        create_mode="blank",
+    )
+    task = store.create_task(
+        project.id,
+        title="做一版",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        origin_session_id="origin-chat",
+    )
+    first = store.create_task_run(task.id, project.id)
+    assert first is not None
+    assert store.claim_task_run(first.id) is not None
+    assert store.bind_task_run_session(first.id, session_id="run-1-session")
+    assert store.mark_task_run_running(first.id) is not None
+    assert store.finish_task_run(
+        first.id, state=AgentBoardTaskRunState.SUCCEEDED
+    )
+    second = store.create_task_run(task.id, project.id, instruction="返工")
+    assert second is not None
+    assert store.claim_task_run(second.id) is not None
+    assert store.bind_task_run_session(second.id, session_id="run-2-session")
+
+    for session_id in ("run-1-session", "run-2-session", "plain-chat"):
+        store.add_session(
+            project_id=project.id,
+            session_id=session_id,
+            session_type=(
+                "coding" if session_id == "plain-chat" else "agent_board_task"
+            ),
+            label=session_id,
+            solution_id="app-dev",
+            biz_role_id="default",
+        )
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE agent_board_session "
+            "SET board_task_id = NULL, board_task_origin_session_id = NULL"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as connection:
+        _schema._backfill_board_session_links(connection)
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in connection.exec_driver_sql(
+                "SELECT session_id, board_task_id, "
+                "board_task_origin_session_id FROM agent_board_session"
+            ).fetchall()
+        }
+
+    # 最新一次运行的会话从任务这头就能查到，历史会话只能靠运行记录
+    assert rows["run-2-session"] == (task.id, "origin-chat")
+    assert rows["run-1-session"] == (task.id, "origin-chat")
+    assert rows["plain-chat"] == (None, None)

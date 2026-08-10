@@ -403,6 +403,12 @@ class AgentBoardSession(Base):
     solution_id = sa.Column(sa.Text, nullable=False, server_default="")
     biz_role_id = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
+    # 这条会话是为哪个看板任务开的、当时是从哪次对话发起的。建链接时写一次就不再
+    # 改：任务上的 session_id 会被返工和接管覆盖，任务上的 origin_session_id 会在
+    # 改派给人时被清空，都不能当作会话身份的来源。没有外键，任务删掉之后这条会话
+    # 的来历也该留着。
+    board_task_id = sa.Column(sa.Integer, nullable=True)
+    board_task_origin_session_id = sa.Column(sa.Text, nullable=True)
 
 
 class AppDevPortLeaseRow(Base):

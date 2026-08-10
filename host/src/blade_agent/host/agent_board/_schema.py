@@ -52,6 +52,27 @@ def ensure_sqlite_legacy_columns(db_path: Path) -> None:
                 "ADD COLUMN run_id INTEGER DEFAULT NULL"
             )
 
+        session_columns = {
+            row[1]
+            for row in conn.exec_driver_sql(
+                "PRAGMA table_info(agent_board_session)"
+            )
+        }
+        session_additions = (
+            ("board_task_id", "INTEGER DEFAULT NULL"),
+            ("board_task_origin_session_id", "TEXT DEFAULT NULL"),
+        )
+        added_session_columns = False
+        for name, definition in session_additions:
+            if name not in session_columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE agent_board_session "
+                    f"ADD COLUMN {name} {definition}"
+                )
+                added_session_columns = True
+        if added_session_columns:
+            _backfill_board_session_links(conn)
+
         project_columns = {
             row[1]
             for row in conn.exec_driver_sql(
@@ -97,6 +118,58 @@ def ensure_sqlite_legacy_columns(db_path: Path) -> None:
             )
         if "service_name" in port_lease_columns:
             _drop_port_lease_service_name(conn)
+
+
+# 老库里的看板会话没有这两列，只能从任务和运行记录倒推一次。任务这头只留得住
+# 最新一次运行的会话，历史会话得靠运行记录；被人工接管替换掉的会话两头都查不到，
+# 保持空值，表现和加这个字段之前一样。
+BOARD_SESSION_BACKFILL_FROM_TASK = """
+UPDATE agent_board_session
+SET board_task_id = (
+        SELECT t.id FROM agent_board_task t
+        WHERE t.session_id = agent_board_session.session_id
+        ORDER BY t.id DESC LIMIT 1
+    ),
+    board_task_origin_session_id = (
+        SELECT t.origin_session_id FROM agent_board_task t
+        WHERE t.session_id = agent_board_session.session_id
+        ORDER BY t.id DESC LIMIT 1
+    )
+WHERE board_task_id IS NULL
+  AND EXISTS (
+        SELECT 1 FROM agent_board_task t
+        WHERE t.session_id = agent_board_session.session_id
+  )
+"""
+
+BOARD_SESSION_BACKFILL_FROM_RUN = """
+UPDATE agent_board_session
+SET board_task_id = (
+        SELECT r.task_id FROM agent_board_task_run r
+        WHERE r.session_id = agent_board_session.session_id
+        ORDER BY r.id DESC LIMIT 1
+    ),
+    board_task_origin_session_id = (
+        SELECT r.origin_session_id FROM agent_board_task_run r
+        WHERE r.session_id = agent_board_session.session_id
+        ORDER BY r.id DESC LIMIT 1
+    )
+WHERE board_task_id IS NULL
+  AND EXISTS (
+        SELECT 1 FROM agent_board_task_run r
+        WHERE r.session_id = agent_board_session.session_id
+  )
+"""
+
+
+def _backfill_board_session_links(conn) -> None:  # noqa: ANN001
+    conn.exec_driver_sql(BOARD_SESSION_BACKFILL_FROM_TASK)
+    has_runs = conn.exec_driver_sql(
+        "SELECT name FROM sqlite_master "
+        "WHERE type='table' AND name='agent_board_task_run'"
+    ).first()
+    if has_runs:
+        conn.exec_driver_sql(BOARD_SESSION_BACKFILL_FROM_RUN)
 
 
 # 服务名在唯一约束里，SQLite 的 DROP COLUMN 删不掉，只能整表重建。名字先迁进

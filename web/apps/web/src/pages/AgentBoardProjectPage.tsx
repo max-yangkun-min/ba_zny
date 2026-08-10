@@ -126,6 +126,7 @@ interface AgentBoardSession {
   created_at: string
   is_headless?: boolean
   board_task_id?: number | null
+  board_task_origin_session_id?: string | null
   owner_user_id?: string | null
   owner_username?: string | null
   owner_display_name?: string | null

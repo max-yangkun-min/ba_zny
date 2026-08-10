@@ -74,6 +74,8 @@ _SESSION_COLUMNS = (
     AgentBoardSessionRow.solution_id,
     AgentBoardSessionRow.biz_role_id,
     AgentBoardSessionRow.created_at,
+    AgentBoardSessionRow.board_task_id,
+    AgentBoardSessionRow.board_task_origin_session_id,
 )
 
 # Project columns but with the per-viewer favorite flag taken from the member
@@ -109,6 +111,8 @@ def _row_to_session(row) -> AgentBoardSession:  # noqa: ANN001
         solution_id=row[5],
         biz_role_id=row[6],
         created_at=row[7],
+        board_task_id=row[8],
+        board_task_origin_session_id=row[9],
     )
 
 
@@ -660,6 +664,8 @@ class AgentBoardStore(
         label: str,
         solution_id: str,
         biz_role_id: str,
+        board_task_id: int | None = None,
+        board_task_origin_session_id: str | None = None,
     ) -> AgentBoardSession:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -673,6 +679,8 @@ class AgentBoardStore(
                     solution_id=solution_id,
                     biz_role_id=biz_role_id,
                     created_at=now,
+                    board_task_id=board_task_id,
+                    board_task_origin_session_id=board_task_origin_session_id,
                 )
                 .returning(*_SESSION_COLUMNS)
             ).first()

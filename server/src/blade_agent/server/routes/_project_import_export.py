@@ -802,27 +802,7 @@ def _import_from_tar(
                 excluded_prefixes=preserved_snapshot_paths,
             )
 
-    # 5. Import board sessions
-    imported_session_count = 0
-    for bs in board_sessions_data:
-        old_sid = bs.get("session_id", "")
-        new_sid = old_session_to_new.get(old_sid)
-        if not new_sid:
-            continue
-        store.add_session(
-            project_id=new_project_id,
-            session_id=new_sid,
-            session_type=bs.get("session_type", ""),
-            label=bs.get("label", ""),
-            solution_id=imported_session_solution_ids.get(old_sid),
-            biz_role_id=bs.get("biz_role_id", ""),
-        )
-        # 导入的会话共用项目文件夹，必须清掉建会话时写入的独立 workspace 路径，
-        # 否则它会盖过项目路径，打开会话看到的是空目录。
-        engine.session_manager.clear_standalone_workspace_path(new_sid)
-        imported_session_count += 1
-
-    # 6. Import tasks (ID remap)
+    # 5. Import tasks (ID remap)
     old_task_to_new: dict[int, int] = {}
     imported_task_count = 0
     for t in tasks_data:
@@ -861,6 +841,42 @@ def _import_from_tar(
         if old_task_id is not None:
             old_task_to_new[old_task_id] = new_task.id
         imported_task_count += 1
+
+    # 6. Import board sessions
+    #
+    # 必须排在任务之后：看板会话链接上记着它属于哪个任务、从哪次对话发起，两个
+    # ID 在导入时都会重编号，得等 old_task_to_new 建好才能改写。这层关系导出后
+    # 无法从别处倒推（运行记录不进归档），这里丢了就永远回不来。
+    imported_session_count = 0
+    for bs in board_sessions_data:
+        old_sid = bs.get("session_id", "")
+        new_sid = old_session_to_new.get(old_sid)
+        if not new_sid:
+            continue
+        old_board_task_id = bs.get("board_task_id")
+        old_origin_sid = bs.get("board_task_origin_session_id")
+        store.add_session(
+            project_id=new_project_id,
+            session_id=new_sid,
+            session_type=bs.get("session_type", ""),
+            label=bs.get("label", ""),
+            solution_id=imported_session_solution_ids.get(old_sid),
+            biz_role_id=bs.get("biz_role_id", ""),
+            board_task_id=(
+                old_task_to_new.get(old_board_task_id)
+                if isinstance(old_board_task_id, int)
+                else None
+            ),
+            board_task_origin_session_id=(
+                old_session_to_new.get(old_origin_sid)
+                if isinstance(old_origin_sid, str) and old_origin_sid
+                else None
+            ),
+        )
+        # 导入的会话共用项目文件夹，必须清掉建会话时写入的独立 workspace 路径，
+        # 否则它会盖过项目路径，打开会话看到的是空目录。
+        engine.session_manager.clear_standalone_workspace_path(new_sid)
+        imported_session_count += 1
 
     # 7. Import task events
     for evt in task_events_data:

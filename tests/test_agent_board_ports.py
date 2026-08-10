@@ -914,3 +914,80 @@ def test_agent_board_project_bootstrap_port_exhaustion_rolls_back_session(
     assert response.json() == {"detail": "端口池已耗尽"}
     assert get_engine().list_sessions(user_id="u1") == []
     assert get_agent_board_store().list_for_user("u1") == []
+
+
+def test_taken_over_human_task_keeps_both_sessions_linked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """接管会换掉任务上的会话指针，被换下来的会话仍要说得出自己属于哪个任务。
+
+    侧栏靠 board_task_origin_session_id 把看板对话挂到发起它的对话下面。这个
+    关系如果从任务反查，接管之后旧会话就查不到了，会变成一条来路不明的根对话。
+    """
+    client = _make_client(tmp_path)
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="Takeover",
+        description="",
+        workspace_path="/root/takeover",
+        create_mode="blank",
+    )
+    task = get_agent_board_store().create_task(
+        project.id,
+        title="人工处理",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="user",
+        assignee_name="user-u1",
+        assignee_user_id="u1",
+        origin_session_id="origin-chat",
+    )
+
+    created_sessions: list[str] = []
+
+    class FakeEngine:
+        session_manager = type(
+            "FakeSessionManager", (), {"index": {}}
+        )()
+
+        def create_session(self, **kwargs: object) -> str:
+            session_id = f"human-session-{len(created_sessions) + 1}"
+            hook = kwargs["pre_workspace_hook"]
+            assert callable(hook)
+            hook(session_id, tmp_path)
+            created_sessions.append(session_id)
+            return session_id
+
+    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(
+        agent_board_routes,
+        "bind_session_runtime_record",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        agent_board_routes,
+        "resolve_bootstrap_model",
+        lambda _user_id: "test-model",
+    )
+
+    start_url = (
+        f"/api/agent-board/projects/{project.id}/board-tasks/{task.id}/start"
+    )
+    assert client.post(start_url, headers=_auth("u1")).status_code == 200
+    assert client.post(start_url, headers=_auth("u1")).status_code == 200
+    assert created_sessions == ["human-session-1", "human-session-2"]
+
+    # 任务只记得最后一次接管的会话
+    latest = get_agent_board_store().get_task(task.id, project.id)
+    assert latest is not None
+    assert latest.session_id == "human-session-2"
+
+    listed = client.get(
+        f"/api/agent-board/projects/{project.id}/sessions",
+        headers=_auth("u1"),
+    )
+    assert listed.status_code == 200
+    links = {item["session_id"]: item for item in listed.json()}
+    for session_id in created_sessions:
+        assert links[session_id]["board_task_id"] == task.id
+        assert links[session_id]["board_task_origin_session_id"] == "origin-chat"

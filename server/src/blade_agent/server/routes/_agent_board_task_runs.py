@@ -271,6 +271,8 @@ async def _dispatch_task_run(run_id: int) -> None:
         label=task.title,
         solution_id=run.solution_id,
         biz_role_id=run.biz_role_id,
+        board_task_id=task.id,
+        board_task_origin_session_id=run.origin_session_id,
     )
     engine.session_manager.clear_standalone_workspace_path(session_id)
     refreshed_task = store.get_task(task.id, project.id)

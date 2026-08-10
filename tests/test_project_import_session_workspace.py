@@ -122,3 +122,111 @@ def test_imported_sessions_use_project_workspace(tmp_path: Path) -> None:
     assert "local/ping" in [
         item.skill_id for item in engine.skill_registry.get_session_skills(skill_root)
     ]
+
+
+def _build_board_hierarchy_archive() -> bytes:
+    """一次导出里包含：发起对话、它派生的看板对话，以及这条对话对应的任务。"""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        _add_json(
+            tar,
+            "export/manifest.json",
+            {
+                "version": 1,
+                "project": {
+                    "name": "带看板的项目",
+                    "description": "",
+                    "workspace_path": "/root/exported-board",
+                    "create_mode": "local",
+                },
+                "workspace_paths": [],
+            },
+        )
+        _add_json(tar, "export/agent_configs.json", [])
+        _add_json(
+            tar,
+            "export/board_sessions.json",
+            [
+                {
+                    "session_id": "old-origin",
+                    "session_type": "conversation",
+                    "label": "梳理借阅流程",
+                    "solution_id": "general_chat",
+                    "biz_role_id": "default",
+                },
+                {
+                    "session_id": "old-board",
+                    "session_type": "agent_board_task",
+                    "label": "看板任务 - 建借阅表",
+                    "solution_id": "general_chat",
+                    "biz_role_id": "default",
+                    "board_task_id": 41,
+                    "board_task_origin_session_id": "old-origin",
+                },
+            ],
+        )
+        _add_json(
+            tar,
+            "export/tasks.json",
+            [
+                {
+                    "id": 41,
+                    "title": "建借阅表",
+                    "description": "",
+                    "status": "not_started",
+                    "assignee_type": "agent",
+                    "assignee_name": "default",
+                    "session_id": "old-board",
+                }
+            ],
+        )
+        _add_json(tar, "export/task_events.json", [])
+        _add_file(tar, "export/project_files/app.txt", "restored\n")
+        for session_id in ("old-origin", "old-board"):
+            _add_file(
+                tar, f"export/sessions/{session_id}/.blade/history.jsonl", ""
+            )
+            _add_file(
+                tar,
+                f"export/sessions/{session_id}"
+                "/.blade/session-skills/.sources.json",
+                "[]",
+            )
+    return buffer.getvalue()
+
+
+def test_import_remaps_board_session_hierarchy(tmp_path: Path) -> None:
+    """导入会重编号会话和任务 ID，看板对话和发起对话的从属关系要跟着改写。
+
+    这层关系导出后无法从别处倒推（运行记录不进归档），导入时丢了就永远回不来，
+    侧栏里那条看板对话会变成一条来路不明的根对话。
+    """
+    client = _make_client(tmp_path)
+
+    response = client.post(
+        "/api/agent-board/projects/import",
+        headers=_auth(),
+        files={
+            "file": (
+                "project.tar.gz",
+                _build_board_hierarchy_archive(),
+                "application/gzip",
+            )
+        },
+        data={"workspace_path": "/root/imported-board"},
+    )
+
+    assert response.status_code == 200, response.text
+    project_id = response.json()["project_id"]
+    store = get_agent_board_store()
+    links = {item.label: item for item in store.list_sessions(project_id)}
+    origin = links["梳理借阅流程"]
+    board = links["看板任务 - 建借阅表"]
+    imported_task = store.list_tasks(project_id)[0]
+
+    # 两个 ID 都换了新的，但从属关系仍然指向导入后的那一份
+    assert board.board_task_origin_session_id == origin.session_id
+    assert board.board_task_id == imported_task.id
+    assert board.board_task_id != 41
+    assert origin.board_task_id is None
+    assert origin.board_task_origin_session_id is None
