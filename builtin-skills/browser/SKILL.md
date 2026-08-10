@@ -291,12 +291,18 @@ chrome click "li:has-text('G1377') >> text=抢票"     # 容器不是 tr 时换�
   - 带 `intercepts pointer events`（"被 … 遮挡"）→ **元素在、但被浮层盖住了**：多半是
     上一步带出的日历/联想/登录浮层还开着。**先清浮层再点**（`press Escape`、点空白、关闭键），
     别换选择器、别跳过（见「核心原则一」的清障）。
-  - 带 `waiting for element to be visible` → 元素隐藏/宽高为 0：现代站点常保留隐藏的旧版
-    结构（如百度新版首页的 `#kw`），选择器"存在"却永远不可操作。一条命令探出**真正可见**的
-    输入框再下手：
+  - 元素一直不可见（几秒内报"在 ...ms 内一直不可见"）→ 元素隐藏/宽高为 0：现代站点常保留
+    隐藏的旧版结构（如百度新版首页的 `#kw`），选择器"存在"却永远不可操作，`click`/`fill`
+    会在 2.5 秒左右自动快速失败而不是死等，报错里已经带好探测命令，照着跑一条就能找到
+    **真正可见**的输入框再下手：
     ```bash
     chrome eval "JSON.stringify([...document.querySelectorAll('input,textarea,button')].filter(e=>{const r=e.getBoundingClientRect();return r.width>40&&r.height>10}).map(e=>({tag:e.tagName,id:e.id,name:e.name,text:(e.value||e.textContent||'').slice(0,20)})))"
     ```
+- 原生日期/时间输入框（`<input type="date/month/week/time/datetime-local">`）→ `fill` 会自动
+  走整体赋值（不再逐字敲，避免"先写错再纠正"），但只认 **ISO 格式**：`date` 用
+  `YYYY-MM-DD`（如 `2026-08-10`），`month` 用 `YYYY-MM`，`time` 用 `HH:MM`，`datetime-local`
+  用 `YYYY-MM-DDTHH:MM`——传其他格式（如 `2026/08/10`）会报 `Malformed value`，看到这个报错
+  换成 ISO 格式重试即可，不是控件坏了。
 - 页面空白 → dev server 可能没起来：`curl -sf http://localhost:<端口>` 先验活。
 - 自定义元素（Web Component / Shadow DOM，如 `<blade-chat>`、SDK 提供的聊天输入框）
   **填不进去** → 几乎都是选择器写错了，不是能力不支持：

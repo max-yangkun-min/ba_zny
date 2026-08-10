@@ -165,6 +165,13 @@ class ChromeError(Exception):
     """命令执行失败（消息面向调用方，stderr 输出）。"""
 
 
+# 快速可见性探测的封顶等待——见 execute_verb 里的 fail_fast_if_not_visible。
+_VISIBILITY_PRECHECK_MS = 2500
+
+# 原生分段输入框：接收数字键盘分段输入，不认字面字符——见 human_type。
+_SEGMENTED_INPUT_TYPES = {"date", "month", "week", "time", "datetime-local"}
+
+
 def _short_error(e: Exception) -> str:
     """压缩 playwright 富错误但保留可操作性线索：只留一行会丢掉
     "waiting for element to be visible" 这类关键提示（元素存在但隐藏时，
@@ -890,6 +897,27 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             return _focus(pages[0])
         raise ChromeError("当前会话没有打开的 tab（先 chrome new <url>）")
 
+    def fail_fast_if_not_visible(page, selector):
+        """click/fill 前的快速可见性探测。选择器命中但元素其实不可见（常见于站点
+        改版后仍保留隐藏的旧版结构，如百度新版首页并存的 display:none 旧 #kw）是
+        一类规律性失败，不值得陪 Playwright 动作的完整 timeout_ms 死等——那只会让
+        每次踩到这类站点都多空等十几秒才报错。这里只做"短时间内等不等得到可见"的
+        探测：等到了就放行，交给后续真正的动作走完整 timeout_ms（不受影响，正常
+        场景零额外等待，因为已经可见的元素 wait_for 立即返回）；等不到就快速失败
+        并给出下一步排查提示，而不是继续用同一个选择器死等。"""
+        wait_ms = min(_VISIBILITY_PRECHECK_MS, timeout_ms)
+        try:
+            page.locator(selector).first.wait_for(state="visible", timeout=wait_ms)
+        except Exception:
+            raise ChromeError(
+                f"选择器 {selector!r} 在 {wait_ms}ms 内一直不可见（元素存在但宽高为 0 / "
+                "display:none 等），常见于页面保留了隐藏的旧版结构。别继续对同一个选择器"
+                "死等或换相近选择器硬猜，先探测真正可见的候选元素，例如：\n"
+                "chrome eval \"JSON.stringify([...document.querySelectorAll('input,textarea,"
+                "button')].filter(e=>{const r=e.getBoundingClientRect();return r.width>40&&"
+                "r.height>10}).map(e=>({tag:e.tagName,id:e.id,name:e.name,type:e.type})))\""
+            ) from None
+
     def show_cursor_at(page, selector):
         """操作前把光点丝滑移到目标元素中心并停顿——playwright 的 fill 零鼠标事件、
         click 是瞬移，镜像面板里看不出"在哪操作"。手动逐帧插值（每帧 ~18ms + CDP RTT，
@@ -923,12 +951,29 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
     def human_type(page, selector, text, clear):
         """像人输入（fill/type 共用）：先点一下聚焦（click 触发点击波纹，用户知道
         "操作到这个框了"）→ 可选清空 → 短文本逐字键入（肉眼可见在打字）。
-        空值/长文本（如代码）直接设值（逐字无意义还慢）；任何异常兜底原生 fill/type。"""
+        空值/长文本（如代码）直接设值（逐字无意义还慢）；任何异常兜底原生 fill/type。
+
+        原生 date/month/week/time/datetime-local 输入框按分段接收数字键盘输入
+        （年/月/日各自一段，输满自动跳下一段），不认字面字符——逐字敲
+        "2026-08-10" 这种 ISO 字符串会把 "-" 之类分隔符当成无意义按键，数字错位
+        塞进错误分段，表现为先写错再纠正。这类控件必须跳过逐字敲击，直接走原生
+        value setter 赋值（loc.fill），不区分 fill/type：分段控件没有"追加"语义，
+        调用方给的就应该是完整 ISO 值。"""
+        fail_fast_if_not_visible(page, selector)  # 挡在 try 外：别被下面的兜底吞掉又死等一次
         try:
             page.click(selector, timeout=timeout_ms)
             loc = page.locator(selector).first
             if clear:
                 loc.fill("", timeout=3000)
+            input_type = ""
+            try:
+                input_type = (loc.get_attribute("type") or "").strip().lower()
+            except Exception:
+                pass
+            if input_type in _SEGMENTED_INPUT_TYPES:
+                if text:
+                    loc.fill(text, timeout=timeout_ms)
+                return
             if 0 < len(text) <= 30:
                 loc.press_sequentially(text, delay=55)
             elif text:
@@ -1181,6 +1226,7 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         pages_before = {id(pg) for pg in ctx.pages}
         before_url, before_fp = _live_url(p), _dom_fingerprint(p)
         _snapshot_silent(p, BEFORE_SHOT)
+        fail_fast_if_not_visible(p, pos[0])
         show_cursor_at(p, pos[0])
         p.click(pos[0], timeout=timeout_ms)
         log("ok")
