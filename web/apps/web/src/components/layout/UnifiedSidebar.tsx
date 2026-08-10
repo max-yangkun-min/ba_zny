@@ -194,22 +194,29 @@ export function UnifiedSidebar({
     const openSearchDialog = () => setSearchDialogOpen(true)
 
     return (
-      <aside className="flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-2 py-3">
-        <Link href="/chat" className="mb-2 grid h-9 w-9 place-items-center" title="Blade AI">
-          <span className="block h-6 w-6 overflow-hidden" aria-hidden="true">
+      <aside className="group/rail flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-2 py-3">
+        {/* 静止显示 Logo，鼠标进入整条细长条（或键盘聚焦到它）时换成展开图标。
+            触发范围取整条侧栏而不是 Logo 本身，省得为了展开还要瞄准那 32 像素。 */}
+        <button
+          type="button"
+          onClick={onToggleMode}
+          className="group/brand relative mb-2 grid h-9 w-9 place-items-center rounded-lg transition-colors hover:bg-sidebar-item-hover"
+          title="展开侧边栏"
+          aria-label="展开侧边栏"
+        >
+          <span
+            className="block h-6 w-6 overflow-hidden transition-opacity group-hover/rail:opacity-0 group-focus-visible/brand:opacity-0"
+            aria-hidden="true"
+          >
             <BrandLogos className="h-6 max-w-none" compact />
           </span>
-        </Link>
+          <PanelLeft
+            size={16}
+            aria-hidden="true"
+            className="absolute text-[hsl(var(--foreground))] opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-visible/brand:opacity-100"
+          />
+        </button>
         <div className="flex w-full flex-col items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onToggleMode}
-            className={railButtonClass}
-            title="展开侧边栏"
-            aria-label="展开侧边栏"
-          >
-            <PanelLeft size={16} aria-hidden="true" />
-          </button>
           <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
             <MessageSquarePlus size={18} aria-hidden="true" />
           </Link>

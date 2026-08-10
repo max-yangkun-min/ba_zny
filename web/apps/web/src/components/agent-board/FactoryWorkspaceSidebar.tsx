@@ -42,6 +42,9 @@ const FACTORY_SIDEBAR_WIDTH_KEY = "factory-sidebar-width"
 const FACTORY_SIDEBAR_DEFAULT_WIDTH = 300
 const FACTORY_SIDEBAR_MIN_WIDTH = 240
 const FACTORY_SIDEBAR_MAX_WIDTH = 480
+const FACTORY_SIDEBAR_COLLAPSED_WIDTH = 68
+/** 拖动把手跨过这个宽度就切换折叠态：往右拖过它展开，往左拖回它以下折起。 */
+const FACTORY_SIDEBAR_TOGGLE_WIDTH = 160
 
 function clampFactorySidebarWidth(width: number) {
   return Math.min(FACTORY_SIDEBAR_MAX_WIDTH, Math.max(FACTORY_SIDEBAR_MIN_WIDTH, width))
@@ -258,7 +261,14 @@ export function FactoryWorkspaceSidebar({
   const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
-  const resizeStartRef = useRef({ pointerX: 0, width: FACTORY_SIDEBAR_DEFAULT_WIDTH })
+  const resizeStartRef = useRef({
+    pointerX: 0,
+    width: FACTORY_SIDEBAR_DEFAULT_WIDTH,
+    expandedWidth: FACTORY_SIDEBAR_DEFAULT_WIDTH,
+  })
+  // 拖动过程中的折叠态。props.collapsed 要等父组件重渲染才更新，
+  // 中间到达的 pointermove 读到的还是旧值，会把侧栏来回 toggle。
+  const draggingCollapsedRef = useRef(collapsed)
 
   function resizeSidebar(width: number, persist = false) {
     const nextWidth = clampFactorySidebarWidth(width)
@@ -266,28 +276,52 @@ export function FactoryWorkspaceSidebar({
     if (persist) saveFactorySidebarWidth(nextWidth)
   }
 
+  function syncCollapsedWhileResizing(width: number) {
+    const nextCollapsed = width < FACTORY_SIDEBAR_TOGGLE_WIDTH
+    if (nextCollapsed === draggingCollapsedRef.current) return
+    draggingCollapsedRef.current = nextCollapsed
+    onToggle()
+  }
+
+  function resizePointerWidth(event: import("react").PointerEvent<HTMLDivElement>) {
+    return resizeStartRef.current.width + event.clientX - resizeStartRef.current.pointerX
+  }
+
   function handleResizePointerDown(event: import("react").PointerEvent<HTMLDivElement>) {
     event.preventDefault()
-    resizeStartRef.current = { pointerX: event.clientX, width: sidebarWidth }
+    draggingCollapsedRef.current = collapsed
+    resizeStartRef.current = {
+      pointerX: event.clientX,
+      width: collapsed ? FACTORY_SIDEBAR_COLLAPSED_WIDTH : sidebarWidth,
+      expandedWidth: sidebarWidth,
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
     setSidebarResizing(true)
   }
 
   function handleResizePointerMove(event: import("react").PointerEvent<HTMLDivElement>) {
     if (!sidebarResizing) return
-    resizeSidebar(resizeStartRef.current.width + event.clientX - resizeStartRef.current.pointerX)
+    const width = resizePointerWidth(event)
+    syncCollapsedWhileResizing(width)
+    if (!draggingCollapsedRef.current) resizeSidebar(width)
   }
 
   function finishSidebarResize(event: import("react").PointerEvent<HTMLDivElement>) {
     if (!sidebarResizing) return
-    const finalWidth = clampFactorySidebarWidth(
-      resizeStartRef.current.width + event.clientX - resizeStartRef.current.pointerX,
-    )
+    const width = resizePointerWidth(event)
+    syncCollapsedWhileResizing(width)
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    setSidebarWidth(finalWidth)
     setSidebarResizing(false)
+    // 收回折叠态时把展开宽度还原成拖动前的值：跨过阈值之前的那几帧
+    // 已经把它一路钳到了下限 240，不还原的话下次展开就丢了用户调好的宽度。
+    if (draggingCollapsedRef.current) {
+      setSidebarWidth(resizeStartRef.current.expandedWidth)
+      return
+    }
+    const finalWidth = clampFactorySidebarWidth(width)
+    setSidebarWidth(finalWidth)
     saveFactorySidebarWidth(finalWidth)
   }
   const [pinnedOnly, setPinnedOnly] = useState(false)
@@ -698,28 +732,43 @@ export function FactoryWorkspaceSidebar({
 
   return (
     <aside
-      className={`relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground ${
+      className={`group/rail relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground ${
         sidebarResizing ? "select-none transition-none" : "transition-[width] duration-200"
       }`}
-      style={{ width: isMobile ? "100%" : collapsed ? 68 : sidebarWidth }}
+      style={{
+        width: isMobile ? "100%" : collapsed ? FACTORY_SIDEBAR_COLLAPSED_WIDTH : sidebarWidth,
+      }}
     >
-      {!collapsed && !isMobile ? (
+      {/* 折叠态也保留把手，这样细长条能直接拖开，不用先找到展开按钮 */}
+      {!isMobile ? (
         <hr
-          aria-label="调整软件工厂侧栏宽度"
+          aria-label={collapsed ? "拖动展开软件工厂侧栏" : "调整软件工厂侧栏宽度"}
           aria-orientation="vertical"
-          aria-valuemin={FACTORY_SIDEBAR_MIN_WIDTH}
+          aria-valuemin={FACTORY_SIDEBAR_COLLAPSED_WIDTH}
           aria-valuemax={FACTORY_SIDEBAR_MAX_WIDTH}
-          aria-valuenow={Math.round(sidebarWidth)}
+          aria-valuenow={Math.round(collapsed ? FACTORY_SIDEBAR_COLLAPSED_WIDTH : sidebarWidth)}
           tabIndex={0}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
           onPointerUp={finishSidebarResize}
           onPointerCancel={finishSidebarResize}
-          onDoubleClick={() => resizeSidebar(FACTORY_SIDEBAR_DEFAULT_WIDTH, true)}
+          onDoubleClick={() => {
+            if (collapsed) onToggle()
+            resizeSidebar(FACTORY_SIDEBAR_DEFAULT_WIDTH, true)
+          }}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
             event.preventDefault()
-            resizeSidebar(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16), true)
+            const growing = event.key === "ArrowRight"
+            if (collapsed) {
+              if (growing) onToggle()
+              return
+            }
+            if (!growing && sidebarWidth <= FACTORY_SIDEBAR_MIN_WIDTH) {
+              onToggle()
+              return
+            }
+            resizeSidebar(sidebarWidth + (growing ? 16 : -16), true)
           }}
           className={`absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] touch-none border-0 bg-transparent outline-none after:absolute after:left-1/2 after:top-0 after:h-full after:w-[3px] after:-translate-x-1/2 after:content-[''] ${
             sidebarResizing
@@ -727,7 +776,7 @@ export function FactoryWorkspaceSidebar({
               : "after:bg-transparent hover:after:bg-[hsl(var(--ring)/0.6)] focus-visible:after:bg-[hsl(var(--ring)/0.6)]"
           }`}
           style={{ cursor: "ew-resize" }}
-          title="拖动调整侧栏宽度，双击恢复默认"
+          title={collapsed ? "拖动展开侧栏" : "拖动调整侧栏宽度，双击恢复默认"}
         />
       ) : null}
       <div
@@ -736,7 +785,9 @@ export function FactoryWorkspaceSidebar({
         }`}
       >
         {/* 折叠时这个位置只放得下一个控件，所以让它一物两用：静止显示 Logo，
-            悬停或键盘聚焦时换成折叠图标，点击即展开。展开态恢复成"回首页"。 */}
+            鼠标进入整条细长条（或键盘聚焦到它）时换成折叠图标，点击即展开。
+            触发范围取整条侧栏而不是 Logo 本身，省得为了展开还要瞄准那 32 像素。
+            展开态恢复成"回首页"。 */}
         <button
           type="button"
           onClick={() => (collapsed ? onToggle() : navigate("/projects"))}
@@ -751,7 +802,7 @@ export function FactoryWorkspaceSidebar({
             alt=""
             className={`block h-8 w-8 shrink-0 object-contain grayscale ${
               collapsed
-                ? "transition-opacity group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0"
+                ? "transition-opacity group-hover/rail:opacity-0 group-focus-visible/brand:opacity-0"
                 : ""
             }`}
           />
@@ -759,7 +810,7 @@ export function FactoryWorkspaceSidebar({
             <PanelLeft
               size={16}
               aria-hidden="true"
-              className="absolute text-[hsl(var(--foreground))] opacity-0 transition-opacity group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100"
+              className="absolute text-[hsl(var(--foreground))] opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-visible/brand:opacity-100"
             />
           ) : (
             <span className="flex min-w-0 flex-col items-start">
