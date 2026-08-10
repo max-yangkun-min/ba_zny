@@ -18,6 +18,7 @@ import yaml
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
+from blade_agent.core.runtime.loop import parse_tool_arguments
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
@@ -454,6 +455,12 @@ async def generate_conversation_followup(
             "不要复述过程、清单、多个方案、注意事项或待决策项。"
             "如果助手原回答已经足够短且直接，recaption 传空字符串。"
             "suggestions 必须恰好三条，彼此不同，并且每条都能直接作为用户的下一条请求。"
+            "如果这一轮的工作确实已经交付完成，而且它是一段有分量的多步骤工作"
+            "（例如做出了一个软件、走完了一个完整的业务流程），"
+            "就把其中一条换成把这次做法沉淀成技能、下次直接复用的请求，"
+            "并写清这次具体做的是什么，例如「把刚才做考勤统计工具的流程存成技能」；"
+            "总数仍然是三条。工作还在进行中、卡住了、在等用户决定，"
+            "或者这一轮只是一问一答、单次查询时，不要提沉淀技能。"
             "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"
             f"{title_instruction}"
         ),
@@ -498,32 +505,37 @@ async def generate_conversation_followup(
         )
         return {}
 
-    tool_calls = response.get("tool_calls")
-    if not isinstance(tool_calls, list):
-        tool_calls = []
-    arguments = ""
-    for tool_call in tool_calls:
-        function = tool_call.get("function") if isinstance(tool_call, dict) else None
-        if (
-            isinstance(function, dict)
-            and function.get("name") == _POST_CHAT_FOLLOWUP_TOOL_NAME
-        ):
-            arguments = str(function.get("arguments") or "")
+    raw_tool_calls = response.get("tool_calls")
+    functions = [
+        tool_call["function"]
+        for tool_call in (raw_tool_calls if isinstance(raw_tool_calls, list) else [])
+        if isinstance(tool_call, dict) and isinstance(tool_call.get("function"), dict)
+    ]
+    arguments: Any = None
+    for function in functions:
+        if function.get("name") == _POST_CHAT_FOLLOWUP_TOOL_NAME:
+            arguments = function.get("arguments")
             break
-    if not arguments:
+    if arguments is None and len(functions) == 1:
+        # Only one tool was offered, so a single call is that call even when the
+        # model renamed it (prefixes and case changes are common).
+        arguments = functions[0].get("arguments")
+    if arguments is None:
+        # Some models answer in prose instead of calling the tool; the JSON is
+        # often still in there.
+        arguments = extract_message_text(response.get("content") or "")
+    submitted = parse_tool_arguments(
+        arguments,
+        tool_name=_POST_CHAT_FOLLOWUP_TOOL_NAME,
+    )
+    if not submitted:
+        # None means unparsable; an empty object means the model submitted nothing.
         logger.warning(
-            "conversation follow-up omitted the submit tool "
+            "conversation follow-up returned no usable payload "
             "(session_id=%s, model=%s)",
             trace_session_id or "unknown",
             config.model or "unknown",
         )
-        return {}
-    try:
-        submitted = json.loads(arguments)
-    except json.JSONDecodeError:
-        logger.warning("conversation follow-up returned invalid tool arguments")
-        return {}
-    if not isinstance(submitted, dict):
         return {}
 
     result: dict[str, Any] = {}
@@ -538,20 +550,18 @@ async def generate_conversation_followup(
         if isinstance(raw_recaption, str)
         else ""
     )
+    # Follow-ups are throwaway UI hints: keep whatever survives cleaning instead
+    # of dropping the whole set (and the recaption with it) over one bad item.
     raw_suggestions = submitted.get("suggestions")
-    suggestions = (
-        [" ".join(value.split())[:120].strip() for value in raw_suggestions]
-        if isinstance(raw_suggestions, list)
-        and len(raw_suggestions) == 3
-        and all(isinstance(value, str) for value in raw_suggestions)
-        else []
-    )
-    if (
-        len(suggestions) == 3
-        and all(suggestions)
-        and len(set(suggestions)) == len(suggestions)
-    ):
-        result["suggestions"] = suggestions
+    suggestions: list[str] = []
+    for value in raw_suggestions if isinstance(raw_suggestions, list) else []:
+        if not isinstance(value, str):
+            continue
+        text = " ".join(value.split())[:120].strip()
+        if text and text not in suggestions:
+            suggestions.append(text)
+    if suggestions:
+        result["suggestions"] = suggestions[:3]
     return result
 
 

@@ -261,6 +261,20 @@ def _parse_arguments(raw_arguments: Any, *, tool_name: str) -> dict[str, Any] | 
     )
 
 
+def parse_tool_arguments(
+    raw_arguments: Any,
+    *,
+    tool_name: str,
+) -> dict[str, Any] | None:
+    """Best-effort parse of LLM tool-call arguments, for callers outside the loop.
+
+    Same tolerance as the agent loop (markdown fences, wrapping prose, tail
+    truncation); returns None instead of a ToolResult when nothing usable is left.
+    """
+    parsed = _parse_arguments(raw_arguments, tool_name=tool_name)
+    return parsed if isinstance(parsed, dict) else None
+
+
 def _tool_argument_error_text(result: ToolResult) -> str:
     try:
         parsed = json.loads(result.output)

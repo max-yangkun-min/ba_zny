@@ -593,6 +593,32 @@ export function sourceLoopFor(
   return { loop_name: loopId, description }
 }
 
+/**
+ * Shared by the streaming and history channels — both must decide "is this
+ * follow-up showable" identically. Returns null when there is nothing to show.
+ */
+export function normalizePostChatFollowup(
+  data: Record<string, unknown>,
+  assistantEntryId: string,
+): { assistant_entry_id: string; recaption: string; suggestions: string[] } | null {
+  const raw = data.suggestions
+  const suggestions: string[] = []
+  if (Array.isArray(raw)) {
+    for (const value of raw) {
+      if (typeof value !== "string") continue
+      const text = value.trim()
+      if (text && !suggestions.includes(text)) suggestions.push(text)
+    }
+  }
+  const recaption = String(data.recaption ?? "")
+  if (suggestions.length === 0 && !recaption) return null
+  return {
+    assistant_entry_id: assistantEntryId,
+    recaption,
+    suggestions: suggestions.slice(0, 3),
+  }
+}
+
 export function normalizeChildPause(
   pausePayload: Record<string, unknown>,
 ): {

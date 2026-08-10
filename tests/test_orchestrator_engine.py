@@ -934,7 +934,7 @@ async def test_followup_missing_tool_is_ignored_without_title_fallback(
         )
 
     assert result == {}
-    assert "conversation follow-up omitted the submit tool" in caplog.text
+    assert "conversation follow-up returned no usable payload" in caplog.text
     assert "session-title-empty" in caplog.text
     assert "empty-model" in caplog.text
 

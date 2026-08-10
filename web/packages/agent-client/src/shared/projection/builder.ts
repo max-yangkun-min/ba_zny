@@ -12,6 +12,7 @@ import {
   buildSystemNotificationTurn,
   type ChildPauseInfo,
   normalizeChildPause,
+  normalizePostChatFollowup,
   setToolCallStatus,
   sourceLoopFor,
   upsertToolCall,
@@ -469,17 +470,7 @@ export class ClientProjectionBuilder {
       return null
     }
 
-    const suggestions = payload.suggestions
-    const postChatFollowup =
-      Array.isArray(suggestions) &&
-      suggestions.length === 3 &&
-      suggestions.every((value) => typeof value === "string")
-        ? {
-            assistant_entry_id: assistantEntryId,
-            recaption: String(payload.recaption ?? ""),
-            suggestions,
-          }
-        : null
+    const postChatFollowup = normalizePostChatFollowup(payload, assistantEntryId)
     if (!postChatFollowup) return null
     const turn: FollowupTurn = {
       ...latest,

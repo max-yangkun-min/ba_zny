@@ -9,6 +9,7 @@ import {
   applyChildPauseToParent,
   buildCompactionTurn,
   buildSystemNotificationTurn,
+  normalizePostChatFollowup,
   setToolCallStatus,
 } from "./helpers"
 
@@ -54,19 +55,12 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     const id = String(entry.id ?? `history-${sequence + 1}`)
     if (kind === "post_chat_followup" && isRecord(entry.data)) {
       const assistantEntryId = String(entry.data.assistant_entry_id ?? "")
-      const suggestions = entry.data.suggestions
       if (
         latestRootMessage?.role === "assistant" &&
-        latestRootMessage.turn_id === assistantEntryId &&
-        Array.isArray(suggestions) &&
-        suggestions.length === 3 &&
-        suggestions.every((value) => typeof value === "string")
+        latestRootMessage.turn_id === assistantEntryId
       ) {
-        latestRootMessage.post_chat_followup = {
-          assistant_entry_id: assistantEntryId,
-          recaption: String(entry.data.recaption ?? ""),
-          suggestions,
-        }
+        const followup = normalizePostChatFollowup(entry.data, assistantEntryId)
+        if (followup) latestRootMessage.post_chat_followup = followup
       }
       continue
     }

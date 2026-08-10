@@ -1035,8 +1035,12 @@ class Engine(
         ):
             title_updated = generated_title
 
-        suggestions = result.get("suggestions")
-        valid_followup = isinstance(suggestions, list) and len(suggestions) == 3
+        raw_suggestions = result.get("suggestions")
+        suggestions = list(raw_suggestions) if isinstance(raw_suggestions, list) else []
+        recaption = str(result.get("recaption") or "")
+        # The recaption stands on its own — don't drop it just because the
+        # suggestions came back empty.
+        valid_followup = bool(suggestions or recaption)
         entries = history_store.entries()
         latest_user_id, latest_assistant_id = _latest_root_exchange_ids(entries)
         user_entry_id = str(pending.get("user_entry_id") or "")
@@ -1046,12 +1050,18 @@ class Engine(
             and latest_user_id == user_entry_id
             and latest_assistant_id == assistant_entry_id
         )
+        if valid_followup and not followup_is_current:
+            logger.debug(
+                "dropping stale post-chat follow-up (session_id=%s, assistant_entry_id=%s)",
+                session_id,
+                assistant_entry_id,
+            )
         event_data: dict[str, Any] = {}
         if followup_is_current:
             event_data.update(
                 assistant_entry_id=assistant_entry_id,
-                recaption=str(result.get("recaption") or ""),
-                suggestions=list(suggestions),
+                recaption=recaption,
+                suggestions=suggestions,
             )
         if title_updated:
             event_data["auto_title_generated"] = True
