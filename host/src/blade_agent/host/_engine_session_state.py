@@ -522,14 +522,25 @@ class EngineSessionStateMixin:
             )
         generation = builtin_solution_skill_generation(solution, biz_role_id)
         if read_builtin_solution_generation(skill_root) == generation:
-            validate_session_solution_skills(
-                target_root=skill_root,
-                solution=solution,
-                biz_role_id=biz_role_id,
-            )
-            with contextlib.suppress(Exception):
-                self._skill_registry.invalidate_session_skills(skill_root)
-            return
+            # generation 相同不代表快照就是完整的：改了 role.yaml 的 local_skills
+            # 却没有 bump version 时,旧会话的快照会缺技能目录。这时重新同步一次即可
+            # 补齐,不要判定为损坏——同步只覆盖 Solution 管辖的路径,重跑是安全的。
+            try:
+                validate_session_solution_skills(
+                    target_root=skill_root,
+                    solution=solution,
+                    biz_role_id=biz_role_id,
+                )
+            except SolutionLoadError:
+                logger.warning(
+                    "built-in Solution Skill snapshot is incomplete at the same "
+                    "generation for session %s; re-syncing",
+                    session_id,
+                )
+            else:
+                with contextlib.suppress(Exception):
+                    self._skill_registry.invalidate_session_skills(skill_root)
+                return
 
         previous_managed = read_session_solution_managed_skills(skill_root)
         preserved_symlinks = preserved_session_skill_symlinks(

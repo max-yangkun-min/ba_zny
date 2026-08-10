@@ -1359,9 +1359,10 @@ def test_builtin_solution_generation_skips_copy_in_new_engine_process_model(
     assert invalidated == [skill_root]
 
 
-def test_builtin_solution_same_generation_only_validates_integrity(
+def test_builtin_solution_same_generation_repairs_incomplete_snapshot(
     tmp_path: Path,
 ) -> None:
+    """改了 local_skills 却没 bump version 时,旧会话的快照要能自己补齐。"""
     engine = _make_engine(tmp_path)
     session_id = engine.create_session(
         "generate",
@@ -1375,10 +1376,9 @@ def test_builtin_solution_same_generation_only_validates_integrity(
     required_skill.unlink()
     engine._session_local_solutions.pop(session_id, None)
 
-    with pytest.raises(CorruptedSessionError, match="技能快照已损坏"):
-        engine.get_session_solution(session_id)
+    assert engine.get_session_solution(session_id) is not None
 
-    assert not required_skill.exists()
+    assert required_skill.is_file()
 
 
 @pytest.mark.asyncio

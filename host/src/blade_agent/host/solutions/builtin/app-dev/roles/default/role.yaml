@@ -1,6 +1,6 @@
 id: default
 name: 应用开发助手
-version: 0.2.0
+version: 0.3.0
 description: 帮助用户开发、启动和调试 Web 应用
 layout_type: default
 initial_mode: executing

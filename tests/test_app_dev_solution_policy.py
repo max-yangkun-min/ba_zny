@@ -23,7 +23,10 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
         (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
     )
 
-    assert solution["version"] == role["version"] == "0.2.0"
+    assert solution["version"] == "0.2.0"
+    # 改下面这份 local_skills 时必须同时 bump role 的 version:内置方案靠
+    # solution/role 版本号判断会话快照要不要重新同步,版本没变的旧会话拿不到新技能。
+    assert role["version"] == "0.3.0"
     assert role["local_skills"] == [
         "start-app",
         "project-management",
