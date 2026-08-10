@@ -300,7 +300,8 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		ewma      float64              // deliveryMs 的指数滑动平均（自适应控制信号）
 		level     = autoStart          // 当前档位（仅 auto 模式移动）
 		closed    bool
-		frameW    = 1280 // 最近一帧/视口 CSS 宽高（流帧 metadata 缺失时补帧头用）
+		closedCh  = make(chan struct{}) // 关闭时 close，供阻塞在共享带宽限速里的发帧 goroutine 提前退出
+		frameW    = 1280                // 最近一帧/视口 CSS 宽高（流帧 metadata 缺失时补帧头用）
 		frameH    = 800
 		copyReqID int // 复制选区的 Runtime.evaluate 请求 id；读取循环据此匹配回包(0=无在途)
 		// 视口自愈：CDP device metrics 覆盖是「最后写入者赢」，chrome-cli 截图等外部会话会把本会话
@@ -560,6 +561,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		closed = true
+		close(closedCh)
 		cond.Broadcast()
 		mu.Unlock()
 		_ = front.WriteControl(websocket.CloseMessage,
@@ -670,11 +672,43 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			if derr != nil {
 				continue // 解码失败：未占用信用，跳过
 			}
+
+			// 发送前按全局带宽预算限速（见 bandwidth.go）：多路观看连接共用一个进程级
+			// 令牌桶，压住持续高吞吐的同时不影响短时突发。等待期间 CDP 会继续往
+			// pending 塞更新的帧——等完之后如果 pending 已经换了新帧，改发这一帧，
+			// 不然限速会把等待开始前那帧的旧内容送到前端，绕开了 latest-only 丢帧
+			// 本该保证的“永远发最新”。只在这里换一次、不为换过去的帧重新排队限
+			// 速，避免帧源持续快于限速时永远发不出东西。
+			// closedCh 用于连接在等待期间被关闭（重连/切 target/卸载）时提前放弃：
+			// 不然这条已经没人看的连接还会占着共享带宽预算，拖慢其它还在看的连接。
+			//
+			// waitStart 在等待开始前取——限速造成的延迟对用户是真实存在的，自适应
+			// 画质环路（下面 deliveryMs 的计算基准）要能感知到，不然限速在背后压
+			// 着帧率，环路却只看限速之后的网络往返，会误判链路健康甚至继续升档，
+			// 帧越大限速等得越久，形成越升档越卡的恶性循环。
+			waitStart := nowMs()
+			if !frameBandwidth.consume(len(raw), closedCh) {
+				return // 已关闭，这一帧放弃发送，不占用信用
+			}
 			mu.Lock()
+			if pending != nil {
+				p = pending
+				pending = nil
+				mu.Unlock()
+				newRaw, derr := base64.StdEncoding.DecodeString(p.b64)
+				if derr != nil {
+					continue // 解码失败：未占用信用，跳过（已扣的旧帧预算不追回，可忽略）
+				}
+				// 换发的帧大小跟已扣款的那帧不一定一样——按差额补扣/退回，账本
+				// 才能对上 writeBin 真正写出去的字节数，长期吞吐不会跑偏。
+				frameBandwidth.adjust(len(newRaw) - len(raw))
+				raw = newRaw
+				mu.Lock()
+			}
 			credits--
 			seq++
 			s := seq
-			sentAt[s] = nowMs()
+			sentAt[s] = waitStart
 			mu.Unlock()
 
 			if writeBin(buildFrame(raw, p.w, p.h, s)) != nil {

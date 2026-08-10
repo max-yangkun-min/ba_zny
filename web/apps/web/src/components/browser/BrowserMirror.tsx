@@ -120,12 +120,15 @@ function mergeTabs(prev: TabInfo[], incoming: TabInfo[]): TabInfo[] {
   return out
 }
 
-// 标签平铺成一行，超出部分靠横向滚动；单个标签有上下限宽度，标题长了截断。
+// 标签等宽平分可用空间（对齐主流浏览器行为：标签数少时撑满整行、一起变宽；
+// 撑到上限后多出的空间才留白；标签数多到连最小宽度都塞不下再靠横向滚动兜底）。
+// flexBasis 用 0 而不是 auto——否则标题长的标签会在“分配多余空间”时抢到更多
+// 宽度，标题短的反而更窄，跟真实浏览器里“新开的标签一律等宽”对不上。
 const tabBtn = (active: boolean): React.CSSProperties => ({
   display: "flex",
   alignItems: "center",
   gap: 6,
-  flex: "0 1 auto",
+  flex: "1 1 0",
   minWidth: 72,
   maxWidth: 180,
   height: 28,
