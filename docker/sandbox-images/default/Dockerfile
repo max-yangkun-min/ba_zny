@@ -360,6 +360,22 @@ RUN set -e; \
         > /usr/local/share/licenses/pocketbase-sdk/LICENSE.md; \
     chmod -R a+rX "$sdk_dir" /usr/local/share/licenses/pocketbase-sdk
 
+# 网页字体：交付环境断网，应用不能引在线字体，而镜像里那些系统中文字体只服务于
+# matplotlib / LibreOffice / 截图这类服务端渲染——它们不会随网页发到最终用户的浏览器。
+# 所以另外备一份子集化的 woff2，智能体按 MANIFEST.md 挑一套拷进项目，随应用一起打包。
+# 清单和气质说明都在 webfonts.json，改字体只改那个文件。
+COPY docker/sandbox-images/default/webfonts.json \
+     docker/sandbox-images/default/build_webfonts.py \
+     /tmp/webfonts/
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    pip install --no-cache-dir "fonttools[woff]"; \
+    python3 /tmp/webfonts/build_webfonts.py /tmp/webfonts/webfonts.json /opt/blade/fonts; \
+    rm -rf /tmp/webfonts; \
+    chmod -R a+rX /opt/blade/fonts; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: webfonts $(date -Is) elapsed=$((step_end - step_start))s"
+
 WORKDIR /root
 
 CMD ["sleep", "infinity"]

@@ -1,0 +1,262 @@
+{
+  "_comment": [
+    "沙盒自带的网页字体清单。这是唯一真源：/opt/blade/fonts 下的 woff2、每个家族的",
+    "font-face.css、以及智能体挑字体时读的 MANIFEST.md，全部由 build_webfonts.py 从这里生成。",
+    "",
+    "改字体只改这个文件。加一个家族就加一条 families 记录；",
+    "url 必须钉死版本或 commit（Google Fonts 的 main 分支是滚动的，钉 main 会让 sha256 校验",
+    "在上游更新时突然失败），sha256 是下载物本身的校验和（压缩包就是压缩包的）。",
+    "",
+    "personality / use_for / avoid 不是装饰。智能体就是靠这三段决定用哪个字体的，",
+    "写得含糊它就会一直挑第一个——那正是要避免的默认脸。"
+  ],
+  "charsets": {
+    "full": "GB2312 全部 6763 个汉字，加拉丁字母、数字和常用中西文标点符号",
+    "display": "GB2312 一级字库 3755 个常用汉字，加拉丁字母、数字和常用中西文标点符号",
+    "latin": "拉丁字母、数字和常用西文标点符号（不含汉字）"
+  },
+  "license_file": {
+    "_comment": "SIL OFL 1.1 全文，各家族通用（差别只在版权行，那行从字体文件里读）。每个家族目录都会写一份。",
+    "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/notosanssc/OFL.txt",
+    "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+  },
+  "families": [
+    {
+      "id": "noto-sans-sc",
+      "name": "思源黑体",
+      "family": "Noto Sans SC",
+      "role": "正文黑体",
+      "charset": "full",
+      "personality": "中性、克制、没有脾气，屏幕上的安全底线。数字天然等宽，金额和数量列不用额外设置就能对齐。",
+      "use_for": "任何正文、表单、列表、说明文字；财务和业务报表里的数字列。",
+      "avoid": "别让整页只有它——那正是一眼就能认出的默认样子。它负责正文，标题交给别的字体。",
+      "pairs_with": "DM Sans、IBM Plex Sans",
+      "faces": [
+        {
+          "file": "noto-sans-sc.woff2",
+          "weight": "100 900",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+          "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da"
+        }
+      ]
+    },
+    {
+      "id": "noto-serif-sc",
+      "name": "思源宋体",
+      "family": "Noto Serif SC",
+      "role": "衬线标题",
+      "charset": "full",
+      "personality": "书面、正式、有权威感。横细竖粗、笔画有起收，读起来像印刷品而不是屏幕界面。",
+      "use_for": "制度、合同、公文、报告的标题和引文；需要让人感到「这份东西是严肃的」的场合。",
+      "avoid": "小字号正文——屏幕上衬线细节会糊成一团。轻快活泼的产品也不适合。",
+      "pairs_with": "Instrument Serif、Fraunces",
+      "faces": [
+        {
+          "file": "noto-serif-sc.woff2",
+          "weight": "100 900",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
+          "sha256": "050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9"
+        }
+      ]
+    },
+    {
+      "id": "lxgw-wenkai-gb",
+      "name": "霞鹜文楷 GB",
+      "family": "LXGW WenKai GB",
+      "role": "人文楷体",
+      "charset": "full",
+      "personality": "手写楷体，温和、有人味、不官腔。长文读下来比黑体舒服，也更像「有人在跟你说话」。",
+      "use_for": "知识库、学习材料、内部手册、面向员工的说明；希望人愿意读完的长文。",
+      "avoid": "数据密集的表格和看板——楷体笔画在小字号会糊。它也没有真正的粗体，强调只能靠 Medium(500)、字号和颜色。",
+      "pairs_with": "Fraunces、Instrument Serif",
+      "faces": [
+        {
+          "file": "lxgw-wenkai-gb-regular.woff2",
+          "weight": "400",
+          "style": "normal",
+          "url": "https://github.com/lxgw/LxgwWenKaiGB/releases/download/v1.522/LXGWWenKaiGB-Regular.ttf",
+          "sha256": "295568c131648062107543aa159c97dd49564be791136c2abf74cad83eba3f7f"
+        },
+        {
+          "file": "lxgw-wenkai-gb-medium.woff2",
+          "weight": "500",
+          "style": "normal",
+          "url": "https://github.com/lxgw/LxgwWenKaiGB/releases/download/v1.522/LXGWWenKaiGB-Medium.ttf",
+          "sha256": "b885c51ec0d3f325974013801dfcefda1a9ba0bf385c607cf5f2582dafa2e5ab"
+        }
+      ]
+    },
+    {
+      "id": "smiley-sans",
+      "name": "得意黑",
+      "family": "Smiley Sans",
+      "role": "展示标题",
+      "charset": "display",
+      "personality": "紧凑、倾斜、有速度感，非常抢眼。一页里放一处就够，它就是那个让人记住的东西。",
+      "use_for": "大标题、封面、关键数字。整页只有一件事要被记住时用它。",
+      "avoid": "正文。它只有一个字重，而且只收了常用 3755 字——排正文时生僻字会掉回系统字体，一眼看得出来。",
+      "pairs_with": "Space Grotesk",
+      "faces": [
+        {
+          "file": "smiley-sans-oblique.woff2",
+          "weight": "400",
+          "style": "normal",
+          "url": "https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip",
+          "sha256": "299c0be6c960ae37361762eca76f7d0cd516615435bb96c0d4b98a1e70178a07",
+          "member": "SmileySans-Oblique.ttf"
+        }
+      ]
+    },
+    {
+      "id": "glow-sans-sc",
+      "name": "未来荧黑",
+      "family": "Glow Sans SC",
+      "role": "现代黑体",
+      "charset": "full",
+      "personality": "几何、利落、略带科技感，比思源黑体更有态度，但不到抢戏的程度。",
+      "use_for": "数据看板、监控大屏、偏工具感的产品；标题和正文都撑得住。",
+      "avoid": "需要亲和力和温度的场景——它偏冷。",
+      "pairs_with": "Space Grotesk、IBM Plex Sans",
+      "faces": [
+        {
+          "file": "glow-sans-sc-regular.woff2",
+          "weight": "400",
+          "style": "normal",
+          "url": "https://github.com/welai/glow-sans/releases/download/v0.93/GlowSansSC-Normal-v0.93.zip",
+          "sha256": "aa2e1fdb20337113a1d2670b695bfee83910eefa2e48f51c704e5f4a9f8ec9f1",
+          "member": "GlowSansSC-Normal-Regular.otf"
+        },
+        {
+          "file": "glow-sans-sc-bold.woff2",
+          "weight": "700",
+          "style": "normal",
+          "url": "https://github.com/welai/glow-sans/releases/download/v0.93/GlowSansSC-Normal-v0.93.zip",
+          "sha256": "aa2e1fdb20337113a1d2670b695bfee83910eefa2e48f51c704e5f4a9f8ec9f1",
+          "member": "GlowSansSC-Normal-Bold.otf"
+        }
+      ]
+    },
+    {
+      "id": "dm-sans",
+      "name": "DM Sans",
+      "family": "DM Sans",
+      "role": "西文无衬线",
+      "charset": "latin",
+      "personality": "几何、圆润、中性偏友好。配思源黑体几乎不会出错，是最省心的西文搭配。",
+      "use_for": "中西混排里的英文、数字、单位；界面通用西文。",
+      "avoid": "想要强烈个性时——它足够好，但不会让人记住。",
+      "pairs_with": "思源黑体",
+      "faces": [
+        {
+          "file": "dm-sans.woff2",
+          "weight": "100 1000",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/dmsans/DMSans%5Bopsz,wght%5D.ttf",
+          "sha256": "8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d"
+        }
+      ]
+    },
+    {
+      "id": "space-grotesk",
+      "name": "Space Grotesk",
+      "family": "Space Grotesk",
+      "role": "西文无衬线",
+      "charset": "latin",
+      "personality": "几何骨架里带点小怪癖，字母形状不太守规矩，有工程和科技的味道。",
+      "use_for": "工具类产品、数据看板的西文和数字；想让界面显得不那么规矩时。",
+      "avoid": "正式公文和法律文本——它不够严肃。",
+      "pairs_with": "得意黑、未来荧黑",
+      "faces": [
+        {
+          "file": "space-grotesk.woff2",
+          "weight": "300 700",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf",
+          "sha256": "acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72"
+        }
+      ]
+    },
+    {
+      "id": "instrument-serif",
+      "name": "Instrument Serif",
+      "family": "Instrument Serif",
+      "role": "西文衬线",
+      "charset": "latin",
+      "personality": "高对比衬线，笔画粗细反差大，放大了很有编辑和杂志感。",
+      "use_for": "大字号西文标题、引言、封面数字。",
+      "avoid": "小字号和正文——细笔画在屏幕上会消失。只有 Regular 一个字重。",
+      "pairs_with": "思源宋体、霞鹜文楷",
+      "faces": [
+        {
+          "file": "instrument-serif.woff2",
+          "weight": "400",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/instrumentserif/InstrumentSerif-Regular.ttf",
+          "sha256": "498efd461f6ddfcb7a111bf9a565709d2085d48201d501ead960d93e84ffbb88"
+        }
+      ]
+    },
+    {
+      "id": "fraunces",
+      "name": "Fraunces",
+      "family": "Fraunces",
+      "role": "西文衬线",
+      "charset": "latin",
+      "personality": "复古的软衬线，可变轴能从优雅一路调到古怪（wght / opsz / SOFT / WONK 四个轴）。想让页面有手作和品牌感时最好用。",
+      "use_for": "有个性的品牌页、封面标题；配楷体做人文气质的长文标题。",
+      "avoid": "后台系统和数据界面——它太有主张了。",
+      "pairs_with": "霞鹜文楷、思源宋体",
+      "faces": [
+        {
+          "file": "fraunces.woff2",
+          "weight": "100 900",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/fraunces/Fraunces%5BSOFT,WONK,opsz,wght%5D.ttf",
+          "sha256": "177ff6c0f14e5550a3c624247cd1189611d4eb65d000b14944c63d967958abbb"
+        }
+      ]
+    },
+    {
+      "id": "ibm-plex-sans",
+      "name": "IBM Plex Sans",
+      "family": "IBM Plex Sans",
+      "role": "西文无衬线",
+      "charset": "latin",
+      "personality": "理性、清楚、有企业软件的秩序感，长时间看不累。",
+      "use_for": "后台系统、管理界面、需要大量阅读的西文。",
+      "avoid": "消费类和营销页面——它偏严肃。",
+      "pairs_with": "思源黑体、未来荧黑",
+      "faces": [
+        {
+          "file": "ibm-plex-sans.woff2",
+          "weight": "100 700",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/ibmplexsans/IBMPlexSans%5Bwdth,wght%5D.ttf",
+          "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"
+        }
+      ]
+    },
+    {
+      "id": "ibm-plex-mono",
+      "name": "IBM Plex Mono",
+      "family": "IBM Plex Mono",
+      "role": "西文等宽",
+      "charset": "latin",
+      "personality": "等宽，每个字符占同样宽度，天生适合需要逐列对齐的内容。",
+      "use_for": "代码、单据号、时间戳、需要严格左右对齐的编号列。中文正文用思源黑体，这些字段单独指定它。",
+      "avoid": "中文——它没有汉字，中文会回退到别的字体，混排时行高和字宽会突然变化。",
+      "pairs_with": "思源黑体、未来荧黑",
+      "faces": [
+        {
+          "file": "ibm-plex-mono.woff2",
+          "weight": "400",
+          "style": "normal",
+          "url": "https://raw.githubusercontent.com/google/fonts/2d85e20401920891efb7cd6272d6339685df2820/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
+          "sha256": "6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46"
+        }
+      ]
+    }
+  ]
+}

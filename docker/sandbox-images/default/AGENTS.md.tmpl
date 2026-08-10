@@ -26,7 +26,8 @@
 - **AI / NLP**：tiktoken, chromadb, faiss-cpu, jieba, edge-tts
 - **MCP / API 转 CLI**：`mcp2cli`——把 MCP server / OpenAPI / GraphQL 端点直接当命令行调用（用法见 mcp2cli 技能）
 - **本地 LangChain Tool 转 CLI**：`langchain2cli`——直接列举和调用可信 Python 文件导出的 LangChain Tool；先运行 `langchain2cli <tools.py> --list` 发现工具，再用 `langchain2cli <tools.py> <tool_name> --args '<JSON>'` 调用
-- **字体**：中文（思源 / 文泉驿）+ 西文（DejaVu / MS core）已装齐；matplotlib 已默认配置 CJK 字体，直接用 `plt.title("中文标题")` / `plt.xlabel("中文")` 可正常出图，生成图像前不要重置 `font.family` / `font.sans-serif` 到 DejaVu-only
+- **字体（出图与文档）**：中文（思源 / 文泉驿）+ 西文（DejaVu / MS core）已装齐；matplotlib 已默认配置 CJK 字体，直接用 `plt.title("中文标题")` / `plt.xlabel("中文")` 可正常出图，生成图像前不要重置 `font.family` / `font.sans-serif` 到 DejaVu-only
+- **网页字体**：`/opt/blade/fonts` 备了中文 5 套 + 西文 6 套子集化 woff2，先读 `/opt/blade/fonts/MANIFEST.md` 挑，再把家族目录整个拷进项目、随应用一起打包。上面那些系统字体只服务于出图和文档转换，**不会随网页发到最终用户的浏览器**——网页里写 `font-family: "Noto Sans CJK SC"` 在用户机器上会悄悄回退成别的字体；交付环境断网，也不能引在线字体或 CDN
 
 精确版本或上面未列出的包：
 - /opt/blade/sandbox-meta/apt-packages.txt
