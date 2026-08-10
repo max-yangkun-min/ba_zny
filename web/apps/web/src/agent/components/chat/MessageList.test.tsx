@@ -7,6 +7,7 @@ import {
   createContext,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
 } from "react"
 import type { ReactNode } from "react"
@@ -55,33 +56,46 @@ vi.mock("@tanstack/react-virtual", () => ({
     count: number
     estimateSize: (index: number) => number
     getScrollElement: () => HTMLElement | null
-  }) => ({
-    getVirtualItems: () =>
-      virtualState.indexes
-        .filter((index) => index < options.count)
-        .map((index) => ({
-          key: index,
-          index,
-          start: index * options.estimateSize(index),
-          end: (index + 1) * options.estimateSize(index),
-          size: options.estimateSize(index),
-          lane: 0,
-        })),
-    getTotalSize: () =>
-      Array.from({ length: options.count }, (_, index) => options.estimateSize(index)).reduce(
-        (total, size) => total + size,
-        0,
-      ),
-    scrollToIndex: (...args: Parameters<typeof virtualState.scrollToIndex>) => {
-      if (!virtualState.requireScrollElement || options.getScrollElement()) {
-        virtualState.scrollToIndex(...args)
-      }
-    },
-    getOffsetForIndex: (index: number, align = "start" as const) =>
-      virtualState.getOffsetForIndex(index, align) ??
-      ([index * options.estimateSize(index), align] as const),
-    measureElement: virtualState.measureElement,
-  }),
+  }) => {
+    const optionsRef = useRef(options)
+    optionsRef.current = options
+    return useMemo(() => ({
+      getVirtualItems: () => {
+        const current = optionsRef.current
+        return virtualState.indexes
+          .filter((index) => index < current.count)
+          .map((index) => ({
+            key: index,
+            index,
+            start: index * current.estimateSize(index),
+            end: (index + 1) * current.estimateSize(index),
+            size: current.estimateSize(index),
+            lane: 0,
+          }))
+      },
+      getTotalSize: () => {
+        const current = optionsRef.current
+        return Array.from(
+          { length: current.count },
+          (_, index) => current.estimateSize(index),
+        ).reduce((total, size) => total + size, 0)
+      },
+      scrollToIndex: (...args: Parameters<typeof virtualState.scrollToIndex>) => {
+        const current = optionsRef.current
+        if (!virtualState.requireScrollElement || current.getScrollElement()) {
+          virtualState.scrollToIndex(...args)
+        }
+      },
+      getOffsetForIndex: (index: number, align = "start") => {
+        const current = optionsRef.current
+        return (
+          virtualState.getOffsetForIndex(index, align) ??
+          ([index * current.estimateSize(index), align] as const)
+        )
+      },
+      measureElement: (...args: unknown[]) => virtualState.measureElement(...args),
+    }), [])
+  },
 }))
 
 vi.mock("use-stick-to-bottom", () => {
@@ -175,7 +189,15 @@ class FakeIntersectionObserver implements IntersectionObserver {
 }
 
 class FakeResizeObserver implements ResizeObserver {
+  static instances: FakeResizeObserver[] = []
+
   readonly observed = new Set<Element>()
+  private readonly callback: ResizeObserverCallback
+
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback
+    FakeResizeObserver.instances.push(this)
+  }
 
   observe(target: Element) {
     this.observed.add(target)
@@ -187,6 +209,13 @@ class FakeResizeObserver implements ResizeObserver {
 
   disconnect() {
     this.observed.clear()
+  }
+
+  trigger(targets: Element[]) {
+    this.callback(
+      targets.map((target) => ({ target }) as ResizeObserverEntry),
+      this,
+    )
   }
 }
 
@@ -277,6 +306,7 @@ beforeEach(() => {
   virtualState.measureElement.mockReset()
   virtualState.requireScrollElement = false
   FakeIntersectionObserver.instances = []
+  FakeResizeObserver.instances = []
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
   vi.stubGlobal("ResizeObserver", FakeResizeObserver)
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
@@ -470,6 +500,11 @@ describe("MessageList active turn observer", () => {
     const view = renderMessageList(completeTurns(10))
     mountedRoots.push(view)
     act(() => vi.runAllTimers())
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 1000 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 5000 })
     const observer = FakeIntersectionObserver.instances.at(-1)
     const turn1 = view.container.querySelector("[data-turn-id='chat-turn-1']") as HTMLElement
     const turn2 = view.container.querySelector("[data-turn-id='chat-turn-2']") as HTMLElement
@@ -485,9 +520,6 @@ describe("MessageList active turn observer", () => {
     positions.set("chat-turn-1", rect(80, 1180))
     positions.set("chat-turn-2", rect(620, 1320))
     act(() => {
-      const scrollContainer = view.container.querySelector(
-        "[data-test-scroll-container='true']",
-      ) as HTMLElement
       scrollContainer.dispatchEvent(new Event("scroll"))
       vi.runAllTimers()
     })
@@ -502,6 +534,75 @@ describe("MessageList active turn observer", () => {
     act(() => vi.runAllTimers())
     expect(observer?.observed.has(turn1)).toBe(false)
     expect(observer?.observed.has(turn2)).toBe(true)
+  })
+
+  it("流式思考字数增长时不重复测量整段历史", () => {
+    virtualState.indexes = [0, 1, 2, 3]
+    const sessionId = "message-list-thinking-measure"
+    const initialMessages = completeTurns(10)
+    initialMessages[initialMessages.length - 1] = message("assistant", "assistant-10", {
+      reasoning: "正在分析",
+      status: "streaming",
+    })
+    act(() => useChatStore.getState().setStreaming(sessionId, true))
+    const measureSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(rect(0, 100))
+
+    const view = renderMessageList(initialMessages, { sessionId })
+    mountedRoots.push(view)
+    act(() => vi.runAllTimers())
+    measureSpy.mockClear()
+
+    const nextMessages = [...initialMessages]
+    nextMessages[nextMessages.length - 1] = {
+      ...nextMessages[nextMessages.length - 1],
+      reasoning: "正在分析中",
+    }
+    view.render(nextMessages, { sessionId })
+    // React 对虚拟行 ref 的正常重绑发生在同步 render 内；这里关心的是字数变化后
+    // 是否又额外安排了全局位置测量和尾部 spacer 测量。
+    measureSpy.mockClear()
+    act(() => vi.runAllTimers())
+
+    expect(measureSpy).not.toHaveBeenCalled()
+  })
+
+  it("首段思考出现和行高度真实变化时维护尾部空白", () => {
+    const sessionId = "message-list-thinking-resize"
+    const initialMessages = [
+      message("user", "local-user-thinking"),
+      message("assistant", "assistant-thinking", { status: "streaming" }),
+    ]
+    act(() => useChatStore.getState().setStreaming(sessionId, true))
+    const measureSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(rect(0, 100))
+
+    const view = renderMessageList(initialMessages, { sessionId, newUserMessageKey: 1 })
+    mountedRoots.push(view)
+    act(() => vi.runAllTimers())
+
+    const nextMessages = [...initialMessages]
+    nextMessages[1] = { ...nextMessages[1], reasoning: "开始分析" }
+    view.render(nextMessages, { sessionId, newUserMessageKey: 1 })
+    measureSpy.mockClear()
+    act(() => vi.runAllTimers())
+    expect(measureSpy).toHaveBeenCalled()
+
+    const row = view.container.querySelector("[data-block-id]") as HTMLElement
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    const resizeObserver = FakeResizeObserver.instances.at(-1)
+    expect(resizeObserver?.observed.has(row)).toBe(true)
+
+    measureSpy.mockClear()
+    act(() => {
+      resizeObserver?.trigger([row])
+      vi.runAllTimers()
+    })
+    expect(measureSpy.mock.contexts).toContain(spacer)
   })
 })
 

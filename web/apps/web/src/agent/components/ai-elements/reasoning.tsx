@@ -123,8 +123,10 @@ export type ReasoningTriggerProps = ComponentProps<
   wordCount: number
 }
 
+const wordCountFormatter = new Intl.NumberFormat("zh-CN")
+
 function formatWordCount(value: number) {
-  return new Intl.NumberFormat("zh-CN").format(value)
+  return wordCountFormatter.format(value)
 }
 
 export const ReasoningTrigger = memo(
@@ -155,7 +157,9 @@ export const ReasoningTrigger = memo(
               ) : (
                 <span>{status}</span>
               )}
-              <span className="text-[hsl(var(--muted-foreground))]/70">· {detail}</span>
+              <span className="whitespace-nowrap tabular-nums text-[hsl(var(--muted-foreground))]/70">
+                · {detail}
+              </span>
             </span>
             <ChevronDownIcon
               className={cn(

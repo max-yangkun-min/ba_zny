@@ -73,7 +73,7 @@ function getMessageMeasureSignature(message: ChatMessage) {
   return [
     message.entry_id ?? message.timestamp ?? message.role,
     message.status ?? "",
-    message.reasoning?.length ?? 0,
+    message.reasoning ? 1 : 0,
     message.tool_calls?.length ?? 0,
     message.blocks?.length ?? 0,
     contentSize,
@@ -248,6 +248,7 @@ export function MessageList({
       ) ?? null,
     [lastTurnId, renderBlocks],
   )
+  const stickyTurnAnchorId = stickyTurn?.anchorId ?? null
   const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
   const shouldAnchorEntry = Boolean(scrollEntryId)
   const hasMessages = messages.length > 0
@@ -499,6 +500,7 @@ export function MessageList({
     }
   }, [scrollEntryId])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event，React 要求不放进依赖数组。
   const getTurnElementRef = useCallback(
     (turnId: string) => {
       const existing = turnRefCallbacksRef.current.get(turnId)
@@ -524,30 +526,8 @@ export function MessageList({
       turnRefCallbacksRef.current.set(turnId, callback)
       return callback
     },
-    [scheduleMeasure],
+    [],
   )
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event，尺寸变化时只触发一次合并测量。
-  useEffect(() => {
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement
-        const persistentId = element.dataset.blockId
-        if (!persistentId) continue
-        measuredSizeByKeyRef.current.set(
-          persistentId,
-          element.getBoundingClientRect().height,
-        )
-      }
-      scheduleMeasure()
-    })
-    rowResizeObserverRef.current = observer
-    for (const element of measuredRowElementsRef.current.values()) observer.observe(element)
-    return () => {
-      observer.disconnect()
-      if (rowResizeObserverRef.current === observer) rowResizeObserverRef.current = null
-    }
-  }, [])
 
   const getMeasuredRowRef = useCallback(
     (block: RenderBlock, globalBlockIndex: number, isVirtual: boolean) => {
@@ -588,7 +568,8 @@ export function MessageList({
   )
 
   // StickyStatusBar 位于虚拟前缀之前，虚拟定位必须计入它的真实偏移。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurn 会改变前缀的实际顶部偏移。
+  // 思考增量只改变不换行的字数标签，不改变列表高度；不能让每个 delta 都重测整段历史。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurnAnchorId 会改变前缀的实际顶部偏移。
   useLayoutEffect(() => {
     const prefix = virtualPrefixRef.current
     const scrollContainer = scrollContainerElement
@@ -603,7 +584,7 @@ export function MessageList({
     setVirtualScrollMargin((current) =>
       Math.abs(current - nextMargin) > 0.5 ? nextMargin : current,
     )
-  }, [layoutSignature, scrollContainerElement, stablePrefixEnd, stickyTurn])
+  }, [layoutSignature, scrollContainerElement, stablePrefixEnd, stickyTurnAnchorId])
 
   const restoreBoundaryAnchor = useEffectEvent(
     (anchor: NonNullable<typeof boundaryAnchorRef.current>) => {
@@ -631,6 +612,7 @@ export function MessageList({
   )
 
   // 边界移动前保存逻辑锚点，移动后用同一持久 block 恢复阅读位置。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restoreBoundaryAnchor 是 Effect Event，React 要求不放进依赖数组。
   useLayoutEffect(() => {
     const previousStablePrefixEnd = previousStablePrefixEndRef.current
     // 新发言的滚动动画每帧都会重新定位，此时恢复旧锚点只会把画面拽回去。
@@ -644,12 +626,12 @@ export function MessageList({
     }
     previousStablePrefixEndRef.current = stablePrefixEnd
     boundaryAnchorRef.current = captureBoundaryAnchor()
-  }, [captureBoundaryAnchor, restoreBoundaryAnchor, stablePrefixEnd])
+  }, [captureBoundaryAnchor, stablePrefixEnd])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: lastTurnId and layoutSignature are intentional triggers to re-measure
   useEffect(() => {
     scheduleMeasure()
-  }, [lastTurnId, layoutSignature, scheduleMeasure])
+  }, [lastTurnId, layoutSignature])
 
   const stopNewTurnScrollAnimation = useCallback(() => {
     if (newTurnAnimationFrameRef.current != null) {
@@ -722,6 +704,43 @@ export function MessageList({
     }
     return { container, targetScrollTop }
   })
+
+  const scheduleNewTurnSpacerUpdate = useEffectEvent(() => {
+    const anchorId = observedLatestUserAnchorRef.current
+    if (!newTurnPinActiveRef.current) return
+    if (appliedNewUserMessageKeyRef.current <= 0 || !anchorId) return
+    if (newTurnSpacerFrameRef.current != null) {
+      window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
+    }
+    newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
+      newTurnSpacerFrameRef.current = null
+      updateNewTurnSpacer(anchorId)
+    })
+  })
+
+  // 行内容真正换行或展开时才维护高度；折叠态的逐字增量不会触发 ResizeObserver。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 和 scheduleNewTurnSpacerUpdate 都是 Effect Event。
+  useEffect(() => {
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement
+        const persistentId = element.dataset.blockId
+        if (!persistentId) continue
+        measuredSizeByKeyRef.current.set(
+          persistentId,
+          element.getBoundingClientRect().height,
+        )
+      }
+      scheduleMeasure()
+      scheduleNewTurnSpacerUpdate()
+    })
+    rowResizeObserverRef.current = observer
+    for (const element of measuredRowElementsRef.current.values()) observer.observe(element)
+    return () => {
+      observer.disconnect()
+      if (rowResizeObserverRef.current === observer) rowResizeObserverRef.current = null
+    }
+  }, [])
 
   // 自己驱动滚动而不用原生 smooth：回复流式渲染时布局一直在变，
   // 每帧要重新测目标位置，原生动画会停在过时的位置上。
@@ -959,6 +978,7 @@ export function MessageList({
 
   // 这里不能带 cleanup：重渲染会在滚动帧执行前把它取消掉，新发言就永远停在原地。
   // 待执行的帧统一由 cancelPendingNewTurnScroll 在下一次发言和卸载时清理。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: placeLatestUserAtTop 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (effectiveNewUserMessageKey <= 0) {
       observedLatestUserAnchorRef.current = latestUserAnchorId
@@ -987,30 +1007,21 @@ export function MessageList({
     cancelPendingNewTurnScroll,
     effectiveNewUserMessageKey,
     latestUserAnchorId,
-    placeLatestUserAtTop,
   ])
 
   // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature intentionally triggers spacer re-measurement
+  // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 是唯一触发条件；scheduleNewTurnSpacerUpdate 是 Effect Event。
   useEffect(() => {
-    const anchorId = observedLatestUserAnchorRef.current
-    if (!newTurnPinActiveRef.current) return
-    if (appliedNewUserMessageKeyRef.current <= 0 || !anchorId) return
-    if (newTurnSpacerFrameRef.current != null) {
-      window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
-    }
-    newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
-      newTurnSpacerFrameRef.current = null
-      updateNewTurnSpacer(anchorId)
-    })
+    scheduleNewTurnSpacerUpdate()
     return () => {
       if (newTurnSpacerFrameRef.current != null) {
         window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
         newTurnSpacerFrameRef.current = null
       }
     }
-  }, [layoutSignature, updateNewTurnSpacer])
+  }, [layoutSignature])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!scrollToStartKey || !hasMessages) return
     const applyKey = scrollToStartKey
@@ -1040,8 +1051,7 @@ export function MessageList({
         startScrollTimeoutRef.current = null
       }
     }
-  }, [hasMessages, scrollToSessionStart, scrollToStartKey])
-
+  }, [hasMessages, scrollToStartKey])
 
   const scrollToEntry = useEffectEvent((entryId: string) => {
     const root = containerRef.current
@@ -1094,6 +1104,7 @@ export function MessageList({
     [scrollEntryId],
   )
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToEntry 和 scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!scrollEntryId || !hasMessages) return
     const entryId = scrollEntryId
@@ -1150,12 +1161,11 @@ export function MessageList({
     hasMessages,
     scrollContainerElement,
     scrollEntryId,
-    scrollToEntry,
-    scrollToSessionStart,
     stablePrefixEnd,
     virtualizer,
   ])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: animateScrollToTurn 是 Effect Event，React 要求不放进依赖数组。
   const handleSelectTurn = useCallback((turnId: string) => {
     const turnBlockIndex = turnIdToBlockIndex.get(turnId)
     if (turnBlockIndex === undefined) return
@@ -1201,7 +1211,6 @@ export function MessageList({
     }
     animateScrollToTurn(container, targetBlockIndex, targetElementId, estimatedTarget)
   }, [
-    animateScrollToTurn,
     entryIdToBlockIndex,
     renderBlocks,
     stablePrefixEnd,
