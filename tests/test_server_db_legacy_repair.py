@@ -25,7 +25,7 @@ def _reset_db_cache() -> None:
     db_module.dispose_all()
 
 
-def test_userdb_repairs_missing_avatar_and_plaintext_columns(tmp_path: Path) -> None:
+def test_userdb_repairs_missing_avatar_plaintext_and_managed_columns(tmp_path: Path) -> None:
     _reset_db_cache()
     db_path = tmp_path / "old-auth.db"
     conn = sqlite3.connect(str(db_path))
@@ -43,7 +43,8 @@ def test_userdb_repairs_missing_avatar_and_plaintext_columns(tmp_path: Path) -> 
 
     from blade_agent.server.auth import UserDB
 
-    udb = UserDB(db_path)  # 老库缺 users.avatar_url / user_api_keys.plaintext，构造时应自动补齐
+    # 老库缺 users.avatar_url / user_api_keys.plaintext / managed，构造时应自动补齐。
+    udb = UserDB(db_path)
     user = udb.create_oauth_user("alice", "https://example.com/a.png")
     assert user.avatar_url == "https://example.com/a.png"
 
@@ -52,6 +53,7 @@ def test_userdb_repairs_missing_avatar_and_plaintext_columns(tmp_path: Path) -> 
     aks = ApiKeyStore(db_path)
     rec, plaintext = aks.create_with_plaintext(user.id, "k1", "sk-blade-v3-" + "y" * 40)
     assert rec.plaintext == plaintext  # plaintext 列可读写，未缺列报错
+    assert rec.managed is False
     _reset_db_cache()
 
 

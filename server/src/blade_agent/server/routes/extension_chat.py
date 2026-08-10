@@ -15,7 +15,7 @@ from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
-    get_registry_pat_for_user,
+    get_registry_pat_for_user_async,
     get_socketio_server,
     validate_model_selection,
 )
@@ -159,7 +159,13 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             update_session_model(session_id, model_override)
 
     sio = get_socketio_server()
-    registry_token = get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    registry_token = (
+        await get_registry_pat_for_user_async(
+            auth.user_id,
+            bearer_token=auth.token,
+        )
+        or auth.token
+    )
     # 续答不再前置运行协议（那是首条任务用的现场约束）；这里发送的是用户对挂起问题的回答。
     runtime_message = message
     if (

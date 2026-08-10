@@ -15,7 +15,7 @@ from blade_auth_client import AuthConfig, CasdoorClaims
 from blade_auth_client.pat import PersonalAccessTokenManager
 import blade_auth_client.pat as pat_module
 from blade_agent.server import deps
-from blade_agent.server.api_keys import KEY_V3_PREFIX
+from blade_agent.server.api_keys import AUTO_CREATED_KEY_NAME, KEY_V3_PREFIX
 from blade_agent.server.app import create_app
 from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.auth_setup import get_auth
@@ -139,13 +139,12 @@ def test_list_api_keys_ensures_pat_in_real_mode(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(auth.config.oauth, "mock", False)
     captured: dict[str, str] = {}
 
-    def fake_issue(*, bearer_token: str, name: str):
+    def fake_get_default(*, bearer_token: str):
         captured["bearer_token"] = bearer_token
-        captured["name"] = name
         token = f"{KEY_V3_PREFIX}{'b' * 32}"
         return token, {"token": token}
 
-    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
+    monkeypatch.setattr(deps, "_get_blade_oauth_default_pat", fake_get_default)
     headers = _casdoor_auth("real-list-user")
 
     resp = client.get("/api/user/api-keys/", headers=headers)
@@ -157,7 +156,6 @@ def test_list_api_keys_ensures_pat_in_real_mode(tmp_path: Path, monkeypatch) -> 
     assert body[0]["plaintext"] == f"{KEY_V3_PREFIX}{'b' * 32}"
     assert captured == {
         "bearer_token": headers["Authorization"].removeprefix("Bearer "),
-        "name": "会话内部令牌",
     }
 
 
@@ -409,17 +407,16 @@ def test_blade_cli_env_uses_blade_oauth_issuer_in_real_mode(
     monkeypatch.setattr(auth.config.oauth, "mock", False)
     captured: dict[str, str] = {}
 
-    def fake_issue(*, bearer_token: str, name: str):
+    def fake_get_default(*, bearer_token: str):
         captured["bearer_token"] = bearer_token
-        captured["name"] = name
         return f"{KEY_V3_PREFIX}{'b' * 32}", {"token": f"{KEY_V3_PREFIX}{'b' * 32}"}
 
-    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
+    monkeypatch.setattr(deps, "_get_blade_oauth_default_pat", fake_get_default)
 
     env = deps.compose_blade_cli_env("u-real", bearer_token="browser-access-token")
 
     assert env["BLADE_API_TOKEN"] == f"{KEY_V3_PREFIX}{'b' * 32}"
-    assert captured == {"bearer_token": "browser-access-token", "name": "会话内部令牌"}
+    assert captured == {"bearer_token": "browser-access-token"}
 
 
 def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
@@ -458,7 +455,7 @@ def test_registry_pat_is_persisted_for_session_llm_tasks(
     user_db = deps.get_user_db()
     user_db.create_oauth_user("user-1", user_id="user-1")
     token = f"{KEY_V3_PREFIX}{'c' * 32}"
-    monkeypatch.setattr(deps, "_mint_session_pat", lambda *_args, **_kwargs: token)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: token)
 
     resolved = deps.get_registry_pat_for_user("user-1", bearer_token="browser-token")
 
@@ -466,24 +463,105 @@ def test_registry_pat_is_persisted_for_session_llm_tasks(
     assert deps.get_api_key_store().first_active_v3_plaintext("user-1") == token
 
 
-def test_concurrent_registry_pat_requests_mint_one_persisted_key(
+def test_authenticated_request_replaces_stale_runtime_pat_for_background_tasks(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     _make_client(tmp_path)
     user_db = deps.get_user_db()
     user_db.create_oauth_user("user-1", user_id="user-1")
-    mint_count = 0
-    mint_count_lock = threading.Lock()
+    store = deps.get_api_key_store()
+    stale = f"{KEY_V3_PREFIX}{'a' * 32}"
+    fresh = f"{KEY_V3_PREFIX}{'b' * 32}"
+    store.sync_runtime_pat("user-1", stale)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: fresh)
+    # 新启动的 runner 上 monotonic 可能小于同步 TTL；没有时间戳不能被当成刚同步。
+    monkeypatch.setattr(deps.time, "monotonic", lambda: 60.0)
 
-    def mint(*_args, **_kwargs):
-        nonlocal mint_count
-        with mint_count_lock:
-            mint_count += 1
-            sequence = mint_count
+    assert (
+        deps.get_registry_pat_for_user("user-1", bearer_token="current-login-token")
+        == fresh
+    )
+    assert deps.get_registry_pat_for_user("user-1") == fresh
+    assert store.lookup_by_plaintext(stale) is None
+    assert not store.is_revoked_plaintext(stale)
+
+    monkeypatch.setattr(deps.time, "monotonic", lambda: 361.0)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: None)
+    assert (
+        deps.get_registry_pat_for_user("user-1", bearer_token="current-login-token")
+        == fresh
+    )
+
+
+def test_runtime_pat_sync_does_not_treat_editable_name_as_managed(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    store = deps.get_api_key_store()
+    manual = f"{KEY_V3_PREFIX}{'a' * 32}"
+    runtime = f"{KEY_V3_PREFIX}{'b' * 32}"
+    manual_record, _ = store.create_with_plaintext(
+        "user-1",
+        AUTO_CREATED_KEY_NAME,
+        manual,
+    )
+
+    assert store.sync_runtime_pat("user-1", runtime)
+
+    preserved = store.lookup_by_plaintext(manual)
+    assert preserved is not None
+    assert preserved.id == manual_record.id
+    assert preserved.managed is False
+    assert store.first_active_v3_plaintext("user-1") == runtime
+
+
+def test_managed_runtime_pat_cannot_be_renamed_or_revoked(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("placeholder", user_id="managed-sub")
+    user = user_db.ensure_casdoor_user("managed-sub", "managed-user")
+    store = deps.get_api_key_store()
+    runtime = f"{KEY_V3_PREFIX}{'b' * 32}"
+    store.sync_runtime_pat(user.id, runtime)
+    record = store.lookup_by_plaintext(runtime)
+    assert record is not None
+
+    renamed = client.patch(
+        f"/api/user/api-keys/{record.id}",
+        headers=_casdoor_auth("managed-sub"),
+        json={"name": "changed"},
+    )
+    revoked = client.delete(
+        f"/api/user/api-keys/{record.id}",
+        headers=_casdoor_auth("managed-sub"),
+    )
+
+    assert renamed.status_code == 409
+    assert renamed.json()["detail"] == "系统管理的访问令牌不能重命名"
+    assert revoked.status_code == 409
+    assert revoked.json()["detail"] == "系统管理的访问令牌不能删除"
+    assert store.lookup_by_plaintext(runtime) is not None
+
+
+def test_concurrent_registry_pat_requests_fetch_one_persisted_key(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    fetch_count = 0
+    fetch_count_lock = threading.Lock()
+
+    def fetch(*_args, **_kwargs):
+        nonlocal fetch_count
+        with fetch_count_lock:
+            fetch_count += 1
+            sequence = fetch_count
         return f"{KEY_V3_PREFIX}{sequence:032d}"
 
-    monkeypatch.setattr(deps, "_mint_session_pat", mint)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", fetch)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
         tokens = list(
             executor.map(
@@ -495,7 +573,7 @@ def test_concurrent_registry_pat_requests_mint_one_persisted_key(
             )
         )
 
-    assert mint_count == 1
+    assert fetch_count == 1
     assert len(set(tokens)) == 1
     assert deps.get_api_key_store().active_count("user-1") == 1
 
@@ -507,18 +585,18 @@ def test_automatic_pat_creation_paths_share_user_lock(
     _make_client(tmp_path)
     user_db = deps.get_user_db()
     user_db.create_oauth_user("user-1", user_id="user-1")
-    mint_count = 0
-    mint_count_lock = threading.Lock()
+    fetch_count = 0
+    fetch_count_lock = threading.Lock()
 
-    def mint(*_args, **_kwargs):
-        nonlocal mint_count
-        with mint_count_lock:
-            mint_count += 1
-            sequence = mint_count
+    def fetch(*_args, **_kwargs):
+        nonlocal fetch_count
+        with fetch_count_lock:
+            fetch_count += 1
+            sequence = fetch_count
         time.sleep(0.02)
         return f"{KEY_V3_PREFIX}{sequence:032d}"
 
-    monkeypatch.setattr(deps, "_mint_session_pat", mint)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", fetch)
     calls = [
         lambda: deps.ensure_user_pat("user-1", bearer_token="browser-token"),
         lambda: deps.get_registry_pat_for_user(
@@ -531,8 +609,39 @@ def test_automatic_pat_creation_paths_share_user_lock(
         for result in results:
             result.result()
 
-    assert mint_count == 1
+    assert fetch_count == 1
     assert deps.get_api_key_store().active_count("user-1") == 1
+
+
+def test_async_pat_paths_offload_authority_io(monkeypatch) -> None:
+    event_loop_thread = threading.get_ident()
+    worker_threads: list[int] = []
+
+    def ensure(*_args, **_kwargs):
+        worker_threads.append(threading.get_ident())
+        return True
+
+    def resolve(*_args, **_kwargs):
+        worker_threads.append(threading.get_ident())
+        return "runtime-pat"
+
+    monkeypatch.setattr(deps, "ensure_user_pat", ensure)
+    monkeypatch.setattr(deps, "get_registry_pat_for_user", resolve)
+
+    async def run() -> None:
+        assert await deps.ensure_user_pat_async("user-1", bearer_token="browser-token")
+        assert (
+            await deps.get_registry_pat_for_user_async(
+                "user-1",
+                bearer_token="browser-token",
+            )
+            == "runtime-pat"
+        )
+
+    asyncio.run(run())
+
+    assert len(worker_threads) == 2
+    assert all(thread_id != event_loop_thread for thread_id in worker_threads)
 
 
 def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:

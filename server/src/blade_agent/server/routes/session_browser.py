@@ -34,7 +34,11 @@ import httpx
 import websockets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 
-from blade_agent.host.sandbox._docker_browserd import read_browserd_host_port, read_browserd_token
+from blade_agent.host.sandbox._docker_browserd import (
+    is_browserd_dormant,
+    read_browserd_host_port,
+    read_browserd_token,
+)
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import get_current_user_id, get_engine, get_session_runtime_index
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
@@ -91,6 +95,8 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
     if _is_daemon_session(session_id):
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
+    if user_id and is_browserd_dormant(user_id):
+        raise HTTPException(410, "浏览器已休眠")
     # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
     # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
     host_port = read_browserd_host_port(session_id, user_id)

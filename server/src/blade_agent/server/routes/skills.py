@@ -32,6 +32,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
     get_registry_pat_for_user,
+    get_registry_pat_for_user_async,
     get_session_runtime_index,
 )
 
@@ -45,10 +46,20 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
     # 透传给 Skill Registry 的必须是 user-scoped 凭证。get_registry_pat_for_user 会返回
-    # 本地 key 或即时签发一枚用户级 v3 PAT；auth.token 仅兜底（legacy 本地 key 认证时
+    # 本地 key 或 blade-oauth 的用户默认 v3 PAT；auth.token 仅兜底（legacy 本地 key 认证时
     # auth.token 是 service JWT，不能代表用户，故不能优先用）。
     return (
         get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    )
+
+
+async def _registry_token_async(auth: AuthenticatedUser) -> str | None:
+    return (
+        await get_registry_pat_for_user_async(
+            auth.user_id,
+            bearer_token=auth.token,
+        )
+        or auth.token
     )
 
 
@@ -265,7 +276,10 @@ async def install_hub_skill(
 ):
     _get_owned_session_for_skills(engine, session_id, auth.user_id)
     service = _service_or_503(engine)
-    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+    with engine._scoped_registry_token(
+        session_id,
+        await _registry_token_async(auth),
+    ):
         try:
             return await service.install_hub_skill(session_id, body.skill)
         except Exception as exc:
@@ -281,7 +295,10 @@ async def use_hub_skill(
 ):
     _get_owned_session_for_skills(engine, session_id, auth.user_id)
     service = _service_or_503(engine)
-    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+    with engine._scoped_registry_token(
+        session_id,
+        await _registry_token_async(auth),
+    ):
         try:
             return await service.use_hub_skill(session_id, body.skill)
         except SkillAmbiguousError as exc:
@@ -299,7 +316,10 @@ async def update_hub_skill(
 ):
     _get_owned_session_for_skills(engine, session_id, auth.user_id)
     service = _service_or_503(engine)
-    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+    with engine._scoped_registry_token(
+        session_id,
+        await _registry_token_async(auth),
+    ):
         try:
             return await service.update_skill(session_id, body.skill)
         except SkillAmbiguousError as exc:
@@ -320,7 +340,10 @@ async def run_session_skill_tool(
 ):
     _get_owned_session_for_skills(engine, session_id, auth.user_id)
     service = _service_or_503(engine)
-    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+    with engine._scoped_registry_token(
+        session_id,
+        await _registry_token_async(auth),
+    ):
         try:
             return await service.run_skill_tool(
                 session_id, body.skill, body.tool, body.args

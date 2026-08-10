@@ -11,7 +11,7 @@ from fastapi import File as FormFile
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user
+from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user_async
 
 router = APIRouter(tags=["registry"])
 
@@ -19,8 +19,14 @@ _TIMEOUT_SECONDS = 10
 _UPLOAD_TIMEOUT_SECONDS = 120
 
 
-def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+async def _registry_token(auth: AuthenticatedUser) -> str | None:
+    return (
+        await get_registry_pat_for_user_async(
+            auth.user_id,
+            bearer_token=auth.token,
+        )
+        or auth.token
+    )
 
 
 async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
@@ -86,7 +92,7 @@ async def list_resources(
     params["offset"] = str(offset)
     return await _proxy(
         f"resources?{urlencode(params)}",
-        registry_token=_registry_token(auth),
+        registry_token=await _registry_token(auth),
     )
 
 
@@ -108,7 +114,7 @@ async def get_resource(
         target += f"?{urlencode({'reveal': 'true'})}"
     return await _proxy(
         target,
-        registry_token=_registry_token(auth),
+        registry_token=await _registry_token(auth),
     )
 
 
@@ -117,7 +123,7 @@ async def get_resource(
 async def list_skill_orgs(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("skills/orgs", registry_token=_registry_token(auth))
+    return await _proxy("skills/orgs", registry_token=await _registry_token(auth))
 
 
 @router.post("/api-registry/solutions/{org}/{solution_name}")
@@ -138,7 +144,7 @@ async def upload_solution(
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
 
-    headers = {"Authorization": f"Bearer {_registry_token(auth)}"}
+    headers = {"Authorization": f"Bearer {await _registry_token(auth)}"}
     upstream = f"{registry_url}/api/solutions/{quote(org, safe='')}/{quote(solution_name, safe='')}"
     # 直接把 UploadFile 底层的 SpooledTemporaryFile 交给 httpx 流式转发，避免把整个
     # 归档读进内存（大包 / 高并发下会撑爆内存）；spooled 文件超过阈值会自动落盘。
@@ -172,7 +178,7 @@ async def upload_solution(
 async def list_templates(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("templates", registry_token=_registry_token(auth))
+    return await _proxy("templates", registry_token=await _registry_token(auth))
 
 
 @router.get("/api-registry/templates/{type_key}/{subtype}")
@@ -186,4 +192,4 @@ async def get_template(
     target = f"templates/{type_key}/{subtype}"
     if driver:
         target += f"?driver={driver}"
-    return await _proxy(target, registry_token=_registry_token(auth))
+    return await _proxy(target, registry_token=await _registry_token(auth))

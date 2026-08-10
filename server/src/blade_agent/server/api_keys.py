@@ -57,6 +57,10 @@ class ApiKeyAlreadyExists(ApiKeyError):
     """同一明文 key 已有活跃记录。"""
 
 
+class ApiKeyReadOnly(ApiKeyError):
+    """服务端托管的 key 不能由用户重命名或吊销。"""
+
+
 @dataclass(frozen=True)
 class ApiKeyRecord:
     """对外暴露的 API key 元数据；不含 hash。"""
@@ -70,6 +74,7 @@ class ApiKeyRecord:
     last_used_at: datetime | None
     revoked_at: datetime | None
     plaintext: str | None = None
+    managed: bool = False
 
     @property
     def masked(self) -> str:
@@ -108,6 +113,7 @@ _RECORD_COLUMNS = (
     UserApiKey.last_used_at,
     UserApiKey.revoked_at,
     UserApiKey.plaintext,
+    UserApiKey.managed,
 )
 
 
@@ -122,6 +128,7 @@ def _row_to_record(row) -> ApiKeyRecord:  # noqa: ANN001
         last_used_at=_parse_dt(row[6]),
         revoked_at=_parse_dt(row[7]),
         plaintext=None if len(row) < 9 or row[8] is None else str(row[8]),
+        managed=False if len(row) < 10 else bool(row[9]),
     )
 
 
@@ -329,6 +336,17 @@ class ApiKeyStore:
             raise ValueError("name must not exceed 50 chars")
 
         with self._lock, self._session() as s:
+            managed = s.execute(
+                sa.select(UserApiKey.managed).where(
+                    UserApiKey.id == key_id,
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                )
+            ).first()
+            if managed is None:
+                raise ApiKeyNotFound(key_id)
+            if bool(managed[0]):
+                raise ApiKeyReadOnly(key_id)
             result = s.execute(
                 sa.update(UserApiKey)
                 .where(
@@ -350,6 +368,17 @@ class ApiKeyStore:
         # 故允许吊销最后一个本地 key——否则泄露的唯一 key 无法吊销。
         now = _now().isoformat()
         with self._lock, self._session() as s:
+            managed = s.execute(
+                sa.select(UserApiKey.managed).where(
+                    UserApiKey.id == key_id,
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                )
+            ).first()
+            if managed is None:
+                raise ApiKeyNotFound(key_id)
+            if bool(managed[0]):
+                raise ApiKeyReadOnly(key_id)
             result = s.execute(
                 sa.update(UserApiKey)
                 .where(
@@ -390,6 +419,83 @@ class ApiKeyStore:
             )
             s.commit()
             return db.rowcount(result)
+
+    def sync_runtime_pat(
+        self,
+        user_id: str,
+        plaintext: str,
+    ) -> bool:
+        """Insert or replace the single managed PAT cache row for ``user_id``.
+
+        Replacing the row deliberately does not revoke the old plaintext. Long-lived
+        SDK and extension clients may still hold it, and blade-oauth remains the
+        authority for whether that credential is valid.
+        """
+        if not plaintext.startswith(KEY_V3_PREFIX):
+            raise ValueError("runtime PAT must start with sk-blade-v3-")
+        created_at = _now()
+        key_hash = _hash_key(plaintext)
+        key_prefix = plaintext[:MASK_PREFIX_LEN]
+        key_suffix = plaintext[-MASK_SUFFIX_LEN:]
+        with self._lock, self._session() as s:
+            existing = s.execute(
+                sa.select(*_RECORD_COLUMNS).where(UserApiKey.key_hash == key_hash)
+            ).first()
+            if existing is not None:
+                record = _row_to_record(existing)
+                if record.user_id != user_id or record.revoked_at is not None:
+                    raise ApiKeyAlreadyExists("api key already exists")
+                return False
+
+            managed = s.execute(
+                sa.select(UserApiKey.id)
+                .where(
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                    UserApiKey.managed.is_(True),
+                    UserApiKey.key_prefix == KEY_V3_PREFIX,
+                )
+                .order_by(UserApiKey.created_at.desc())
+                .limit(1)
+            ).first()
+            values = {
+                "name": AUTO_CREATED_KEY_NAME,
+                "key_hash": key_hash,
+                "key_prefix": key_prefix,
+                "key_suffix": key_suffix,
+                "created_at": created_at.isoformat(),
+                "last_used_at": None,
+                "plaintext": plaintext,
+                "managed": True,
+            }
+            if managed is not None:
+                s.execute(
+                    sa.update(UserApiKey)
+                    .where(UserApiKey.id == managed[0])
+                    .values(**values)
+                )
+                s.commit()
+                return False
+
+            active = s.execute(
+                sa.select(sa.func.count())
+                .select_from(UserApiKey)
+                .where(UserApiKey.user_id == user_id, UserApiKey.revoked_at.is_(None))
+            ).scalar_one()
+            if int(active) >= MAX_KEYS_PER_USER:
+                raise ApiKeyQuotaExceeded(
+                    f"已达上限 {MAX_KEYS_PER_USER} 个，请删除不再使用的 key 后重试"
+                )
+            s.execute(
+                sa.insert(UserApiKey).values(
+                    id=uuid.uuid4().hex,
+                    user_id=user_id,
+                    revoked_at=None,
+                    **values,
+                )
+            )
+            s.commit()
+            return True
 
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
@@ -480,7 +586,12 @@ class ApiKeyStore:
         return row is not None
 
     def first_active_v3_plaintext(self, user_id: str) -> str | None:
-        """Return the oldest active v3 PAT plaintext for a user."""
+        """Return the preferred active v3 PAT plaintext for a user.
+
+        Managed runtime PATs take precedence over keys the user created manually.
+        The immutable ``managed`` flag avoids treating an editable display name as
+        an ownership marker.
+        """
         with self._session() as s:
             row = s.execute(
                 sa.select(UserApiKey.plaintext)
@@ -490,7 +601,13 @@ class ApiKeyStore:
                     UserApiKey.plaintext.is_not(None),
                     UserApiKey.key_prefix == KEY_V3_PREFIX,
                 )
-                .order_by(UserApiKey.created_at.asc())
+                .order_by(
+                    sa.case(
+                        (UserApiKey.managed.is_(True), 0),
+                        else_=1,
+                    ),
+                    UserApiKey.created_at.desc(),
+                )
                 .limit(1)
             ).first()
         if row is None or row[0] is None:

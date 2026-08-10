@@ -39,7 +39,7 @@ from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
     ensure_all_users_have_pat,
-    ensure_user_pat,
+    ensure_user_pat_async,
     get_api_key_last_used_buffer,
     get_api_key_store,
     get_daemon_store,
@@ -779,7 +779,10 @@ def create_app(
                 auth_user.user_id,
                 platform_admin=is_platform_admin_claims(auth_user.claims),
             )
-            ensure_user_pat(auth_user.user_id, bearer_token=auth_user.token)
+            await ensure_user_pat_async(
+                auth_user.user_id,
+                bearer_token=auth_user.token,
+            )
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
             claims = auth_user.claims or {}

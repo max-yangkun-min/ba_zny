@@ -142,7 +142,7 @@ class UserDB:
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         """给存量 SQLite 库补历史 ALTER 加的列。``create_all`` 不会给已存在的
-        表加列——老库若缺这两列，首次读写会报 ``no such column``。"""
+        表加列——老库若缺这些列，首次读写会报 ``no such column``。"""
         engine = db.get_engine(self._db_path)
         with engine.begin() as conn:
             for table, column, decl in (
@@ -150,6 +150,7 @@ class UserDB:
                 ("users", "display_name", "TEXT"),
                 ("users", "org_id", "TEXT"),
                 ("user_api_keys", "plaintext", "TEXT"),
+                ("user_api_keys", "managed", "BOOLEAN NOT NULL DEFAULT 0"),
             ):
                 try:
                     conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")

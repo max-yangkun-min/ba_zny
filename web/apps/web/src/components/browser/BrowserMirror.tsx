@@ -19,6 +19,10 @@ interface TabInfo {
 
 type ApiResult<T> = { data?: T; error?: { message?: string } }
 
+function isBrowserDormantError(error: unknown): boolean {
+  return (error as { status?: number })?.status === 410
+}
+
 // 会话级 REST：走 apiFetch（正确注入 Authorization/cookie，AGENTS.md 要求；
 // getAuthedUrl 的 ?token= 只对 WS 有意义）。路径带 sessionId 前缀。
 async function browserApi<T>(
@@ -158,6 +162,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 清 src 时短暂出现的加载失败态，冻结画面从根上不会再触发它。
   const [hasFrame, setHasFrame] = useState(false)
   const [healthMsg, setHealthMsg] = useState("")
+  const [browserDormant, setBrowserDormant] = useState(false)
+  const browserDormantRef = useRef(false)
   const [url, setUrl] = useState("")
   const addrFocused = useRef(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
@@ -230,6 +236,21 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     tabsRef.current = tabs
   }, [tabs])
 
+  const markBrowserDormant = () => {
+    browserDormantRef.current = true
+    setBrowserDormant(true)
+    setConnected(false)
+    setHealthMsg("")
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+  }
+
+  const reconnectBrowser = () => {
+    browserDormantRef.current = false
+    reconnectAttemptsRef.current = 0
+    setBrowserDormant(false)
+    setReconnectGen((generation) => generation + 1)
+  }
+
   // 观看目标的最近使用序（MRU，队首=当前，其后=依次上一个操作过的）。关掉当前观看
   // 的标签时据此回退到"上一个操作过的标签"，而不是最新打开的那个：比如开了 5 个 tab、
   // 依次看过 tab3 再 tab2，关掉 tab2 应回到 tab3。target 每次变化把它提到队首即可维护。
@@ -265,16 +286,18 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       setTabs((prev) => mergeTabs(prev, list))
       // 当前观看的标签还在就不动；没了（被关/被回收）则回退到 MRU 里上一个操作过的。
       setTarget((t) => (list.some((x) => x.id === t) ? t : pickFallbackTarget(list)))
-    } catch {
+    } catch (error) {
+      if (isBrowserDormantError(error)) markBrowserDormant()
       // 静默：轮询失败不打扰用户，靠 /health 覆盖层提示
     }
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅按 sessionId 重建轮询；loadTabs 闭包读最新 state
   useEffect(() => {
+    if (browserDormant) return
     loadTabs()
     const t = setInterval(loadTabs, 3000)
     return () => clearInterval(t)
-  }, [sessionId])
+  }, [sessionId, browserDormant])
 
   const newTab = async () => {
     try {
@@ -396,6 +419,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 画质/设备切换不重连（发消息现场切）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: quality 变化靠 quality 消息现场切，不重连；其余依赖已在数组里
   useEffect(() => {
+    if (browserDormant) return
     // 切会话/目标是一个全新的连接系列——重置退避计数，避免上一个系列耗尽 8 次重试后
     // 计数停在 8，导致新目标（也可能还在启动中）只连一次、不再退避重试，即使 browserd
     // 起来了也一直断开。reconnectGen 触发的重连是同一系列内的退避重试，不重置。
@@ -434,12 +458,14 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         .then((r) => {
           if (!r?.data?.alive) setHealthMsg(r?.data?.error || "")
         })
-        .catch(() => {})
+        .catch((error) => {
+          if (isBrowserDormantError(error)) markBrowserDormant()
+        })
       // 指数退避重连（1s/2s/4s/8s/封顶10s），最多试 8 次——面板允许在 browserd
       // 还没就绪时就挂载（RightPanel 对 503 也放行显示标签），第一次连接常常直接
       // 失败；browserd 起来通常在数秒内，不重连的话面板会一直卡在断开状态，
       // 用户得自己切走再切回来才能重新触发 effect。
-      if (reconnectAttemptsRef.current < 8) {
+      if (!browserDormantRef.current && reconnectAttemptsRef.current < 8) {
         const attempt = reconnectAttemptsRef.current
         reconnectAttemptsRef.current += 1
         const delay = Math.min(1000 * 2 ** attempt, 10_000)
@@ -526,7 +552,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
     // sessionId/target 变化触发正常重连；reconnectGen 是 onclose 里退避定时器
     // 特意递增的重试信号，两者都需要重新建连接，quality 变化不需要（现场切）。
-  }, [sessionId, target, reconnectGen])
+  }, [sessionId, target, reconnectGen, browserDormant])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅观看区尺寸变化才重设视口；sendEmulate 内部去重
   useEffect(() => {
@@ -1069,7 +1095,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         />
         {/* 这个面板实例还没收到过任何一帧时才显示——收到第一帧之后哪怕重连也保持
             冻结上一帧，不会再露出这个加载态 */}
-        {!hasFrame ? (
+        {!hasFrame && !browserDormant ? (
           <div
             style={{
               position: "absolute",
@@ -1086,6 +1112,34 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           >
             <Loader2 size={20} className="animate-spin" />
             <span>正在连接浏览器…</span>
+          </div>
+        ) : null}
+        {browserDormant ? (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 10,
+              padding: 24,
+              background: "rgba(0,0,0,.72)",
+              color: "#d8dee9",
+              fontSize: 13,
+              textAlign: "center",
+            }}
+          >
+            <strong style={{ fontSize: 14 }}>浏览器已休眠</strong>
+            <span>长时间未使用的浏览器已自动关闭。智能体再次使用后，可以重新连接。</span>
+            <button
+              type="button"
+              onClick={reconnectBrowser}
+              style={{ ...toolBtn, borderColor: "#6e7681", color: "#f0f3f6" }}
+            >
+              重新连接
+            </button>
           </div>
         ) : null}
         <textarea
@@ -1133,7 +1187,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         {ripples.map((p) => (
           <span key={p.id} className="bv-ripple" style={{ left: p.x, top: p.y }} />
         ))}
-        {!connected && healthMsg && (
+        {!browserDormant && !connected && healthMsg && (
           <div
             style={{
               position: "absolute",

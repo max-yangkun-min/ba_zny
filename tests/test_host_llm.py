@@ -40,38 +40,6 @@ TOOL_IMAGE_OBSERVATION_REMINDER = (
 
 
 @pytest.mark.asyncio
-async def test_runtime_client_reports_repeated_empty_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    profile = LLMProfile(
-        model="anthropic/claude-fable-5",
-        config_id="openrouter::anthropic/claude-fable-5",
-        api_base="https://openrouter.ai/api/v1",
-        api_key="k",
-    )
-    failures: list[tuple[LLMProfile, Exception]] = []
-
-    async def fail_complete(_self: Any, _messages: Any, **_kwargs: Any) -> Any:
-        raise llm_client.EmptyResponseError("没有文本内容或工具调用")
-
-    async def record_failure(failed_profile: LLMProfile, error: Exception) -> None:
-        failures.append((failed_profile, error))
-
-    monkeypatch.setattr(llm_client.OpenAICompatLLMClient, "complete", fail_complete)
-    client = llm_client.RuntimeLLMClient(
-        lambda: profile,
-        runtime_failure_callback=record_failure,
-    )
-
-    with pytest.raises(llm_client.EmptyResponseError):
-        await client.complete([{"role": "user", "content": "只回复 OK"}])
-
-    assert len(failures) == 1
-    assert failures[0][0] is profile
-    assert isinstance(failures[0][1], llm_client.EmptyResponseError)
-
-
-@pytest.mark.asyncio
 async def test_provider_http_hooks_capture_sdk_transport_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

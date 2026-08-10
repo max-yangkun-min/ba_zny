@@ -59,7 +59,6 @@ class EngineModelConfigMixin:
         self._discovered_model_profiles: dict[str, Any] = {}
         self._provider_baseline_profiles: dict[str, Any] = {}
         self._provider_baseline_configs: dict[str, EngineConfig] = {}
-        self._model_runtime_failure_callback = None
         # 服务级默认，供目录之外的未知模型回退。server 会把默认模型的
         # 目录结论合进 supports_vision（见 server/deps.py），合并前的服务级
         # 默认由 vision_baseline 保留；嵌入方直接构造 Engine 时未设该字段，
@@ -82,18 +81,7 @@ class EngineModelConfigMixin:
         return RuntimeLLMClient(
             lambda: self._profile,
             self.resolve_model_profile,
-            self._notify_model_runtime_failure,
         )
-
-    def set_model_runtime_failure_callback(self, callback: Any) -> None:
-        """Install a server-owned persistence hook without coupling host to server."""
-        self._model_runtime_failure_callback = callback
-
-    def _notify_model_runtime_failure(self, profile: Any, error: Exception) -> Any:
-        callback = self._model_runtime_failure_callback
-        if callback is None:
-            return None
-        return callback(profile, error)
 
     def resolve_model_profile(self, model: str | None) -> Any:
         """Return a provider snapshot for the selected model."""

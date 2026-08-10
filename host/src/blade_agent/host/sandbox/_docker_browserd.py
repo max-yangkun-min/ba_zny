@@ -64,6 +64,23 @@ def browserd_token_file(session_id: str) -> Path:
     return browserd_port_file(session_id).with_suffix(".token")
 
 
+def browserd_dormant_file(user_id: str) -> Path:
+    """Marker written when the user's persistent default sandbox is reaped."""
+    return browserd_port_file(user_port_key(user_id)).with_suffix(".dormant")
+
+
+def mark_browserd_dormant(user_id: str) -> None:
+    """Publish the intentional browser shutdown and remove stale endpoints."""
+    key = user_port_key(user_id)
+    browserd_port_file(key).unlink(missing_ok=True)
+    browserd_token_file(key).unlink(missing_ok=True)
+    browserd_dormant_file(user_id).write_text("1")
+
+
+def is_browserd_dormant(user_id: str) -> bool:
+    return browserd_dormant_file(user_id).is_file()
+
+
 def user_port_key(user_id: str) -> str:
     """按用户命名的端口文件键（"user-" 前缀避免与 sid 撞）。持久沙盒按用户复用、
     多会话共享同一个 browserd，端口文件须按用户可寻址，否则新会话拿不到端口。"""
@@ -290,6 +307,7 @@ class DockerBrowserdMixin:
         user_id = getattr(self, "_user_id", "") or ""
         if user_id:
             browserd_port_file(user_port_key(user_id)).write_text(str(int(host_port)))
+            browserd_dormant_file(user_id).unlink(missing_ok=True)
         logger.info("browserd 宿主端口: %s -> 沙盒 9223", host_port)
 
     async def _publish_browserd_token(

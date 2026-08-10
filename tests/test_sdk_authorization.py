@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
+from blade_agent.server import deps
 from blade_agent.server.app import create_app
 from blade_agent.server.auth import UserDB
 from blade_agent.server.sdk_authorization import (
@@ -156,6 +157,43 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     )
     assert bearer_approved.status_code == 200
     assert '"status": "success"' in bearer_approved.text
+
+
+def test_sdk_token_exchange_uses_cached_pat_when_persistence_fails(
+    sdk_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = deps.get_api_key_store()
+
+    def fail_persistence(*_args, **_kwargs):
+        raise RuntimeError("temporary database failure")
+
+    monkeypatch.setattr(store, "sync_runtime_pat", fail_persistence)
+    authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
+    )
+    approved = sdk_client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            "confirmation_token": _confirmation_token(authorize.text),
+            "client_origin": CLIENT_ORIGIN,
+            "state": STATE,
+            "decision": "allow",
+        },
+    )
+    exchanged = sdk_client.post(
+        "/api/auth/sdk/token",
+        json={
+            "code": _authorization_code(approved.text),
+            "client_origin": CLIENT_ORIGIN,
+            "state": STATE,
+        },
+        headers=_exchange_headers(),
+    )
+
+    assert exchanged.status_code == 200
+    assert exchanged.json()["access_token"] == deps.get_user_model_pat("sdk-user")
 
 
 def test_sdk_authorization_rejects_bad_origin_and_supports_denial(

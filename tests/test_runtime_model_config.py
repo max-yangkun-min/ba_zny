@@ -28,7 +28,6 @@ from blade_agent.server.runtime_model_config import (
     RuntimeModelSettings,
     RuntimeModelSettingsStore,
     make_model_config_id,
-    mark_runtime_model_unhealthy,
 )
 
 
@@ -39,53 +38,6 @@ def _ignore_local_model_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _auth(user_id: str) -> AuthenticatedUser:
     return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
-
-
-def test_runtime_empty_response_quarantines_the_configured_model() -> None:
-    config = EngineConfig(model="anthropic/claude-fable-5")
-    original = RuntimeModelOverride(
-        model_id="anthropic/claude-fable-5",
-        config_id="anthropic/claude-fable-5",
-        enabled=True,
-        chat_availability="available",
-        consecutive_chat_failures=0,
-    )
-    settings = RuntimeModelSettings(
-        service_config=config,
-        auth_mode="fixed_key",
-        model_overrides=(original,),
-    )
-
-    updated = mark_runtime_model_unhealthy(
-        settings,
-        "anthropic/claude-fable-5",
-        "模型连续返回空响应",
-    )
-
-    quarantined = updated.get_override("anthropic/claude-fable-5")
-    assert quarantined is not None
-    assert quarantined.enabled is False
-    assert quarantined.chat_availability == "unhealthy"
-    assert quarantined.chat_availability_reason == "模型连续返回空响应"
-    assert quarantined.disabled_by == "system"
-    assert quarantined.disabled_reason == "连续返回空响应，已自动停用"
-    assert quarantined.disabled_at is not None
-    assert quarantined.consecutive_chat_failures == 1
-    catalog = build_effective_catalog(updated, ExtractedModels(ids=(original.model_id,)))
-    assert catalog.get(original.route_id).chat_available is False
-
-
-def test_runtime_empty_response_quarantines_startup_model_without_override() -> None:
-    config = EngineConfig(model="known-model")
-    settings = RuntimeModelSettings(service_config=config, auth_mode="fixed_key")
-
-    updated = mark_runtime_model_unhealthy(settings, "known-model", "空响应")
-
-    quarantined = updated.get_override("known-model")
-    assert quarantined is not None
-    assert quarantined.model_id == "known-model"
-    assert quarantined.provider_id == "default"
-    assert quarantined.chat_availability == "unhealthy"
 
 
 def _engine(config: EngineConfig) -> SimpleNamespace:

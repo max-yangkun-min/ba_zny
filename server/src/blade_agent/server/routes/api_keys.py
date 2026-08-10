@@ -27,6 +27,7 @@ from blade_agent.server.api_keys import (
     ApiKeyAlreadyExists,
     ApiKeyNotFound,
     ApiKeyQuotaExceeded,
+    ApiKeyReadOnly,
     ApiKeyRecord,
     ApiKeyStore,
 )
@@ -66,6 +67,7 @@ def _to_public(record: ApiKeyRecord) -> ApiKeyPublic:
         plaintext=record.plaintext,
         created_at=record.created_at,
         last_used_at=record.last_used_at,
+        readonly=record.managed,
     )
 
 
@@ -76,7 +78,7 @@ async def list_api_keys(
 ) -> list[ApiKeyPublic]:
     user_id = current_auth.user_id
     if not get_auth().config.oauth.mock:
-        deps.ensure_user_pat(user_id, bearer_token=current_auth.token)
+        await deps.ensure_user_pat_async(user_id, bearer_token=current_auth.token)
     items = [_to_public(item) for item in store.list_active(user_id)]
     return items
 
@@ -168,6 +170,8 @@ def rename_api_key(
         record = store.rename(user_id, key_id, body.name)
     except ApiKeyNotFound as exc:
         raise HTTPException(status_code=404, detail="api key not found") from exc
+    except ApiKeyReadOnly as exc:
+        raise HTTPException(status_code=409, detail="系统管理的访问令牌不能重命名") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _to_public(record)
@@ -183,3 +187,5 @@ def delete_api_key(
         store.revoke(user_id, key_id)
     except ApiKeyNotFound as exc:
         raise HTTPException(status_code=404, detail="api key not found") from exc
+    except ApiKeyReadOnly as exc:
+        raise HTTPException(status_code=409, detail="系统管理的访问令牌不能删除") from exc

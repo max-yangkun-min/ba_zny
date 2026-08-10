@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
@@ -919,13 +919,9 @@ class RuntimeLLMClient(LLMClientProtocol):
         self,
         profile_getter: Callable[[], LLMProfile],
         profile_resolver: Callable[[str | None], LLMProfile] | None = None,
-        runtime_failure_callback: (
-            Callable[[LLMProfile, EmptyResponseError], Awaitable[None] | None] | None
-        ) = None,
     ) -> None:
         self._profile_getter = profile_getter
         self._profile_resolver = profile_resolver
-        self._runtime_failure_callback = runtime_failure_callback
 
     def _profile_for(self, config: LLMRequestConfig | None) -> LLMProfile:
         if self._profile_resolver is not None:
@@ -973,23 +969,11 @@ class RuntimeLLMClient(LLMClientProtocol):
     ) -> dict[str, Any]:
         profile, config = self._resolve_request(config)
         client = OpenAICompatLLMClient(profile)
-        try:
-            return await client.complete(
-                messages,
-                tools=tools,
-                config=config,
-                on_delta=on_delta,
-                on_reasoning_delta=on_reasoning_delta,
-                on_tool_call_created=on_tool_call_created,
-            )
-        except EmptyResponseError as exc:
-            if self._runtime_failure_callback is not None:
-                try:
-                    callback_result = self._runtime_failure_callback(profile, exc)
-                    if callback_result is not None:
-                        await callback_result
-                except Exception:
-                    logger.exception(
-                        "failed to record empty model response: model=%s", profile.model
-                    )
-            raise
+        return await client.complete(
+            messages,
+            tools=tools,
+            config=config,
+            on_delta=on_delta,
+            on_reasoning_delta=on_reasoning_delta,
+            on_tool_call_created=on_tool_call_created,
+        )

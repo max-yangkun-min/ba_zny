@@ -6,10 +6,17 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 from blade_agent.host.sandbox._docker_browserd import (
+    browserd_dormant_file,
     browserd_port_file,
+    browserd_token_file,
+    is_browserd_dormant,
+    mark_browserd_dormant,
     read_browserd_host_port,
+    user_port_key,
 )
 
 
@@ -79,6 +86,98 @@ def test_browserd_base_not_ready_returns_503() -> None:
         raise AssertionError("browserd 未就绪时应抛 503")
     finally:
         mod._get_owned_session = original
+
+
+def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """空闲回收是明确状态，不能继续代理到旧端口制造 502。"""
+    from fastapi import HTTPException
+
+    import blade_agent.host.sandbox._docker_browserd as browserd_module
+    from blade_agent.server.routes.session_browser import _browserd_base
+
+    monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    class _Engine:
+        browser_mirror_enabled = True
+
+    sid = "test-dormant-browser-2026-0810"
+    uid = "test-dormant-user-2026-0810"
+    user_key = user_port_key(uid)
+    port_file = browserd_port_file(user_key)
+    token_file = browserd_token_file(user_key)
+    marker = browserd_dormant_file(uid)
+    import blade_agent.server.routes.session_browser as mod
+
+    original = mod._get_owned_session
+    mod._get_owned_session = lambda engine, session_id, user_id: object()
+    try:
+        port_file.write_text("49157")
+        token_file.write_text("stale-token")
+        mark_browserd_dormant(uid)
+
+        assert is_browserd_dormant(uid)
+        assert not port_file.exists()
+        assert not token_file.exists()
+        with pytest.raises(HTTPException) as caught:
+            _browserd_base(_Engine(), sid, uid)
+        assert caught.value.status_code == 410
+        assert caught.value.detail == "浏览器已休眠"
+    finally:
+        mod._get_owned_session = original
+        port_file.unlink(missing_ok=True)
+        token_file.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_reaper_marks_default_persistent_browser_as_dormant(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import blade_agent.host.sandbox._docker_browserd as browserd_module
+    from blade_agent.host.sandbox._docker_reaper import _reap_containers
+
+    monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    uid = "test-reaper-dormant-user-2026-0810"
+    marker = browserd_dormant_file(uid)
+
+    class _Container:
+        short_id = "dormant-container"
+        status = "running"
+        labels = {
+            "blade.session_id": "session-1",
+            "blade.sandbox_type": "default",
+            "blade.persistent": "true",
+            "blade.user_id": uid,
+        }
+
+        def reload(self) -> None:
+            return None
+
+        def stop(self, timeout: int) -> None:
+            assert timeout == 10
+            self.status = "exited"
+
+    async def old_heartbeat(container, *, grace_period_sec: int) -> float:
+        del container, grace_period_sec
+        return 0.0
+
+    marker.unlink(missing_ok=True)
+    try:
+        await _reap_containers(
+            [_Container()],
+            timeout_sec=1,
+            grace_period_sec=0,
+            read_last_active_func=old_heartbeat,
+            on_reap=None,
+        )
+        assert is_browserd_dormant(uid)
+    finally:
+        marker.unlink(missing_ok=True)
 
 
 def test_session_q_escapes_special_chars() -> None:

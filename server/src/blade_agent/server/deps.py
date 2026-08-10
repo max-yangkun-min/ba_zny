@@ -32,7 +32,7 @@ from blade_agent.services.multica import AgentPlatformService
 from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
-from .api_keys import AUTO_CREATED_KEY_NAME, ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
+from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 
 from .daemon_store import DaemonStore
@@ -55,7 +55,6 @@ from .model_catalog import (
 )
 from .runtime_model_config import (
     RuntimeModelSettingsStore,
-    mark_runtime_model_unhealthy,
     merge_model_config,
 )
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
@@ -98,13 +97,16 @@ _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
-_pat_mint_locks_guard = threading.Lock()
-_pat_mint_locks: dict[str, threading.Lock] = {}
+_pat_sync_locks_guard = threading.Lock()
+_pat_sync_locks: dict[str, threading.Lock] = {}
+_PAT_SYNC_TTL_SECONDS = 300.0
+_pat_synced_at: dict[str, float] = {}
+_pat_synced_tokens: dict[str, str] = {}
 
 
-def _pat_mint_lock(user_id: str) -> threading.Lock:
-    with _pat_mint_locks_guard:
-        return _pat_mint_locks.setdefault(user_id, threading.Lock())
+def _pat_sync_lock(user_id: str) -> threading.Lock:
+    with _pat_sync_locks_guard:
+        return _pat_sync_locks.setdefault(user_id, threading.Lock())
 
 
 class RuntimeEnvStore:
@@ -233,6 +235,8 @@ def init_deps(
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
     global _runtime_sandbox_limits_store, _web_access_store
+    _pat_synced_at.clear()
+    _pat_synced_tokens.clear()
     init_start = time.perf_counter()
     last_stage = init_start
 
@@ -290,30 +294,6 @@ def init_deps(
     from .model_runtime import apply_runtime_model_settings
 
     apply_runtime_model_settings(engine, model_settings, catalog)
-    model_health_lock = threading.Lock()
-
-    async def _quarantine_empty_response_model(profile: Any, error: Exception) -> None:
-        route_id = (getattr(profile, "config_id", "") or profile.model).strip()
-
-        def persist() -> None:
-            with model_health_lock:
-                current = runtime_model_config_store.load_settings(startup_config)
-                updated = mark_runtime_model_unhealthy(current, route_id, str(error))
-                if updated is current:
-                    return
-                runtime_model_config_store.save_settings(updated)
-                # current_user Provider 的目录按会话凭据隔离；故障回调没有
-                # session PAT，不能用匿名目录重建整个 Engine，否则会误删
-                # 其他用户可见模型。公共目录接口会立即从持久化状态排除
-                # 此模型，后续带身份的正常路径再安全重建运行时配置。
-                logger.warning(
-                    "model quarantined after repeated empty responses: route_id=%s",
-                    route_id,
-                )
-
-        await asyncio.to_thread(persist)
-
-    engine.set_model_runtime_failure_callback(_quarantine_empty_response_model)
     mark_stage("engine_construct")
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     runtime_env_store = RuntimeEnvStore()
@@ -624,6 +604,9 @@ def get_api_key_last_used_buffer() -> LastUsedBuffer:
 
 
 def get_user_model_pat(user_id: str) -> str | None:
+    synced = _pat_synced_tokens.get(user_id)
+    if synced:
+        return synced
     store = _api_key_store
     return store.first_active_v3_plaintext(user_id) if store is not None else None
 
@@ -645,10 +628,13 @@ def _get_or_refresh_token(
     store: "ApiKeyStore | None",
     bearer_token: str | None,
 ) -> str | None:
+    synced = _pat_synced_tokens.get(user_id)
+    if synced is not None:
+        return synced
     stored = store.first_active_v3_plaintext(user_id) if store is not None else None
     if stored is not None:
         return stored
-    return _mint_session_pat(user_id, bearer_token=bearer_token)
+    return _fetch_runtime_pat(user_id, bearer_token=bearer_token)
 
 
 def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
@@ -661,7 +647,7 @@ def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
     compose_blade_cli_env 优先从 SQLite 取 key 注入沙盒，沙盒拿旧 token 调 API
     → _verify_mock 在内存里查不到 → 401。
 
-    清理后，下次创建沙盒时 _mint_session_pat 会签发新 token（内存 + 可用），
+    清理后，下次创建沙盒时 _fetch_runtime_pat 会获取新 token（内存 + 可用），
     下次用户登录时 _ensure_mock_api_key 会重建 SQLite 记录。
     """
     from .auth_setup import get_auth
@@ -682,7 +668,7 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
     2. 否则默认 ``http://127.0.0.1:8020``，沙盒启用时复用 docker_utils 的
        loopback 改写（→ ``host.docker.internal``），使容器内可达宿主后端
 
-    Token 取该用户 ``created_at`` 最早且 ``plaintext IS NOT NULL`` 的活跃 key。
+    Token 优先取该用户最近同步的系统 PAT，其次取最新的手动 PAT。
     无可用 token 时只设 URL，由 CLI 自身报错给出修复指引。
     """
     env: dict[str, str] = {}
@@ -753,11 +739,42 @@ def _issue_blade_oauth_pat(*, bearer_token: str, name: str) -> tuple[str, dict[s
     return token, payload
 
 
-def _mint_session_pat(user_id: str, *, bearer_token: str | None = None) -> str | None:
+def _get_blade_oauth_default_pat(*, bearer_token: str) -> tuple[str, dict[str, object]]:
+    """Return the user's singleton default PAT without rotating it."""
+    from .auth_setup import get_auth
+
+    if not bearer_token:
+        raise RuntimeError("blade-oauth bearer token is required to get default PAT")
+    endpoint = get_auth().config.oauth.internal_endpoint.rstrip("/")
+    try:
+        response = httpx.get(
+            f"{endpoint}/api/v1/pat/v3/default",
+            headers={"Authorization": f"Bearer {bearer_token}"},
+            timeout=5.0,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError("blade-oauth default PAT service unavailable") from exc
+    if response.status_code >= 500:
+        raise RuntimeError("blade-oauth default PAT service unavailable")
+    if response.status_code in {401, 403}:
+        raise RuntimeError("current token is not accepted by blade-oauth for default PAT")
+    if response.status_code >= 400:
+        raise RuntimeError(
+            f"blade-oauth default PAT lookup failed: HTTP {response.status_code}"
+        )
+    payload = response.json()
+    token = str(payload.get("token") or "")
+    if not token.startswith("sk-blade-v3-"):
+        raise RuntimeError("blade-oauth returned invalid default PAT")
+    return token, payload
+
+
+def _fetch_runtime_pat(user_id: str, *, bearer_token: str | None = None) -> str | None:
     """为下游机器调用获取一枚用户 PAT。
 
-    真模式通过当前请求 bearer 调 blade-oauth 签发；没有 bearer 时只能复用已保存的
-    本地 key，或返回 None。mock 模式仍可用 SDK 内存 PAT 维持本地/CI 流程。
+    真模式通过当前请求 bearer 读取 blade-oauth 中每用户唯一的默认 PAT；重复读取
+    不会新建或轮换远端凭据。没有 bearer 时只能复用已保存的本地 key，或返回 None。
+    mock 模式仍可用 SDK 内存 PAT 维持本地/CI 流程。
     """
     user_db = _user_db
     if user_db is None:
@@ -780,39 +797,73 @@ def _mint_session_pat(user_id: str, *, bearer_token: str | None = None) -> str |
                 name="会话内部令牌",
             )
         if bearer_token:
-            token, _ = _issue_blade_oauth_pat(
+            token, _ = _get_blade_oauth_default_pat(
                 bearer_token=bearer_token,
-                name="会话内部令牌",
             )
             return token
-        logger.warning("mint session pat skipped for user %s: no blade-oauth bearer token", user_id)
+        logger.warning("fetch runtime PAT skipped for user %s: no blade-oauth bearer token", user_id)
         return None
     except Exception:
-        logger.warning("mint session pat failed for user %s", user_id, exc_info=True)
+        logger.warning("fetch runtime PAT failed for user %s", user_id, exc_info=True)
         return None
 
 
 def ensure_user_pat(user_id: str, *, bearer_token: str | None = None) -> bool:
-    """确保用户名下有活跃 PAT，没有则创建。返回是否新创建了。"""
+    """确保用户名下有当前有效的 PAT。返回是否新写入了本地记录。"""
     store = _api_key_store
     if store is None:
         return False
-    with _pat_mint_lock(user_id):
-        if store.first_active_v3_plaintext(user_id) is not None:
+    with _pat_sync_lock(user_id):
+        synced = _pat_synced_tokens.get(user_id)
+        stored = store.first_active_v3_plaintext(user_id)
+        synced_at = _pat_synced_at.get(user_id)
+        if bearer_token is None and (synced is not None or stored is not None):
             return False
-        plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
+        if (
+            synced is not None
+            and bearer_token is not None
+            and synced_at is not None
+            and time.monotonic() - synced_at < _PAT_SYNC_TTL_SECONDS
+        ):
+            return False
+        plaintext = _fetch_runtime_pat(user_id, bearer_token=bearer_token)
         if not plaintext:
             return False
+        created = False
         try:
-            store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
-            logger.info("auto-created PAT for user %s", user_id)
-            return True
-        except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists) as exc:
-            logger.warning("ensure_user_pat skipped for user %s: %s", user_id, exc)
+            created = store.sync_runtime_pat(user_id, plaintext)
+        except ApiKeyAlreadyExists as exc:
+            logger.warning("ensure_user_pat rejected PAT for user %s: %s", user_id, exc)
             return False
+        except ApiKeyQuotaExceeded:
+            logger.warning(
+                "ensure_user_pat could not persist PAT for user %s: quota exceeded",
+                user_id,
+            )
         except Exception:
-            logger.warning("ensure_user_pat failed for user %s", user_id, exc_info=True)
-            return False
+            logger.warning(
+                "ensure_user_pat failed to persist PAT for user %s",
+                user_id,
+                exc_info=True,
+            )
+        _pat_synced_tokens[user_id] = plaintext
+        _pat_synced_at[user_id] = time.monotonic()
+        if created:
+            logger.info("synchronized user PAT for user %s", user_id)
+        return created
+
+
+async def ensure_user_pat_async(
+    user_id: str,
+    *,
+    bearer_token: str | None = None,
+) -> bool:
+    """Run PAT authority and persistence I/O without blocking the event loop."""
+    return await asyncio.to_thread(
+        ensure_user_pat,
+        user_id,
+        bearer_token=bearer_token,
+    )
 
 
 def ensure_all_users_have_pat() -> int:
@@ -841,38 +892,64 @@ def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) 
     """Return a PAT for BA-to-Skill-Registry calls on behalf of the user.
 
     调用方应传入请求携带的 blade-oauth v3 PAT/JWT（``AuthenticatedUser.token``）；
-    本函数先取历史本地 key，否则用 bearer 向 blade-oauth 签发；mock 模式可即时
-    签发内存 PAT。
+    有当前 bearer 时定期读取 blade-oauth 中唯一且不旋转的默认 PAT，避免后台任务
+    永久复用已过期或被轮换的本地记录，也避免定期创建新远端凭据；同步间隔内和
+    没有 bearer 的后台路径复用最近一次有效 PAT。
     """
     store = _api_key_store
-    with _pat_mint_lock(user_id):
+    with _pat_sync_lock(user_id):
+        synced = _pat_synced_tokens.get(user_id)
         stored = store.first_active_v3_plaintext(user_id) if store is not None else None
-        if stored is not None:
-            return stored
+        synced_at = _pat_synced_at.get(user_id)
+        recently_synced = (
+            synced is not None
+            and synced_at is not None
+            and time.monotonic() - synced_at < _PAT_SYNC_TTL_SECONDS
+        )
+        if bearer_token is None and (synced is not None or stored is not None):
+            return synced or stored
+        if recently_synced:
+            return synced
 
-        plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
+        plaintext = _fetch_runtime_pat(user_id, bearer_token=bearer_token)
         if plaintext is None or store is None:
-            return plaintext
+            return plaintext or synced or stored
 
         # Socket authentication may be the first authenticated request for a user
         # (for example a client connecting directly with a blade-oauth PAT). Keep
-        # the minted PAT so session-scoped chat, compaction, title, and memory tasks
+        # the resolved PAT so session-scoped chat, compaction, title, and memory tasks
         # can resolve the same user credential after the connect request ends.
         try:
-            store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
-        except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists):
-            raced = store.first_active_v3_plaintext(user_id)
-            if raced is not None:
-                return raced
+            store.sync_runtime_pat(user_id, plaintext)
+        except ApiKeyAlreadyExists as exc:
+            logger.warning("failed to persist user PAT for %s: %s", user_id, exc)
+            return stored
+        except ApiKeyQuotaExceeded:
+            logger.warning("failed to persist user PAT for %s: quota exceeded", user_id)
         except Exception:
             logger.warning("failed to persist user PAT for %s", user_id, exc_info=True)
+        _pat_synced_tokens[user_id] = plaintext
+        _pat_synced_at[user_id] = time.monotonic()
         return plaintext
+
+
+async def get_registry_pat_for_user_async(
+    user_id: str,
+    *,
+    bearer_token: str | None = None,
+) -> str | None:
+    """Resolve a registry PAT without blocking the event loop on authority I/O."""
+    return await asyncio.to_thread(
+        get_registry_pat_for_user,
+        user_id,
+        bearer_token=bearer_token,
+    )
 
 
 def build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
     """Build ``Authorization: Bearer ...`` headers for BA→Skill-Registry calls.
 
-    Prefers a registry PAT minted for this user (v3 via blade-oauth when possible),
+    Prefers the user's default v3 PAT from blade-oauth when possible,
     and falls back to the current request bearer token.
 
     Returns ``None`` when neither is available so the caller can decide whether

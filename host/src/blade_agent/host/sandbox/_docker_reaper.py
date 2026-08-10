@@ -15,6 +15,7 @@ from ._docker_persistent import (
     _build_persistent_container_name,
 )
 from ._docker_stats import instrument_docker_client
+from ._docker_browserd import mark_browserd_dormant
 from .docker_bg import read_last_active
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,8 @@ async def _reap_containers(
                             continue
                         if container.status == "running":
                             await asyncio.to_thread(container.stop, timeout=10)
+                            if stype == "default":
+                                mark_browserd_dormant(user_id)
                             reaped += 1
                             logger.info(
                                 "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",

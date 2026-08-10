@@ -132,6 +132,12 @@ class UserApiKey(Base):
     last_used_at = sa.Column(sa.Text, nullable=True)
     revoked_at = sa.Column(sa.Text, nullable=True)
     plaintext = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列;业务依赖,不能丢
+    managed = sa.Column(
+        sa.Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
 
 
 class SdkAuthorizationToken(Base):

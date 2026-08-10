@@ -10,6 +10,7 @@ Helper functions live in ``_solution_test_session.py``,
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
@@ -355,7 +356,10 @@ async def solution_publish(
         solution_ref.name,
         published_solution_id=canonical_id,
     )
-    request_headers = build_registry_auth_headers(auth_user)
+    request_headers = await asyncio.to_thread(
+        build_registry_auth_headers,
+        auth_user,
+    )
     upload_url = (
         f"{registry_url}/api/solutions/"
         f"{urllib.parse.quote(solution_ref.org, safe='')}/"

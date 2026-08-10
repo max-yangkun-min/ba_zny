@@ -15,7 +15,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from blade_agent.server.api_key_middleware import resolve_api_key_user
 from blade_agent.server.auth import AuthenticatedUser, User
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.deps import ensure_user_pat, get_api_key_store, get_user_db
+from blade_agent.server.deps import (
+    ensure_user_pat_async,
+    get_api_key_store,
+    get_user_db,
+    get_user_model_pat,
+)
 
 router = APIRouter(prefix="/api/auth/extension", tags=["extension-auth"])
 
@@ -45,9 +50,9 @@ def _user_payload(auth: AuthenticatedUser) -> dict[str, Any]:
     }
 
 
-def _extension_token_for(auth: AuthenticatedUser) -> str:
-    ensure_user_pat(auth.user_id, bearer_token=auth.token)
-    token = get_api_key_store().first_active_v3_plaintext(auth.user_id)
+async def _extension_token_for(auth: AuthenticatedUser) -> str:
+    await ensure_user_pat_async(auth.user_id, bearer_token=auth.token)
+    token = get_user_model_pat(auth.user_id)
     if token:
         return token
     if auth.token:
@@ -93,8 +98,8 @@ def _validate_redirect_uri(redirect_uri: str) -> None:
         )
 
 
-def _token_response(auth: AuthenticatedUser) -> dict[str, Any]:
-    token = _extension_token_for(auth)
+async def _token_response(auth: AuthenticatedUser) -> dict[str, Any]:
+    token = await _extension_token_for(auth)
     return {
         "access_token": token,
         "refresh_token": token,
@@ -439,7 +444,10 @@ async def authorize_extension(
         )
 
     code = secrets.token_urlsafe(32)
-    _authorization_codes[code] = (time.time() + AUTHORIZATION_CODE_TTL_SECONDS, _token_response(auth))
+    _authorization_codes[code] = (
+        time.time() + AUTHORIZATION_CODE_TTL_SECONDS,
+        await _token_response(auth),
+    )
     params = {"code": code}
     if state:
         params["state"] = state
@@ -463,13 +471,13 @@ async def issue_extension_token(request: Request) -> JSONResponse:
 @router.post("/session-token")
 async def issue_extension_token_from_session(request: Request) -> JSONResponse:
     auth = await _extension_auth_from_bearer(request)
-    return JSONResponse(_token_response(auth))
+    return JSONResponse(await _token_response(auth))
 
 
 @router.post("/refresh")
 async def refresh_extension_token(request: Request) -> JSONResponse:
     auth = await _extension_auth_from_bearer(request)
-    return JSONResponse(_token_response(auth))
+    return JSONResponse(await _token_response(auth))
 
 
 @router.post("/revoke")

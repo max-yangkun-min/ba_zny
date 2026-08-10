@@ -72,7 +72,7 @@ from blade_agent.server.deps import (
     get_daemon_store,
     get_session_runtime_index,
     get_engine,
-    get_registry_pat_for_user,
+    get_registry_pat_for_user_async,
     get_runtime_env_store,
     get_session_access_host_store,
     get_sandbox_port_pool,
@@ -108,9 +108,13 @@ log = logging.getLogger(__name__)
 _resolve_import_target = _session_import_target
 
 
-def _registry_token(auth: AuthenticatedUser) -> str | None:
+async def _registry_token(auth: AuthenticatedUser) -> str | None:
     return (
-        get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+        await get_registry_pat_for_user_async(
+            auth.user_id,
+            bearer_token=auth.token,
+        )
+        or auth.token
     )
 
 
@@ -1786,7 +1790,7 @@ async def get_skill_stats(
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
     return await engine.get_skill_stats(
-        session_id, registry_token=_registry_token(auth)
+        session_id, registry_token=await _registry_token(auth)
     )
 
 

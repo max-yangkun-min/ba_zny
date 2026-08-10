@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
-    ensure_user_pat,
-    get_api_key_store,
+    ensure_user_pat_async,
+    get_user_model_pat,
     get_sdk_authorization_store,
     get_user_db,
 )
@@ -108,9 +108,9 @@ def _display_name(auth: AuthenticatedUser) -> str:
     return str(value or auth.username)
 
 
-def _sdk_token_for(auth: AuthenticatedUser) -> str:
-    ensure_user_pat(auth.user_id, bearer_token=auth.token)
-    token = get_api_key_store().first_active_v3_plaintext(auth.user_id)
+async def _sdk_token_for(auth: AuthenticatedUser) -> str:
+    await ensure_user_pat_async(auth.user_id, bearer_token=auth.token)
+    token = get_user_model_pat(auth.user_id)
     if token:
         return token
     raise HTTPException(
@@ -374,7 +374,7 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
 
     try:
-        _sdk_token_for(auth)
+        await _sdk_token_for(auth)
     except HTTPException:
         logger.warning(
             "sdk authorization could not prepare PAT user=%s origin=%s",
@@ -425,7 +425,7 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
         )
 
     user = get_user_db().get_by_id(consumed.user_id)
-    token = get_api_key_store().first_active_v3_plaintext(consumed.user_id)
+    token = get_user_model_pat(consumed.user_id)
     if user is None or not token:
         logger.warning(
             "sdk token exchange lost user or PAT user=%s origin=%s",

@@ -18,6 +18,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
     get_registry_pat_for_user,
+    get_registry_pat_for_user_async,
 )
 
 from .sessions import _get_owned_session, _session_to_dict
@@ -99,8 +100,16 @@ def _sync_skill_data_to_test_session(
     return skill_id
 
 
-def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
-    token = get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token) or auth_user.token
+async def _build_registry_auth_headers(
+    auth_user: AuthenticatedUser,
+) -> dict[str, str] | None:
+    token = (
+        await get_registry_pat_for_user_async(
+            auth_user.user_id,
+            bearer_token=auth_user.token,
+        )
+        or auth_user.token
+    )
     if not token:
         return None
     return {"Authorization": f"Bearer {token}"}
@@ -517,7 +526,7 @@ async def skill_publish(
             f"该技能已发布到组织「{published[0]}」，不能改发到「{body.org}」。"
             "如需更换组织，请重新创建技能后再发布。",
         )
-    request_headers = _build_registry_auth_headers(auth_user)
+    request_headers = await _build_registry_auth_headers(auth_user)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
             if published is not None:

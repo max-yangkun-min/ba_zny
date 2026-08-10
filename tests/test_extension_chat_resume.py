@@ -58,8 +58,14 @@ def patched(monkeypatch):
     monkeypatch.setattr(
         extension_chat, "validate_model_selection", lambda model, user_id=None: model
     )
+
+    async def fake_registry_pat(_uid, bearer_token=None):
+        return "pat"
+
     monkeypatch.setattr(
-        extension_chat, "get_registry_pat_for_user", lambda _uid, bearer_token=None: "pat"
+        extension_chat,
+        "get_registry_pat_for_user_async",
+        fake_registry_pat,
     )
     monkeypatch.setattr(extension_chat, "create_socket_bridge", lambda *_a, **_k: object())
     return engine, bg

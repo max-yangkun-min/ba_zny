@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from typing import Any, Literal
 
 from blade_agent.host.llm.config import EngineConfig
@@ -220,59 +219,6 @@ class RuntimeModelSettings:
     def get_provider(self, provider_id: str | None = None) -> RuntimeProviderSpec | None:
         wanted = provider_id or self.active_provider_id
         return next((item for item in self.providers if item.id == wanted), None)
-
-
-def mark_runtime_model_unhealthy(
-    settings: RuntimeModelSettings,
-    model_config_id: str,
-    reason: str,
-) -> RuntimeModelSettings:
-    """Quarantine a configured model after a real chat returned no usable output."""
-    existing = settings.get_override(model_config_id)
-    if existing is None:
-        if "::" in model_config_id:
-            provider_id, model_id = model_config_id.split("::", 1)
-        else:
-            provider_id, model_id = DEFAULT_PROVIDER_ID, model_config_id
-        if not model_id or settings.get_provider(provider_id) is None:
-            return settings
-        # 启动配置和 Provider 目录模型可能尚无 override；运行时 profile 的
-        # config_id 已经是经过解析的唯一模型路由，可以安全创建隔离记录。
-        existing = RuntimeModelOverride(
-            model_id=model_id,
-            config_id=model_config_id,
-            provider_id=provider_id,
-            enabled=True,
-            chat_availability="available",
-        )
-    updated_override = replace(
-        existing,
-        enabled=False,
-        chat_availability="unhealthy",
-        chat_availability_reason=reason[:500],
-        disabled_by=(
-            "admin" if existing.disabled_by == "admin" and not existing.enabled else "system"
-        ),
-        disabled_reason=(
-            existing.disabled_reason
-            if existing.disabled_by == "admin" and not existing.enabled
-            else "连续返回空响应，已自动停用"
-        ),
-        disabled_at=existing.disabled_at or datetime.now(timezone.utc).isoformat(),
-        consecutive_chat_failures=existing.consecutive_chat_failures + 1,
-    )
-    had_override = settings.get_override(model_config_id) is not None
-    return replace(
-        settings,
-        model_overrides=(
-            tuple(
-                updated_override if item.route_id == model_config_id else item
-                for item in settings.model_overrides
-            )
-            if had_override
-            else (*settings.model_overrides, updated_override)
-        ),
-    )
 
 
 def make_model_config_id(provider_id: str, model_id: str) -> str:
