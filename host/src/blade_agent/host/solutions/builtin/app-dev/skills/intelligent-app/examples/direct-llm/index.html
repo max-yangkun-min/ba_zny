@@ -1,0 +1,312 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>订单助手</title>
+<style>
+  /* 配色和字体都用本地可得的，不引任何外部 CDN——离线环境里外链字体会静默失败 */
+  :root {
+    --paper: #faf8f4;
+    --paper-sunk: #f2efe8;
+    --ink: #16130f;
+    --ink-soft: #6b6459;
+    --ink-faint: #a49c8f;
+    --rule: #e2ddd2;
+    --accent: #1457ff;
+    --accent-soft: #eaf0ff;
+    --danger: #b3361f;
+    --danger-soft: #fbeeea;
+    --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+    --sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--sans);
+    color: var(--ink);
+    background: var(--paper);
+    /* 极淡的暖光晕，避免大片死白 */
+    background-image: radial-gradient(120% 80% at 50% -10%, #fff 0%, transparent 60%);
+  }
+
+  /* 左业务区 + 右助手：聊天占三分之一，业务界面才是主体 */
+  .layout { display: flex; height: 100vh; }
+  .workspace { flex: 2; min-width: 0; overflow: auto; padding: 40px 36px; }
+  .assistant-pane {
+    flex: 1; min-width: 0; flex-basis: 33%; display: flex; flex-direction: column;
+    border-left: 1px solid var(--rule); background: #fff; padding: 28px 24px;
+  }
+  .orders { list-style: none; margin: 22px 0 0; padding: 0; }
+  .orders li + li { border-top: 1px solid var(--rule); }
+  .order {
+    display: grid; grid-template-columns: 7.5rem 1fr auto auto; align-items: baseline; gap: 16px;
+    padding: 14px 12px;
+  }
+  .order .id { font-family: var(--mono); font-size: 13px; }
+  .order .customer { font-size: 15px; }
+  .order .amount { font-family: var(--mono); font-size: 14px; color: var(--ink-soft); }
+  .order .status { font-size: 12px; color: var(--ink-soft); padding: 2px 8px; border: 1px solid var(--rule); border-radius: 999px; }
+  .biz-note { margin-top: 28px; font-size: 13px; line-height: 1.7; color: var(--ink-faint); max-width: 42ch; }
+
+
+  header { display: flex; align-items: baseline; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+  .eyebrow {
+    font-family: var(--mono); font-size: 11px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  h1 { font-family: var(--serif); font-size: 27px; font-weight: 600; letter-spacing: .02em; margin: 0; }
+  .spacer { flex: 1; }
+
+  .link-btn {
+    border: 0; background: none; padding: 4px 0; font: inherit; font-size: 13px;
+    color: var(--ink-soft); cursor: pointer; border-bottom: 1px solid var(--rule);
+  }
+  .link-btn:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+  /* 设置区：默认收起，不跟对话抢注意力 */
+  #settings { border: 0; margin: 0; padding: 0; overflow: hidden; max-height: 0; transition: max-height .28s ease; }
+  #settings[data-open="true"] { max-height: 420px; }
+  .panel { margin: 16px 0 0; padding: 20px; background: var(--paper-sunk); border: 1px solid var(--rule); }
+  .panel p.hint { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: var(--ink-soft); }
+  .field { display: block; margin-bottom: 12px; }
+  .field > span { display: block; font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-faint); margin-bottom: 5px; }
+  input {
+    width: 100%; padding: 9px 11px; font: inherit; font-size: 14px; color: var(--ink);
+    background: #fff; border: 1px solid var(--rule); border-radius: 2px; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+
+  button.ghost {
+    padding: 8px 14px; font: inherit; font-size: 13px; color: var(--ink);
+    background: #fff; border: 1px solid var(--rule); border-radius: 2px; cursor: pointer;
+    transition: border-color .15s, color .15s;
+  }
+  button.ghost:hover { border-color: var(--ink); }
+
+  .out { margin-top: 12px; padding: 9px 11px; font-size: 13px; line-height: 1.55; background: #fff; border-left: 2px solid var(--ink-faint); }
+  .out.error { background: var(--danger-soft); border-left-color: var(--danger); color: var(--danger); }
+
+  /* 对话区 */
+  #log { flex: 1; overflow-y: auto; padding: 26px 0; display: flex; flex-direction: column; gap: 22px; }
+  #log:empty::after {
+    content: "问点什么开始"; display: block; margin-top: 56px; text-align: center;
+    font-family: var(--serif); font-size: 15px; color: var(--ink-faint);
+  }
+  .msg { animation: rise .24s ease both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  .msg .who {
+    display: block; font-family: var(--mono); font-size: 10px; letter-spacing: .16em;
+    text-transform: uppercase; color: var(--ink-faint); margin-bottom: 6px;
+  }
+  .msg .body { font-size: 15px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* 我说的话缩进 + 沉底，助手的话贴左带发丝竖线，靠对齐区分角色而不是气泡 */
+  .msg.user { margin-left: 15%; }
+  .msg.user .who { color: var(--accent); }
+  .msg.user .body { padding: 12px 14px; background: var(--paper-sunk); border-radius: 2px; }
+  .msg.assistant { padding-left: 14px; border-left: 1px solid var(--rule); }
+  .msg.assistant .body { font-family: var(--serif); font-size: 16px; }
+  .msg.error { border-left-color: var(--danger); }
+  .msg.error .body { color: var(--danger); font-family: var(--sans); font-size: 14px; }
+  .msg.streaming .body::after {
+    content: "▌"; margin-left: 2px; color: var(--accent); animation: blink 1s steps(2) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* 输入区 */
+  .composer { display: flex; gap: 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  .composer input { flex: 1; padding: 12px 14px; }
+  .composer button {
+    padding: 0 22px; font: inherit; font-size: 14px; color: #fff; background: var(--ink);
+    border: 0; border-radius: 2px; cursor: pointer; transition: background .15s;
+  }
+  .composer button:hover:not(:disabled) { background: var(--accent); }
+  .composer button:disabled { background: var(--ink-faint); cursor: default; }
+</style>
+
+<div class="layout">
+  <main class="workspace">
+    <header>
+      <span class="eyebrow">Direct LLM</span>
+      <h1>业务区</h1>
+    </header>
+    <ul class="orders">
+      <li><div class="order"><span class="id">SO-1024</span><span class="customer">海城食品</span><span class="amount">¥12,800</span><span class="status">已发货</span></div></li>
+      <li><div class="order"><span class="id">SO-1025</span><span class="customer">云岭建材</span><span class="amount">¥4,300</span><span class="status">待付款</span></div></li>
+      <li><div class="order"><span class="id">SO-1026</span><span class="customer">明和电子</span><span class="amount">¥20,600</span><span class="status">退款中</span></div></li>
+    </ul>
+    <p class="biz-note">这块是应用自己的业务界面。右边的助手是加上去的能力，不是这个应用的全部。</p>
+  </main>
+
+  <aside class="assistant-pane">
+  <header>
+    <span class="eyebrow">助手</span>
+    <h1>订单助手</h1>
+    <span class="spacer"></span>
+    <button class="link-btn" id="toggleSettings">模型服务设置</button>
+  </header>
+
+  <div id="settings">
+    <div class="panel">
+      <p class="hint">这三项由部署这套系统的同事提供。密钥只保存在服务端，不会回传到浏览器。</p>
+      <label class="field"><span>服务地址</span><input id="baseUrl" placeholder="http://内网地址/v1" /></label>
+      <label class="field"><span>密钥</span><input id="apiKey" type="password" placeholder="留空表示不修改" /></label>
+      <label class="field"><span>模型名</span><input id="model" placeholder="模型名称" /></label>
+      <div class="row">
+        <button class="ghost" id="save">保存</button>
+        <button class="ghost" id="test">测试连接</button>
+      </div>
+      <div id="settingsOut" class="out" hidden></div>
+    </div>
+  </div>
+
+  <div id="log"></div>
+
+  <div class="composer">
+    <input id="input" placeholder="问点什么…" autocomplete="off" />
+    <button id="send">发送</button>
+  </aside>
+</div>
+
+<script type="module">
+  const $ = (id) => document.querySelector(`#${id}`)
+  // 对话历史由前端持有：这一模式没有智能体，会话状态是应用自己的事
+  const history = []
+
+  function openSettings(open) {
+    $("settings").dataset.open = String(open)
+  }
+  $("toggleSettings").addEventListener("click", () => {
+    openSettings($("settings").dataset.open !== "true")
+  })
+
+  function addMessage(role, text) {
+    const el = document.createElement("div")
+    el.className = `msg ${role}`
+    const who = document.createElement("span")
+    who.className = "who"
+    who.textContent = role === "user" ? "我" : "助手"
+    const body = document.createElement("span")
+    body.className = "body"
+    body.textContent = text
+    el.append(who, body)
+    $("log").append(el)
+    $("log").scrollTop = $("log").scrollHeight
+    return body
+  }
+
+  function showSettings(text, isError) {
+    $("settingsOut").hidden = false
+    $("settingsOut").textContent = text
+    $("settingsOut").classList.toggle("error", Boolean(isError))
+  }
+
+  async function call(url, init) {
+    const resp = await fetch(url, init)
+    const data = await resp.json()
+    // 失败时显示后端给的真实原因，不要换成一句"暂时无法使用"
+    if (!resp.ok) throw new Error(data.error || `请求失败（${resp.status}）`)
+    return data
+  }
+
+  async function loadSettings() {
+    const s = await call("/api/settings")
+    $("baseUrl").value = s.baseUrl
+    $("model").value = s.model
+    $("apiKey").placeholder = s.apiKeyMasked ? `${s.apiKeyMasked}（留空表示不修改）` : "尚未配置"
+    if (!s.configured) {
+      openSettings(true)
+      showSettings("还没有配置模型服务，先填好上面三项才能开始对话", true)
+    }
+  }
+
+  $("save").addEventListener("click", async () => {
+    try {
+      const data = await call("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseUrl: $("baseUrl").value, model: $("model").value, apiKey: $("apiKey").value }),
+      })
+      $("apiKey").value = ""
+      $("apiKey").placeholder = `${data.apiKeyMasked}（留空表示不修改）`
+      showSettings("已保存", false)
+    } catch (err) {
+      showSettings(err.message, true)
+    }
+  })
+
+  $("test").addEventListener("click", async () => {
+    showSettings("测试中…", false)
+    try {
+      await call("/api/settings/test", { method: "POST" })
+      showSettings("连接正常", false)
+    } catch (err) {
+      showSettings(err.message, true)
+    }
+  })
+
+  async function send() {
+    const text = $("input").value.trim()
+    if (!text) return
+    $("input").value = ""
+    $("send").disabled = true
+    addMessage("user", text)
+    history.push({ role: "user", content: text })
+
+    const target = addMessage("assistant", "")
+    target.parentElement.classList.add("streaming")
+    let answer = ""
+    try {
+      const resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history }),
+      })
+      // 还没进入流式就失败的，按普通 JSON 错误处理
+      if (!resp.ok) throw new Error((await resp.json()).error || `请求失败（${resp.status}）`)
+
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split("\n\n")
+        buffer = blocks.pop() ?? ""
+        for (const block of blocks) {
+          const event = block.match(/^event: (.+)$/m)?.[1]
+          const data = JSON.parse(block.match(/^data: (.+)$/m)?.[1] ?? "{}")
+          // 流已经开始才出错，只能靠事件告诉前端；不要静默收场装作答完了
+          if (event === "failed") throw new Error(data.error)
+          if (event === "delta") {
+            answer += data.text
+            target.textContent = answer
+            $("log").scrollTop = $("log").scrollHeight
+          }
+        }
+      }
+      if (!answer) throw new Error("模型没有返回任何内容")
+      history.push({ role: "assistant", content: answer })
+    } catch (err) {
+      target.parentElement.classList.add("error")
+      target.textContent = answer ? `${answer}\n\n[中断] ${err.message}` : err.message
+      // 失败的这轮不进历史，否则下一轮会把半截回答当成事实
+      history.pop()
+    } finally {
+      target.parentElement.classList.remove("streaming")
+      $("send").disabled = false
+      $("input").focus()
+    }
+  }
+
+  $("send").addEventListener("click", send)
+  $("input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") send()
+  })
+
+  void loadSettings()
+</script>

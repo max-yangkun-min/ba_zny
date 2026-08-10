@@ -1,0 +1,3 @@
+# 用户在设置页填的 API 令牌存在这里，绝不能入库
+.data/
+node_modules/

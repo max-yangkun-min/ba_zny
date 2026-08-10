@@ -1,0 +1,11 @@
+{
+  "name": "agent-backend-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@blade-hq/agent-client": "<版本>"
+  }
+}

@@ -30,6 +30,7 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
         "agent_board",
         "product-design",
         "functional-test",
+        "intelligent-app",
         "deploy",
         "publish",
         "pocketbase",
@@ -46,6 +47,7 @@ def test_app_dev_has_no_unreferenced_local_skills() -> None:
         "project-management",
         "product-design",
         "functional-test",
+        "intelligent-app",
         "deploy",
         "publish",
         "pocketbase",
@@ -200,6 +202,135 @@ def test_app_dev_functional_test_skill_requires_business_evidence() -> None:
     assert "关键异常路径" in content
     assert "测试数据" in content
     assert "回归" in content
+
+
+def test_intelligent_app_skill_picks_a_mode_and_ships_one_example_each() -> None:
+    skill = APP_DEV / "skills/intelligent-app"
+    content = (skill / "SKILL.md").read_text(encoding="utf-8")
+
+    # 三种模式的轴是"智能从哪来、谁持有连接"，不是任务形态；选错接法是最贵的返工。
+    assert "直接调模型" in content
+    assert "SDK 接前端" in content
+    assert "SDK 接后端" in content
+    # 三个示例都要是能跑的对话应用，不能有一个是命令行脚本或纯片段。
+    assert "都是能跑的对话应用" in content
+    # 前端接入规则以全局技能为准，本技能只路由，不重复一份会各自漂移的说明。
+    assert "connect-blade-agent-frontend" in content
+    # 离线环境里模型服务地址只能问用户要，猜一个公网地址一定连不上。
+    assert "问部署模型服务的同事要" in content
+    assert "api.openai.com" in content
+    assert "密钥不进浏览器" in content
+    assert "假装能用" in content
+
+    for mode in ("direct-llm", "agent-frontend", "agent-backend"):
+        example = skill / "examples" / mode
+        assert example.is_dir(), mode
+        assert (example / "README.md").is_file(), mode
+
+    # 路由入口有两处，漏一处智能体就绕过选模式直接开写。
+    role_prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+    start_app = (APP_DEV / "skills/start-app/SKILL.md").read_text(encoding="utf-8")
+    assert "intelligent-app" in role_prompt
+    assert "intelligent-app" in start_app
+    assert "connect-blade-agent-frontend" not in start_app
+
+
+def test_intelligent_app_frontend_example_does_not_compete_with_the_global_skill() -> None:
+    """模板可运行，但只写聊天接线；接入流程仍只有 connect-blade-agent-frontend 一份。"""
+    frontend = APP_DEV / "skills/intelligent-app/examples/agent-frontend"
+
+    # blade.ts 只是为了开箱能跑的最小版，不许长成第二份接入说明。
+    blade = (frontend / "src/blade.ts").read_text(encoding="utf-8")
+    assert "正式项目要用 connect-blade-agent-frontend" in blade
+    assert len(blade.splitlines()) < 60, "blade.ts 超过 60 行说明在抄权威文档了"
+
+    app = (frontend / "src/App.tsx").read_text(encoding="utf-8")
+    assert 'from "./blade"' in app, "client 只能从 ./blade 拿，不许在组件里再 new 一个"
+    assert "new BladeClient" not in app
+
+    for path in sorted(frontend.rglob("*")):
+        if not path.is_file():
+            continue
+        # 只看真正会被复制走的代码行；注释里提醒"不要传 createOptions"是应该留着的。
+        code = "\n".join(
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith(("//", "#", "*", "/*"))
+        )
+        # createOptions 会在已建会话之外再建一个，全局技能明令禁止。
+        assert "createOptions" not in code, path
+        # onSessionReady 只能保存实例，不许顺手把页面数据塞进上下文。
+        if "onSessionReady" in code:
+            assert "attach(" not in code.split("onSessionReady")[1].split("\n")[0], path
+
+    readme = (frontend / "README.md").read_text(encoding="utf-8")
+    assert "connect-blade-agent-frontend" in readme
+    assert "本目录不复制一份" in readme
+
+
+def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> None:
+    """目标用户改不了环境变量，只给环境变量等于交付之后没人能配这个应用。"""
+    skill = APP_DEV / "skills/intelligent-app"
+    content = (skill / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "密钥必须是界面上的配置项" in content
+    # 令牌来源要指准，模型服务密钥和 Blade 令牌不是一回事。
+    assert "19000" in content
+    assert "我的令牌" in content
+    # 模式二走浏览器登录，放密钥输入框会违反 connect-blade-agent-frontend 规则 14。
+    assert "模式二是例外，那里不许出现密钥输入框" in content
+
+    direct_llm = skill / "examples/direct-llm"
+    server = (direct_llm / "server.mjs").read_text(encoding="utf-8")
+    page = (direct_llm / "index.html").read_text(encoding="utf-8")
+    # 有配置接口、有测试连接、密钥只回掩码
+    assert "/api/settings" in server and "/api/settings/test" in server
+    assert "maskKey" in server
+    assert "apiKeyMasked" in server and "apiKeyMasked" in page
+    assert "测试连接" in page
+    # 存密钥的目录必须被忽略，否则用户一提交就把密钥带进仓库
+    assert ".data/" in (direct_llm / ".gitignore").read_text(encoding="utf-8")
+
+    backend_readme = (skill / "examples/agent-backend/README.md").read_text(encoding="utf-8")
+    assert "19000" in backend_readme and "我的令牌" in backend_readme
+    assert "要做成界面上的配置项" in backend_readme
+
+
+def test_intelligent_app_examples_are_all_runnable_chat_apps() -> None:
+    """三种接法交付出来都是对话应用；缺依赖声明会让 README 的命令在干净目录直接失败。"""
+    examples = APP_DEV / "skills/intelligent-app/examples"
+
+    for mode in ("direct-llm", "agent-frontend", "agent-backend"):
+        page = examples / mode / ("index.html")
+        assert page.is_file(), mode
+        html = page.read_text(encoding="utf-8")
+        # 对话应用至少要有输入框和消息区，纯按钮页不算
+        assert "root" in html or ('id="input"' in html and 'id="log"' in html), mode
+
+    backend = examples / "agent-backend"
+    assert "@blade-hq/agent-client" in (backend / "package.json").read_text(encoding="utf-8")
+    assert "npm install" in (backend / "README.md").read_text(encoding="utf-8")
+
+    # 后端接法的价值在于令牌不出服务端、历史归会话管
+    server = (backend / "server.mjs").read_text(encoding="utf-8")
+    assert "maskToken" in server
+    assert "createSession" in server and "connect(" in server
+
+    # 直接调模型那份要自己拼历史，并且能流式
+    direct = (examples / "direct-llm/server.mjs").read_text(encoding="utf-8")
+    assert "SYSTEM_PROMPT" in direct and "MAX_TURNS" in direct
+    assert "text/event-stream" in direct
+
+
+def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
+    """超过 Read 的大文件阈值时智能体永远读不到正文，只会收到"请用 rg 查询"。"""
+    from blade_agent.host.tool_host._file_read_guidance import _LARGE_TEXT_THRESHOLD
+
+    for path in sorted((APP_DEV / "skills").glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        # Read 比较的是加了行号前缀之后的输出，每行多 7 个字符。
+        numbered = len(text) + 7 * len(text.splitlines())
+        assert numbered < _LARGE_TEXT_THRESHOLD, f"{path} 已超标：{numbered}"
 
 
 def test_app_dev_keeps_workflow_out_of_role_prompt() -> None:

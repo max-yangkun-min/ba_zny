@@ -1,0 +1,93 @@
+/* 配色和字体都用本地可得的，不引任何外部 CDN——离线环境里外链字体会静默失败。
+   强调色沿用 ChatView 默认主题的蓝，让业务界面和聊天面板看着是一个产品。 */
+:root {
+  --paper: #faf8f4;
+  --paper-sunk: #f2efe8;
+  --ink: #16130f;
+  --ink-soft: #6b6459;
+  --ink-faint: #a49c8f;
+  --rule: #e2ddd2;
+  --accent: #1457ff;
+  --accent-soft: #eaf0ff;
+  --danger: #b3361f;
+  --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  --sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: var(--sans);
+  color: var(--ink);
+  background: var(--paper);
+  background-image: radial-gradient(120% 70% at 20% -10%, #fff 0%, transparent 55%);
+}
+
+.layout { display: flex; height: 100vh; }
+.workspace { flex: 1; overflow: auto; padding: 40px 36px; }
+
+.workspace header { display: flex; align-items: baseline; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.eyebrow {
+  font-family: var(--mono); font-size: 11px; letter-spacing: .16em;
+  text-transform: uppercase; color: var(--ink-faint);
+}
+.workspace h1 { font-family: var(--serif); font-size: 27px; font-weight: 600; letter-spacing: .02em; margin: 0; }
+
+.orders { list-style: none; margin: 22px 0 0; padding: 0; display: flex; flex-direction: column; }
+/* 用一条发丝线分隔，而不是把每一单做成卡片——列表读起来更像账目 */
+.orders li + li { border-top: 1px solid var(--rule); }
+.order {
+  display: grid; grid-template-columns: 7.5rem 1fr auto auto; align-items: baseline; gap: 16px;
+  width: 100%; padding: 14px 12px; margin: 0; text-align: left; font: inherit;
+  background: none; border: 0; cursor: pointer; position: relative;
+  transition: background .15s;
+}
+.order:hover { background: var(--paper-sunk); }
+.order[aria-pressed="true"] { background: var(--accent-soft); }
+/* 选中时左侧压一根实线，指令定位过来的时候一眼能看见 */
+.order[aria-pressed="true"]::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent);
+}
+.order .id { font-family: var(--mono); font-size: 13px; letter-spacing: .02em; }
+.order .customer { font-size: 15px; }
+.order .amount { font-family: var(--mono); font-size: 14px; color: var(--ink-soft); }
+.order .status { font-size: 12px; color: var(--ink-soft); padding: 2px 8px; border: 1px solid var(--rule); border-radius: 999px; }
+
+.workspace footer { margin-top: 22px; }
+
+button.ghost {
+  padding: 9px 16px; font: inherit; font-size: 13px; color: var(--ink);
+  background: #fff; border: 1px solid var(--rule); border-radius: 2px; cursor: pointer;
+  transition: border-color .15s, color .15s;
+}
+button.ghost:hover:not(:disabled) { border-color: var(--ink); }
+button.ghost:disabled { color: var(--ink-faint); cursor: default; }
+button.solid {
+  padding: 9px 18px; font: inherit; font-size: 13px; color: #fff; background: var(--ink);
+  border: 0; border-radius: 2px; cursor: pointer; transition: background .15s;
+}
+button.solid:hover:not(:disabled) { background: var(--accent); }
+button.solid:disabled { background: var(--ink-faint); cursor: default; }
+
+.assistant-pane {
+  width: 420px; flex: none; display: flex; flex-direction: column;
+  border-left: 1px solid var(--rule); background: #fff;
+}
+.connect { padding: 32px 28px; display: flex; flex-direction: column; gap: 14px; }
+.connect .lead { font-family: var(--serif); font-size: 16px; line-height: 1.7; margin: 0; }
+.field { display: block; }
+.field > span {
+  display: block; font-family: var(--mono); font-size: 11px; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--ink-faint); margin-bottom: 5px;
+}
+.field input {
+  width: 100%; padding: 9px 11px; font: inherit; font-size: 14px; color: var(--ink);
+  background: #fff; border: 1px solid var(--rule); border-radius: 2px; outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.row { display: flex; gap: 8px; }
+.note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-soft); }
+.alert { margin: 0; font-size: 13px; line-height: 1.6; color: var(--danger); white-space: pre-wrap; }
