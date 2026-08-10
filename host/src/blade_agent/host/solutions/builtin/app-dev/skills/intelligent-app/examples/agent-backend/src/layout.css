@@ -1,0 +1,29 @@
+/* 只管页面骨架；助手面板的样式在组件里自带，copy 组件时不用带这个文件 */
+body { margin: 0; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
+       color: #16130f; background: #faf8f4; background-image: radial-gradient(120% 80% at 20% -10%, #fff 0%, transparent 55%); }
+* { box-sizing: border-box; }
+.layout { display: flex; height: 100vh; }
+.workspace { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 40px 36px; }
+/* 右栏定宽区间；别写 flex:1 + flex-basis:38%，宽屏上右栏会比左栏还宽 */
+.pane { flex: 0 0 clamp(380px, 34%, 560px); min-width: 0; border-left: 1px solid #e4dfd4; }
+.head { display: flex; align-items: baseline; gap: 14px; padding-bottom: 16px; border-bottom: 1px solid #e4dfd4; }
+.head h1 { font-family: "Songti SC", "STSong", Georgia, serif; font-size: 27px; font-weight: 600; margin: 0; }
+.eyebrow { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .16em;
+           text-transform: uppercase; color: #9b9387; }
+.orders { list-style: none; margin: 24px 0 0; padding: 0; }
+.orders li + li { border-top: 1px solid #e4dfd4; }
+.order { display: grid; grid-template-columns: 7.5rem 1fr auto auto; align-items: baseline; gap: 16px; width: 100%;
+         padding: 15px 12px; text-align: left; font: inherit; background: none; border: 0; cursor: pointer;
+         position: relative; transition: background .15s; }
+.order:hover { background: #edf2ff; }
+.order[aria-pressed="true"] { background: #edf2ff; }
+.order[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: #1457ff; }
+.order .id { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+.order .customer { font-size: 15px; }
+.order .amount { font-family: ui-monospace, Menlo, monospace; font-size: 14px; color: #5f584d; }
+.order .status { font-size: 12px; color: #5f584d; padding: 2px 9px; border: 1px solid #e4dfd4; border-radius: 999px; }
+.biz-note { margin-top: 26px; font-size: 13px; line-height: 1.7; color: #9b9387; max-width: 44ch; }
+.workspace footer { margin-top: 20px; }
+.workspace footer button { padding: 9px 16px; font: inherit; font-size: 13px; background: #fff;
+                           border: 1px solid #e4dfd4; border-radius: 6px; cursor: pointer; }
+.workspace footer button:disabled { color: #9b9387; cursor: default; }

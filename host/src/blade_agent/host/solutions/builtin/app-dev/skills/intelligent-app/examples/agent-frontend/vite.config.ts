@@ -3,7 +3,6 @@ import { defineConfig } from "vite"
 
 export default defineConfig({
   plugins: [react()],
-  // 端口由 blade port acquire 分配；strictPort 保证起不来就报错，
-  // 而不是悄悄换一个平台没分配给这个应用的端口。
-  server: { host: "0.0.0.0", port: 5173, strictPort: true },
+  // 前端跑 vite，业务接口转给自己的后端；strictPort 保证起不来就报错
+  server: { host: "0.0.0.0", port: 5174, strictPort: true, proxy: { "/api/orders": "http://127.0.0.1:3100" } },
 })

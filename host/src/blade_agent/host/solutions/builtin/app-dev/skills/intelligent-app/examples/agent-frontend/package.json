@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite --strictPort",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "server": "node --import tsx server.tsx"
   },
   "dependencies": {
     "@blade-hq/agent-client": "<版本>",
@@ -18,6 +19,8 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0"
   }
 }

@@ -213,7 +213,22 @@ def test_intelligent_app_skill_picks_a_mode_and_ships_one_example_each() -> None
     assert "SDK 接前端" in content
     assert "SDK 接后端" in content
     # 三个示例都要是能跑的对话应用，不能有一个是命令行脚本或纯片段。
-    assert "都是能跑的对话应用" in content
+    assert "可运行" in content
+    # 组件要能被 copy 走复用，技能里必须写清 copy 哪个文件
+    assert "copy 一个文件就能用" in content
+    assert "components/AgentChatPanel.tsx" in content
+    # 首推前端接法，且编号固定为 1=前端 / 2=后端 / 3=直接调模型
+    assert "**默认用 SDK 接前端**" in content
+    assert content.index("## 模式1：SDK 接前端") < content.index("## 模式2：SDK 接后端")
+    assert content.index("## 模式2：SDK 接后端") < content.index("## 模式3：直接调模型")
+    # "要访问自己的系统"不该被误判成必须走后端
+    assert "让 AI 访问你自己的系统" in content
+    # 建会话时怎么把 Skill 传进去，是前端接法最常问的一步
+    assert "Skill 在建会话时一起传进去" in content
+    assert "组织/名称" in content
+    # 三种接法各自怎么回调自己的系统，是这类需求最要紧的一步
+    assert "function calling" in content
+    assert "必须是它访问得到的" in content
     # 前端接入规则以全局技能为准，本技能只路由，不重复一份会各自漂移的说明。
     assert "connect-blade-agent-frontend" in content
     # 离线环境里模型服务地址只能问用户要，猜一个公网地址一定连不上。
@@ -222,10 +237,9 @@ def test_intelligent_app_skill_picks_a_mode_and_ships_one_example_each() -> None
     assert "密钥不进浏览器" in content
     assert "假装能用" in content
 
+    assert (skill / "examples/README.md").is_file()
     for mode in ("direct-llm", "agent-frontend", "agent-backend"):
-        example = skill / "examples" / mode
-        assert example.is_dir(), mode
-        assert (example / "README.md").is_file(), mode
+        assert (skill / "examples" / mode).is_dir(), mode
 
     # 路由入口有两处，漏一处智能体就绕过选模式直接开写。
     role_prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
@@ -240,12 +254,12 @@ def test_intelligent_app_frontend_example_does_not_compete_with_the_global_skill
     frontend = APP_DEV / "skills/intelligent-app/examples/agent-frontend"
 
     # blade.ts 只是为了开箱能跑的最小版，不许长成第二份接入说明。
-    blade = (frontend / "src/blade.ts").read_text(encoding="utf-8")
+    blade = (frontend / "src/blade.tsx").read_text(encoding="utf-8")
     assert "正式项目要用 connect-blade-agent-frontend" in blade
     assert len(blade.splitlines()) < 60, "blade.ts 超过 60 行说明在抄权威文档了"
 
     app = (frontend / "src/App.tsx").read_text(encoding="utf-8")
-    assert 'from "./blade"' in app, "client 只能从 ./blade 拿，不许在组件里再 new 一个"
+    assert 'from "./blade.tsx"' in app, "client 只能从 ./blade 拿，不许在组件里再 new 一个"
     assert "new BladeClient" not in app
 
     for path in sorted(frontend.rglob("*")):
@@ -263,9 +277,12 @@ def test_intelligent_app_frontend_example_does_not_compete_with_the_global_skill
         if "onSessionReady" in code:
             assert "attach(" not in code.split("onSessionReady")[1].split("\n")[0], path
 
-    readme = (frontend / "README.md").read_text(encoding="utf-8")
-    assert "connect-blade-agent-frontend" in readme
-    assert "本目录不复制一份" in readme
+    # 接入规则的唯一来源仍然是全局技能，组件里要写明
+    pane = (APP_DEV / "skills/intelligent-app/examples/components/AssistantPane.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "connect-blade-agent-frontend" in pane
+    assert "本组件只做聊天接线" in pane
 
 
 def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> None:
@@ -278,48 +295,90 @@ def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> Non
     assert "19000" in content
     assert "我的令牌" in content
     # 模式二走浏览器登录，放密钥输入框会违反 connect-blade-agent-frontend 规则 14。
-    assert "模式二是例外，那里不许出现密钥输入框" in content
+    assert "模式1 是例外，那里不许出现密钥输入框" in content
 
-    direct_llm = skill / "examples/direct-llm"
-    server = (direct_llm / "server.mjs").read_text(encoding="utf-8")
-    page = (direct_llm / "index.html").read_text(encoding="utf-8")
-    # 有配置接口、有测试连接、密钥只回掩码
-    assert "/api/settings" in server and "/api/settings/test" in server
-    assert "maskKey" in server
-    assert "apiKeyMasked" in server and "apiKeyMasked" in page
-    assert "测试连接" in page
+    # 配置项和掩码都在组件里，示例只负责声明字段
+    panel = (skill / "examples/components/AgentChatPanel.tsx").read_text(encoding="utf-8")
+    assert "settingsFields" in panel and "Masked" in panel
+    assert "测试连接" in panel
+    llm = (skill / "examples/components/llm-chat.tsx").read_text(encoding="utf-8")
+    assert "/api/settings" in llm and "/api/settings/test" in llm
+    assert "mask" in llm
     # 存密钥的目录必须被忽略，否则用户一提交就把密钥带进仓库
-    assert ".data/" in (direct_llm / ".gitignore").read_text(encoding="utf-8")
+    assert ".data/" in (skill / "examples/direct-llm/.gitignore").read_text(encoding="utf-8")
 
-    backend_readme = (skill / "examples/agent-backend/README.md").read_text(encoding="utf-8")
-    assert "19000" in backend_readme and "我的令牌" in backend_readme
-    assert "要做成界面上的配置项" in backend_readme
+    # 令牌来源写在组件的设置说明里，示例只声明字段
+    backend_app = (skill / "examples/agent-backend/src/App.tsx").read_text(encoding="utf-8")
+    assert "19000" in backend_app and "我的令牌" in backend_app
+
+
+def test_intelligent_app_ships_copyable_single_file_components() -> None:
+    """组件要 copy 一个文件就能用：样式内置，不许拆出配套的 css 让人漏带。"""
+    components = APP_DEV / "skills/intelligent-app/examples/components"
+
+    expected = {"AgentChatPanel.tsx", "AssistantPane.tsx", "llm-chat.tsx", "agent-bridge.tsx"}
+    assert {p.name for p in components.iterdir()} == expected
+
+    for name in ("AgentChatPanel.tsx", "AssistantPane.tsx"):
+        text = (components / name).read_text(encoding="utf-8")
+        # 样式必须在组件文件里，否则 copy 走就是没样式的裸 HTML
+        assert "STYLE_ID" in text and "document.head.append" in text, name
+        assert "copy 走就能用" in text, name
+
+    # 后端组件挂上去就能接管接口，事件格式和面板对齐
+    pane = (components / "AssistantPane.tsx").read_text(encoding="utf-8")
+    # 组件要支持建会话时带 Skill，否则技能里写了也用不上
+    assert "sessions.create(" in pane and "skills" in pane
+
+    bridge = (components / "agent-bridge.tsx").read_text(encoding="utf-8")
+    assert "createAgentBridge" in bridge
+    assert "waitForConnected" in bridge and "turnInFlight" in bridge
+    assert 'send("step"' in bridge
+
+    llm = (components / "llm-chat.tsx").read_text(encoding="utf-8")
+    assert "createLlmChat" in llm
+    assert "text/event-stream" in llm
+    assert "systemPrompt" in llm and "maxTurns" in llm
 
 
 def test_intelligent_app_examples_are_all_runnable_chat_apps() -> None:
-    """三种接法交付出来都是对话应用；缺依赖声明会让 README 的命令在干净目录直接失败。"""
+    """三种接法交付出来都是对话应用，且都由组件拼出来，不重新手写一遍。"""
     examples = APP_DEV / "skills/intelligent-app/examples"
 
     for mode in ("direct-llm", "agent-frontend", "agent-backend"):
-        page = examples / mode / ("index.html")
-        assert page.is_file(), mode
-        html = page.read_text(encoding="utf-8")
-        # 对话应用至少要有输入框和消息区，纯按钮页不算
-        assert "root" in html or ('id="input"' in html and 'id="log"' in html), mode
+        assert (examples / mode / "index.html").is_file(), mode
+        app = (examples / mode / "src/App.tsx").read_text(encoding="utf-8")
+        assert "components/" in app, f"{mode} 应该直接用组件，不要另写一份"
+        # 统一用 .tsx，不要一半 .ts 一半 .tsx
+        stray = [p.name for p in (examples / mode).rglob("*.ts")
+                 if p.name not in {"vite.config.ts"} and "node_modules" not in str(p)]
+        assert not stray, f"{mode} 还有没改成 .tsx 的文件：{stray}"
 
-    backend = examples / "agent-backend"
-    assert "@blade-hq/agent-client" in (backend / "package.json").read_text(encoding="utf-8")
-    assert "npm install" in (backend / "README.md").read_text(encoding="utf-8")
+    assert "@blade-hq/agent-client" in (examples / "agent-backend/package.json").read_text(encoding="utf-8")
 
-    # 后端接法的价值在于令牌不出服务端、历史归会话管
-    server = (backend / "server.mjs").read_text(encoding="utf-8")
-    assert "maskToken" in server
-    assert "createSession" in server and "connect(" in server
+    # 三个示例都要带一个"回调自己的 API"的查询实现，光讲不给代码等于没有
+    for mode in ("direct-llm", "agent-frontend", "agent-backend"):
+        assert (examples / mode / "src/orders.tsx").is_file(), f"{mode} 缺业务查询接口"
+    assert "tools:" in (examples / "direct-llm/server.tsx").read_text(encoding="utf-8")
+    for mode in ("agent-frontend", "agent-backend"):
+        skill = (examples / mode / "src/order-skill.tsx").read_text(encoding="utf-8")
+        assert "SKILL.md" in skill and "demo/order-query" in skill, mode
+        # 沙盒里的智能体连不到 localhost，地址必须由外面注进来
+        assert "appBaseUrl" in skill, mode
 
-    # 直接调模型那份要自己拼历史，并且能流式
-    direct = (examples / "direct-llm/server.mjs").read_text(encoding="utf-8")
-    assert "SYSTEM_PROMPT" in direct and "MAX_TURNS" in direct
-    assert "text/event-stream" in direct
+    # 示例里的副本必须和 components/ 下的原件逐字节一致，否则改了原件示例还是旧的
+    import filecmp
+
+    for mode, files in [
+        ("direct-llm", ["AgentChatPanel.tsx", "llm-chat.tsx"]),
+        ("agent-backend", ["AgentChatPanel.tsx", "agent-bridge.tsx"]),
+        ("agent-frontend", ["AssistantPane.tsx"]),
+    ]:
+        for name in files:
+            src = examples / "components" / name
+            copy = examples / mode / "src/components" / name
+            assert copy.is_file(), f"{mode}/{name}"
+            assert filecmp.cmp(src, copy, shallow=False), f"{mode}/{name} 和 components/ 下的原件不一致"
 
 
 def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
