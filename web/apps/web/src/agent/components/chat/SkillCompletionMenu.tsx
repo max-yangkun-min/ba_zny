@@ -134,7 +134,15 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                           : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
                       }`}
                     >
-                      <span className="text-sm font-medium">{skillDisplayName(item)}</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-sm font-medium">{skillDisplayName(item)}</span>
+                        {/* 未安装的 Hub 技能选中后要多走一步安装，先让用户看见。 */}
+                        {item.installed === false ? (
+                          <span className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-1.5 py-px text-[10px] text-[hsl(var(--muted-foreground))]">
+                            未安装
+                          </span>
+                        ) : null}
+                      </span>
                       <span className="text-xs text-[hsl(var(--muted-foreground))]">
                         {item.description}
                       </span>

@@ -5,6 +5,9 @@ export interface SkillMentionAttrs {
   skillId: string
   displayName: string
   description: string
+  /** 本地已有 = 直接可用；Hub 技能还要先加载，未安装的还要先装。 */
+  local: boolean
+  installed: boolean
 }
 
 export interface SkillOnlySuggestionItem {
@@ -12,6 +15,7 @@ export interface SkillOnlySuggestionItem {
   displayName?: string
   description: string
   local?: boolean
+  installed?: boolean
 }
 
 export interface SkillCommandSuggestionItem {
@@ -70,6 +74,8 @@ export const SkillMention = Mention.extend({
           "data-skill-id": node.attrs.skillId,
           "data-display-name": node.attrs.displayName,
           "data-description": node.attrs.description,
+          "data-local": String(node.attrs.local),
+          "data-installed": String(node.attrs.installed),
         },
         getSkillMentionName(node.attrs),
       ],
@@ -97,6 +103,20 @@ export const SkillMention = Mention.extend({
         parseHTML: (element: HTMLElement) => element.getAttribute("data-description") || "",
         renderHTML: (attributes: SkillMentionAttrs) => ({
           "data-description": attributes.description,
+        }),
+      },
+      local: {
+        default: true,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-local") !== "false",
+        renderHTML: (attributes: SkillMentionAttrs) => ({
+          "data-local": String(attributes.local),
+        }),
+      },
+      installed: {
+        default: true,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-installed") !== "false",
+        renderHTML: (attributes: SkillMentionAttrs) => ({
+          "data-installed": String(attributes.installed),
         }),
       },
     }

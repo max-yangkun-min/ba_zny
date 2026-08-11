@@ -14,6 +14,8 @@ export interface SkillSearchResult {
   dir_name: string
   description: string
   local: boolean
+  /** 本地技能恒为 true；Hub 结果为该账号是否已安装。 */
+  installed: boolean
 }
 
 type SkillDisplayTarget = {

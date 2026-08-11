@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -88,9 +89,16 @@ class EngineSkillMixin:
         top_k: int = 10,
         registry_token: str | None = None,
     ) -> list[Any]:
-        matches = [
+        """技能补全菜单的搜索源：本地技能和 Blade Hub 各占一半名额。
+
+        本地技能一多就会把 Hub 结果整个挤出 ``top_k``，用户在搜索框里
+        永远看不到还没安装的 Hub 技能。这里给本地留一半（至少 1 个）、
+        其余让给 Hub；任一侧不够时另一侧补满。
+        """
+        local_by_id = {meta.skill_id: meta for meta in self._local_skill_candidates()}
+        local_matches = [
             meta
-            for meta in self._builtin_skills
+            for meta in local_by_id.values()
             if _matches_query(
                 query,
                 meta.skill_id,
@@ -99,24 +107,43 @@ class EngineSkillMixin:
                 meta.description,
             )
         ]
-        seen = {meta.skill_id for meta in matches}
-        matches.extend(
-            meta
-            for meta in self._skill_registry.search(
+        # Hub 命中的技能只要本地已经有，就按本地可用标记。判断依据是全部本地
+        # 技能而不是这次匹配上的那些：本地那份的描述可能比 Hub 旧，命中 Hub 描述
+        # 却没命中本地描述时它不在 local_matches 里，照样不该让智能体去装一个
+        # 手边就有的技能。这里保留 Hub 的标题和描述（可能更新），只纠正可用性
+        # ——换成丢弃 Hub 那份，用户就会搜不到本地描述没覆盖到的那些词。
+        hub_matches = [
+            replace(meta, local=True) if meta.skill_id in local_by_id else meta
+            for meta in self._skill_registry.search_hub(
                 query,
-                top_k=top_k + len(seen),
+                top_k=top_k,
                 registry_token=registry_token,
             )
-            if meta.skill_id not in seen
-        )
-        return [self._skill_search_result(meta) for meta in matches[:top_k]]
+        ]
+
+        local_quota = max(1, top_k // 2)
+        results = list(local_matches[:local_quota])
+        seen = {meta.skill_id for meta in results}
+        for meta in [*hub_matches, *local_matches[local_quota:]]:
+            if len(results) >= top_k:
+                break
+            if meta.skill_id in seen:
+                continue
+            seen.add(meta.skill_id)
+            results.append(meta)
+        return [self._skill_search_result(meta) for meta in results]
+
+    def _local_skill_candidates(self) -> list[SkillMeta]:
+        """内置技能排在前面，且优先于技能目录里的同名技能。"""
+        by_id = {meta.skill_id: meta for meta in self._builtin_skills}
+        for meta in self._skill_registry.all_unique():
+            by_id.setdefault(meta.skill_id, meta)
+        return list(by_id.values())
 
     def list_skills(self) -> list[dict[str, Any]]:
-        by_id = {
-            meta.skill_id: meta for meta in self._skill_registry.all_unique()
-        }
-        by_id.update({meta.skill_id: meta for meta in self._builtin_skills})
-        skills = sorted(by_id.values(), key=lambda meta: meta.skill_id.lower())
+        skills = sorted(
+            self._local_skill_candidates(), key=lambda meta: meta.skill_id.lower()
+        )
         return [
             self._container_skill_summary(meta)
             if meta.source_kind == "container"
@@ -271,6 +298,9 @@ class EngineSkillMixin:
             "dir_name": meta.dir_name,
             "description": meta.description,
             "local": meta.local,
+            # 本地技能天然可用；Hub 结果按 Hub 报的安装状态。前端据此决定是
+            # 直接使用，还是先让智能体 install / use。
+            "installed": True if meta.local else bool(meta.installed),
         }
 
     def _skill_summary(self, meta: SkillMeta) -> dict[str, Any]:

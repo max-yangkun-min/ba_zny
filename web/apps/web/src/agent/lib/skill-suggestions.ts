@@ -1,0 +1,84 @@
+import { listSessionSkills, listSkills, searchSkills } from "../api/skills"
+import type { SkillSearchResult, SkillSummary } from "../schemas/skill"
+import type { SkillSuggestionSkillItem } from "../components/chat/extensions/skill-mention"
+
+/**
+ * `/` 补全菜单的候选来源。首页和会话内共用这一份判定，两处不要各写一份——
+ * 首页没有会话，会话内有，差别只体现在这里。
+ */
+export interface SkillSuggestionOptions {
+  /** 会话内传当前会话 id；首页传 null。 */
+  sessionId: string | null
+}
+
+function toItem(skill: SkillSearchResult | SkillSummary): SkillSuggestionSkillItem {
+  return {
+    type: "skill",
+    skillId: skill.skill_id,
+    displayName: skill.display_name,
+    description: skill.description,
+    local: skill.local,
+    // 本地技能天然可用。搜索结果带后端算好的安装状态，列表接口没有这个字段
+    // 时按 local 推断。
+    installed: "installed" in skill ? skill.installed : skill.local,
+  }
+}
+
+async function loadSessionSkills(sessionId: string | null) {
+  if (!sessionId) return []
+  try {
+    return await listSessionSkills(sessionId)
+  } catch {
+    return []
+  }
+}
+
+/** 空搜索词时最多列出多少个技能。菜单可滚动，这只是防极端情况的上限。 */
+const DEFAULT_SUGGESTION_LIMIT = 50
+
+/**
+ * 空搜索词时给什么。会话内是「这个会话已经加载的技能」；首页没有会话，
+ * 给的是本机全部可用技能，让用户先看见有哪些能选，再继续输入过滤——而不是
+ * 像以前那样，因为空查询恒定匹配，把本地技能目录里的头 10 个随机吐出来。
+ */
+async function getDefaultSuggestions(
+  sessionId: string | null,
+): Promise<SkillSuggestionSkillItem[]> {
+  if (sessionId) {
+    return (await loadSessionSkills(sessionId)).map(toItem)
+  }
+  try {
+    return (await listSkills()).slice(0, DEFAULT_SUGGESTION_LIMIT).map(toItem)
+  } catch {
+    return []
+  }
+}
+
+export async function getSkillSuggestions(
+  query: string,
+  { sessionId }: SkillSuggestionOptions,
+): Promise<SkillSuggestionSkillItem[]> {
+  const trimmed = query.trim()
+  if (!trimmed) {
+    return getDefaultSuggestions(sessionId)
+  }
+
+  const q = trimmed.toLowerCase()
+  const sessionMatches = (await loadSessionSkills(sessionId))
+    .filter(
+      (skill) =>
+        skill.skill_id.toLowerCase().includes(q) ||
+        skill.description.toLowerCase().includes(q),
+    )
+    .map(toItem)
+
+  try {
+    const seen = new Set(sessionMatches.map((item) => item.skillId))
+    const remote = (await searchSkills(trimmed, 10))
+      .filter((item) => !seen.has(item.skill_id))
+      .map(toItem)
+    return [...sessionMatches, ...remote]
+  } catch {
+    return sessionMatches
+  }
+}

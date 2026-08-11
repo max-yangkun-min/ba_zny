@@ -236,6 +236,13 @@ export {
   skillMentionSuggestionKey,
 } from "./components/chat/extensions/skill-mention"
 export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
+export { getSkillSuggestions } from "./lib/skill-suggestions"
+export type { SkillMentionAvailability } from "./lib/chat"
+export {
+  findLeadingSkillMention,
+  serializeEditorContent,
+} from "./lib/composer-content"
+export type { EditorJSON } from "./lib/composer-content"
 export {
   FileMention,
   fileMentionSuggestionKey,

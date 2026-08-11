@@ -7,6 +7,9 @@ import type {
 } from "../schemas/message"
 
 export { isHiddenInternalMessage } from "@blade-hq/agent-client"
+// 技能提示词的生成规则只有 SDK 一份，内置 Web 直接消费，不另写一套。
+export { transformSlashCommand } from "@blade-hq/agent-client"
+export type { SkillMentionAvailability } from "@blade-hq/agent-client"
 
 export function normalizeMessageContent(content: unknown): MessageContent {
   if (typeof content === "string") return content
@@ -63,17 +66,6 @@ export function buildMessageContent(
 export function contentPreview(content: MessageContent, maxLen = 80): string {
   const text = getTextContent(content).trim()
   return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text
-}
-
-/**
- * Transform a skill mention into a natural language skill invocation.
- * Strips the `<skill>name</skill>` tag from the raw input and prepends the instruction.
- */
-export function transformSlashCommand(skillName: string, rawInput: string): string {
-  const prompt = rawInput.replace(`<skill>${skillName}</skill>`, "").trim()
-  return prompt
-    ? `请使用 ${skillName} skill 完成任务\n${prompt}`
-    : `请使用 ${skillName} skill 完成任务`
 }
 
 const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g

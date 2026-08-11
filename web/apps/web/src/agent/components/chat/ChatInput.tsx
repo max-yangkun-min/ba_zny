@@ -50,7 +50,12 @@ import { ModelSelector } from "../model/ModelSelector"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
-import { listSessionSkills, searchSkills } from "../../api/skills"
+import { getSkillSuggestions } from "../../lib/skill-suggestions"
+import {
+  findLeadingSkillMention,
+  serializeEditorContent,
+  type EditorJSON,
+} from "../../lib/composer-content"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
   usePreferredModel,
@@ -91,7 +96,6 @@ import {
 import {
   COMMANDS,
   SkillMention,
-  type SkillSuggestionSkillItem,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
@@ -198,13 +202,6 @@ interface Props {
   /** Optional one-shot draft text used when the composer first mounts. */
   initialDraft?: string
   initialDraftKey?: string
-}
-
-interface EditorJSON {
-  type?: string
-  text?: string
-  attrs?: Record<string, unknown>
-  content?: EditorJSON[]
 }
 
 export type FileComposerAttachment = {
@@ -857,137 +854,6 @@ function ComposerContextPill({
   )
 }
 
-function serializeEditorContent(node: EditorJSON | null | undefined): string {
-  if (!node) return ""
-
-  if (node.type === "text") {
-    return node.text ?? ""
-  }
-
-  if (node.type === "hardBreak") {
-    return "\n"
-  }
-
-  if (node.type === "fileMention") {
-    const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
-    return path ? `\`${path}\`` : ""
-  }
-
-  if (node.type === "skillMention") {
-    const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : ""
-    return skillId ? `<skill>${skillId}</skill>` : ""
-  }
-
-  const children = (node.content ?? []).map((child: EditorJSON) => serializeEditorContent(child))
-
-  if (node.type === "doc") {
-    return children.join("\n")
-  }
-
-  return children.join("")
-}
-
-function findLeadingSkillMention(node: EditorJSON | null | undefined): string | null {
-  const result = scanLeadingSkillMention(node, false)
-  return result.skillId
-}
-
-function scanLeadingSkillMention(
-  node: EditorJSON | null | undefined,
-  seenContent: boolean,
-): { skillId: string | null; seenContent: boolean } {
-  if (!node) {
-    return { skillId: null, seenContent }
-  }
-
-  if (node.type === "text") {
-    return { skillId: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
-  }
-
-  if (node.type === "hardBreak" || node.type === "fileMention") {
-    return { skillId: null, seenContent: true }
-  }
-
-  if (node.type === "skillMention") {
-    return {
-      skillId:
-        seenContent ? null : (typeof node.attrs?.skillId === "string" ? node.attrs.skillId : null),
-      seenContent: true,
-    }
-  }
-
-  let nextSeenContent = seenContent
-  for (const child of node.content ?? []) {
-    const result = scanLeadingSkillMention(child, nextSeenContent)
-    if (result.skillId) {
-      return result
-    }
-    nextSeenContent = result.seenContent
-  }
-
-  return { skillId: null, seenContent: nextSeenContent }
-}
-
-async function getSkillSuggestionItems(
-  sessionId: string | null,
-  query: string,
-): Promise<SkillSuggestionSkillItem[]> {
-  const loadSessionSkills = async () => {
-    if (!sessionId) {
-      return []
-    }
-    try {
-      return await listSessionSkills(sessionId)
-    } catch {
-      return []
-    }
-  }
-
-  if (!query) {
-    const source = await loadSessionSkills()
-    return source.map((s) => ({
-      type: "skill" as const,
-      skillId: s.skill_id,
-      displayName: s.display_name,
-      description: s.description,
-      local: s.local,
-    }))
-  }
-
-  const q = query.toLowerCase()
-  const sessionSkills = await loadSessionSkills()
-  const localMatches = sessionSkills
-    .filter(
-      (s) =>
-        s.skill_id.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q),
-    )
-    .map((s) => ({
-      type: "skill" as const,
-      skillId: s.skill_id,
-      displayName: s.display_name,
-      description: s.description,
-      local: s.local,
-    }))
-
-  try {
-    const remoteResults = await searchSkills(query, 10)
-    const seen = new Set(localMatches.map((s) => s.skillId))
-    const dedupedRemote = remoteResults
-      .filter((r) => !seen.has(r.skill_id))
-      .map((r) => ({
-        type: "skill" as const,
-        skillId: r.skill_id,
-        displayName: r.display_name,
-        description: r.description,
-        local: r.local,
-      }))
-    return [...localMatches, ...dedupedRemote]
-  } catch {
-    return localMatches
-  }
-}
-
 function updateSuggestionPosition(
   element: HTMLDivElement,
   clientRect?: (() => DOMRect | null) | null,
@@ -1229,7 +1095,7 @@ export function ChatInput({
           item.label.toLowerCase().startsWith(normalizedQuery)
         )
       })
-      const skillItems = await getSkillSuggestionItems(getSessionId(), query)
+      const skillItems = await getSkillSuggestions(query, { sessionId: getSessionId() })
       return [...commandItems, ...skillItems]
     },
   )
@@ -1413,6 +1279,8 @@ export function ChatInput({
                     skillId: item.skillId,
                     displayName: skillDisplayName(item),
                     description: item.description,
+                    local: item.local !== false,
+                    installed: item.installed !== false,
                   },
                 },
                 {
@@ -1776,8 +1644,13 @@ export function ChatInput({
     try {
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
-      const skillName = findLeadingSkillMention(json)
-      const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
+      const skill = findLeadingSkillMention(json)
+      const text = skill
+        ? transformSlashCommand(skill.skillId, rawText, {
+            local: skill.local,
+            installed: skill.installed,
+          })
+        : rawText
 
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,

@@ -87,7 +87,11 @@ export {
   normalizeMessageContent,
   transformSlashCommand,
 } from "./schemas/message-utils"
-export type { ParsedTextAttachment, ParsedTextContext } from "./schemas/message-utils"
+export type {
+  ParsedTextAttachment,
+  ParsedTextContext,
+  SkillMentionAvailability,
+} from "./schemas/message-utils"
 export type { ContentBlock, MemoryRef, PatchEnvelope, TurnProjection } from "./schemas/projection"
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type {

@@ -10,11 +10,11 @@ import {
   SkillMention,
   fileMentionSuggestionKey,
   formatFileSize,
+  getSkillSuggestions,
   getUserHomeSuggestionItems,
   skillDisplayName,
   skillMentionSuggestionKey,
   splitFilesBySize,
-  skillsApi,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
   type FileSuggestionItem,
@@ -33,6 +33,9 @@ import {
   useReasoningLevelPreference,
   useResolvedModel,
   type QuickScenario,
+  findLeadingSkillMention,
+  serializeEditorContent,
+  type EditorJSON,
 } from "@/agent"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
@@ -89,13 +92,6 @@ type FileAttachment = {
 
 export type HomeAttachment = FileAttachment
 
-interface EditorJSON {
-  type?: string
-  text?: string
-  attrs?: Record<string, unknown>
-  content?: EditorJSON[]
-}
-
 function showVoiceInputErrorToast(error: VoiceInputError) {
   toast.error(error.title, {
     description: error.description,
@@ -134,55 +130,6 @@ function replaceEditorText(editor: TiptapEditor | null, text: string) {
 
   editor.commands.setContent(buildPlainTextDocument(text))
   editor.commands.focus("end")
-}
-
-function serializeEditorContent(node: EditorJSON | null | undefined): string {
-  if (!node) return ""
-  if (node.type === "text") return node.text ?? ""
-  if (node.type === "hardBreak") return "\n"
-  if (node.type === "fileMention") {
-    const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
-    return path ? `\`${path}\`` : ""
-  }
-  if (node.type === "skillMention") {
-    const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : ""
-    return skillId ? `<skill>${skillId}</skill>` : ""
-  }
-  const children = (node.content ?? []).map((child) => serializeEditorContent(child))
-  if (node.type === "doc") return children.join("\n")
-  return children.join("")
-}
-
-function scanLeadingSkillMention(
-  node: EditorJSON | null | undefined,
-  seenContent: boolean,
-): { skillId: string | null; seenContent: boolean } {
-  if (!node) return { skillId: null, seenContent }
-  if (node.type === "text") {
-    return { skillId: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
-  }
-  if (node.type === "hardBreak" || node.type === "fileMention") {
-    return { skillId: null, seenContent: true }
-  }
-  if (node.type === "skillMention") {
-    return {
-      skillId: seenContent
-        ? null
-        : (typeof node.attrs?.skillId === "string" ? node.attrs.skillId : null),
-      seenContent: true,
-    }
-  }
-  let nextSeenContent = seenContent
-  for (const child of node.content ?? []) {
-    const result = scanLeadingSkillMention(child, nextSeenContent)
-    if (result.skillId) return result
-    nextSeenContent = result.seenContent
-  }
-  return { skillId: null, seenContent: nextSeenContent }
-}
-
-function findLeadingSkillMention(node: EditorJSON | null | undefined): string | null {
-  return scanLeadingSkillMention(node, false).skillId
 }
 
 function updateSuggestionPosition(
@@ -415,20 +362,8 @@ export function HomeInput({
         suggestion: {
           char: "/",
           pluginKey: skillMentionSuggestionKey,
-          items: async ({ query }) => {
-            try {
-              const results = await skillsApi.searchSkills(query, 10)
-              return results.map((item) => ({
-                type: "skill" as const,
-                skillId: item.skill_id,
-                displayName: item.display_name,
-                description: item.description,
-                local: item.local,
-              }))
-            } catch {
-              return []
-            }
-          },
+          // 首页没有会话：空查询列本机可用技能，有查询词才搜 Blade Hub。
+          items: ({ query }) => getSkillSuggestions(query, { sessionId: null }),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
             if (item.type !== "skill") {
@@ -444,6 +379,8 @@ export function HomeInput({
                     skillId: item.skillId,
                     displayName: skillDisplayName(item),
                     description: item.description,
+                    local: item.local !== false,
+                    installed: item.installed !== false,
                   },
                 },
                 {
@@ -644,8 +581,15 @@ export function HomeInput({
 
     const json = editorRef.current?.getJSON() as EditorJSON | undefined
     const rawText = json ? serializeEditorContent(json) : draft
-    const skillName = findLeadingSkillMention(json)
-    const text = (skillName ? transformSlashCommand(skillName, rawText) : rawText).trim()
+    const skill = findLeadingSkillMention(json)
+    const text = (
+      skill
+        ? transformSlashCommand(skill.skillId, rawText, {
+            local: skill.local,
+            installed: skill.installed,
+          })
+        : rawText
+    ).trim()
 
     if (!text && attachments.length === 0) {
       return

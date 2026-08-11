@@ -24,7 +24,11 @@ interface SkillsLeftPanelProps {
   onCreateSkill: () => void
 }
 
-function skillLabel(skill: SkillSearchResult) {
+// 列表接口（SkillSummary）和搜索接口（SkillSearchResult）都往这里塞，取两者
+// 共有的最小字段，避免其中一侧多出必填字段就编译不过。
+type SkillListItem = Pick<SkillSearchResult, "skill_id" | "display_name">
+
+function skillLabel(skill: SkillListItem) {
   return skillDisplayName(skill)
 }
 
@@ -53,7 +57,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
   // Group skills by org (extract from skill_id like "daily/skill_name" -> "daily")
   const groupedSkills = useMemo(() => {
     if (!skills) return []
-    const groups: Record<string, SkillSearchResult[]> = {}
+    const groups: Record<string, SkillListItem[]> = {}
     for (const skill of skills) {
       const parts = skill.skill_id.split("/")
       const org = parts.length > 1 ? parts[0] : "default"
@@ -82,7 +86,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
     })
   }
 
-  const handleDevelopSkill = async (skill: SkillSearchResult, e: React.MouseEvent) => {
+  const handleDevelopSkill = async (skill: SkillListItem, e: React.MouseEvent) => {
     e.stopPropagation()
     if (creatingSkill) return
 
