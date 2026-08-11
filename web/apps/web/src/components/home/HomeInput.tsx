@@ -1,16 +1,23 @@
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
+  FileCompletionMenu,
+  FileMention,
   FileSizeLimitDialog,
   ModelSelector,
   ReasoningModeSelect,
   PlanningToggle,
   SkillCompletionMenu,
   SkillMention,
+  fileMentionSuggestionKey,
   formatFileSize,
+  getUserHomeSuggestionItems,
   skillDisplayName,
   skillMentionSuggestionKey,
   splitFilesBySize,
   skillsApi,
+  type FileCompletionMenuProps,
+  type FileCompletionMenuRef,
+  type FileSuggestionItem,
   type OversizedFileInfo,
   transformSlashCommand,
   useRuntimeFeaturesStore,
@@ -133,6 +140,10 @@ function serializeEditorContent(node: EditorJSON | null | undefined): string {
   if (!node) return ""
   if (node.type === "text") return node.text ?? ""
   if (node.type === "hardBreak") return "\n"
+  if (node.type === "fileMention") {
+    const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
+    return path ? `\`${path}\`` : ""
+  }
   if (node.type === "skillMention") {
     const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : ""
     return skillId ? `<skill>${skillId}</skill>` : ""
@@ -150,7 +161,7 @@ function scanLeadingSkillMention(
   if (node.type === "text") {
     return { skillId: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
   }
-  if (node.type === "hardBreak") {
+  if (node.type === "hardBreak" || node.type === "fileMention") {
     return { skillId: null, seenContent: true }
   }
   if (node.type === "skillMention") {
@@ -317,6 +328,89 @@ export function HomeInput({
       Placeholder.configure({
         placeholder: () => placeholderRef.current,
       }),
+      FileMention.configure({
+        suggestion: {
+          char: "@",
+          pluginKey: fileMentionSuggestionKey,
+          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件。
+          items: async ({ query }) => getUserHomeSuggestionItems(query),
+          command: ({ editor: suggestionEditor, props, range }) => {
+            const item = props as unknown as FileSuggestionItem
+            suggestionEditor
+              .chain()
+              .focus()
+              .insertContentAt(range, [
+                {
+                  type: "fileMention",
+                  attrs: {
+                    name: item.name,
+                    path: item.path,
+                  },
+                },
+                {
+                  type: "text",
+                  text: " ",
+                },
+              ])
+              .run()
+          },
+          render: () => {
+            let container: HTMLDivElement | null = null
+            let root: ReturnType<typeof createRoot> | null = null
+            const menuRef = { current: null as FileCompletionMenuRef | null }
+
+            const handleExit = () => {
+              const view = editorRef.current?.view
+              if (view) {
+                exitSuggestion(view, fileMentionSuggestionKey)
+              }
+            }
+
+            const renderMenu = (props: FileCompletionMenuProps) => {
+              if (!container || !root) return
+              updateSuggestionPosition(container, props.clientRect)
+              root.render(
+                <FileCompletionMenu
+                  ref={(instance) => {
+                    menuRef.current = instance
+                  }}
+                  {...props}
+                  scope="userHome"
+                  onExit={handleExit}
+                />,
+              )
+            }
+
+            return {
+              onStart: (props: SuggestionProps) => {
+                container = document.createElement("div")
+                document.body.appendChild(container)
+                root = createRoot(container)
+                renderMenu(props as unknown as FileCompletionMenuProps)
+              },
+              onUpdate: (props: SuggestionProps) => {
+                renderMenu(props as unknown as FileCompletionMenuProps)
+              },
+              onExit: () => {
+                menuRef.current = null
+                root?.unmount()
+                container?.remove()
+                root = null
+                container = null
+              },
+              onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  exitSuggestion(view, fileMentionSuggestionKey)
+                  return true
+                }
+
+                return menuRef.current?.onKeyDown(event) ?? false
+              },
+            }
+          },
+        },
+      }),
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -424,18 +518,21 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
           const state = getEditorState()
-          const skillMentionState = editorRef.current
-            ? (skillMentionSuggestionKey.getState(editorRef.current.view.state) as
-                | { active?: boolean }
-                | undefined)
-            : undefined
+          const editorState = editorRef.current?.view.state
 
-          if (skillMentionState?.active) {
+          // 补全菜单开着时，方向键和回车归菜单，不走历史导航和发送。
+          if (
+            editorState &&
+            [skillMentionSuggestionKey, fileMentionSuggestionKey].some(
+              (key) =>
+                (key.getState(editorState) as { active?: boolean } | undefined)?.active,
+            )
+          ) {
             return false
           }
 

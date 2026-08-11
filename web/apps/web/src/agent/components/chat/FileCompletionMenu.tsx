@@ -2,6 +2,12 @@ import type { SuggestionProps } from "@tiptap/suggestion"
 import { ChevronRight, File, Folder } from "lucide-react"
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useState } from "react"
 import * as sessionsApi from "../../api/sessions"
+import {
+  getLastUserHomeRuntime,
+  getUserHomeRuntime,
+  listUserHomeDir,
+  type UserHomeRuntime,
+} from "../../api/user-home"
 import { useSessionStore } from "../../stores/session-store"
 import type { FileSuggestionItem } from "./extensions/file-mention"
 
@@ -9,11 +15,19 @@ const ROOT_DIR = "."
 
 type FileEntry = sessionsApi.FileEntry
 
+/**
+ * `session` 浏览当前会话的工作空间（相对路径，需要会话）；`userHome` 浏览用户
+ * 云电脑的 HOME（`/root/...` 绝对路径），首页还没有会话时用这一种。两种模式
+ * 的条目由调用方拉好后传进来，这里只负责过滤和渲染。
+ */
+export type FileBrowseScope = "session" | "userHome"
+
 export interface FileCompletionMenuProps
   extends Omit<SuggestionProps<FileSuggestionItem, FileSuggestionItem>, "command"> {
   command: (props: FileSuggestionItem) => void
   onExit?: () => void
   sessionId?: string | null
+  scope?: FileBrowseScope
 }
 
 export interface FileCompletionMenuRef {
@@ -25,8 +39,18 @@ interface ParsedQuery {
   filterQuery: string
 }
 
+// 引用文件时一律跳过的条目：依赖目录和编译中间产物。它们对用户没有引用价值，
+// 只会把真正想选的文件淹掉。规则只作用在补全菜单这一侧——`/api/agent-board/ls`
+// 还被软件工厂的「选择云电脑文件夹」用着，那里需要看到完整目录。
+const SKIP_ENTRY_NAMES = new Set(["__pycache__", "node_modules", "venv", "Thumbs.db"])
+const SKIP_ENTRY_SUFFIXES = [".pyc", ".pyo"]
+
 function isVisibleEntry(entry: FileEntry) {
-  return !entry.name.startsWith(".")
+  if (entry.name.startsWith(".") || SKIP_ENTRY_NAMES.has(entry.name)) {
+    return false
+  }
+  const name = entry.name.toLowerCase()
+  return !SKIP_ENTRY_SUFFIXES.some((suffix) => name.endsWith(suffix))
 }
 
 function fuzzyMatch(value: string, query: string) {
@@ -128,17 +152,64 @@ export async function getFileSuggestionItems(sessionId: string | null, query: st
   return filterEntries(entries, filterQuery)
 }
 
+/**
+ * 云电脑 HOME 模式下的 query 解析。和会话模式不同，这里的路径始终是绝对
+ * 路径：选中目录后编辑器插入的是 `@/root/文档/`，下一次补全就从这个绝对
+ * 路径继续往下走。不在 HOME 之下的输入一律当成在 HOME 根目录里按名字过滤。
+ */
+export function parseUserHomeQuery(
+  query: string,
+  { homePath, separator }: UserHomeRuntime,
+): ParsedQuery {
+  if (!query.startsWith(homePath)) {
+    return { dirPath: homePath, filterQuery: query }
+  }
+  if (query.endsWith(separator)) {
+    return { dirPath: query.slice(0, -1) || homePath, filterQuery: "" }
+  }
+  const cut = query.lastIndexOf(separator)
+  return {
+    dirPath: cut <= 0 ? homePath : query.slice(0, cut),
+    filterQuery: query.slice(cut + 1),
+  }
+}
+
+export async function getUserHomeSuggestionItems(query: string): Promise<FileEntry[]> {
+  const runtime = await getUserHomeRuntime()
+  const { dirPath, filterQuery } = parseUserHomeQuery(query, runtime)
+  let entries: FileEntry[]
+  try {
+    // 用户可能手输了 HOME 之外的路径，后端会拒绝；补全菜单安静地给空列表，
+    // 不要把它变成报错弹窗。
+    entries = (await listUserHomeDir(dirPath)).map((entry) => ({
+      ...entry,
+      created_at: 0,
+    }))
+  } catch {
+    return []
+  }
+  return filterEntries(entries, filterQuery)
+}
+
 export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompletionMenuProps>(
   function FileCompletionMenu(
-    { command, editor, items, onExit, query, range, sessionId: sessionIdProp },
+    { command, editor, items, onExit, query, range, scope = "session", sessionId: sessionIdProp },
     ref,
   ) {
     const activeSessionId = useSessionStore((state) => state.activeSessionId)
     const sessionId = sessionIdProp ?? activeSessionId
-    const { dirPath, filterQuery } = useMemo(() => parseSuggestionQuery(query), [query])
+    // 云电脑模式的条目在 getUserHomeSuggestionItems 里已经按目录和名字过滤过，
+    // 这里不再解析一次路径——分隔符取决于云电脑的操作系统。
+    const { dirPath, filterQuery } = useMemo(
+      () =>
+        scope === "userHome"
+          ? { dirPath: query, filterQuery: "" }
+          : parseSuggestionQuery(query),
+      [query, scope],
+    )
     return (
       <FileCompletionMenuContent
-        key={`${sessionId ?? "none"}:${dirPath}:${filterQuery}`}
+        key={`${scope}:${sessionId ?? "none"}:${dirPath}:${filterQuery}`}
         ref={ref}
         command={command}
         editor={editor}
@@ -146,6 +217,7 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
         items={items as FileEntry[]}
         onExit={onExit}
         range={range}
+        scope={scope}
         sessionId={sessionId}
       />
     )
@@ -161,10 +233,11 @@ const FileCompletionMenuContent = forwardRef<
     items: FileEntry[]
     onExit?: () => void
     range: FileCompletionMenuProps["range"]
+    scope: FileBrowseScope
     sessionId?: string | null
   }
 >(function FileCompletionMenuContent(
-  { command, editor, filterQuery, items, onExit, range, sessionId },
+  { command, editor, filterQuery, items, onExit, range, scope, sessionId },
   ref,
 ) {
   const [rawSelectedIndex, setRawSelectedIndex] = useState(0)
@@ -175,7 +248,9 @@ const FileCompletionMenuContent = forwardRef<
   const handleSelect = useCallback(
     (entry: FileEntry) => {
       if (entry.is_dir) {
-        const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}/`
+        // 云电脑可能是 Windows daemon，子目录分隔符按它的操作系统来。
+        const separator = scope === "userHome" ? getLastUserHomeRuntime().separator : "/"
+        const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}${separator}`
         editor.chain().focus().insertContentAt(range, nextValue).run()
         return
       }
@@ -186,7 +261,7 @@ const FileCompletionMenuContent = forwardRef<
         path: entry.path,
       })
     },
-    [command, editor, range],
+    [command, editor, range, scope],
   )
 
   useImperativeHandle(
@@ -234,7 +309,7 @@ const FileCompletionMenuContent = forwardRef<
 
   return (
     <div className="max-h-64 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-[var(--swf-shadow-overlay)]">
-      {!sessionId ? (
+      {scope === "session" && !sessionId ? (
         <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无会话</div>
       ) : filteredEntries.length === 0 ? (
         <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">没有文件</div>

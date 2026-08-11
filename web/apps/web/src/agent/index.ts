@@ -224,10 +224,23 @@ export { ResourceIframe } from "./components/chat/ResourceIframe"
 export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
 export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
 export {
+  FileCompletionMenu,
+  getUserHomeSuggestionItems,
+} from "./components/chat/FileCompletionMenu"
+export type {
+  FileCompletionMenuProps,
+  FileCompletionMenuRef,
+} from "./components/chat/FileCompletionMenu"
+export {
   SkillMention,
   skillMentionSuggestionKey,
 } from "./components/chat/extensions/skill-mention"
 export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
+export {
+  FileMention,
+  fileMentionSuggestionKey,
+} from "./components/chat/extensions/file-mention"
+export type { FileSuggestionItem } from "./components/chat/extensions/file-mention"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,
