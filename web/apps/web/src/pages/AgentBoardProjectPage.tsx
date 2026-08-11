@@ -1,4 +1,5 @@
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
@@ -1252,7 +1253,7 @@ function ChatPanel({
 
           {effectiveShowRightPanel ? (
             <>
-              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
+              <ResizeHandle />
               <Panel id="project-right-panel" order={2} defaultSize={58} minSize={42} maxSize={72}>
                 <RightPanel
                   extraTabs={factoryExtraTabs}
@@ -2323,7 +2324,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         </section>
       </Panel>
 
-      <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+      <ResizeHandle />
 
       <Panel minSize={30}>
         <section className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">

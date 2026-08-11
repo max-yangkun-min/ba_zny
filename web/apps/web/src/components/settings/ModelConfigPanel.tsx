@@ -283,6 +283,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
   const [pendingProbeMetadata, setPendingProbeMetadata] =
     useState<ProbeDraftMetadata | null>(null)
   const [panelWidths, setPanelWidths] = useState(DEFAULT_PANEL_WIDTHS)
+  const [resizingPanel, setResizingPanel] = useState<ResizablePanel | null>(null)
   const panelResizeCleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(
@@ -314,6 +315,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     const previousUserSelect = document.body.style.userSelect
     document.body.style.cursor = "ew-resize"
     document.body.style.userSelect = "none"
+    setResizingPanel(panel)
 
     const handlePointerMove = (pointerEvent: PointerEvent) => {
       setPanelWidth(panel, startWidth + (pointerEvent.clientX - startX) * direction)
@@ -324,6 +326,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
       window.removeEventListener("pointercancel", cleanup)
       document.body.style.cursor = previousCursor
       document.body.style.userSelect = previousUserSelect
+      setResizingPanel(null)
       panelResizeCleanupRef.current = null
     }
     panelResizeCleanupRef.current = cleanup
@@ -1151,8 +1154,9 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           </div>
         </aside>
 
-        <PanelResizeHandle
+        <PanelWidthHandle
           label="调整模型目录宽度"
+          active={resizingPanel === "catalog"}
           onPointerDown={(event) => beginPanelResize("catalog", event)}
           onKeyDown={(event) => handlePanelResizeKey("catalog", event)}
         />
@@ -1403,8 +1407,9 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           </section>
         </main>
 
-        <PanelResizeHandle
+        <PanelWidthHandle
           label="调整结果面板宽度"
+          active={resizingPanel === "inspector"}
           onPointerDown={(event) => beginPanelResize("inspector", event)}
           onKeyDown={(event) => handlePanelResizeKey("inspector", event)}
         />
@@ -1554,12 +1559,14 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
   )
 }
 
-function PanelResizeHandle({
+function PanelWidthHandle({
   label,
+  active,
   onPointerDown,
   onKeyDown,
 }: {
   label: string
+  active: boolean
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
 }) {
@@ -1572,8 +1579,9 @@ function PanelResizeHandle({
       tabIndex={0}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
+      data-active={active ? "true" : undefined}
       style={{ cursor: "ew-resize" }}
-      className="relative z-10 touch-none border-0 bg-transparent p-0 outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-[3px] after:-translate-x-1/2 after:bg-transparent after:transition-colors hover:after:bg-[hsl(var(--primary)/0.45)] focus-visible:after:bg-[hsl(var(--primary)/0.65)] max-[1120px]:hidden"
+      className="resize-line-edge z-10 border-0 bg-transparent p-0 outline-none max-[1120px]:hidden"
     />
   )
 }

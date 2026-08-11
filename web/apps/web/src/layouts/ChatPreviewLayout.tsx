@@ -5,8 +5,8 @@ import { useEffect, useMemo, useState } from "react"
 import {
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { IframePreview } from "../components/preview/IframePreview"
@@ -51,7 +51,7 @@ export function ChatPreviewLayout({ session, sessionId, solution }: ChatPreviewL
           <Panel defaultSize={42} minSize={30}>
             <CenterPanel />
           </Panel>
-          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <ResizeHandle />
           <Panel defaultSize={58} minSize={32}>
             <PreviewPane preview={preview} />
           </Panel>

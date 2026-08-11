@@ -11,8 +11,8 @@ import {
   type ImperativePanelHandle,
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
+import { ResizeHandle } from "./ResizeHandle"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
@@ -156,15 +156,7 @@ export function AppShell() {
               </div>
             </div>
           </Panel>
-          <PanelResizeHandle
-            disabled={rightCollapsed}
-            tabIndex={rightCollapsed ? -1 : 0}
-            className={
-              rightCollapsed
-                ? "pointer-events-none w-0"
-                : "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]"
-            }
-          />
+          <ResizeHandle disabled={rightCollapsed} tabIndex={rightCollapsed ? -1 : 0} />
           <Panel
             ref={rightPanelRef}
             id="chat-route-right"

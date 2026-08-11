@@ -653,7 +653,8 @@ export function GitGraphSection({
       {workingSelected || selectedCommit ? (
         <>
           <div
-            className="factory-git-resizer w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border))] hover:bg-[hsl(var(--primary))]/40"
+            className="factory-git-resizer resize-line cursor-col-resize"
+            data-active={resizing ? "true" : undefined}
             role="presentation"
             onPointerDown={startResize}
           />

@@ -1,7 +1,8 @@
 import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@/agent"
 import { getSocket, useSessionStore, useUiStore } from "@/agent"
 import { useEffect, useMemo, useRef } from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../../components/workspace/FileTree"
 import { CenterPanel } from "../../components/layout/CenterPanel"
 import { PreviewPanel } from "../../components/preview/PreviewPanel"
@@ -144,7 +145,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
             />
           </div>
         </Panel>
-        <PanelResizeHandle className="w-[3px] bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+        <ResizeHandle />
 
         {/* Center: Pipeline + Meta + Preview */}
         <Panel defaultSize={55} minSize={30}>
@@ -160,7 +161,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
             </div>
           </div>
         </Panel>
-        <PanelResizeHandle className="w-[3px] bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+        <ResizeHandle />
 
         {/* Right: Chat */}
         <Panel defaultSize={30} minSize={20} maxSize={50}>

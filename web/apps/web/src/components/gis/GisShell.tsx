@@ -1,10 +1,8 @@
 import { useRuntimeConfig } from "@/agent"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
+import { Panel, PanelGroup } from "react-resizable-panels"
 import { CenterPanel } from "./center/CenterPanel"
 import { RightPanel } from "./right/RightPanel"
-
-const RESIZE_HANDLE_CLASS_NAME =
-  "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
 
 export function GisShell({ sessionId }: { sessionId: string }) {
   const { data: runtimeConfig } = useRuntimeConfig()
@@ -14,7 +12,7 @@ export function GisShell({ sessionId }: { sessionId: string }) {
       <Panel defaultSize={67} minSize={40}>
         <CenterPanel sessionId={sessionId} mapUrl={runtimeConfig.gisMapUrl} />
       </Panel>
-      <PanelResizeHandle className={RESIZE_HANDLE_CLASS_NAME} />
+      <ResizeHandle />
       <Panel defaultSize={33} minSize={22}>
         <RightPanel sessionId={sessionId} />
       </Panel>

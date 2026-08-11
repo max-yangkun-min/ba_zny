@@ -14,7 +14,8 @@ import { createProjectConversation, deleteProjectSession } from "@/lib/project-c
 import { Files, PanelLeft, PanelRight } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useState } from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 
@@ -245,7 +246,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
           </Panel>
           {showRightPanel && !isMobile ? (
             <>
-              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring))]" />
+              <ResizeHandle />
               <Panel id="factory-draft-results" order={2} defaultSize={55} minSize={38}>
                 <RightPanel
                   sessionId={sessionId}

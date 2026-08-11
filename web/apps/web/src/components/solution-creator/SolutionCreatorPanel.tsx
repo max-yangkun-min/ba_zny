@@ -4,9 +4,9 @@ import {
   type ImperativePanelHandle,
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
 import { LeftPanel } from "../layout/LeftPanel"
+import { ResizeHandle } from "../layout/ResizeHandle"
 import {
   useSolutionCreatorStore,
   WIZARD_STEPS,
@@ -25,9 +25,6 @@ import { useSolutionEditorSync } from "./useSolutionEditorSync"
 interface SolutionCreatorPanelProps {
   sessionId: string
 }
-
-const PANEL_RESIZE_HANDLE_CLASS =
-  "relative w-[3px] cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-['']"
 
 export function SolutionCreatorPanel({ sessionId }: SolutionCreatorPanelProps) {
   const currentStep = useCurrentStep()
@@ -88,7 +85,7 @@ export function SolutionCreatorPanel({ sessionId }: SolutionCreatorPanelProps) {
         <LeftPanel />
       </Panel>
 
-      <PanelResizeHandle className={PANEL_RESIZE_HANDLE_CLASS} />
+      <ResizeHandle />
 
       <Panel defaultSize={100 - leftPanelSize} minSize={55}>
         <PanelGroup direction="horizontal" className="h-full min-h-0">
@@ -96,7 +93,7 @@ export function SolutionCreatorPanel({ sessionId }: SolutionCreatorPanelProps) {
             <SolutionEditorChatPanel sessionId={sessionId} />
           </Panel>
 
-          <PanelResizeHandle className={PANEL_RESIZE_HANDLE_CLASS} />
+          <ResizeHandle />
 
           <Panel defaultSize={50} minSize={28}>
             <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[hsl(var(--background))]">

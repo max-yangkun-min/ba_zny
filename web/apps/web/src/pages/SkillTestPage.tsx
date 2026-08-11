@@ -11,8 +11,8 @@ import { useLocation } from "wouter"
 import {
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../components/workspace/FileTree"
 import { RightPanel } from "../components/layout/RightPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
@@ -120,13 +120,13 @@ export function SkillTestPage() {
           <Panel defaultSize={20} minSize={16} collapsedSize={0} collapsible>
             <SkillTestLeftPanel testSessionId={testSessionId} sourceSessionId={sourceSessionId} />
           </Panel>
-          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <ResizeHandle />
           <Panel defaultSize={55} minSize={28}>
             <CenterPanel chatInputLabel="技能测试对话输入框" />
           </Panel>
           {!rightPanelCollapsed && (
             <>
-              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+              <ResizeHandle />
               <Panel defaultSize={25} minSize={24} collapsible>
                 <RightPanel />
               </Panel>

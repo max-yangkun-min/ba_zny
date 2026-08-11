@@ -770,11 +770,8 @@ export function FactoryWorkspaceSidebar({
             }
             resizeSidebar(sidebarWidth + (growing ? 16 : -16), true)
           }}
-          className={`absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] touch-none border-0 bg-transparent outline-none after:absolute after:left-1/2 after:top-0 after:h-full after:w-[3px] after:-translate-x-1/2 after:content-[''] ${
-            sidebarResizing
-              ? "after:bg-[hsl(var(--ring)/0.7)]"
-              : "after:bg-transparent hover:after:bg-[hsl(var(--ring)/0.6)] focus-visible:after:bg-[hsl(var(--ring)/0.6)]"
-          }`}
+          data-active={sidebarResizing ? "true" : undefined}
+          className="resize-line-edge absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] border-0 bg-transparent outline-none"
           style={{ cursor: "ew-resize" }}
           title={collapsed ? "拖动展开侧栏" : "拖动调整侧栏宽度，双击恢复默认"}
         />

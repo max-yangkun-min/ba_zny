@@ -36,8 +36,8 @@ import { useLocation, useParams } from "wouter"
 import {
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { toast } from "sonner"
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
@@ -405,13 +405,13 @@ export function SkillCreatorWorkspace({
           <Panel defaultSize={18} minSize={16} collapsible>
             <SkillCreatorLeftPanel sessionId={sessionId} skillName={skillName} />
           </Panel>
-          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+          <ResizeHandle />
           {!rightPanelCollapsed && (
             <>
               <Panel defaultSize={42} minSize={24} collapsible>
                 <SkillCreatorPanel />
               </Panel>
-              <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+              <ResizeHandle />
             </>
           )}
           <Panel defaultSize={40} minSize={28}>

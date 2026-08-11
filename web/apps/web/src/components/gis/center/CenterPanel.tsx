@@ -1,13 +1,9 @@
 import { useUiStore } from "@/agent"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
+import { Panel, PanelGroup } from "react-resizable-panels"
 import { PreviewPanel } from "../../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../../workspace/WorkspaceFilesPanel"
 import { MapFrame } from "./MapFrame"
-
-const ROW_HANDLE_CLASS_NAME =
-  "h-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-row-resize"
-const COL_HANDLE_CLASS_NAME =
-  "w-[3px] bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)] cursor-col-resize"
 
 export function CenterPanel({
   sessionId,
@@ -25,7 +21,7 @@ export function CenterPanel({
         <Panel defaultSize={60} minSize={28}>
           <MapFrame sessionId={sessionId} mapUrl={mapUrl} />
         </Panel>
-        <PanelResizeHandle className={ROW_HANDLE_CLASS_NAME} />
+        <ResizeHandle />
         <Panel defaultSize={40} minSize={22}>
           <PanelGroup direction="horizontal" className="h-full">
             <Panel defaultSize={34} minSize={18}>
@@ -39,7 +35,7 @@ export function CenterPanel({
                 />
               </div>
             </Panel>
-            <PanelResizeHandle className={COL_HANDLE_CLASS_NAME} />
+            <ResizeHandle />
             <Panel defaultSize={66} minSize={30}>
               <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
             </Panel>

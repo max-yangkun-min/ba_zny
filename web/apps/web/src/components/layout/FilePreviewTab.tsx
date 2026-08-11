@@ -2,7 +2,8 @@ import { useUiStore } from "@/agent"
 import { FolderTree, Monitor, Pin } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup } from "react-resizable-panels"
+import { ResizeHandle } from "./ResizeHandle"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 
@@ -190,7 +191,7 @@ export function FilePreviewTab({
         <Panel id="file-preview-content" order={1} defaultSize={compactLayout ? 66 : 70} minSize={45}>
           {previewPane}
         </Panel>
-        <PanelResizeHandle className="w-[3px] cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+        <ResizeHandle />
         <Panel
           id="file-preview-tree"
           order={2}

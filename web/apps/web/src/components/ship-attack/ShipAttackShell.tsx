@@ -1,6 +1,7 @@
 import { WhatIfQuoteProvider } from "@/agent/components/chat"
 import { useCallback, useState } from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup } from "react-resizable-panels"
+import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "./center/CenterPanel"
 import { FullscreenChatView } from "./fullscreen/FullscreenChatView"
 import { LeftPanel } from "./left/LeftPanel"
@@ -47,11 +48,11 @@ export function ShipAttackShell() {
           <Panel defaultSize={28} minSize={20}>
             <LeftPanel onEnterFullscreen={() => setFullscreen(true)} />
           </Panel>
-          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
+          <ResizeHandle />
           <Panel defaultSize={42} minSize={22}>
             <CenterPanel />
           </Panel>
-          <PanelResizeHandle className="w-[3px] bg-[hsl(var(--border))] hover:bg-[hsl(var(--ring)/0.6)] transition-colors duration-150 cursor-col-resize" />
+          <ResizeHandle />
           <Panel defaultSize={30} minSize={18}>
             <RightPanel />
           </Panel>

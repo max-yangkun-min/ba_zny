@@ -4,8 +4,8 @@ import {
   type ImperativePanelHandle,
   Panel,
   PanelGroup,
-  PanelResizeHandle,
 } from "react-resizable-panels"
+import { ResizeHandle } from "./ResizeHandle"
 import { PanelLeft } from "lucide-react"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { UnifiedHeader } from "./UnifiedHeader"
@@ -136,7 +136,7 @@ export function UnifiedShell({
         >
           <UnifiedSidebar variant={variant} mode={sidebarMode} onToggleMode={toggleSidebar} />
         </Panel>
-        <PanelResizeHandle className="w-[3px] cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
+        <ResizeHandle />
         <Panel id="unified-shell-main" order={2} minSize={isCompactScreen ? 10 : 40}>
           <div className="flex h-full flex-col min-w-0">
             {showHeader && (
