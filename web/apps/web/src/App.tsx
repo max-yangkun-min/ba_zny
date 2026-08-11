@@ -93,6 +93,7 @@ const ModelServicePage = lazyNamed(
   "ModelServicePage",
 )
 const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
+const SessionsConsolePage = lazyNamed(() => import("./pages/SessionsConsolePage"), "SessionsConsolePage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
 const PublishedAppsPage = lazyNamed(
   () => import("./pages/PublishedAppsPage"),
@@ -190,6 +191,7 @@ function MainApp() {
 
   return (
     <Switch>
+      <Route path="/sessions" component={SessionsConsolePage} />
       <Route path="/memories" component={MemoriesPage} />
       <Route path="/apps" component={PublishedAppsPage} />
       <Route path="/studio/skill-editor" component={SkillsPage} />

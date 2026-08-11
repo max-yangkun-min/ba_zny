@@ -148,3 +148,52 @@ export function getSessionExtraInfoByTask(taskId: string): Promise<SessionExtraI
     `/api/sessions/extra_info/by_task/${encodeURIComponent(taskId)}`,
   )
 }
+
+export type ConsoleRunState = "live" | "stale" | "interrupted" | "waiting" | "completed" | "failed"
+
+export interface ConsoleSessionItem {
+  id: string
+  intent: string
+  source: "chat" | "board_conversation" | "board_task"
+  run_state: ConsoleRunState
+  status: string
+  created_at: string
+  updated_at: string
+  elapsed_seconds?: number
+  turns_used?: number
+  max_turns?: number
+  user_id?: string | null
+  username?: string | null
+}
+
+export interface ConsoleUser {
+  id: string
+  username: string
+}
+
+export function listConsoleUsers(): Promise<{ items: ConsoleUser[] }> {
+  return apiFetch<{ items: ConsoleUser[] }>("/api/sessions/console/users")
+}
+
+export interface ConsoleSessionsResult {
+  items: ConsoleSessionItem[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export function listConsoleSessions(params: { limit: number; offset: number; run_state?: ConsoleRunState; target_user_id?: string; q?: string }): Promise<ConsoleSessionsResult> {
+  const query = new URLSearchParams({ limit: String(params.limit), offset: String(params.offset) })
+  if (params.run_state) query.set("run_state", params.run_state)
+  if (params.target_user_id) query.set("target_user_id", params.target_user_id)
+  if (params.q?.trim()) query.set("q", params.q.trim())
+  return apiFetch<ConsoleSessionsResult>(`/api/sessions/console?${query.toString()}`)
+}
+
+export function stopConsoleSession(sessionId: string): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, { method: "POST" })
+}
+
+export function resumeConsoleSession(sessionId: string): Promise<{ status: string; source?: string }> {
+  return apiFetch<{ status: string; source?: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, { method: "POST" })
+}

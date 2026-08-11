@@ -500,6 +500,132 @@ def log_socket_session_route(
     )
 
 
+async def stop_session(
+    session_id: str,
+    *,
+    sio: socketio.AsyncServer,
+    sid: str | None = None,
+) -> dict[str, Any]:
+    """Stop a session immediately; cleanup remains owned by the run task.
+
+    Socket.IO and REST callers share this implementation. Socket callers pass
+    ``sid`` so queued-send ownership verification remains unchanged; REST
+    callers have already completed HTTP authorization.
+    """
+    is_rest_call = sid is None
+    bg = get_background_sessions()
+    task = bg.get(session_id)
+    queued_tasks = _queued_chat_send_tasks.pop(session_id, set()).copy()
+    verified_queued_cancelled = is_rest_call and bool(queued_tasks)
+    pending_ownership_checks: list[
+        tuple[str, asyncio.Task[bool], str | None]
+    ] = []
+    cancelled_client_request_ids: list[str] = []
+    for queued_task in queued_tasks:
+        pending_owner = _pending_chat_send_ownership.get(queued_task)
+        if pending_owner is not None and pending_owner[2] is not None:
+            cancelled_client_request_ids.append(pending_owner[2])
+        if not queued_task.done():
+            if queued_task in _verified_queued_chat_send_tasks:
+                verified_queued_cancelled = True
+            else:
+                if pending_owner is not None:
+                    pending_ownership_checks.append(pending_owner)
+            queued_task.cancel()
+        _verified_queued_chat_send_tasks.discard(queued_task)
+        _pending_chat_send_ownership.pop(queued_task, None)
+
+    if pending_ownership_checks and not verified_queued_cancelled:
+        verification_token = object()
+        _pending_chat_stop_tokens[session_id] = verification_token
+
+        async def emit_verified_rollbacks() -> None:
+            try:
+                verified_client_request_ids: list[str] = []
+                owner_verified = False
+                for (
+                    requester_sid,
+                    owner_check,
+                    client_request_id,
+                ) in pending_ownership_checks:
+                    try:
+                        is_owner = await asyncio.shield(owner_check)
+                    except Exception:
+                        log.warning(
+                            "queued chat ownership verification failed: session=%s sid=%s",
+                            session_id,
+                            requester_sid,
+                            exc_info=True,
+                        )
+                        continue
+                    if is_owner:
+                        owner_verified = True
+                        if client_request_id is not None:
+                            verified_client_request_ids.append(
+                                client_request_id
+                            )
+                if not owner_verified:
+                    return
+                if (
+                    _pending_chat_stop_tokens.get(session_id)
+                    is not verification_token
+                ):
+                    return
+                await _persist_queued_chat_interruption(
+                    sio,
+                    session_id,
+                    verified_client_request_ids,
+                )
+            finally:
+                if (
+                    _pending_chat_stop_tokens.get(session_id)
+                    is verification_token
+                ):
+                    _pending_chat_stop_tokens.pop(session_id, None)
+
+        verification_task = asyncio.create_task(emit_verified_rollbacks())
+        _pending_chat_stop_verifications.add(verification_task)
+        verification_task.add_done_callback(
+            _pending_chat_stop_verifications.discard
+        )
+    if verified_queued_cancelled:
+        await _persist_queued_chat_interruption(
+            sio,
+            session_id,
+            cancelled_client_request_ids,
+        )
+    if task is None:
+        if verified_queued_cancelled:
+            return {
+                "status": "interrupted",
+                "message": "Queued message cancelled",
+            }
+        return {"status": "idle"}
+    if task.done():
+        return {"status": "done"}
+    if task in _finalizing_chat_tasks or task.cancelling():
+        return {
+            "status": "stopping",
+            "message": "Stop request accepted but cleanup is still running",
+        }
+    request_task_session_stop(session_id)
+    engine = get_engine()
+    engine.stop(session_id)
+    active_bridge = _active_socket_bridges.get(session_id)
+    if active_bridge is not None and not active_bridge.chat_ended:
+        engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+        active_bridge.on_event(
+            Event(type="chat:end", session_id=session_id, payload={"status": "interrupted"})
+        )
+    task.cancel()
+    # The task owns its cleanup in `_run().finally`.  A stop acknowledgement
+    # is interaction feedback, so it must not wait for Docker streams,
+    # telemetry, title generation, or any other background cleanup.
+    return {
+        "status": "stopping",
+        "message": "Stop request accepted but cleanup is still running",
+    }
+
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
     from blade_agent.server.socketio_chat_handlers import register_chat_send_handler
@@ -1082,119 +1208,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not await _require_session_owner(sio, sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
-        bg = get_background_sessions()
-        task = bg.get(session_id)
-        queued_tasks = _queued_chat_send_tasks.pop(session_id, set()).copy()
-        verified_queued_cancelled = False
-        pending_ownership_checks: list[
-            tuple[str, asyncio.Task[bool], str | None]
-        ] = []
-        cancelled_client_request_ids: list[str] = []
-        for queued_task in queued_tasks:
-            pending_owner = _pending_chat_send_ownership.get(queued_task)
-            if pending_owner is not None and pending_owner[2] is not None:
-                cancelled_client_request_ids.append(pending_owner[2])
-            if not queued_task.done():
-                if queued_task in _verified_queued_chat_send_tasks:
-                    verified_queued_cancelled = True
-                else:
-                    if pending_owner is not None:
-                        pending_ownership_checks.append(pending_owner)
-                queued_task.cancel()
-            _verified_queued_chat_send_tasks.discard(queued_task)
-            _pending_chat_send_ownership.pop(queued_task, None)
-
-        if pending_ownership_checks and not verified_queued_cancelled:
-            verification_token = object()
-            _pending_chat_stop_tokens[session_id] = verification_token
-
-            async def emit_verified_rollbacks() -> None:
-                try:
-                    verified_client_request_ids: list[str] = []
-                    owner_verified = False
-                    for (
-                        requester_sid,
-                        owner_check,
-                        client_request_id,
-                    ) in pending_ownership_checks:
-                        try:
-                            is_owner = await asyncio.shield(owner_check)
-                        except Exception:
-                            log.warning(
-                                "queued chat ownership verification failed: session=%s sid=%s",
-                                session_id,
-                                requester_sid,
-                                exc_info=True,
-                            )
-                            continue
-                        if is_owner:
-                            owner_verified = True
-                            if client_request_id is not None:
-                                verified_client_request_ids.append(
-                                    client_request_id
-                                )
-                    if not owner_verified:
-                        return
-                    if (
-                        _pending_chat_stop_tokens.get(session_id)
-                        is not verification_token
-                    ):
-                        return
-                    await _persist_queued_chat_interruption(
-                        sio,
-                        session_id,
-                        verified_client_request_ids,
-                    )
-                finally:
-                    if (
-                        _pending_chat_stop_tokens.get(session_id)
-                        is verification_token
-                    ):
-                        _pending_chat_stop_tokens.pop(session_id, None)
-
-            verification_task = asyncio.create_task(emit_verified_rollbacks())
-            _pending_chat_stop_verifications.add(verification_task)
-            verification_task.add_done_callback(
-                _pending_chat_stop_verifications.discard
-            )
-        if verified_queued_cancelled:
-            await _persist_queued_chat_interruption(
-                sio,
-                session_id,
-                cancelled_client_request_ids,
-            )
-        if task is None:
-            if verified_queued_cancelled:
-                return {
-                    "status": "interrupted",
-                    "message": "Queued message cancelled",
-                }
-            return {"status": "idle"}
-        if task.done():
-            return {"status": "done"}
-        if task in _finalizing_chat_tasks or task.cancelling():
-            return {
-                "status": "stopping",
-                "message": "Stop request accepted but cleanup is still running",
-            }
-        request_task_session_stop(session_id)
-        engine = get_engine()
-        engine.stop(session_id)
-        active_bridge = _active_socket_bridges.get(session_id)
-        if active_bridge is not None and not active_bridge.chat_ended:
-            engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
-            active_bridge.on_event(
-                Event(type="chat:end", session_id=session_id, payload={"status": "interrupted"})
-            )
-        task.cancel()
-        # The task owns its cleanup in `_run().finally`.  A stop acknowledgement
-        # is interaction feedback, so it must not wait for Docker streams,
-        # telemetry, title generation, or any other background cleanup.
-        return {
-            "status": "stopping",
-            "message": "Stop request accepted but cleanup is still running",
-        }
-
+        return await stop_session(session_id, sio=sio, sid=sid)
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:
         payload = await validate_socket_payload(sio, sid, ChatCompact, data)

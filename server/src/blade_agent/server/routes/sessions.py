@@ -7,6 +7,7 @@ import logging
 import shutil
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from collections.abc import Sequence
 from typing import Any, Literal, cast
@@ -27,7 +28,7 @@ from blade_agent.host.agent_board import (
     observe_port_owners,
 )
 from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import TemplateId
+from blade_agent.host.sessions import SessionStatus, TemplateId
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
@@ -62,18 +63,22 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionError,
     RemoteSolutionManifestError,
 )
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth import AuthenticatedUser, is_platform_admin_claims
+from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_agent_board_store,
+    get_agent_board_store_optional,
+    get_background_sessions,
     get_daemon_registry,
     get_daemon_store,
     get_session_runtime_index,
     get_engine,
     get_registry_pat_for_user_async,
     get_runtime_env_store,
+    get_socketio_server,
     get_session_access_host_store,
     get_sandbox_port_pool,
     get_user_db,
@@ -91,6 +96,8 @@ from blade_agent.server.routes._session_preview_proxy import (
 from blade_agent.server.routes.sessions_helpers import (
     _fallback_history_token_breakdown,
     _get_owned_session,
+    console_source,
+    derive_run_state,
     _get_readable_session,
     _get_session_or_404,
     _get_session_turns,
@@ -496,6 +503,109 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
                 return resp.status < 500
         except Exception:
             return False
+
+
+def _console_is_admin(auth: AuthenticatedUser) -> bool:
+    email = str(auth.claims.get("email") or "") if isinstance(auth.claims, dict) else ""
+    return get_user_db().ensure_admin_from_env_or_bootstrap(
+        auth.user_id, email=email, platform_admin=is_platform_admin_claims(auth.claims)
+    )
+
+
+@router.get("/console/users")
+def list_console_users(
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, list[dict[str, str]]]:
+    """List user choices for the admin-only console filter."""
+    if not _console_is_admin(auth):
+        raise HTTPException(403, "Admin required")
+    return {
+        "items": [
+            {"id": user.id, "username": user.username}
+            for user in get_user_db().list_users()
+        ]
+    }
+
+
+@router.get("/console")
+def list_console_sessions(
+    run_state: str | None = Query(None),
+    target_user_id: str | None = Query(None),
+    q: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
+    """Return the compact, REST-only view used by the lightweight console."""
+    requested_state = run_state.strip().lower() or None if isinstance(run_state, str) else None
+    search_query = q.strip().lower() or None if isinstance(q, str) else None
+    allowed_states = {"live", "stale", "interrupted", "waiting", "completed", "failed"}
+    if requested_state is not None and requested_state not in allowed_states:
+        raise HTTPException(422, "invalid run_state")
+    is_admin = _console_is_admin(auth)
+    requested_user_id = (target_user_id or "").strip()
+    if requested_user_id and requested_user_id != auth.user_id and not is_admin:
+        raise HTTPException(403, "Admin required")
+    scope_user_id = None if is_admin and requested_user_id == "all" else (requested_user_id or auth.user_id)
+    engine = get_engine()
+    _db_total = engine.count_sessions(user_id=scope_user_id)
+    sessions = engine.list_sessions(user_id=scope_user_id, limit=None, offset=0)
+    board_links: dict[str, Any] = {}
+    board_store = get_agent_board_store_optional()
+    if board_store is not None:
+        for project in board_store.list_all_projects():
+            for linked in board_store.list_sessions(project.id):
+                board_links[linked.session_id] = linked
+
+    items: list[dict[str, Any]] = []
+    for session in sessions:
+        is_live = engine.has_running_chat(session.id)
+        state = derive_run_state(session.status, is_live=is_live)
+        if requested_state is not None and state != requested_state:
+            continue
+        if search_query and search_query not in session.id.lower() and search_query not in (session.intent or "").lower():
+            continue
+        linked = board_links.get(session.id)
+        item: dict[str, Any] = {
+            "id": session.id,
+            "intent": session.intent,
+            "source": console_source(
+                getattr(linked, "session_type", None),
+                board_task_id=getattr(linked, "board_task_id", None),
+            ),
+            "run_state": state,
+            "status": session.status.value,
+            "created_at": session.created_at,
+            "updated_at": session.updated_at,
+            "runtime_type": getattr(get_session_runtime_index().get(session.id), "runtime_type", None),
+            "daemon_id": getattr(get_session_runtime_index().get(session.id), "daemon_id", None),
+        }
+        if is_admin:
+            owner = get_user_db().get_by_id(session.user_id or "")
+            item["user_id"] = session.user_id
+            item["username"] = getattr(owner, "username", None)
+        elif session.user_id == auth.user_id:
+            item["username"] = auth.username
+        if is_live:
+            item["elapsed_seconds"] = max(
+                0.0, (datetime.now(session.updated_at.tzinfo) - session.updated_at).total_seconds()
+            )
+        items.append(item)
+    items.sort(
+        key=lambda item: (
+            item["run_state"] != "live",
+            -item["updated_at"].timestamp(),
+        )
+    )
+    # run_state 与 q 都是响应期派生值，按富化结果统计准确总数。
+    # 后必须以富化结果计数，避免把 running/created 的粗粒度总数误报给调用方。
+    total = len(items)
+    return {
+        "items": items[offset : offset + limit],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("")
@@ -987,6 +1097,121 @@ def get_session_solution_file(
     return PlainTextResponse(
         resolved.read_text(encoding="utf-8"), media_type=media_type
     )
+
+
+@router.post("/{session_id}/resume")
+async def resume_session_rest(
+    session_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
+    """Resume a stale/interrupted session in the background."""
+    engine = get_engine()
+    session = _get_session_or_404(engine, session_id)
+    if session.user_id != auth.user_id and not _console_is_admin(auth):
+        raise HTTPException(403, "Access denied")
+    background = get_background_sessions().get(session_id)
+    if engine.has_running_chat(session_id) or (background is not None and not background.done()):
+        raise HTTPException(409, "会话正在运行")
+    run_state = derive_run_state(session.status, is_live=False)
+    if run_state not in {"stale", "interrupted"}:
+        raise HTTPException(409, "只能复活已失联或已中断的会话")
+
+    board_store = get_agent_board_store_optional()
+    linked = None
+    if board_store is not None:
+        for project in board_store.list_all_projects():
+            for item in board_store.list_sessions(project.id):
+                if item.session_id == session_id:
+                    linked = (project, item)
+                    break
+            if linked is not None:
+                break
+    recovery_message = (
+        "<system-reminder>服务已恢复，请从当前历史和工作目录继续未完成的工作。</system-reminder>"
+    )
+
+    if linked is not None and linked[1].board_task_id is not None:
+        board_store_for_task = board_store
+        if board_store_for_task is None:
+            raise HTTPException(409, "看板存储不可用")
+        project, board_session = linked
+        board_task_id = board_session.board_task_id
+        if board_task_id is None:
+            raise HTTPException(409, "看板任务不存在")
+        task = board_store_for_task.get_task(board_task_id, project.id)
+        run = (
+            board_store_for_task.get_active_task_run(task.id, project.id)
+            if task is not None
+            else None
+        )
+        if task is None or run is None or not run.session_id:
+            raise HTTPException(409, "看板任务没有可恢复的执行记录")
+        from ._agent_board_runtime_binding import project_runtime
+        from ._agent_board_task_runs import _start_run_background
+
+        runtime = project_runtime(project.id, project.user_id)
+        await _start_run_background(
+            task=task,
+            run=run,
+            runtime=runtime,
+            initialize_solution=False,
+            recovery_message=recovery_message,
+        )
+        return {"status": "resumed", "source": "board_task"}
+
+    sio = get_socketio_server()
+    bridge = create_socket_bridge(sio, engine, session_id)
+    token = await _registry_token(auth)
+
+    async def _run() -> None:
+        try:
+            await engine._chat(
+                session_id,
+                recovery_message,
+                _operation_reserved=True,
+                event_handler=bridge,
+                registry_token=token,
+            )
+        except asyncio.CancelledError:
+            engine.stop(session_id)
+            raise
+        finally:
+            await engine.release_session_runtime_after_chat(session_id)
+            get_background_sessions().pop(session_id, None)
+
+    get_background_sessions()[session_id] = asyncio.create_task(
+        _run(), name=f"session-resume:{session_id}"
+    )
+    return {"status": "resumed", "source": "chat"}
+
+
+@router.post("/{session_id}/stop")
+async def stop_session_rest(
+    session_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
+    """Stop a session without requiring a chat Socket.IO connection."""
+    engine = get_engine()
+    session = _get_session_or_404(engine, session_id)
+    if session.user_id != auth.user_id and not _console_is_admin(auth):
+        raise HTTPException(403, "Access denied")
+    from blade_agent.server.socketio_handlers import stop_session
+
+    result = await stop_session(
+        session_id,
+        sio=get_socketio_server(),
+    )
+    # A DB running row without a live task is a stale run. Converge it while
+    # keeping the endpoint idempotent for already terminal sessions.
+    if result.get("status") in {"idle", "done"} and session.status in {
+        SessionStatus.CREATED,
+        SessionStatus.RUNNING,
+    }:
+        engine.session_manager.index.update_status(
+            session_id, SessionStatus.INTERRUPTED
+        )
+        return {"status": "not_running"}
+    return result
 
 
 @router.get("/{session_id}")

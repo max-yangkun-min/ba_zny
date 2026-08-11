@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from blade_agent.host.sessions import SessionInfo
+from blade_agent.host.sessions import SessionInfo, SessionStatus
 from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
     get_agent_board_store_optional,
@@ -108,6 +108,27 @@ SHARE_EXCLUDED_NAMES: set[str] = {
 }
 
 log = logging.getLogger(__name__)
+
+
+_CONSOLE_RUN_STATES = {"live", "stale", "interrupted", "waiting", "completed", "failed"}
+
+
+def derive_run_state(status: SessionStatus, *, is_live: bool) -> str:
+    """Return the single server-side run state used by the session console."""
+    if status in {SessionStatus.CREATED, SessionStatus.RUNNING}:
+        return "live" if is_live else "stale"
+    if status is SessionStatus.WAITING_FOR_INPUT:
+        return "waiting"
+    return status.value
+
+
+def console_source(session_type: str | None, *, board_task_id: int | None = None) -> str:
+    """Map board linkage metadata to the small public console vocabulary."""
+    if board_task_id is not None:
+        return "board_task"
+    if session_type:
+        return "board_conversation"
+    return "chat"
 
 
 def _solution_to_manifest_subset(

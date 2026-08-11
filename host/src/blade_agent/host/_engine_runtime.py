@@ -598,9 +598,13 @@ class EngineRuntimeMixin:
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
         return self._session_event_handlers.get(session_id, self._event_handler)
 
-    def _has_running_chat(self, session_id: str) -> bool:
+    def has_running_chat(self, session_id: str) -> bool:
+        """Return whether the orchestrator currently owns an active chat task."""
         task = self._chat_orchestrator.running_tasks.get(session_id)
         return task is not None and not task.done()
+
+    def _has_running_chat(self, session_id: str) -> bool:
+        return self.has_running_chat(session_id)
 
     def _background_wake_prompt(self, tasks: list[dict[str, Any]]) -> str:
         """Text for the run that a background completion wakes up.

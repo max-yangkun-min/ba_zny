@@ -220,6 +220,10 @@ export function SettingsDialog({
                 onEscPressed={() => {
                   if (!isSavingConfig) onOpenChange(false)
                 }}
+                onOpenSessionManagement={() => {
+                  onOpenChange(false)
+                  navigate("/sessions")
+                }}
               />
             )}
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
@@ -452,6 +456,7 @@ interface GeneralPanelProps {
   onRequestUpgradeComputer: (targetVersion: string | null) => void
   onEnterPressed: () => void
   onEscPressed: () => void
+  onOpenSessionManagement: () => void
 }
 
 function GeneralPanel(props: GeneralPanelProps) {
@@ -475,6 +480,7 @@ function GeneralPanel(props: GeneralPanelProps) {
     onRequestUpgradeComputer,
     onEnterPressed,
     onEscPressed,
+    onOpenSessionManagement,
   } = props
 
   const upgradeStatusQuery = useQuery({
@@ -572,6 +578,22 @@ function GeneralPanel(props: GeneralPanelProps) {
             />
           </label>
         )}
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-sm text-[hsl(var(--foreground))]">后台会话管理</div>
+            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              查看、进入和停止正在运行的会话。
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSessionManagement}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <ExternalLink size={13} />
+            打开
+          </button>
+        </div>
         <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">重置持久环境</div>
