@@ -109,7 +109,9 @@ var ladder = []lvl{
 	{52, 1280, 800, 1, "标清"},
 	{64, 1600, 1000, 1, "清晰"},
 	{76, 1920, 1200, 1, "高清"},
-	{90, 3840, 2160, 1, "超清"}, // 放宽采集上限 + 提质，配合前端 2x 超采样让文字锐利
+	{90, 2560, 1600, 1, "超清"}, // 配合前端 2x 超采样让文字锐利；原为 3840x2160，单帧过大导致
+	// 真实网络下传输耗时明显、容易顶到带宽上限甚至堵住同连接上的 pong/控制消息，降到
+	// 2560x1600 仍比「高清」明显更清晰，但单帧字节数显著变小
 }
 
 const autoStart = 2 // 自适应初始档（标清，快速起步再按链路上探）
@@ -281,7 +283,16 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	writeBin := func(b []byte) error {
 		fmu.Lock()
 		defer fmu.Unlock()
-		return front.WriteMessage(websocket.BinaryMessage, b)
+		// 纯粹的死连接兜底，不是"慢就丢帧继续"的机制：WS 一帧的写入一旦中途被
+		// deadline 打断，连接在协议层面已经写坏了（半截帧，对端解析器会错乱），
+		// 唯一正确动作是当错误处理——调用方（发帧 goroutine）本来就会在 writeBin
+		// 出错时 shutdown() 整条连接，前端会自动重连。这里给的是一个足够宽松的
+		// 上限（真实慢速网络下的正常大图传输不该碰到），只用来防止对端已经消失
+		// （网线拔了之类，TCP 还没探测到）时写入方永久卡死、锁永远拿不回来。
+		_ = front.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		err := front.WriteMessage(websocket.BinaryMessage, b)
+		_ = front.SetWriteDeadline(time.Time{})
+		return err
 	}
 
 	// ── 信用背压 + 自适应共享状态 ──
