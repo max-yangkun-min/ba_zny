@@ -9,13 +9,19 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from auth_test_utils import get_current_auth_harness
 from blade_auth_client import AuthConfig, CasdoorClaims
 from blade_auth_client.pat import PersonalAccessTokenManager
 import blade_auth_client.pat as pat_module
 from blade_agent.server import deps
-from blade_agent.server.api_keys import AUTO_CREATED_KEY_NAME, KEY_V3_PREFIX
+from blade_agent.server.api_keys import (
+    AUTO_CREATED_KEY_NAME,
+    KEY_V3_PREFIX,
+    MAX_KEYS_PER_USER,
+    ApiKeyQuotaExceeded,
+)
 from blade_agent.server.app import create_app
 from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.auth_setup import get_auth
@@ -642,6 +648,71 @@ def test_async_pat_paths_offload_authority_io(monkeypatch) -> None:
 
     assert len(worker_threads) == 2
     assert all(thread_id != event_loop_thread for thread_id in worker_threads)
+
+
+def test_ensure_user_pat_restores_same_pat_after_local_revoke(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    plaintext = f"{KEY_V3_PREFIX}{'1' * 32}"
+    store = deps.get_api_key_store()
+    record, _ = store.create_with_plaintext("user-1", "旧令牌", plaintext)
+    store.revoke("user-1", record.id)
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: plaintext)
+
+    assert deps.ensure_user_pat("user-1", bearer_token="browser-token") is True
+    assert store.first_active_v3_plaintext("user-1") == plaintext
+
+
+def test_runtime_pat_restore_reuses_existing_managed_row(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    restored = f"{KEY_V3_PREFIX}{'1' * 32}"
+    stale = f"{KEY_V3_PREFIX}{'2' * 32}"
+    store = deps.get_api_key_store()
+    record, _ = store.create_with_plaintext("user-1", "旧令牌", restored)
+    store.revoke("user-1", record.id)
+    store.sync_runtime_pat("user-1", stale)
+
+    assert store.sync_runtime_pat("user-1", restored) is False
+    assert store.active_count("user-1") == 1
+    assert store.first_active_v3_plaintext("user-1") == restored
+    assert store.lookup_by_plaintext(stale) is None
+
+
+def test_runtime_pat_restore_respects_active_key_quota(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    restored = f"{KEY_V3_PREFIX}{'f' * 32}"
+    store = deps.get_api_key_store()
+    record, _ = store.create_with_plaintext("user-1", "旧令牌", restored)
+    store.revoke("user-1", record.id)
+    for index in range(MAX_KEYS_PER_USER):
+        plaintext = f"{KEY_V3_PREFIX}{index:032x}"
+        store.create_with_plaintext("user-1", f"令牌 {index}", plaintext)
+
+    with pytest.raises(ApiKeyQuotaExceeded):
+        store.sync_runtime_pat("user-1", restored)
+    assert store.active_count("user-1") == MAX_KEYS_PER_USER
+    assert store.lookup_by_plaintext(restored) is None
+
+    monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: restored)
+    assert deps.ensure_user_pat("user-1", bearer_token="browser-token") is False
+    active = store.first_active_v3_plaintext("user-1")
+    assert deps.get_user_model_pat("user-1") == active
+    assert active != restored
+    assert (
+        deps.get_registry_pat_for_user("user-1", bearer_token="browser-token")
+        == active
+    )
 
 
 def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:

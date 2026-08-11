@@ -66,7 +66,17 @@ func newBrowserCmd() *cobra.Command {
 
 典型流程：status 确认插件在线 → open 打开页面（自动绑定当前会话）
 → read/screenshot 感知页面 → click/type/key/scroll 操作 → 再次感知验证。
-用户也可以在插件中手动把某个页面交给当前会话控制。`,
+用户也可以在插件中手动把某个页面交给当前会话控制。
+
+参数约定：
+- 命令格式为 blade browser <command> [参数]；首次使用子命令前先运行 blade browser <command> --help，不要猜测或混用参数名。
+- read 返回的 ref 是完整元素引用，必须原样传给后续命令，例如 ref_12，不能简写为 12。
+- 参数名和参数值分开传递；文本、选项、路径等值包含空格时使用引号。
+
+通用示例：
+  blade browser read --filter all
+  blade browser <command> --help
+  blade browser fill --ref ref_12 --text "示例内容"`,
 	}
 	c.SetFlagErrorFunc(browserFlagError)
 	c.AddCommand(

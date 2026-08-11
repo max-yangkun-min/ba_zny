@@ -199,13 +199,37 @@ def _authorization_confirm_page(
   <style>
     :root {{
       color-scheme: light;
-      --ink: #172033;
-      --muted: #667085;
-      --line: #dce3ef;
-      --soft: #f5f7fb;
-      --brand: #4f46e5;
-      --brand-dark: #4338ca;
-      --ok: #0f9f6e;
+      --ink: #34322e;
+      --muted: #6b6a64;
+      --line: #d7d5cc;
+      --soft: #efefea;
+      --mark: #1f2330;
+      --mark-foreground: #ffffff;
+      --primary: #1a1a18;
+      --primary-hover: #2a2926;
+      --primary-foreground: #ffffff;
+      --ok: #1a7a30;
+      --bg: #f8f7f1;
+      --card: #fafafa;
+      --shadow: 0 24px 70px rgba(52, 50, 46, 0.14);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        color-scheme: dark;
+        --ink: #d9d9d9;
+        --muted: #8a8a8a;
+        --line: #363636;
+        --soft: #242424;
+        --mark: #1f2330;
+        --mark-foreground: #ffffff;
+        --primary: #f2f2f2;
+        --primary-hover: #e0e0e0;
+        --primary-foreground: #1a1a1a;
+        --ok: #66bf6e;
+        --bg: #1a1a1a;
+        --card: #242424;
+        --shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+      }}
     }}
     * {{
       box-sizing: border-box;
@@ -218,22 +242,20 @@ def _authorization_confirm_page(
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       color: var(--ink);
       background:
-        linear-gradient(180deg, #eef4ff 0%, #f8fafc 46%, #eef2f7 100%);
+        linear-gradient(180deg, var(--bg) 0%, var(--card) 46%, var(--bg) 100%);
     }}
     main {{
       width: min(520px, calc(100vw - 32px));
       overflow: hidden;
       border: 1px solid var(--line);
       border-radius: 18px;
-      background: #fff;
-      box-shadow: 0 24px 70px rgba(23, 32, 51, 0.16);
+      background: var(--card);
+      box-shadow: var(--shadow);
     }}
     .hero {{
       padding: 28px 28px 22px;
       border-bottom: 1px solid var(--line);
-      background:
-        linear-gradient(135deg, rgba(79, 70, 229, 0.1), rgba(15, 159, 110, 0.08)),
-        #fff;
+      background: var(--soft);
     }}
     .brand {{
       display: inline-flex;
@@ -242,7 +264,7 @@ def _authorization_confirm_page(
       margin-bottom: 18px;
       font-size: 13px;
       font-weight: 700;
-      color: var(--brand-dark);
+      color: var(--ink);
     }}
     .mark {{
       display: inline-grid;
@@ -250,8 +272,8 @@ def _authorization_confirm_page(
       height: 28px;
       place-items: center;
       border-radius: 8px;
-      background: var(--brand);
-      color: #fff;
+      background: var(--mark);
+      color: var(--mark-foreground);
       font-weight: 800;
       letter-spacing: 0;
     }}
@@ -336,20 +358,20 @@ def _authorization_confirm_page(
       min-height: 46px;
       padding: 0 18px;
       border-radius: 12px;
-      background: var(--brand);
-      color: #fff;
+      background: var(--primary);
+      color: var(--primary-foreground);
       font-weight: 600;
       text-decoration: none;
-      box-shadow: 0 10px 24px rgba(79, 70, 229, 0.24);
+      box-shadow: 0 10px 24px hsla(43, 7%, 19%, 0.14);
       transition: background 160ms ease, transform 160ms ease, box-shadow 160ms ease;
     }}
     a:hover {{
-      background: var(--brand-dark);
-      box-shadow: 0 12px 28px rgba(79, 70, 229, 0.28);
+      background: var(--primary-hover);
+      box-shadow: 0 12px 28px hsla(43, 7%, 19%, 0.18);
       transform: translateY(-1px);
     }}
     a:focus-visible {{
-      outline: 3px solid rgba(79, 70, 229, 0.28);
+      outline: 3px solid hsla(43, 7%, 19%, 0.28);
       outline-offset: 3px;
     }}
     @media (prefers-reduced-motion: reduce) {{

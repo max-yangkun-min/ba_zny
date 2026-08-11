@@ -689,6 +689,16 @@ assert.doesNotMatch(
 );
 assert.match(
   background,
+  /popup:setConfig[\s\S]*serverChanged[\s\S]*clearServerScopedSessionState[\s\S]*syncBotOverlaysForTabs/,
+  "legacy popup server changes should clear stale bindings and refresh affected overlays",
+);
+assert.match(
+  background,
+  /sidepanel:setServerUrl[\s\S]*clearServerScopedSessionState[\s\S]*syncBotOverlaysForTabs/,
+  "sidepanel and popup server changes should share the same session-state cleanup",
+);
+assert.match(
+  background,
   /attachOpenedTabToSessionGroup[\s\S]*openSidePanelForGroupTab/s,
   "agent-opened tabs should enable and show the same group side panel content",
 );

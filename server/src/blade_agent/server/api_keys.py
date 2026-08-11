@@ -437,15 +437,26 @@ class ApiKeyStore:
         key_hash = _hash_key(plaintext)
         key_prefix = plaintext[:MASK_PREFIX_LEN]
         key_suffix = plaintext[-MASK_SUFFIX_LEN:]
+        values = {
+            "name": AUTO_CREATED_KEY_NAME,
+            "key_hash": key_hash,
+            "key_prefix": key_prefix,
+            "key_suffix": key_suffix,
+            "created_at": created_at.isoformat(),
+            "last_used_at": None,
+            "plaintext": plaintext,
+            "managed": True,
+        }
         with self._lock, self._session() as s:
             existing = s.execute(
                 sa.select(*_RECORD_COLUMNS).where(UserApiKey.key_hash == key_hash)
             ).first()
             if existing is not None:
                 record = _row_to_record(existing)
-                if record.user_id != user_id or record.revoked_at is not None:
+                if record.user_id != user_id:
                     raise ApiKeyAlreadyExists("api key already exists")
-                return False
+                if record.revoked_at is None:
+                    return False
 
             managed = s.execute(
                 sa.select(UserApiKey.id)
@@ -458,17 +469,10 @@ class ApiKeyStore:
                 .order_by(UserApiKey.created_at.desc())
                 .limit(1)
             ).first()
-            values = {
-                "name": AUTO_CREATED_KEY_NAME,
-                "key_hash": key_hash,
-                "key_prefix": key_prefix,
-                "key_suffix": key_suffix,
-                "created_at": created_at.isoformat(),
-                "last_used_at": None,
-                "plaintext": plaintext,
-                "managed": True,
-            }
             if managed is not None:
+                if existing is not None:
+                    record = _row_to_record(existing)
+                    s.execute(sa.delete(UserApiKey).where(UserApiKey.id == record.id))
                 s.execute(
                     sa.update(UserApiKey)
                     .where(UserApiKey.id == managed[0])
@@ -486,6 +490,15 @@ class ApiKeyStore:
                 raise ApiKeyQuotaExceeded(
                     f"已达上限 {MAX_KEYS_PER_USER} 个，请删除不再使用的 key 后重试"
                 )
+            if existing is not None:
+                record = _row_to_record(existing)
+                s.execute(
+                    sa.update(UserApiKey)
+                    .where(UserApiKey.id == record.id, UserApiKey.user_id == user_id)
+                    .values(revoked_at=None, **values)
+                )
+                s.commit()
+                return True
             s.execute(
                 sa.insert(UserApiKey).values(
                     id=uuid.uuid4().hex,

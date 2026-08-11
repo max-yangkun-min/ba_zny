@@ -73,10 +73,14 @@ await check("normalizeAuthPayload 无 user 时从扁平字段构造", () => {
 
 await check("saveAuth 持久化并返回 auth", async () => {
   store = {};
-  const auth = await saveAuth({ access_token: "a", refresh_token: "r", expires_in: 100 });
+  const auth = await saveAuth(
+    { access_token: "a", refresh_token: "r", expires_in: 100 },
+    "https://ba.test///",
+  );
   assert.equal(auth.accessToken, "a");
   assert.equal(store.apiKey, "a");
   assert.equal(store.auth.refreshToken, "r");
+  assert.equal(store.authServerUrl, "https://ba.test");
 });
 
 await check("saveAuth 缺 token 抛错", async () => {
@@ -84,12 +88,75 @@ await check("saveAuth 缺 token 抛错", async () => {
 });
 
 await check("getConfig 补 clientId、默认 serverUrl、兜底 apiKey", async () => {
-  store = { auth: { accessToken: "tok" } };
+  store = {};
   const cfg = await getConfig();
   assert.ok(cfg.clientId.startsWith("ext_"));
   assert.ok(cfg.serverUrl); // 有默认值
-  assert.equal(cfg.apiKey, "tok"); // 从 auth.accessToken 兜底
   assert.ok(store.clientId); // 已持久化
+
+  store = {
+    serverUrl: "https://ba.test",
+    auth: { accessToken: "tok" },
+    authServerUrl: "https://ba.test/",
+  };
+  const authedCfg = await getConfig();
+  assert.equal(authedCfg.apiKey, "tok"); // 从同一服务器的 auth.accessToken 兜底
+});
+
+await check("getConfig 保留同一服务器签发的身份", async () => {
+  store = {
+    serverUrl: "https://ba.test/",
+    apiKey: "tok",
+    auth: { accessToken: "tok", refreshToken: "refresh" },
+    authServerUrl: "https://ba.test",
+  };
+  const cfg = await getConfig();
+  assert.equal(cfg.apiKey, "tok");
+  assert.equal(cfg.auth.accessToken, "tok");
+  assert.equal(store.authServerUrl, "https://ba.test");
+});
+
+await check("getConfig 切换服务器后清除旧身份", async () => {
+  store = {
+    serverUrl: "https://other.test",
+    apiKey: "old-token",
+    auth: { accessToken: "old-token", refreshToken: "old-refresh" },
+    authServerUrl: "https://ba.test",
+  };
+  const cfg = await getConfig();
+  assert.equal(cfg.apiKey, undefined);
+  assert.equal(cfg.auth, undefined);
+  assert.equal(store.apiKey, undefined);
+  assert.equal(store.auth, undefined);
+  assert.equal(store.authServerUrl, undefined);
+});
+
+await check("getConfig 切换服务器后保留新输入的手工 API key", async () => {
+  store = {
+    serverUrl: "https://other.test",
+    apiKey: "manual-token",
+    auth: { accessToken: "old-oauth-token", refreshToken: "old-refresh" },
+    authServerUrl: "https://ba.test",
+  };
+  const cfg = await getConfig();
+  assert.equal(cfg.apiKey, "manual-token");
+  assert.equal(cfg.auth, undefined);
+  assert.equal(store.apiKey, "manual-token");
+  assert.equal(store.auth, undefined);
+  assert.equal(store.authServerUrl, undefined);
+});
+
+await check("getConfig 清除签发服务器未知的旧 OAuth 身份", async () => {
+  store = {
+    serverUrl: "https://ba.test",
+    apiKey: "legacy-oauth-token",
+    auth: { accessToken: "legacy-oauth-token", refreshToken: "legacy-refresh" },
+  };
+  const cfg = await getConfig();
+  assert.equal(cfg.apiKey, undefined);
+  assert.equal(cfg.auth, undefined);
+  assert.equal(store.apiKey, undefined);
+  assert.equal(store.auth, undefined);
 });
 
 await check("launchWebAuthFlow 成功返回 redirectUrl", async () => {

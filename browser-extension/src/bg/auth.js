@@ -4,14 +4,35 @@
 // 属编排层，暂留 background.js，不在本模块。
 import { DEFAULT_BA_URL } from "../../config.js";
 
-/** 读取本地配置；补齐 clientId、serverUrl，并把 auth.accessToken 兜底成 apiKey。 */
+/** 规整服务器地址，去掉尾部斜杠，用于等值比较。 */
+export function normServerUrl(url) {
+  return (url || "").replace(/\/+$/, "");
+}
+
+/** 读取本地配置；补齐 clientId、serverUrl，并把 auth.accessToken 兜底成 apiKey。
+ * 校验登录身份与连接服务器是否匹配：auth 必须由当前连接的服务器（authServerUrl）签发，
+ * 否则视为过期会话直接清除，避免出现"连接地址是 A、账号是 B"的错位。 */
 export async function getConfig() {
-  const data = await chrome.storage.local.get(["serverUrl", "apiKey", "clientId", "auth"]);
+  const data = await chrome.storage.local.get(["serverUrl", "apiKey", "clientId", "auth", "authServerUrl"]);
   if (!data.clientId) {
     data.clientId = "ext_" + crypto.randomUUID();
     await chrome.storage.local.set({ clientId: data.clientId });
   }
   data.serverUrl = data.serverUrl || DEFAULT_BA_URL;
+  if (
+    data.auth &&
+    (!data.authServerUrl || normServerUrl(data.authServerUrl) !== normServerUrl(data.serverUrl))
+  ) {
+    const staleOauthToken = data.auth.accessToken;
+    const keysToRemove = ["auth", "authServerUrl"];
+    if (!data.apiKey || data.apiKey === staleOauthToken) {
+      keysToRemove.push("apiKey");
+      delete data.apiKey;
+    }
+    await chrome.storage.local.remove(keysToRemove);
+    delete data.auth;
+    delete data.authServerUrl;
+  }
   if (!data.apiKey && data.auth?.accessToken) {
     data.apiKey = data.auth.accessToken;
   }
@@ -49,13 +70,18 @@ export function normalizeAuthPayload(payload) {
   };
 }
 
-/** 校验并持久化 auth（含 apiKey 兜底）。 */
-export async function saveAuth(payload) {
+/** 校验并持久化 auth（含 apiKey 兜底）。serverUrl 为签发该 auth 的服务器，
+ * 一并记下（authServerUrl）供 getConfig 校验身份与连接地址是否匹配。 */
+export async function saveAuth(payload, serverUrl) {
   const auth = normalizeAuthPayload(payload);
   if (!auth.accessToken || !auth.refreshToken) {
     throw new Error("Blade Agent 授权结果缺少 token");
   }
-  await chrome.storage.local.set({ auth, apiKey: auth.accessToken });
+  const data = { auth, apiKey: auth.accessToken };
+  if (serverUrl) {
+    data.authServerUrl = normServerUrl(serverUrl);
+  }
+  await chrome.storage.local.set(data);
   return auth;
 }
 

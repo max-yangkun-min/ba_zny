@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -12,6 +13,28 @@ import (
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 )
+
+func TestBrowserHelpExplainsGenericArgumentRules(t *testing.T) {
+	var output bytes.Buffer
+	root := NewRoot()
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs([]string{"browser", "--help"})
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("browser help: %v", err)
+	}
+	help := output.String()
+	for _, want := range []string{
+		"首次使用子命令前先运行 blade browser <command> --help",
+		"例如 ref_12，不能简写为 12",
+		`blade browser fill --ref ref_12 --text "示例内容"`,
+	} {
+		if !strings.Contains(help, want) {
+			t.Fatalf("browser help missing %q: %q", want, help)
+		}
+	}
+}
 
 func browserServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()

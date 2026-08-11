@@ -12,7 +12,7 @@ import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, FEATURE_FLAGS } from "./confi
 import { TokenProvider, createExtensionBaClient } from "./ba-client.js";
 import { sleep, parseFrameRef, isControllableUrl, isWaitingForFinalUrl } from "./src/bg/util.js";
 import { debuggerAttached, attachDebugger, detachDebugger, cdp } from "./src/bg/cdp.js";
-import { getConfig, apiUrl, authExpiresAt, normalizeAuthPayload, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
+import { getConfig, apiUrl, authExpiresAt, normalizeAuthPayload, normServerUrl, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
 import { pendingBindAcks, bindAckKey, waitForServerBinding, resolveServerBinding, rejectPendingBindAcks, rejectPendingBindAcksForTab } from "./src/bg/connection.js";
 import { showIndicators, hideIndicators, showStaticIndicator, updateCursor, setCursorDragging, setAgentIntent, clearAgentIntent, hideControlLayer, showControlLayer, hideForToolUse, showAfterToolUse } from "./src/bg/indicators.js";
 import { getViewportMetrics, hitTestPoint, validateCoordinateClickTarget } from "./src/bg/geometry.js";
@@ -175,7 +175,7 @@ async function loginWithBA() {
   if (!response.ok) {
     throw new Error("Blade Agent 授权换取 token 失败");
   }
-  const auth = await saveAuth(await response.json());
+  const auth = await saveAuth(await response.json(), config.serverUrl);
   disconnect();
   reconnectDelay = RECONNECT_MIN_MS;
   await connect();
@@ -197,7 +197,7 @@ async function refreshAuth(force = false) {
     disconnect();
     throw new Error("Bot 登录已失效，请重新登录");
   }
-  const nextAuth = await saveAuth(await response.json());
+  const nextAuth = await saveAuth(await response.json(), serverUrl);
   disconnect();
   reconnectDelay = RECONNECT_MIN_MS;
   await connect();
@@ -304,6 +304,32 @@ async function loadGroupAssistantContexts() {
 
 async function saveGroupAssistantContexts() {
   await chrome.storage.session.set({ groupAssistantContexts, tabToAssistantGroup });
+}
+
+async function clearServerScopedSessionState() {
+  await loadBindings();
+  await loadGroupAssistantContexts();
+  const affectedTabIds = new Set(
+    [...Object.keys(bindings), ...Object.keys(tabToAssistantGroup)].map(Number),
+  );
+  await chrome.storage.session.remove([
+    "bindings",
+    "tabAssistantContexts",
+    "groupAssistantContexts",
+    "tabToAssistantGroup",
+  ]);
+  bindings = {};
+  groupAssistantContexts = {};
+  tabToAssistantGroup = {};
+  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (activeTab?.id !== undefined) affectedTabIds.add(activeTab.id);
+  return affectedTabIds;
+}
+
+async function syncBotOverlaysForTabs(tabIds) {
+  for (const tabId of tabIds) {
+    try { await syncBotOverlayForTab(tabId); } catch {}
+  }
 }
 
 async function buildRegisterBindings() {
@@ -1373,10 +1399,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         tabToAssistantGroup,
       });
     } else if (msg.type === "popup:setConfig") {
-      await chrome.storage.local.set({ serverUrl: msg.serverUrl, apiKey: msg.apiKey });
+      const saved = await chrome.storage.local.get(["serverUrl", "apiKey"]);
+      const serverChanged =
+        normServerUrl(saved.serverUrl || DEFAULT_BA_URL) !== normServerUrl(msg.serverUrl);
+      const apiKeyChanged = Boolean(msg.apiKey) && msg.apiKey !== saved.apiKey;
+      const affectedTabIds = serverChanged
+        ? await clearServerScopedSessionState()
+        : new Set();
+      await chrome.storage.local.set({ serverUrl: msg.serverUrl });
+      if (serverChanged && !apiKeyChanged) {
+        await chrome.storage.local.remove(["apiKey", "auth", "authServerUrl"]);
+      } else {
+        await chrome.storage.local.set({ apiKey: msg.apiKey });
+        if (apiKeyChanged) {
+          await chrome.storage.local.remove(["auth", "authServerUrl"]);
+        }
+      }
       disconnect();
       reconnectDelay = RECONNECT_MIN_MS;
       await connect();
+      await syncBotOverlaysForTabs(affectedTabIds);
       sendResponse({ success: true });
     } else if (msg.type === "sidepanel:login") {
       const auth = await loginWithBA();
@@ -1510,25 +1552,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === "sidepanel:setServerUrl") {
       // 换服务器地址会清掉 auth 与所有绑定。先记下当前绑定/编组的 tab，清完后给它们补发未鉴权的
       // BOT_CONNECTION_STATE——否则内容脚本不会自动更新，页面会残留"已连接"样子的助手（同登出路径）。
-      await loadBindings();
-      await loadGroupAssistantContexts();
-      const affectedTabIds = new Set(
-        [...Object.keys(bindings), ...Object.keys(tabToAssistantGroup)].map(Number),
-      );
+      const affectedTabIds = await clearServerScopedSessionState();
       await chrome.storage.local.set({ serverUrl: msg.serverUrl });
-      await chrome.storage.local.remove(["apiKey", "auth"]);
-      await chrome.storage.session.remove(["bindings", "tabAssistantContexts", "groupAssistantContexts", "tabToAssistantGroup"]);
-      bindings = {};
-      groupAssistantContexts = {};
-      tabToAssistantGroup = {};
+      await chrome.storage.local.remove(["apiKey", "auth", "authServerUrl"]);
       disconnect();
       reconnectDelay = RECONNECT_MIN_MS;
-      // 活动 tab 即使未绑定，只要是已登录的可控页就会显示"连接"迷你坞，同样要重同步（同登出路径）。
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (activeTab?.id !== undefined) affectedTabIds.add(activeTab.id);
-      for (const tabId of affectedTabIds) {
-        try { await syncBotOverlayForTab(tabId); } catch {}
-      }
+      await syncBotOverlaysForTabs(affectedTabIds);
       sendResponse({ success: true });
     } else if (msg.type === "popup:bindTab") {
       let tab = null;

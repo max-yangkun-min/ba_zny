@@ -840,6 +840,7 @@ def ensure_user_pat(user_id: str, *, bearer_token: str | None = None) -> bool:
                 "ensure_user_pat could not persist PAT for user %s: quota exceeded",
                 user_id,
             )
+            return False
         except Exception:
             logger.warning(
                 "ensure_user_pat failed to persist PAT for user %s",
@@ -926,6 +927,7 @@ def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) 
             return stored
         except ApiKeyQuotaExceeded:
             logger.warning("failed to persist user PAT for %s: quota exceeded", user_id)
+            return synced or stored
         except Exception:
             logger.warning("failed to persist user PAT for %s", user_id, exc_info=True)
         _pat_synced_tokens[user_id] = plaintext
