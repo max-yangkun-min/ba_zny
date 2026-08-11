@@ -228,3 +228,77 @@ def test_chrome_cli_html_serializes_shadow_dom() -> None:
     assert "e => e.outerHTML" not in source
     # <template> 的子节点挂在 content 上，漏了它会比 outerHTML 少输出内容。
     assert "node.content.childNodes" in source
+
+
+def test_chrome_cli_select_shim_skips_multiple_select() -> None:
+    """select shim 必须放过 <select multiple>，不能全局接管。
+
+    shim 一旦注册就对整个会话生命周期内的所有页面生效（ctx.add_init_script），
+    弹出层的选中逻辑是单值赋值——对 multiple select 会清空其余已选项。不放过
+    的话，任何页面上的原生多选下拉只要这个会话用过一次 chrome select，就会被
+    静默降级成只能单选。
+    """
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    assert "select.multiple" in source
+    # openFor 本身要挡：防御性兜底，即便调用方漏判也不接管多选。
+    assert "select.disabled || select.multiple" in source
+    # 两个全局监听入口都要挡，缺一个多选下拉还是会被半路接管。
+    assert "if (select.multiple) return" in source
+    assert "!active.multiple" in source
+
+
+def test_chrome_cli_select_shim_skips_disabled_options() -> None:
+    """popup 不能让被禁用的选项可点。
+
+    真实用户点不中 disabled 的 <option>（或所属 disabled 的 <optgroup>），
+    弹出层如果不做这个判断，chrome select --option 就能替智能体选中一个
+    页面本身就不允许选的选项，绕过表单自身的可用性约束。
+    """
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    assert "opt.disabled" in source
+    assert "OPTGROUP" in source
+    assert "if (isDisabled) return;" in source
+
+
+def test_chrome_cli_select_shim_uses_index_not_value() -> None:
+    """popup 的选中逻辑必须按 index 定位被点击的 option，不能用 select.value = opt.value。
+
+    同一个 <select> 里如果有两个选项 value 相同、文本不同（比如分组下拉里的同值
+    项），浏览器解析 select.value 赋值时只认第一个 value 匹配的选项，跟用户实际
+    点的那个对不上，change 处理器读到的 selectedIndex 也是错的。
+    """
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    assert "select.selectedIndex = index" in source
+    assert "select.value = opt.value;" not in source
+
+
+def test_chrome_cli_select_not_idempotent() -> None:
+    """select 不进 IDEMPOTENT_VERBS：它触发的 change 处理器可能有副作用
+    （筛选/排序/提交表单），daemon 连接在请求已发出后断开重连时不能盲目重试，
+    要跟 click/press 一样交给 agent 自己判断。"""
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    verbs_block = source.split("\nVERBS = {", 1)[1].split("}", 1)[0]
+    verbs = {v.strip(' "\n') for v in verbs_block.split(",") if v.strip(' "\n')}
+    assert "select" in verbs  # 动词本身还在，只是不该被自动重试
+
+    idempotent_block = source.split("IDEMPOTENT_VERBS = {", 1)[1].split("}", 1)[0]
+    idempotent_verbs = {v.strip(' "\n') for v in idempotent_block.split(",") if v.strip(' "\n')}
+    assert "select" not in idempotent_verbs
+    assert "click" not in idempotent_verbs  # 对照：click 一直就不在里面
+
+
+def test_chrome_cli_select_snapshots_tabs_for_new_tab_detection() -> None:
+    """select 分支必须像 click/press 一样在动作前快照 tab id/page 集合并传给
+    check_outcome，否则 change 处理器里 window.open 或 target=_blank 提交打开
+    的新标签会打印 ok 但没人认领，停留在旧页面上。"""
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    branch = source[source.index('elif verb == "select":') :]
+    branch = branch[: branch.index('elif verb == "press":')]
+    assert "before = all_tab_ids()" in branch
+    assert "pages_before = {id(pg) for pg in ctx.pages}" in branch
+    assert 'check_outcome(p, "select", before, pages_before, before_url, before_fp)' in branch

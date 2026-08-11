@@ -131,6 +131,10 @@ chrome reload                    刷新当前 tab（操作失败先刷新，别�
 chrome click <选择器>            点击（css/text/xpath，playwright 选择器语法）
 chrome fill  <选择器> <文本>     填表单（直接设值）
 chrome type  <选择器> <文本>     逐字键入（触发每个 keydown）
+chrome select <选择器> --option <文本>  选中原生 <select> 的选项（按可见文本，
+                                  一次选中；原生 <select> 一律用它，不要用
+                                  click+方向键数第几个——慢、容易数错，镜像
+                                  面板里也看不见原生弹出层里发生了什么）
 chrome press [选择器] <键>       按键：Enter、Tab、Control+a ...
 chrome text  [选择器]            取可见文本（默认 body）→ stdout
 chrome html  [选择器]            取 HTML（默认整页，含 Web Component 内部结构）

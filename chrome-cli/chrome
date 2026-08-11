@@ -81,8 +81,8 @@ DEVICES = {
 }
 
 VERBS = {
-    "goto", "reload", "url", "title", "click", "fill", "type", "press", "text", "attr",
-    "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
+    "goto", "reload", "url", "title", "click", "fill", "type", "select", "press", "text",
+    "attr", "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
     "record",
 }
 BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
@@ -101,6 +101,10 @@ IDEMPOTENT_VERBS = {
     "goto", "reload", "url", "title", "text", "attr", "html",
     "wait", "screenshot", "shot", "pdf", "tabs", "new", "fill",
 }
+#: select 不算幂等：它会触发页面的 input/change 处理器，如果处理器本身有副作用
+#: （筛选/排序/提交表单等），daemon 连接在请求已发出后断开重连时盲目重试，
+#: 可能在"第一次其实已经生效"的不确定状态下把处理器再触发一次。跟 click/press
+#: 一样交给 agent 自己判断要不要重试，不自动重试。
 #: 压测实测过的、明确是"瞬时性"而非"真错误"的失败特征——内存紧张/高并发 tab
 #: churn 时 Chrome/CDP 连接被打断的典型报错。命中这些且动词在 IDEMPOTENT_VERBS
 #: 里才会被 daemon_request_with_retry 自动重试；其它错误（选择器超时、URL 无效等）
@@ -123,6 +127,8 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
   chrome click <选择器>            点击
   chrome fill  <选择器> <文本>     填表单（直接设值）
   chrome type  <选择器> <文本>     逐字键入
+  chrome select <选择器> --option <文本>  选中原生 <select> 的选项（按可见文本，
+                                    一次选中，不用数方向键；镜像面板里能看见点在哪）
   chrome press [选择器] <键>       按键（如 Enter / Control+a）
   chrome text  [选择器]            取可见文本（默认 body）→ stdout，可直接断言
   chrome html  [选择器]            取 HTML（默认整页）
@@ -170,6 +176,104 @@ _VISIBILITY_PRECHECK_MS = 2500
 
 # 原生分段输入框：接收数字键盘分段输入，不认字面字符——见 human_type。
 _SEGMENTED_INPUT_TYPES = {"date", "month", "week", "time", "datetime-local"}
+
+# select 下拉 shim：原生 <select> 弹出的选项列表是 Chromium 自己的一个独立 widget
+# 表面，不进页面自身的渲染树——CDP 的 Page.startScreencast（镜像面板用的实时推流）
+# 实测确认不包含这个表面（Page.captureScreenshot 静态截图反而截得到，两者路径不同），
+# 人在镜像面板里点开下拉会看到"点了但什么都没出现"。这段脚本拦截原生弹出，换成一个
+# 普通 DOM 节点画的下拉列表——DOM 节点属于页面自身渲染树，screencast 能正常推流。
+# 幂等（顶部标记位防重复绑定监听器），每个页面只需要注入一次。
+_SELECT_SHIM_JS = r"""(() => {
+  if (window.__bladeSelectShim) return;
+  window.__bladeSelectShim = true;
+
+  const POPUP_CLASS = '__blade-select-popup';
+  const OPTION_CLASS = '__blade-select-option';
+
+  function closeAll() {
+    document.querySelectorAll('.' + POPUP_CLASS).forEach((el) => el.remove());
+  }
+
+  function openFor(select) {
+    closeAll();
+    if (!select || select.disabled || select.multiple) return;
+    const rect = select.getBoundingClientRect();
+    const popup = document.createElement('div');
+    popup.className = POPUP_CLASS;
+    popup.style.cssText = [
+      'position:fixed', 'left:' + rect.left + 'px', 'top:' + rect.bottom + 'px',
+      'min-width:' + rect.width + 'px', 'max-height:280px', 'overflow-y:auto',
+      'background:#fff', 'border:1px solid #767676', 'box-shadow:0 2px 8px rgba(0,0,0,.2)',
+      'z-index:2147483000', 'font:13px/1.4 -apple-system,system-ui,sans-serif',
+    ].join(';');
+    [...select.options].forEach((opt, index) => {
+      // 禁用项（选项本身 disabled，或所属 optgroup disabled）：真实用户点不中
+      // 它，弹出层也不能让它可点——渲染成灰字不可点，不挂选中逻辑，点击只是
+      // 吞掉事件、popup 不关，跟原生行为一致。
+      const isDisabled = opt.disabled ||
+        (opt.parentElement && opt.parentElement.tagName === 'OPTGROUP' && opt.parentElement.disabled);
+      const item = document.createElement('div');
+      item.className = OPTION_CLASS;
+      item.textContent = opt.text;
+      item.dataset.value = opt.value;
+      if (isDisabled) item.dataset.disabled = '1';
+      item.style.cssText = 'padding:4px 8px;white-space:nowrap;' +
+        (isDisabled
+          ? 'cursor:not-allowed;color:#999;'
+          : 'cursor:default;' + (opt.selected ? 'background:#0060df;color:#fff;' : 'color:#000;'));
+      if (!isDisabled) {
+        item.addEventListener('mouseenter', () => {
+          if (!opt.selected) item.style.background = '#e8e8e8';
+        });
+        item.addEventListener('mouseleave', () => {
+          if (!opt.selected) item.style.background = '';
+        });
+      }
+      item.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDisabled) return;
+        // 按 index 定位而非 select.value = opt.value：value 相同、文本不同的
+        // 选项（同值不同标签，比如分组选项）会被浏览器解析成第一个匹配 value
+        // 的那个，选中项和点击的这个 opt 对不上，change 处理器读到的
+        // selectedIndex 也是错的。
+        select.selectedIndex = index;
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        closeAll();
+      });
+      popup.appendChild(item);
+    });
+    document.body.appendChild(popup);
+  }
+
+  document.addEventListener('mousedown', (e) => {
+    const select = e.target && e.target.closest ? e.target.closest('select') : null;
+    if (select) {
+      // <select multiple> 一律放行走原生：popup 只支持单选（mousedown 里
+      // select.value = opt.value 会清空其余已选项），接管会让多选下拉在
+      // 整个会话生命周期内都没法多选。镜像面板里看不见这类弹出层的限制
+      // 不变，但至少不破坏功能。
+      if (select.multiple) return;
+      e.preventDefault();
+      select.focus();
+      openFor(select);
+    } else if (!e.target.closest || !e.target.closest('.' + POPUP_CLASS)) {
+      closeAll();
+    }
+  }, true);
+
+  document.addEventListener('keydown', (e) => {
+    const active = document.activeElement;
+    if (
+      active && active.tagName === 'SELECT' && !active.multiple &&
+      (e.key === 'Enter' || e.key === ' ')
+    ) {
+      e.preventDefault();
+      openFor(active);
+    }
+  }, true);
+})()"""
 
 
 def _short_error(e: Exception) -> str:
@@ -845,7 +949,24 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
     _last_dialog = None
     _accept_dialog = bool(flags.get("confirm"))
     _hook_dialogs(ctx)  # 确保 JS 对话框有人应答（否则页面弹 confirm 会把驱动卡死）
+    if not getattr(ctx, "_blade_select_shim_registered", False):
+        # 只注册一次：daemon 常驻，ctx 跨命令复用，每条命令都 add_init_script 会
+        # 无限累加重复脚本。注册后只对*之后*的导航生效，当前已打开的页面靠
+        # ensure_select_shim() 现场补注入。
+        try:
+            ctx.add_init_script(_SELECT_SHIM_JS)
+        except Exception:
+            pass
+        ctx._blade_select_shim_registered = True
     pages = session_pages(browser, ctx)
+
+    def ensure_select_shim(page):
+        """给当前页面补注入 select shim（幂等，见 _SELECT_SHIM_JS 顶部标记位）。
+        ctx.add_init_script 只覆盖以后的导航，已经打开的页面要在这里现场补上。"""
+        try:
+            page.evaluate(_SELECT_SHIM_JS)
+        except Exception:
+            pass
 
     def pick():
         ids = resolve_page_ids(browser, ctx)  # {id(page): (target_id, opener_id)}
@@ -1244,6 +1365,47 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         show_cursor_at(p, pos[0])
         human_type(p, pos[0], pos[1] if len(pos) > 1 else "", clear=False)
         log("ok")
+    elif verb == "select":
+        p = pick()
+        selector = pos[0]
+        option_text = str(flags.get("option") or (pos[1] if len(pos) > 1 else "")).strip()
+        if not option_text:
+            raise ChromeError(
+                "select 需要指定要选中的选项文本，如："
+                'chrome select ".modal select" --option "劳务费"'
+            )
+        # click/press 都在动作前快照 tab id/page 集合，好让 change 处理器里
+        # window.open 或 target=_blank 提交打开的新标签被 check_outcome 认领、
+        # 切换过去；select 的 change 处理器同样可能触发这类副作用，不快照的话
+        # 新标签会打印 ok 但停留在旧页面，没人认领。
+        before = all_tab_ids()
+        pages_before = {id(pg) for pg in ctx.pages}
+        before_url, before_fp = _live_url(p), _dom_fingerprint(p)
+        _snapshot_silent(p, BEFORE_SHOT)
+        fail_fast_if_not_visible(p, selector)
+        ensure_select_shim(p)
+        show_cursor_at(p, selector)
+        # 点击触发 shim：拦截原生弹出层，换成自制下拉（普通 DOM，screencast 能推流）。
+        p.click(selector, timeout=timeout_ms)
+        option_loc = p.locator(".__blade-select-option").get_by_text(option_text, exact=True).first
+        try:
+            option_loc.wait_for(state="visible", timeout=min(_VISIBILITY_PRECHECK_MS, timeout_ms))
+        except Exception:
+            # shim 没接管成功（比如页面在注入前已经打开了原生弹出层）——兜底走
+            # Playwright 原生 select_option，按可见文本直接设值，同样不用数方向键，
+            # 只是没有可见的点击动画；顺手清掉可能残留的自制弹层，避免挡着后续操作。
+            try:
+                p.evaluate(
+                    "document.querySelectorAll('.__blade-select-popup')"
+                    ".forEach(e => e.remove())"
+                )
+            except Exception:
+                pass
+            p.select_option(selector, label=option_text, timeout=timeout_ms)
+        else:
+            option_loc.click(timeout=timeout_ms)
+        log("ok")
+        check_outcome(p, "select", before, pages_before, before_url, before_fp)
     elif verb == "press":
         p = pick()
         before = all_tab_ids()
