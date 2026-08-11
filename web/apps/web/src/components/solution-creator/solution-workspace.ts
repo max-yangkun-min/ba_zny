@@ -1,4 +1,4 @@
-
+import { apiFetchResponse } from "@/agent"
 
 export const TEMPLATE_SOLUTION_ROOT = "example-solution"
 export const DEFAULT_SOLUTION_ROOT = TEMPLATE_SOLUTION_ROOT
@@ -62,7 +62,11 @@ async function fetchWithTimeout(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const resp = await fetch(url, { ...options, signal: controller.signal })
+    const resp = await apiFetchResponse(url, {
+      ...options,
+      signal: controller.signal,
+      expectOk: false,
+    })
     return resp
   } catch (err) {
     markBackendUnreachable()
@@ -152,12 +156,13 @@ export async function renameSolutionRoot(
 ): Promise<string> {
   if (!fromRoot || fromRoot === toRoot) return toRoot
 
-  const resp = await fetch(
+  const resp = await apiFetchResponse(
     `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(fromRoot)}/rename`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ new_name: toRoot }),
+      expectOk: false,
     },
   )
   if (!resp.ok) {

@@ -172,7 +172,7 @@ async function addContext() {
 <button onClick={addContext} disabled={!session || !jobTarget.trim()}>添加求职目标</button>
 ```
 
-地址设置始终可见；localStorage key 中的 `resume-assistant` 要替换成应用自己的稳定 ID。`client` 为空时不要渲染 `BladeProvider` 或调用 SDK，仍渲染包含地址编辑器的 `App`。保存或恢复后通过刷新页面按新地址重建单例客户端；不要在事件里再次 `new BladeClient`。模型选择器遍历 `models`，显示 `model.label`、提交 `model.id`，切换时调用 `start(model.id)` 创建新会话。`BladeClient`、`AgentSession`、`ModelOption` 只从 `@blade-hq/agent-client` 导入；`BladeProvider`、`ChatView` 只从 `@blade-hq/agent-react` 导入。不要传 `createOptions`，否则会创建第二个会话。`onSessionReady` 只能保存 `session`；禁止在其中自动添加 Context。Context 必须来自输入框并由用户点击添加。
+地址设置始终可见；localStorage key 中的 `resume-assistant` 要替换成应用自己的稳定 ID。`client` 为空时不要渲染 `BladeProvider` 或调用 SDK，仍渲染包含地址编辑器的 `App`。保存或恢复后通过刷新页面按新地址重建单例客户端；不要在事件里再次 `new BladeClient`。模型选择器遍历 `models`，显示 `model.label`、提交 `model.id`，切换时调用 `start(model.id)` 创建新会话。`BladeClient`、`AgentSession`、`ModelOption` 只从 `@blade-hq/agent-client` 导入；`BladeProvider`、`ChatView` 只从 `@blade-hq/agent-react` 导入。不要传 `createOptions`，否则会创建第二个会话。`onSessionReady` 可以保存 `session`，并按 operations.md 在这个可见实例上调用 `attachApp`；禁止在其中自动调用 `attach()` 添加临时 Context。临时 Context 必须来自输入框并由用户点击添加。
 
 轮询时先固定已判空的会话，避免 TypeScript 报 nullable：
 

@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import { load as parseYamlDocument } from "js-yaml"
-import { LayoutType } from "@/agent"
+import { apiFetchResponse, LayoutType } from "@/agent"
 import {
   detectSolutionRoot,
   ensureSolutionRootForSave,
@@ -402,8 +402,9 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
 
     // 检查 solution.yaml
     try {
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, "solution.yaml"))}`,
+        { expectOk: false },
       )
       if (resp.ok) {
         solutionYamlExists = true
@@ -428,8 +429,9 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
 
     // 检查 roles/ 目录
     try {
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/ls/${encodeURIComponent(joinSolutionPath(root, "roles"))}`,
+        { expectOk: false },
       )
       if (resp.ok) {
         rolesDirExists = true
@@ -470,12 +472,13 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
 
       // 保存 solution.yaml
       const yaml = buildSolutionYaml(get())
-      const solResp = await fetch(
+      const solResp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, "solution.yaml"))}`,
         {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: yaml }),
+        expectOk: false,
         },
       )
       if (!solResp.ok) {
@@ -486,15 +489,16 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
       for (const role of get().roleDefinitions) {
         const roleYaml = buildRoleYaml(role, get().skillConfig)
         const [roleYamlResp, agentsResp] = await Promise.all([
-          fetch(
+          apiFetchResponse(
             `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `roles/${role.id}/role.yaml`))}`,
             {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ content: roleYaml }),
+            expectOk: false,
             },
           ),
-          fetch(
+          apiFetchResponse(
             `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `roles/${role.id}/AGENTS.md.j2`))}`,
             {
             method: "PUT",
@@ -505,6 +509,7 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
                 get().promptDesign.system_prompt ||
                 `# ${role.name}\n\n你是一个 ${role.name}。\n`,
             }),
+            expectOk: false,
             },
           ),
         ])
@@ -600,8 +605,9 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
       result.rootLabel = formatSolutionRootLabel(root)
       set({ solutionRoot: root })
 
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, "solution.yaml"))}`,
+        { expectOk: false },
       )
       if (resp.ok) {
         const text = await resp.text()
@@ -650,8 +656,9 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
 
       // 模板内容已跳过，以下 roles/skills 读取只在非模板时执行
       if (result.hasSolutionYaml) {
-        const rolesResp = await fetch(
+        const rolesResp = await apiFetchResponse(
           `/api/sessions/${encodeURIComponent(sessionId)}/ls/${encodeURIComponent(joinSolutionPath(root, "roles"))}`,
+          { expectOk: false },
         )
       if (rolesResp.ok) {
         const files = (await rolesResp.json()) as WorkspaceFileInfo[]
@@ -660,11 +667,13 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
         const loadedRoles: RoleForm[] = []
         for (const roleDir of roleDirs) {
           const [roleYamlResp, agentsResp] = await Promise.all([
-            fetch(
+            apiFetchResponse(
               `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `roles/${roleDir.name}/role.yaml`))}`,
+              { expectOk: false },
             ),
-            fetch(
+            apiFetchResponse(
               `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `roles/${roleDir.name}/AGENTS.md.j2`))}`,
+              { expectOk: false },
             ),
           ])
 
@@ -711,8 +720,9 @@ export const useSolutionCreatorStore = create<SolutionCreatorState>((set, get) =
         }
       }
 
-      const skillsResp = await fetch(
+      const skillsResp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/ls/${encodeURIComponent(joinSolutionPath(root, "skills"))}`,
+        { expectOk: false },
       )
       if (skillsResp.ok) {
         const skillEntries = (await skillsResp.json()) as WorkspaceFileInfo[]
@@ -869,4 +879,3 @@ export function useIsDirty() {
 export function useIsSaving() {
   return useSolutionCreatorStore((s) => s.isSaving)
 }
-

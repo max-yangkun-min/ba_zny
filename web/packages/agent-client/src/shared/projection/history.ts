@@ -97,7 +97,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         loop_id: loopId,
         kind: "message",
         role,
-        status: message._error ? "failed" : "completed",
+        status: message._error
+          ? "failed"
+          : message._interrupted
+            ? "interrupted"
+            : "completed",
         blocks,
         tool_calls: toolCalls,
         model: stringOrNull(message.model),

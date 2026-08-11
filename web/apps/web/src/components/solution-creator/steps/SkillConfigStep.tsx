@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react"
 import { toast } from "sonner"
+import { apiFetchResponse } from "@/agent"
 import {
   useSolutionCreatorStore,
   useSkillConfig,
@@ -45,8 +46,9 @@ export function SkillConfigStep({ sessionId }: SkillConfigStepProps) {
   const { data: uploadedFiles, refetch: refetchUploaded } = useQuery<UploadedFile[]>({
     queryKey: ["session", sessionId, "skills_upload"],
     queryFn: async () => {
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/ls/skills_upload`,
+        { expectOk: false },
       )
       if (!resp.ok) return []
       return (await resp.json()) as UploadedFile[]
@@ -129,11 +131,12 @@ export function SkillConfigStep({ sessionId }: SkillConfigStepProps) {
       }
       formData.append("paths", JSON.stringify(paths))
 
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/upload/skills_upload`,
         {
           method: "POST",
           body: formData,
+          expectOk: false,
         },
       )
       if (!resp.ok) {
@@ -154,9 +157,9 @@ export function SkillConfigStep({ sessionId }: SkillConfigStepProps) {
   // 删除文件/文件夹
   const handleDelete = async (path: string) => {
     try {
-      const resp = await fetch(
+      const resp = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(path)}`,
-        { method: "DELETE" },
+        { method: "DELETE", expectOk: false },
       )
       if (!resp.ok) throw new Error("删除失败")
       await refreshUploaded()

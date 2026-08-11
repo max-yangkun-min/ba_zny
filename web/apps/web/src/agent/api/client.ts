@@ -17,8 +17,21 @@ export async function apiFetchText(path: string, init?: RequestInit): Promise<st
   return getClient().textFromInit(path, init)
 }
 
-export async function apiFetchResponse(path: string, init?: RequestInit): Promise<Response> {
-  return getClient().responseFromInit(path, init)
+type ApiFetchResponseInit = RequestInit & { expectOk?: boolean }
+
+export async function apiFetchResponse(
+  path: string,
+  init: ApiFetchResponseInit = {},
+): Promise<Response> {
+  const { expectOk, ...requestInit } = init
+  const method = (requestInit.method ?? "GET").toUpperCase()
+  return getClient().fetch(method, path, {
+    body: requestInit.body,
+    credentials: requestInit.credentials,
+    headers: requestInit.headers,
+    signal: requestInit.signal,
+    expectOk,
+  })
 }
 
 export function getClient(): BladeClient {

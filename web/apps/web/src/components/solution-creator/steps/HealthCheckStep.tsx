@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, XCircle } from "lucide-react"
+import { apiFetchResponse } from "@/agent"
 import {
   useSolutionCreatorStore,
   WIZARD_STEPS,
@@ -43,7 +44,10 @@ export function HealthCheckStep({ sessionId }: HealthCheckStepProps) {
     try {
       // 先检查后端是否可达
       try {
-        await fetch("/api/health", { signal: AbortSignal.timeout(3000) })
+        await apiFetchResponse("/api/health", {
+          signal: AbortSignal.timeout(3000),
+          expectOk: false,
+        })
       } catch {
         setCheckResults((prev) =>
           prev.map((c) => ({ ...c, status: "fail" as const })),
@@ -60,14 +64,16 @@ export function HealthCheckStep({ sessionId }: HealthCheckStepProps) {
 
       // 检查 roles/ 下每个角色是否有 AGENTS.md.j2
       try {
-        const rolesResp = await fetch(
+        const rolesResp = await apiFetchResponse(
           `/api/sessions/${encodeURIComponent(sessionId)}/ls/${encodeURIComponent(joinSolutionPath(root, "roles"))}`,
+          { expectOk: false },
         )
         if (rolesResp.ok) {
           const roleDirs = (await rolesResp.json()) as { name: string; is_dir: boolean }[]
           for (const dir of roleDirs.filter((d) => d.is_dir)) {
-            const agentsResp = await fetch(
+            const agentsResp = await apiFetchResponse(
               `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `roles/${dir.name}/AGENTS.md.j2`))}`,
+              { expectOk: false },
             )
             if (!agentsResp.ok) {
               issues.push({
@@ -85,14 +91,16 @@ export function HealthCheckStep({ sessionId }: HealthCheckStepProps) {
 
       // 检查 skills/ 下每个目录是否有 SKILL.md
       try {
-        const skillsResp = await fetch(
+        const skillsResp = await apiFetchResponse(
           `/api/sessions/${encodeURIComponent(sessionId)}/ls/${encodeURIComponent(joinSolutionPath(root, "skills"))}`,
+          { expectOk: false },
         )
         if (skillsResp.ok) {
           const skillDirs = (await skillsResp.json()) as { name: string; is_dir: boolean }[]
           for (const dir of skillDirs.filter((d) => d.is_dir)) {
-            const skillMdResp = await fetch(
+            const skillMdResp = await apiFetchResponse(
               `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(joinSolutionPath(root, `skills/${dir.name}/SKILL.md`))}`,
+              { expectOk: false },
             )
             if (!skillMdResp.ok) {
               issues.push({

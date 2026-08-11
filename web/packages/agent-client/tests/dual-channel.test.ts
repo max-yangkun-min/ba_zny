@@ -331,6 +331,42 @@ describe("双通道等价性", () => {
   })
 })
 
+describe("中断状态的双通道等价性", () => {
+  it("历史加载保留流式中断状态", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "未完成的回答" },
+      },
+      { type: "chat:end", payload: { loop_name: "root", status: "interrupted" } },
+    ])
+    const streamed = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "a1",
+    )
+    if (!streamed || streamed.kind !== "upsert") {
+      throw new Error("missing interrupted streamed turn")
+    }
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "未完成的回答",
+          _interrupted: true,
+        },
+      },
+    ] as never)[0]
+
+    expect(streamed.turn.status).toBe("interrupted")
+    expect(historical?.status).toBe(streamed.turn.status)
+  })
+})
+
 describe("平台注入消息的展示内容", () => {
   it("历史加载时用户消息优先 _display_content（防内部初始化提示泄露）", async () => {
     const { projectHistory } = await import("../src/shared/projection/history")

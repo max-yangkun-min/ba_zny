@@ -1,5 +1,7 @@
 /** 上传的文件统一存到工作区 skills_upload 目录下 */
 
+import { apiFetchResponse } from "@/agent"
+
 const SKILLS_UPLOAD_DIR = "skills_upload"
 
 function normalizeSkillFolderName(name: string): string {
@@ -58,11 +60,12 @@ export async function uploadSkillFolder(
   }
   formData.append("paths", JSON.stringify(paths))
 
-  const response = await fetch(
+  const response = await apiFetchResponse(
     `/api/sessions/${encodeURIComponent(sessionId)}/upload/${encodeURIComponent(targetDir)}`,
     {
       method: "POST",
       body: formData,
+      expectOk: false,
     },
   )
 
@@ -94,9 +97,10 @@ export async function uploadSkillZip(
   formData.append("file", file)
   formData.append("target_dir", targetDir)
 
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/extract-zip`, {
+  const response = await apiFetchResponse(`/api/sessions/${encodeURIComponent(sessionId)}/extract-zip`, {
     method: "POST",
     body: formData,
+    expectOk: false,
   })
 
   if (!response.ok) {
