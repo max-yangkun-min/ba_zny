@@ -112,13 +112,23 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         return result.user
 
     def _ensure_mock_api_key(self, user: User, claims: CasdoorClaims) -> None:
-        if self._api_key_store.active_count(user.id) > 0:
-            return
         try:
             plaintext = get_auth().issue_personal_access_token(
                 claims,
                 name=_MOCK_AUTO_API_KEY_NAME,
             )
+        except Exception:
+            logger.warning(
+                "failed to issue mock mode api key for user %s",
+                user.id,
+                exc_info=True,
+            )
+            return
+        # 判据是"这枚 mock token 在不在"，不是"有没有 key"。同一个库跑过真实模式时会
+        # 留下随机的真 PAT，光看数量会以为已经有了，沙盒拿着它去调 mock 校验必然 401。
+        if self._api_key_store.lookup_by_plaintext(plaintext) is not None:
+            return
+        try:
             self._api_key_store.create_with_plaintext(
                 user.id,
                 _MOCK_AUTO_API_KEY_NAME,

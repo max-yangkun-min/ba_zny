@@ -638,7 +638,7 @@ def _get_or_refresh_token(
 
 
 def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
-    """启动时调用：mock 模式下 revoke 所有活跃 v3 key。
+    """启动时调用：mock 模式下 revoke 那些由 mock 签发的活跃 v3 key。
 
     临时 workaround，等 blade-oauth SDK 改为写死 mock 签名密钥后可删除。
 
@@ -649,13 +649,28 @@ def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
 
     清理后，下次创建沙盒时 _fetch_runtime_pat 会获取新 token（内存 + 可用），
     下次用户登录时 _ensure_mock_api_key 会重建 SQLite 记录。
+
+    只吊销 mock 签发的那些：mock token 形如 ``sk-blade-v3-<casdoor_sub>``，可以按
+    用户重建出来精确比对。真 PAT 是随机串且重启后依然有效——同一个库在 mock 与真实
+    模式之间切换过时，一起吊销会让那些用户的 PAT 无故失效。
     """
+    from .api_keys import KEY_V3_PREFIX
     from .auth_setup import get_auth
 
     auth = get_auth()
     if not auth.config.oauth.mock:
         return
-    count = store.revoke_active_v3_keys()
+    user_db = _user_db
+    if user_db is None:
+        return
+    stale: list[str] = []
+    for record in store.active_v3_records():
+        if record.plaintext is None:
+            continue
+        sub = user_db.get_casdoor_subject_for_user(record.user_id)
+        if sub and record.plaintext == f"{KEY_V3_PREFIX}{sub}":
+            stale.append(record.id)
+    count = store.revoke_by_ids(stale)
     if count:
         logger.info("revoked %d stale mock v3 API keys on startup", count)
 

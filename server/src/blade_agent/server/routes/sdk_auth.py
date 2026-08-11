@@ -251,6 +251,11 @@ def _authorization_page(
     )
 
 
+_ERROR_HINTS = {
+    "pat_unavailable": "没能为你准备访问凭据。请退出后重新登录 Blade 再试一次；若仍然失败，请联系管理员。",
+}
+
+
 def _completion_page(
     *,
     client_origin: str,
@@ -275,7 +280,9 @@ def _completion_page(
     hint = {
         "success": "此窗口将自动关闭。",
         "denied": "你可以关闭此窗口并返回原页面。",
-    }.get(status_value, "请返回原页面查看原因并重试。")
+    }.get(status_value, _ERROR_HINTS.get(error or "", "请返回原页面查看原因并重试。"))
+    # 失败时保留窗口：文案是用户唯一能看到的线索，自动关掉就只剩"连接未完成"四个字。
+    auto_close = "window.setTimeout(() => window.close(), 350);" if status_value != "error" else ""
     return _html_response(
         f"""<!doctype html>
 <html lang="zh-CN">
@@ -295,7 +302,7 @@ def _completion_page(
   <main><h1>{title}</h1><p>{hint}</p></main>
   <script nonce="{nonce}">
     if (window.opener) {{ window.opener.postMessage({payload_json}, {origin_json}); }}
-    window.setTimeout(() => window.close(), 350);
+    {auto_close}
   </script>
 </body>
 </html>""",

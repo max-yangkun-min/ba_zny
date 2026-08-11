@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 
 import httpx
 import pytest
+from fastapi import HTTPException, Request
 
 from blade_agent.host.llm import LLMProfile, REASONING_LEVELS, model_capabilities
 from blade_agent.server.model_options import parse_model_aliases
@@ -22,8 +24,10 @@ def configure_models_test_engine(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _models_json() -> dict:
+    """只保留这些用例关心的字段：默认模型与模型列表。"""
     result = config.get_models_config().model_dump(mode="json")
     result.pop("thinkingAvailable", None)
+    result.pop("baseUrl", None)
     for item in result["models"]:
         item.pop("thinkingAvailable", None)
         item.pop("reasoningLevels", None)
@@ -406,6 +410,29 @@ def test_auto_model_selection_is_stable_and_excludes_asr(monkeypatch) -> None:
 
     assert engine_config._resolve_auto_model() == "a-chat"
     assert engine_config._resolve_auto_model() == "a-chat"
+
+
+def test_models_config_exposes_model_service_base_url(monkeypatch) -> None:
+    """业务应用要靠这个字段找到模型服务；网关地址各部署不同，推算不出来。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "http://gateway.test:31000/v1")
+
+    assert config.get_models_config().baseUrl == "http://gateway.test:31000/v1"
+
+
+def test_models_config_strips_credentials_from_base_url(monkeypatch) -> None:
+    """这个字段所有登录用户都读得到，地址里带的用户名密码不能一起发出去。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "https://user:pass@models.example.com:8443/v1")
+
+    assert config.get_models_config().baseUrl == "https://models.example.com:8443/v1"
+
+
+def test_models_config_base_url_is_empty_when_unconfigured(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.delenv("BASE_URL", raising=False)
+
+    assert config.get_models_config().baseUrl == ""
 
 
 def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) -> None:
@@ -791,3 +818,55 @@ def test_model_with_thinking_disabled_ignores_stale_empty_level_map() -> None:
     assert result.models[0].thinkingAvailable is False
     assert result.models[0].reasoningLevels == []
     assert result.default == route_id
+
+
+def test_models_config_survives_a_non_numeric_port(monkeypatch) -> None:
+    """占位符没替换这类地址不能把整个模型目录接口打成 500。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "https://user:pass@gw.internal:${PORT}/v1")
+
+    assert config.get_models_config().baseUrl == ""
+
+
+@pytest.mark.asyncio
+async def test_models_route_hides_gateway_address_from_anonymous_callers(monkeypatch) -> None:
+    """这个接口鉴权失败会退回匿名，但内网模型服务地址不该匿名可读。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
+
+    async def anonymous(_request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    monkeypatch.setattr(config.deps, "get_current_auth", anonymous)
+
+    result = await config.get_models_config_route(cast(Request, object()))
+
+    assert result.baseUrl == ""
+    assert result.models  # 模型列表照给，只藏地址
+
+
+def test_models_config_drops_query_secrets_from_base_url(monkeypatch) -> None:
+    """签名 URL / ?api_key=… 这类把凭据放查询串里的写法同样不能对外给。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "https://models.example.com/v1?api_key=secret#tok")
+
+    assert config.get_models_config().baseUrl == "https://models.example.com/v1"
+
+
+@pytest.mark.asyncio
+async def test_models_route_gives_address_to_authenticated_user_without_cached_pat(
+    monkeypatch,
+) -> None:
+    """刚登录、PAT 还没同步过来的用户也该拿到地址——判据是认没认出人。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
+
+    async def authed(_request):
+        return SimpleNamespace(user_id="u1")
+
+    monkeypatch.setattr(config.deps, "get_current_auth", authed)
+    monkeypatch.setattr(config.deps, "get_user_model_pat", lambda _uid: "")
+
+    result = await config.get_models_config_route(cast(Request, object()))
+
+    assert result.baseUrl == "http://gateway.internal:31000/v1"

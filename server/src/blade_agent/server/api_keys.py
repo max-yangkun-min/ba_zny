@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -408,13 +409,27 @@ class ApiKeyStore:
             s.commit()
             return db.rowcount(result)
 
-    def revoke_active_v3_keys(self) -> int:
-        """吊销所有活跃 v3 key。仅供 revoke_stale_mock_keys 调用，详见其 docstring。"""
+    def active_v3_records(self) -> list[ApiKeyRecord]:
+        """列出所有活跃 v3 key（含 plaintext）。仅供启动清理判定用。"""
+        with self._lock, self._session() as s:
+            rows = s.execute(
+                sa.select(*_RECORD_COLUMNS).where(
+                    UserApiKey.revoked_at.is_(None),
+                    UserApiKey.key_prefix == KEY_V3_PREFIX,
+                )
+            ).all()
+        return [_row_to_record(row) for row in rows]
+
+    def revoke_by_ids(self, key_ids: Sequence[str]) -> int:
+        """按主键吊销。仅供 revoke_stale_mock_keys 调用，详见其 docstring。"""
+        ids = list(key_ids)
+        if not ids:
+            return 0
         now = _now().isoformat()
         with self._lock, self._session() as s:
             result = s.execute(
                 sa.update(UserApiKey)
-                .where(UserApiKey.revoked_at.is_(None), UserApiKey.key_prefix == KEY_V3_PREFIX)
+                .where(UserApiKey.id.in_(ids), UserApiKey.revoked_at.is_(None))
                 .values(revoked_at=now)
             )
             s.commit()
@@ -492,10 +507,13 @@ class ApiKeyStore:
                 )
             if existing is not None:
                 record = _row_to_record(existing)
+                # 恢复这行，但不改它的归属：用户手动建、又自己在界面上吊销掉的 key
+                # 一旦被标成 managed 就受 ApiKeyReadOnly 保护，他此后再也删不掉。
+                # 保持原样既解开了死锁，也不夺走他对自己那把钥匙的控制权。
                 s.execute(
                     sa.update(UserApiKey)
                     .where(UserApiKey.id == record.id, UserApiKey.user_id == user_id)
-                    .values(revoked_at=None, **values)
+                    .values(revoked_at=None, **{**values, "managed": record.managed})
                 )
                 s.commit()
                 return True

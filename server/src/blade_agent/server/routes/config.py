@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from typing import cast
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -51,6 +52,10 @@ class ModelsConfig(BaseModel):
     default: str = ""
     thinkingAvailable: bool = False
     models: list[ModelOption] = Field(default_factory=list)
+    # 平台默认模型服务的 OpenAI 兼容地址。业务应用带用户的 PAT 直接调它，
+    # 不必再让用户去填地址；同样的值在 /api/admin/model-config 里，但那个接口
+    # 只有管理员能读。匿名调用拿不到这个字段（见 get_models_config_route）。
+    baseUrl: str = ""
 
 
 def _clear_model_capability_overrides_for_tests() -> None:
@@ -80,14 +85,22 @@ async def get_models_config_route(request: Request) -> ModelsConfig:
     # 按用户令牌鉴权的 Provider 目录因人而异：带上调用者的 PAT 读取
     # 自己的目录快照；拿不到身份或令牌时退回匿名（行为同旧）。
     user_auth: tuple[str, dict[str, str]] | None = None
+    authenticated = False
     try:
         auth = await deps.get_current_auth(request)
+        authenticated = True
         api_key = deps.get_user_model_pat(auth.user_id) or ""
         if api_key:
             user_auth = (api_key, {"X-User-ID": auth.user_id})
     except HTTPException:
         user_auth = None
-    return get_models_config(user_auth=user_auth)
+    config = get_models_config(user_auth=user_auth)
+    if not authenticated:
+        # 这个接口鉴权失败时会退回匿名（历史行为），但内网模型服务地址不该匿名可读。
+        # 认不出身份就只给模型列表。判据是"认没认出人"，不是"有没有缓存到 PAT"——
+        # 刚登录、PAT 还没同步过来的用户同样该拿到地址。
+        config.baseUrl = ""
+    return config
 
 
 def get_models_config(
@@ -116,7 +129,9 @@ def get_models_config(
         default_model, _ = resolve_platform_default(settings, catalog)
         models = catalog.as_extracted_models()
         runtime_catalog = catalog
+        base_url = settings.service_config.base_url
     except AssertionError:
+        base_url = config.base_url
         default_model = config.model.strip()
         if default_model.lower() == "auto":
             default_model = config._resolve_auto_model()
@@ -128,7 +143,10 @@ def get_models_config(
     if callable(configured_profiles):
         profiles = cast(Callable[[], tuple[LLMProfile, ...]], configured_profiles)()
     if runtime_catalog is not None:
-        return _build_runtime_models_config(default_model, runtime_catalog, profiles)
+        return _with_base_url(
+            _build_runtime_models_config(default_model, runtime_catalog, profiles),
+            base_url,
+        )
     if not config.base_url.strip():
         return _build_models_config(
             default_model,
@@ -144,14 +162,49 @@ def get_models_config(
     )
     if models is not None and callable(apply_discovered_models):
         apply_discovered_models(models)
-    return _build_models_config(
-        default_model,
-        models,
-        supports_vision=config.supports_vision,
-        thinking_available=_thinking_available(config, backend),
-        profiles=profiles,
-        base_profile=profile,
+    return _with_base_url(
+        _build_models_config(
+            default_model,
+            models,
+            supports_vision=config.supports_vision,
+            thinking_available=_thinking_available(config, backend),
+            profiles=profiles,
+            base_profile=profile,
+        ),
+        base_url,
     )
+
+
+def _with_base_url(models_config: ModelsConfig, base_url: str) -> ModelsConfig:
+    models_config.baseUrl = _without_credentials(base_url)
+    return models_config
+
+
+def _without_credentials(base_url: str) -> str:
+    """抹掉 URL 里的用户名密码再对外给。
+
+    管理员填的地址可能带 userinfo（``https://user:pass@host/v1``），也可能把凭据放在
+    查询串里（``?api_key=…``、签名 URL）。这个字段所有登录用户都读得到，原样返回等于
+    把凭据发给了每个人。解析失败就整个丢掉：宁可让应用退回手工填写，也不能把可能
+    带密码的字符串发出去。
+    """
+    raw = base_url.strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        # port 也可能抛（端口不是数字，比如占位符没替换），所以一起放进 try 里：
+        # 漏在外面的话整个模型目录接口 500，内置 Web 的模型选择器也跟着坏掉。
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+    except ValueError:
+        return ""
+    # query / fragment 一并丢掉：签名 URL、`?api_key=…` 这类把凭据带在查询串里的写法
+    # 同样不能对外给。模型服务地址本来就不需要这两段。
+    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
 def _thinking_available(config: EngineConfig, backend: str = "") -> bool:

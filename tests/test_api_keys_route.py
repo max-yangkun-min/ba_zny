@@ -8,8 +8,8 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_auth_client import AuthConfig, CasdoorClaims
@@ -20,6 +20,7 @@ from blade_agent.server.api_keys import (
     AUTO_CREATED_KEY_NAME,
     KEY_V3_PREFIX,
     MAX_KEYS_PER_USER,
+    ApiKeyAlreadyExists,
     ApiKeyQuotaExceeded,
 )
 from blade_agent.server.app import create_app
@@ -829,3 +830,105 @@ def test_last_used_buffered_and_flushed(tmp_path: Path) -> None:
     record = deps.get_api_key_store().get_by_id(record_id)
     assert record is not None
     assert record.last_used_at is not None
+
+
+def test_runtime_pat_sync_readopts_revoked_row(tmp_path: Path) -> None:
+    """blade-oauth 仍在下发的 PAT，本地被吊销过也要能重新采纳。
+
+    否则用户名下永远补不上活跃 key，SDK 授权只会返回 pat_unavailable。
+    """
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    store = deps.get_api_key_store()
+    runtime = f"{KEY_V3_PREFIX}{'d' * 32}"
+    assert store.sync_runtime_pat("user-1", runtime)
+    record = store.lookup_by_plaintext(runtime)
+    assert record is not None
+    assert store.revoke_by_ids([record.id]) == 1
+    assert store.first_active_v3_plaintext("user-1") is None
+
+    assert store.sync_runtime_pat("user-1", runtime)
+
+    assert store.first_active_v3_plaintext("user-1") == runtime
+    assert not store.is_revoked_plaintext(runtime)
+
+
+def test_runtime_pat_sync_still_rejects_another_users_key(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    user_db.create_oauth_user("user-2", user_id="user-2")
+    store = deps.get_api_key_store()
+    runtime = f"{KEY_V3_PREFIX}{'e' * 32}"
+    store.sync_runtime_pat("user-1", runtime)
+
+    with pytest.raises(ApiKeyAlreadyExists):
+        store.sync_runtime_pat("user-2", runtime)
+
+
+def test_revoke_stale_mock_keys_spares_real_pats(tmp_path: Path, monkeypatch) -> None:
+    """启动清理只针对 mock 签发的 sk-blade-v3-<sub>，真 PAT 不能被顺手吊销。"""
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("placeholder", user_id="sub-1")
+    user = user_db.ensure_casdoor_user("sub-1", "mock-user")
+    store = deps.get_api_key_store()
+    mock_token = f"{KEY_V3_PREFIX}sub-1"
+    store.sync_runtime_pat(user.id, mock_token)
+    real_token = f"{KEY_V3_PREFIX}{'f' * 32}"
+    real_record, _ = store.create_with_plaintext(user.id, "手工创建", real_token)
+
+    from blade_agent.server import auth_setup
+
+    auth = auth_setup.get_auth()
+    monkeypatch.setattr(auth.config.oauth, "mock", True, raising=False)
+    deps.revoke_stale_mock_keys(store)
+
+    assert store.lookup_by_plaintext(mock_token) is None
+    assert store.is_revoked_plaintext(mock_token)
+    surviving = store.get_by_id(real_record.id)
+    assert surviving is not None
+    assert surviving.revoked_at is None
+
+
+def test_restoring_a_user_created_key_leaves_it_deletable(tmp_path: Path) -> None:
+    """恢复用户自己建的 key 时不能顺手收编成 managed——那样他再也删不掉。"""
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    store = deps.get_api_key_store()
+    manual = f"{KEY_V3_PREFIX}{'9' * 32}"
+    record, _ = store.create_with_plaintext("user-1", "我自己建的", manual)
+    store.revoke("user-1", record.id)
+
+    assert store.sync_runtime_pat("user-1", manual)
+
+    restored = store.lookup_by_plaintext(manual)
+    assert restored is not None
+    assert restored.managed is False, "被标成 managed 之后用户就删不掉了"
+    # 还能正常删掉
+    store.revoke("user-1", restored.id)
+    assert store.first_active_v3_plaintext("user-1") is None
+
+
+def test_runtime_pat_sync_keeps_a_single_managed_row_after_readopting(tmp_path: Path) -> None:
+    """复活旧行之后不能留下两条活跃 managed 行：旧的既占配额又删不掉。"""
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    store = deps.get_api_key_store()
+    old = f"{KEY_V3_PREFIX}{'a' * 32}"
+    newer = f"{KEY_V3_PREFIX}{'b' * 32}"
+    store.sync_runtime_pat("user-1", old)
+    old_record = store.lookup_by_plaintext(old)
+    assert old_record is not None
+    store.revoke_by_ids([old_record.id])
+    store.sync_runtime_pat("user-1", newer)
+
+    # blade-oauth 回滚后又下发了旧的那枚
+    store.sync_runtime_pat("user-1", old)
+
+    active = [k for k in store.list_active("user-1") if k.managed]
+    assert len(active) == 1
+    assert store.first_active_v3_plaintext("user-1") == old

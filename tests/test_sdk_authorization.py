@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
@@ -538,3 +538,47 @@ def test_sdk_token_exchange_requires_matching_browser_origin(
         headers=_exchange_headers(),
     )
     assert exchanged.status_code == 200
+
+
+def test_failed_authorization_page_keeps_window_open_and_explains_why(
+    sdk_client: TestClient,
+    monkeypatch,
+) -> None:
+    """授权失败时，页面是用户唯一能看到的线索。
+
+    以前失败页 350ms 就自动关掉，只留下"连接未完成"四个字，用户不知道该做什么，
+    也没法把原因告诉别人。成功和取消照旧自动关。
+    """
+    from blade_agent.server.routes import sdk_auth
+
+    def no_pat(_auth):  # noqa: ANN001, ANN202
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="pat_unavailable",
+        )
+
+    monkeypatch.setattr(sdk_auth, "_sdk_token_for", no_pat)
+
+    authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": CLIENT_ORIGIN, "state": STATE},
+    )
+    failed = sdk_client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            "confirmation_token": _confirmation_token(authorize.text),
+            "client_origin": CLIENT_ORIGIN,
+            "state": STATE,
+            "decision": "allow",
+        },
+    )
+
+    assert failed.status_code == 200
+    assert '"status": "error"' in failed.text
+    assert '"error": "pat_unavailable"' in failed.text
+    # 说清楚发生了什么、下一步做什么
+    assert "重新登录 Blade" in failed.text
+    # 窗口留着给用户看
+    assert "window.close()" not in failed.text
+    # 但消息还是要发回去，发起方不能一直转圈
+    assert "window.opener.postMessage" in failed.text
