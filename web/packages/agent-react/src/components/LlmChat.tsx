@@ -1,0 +1,114 @@
+import { useEffect, useMemo, useState } from "react"
+import { useLlmChat, type LlmChatOptions } from "../hooks/use-llm-chat"
+import { ChatSurface, type ChatPresentationProps } from "./ChatSurface"
+import {
+  LlmAdvancedSettingsBar,
+  readOverride,
+  writeOverride,
+  type LlmAdvancedSettings,
+  type LlmOverride,
+} from "./LlmAdvancedSettings"
+
+/** 纯 LLM 模式的操作句柄，对应智能体模式的 session.insertText() / send()。 */
+export interface LlmChatHandle {
+  /** 把文本放进输入框交给用户确认，不直接发出去。 */
+  insertText: (text: string) => void
+  send: (text: string) => Promise<boolean>
+  /** 清空这段对话。 */
+  reset: () => void
+}
+
+export interface LlmChatProps extends LlmChatOptions, ChatPresentationProps {
+  /** 拿到操作句柄：业务界面把选中的数据塞进输入框，或直接发一句。 */
+  onReady?: (handle: LlmChatHandle) => void
+  /**
+   * 打开输入框上方的「高级设置」，让用户自己改模型服务地址（默认还能改模型名）。
+   * 不传就一个节点都不渲染。传 `true` 用默认配置，或用对象细调。
+   */
+  advanced?: boolean | LlmAdvancedSettings
+  /** 用户改了覆盖值时回调，方便宿主自己也记一份。 */
+  onOverrideChange?: (override: LlmOverride) => void
+}
+
+/**
+ * 纯 LLM 模式的聊天界面：不建会话、不连实时通道、也不要求登录 Blade，
+ * 只按 **OpenAI Chat Completions** 标准协议跟模型服务一问一答。
+ *
+ * 默认形态是把 `baseURL` 指向自己后端的透传路径，由后端补密钥再转发，浏览器不持有密钥。
+ */
+export function LlmChat({
+  classNames,
+  renderers,
+  slots,
+  placeholder,
+  theme,
+  onReady,
+  advanced,
+  onOverrideChange,
+  ...options
+}: LlmChatProps) {
+  // 用户在高级设置里填的值盖住调用方传进来的默认值；本轮请求用哪套由这里决定
+  const [override, setOverride] = useState<LlmOverride>(() => readOverride(advanced, options.baseURL))
+  // 每次渲染新建对象也没关系：useLlmChat 每轮都把配置写进 ref，send 用的是调用那一刻的值
+  const effective = { ...options, ...override }
+  const { messages, isStreaming, error, send, stop, reset } = useLlmChat(effective)
+  const [inputText, setInputText] = useState("")
+  const [stopRequested, setStopRequested] = useState(false)
+
+  // 句柄引用要稳定：随渲染换新对象的话，宿主放进 useEffect 依赖里会连环重跑
+  const handle = useMemo<LlmChatHandle>(
+    () => ({
+      insertText: (text) => setInputText((prev) => (prev ? `${prev}\n${text}` : text)),
+      send,
+      reset,
+    }),
+    [send, reset],
+  )
+  useEffect(() => {
+    onReady?.(handle)
+  }, [handle, onReady])
+
+  return (
+    <ChatSurface
+      theme={theme}
+      classNames={classNames}
+      renderers={renderers}
+      slots={slots}
+      placeholder={placeholder}
+      // 没有"连接"这回事：不建会话也不连实时通道，状态条恒为已连接
+      connection="connected"
+      errorMessage={error}
+      messages={messages}
+      isStreaming={isStreaming}
+      isStopping={stopRequested && isStreaming}
+      inputText={inputText}
+      onInputChange={setInputText}
+      onSend={async (text) => {
+        setStopRequested(false)
+        if (!text.trim() || isStreaming) return false
+        // 只等"这条已经收下"，不等整段流跑完：等下去的话输入框在整个生成期间都清不掉，
+        // 用户中途敲的下一句还会被清掉。失败通过出错条反馈，不靠输入框。
+        void send(text)
+        return true
+      }}
+      onStop={() => {
+        setStopRequested(true)
+        stop()
+      }}
+      beforeInput={
+        advanced ? (
+          <LlmAdvancedSettingsBar
+            settings={advanced}
+            defaults={{ baseURL: options.baseURL, model: options.model }}
+            override={override}
+            onChange={(next) => {
+              setOverride(next)
+              writeOverride(advanced, options.baseURL, next)
+              onOverrideChange?.(next)
+            }}
+          />
+        ) : undefined
+      }
+    />
+  )
+}

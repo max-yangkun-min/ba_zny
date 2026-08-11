@@ -3,6 +3,13 @@ export { BladeProvider, useBladeClient } from "./context"
 export type { BladeProviderProps } from "./context"
 export { useAgentSession } from "./hooks/use-agent-session"
 export type { UseAgentSessionOptions, UseAgentSessionResult } from "./hooks/use-agent-session"
+export { useLlmChat } from "./hooks/use-llm-chat"
+export type {
+  ChatCompletionTool,
+  LlmChatOptions,
+  LlmToolCall,
+  UseLlmChatResult,
+} from "./hooks/use-llm-chat"
 
 // ============================== 聊天界面 ==============================
 export { ChatView } from "./components/ChatView"
@@ -12,6 +19,12 @@ export type {
   ChatViewRenderers,
   ChatViewSlots,
 } from "./components/ChatView"
+// 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
+export { AgentChat } from "./components/AgentChat"
+export type { AgentChatProps } from "./components/AgentChat"
+export { LlmChat } from "./components/LlmChat"
+export type { LlmChatHandle, LlmChatProps } from "./components/LlmChat"
+export type { LlmAdvancedSettings, LlmOverride } from "./components/LlmAdvancedSettings"
 export { MarkdownContent } from "./components/MarkdownContent"
 export type { MarkdownContentProps } from "./components/MarkdownContent"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"

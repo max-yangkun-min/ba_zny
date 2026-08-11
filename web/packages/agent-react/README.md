@@ -96,6 +96,76 @@ await session?.send("你好")
 - `renderers.toolCall` 返回 `null` 时回落到默认工具卡片。
 - **内边距按容器宽度伸缩**，嵌进窄侧栏（300–400px）时会自动收窄，不看浏览器视口。代价是聊天容器需要有确定宽度——放在 flex/grid 里被拉伸，或显式给宽度都可以；放进 `width: fit-content`、`inline-flex` 这类由内容决定宽度的父容器会塌缩。
 
+## 纯 LLM 模式（不建会话）
+
+有些应用只要「一问一答」——分类、改写、总结，不需要智能体、不需要会话、也不需要用户登录
+Blade。这时把 `ChatView` 切到 `mode="llm"`，或者直接用下层的 `LlmChat`，界面完全一样：
+
+```tsx
+<ChatView />                                                  // 默认：智能体模式，行为不变
+<ChatView mode="llm" llm={{ baseURL: "/api/llm", model }} />   // 切成纯 LLM
+<LlmChat baseURL="/api/llm" model={model} />                   // 或者直接用（LlmChatProps）
+<AgentChat sessionId={id} />                                   // 智能体那侧同样可以直接用（AgentChatProps）
+```
+
+**协议就是 OpenAI 的**：`POST {baseURL}/chat/completions`，`stream: true`，读
+`choices[0].delta`。任何 OpenAI 兼容实现（Blade 网关、vLLM、Ollama、OpenAI 本身、你自己的
+透传代理）都能直接接，不用为这个组件专门写后端。
+
+**密钥默认不进浏览器**：把 `baseURL` 指向自己后端的一个路径，后端补上 `Authorization` 再原样
+转发即可（协议是标准的，这个代理就是纯转发）。确实要前端直连时才传 `apiKey`——只适合受控内网、
+演示，或密钥本身就属于当前用户的场景。模型服务地址和可选模型别写死，用
+`client.models.list()` 的 `baseUrl` 与 `models` 拿，各部署端口不一样。
+
+**工具调用走 OpenAI 标准的多轮流程**，不需要任何私有扩展：声明 `tools`，在 `onToolCall`
+（收到 `LlmToolCall`）里执行——通常就是调你自己应用的同源接口——返回值会作为
+`role: "tool"` 消息回喂给模型，直到它给出最终回答或达到 `maxToolRounds`（默认 4）。
+每一轮工具调用都会渲染成和智能体模式一样的工具卡片。
+
+```tsx
+<LlmChat
+  baseURL="/api/llm"
+  model={model}
+  system="你是订单助手"
+  tools={[{ type: "function", function: { name: "query_orders", parameters: schema } }]}  // ChatCompletionTool
+  onToolCall={async ({ name, arguments: args }) => {
+    if (name !== "query_orders") throw new Error(`没有这个函数：${name}`)
+    // 参数是模型生成的不可信输入：先校验类型，再用 URLSearchParams 拼，
+    // 直接塞进查询串的话，一个 `李航&limit=all` 就能多带出参数
+    const { owner } = JSON.parse(args || "{}")
+    if (typeof owner !== "string") throw new Error("owner 必须是字符串")
+    const query = new URLSearchParams({ owner })
+    const resp = await fetch(`/api/orders?${query}`)
+    if (!resp.ok) throw new Error(`订单接口返回 ${resp.status}`)
+    return resp.json()
+  }}
+  onReady={(handle) => setChat(handle)}   // LlmChatHandle：insertText / send / reset
+/>
+```
+
+### 让用户自己改模型服务地址
+
+传 `advanced` 就在输入框上方多一行「高级设置」（默认收起），用户可以改模型服务地址和模型名；
+改过之后会显示「已自定义」，也能一键恢复默认。不传就一个节点都不渲染。
+
+```tsx
+<LlmChat baseURL="/api/llm" model={model} advanced />
+<LlmChat baseURL="/api/llm" model={model} advanced={{ apiKey: true, storage: "memory" }} />
+<ChatView mode="llm" llm={{ baseURL: "/api/llm", model, advanced: true }} />
+```
+
+`LlmAdvancedSettings` 可细调：`baseURL` / `model` 各自能不能改（默认都能）、`apiKey` 要不要
+出现（**默认不出现**，打开意味着密钥存在浏览器里，只适合受控场景）、`storage` 是记住选择
+（`local`，默认）还是只在本次有效（`memory`）、`storageKey` 自定义存储键。用户改了会回调
+`onOverrideChange`（`LlmOverride`），宿主想自己也记一份时用。
+
+其余可选项见 `LlmChatOptions`：`headers`、`historyTurns`（默认 12 轮）、`temperature`、
+`extraBody`、`fetchImpl`。只要状态机、界面自己写的，用 `useLlmChat`（返回
+`UseLlmChatResult`：`messages` / `isStreaming` / `error` / `send` / `stop` / `reset`）。
+
+纯 LLM 模式不做会话持久化、文件上传、提问卡片、记忆和检查点——那些是智能体协议的能力，
+需要就用默认模式。
+
 ## MarkdownContent
 
 单独渲染一段智能体消息 Markdown（含代码复制按钮、XSS 消毒；HTML 经 sanitize 白名单处理，不接受任意 raw HTML）：

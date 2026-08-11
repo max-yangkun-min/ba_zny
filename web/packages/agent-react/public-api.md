@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 134 个公开声明。
+共 146 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -22,6 +22,27 @@ tokens_after: number | null | undefined
 tokens_before: number | null | undefined
 trigger: "auto" | "manual" | "forced_retry" | null | undefined
 turn_id: string
+```
+
+## `AgentChat` (function)
+
+```ts
+AgentChat: (props: AgentChatProps) => JSX.Element
+```
+
+## `AgentChatProps` (interface)
+
+```ts
+classNames: ChatViewClassNames | undefined
+commands: Record<string, (data: unknown) => void> | undefined
+createOptions: CreateSessionRequest | undefined
+onSessionCreated: ((sessionId: string) => void) | undefined
+onSessionReady: ((session: AgentSession) => void) | undefined
+placeholder: string | undefined
+renderers: ChatViewRenderers | undefined
+sessionId: string | undefined
+slots: ChatViewSlots | undefined
+theme: "light" | "dark" | undefined
 ```
 
 ## `AgentLoopInfo` (interface)
@@ -261,6 +282,13 @@ client: BladeClient
 buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: string; uploadedPath?: string; textContent?: string | null; mimeType?: string; }>) => MessageContent
 ```
 
+## `ChatCompletionTool` (interface)
+
+```ts
+function: { name: string; description?: string; parameters?: Record<string, unknown>; }
+type: "function"
+```
+
 ## `ChatMessage` (interface)
 
 ```ts
@@ -301,6 +329,9 @@ root: string | undefined
 classNames: ChatViewClassNames | undefined
 commands: Record<string, (data: unknown) => void> | undefined
 createOptions: CreateSessionRequest | undefined
+llm: (LlmChatOptions & { advanced?: boolean | LlmAdvancedSettings; onOverrideChange?: (override: LlmOverride) => void; }) | undefined
+mode: "agent" | "llm" | undefined
+onLlmReady: ((handle: LlmChatHandle) => void) | undefined
 onSessionCreated: ((sessionId: string) => void) | undefined
 onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
@@ -591,6 +622,88 @@ export enum LayoutType {
   SolutionApp = "solution-app",
   Custom = "custom",
 }
+```
+
+## `LlmAdvancedSettings` (interface)
+
+```ts
+apiKey: boolean | undefined
+baseURL: boolean | undefined
+model: boolean | undefined
+storage: "local" | "memory" | undefined
+storageKey: string | undefined
+```
+
+## `LlmChat` (function)
+
+```ts
+LlmChat: ({ classNames, renderers, slots, placeholder, theme, onReady, advanced, onOverrideChange, ...options }: LlmChatProps) => JSX.Element
+```
+
+## `LlmChatHandle` (interface)
+
+```ts
+insertText: (text: string) => void
+reset: () => void
+send: (text: string) => Promise<boolean>
+```
+
+## `LlmChatOptions` (interface)
+
+```ts
+apiKey: string | undefined
+baseURL: string
+extraBody: Record<string, unknown> | undefined
+fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
+headers: Record<string, string> | undefined
+historyTurns: number | undefined
+maxToolRounds: number | undefined
+model: string
+onToolCall: ((call: LlmToolCall) => Promise<unknown>) | undefined
+system: string | undefined
+temperature: number | undefined
+tools: ChatCompletionTool[] | undefined
+```
+
+## `LlmChatProps` (interface)
+
+```ts
+advanced: boolean | LlmAdvancedSettings | undefined
+apiKey: string | undefined
+baseURL: string
+classNames: ChatViewClassNames | undefined
+extraBody: Record<string, unknown> | undefined
+fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
+headers: Record<string, string> | undefined
+historyTurns: number | undefined
+maxToolRounds: number | undefined
+model: string
+onOverrideChange: ((override: LlmOverride) => void) | undefined
+onReady: ((handle: LlmChatHandle) => void) | undefined
+onToolCall: ((call: LlmToolCall) => Promise<unknown>) | undefined
+placeholder: string | undefined
+renderers: ChatViewRenderers | undefined
+slots: ChatViewSlots | undefined
+system: string | undefined
+temperature: number | undefined
+theme: "light" | "dark" | undefined
+tools: ChatCompletionTool[] | undefined
+```
+
+## `LlmOverride` (interface)
+
+```ts
+apiKey: string | undefined
+baseURL: string | undefined
+model: string | undefined
+```
+
+## `LlmToolCall` (interface)
+
+```ts
+arguments: string
+id: string
+name: string
 ```
 
 ## `LoginOptions` (interface)
@@ -1334,6 +1447,23 @@ state: SessionState | null
 
 ```ts
 useBladeClient: () => BladeClient
+```
+
+## `useLlmChat` (function)
+
+```ts
+useLlmChat: (options: LlmChatOptions) => UseLlmChatResult
+```
+
+## `UseLlmChatResult` (interface)
+
+```ts
+error: string | null
+isStreaming: boolean
+messages: ChatMessage[]
+reset: () => void
+send: (text: string) => Promise<boolean>
+stop: () => void
 ```
 
 ## `UserInfo` (interface)

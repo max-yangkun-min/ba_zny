@@ -1,0 +1,134 @@
+import type { AskUserAnswerData, ChatMessage, ConnectionStatus } from "@blade-hq/agent-client"
+import { CircleAlert } from "lucide-react"
+import type { ReactNode } from "react"
+import { cn } from "../lib/utils"
+import { ChatInput } from "./ChatInput"
+import { ConnectionBanner } from "./ConnectionBanner"
+import { MessageList } from "./MessageList"
+import type { ToolCallRenderer } from "./ToolCallBlock"
+
+export interface ChatViewClassNames {
+  root?: string
+  banner?: string
+  messageList?: string
+  chatInput?: string
+}
+
+export interface ChatViewRenderers {
+  /** 自定义工具调用渲染；返回 null 走默认渲染。 */
+  toolCall?: ToolCallRenderer
+}
+
+export interface ChatViewSlots {
+  /** 消息列表上方的自定义区域。 */
+  header?: ReactNode
+  /** 无消息时的空状态。 */
+  emptyState?: ReactNode
+  /** 输入框下方的自定义区域。 */
+  footer?: ReactNode
+}
+
+/** 两种模式共用的外观属性。 */
+export interface ChatPresentationProps {
+  classNames?: ChatViewClassNames
+  renderers?: ChatViewRenderers
+  slots?: ChatViewSlots
+  placeholder?: string
+  /** 配色主题，默认浅色。宿主已经在祖先元素上写了 data-theme 时不用传。 */
+  theme?: "light" | "dark"
+}
+
+/** 主题落到聊天根节点上：深色变量挂在 [data-theme="dark"] 上，由它继承给整棵子树。 */
+export function themeAttr(theme: ChatPresentationProps["theme"]): "dark" | undefined {
+  return theme === "dark" ? "dark" : undefined
+}
+
+interface ChatSurfaceProps extends ChatPresentationProps {
+  connection: ConnectionStatus
+  errorMessage: string | null
+  messages: ChatMessage[]
+  isStreaming: boolean
+  isStopping: boolean
+  inputText: string
+  onInputChange: (value: string) => void
+  onSend: (text: string) => Promise<boolean>
+  onStop: () => void
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  sessionId?: string
+  /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
+  beforeInput?: ReactNode
+}
+
+/**
+ * 消息流 + 输入框：智能体模式与纯 LLM 模式共用同一套外观，差别只在谁喂数据。
+ *
+ * 这里的 DOM 结构受 tests/chat-view-compat.test.tsx 的快照保护——接入方拿
+ * .blade-chat-* 类名写了自己的样式，结构一动他们的页面就歪。
+ */
+export function ChatSurface({
+  theme,
+  classNames,
+  renderers,
+  slots,
+  placeholder,
+  connection,
+  errorMessage,
+  messages,
+  isStreaming,
+  isStopping,
+  inputText,
+  onInputChange,
+  onSend,
+  onStop,
+  sessionStatus,
+  askAnswers,
+  onAnswer,
+  sessionId,
+  beforeInput,
+}: ChatSurfaceProps) {
+  return (
+    <div
+      data-theme={themeAttr(theme)}
+      className={cn(
+        "blade-chat flex min-h-0 flex-1 flex-col overflow-hidden",
+        classNames?.root,
+      )}
+    >
+      <ConnectionBanner connection={connection} className={classNames?.banner} />
+      {/* 出错条的配色由 .blade-chat-error-bar 的 --destructive 变量给，别写死 red-*：
+          Tailwind 的 dark: 变体跟的是系统偏好，会和 data-theme 主题打架。 */}
+      {errorMessage && (
+        <div className="blade-chat-error-bar flex items-start gap-2 border-b px-4 py-3 text-sm">
+          <CircleAlert size={16} className="mt-0.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+      {slots?.header}
+      <MessageList
+        messages={messages}
+        isStreaming={isStreaming}
+        sessionStatus={sessionStatus}
+        askAnswers={askAnswers}
+        onAnswer={onAnswer}
+        toolCallRenderer={renderers?.toolCall}
+        emptyState={slots?.emptyState}
+        className={classNames?.messageList}
+        sessionId={sessionId}
+      />
+      {beforeInput}
+      <ChatInput
+        value={inputText}
+        onValueChange={onInputChange}
+        onSend={onSend}
+        onStop={onStop}
+        isStreaming={isStreaming}
+        isStopping={isStopping}
+        placeholder={placeholder}
+        className={classNames?.chatInput}
+      />
+      {slots?.footer}
+    </div>
+  )
+}
