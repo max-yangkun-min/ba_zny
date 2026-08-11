@@ -60,16 +60,31 @@ def test_app_dev_has_no_unreferenced_local_skills() -> None:
 def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> None:
     content = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(encoding="utf-8")
 
-    assert "禁止使用 `pocketbase serve --http=0.0.0.0:<port>`" in content
-    assert "PocketBase 应只监听 `127.0.0.1:<内部端口>`" in content
-    assert "代理必须默认拒绝" in content
-    assert "禁止整段转发 `/api`" in content
+    assert "默认单容器，不要为了拦截管理端另起反代容器" in content
+    assert "沙盒镜像不带 nginx" in content
+    assert "用一个随机生成的高强度 superuser 密码顶上" in content
+    # pb_data/.pb 的排除机制在服务端归档路径里(BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS)，
+    # 不是 .dockerignore（那只对本地 docker build 生效，对 deploy.sh up 无效——
+    # Codex review 在 #1642 指出的真实问题，不要回归）。
+    assert "平台侧已经把这两个目录列进强制排除名单" in content
+    assert "`.dockerignore` 排除 `pb_data/` 和 `.pb/`" not in content
+    # 自建后端需要被外部访问时必须监听 0.0.0.0 并单独映射端口，不能只留 loopback——
+    # 旧文案让它"只监听容器内地址"却又要求各自 ports 映射，自相矛盾（同样是
+    # Codex review 指出的问题）。
+    assert "就必须和 PocketBase 一样监听 `0.0.0.0" in content
+    assert "自建服务只监听容器内地址" not in content
     assert "`_superusers`" in content
-    assert "`/api/backups`" in content
-    assert "在平台提供反向代理 + 多进程 supervisor 的正式发布模板前" in content
-    assert "- pb_data/**" in content
-    assert "- .pb/**" in content
-    assert "`volumes` 只负责运行时持久化，不会自动把目录移出发布快照" in content
+    # 旧的"必须 nginx 反代拦截管理端 + 平台提供正式模板前不许部署"要求已废弃：
+    # 沙盒镜像不带 nginx，这条路线走不通，不要回归。
+    assert "在平台提供反向代理 + 多进程 supervisor 的正式发布模板前" not in content
+    assert "blade-app.yaml" not in content
+    # 公开表单的限流要求不能再依赖已经默认去掉的反代层；PocketBase v0.23+ 自带
+    # 限流器（rateLimits 设置项），不要写成"PocketBase 没有内置限流"再让智能体
+    # 自己造一个进程内计数器——都是 Codex review 指出的问题。
+    assert "代理层必须配置限流" not in content
+    assert "PocketBase 本身也没有内置的限流开关" not in content
+    assert "PATCH /api/settings` 传 `rateLimits`" in content
+    assert "它不会替你验证限流是否真的生效" in content
     assert "全新实例不会自动创建 `users`" in content
     assert "新实例会自动建一张 `users`" not in content
     assert "pocketbase-0.27.0.tgz" in content

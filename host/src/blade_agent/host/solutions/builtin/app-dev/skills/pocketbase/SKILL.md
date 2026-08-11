@@ -31,7 +31,7 @@ metadata:
 - **批量操作（事务）**：`/api/batch` 一个请求里做多条增删改，要么全成功要么全回滚（需在 `/_/` 设置里开启 Batch API）。
 - **SQL 视图表**：type=view 的只读表，用一段 SQL 定义（做聚合/报表/联表统计），之后像普通表一样查。
 - **后端扩展（pb_hooks，不用改 Go 不用重编译）**：在 `pb_hooks/*.js` 里写自定义接口（`routerAdd`）、事件钩子（`onRecordCreate` 等做服务端校验/联动）、定时任务（`cronAdd`）。
-- **静态托管前端**：前端构建产物放 `pb_public/`，PocketBase 可以托管这些文件；生产环境仍必须由唯一对外的反向代理转发安全路由，PocketBase 只监听 loopback。
+- **静态托管前端**：前端构建产物放 `pb_public/`，PocketBase 直接托管这些文件；生产环境默认单容器，PocketBase 自己同时对外提供前端和 API，不需要额外反向代理（见下面「发布」第 5 步）。
 - **admin 后台**：`/_/`，超管登录后可视化管表、看数据、配规则、配 SMTP/OAuth、看日志。
 - **备份 / 恢复**：`POST /api/backups`（运行中在线一致备份，含数据 + 上传文件）、`.../{key}/restore`（需超管）。
 - **邮件（验证/找回/邀请）**：需要在后台配 SMTP。离线无邮件通道时，改走"管理员建号 / 管理员重置密码"，别给用户呈现走不通的"邮箱找回"。
@@ -47,7 +47,7 @@ metadata:
 ├── pb_public/       前端构建产物（PocketBase 直接托管，和 API 同源同端口）
 ├── pb_migrations/   数据表结构（随代码走，发布靠它重建结构）
 ├── pb_data/         运行数据：记录、上传文件、账号（不进代码库、不打进发布包）
-└── blade-app.yaml   发布清单
+└── deploy/          发布清单（Dockerfile + docker-compose.yaml + meta.yaml，按 deploy skill 的标准流程生成）
 ```
 
 ## 标准流程
@@ -85,7 +85,7 @@ metadata:
    await pb.collection("appusers").authWithPassword(email, password)
    const items = await pb.collection("expenses").getFullList()
    ```
-   **为什么同源能成立**：发布时由唯一对外的反向代理提供同源入口；开发期前端在 Vite dev server、PocketBase 在 `blade pocketbase` 分配的**动态端口** → 给 Vite 配代理，**target 从 `.pb/instance.json` 读端口，别写死**：
+   **为什么同源能成立**：发布时 PocketBase 自己同时监听并托管前端产物（`pb_public`）和 API，天然同源，不需要额外反向代理；开发期前端在 Vite dev server、PocketBase 在 `blade pocketbase` 分配的**动态端口** → 给 Vite 配代理，**target 从 `.pb/instance.json` 读端口，别写死**：
    ```ts
    // vite.config.ts
    import { defineConfig } from "vite"
@@ -116,41 +116,26 @@ metadata:
      `200 + 空集`，create 不命中通常为 400，view/update/delete 不命中通常为 404。
    - schema、rule 或角色变化后重跑；`blade db audit` 和完整权限矩阵都通过，才可交付或发布。
 
-5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。当前 `blade deploy` 会把 `blade-app.yaml` 的 `port` 直接映射为应用公开端口，因此**禁止**把这个端口直接设为 PocketBase，也禁止使用 `pocketbase serve --http=0.0.0.0:<port>` 作为发布启动命令；这样会把 `/_/` 管理入口一并暴露。
+5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。按 `deploy` skill 的标准流程生成 `deploy/Dockerfile`、`deploy/docker-compose.yaml`、`deploy/meta.yaml`（`FROM` 沙盒镜像，`pick-port` 要端口，`deploy.sh up` 触发部署——具体步骤见 deploy skill，这里只写 PocketBase 特有的部分）。
 
-   PocketBase 应只监听 `127.0.0.1:<内部端口>`，由反向代理作为唯一公开进程。代理必须默认拒绝，再按应用声明的 collection + HTTP method 精确放行业务 records、登录/刷新、realtime、files 和静态资源；禁止整段转发 `/api`。代理必须显式拒绝 `/_/`、`_superusers`、`/api/collections` 管理接口、`/api/backups`、`/api/settings`、`/api/crons` 和 `/api/logs`，未识别的新接口也默认拒绝。在平台提供反向代理 + 多进程 supervisor 的正式发布模板前，不要对 PocketBase 应用执行 `blade deploy`。
+   ### ⚠️ 默认单容器，不要为了拦截管理端另起反代容器（务必遵守）
 
-   后续使用正式发布模板生成 `blade-app.yaml` 时，必须同时声明数据卷和制品排除：
-   ```yaml
-   volumes:
-     - pb_data
-   exclude:
-     - pb_data
-     - pb_data/**
-     - .pb
-     - .pb/**
-   ```
-   `volumes` 只负责运行时持久化，不会自动把目录移出发布快照；所以上述 `exclude` 不能省略。发布包只带 `pb_public` + `pb_migrations`，**绝不带 `pb_data` 或 `.pb`**（里面有运行数据、账号和本地超管凭据）。
+   **PocketBase 自己同时对外提供前端静态文件和业务 API，一个容器、一个进程就够**：容器内启动命令用
+   `pocketbase serve --http=0.0.0.0:<容器内端口> --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data`，
+   `deploy/docker-compose.yaml` 的 `ports` 直接把这个端口映射对外。`--publicDir` 托管前端产物，
+   `--indexFallback` 保证 SPA 路由可用，前端和 API 天然同源同端口。
+
+   **不要为了"用反向代理挡住 `/_/`、`_superusers` 等管理面"而引入 nginx/独立反代容器或多容器 compose——这条路在当前平台走不通，不要重新纠结**：沙盒镜像不带 nginx，Dockerfile 里临时装 nginx 需要联网，离线沙盒里基本装不上；就算装上，也没有平台侧现成的多进程 supervisor 模板去可靠编排"反代+PocketBase"两个进程。反复来回在"单容器直接暴露管理面"和"多容器上反代"之间摇摆本身就是浪费——按下面的方式接受单容器、把风险收敛在密码强度上即可。
+
+   代价是管理端和业务 API 同端口对外，没有反代帮你挡：**用一个随机生成的高强度 superuser 密码顶上**（部署入口脚本里生成，绝不写进前端代码、绝不发给最终用户、绝不烘焙成固定值/弱密码）。这是当前平台条件下唯一验证可行、也是默认可接受的权衡；如果应用的业务数据本身高度敏感（比如真实医疗、财务数据），管理端跟着业务 API 一起暴露是否可接受，要跟用户明确后再定，不要自己默默拍板。
+
+   `deploy/docker-compose.yaml` 用 `volumes` 声明 `pb_data` 为持久卷；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`deploy.sh up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
    > **发布前必查:前端别把 `pb_public` 留空。** 开发期前端跑在 Vite dev server,发布必须 `vite build` 到 `pb_public`,否则线上没有前端。
 
-   ### ⚠️ Docker 部署两条硬约定（务必遵守）
+   **除了 PocketBase 还需要一个自建后端时**（比如独立的 API 网关/Python 服务）：**只要这个服务需要被浏览器或外部直接访问，就必须和 PocketBase 一样监听 `0.0.0.0:<它自己的容器内端口>`，并在 `deploy/docker-compose.yaml` 的 `ports` 里单独声明一条映射对外**——绑在 `127.0.0.1`/loopback 的进程收不到 Docker 映射端口转进来的流量，这是两回事，别混。优先让它和 PocketBase 在同一个容器里跑成两个进程（入口脚本 + `tini`/`dumb-init` 当 PID1，转发 SIGTERM，任一关键进程死则容器退出），只有真正意义上的内部协作进程（外部/浏览器永远不会直接访问，比如只被 PocketBase `pb_hooks` 内部调用的辅助服务）才用 loopback。确实需要独立扩缩容、替换或技术栈隔离、绕不开要拆容器时，才按 deploy skill 的多 Dockerfile/多 service 写法来，但同样不要引入 nginx 当路由层。
+   > **平台目前只托管一个 `service_url`**：`deploy/meta.yaml` 的健康检查、桌面图标、应用市场可见性只认 PocketBase 这一个地址；自建服务哪怕单独映射了端口、能被访问到，也不受 Blade OS 的探活/图标覆盖，是"能连上但平台不管"的状态，这层限制要跟用户说清楚。
 
-   **① 数据持久化：只挂一个外层目录，实例各占一个子目录。**
-   PocketBase 唯一需要持久化的就是 `pb_data`（记录/上传文件/账号）。**把 `pb_data` 放在一个统一的外层持久目录下，每个实例一个子目录**（容器内如 `/data/<应用名>/pb_data`），部署时**只把这一个外层目录挂成卷**（`-v pbstore:/data`）就覆盖所有实例的数据——不用给每个实例单独挂卷、也绝不会漏。将来加新实例=在 `/data` 下建个子目录即可。
-   - `pb_data`（含 `pb_data/backups`）**绝不进镜像/制品**——它是运行数据不是代码。
-   - `start` 里对应指到该目录，例如 `pocketbase serve --dir=/data/<应用名>/pb_data ...`。
-
-   **② PocketBase 端口只在容器内（loopback），不直接对外；反向代理按业务路由 allowlist 转发。**
-   不要把 PocketBase 端口直接映射出去、也不要让前端直连 PocketBase 端口。对外统一走**前端服务 / 反向代理**，PocketBase 使用 `pocketbase serve --http=127.0.0.1:<内部端口>`。代理默认拒绝，仅按清单里声明的 collection 和 HTTP method 放行业务 records、指定 auth collection 的登录/刷新、realtime、files 与静态资源；不要用笼统的 `/api → PocketBase` 规则。
-   - **显式拒绝管理面**：`/_/`、`_superusers`、collection 管理、backups、settings、crons、logs 一律不对外；规则未识别的新 PocketBase API 也拒绝。
-   - 具体反代配置见下面「多服务应用发布注意点」——单服务应用也照做（反代/静态服务在前，PocketBase 只 loopback）。
-
-   **多服务应用发布注意点（除了 PocketBase 还有自建后端，如 API 网关/Python 服务）**：
-
-   - **生产必须加反向代理，否则非 PocketBase 路径会 404**（最常踩）：开发期靠 Vite 代理分发请求；生产要在最前面放一个反代（Caddy/nginx），**唯一对外端口**按精确 allowlist 转发 PocketBase 业务路由，并把 `/gateway/*` 转到自建服务。不要把整个 `/api` 转给 PocketBase；`/_/` 和全部管理 API 默认拒绝。它替代 Vite 的开发代理。
-   - **多进程要正经编排**：反代 + PocketBase + 自建服务别 `a & b & c` 裸拼；用入口脚本 + `tini`/`dumb-init` 当 PID1（转发 SIGTERM），任一关键进程死则容器退出；自建服务和 PocketBase 只监听容器内 loopback，只有反代对外。
-   - **数据只在卷、密钥只在运行时**：`pb_data`（含 `pb_data/backups`）挂持久卷、绝不进制品/镜像；自建服务的 admin token、上游 API key 走 env/secret 注入，别烘焙进镜像；superuser 别烘焙。
-   - **对外地址一律同源**：给最终用户看的任何地址（API base_url、下载链接等）也用同源相对路径或 `location.origin`，绝不写死宿主机 IP，写死了发布后客户直接连不上；同一应用里所有地址要一致，别一半同源、一半写死。
+   **对外地址**：PocketBase 自己的业务 API 用同源相对路径或 `location.origin`；如果确实起了独立的自建后端，它是**另一个端口、不同源**，前端引用它时用 `` `${location.protocol}//${location.hostname}:<自建服务对外端口>` `` 这种基于当前访问地址派生的写法，不要写死宿主机 IP——写死了换机器/换域名照样连不上。同一应用里，属于 PocketBase 的地址和属于自建服务的地址不要混着写。
 
 ## API 与鉴权
 
@@ -230,7 +215,7 @@ PocketBase 每张表有 list/view/create/update/delete 五条访问规则，规�
 - **全新实例不会自动创建 `users`**：v0.39.7 初始只有 `_superusers`；应用需要登录时自行创建 auth 类型账号表（可命名为 `users` 或业务名称），并在创建时收紧规则。
 - **默认不要开放公开注册**（`createRule` 别设成 `""`）。首期用管理员建号：账号表 `createRule` 限定为管理员（如某个标记字段为真），成员由管理员建。
 - 改他人密码等特权操作用账号表的 `manageRule`——注意 `manageRule` **不**给建号权，建号看 `createRule`。
-- 确需公开提交表单（匿名报名/意见）：只把该表的 `createRule` 设为 `""` 放行匿名提交，list/view 仍锁定，别让人读到别人提交的内容；代理层必须配置限流，执行 `blade db audit --public <表名>` 即明确确认该表限流已经生效。
+- 确需公开提交表单（匿名报名/意见）：只把该表的 `createRule` 设为 `""` 放行匿名提交，list/view 仍锁定，别让人读到别人提交的内容。默认架构没有反代层帮你限流（见上面「发布」第 5 步单容器约定），但不用自己造轮子——PocketBase v0.23+（沙盒内置版本更新）自带限流器，超管登录后 `PATCH /api/settings` 传 `rateLimits`（形如 `{"enabled": true, "rules": [{"label": "...", "audience": "", "duration": <秒>, "maxRequests": <次数>}]}`）即可开启；`label` 支持 tag/完整路径/路径前缀，`*:create` 覆盖全部创建请求，写成具体路径能精确到这一张表（比如 `/api/collections/<表>/records:create`），实际生效的规则和可用的 label 写法在 `/_/` 后台 Settings > Application 里能看到、也能对着界面核对。执行 `blade db audit --public <表名>`——**这条命令是开发者对"这张表确实要公开、已经配好限流"的声明式确认，它不会替你验证限流是否真的生效**，别把它当成自动化检测。
 
 **服务端组件（如自建 API 网关）访问 PocketBase 别用 superuser**：superuser 绕过所有规则，服务端拿到=全库大门敞开。应给它一个受限的服务账号 + 精确 rule，只授它真正需要的读写。
 

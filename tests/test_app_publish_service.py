@@ -771,6 +771,30 @@ def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: P
     assert not any(".venv" in n for n in names)
 
 
+def test_build_blade_os_archive_excludes_pocketbase_runtime_data(tmp_path: Path) -> None:
+    """pb_data/.pb 是 `blade pocketbase start` 在项目目录下起本地实例时产生的运行
+    数据(记录、上传文件、本地超管凭据)和实例元信息——不读 .dockerignore(那只影响
+    本地手动 docker build),必须在这条归档路径里硬编码排除,否则会原样带到
+    blade-os 的部署归档里(Codex review 在 PR #1642 指出的真实问题)。"""
+    workspace = tmp_path / "workspace"
+    _write_deploy_dir(workspace)
+    (workspace / "pb_data" / "backups").mkdir(parents=True)
+    (workspace / "pb_data" / "data.db").write_text("junk")
+    (workspace / "pb_data" / "backups" / "snapshot.zip").write_text("junk")
+    (workspace / ".pb").mkdir(parents=True)
+    (workspace / ".pb" / "instance.json").write_text("{}")
+    (workspace / "pb_public").mkdir(parents=True)
+    (workspace / "pb_public" / "index.html").write_text("<html></html>")
+
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = set(zf.namelist())
+    assert "app/pb_public/index.html" in names
+    assert not any(n.startswith("app/pb_data") for n in names)
+    assert not any(n.startswith("app/.pb/") for n in names)
+
+
 def test_build_blade_os_archive_follows_node_modules_dir_symlink(tmp_path: Path) -> None:
     """node_modules 下指向目录的符号链接（pnpm 常见:每个包指到 .pnpm 内部版本化
     目录；pnpm workspace 里包互相之间的链接同理，且不管切不切 hoisted 都摆脱不掉，

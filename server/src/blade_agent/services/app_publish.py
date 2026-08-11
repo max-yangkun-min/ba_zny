@@ -65,12 +65,27 @@ FORCED_EXCLUDE_PATTERNS = (
 # 的里面又包含上上次的,每 redeploy 一次都在累积,归档体积不停膨胀（实测验证过:
 # 连续 3 次部署同一个项目,归档从"干净、不含 zip"变成"含 1 层嵌套"再到"含 2 层
 # 嵌套",体积持续增长,不是稳定值)。
+#
+# pb_data/.pb 也要排除:PocketBase skill 让开发者用 `blade pocketbase start` 在
+# 项目目录下起本地实例,起完就会有这两个目录,分别装运行数据(记录/上传文件/
+# 本地超管凭据)和本地实例元信息。这里不读 .dockerignore ——那只影响本地手动
+# docker build,deploy.sh up 走的是这条归档路径,不带这两个目录会导致运行数据、
+# 备份和本地超管凭据原样打进上传给 blade-os 的归档(Codex review 在 #1642 指出的
+# 真实问题:PocketBase skill 曾经写"用 .dockerignore 排除"，对这条路径完全无效)。
 BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS = (
     ".venv",
     ".venv/**",
     "*/.venv",
     "*/.venv/**",
     "deploy/*.zip",
+    "pb_data",
+    "pb_data/**",
+    "*/pb_data",
+    "*/pb_data/**",
+    ".pb",
+    ".pb/**",
+    "*/.pb",
+    "*/.pb/**",
 )
 MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
     ".git",
