@@ -25,6 +25,8 @@ export interface ChatPanelField {
   /** password 的当前值只回掩码，组件从 `${id}Masked` 读 */
   type?: "text" | "password"
   placeholder?: string
+  /** 填了就渲染成下拉：从这个接口取 { default, models:[{id,label}] }，取不到自动退回输入框 */
+  optionsEndpoint?: string
 }
 
 export interface AgentChatPanelHandle {
@@ -43,7 +45,7 @@ export interface AgentChatPanelProps {
   settingsFields: ChatPanelField[]
   /** 多一个"重开一段对话"按钮（智能体会话卡住时用得上） */
   resettable?: boolean
-  endpoints?: { settings?: string; test?: string; chat?: string; reset?: string }
+  endpoints?: { settings?: string; test?: string; chat?: string; reset?: string; bladeLogin?: string }
   /** 发消息时的请求体，默认 { message }；模式一要带整段历史就覆盖它 */
   buildChatBody?: (text: string, history: ChatMessage[]) => unknown
   ref?: Ref<AgentChatPanelHandle>
@@ -52,6 +54,16 @@ export interface AgentChatPanelProps {
 export interface ChatMessage {
   role: "user" | "assistant"
   content: string
+}
+
+interface SettingsResponse {
+  configured?: boolean
+  authMode?: "blade" | "custom"
+  baseUrl?: string
+  model?: string
+  /** 后端配了 Blade 登录才有值 */
+  bladeLogin?: { baseUrl: string } | null
+  [key: string]: unknown
 }
 
 interface Step {
@@ -109,10 +121,16 @@ const CSS = `
 .bacp-field>span{display:block;font-size:12px;color:var(--bacp-soft);margin-bottom:5px}
 .bacp-field input{width:100%;padding:9px 11px;font:inherit;font-size:14px;color:var(--bacp-ink);background:#fff;
   border:1px solid var(--bacp-rule);border-radius:6px;outline:none;transition:border-color .15s,box-shadow .15s}
-.bacp-field input:focus{border-color:var(--bacp-accent);box-shadow:0 0 0 3px var(--bacp-accent-soft)}
+.bacp-field input:focus,.bacp-field select:focus{border-color:var(--bacp-accent);box-shadow:0 0 0 3px var(--bacp-accent-soft)}
+.bacp-field select{width:100%;padding:9px 11px;font:inherit;font-size:14px;color:var(--bacp-ink);background:#fff;
+  border:1px solid var(--bacp-rule);border-radius:6px;outline:none;transition:border-color .15s,box-shadow .15s}
 .bacp-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bacp-out{margin-top:12px;padding:9px 11px;font-size:13px;line-height:1.55;border-radius:6px;background:#fff}
 .bacp-out[data-error=true]{background:var(--bacp-danger-soft);color:var(--bacp-danger)}
+.bacp-login{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.bacp-login-note{font-size:12px;color:var(--bacp-soft)}
+.bacp-or{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:12px;color:var(--bacp-faint)}
+.bacp-or::before,.bacp-or::after{content:"";flex:1;height:1px;background:var(--bacp-rule)}
 .bacp-log{flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:20px}
 .bacp-welcome{margin:auto 0;padding:8px 0 24px}
 .bacp-welcome h3{font-family:var(--bacp-serif);font-size:19px;font-weight:600;margin:0 0 8px}
@@ -166,7 +184,77 @@ function useStyleOnce() {
   }, [])
 }
 
-const DEFAULT_ENDPOINTS = { settings: "/api/settings", test: "/api/settings/test", chat: "/api/chat", reset: "/api/chat/reset" }
+/**
+ * 弹窗走 Blade 授权页拿一次性 code，交给后端换 Key。
+ * 协议对齐 server/routes/sdk_auth.py：authorize 弹窗 → postMessage 回 code → 后端兑换 PAT。
+ * 浏览器只经手 code，密钥全程不进前端。
+ */
+async function loginWithBlade(baseUrl: string, endpoint: string): Promise<void> {
+  // 不要用 crypto.randomUUID：应用常常跑在 http + 局域网 IP 上，那不是安全上下文，
+  // randomUUID 直接不存在。getRandomValues 在非安全上下文也有。
+  const bytes = new Uint8Array(24)
+  crypto.getRandomValues(bytes)
+  const state = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+  const clientOrigin = window.location.origin
+  const url = new URL("/api/auth/sdk/authorize", baseUrl)
+  url.searchParams.set("client_origin", clientOrigin)
+  url.searchParams.set("state", state)
+  // 必须由用户点击触发，否则浏览器会拦掉弹窗
+  const popup = window.open(url.toString(), `blade-login-${state}`, "width=480,height=640")
+  if (!popup) throw new Error("登录弹窗被浏览器拦截了，请允许本站打开弹窗后重试")
+
+  const expectedOrigin = new URL(baseUrl).origin
+  const code = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error("登录超时，请重试")), 5 * 60 * 1000)
+    // 回调页是 postMessage 之后才自己关窗的，消息可能还在路上；立刻判失败会把
+    // 成功的登录报成"窗口已关闭"。SDK 里有同样的回归测试，这里照它留一拍缓冲。
+    let closeTimer: ReturnType<typeof setTimeout> | undefined
+    const watch = setInterval(() => {
+      if (!popup.closed || closeTimer !== undefined) return
+      closeTimer = setTimeout(() => finish(new Error("登录窗口已关闭，未完成授权")), 400)
+    }, 500)
+    function finish(err: Error | null, value?: string) {
+      clearTimeout(timer)
+      clearInterval(watch)
+      if (closeTimer !== undefined) clearTimeout(closeTimer)
+      window.removeEventListener("message", onMessage)
+      if (err) reject(err)
+      else resolve(value as string)
+    }
+    function onMessage(event: MessageEvent) {
+      // 回调页在后端域名下，只信任来自它、且 state 匹配的消息
+      if (event.origin !== expectedOrigin) return
+      const data = event.data as {
+        type?: string
+        state?: string
+        status?: string
+        code?: string
+        error?: string
+      }
+      if (data?.type !== "blade-agent:sdk-auth" || data.state !== state) return
+      if (data.status === "denied") return finish(new Error("你拒绝了授权"))
+      if (data.status !== "success" || !data.code) return finish(new Error(data.error || "授权失败"))
+      finish(null, data.code)
+    }
+    window.addEventListener("message", onMessage)
+  })
+
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, state, clientOrigin }),
+  })
+  const data = await resp.json()
+  if (!resp.ok) throw new Error(data.error || `换取失败（${resp.status}）`)
+}
+
+const DEFAULT_ENDPOINTS = {
+  settings: "/api/settings",
+  test: "/api/settings/test",
+  chat: "/api/chat",
+  reset: "/api/chat/reset",
+  bladeLogin: "/api/settings/blade-login",
+}
 
 export function AgentChatPanel({
   title = "助手",
@@ -189,6 +277,9 @@ export function AgentChatPanel({
   const [settingsMsg, setSettingsMsg] = useState<{ text: string; error?: boolean } | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [masks, setMasks] = useState<Record<string, string>>({})
+  const [blade, setBlade] = useState<{ baseUrl: string } | null>(null)
+  const [options, setOptions] = useState<Record<string, { id: string; label: string }[]>>({})
+  const [authMode, setAuthMode] = useState<"blade" | "custom">("custom")
   const [draft, setDraft] = useState("")
 
   const logRef = useRef<HTMLDivElement>(null)
@@ -210,18 +301,36 @@ export function AgentChatPanel({
     return data
   }, [])
 
+  // 登录成功后也要再读一次，否则界面还停在"尚未配置"，用户看不出到底配了什么
+  const refreshSettings = useCallback(async () => {
+    const s: SettingsResponse = await call(api.settings)
+    const next: Record<string, string> = {}
+    const nextMasks: Record<string, string> = {}
+    for (const f of settingsFields) {
+      if (f.type === "password") nextMasks[f.id] = String(s[`${f.id}Masked`] ?? "")
+      else next[f.id] = String(s[f.id] ?? "")
+    }
+    setValues(next)
+    setMasks(nextMasks)
+    setBlade(s.bladeLogin ?? null)
+    setAuthMode(s.authMode ?? "custom")
+    // 有候选列表的字段（比如模型）顺便拉一次，让用户从列表里选而不是手打
+    for (const f of settingsFields) {
+      if (!f.optionsEndpoint) continue
+      try {
+        const list = await call(f.optionsEndpoint)
+        setOptions((prev) => ({ ...prev, [f.id]: list.models ?? [] }))
+      } catch {
+        // 拉不到就保持输入框
+      }
+    }
+    return s
+  }, [api.settings, call, settingsFields])
+
   useEffect(() => {
     void (async () => {
       try {
-        const s = await call(api.settings)
-        const next: Record<string, string> = {}
-        const nextMasks: Record<string, string> = {}
-        for (const f of settingsFields) {
-          if (f.type === "password") nextMasks[f.id] = String(s[`${f.id}Masked`] ?? "")
-          else next[f.id] = String(s[f.id] ?? "")
-        }
-        setValues(next)
-        setMasks(nextMasks)
+        const s = await refreshSettings()
         if (s.configured) {
           setStatus({ text: "已连接", state: "ok" })
         } else {
@@ -362,6 +471,7 @@ export function AgentChatPanel({
       }
       setMasks(nextMasks)
       setValues(nextValues)
+      await refreshSettings()
       setSettingsMsg({ text: "已保存" })
       setStatus({ text: "已连接", state: "ok" })
     } catch (err) {
@@ -404,22 +514,77 @@ export function AgentChatPanel({
       <div className="bacp-settings" data-open={settingsOpen}>
         <div className="bacp-panel">
           <p className="bacp-hint">{settingsHint}</p>
+
+          {/* 默认这条路：点一下登录，Key 自动配好，用户一个字不用填 */}
+          {blade && (
+            <div className="bacp-login">
+              <button
+                type="button"
+                className="bacp-send"
+                onClick={async () => {
+                  setSettingsMsg({ text: "正在打开登录页…" })
+                  try {
+                    await loginWithBlade(blade.baseUrl, api.bladeLogin)
+                    // 立刻回读，把地址、模型和掩码显示出来——否则界面仍是"尚未配置"
+                    const s = await refreshSettings()
+                    // 登录成功不等于配齐了：拿到了密钥但没取到模型时仍然发不出消息，
+                    // 这时候显示"已连接"会让用户对着一个必然失败的输入框
+                    if (s.configured) {
+                      setSettingsMsg({
+                        text: `已用 Blade 账号配好：${s.baseUrl ?? ""} · ${s.model ?? ""}`,
+                      })
+                      setStatus({ text: "已连接", state: "ok" })
+                    } else {
+                      setSettingsMsg({
+                        text: "已拿到凭据，但还差模型没选，下面选一个再开始",
+                        error: true,
+                      })
+                    }
+                  } catch (err) {
+                    setSettingsMsg({ text: (err as Error).message, error: true })
+                  }
+                }}
+              >
+                用 Blade 账号登录
+              </button>
+              <span className="bacp-login-note">
+                {authMode === "blade" ? "当前用的就是登录拿到的凭据" : "推荐：不用自己找密钥"}
+              </span>
+            </div>
+          )}
+          {blade && <div className="bacp-or">或者自己填</div>}
+
           {settingsFields.map((f) => (
             <label className="bacp-field" key={f.id}>
               <span>{f.label}</span>
-              <input
-                id={f.id}
-                type={f.type ?? "text"}
-                value={values[f.id] ?? ""}
-                placeholder={
-                  f.type === "password"
-                    ? masks[f.id]
-                      ? `${masks[f.id]}（留空表示不修改）`
-                      : "尚未配置"
-                    : (f.placeholder ?? "")
-                }
-                onChange={(e) => setValues((v) => ({ ...v, [f.id]: e.target.value }))}
-              />
+              {options[f.id]?.length ? (
+                <select
+                  id={f.id}
+                  value={values[f.id] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [f.id]: e.target.value }))}
+                >
+                  {!values[f.id] && <option value="">请选择</option>}
+                  {options[f.id].map((o) => (
+                    <option value={o.id} key={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id={f.id}
+                  type={f.type ?? "text"}
+                  value={values[f.id] ?? ""}
+                  placeholder={
+                    f.type === "password"
+                      ? masks[f.id]
+                        ? `${masks[f.id]}（留空表示不修改）`
+                        : "尚未配置"
+                      : (f.placeholder ?? "")
+                  }
+                  onChange={(e) => setValues((v) => ({ ...v, [f.id]: e.target.value }))}
+                />
+              )}
             </label>
           ))}
           <div className="bacp-row">

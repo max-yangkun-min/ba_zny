@@ -140,13 +140,37 @@ chat.sessionId   // 交给 ChatView 的 sessionId
 问完仍然没定，就按"这件事要想一步，还是要干一串"判：一串用智能体（前端接法），一步才用直接
 调模型。反过来（先上智能体再降级）会白做一套接入，但先按小的做再换的代价更小。
 
+## 模式3 的模型密钥：优先让用户点一下登录，别让他去找 Key
+
+**LLM Gateway 认的就是 Blade 的 PAT**，所以"配模型服务"不必让用户自己去申请密钥——复用 Blade
+已有的授权跳转，点一下就配好了：
+
+1. 页面上点「用 Blade 账号登录」→ 弹窗打开 `<BA_URL>/api/auth/sdk/authorize?client_origin=&state=`
+   （没登录会先跳 blade-auth 登录页），用户点「允许并连接」。
+2. 回调页把一次性 `code` postMessage 回来（只信任来自 BA_URL 的消息且 `state` 要对得上）。
+3. **把 code 交给你自己的后端**，由后端 `POST <BA_URL>/api/auth/sdk/token` 换 PAT。
+   密钥全程不进浏览器，浏览器只经手 code。
+4. 模型服务地址和默认模型都别写死，读 `GET <BA_URL>/api/config/models` 的 `baseUrl` 与
+   `default`——那就是 Blade 自己在用的网关。**别猜端口**，不同部署不一样（实测 30000、31000）。
+
+`examples/components/llm-chat.tsx` 传 `blade: { baseUrl }` 就启用这个入口；面板会自动多出
+登录按钮，下面仍保留手工填写，用来对接别家模型服务。
+
+三个坑都踩过了，照着抄别再踩：
+
+- **别用 `crypto.randomUUID` 生成 state**。应用常跑在 http + 局域网 IP 上，那不是安全上下文，
+  这个函数根本不存在。用 `crypto.getRandomValues`。
+- **后端换 token 要自己补 `Origin` 头**，值等于 `client_origin`，否则报 `missing_request_origin`
+  （浏览器发请求时会自动带，服务端不会）。
+- **返回字段是 `access_token`**，不是 `token`；失败时 `detail` 可能是对象，别直接拼进字符串。
+
 ## 密钥必须是界面上的配置项
 
 模式3 要模型服务的密钥，模式2 要 Blade 的 API 令牌。**这两种都要在应用界面上做成配置
 项，不能只靠环境变量**——用户是财务、法务、市场这些角色，改不了环境变量，只给环境变量等于这个
 应用交付之后没人能配，而且换一把密钥就得找开发。环境变量留着当初始值就行。
 
-配置项按 `examples/direct-llm/` 的做法：
+配置项按 `examples/direct-llm/` 的做法（模式3 优先用上一节的登录跳转，这里是手填那条路）：
 
 - 填完能当场"测试连接"，别让用户等到第一次说话才发现配错了。
 - 密钥存在应用自己的服务端，浏览器只拿得到掩码（`sk-a****b12c`）。存密钥的文件要进

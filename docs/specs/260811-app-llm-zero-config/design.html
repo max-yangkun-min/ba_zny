@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>业务应用零配置接入平台模型能力 · 设计方案</title>
+<style>
+  /* 配色与字体全部本地可得，不引任何外部 CDN——离线环境里外链会静默失败 */
+  :root {
+    --ground: #f5f7f9; --surface: #fff; --sunk: #eceff3;
+    --ink: #12161d; --ink-2: #414b59; --ink-3: #6b7684;
+    --rule: #dde2e9; --rule-strong: #c3cbd6;
+    --accent: #0d6b63; --accent-soft: #e2f0ee;
+    --warn: #9c5220; --warn-soft: #f7ece3;
+    --code-ground: #10151c; --code-ink: #d7dee8; --code-dim: #7b8798;
+    --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --measure: 68ch;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #0e1218; --surface: #151b23; --sunk: #1b222c;
+      --ink: #e6ebf2; --ink-2: #aeb9c7; --ink-3: #7f8b9a;
+      --rule: #262f3a; --rule-strong: #35404e;
+      --accent: #5ec8b8; --accent-soft: #17302e;
+      --warn: #e0a071; --warn-soft: #2e2318;
+      --code-ground: #0a0e13; --code-ink: #cfd8e3; --code-dim: #6d7a8b;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground: #0e1218; --surface: #151b23; --sunk: #1b222c;
+    --ink: #e6ebf2; --ink-2: #aeb9c7; --ink-3: #7f8b9a;
+    --rule: #262f3a; --rule-strong: #35404e;
+    --accent: #5ec8b8; --accent-soft: #17302e;
+    --warn: #e0a071; --warn-soft: #2e2318;
+    --code-ground: #0a0e13; --code-ink: #cfd8e3; --code-dim: #6d7a8b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--sans);
+         font-size: 16px; line-height: 1.7; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 56px 28px 96px; }
+
+  header.head { border-bottom: 1px solid var(--rule); padding-bottom: 28px; margin-bottom: 44px; }
+  .eyebrow { font-family: var(--mono); font-size: 11.5px; letter-spacing: .16em; text-transform: uppercase;
+             color: var(--accent); margin: 0 0 14px; }
+  h1 { font-size: clamp(28px, 4.2vw, 42px); line-height: 1.15; letter-spacing: -.02em; font-weight: 650;
+       margin: 0 0 16px; text-wrap: balance; max-width: 22ch; }
+  .lede { font-size: 18px; line-height: 1.65; color: var(--ink-2); max-width: var(--measure); margin: 0; }
+  .meta { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px 26px;
+          font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+  .meta b { color: var(--ink-2); font-weight: 500; }
+
+  section { margin-bottom: 56px; }
+  h2 { font-size: 23px; line-height: 1.3; letter-spacing: -.01em; font-weight: 620; margin: 0 0 6px; text-wrap: balance; }
+  h3 { font-family: var(--mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+       color: var(--ink-3); font-weight: 500; margin: 26px 0 8px; }
+  p { margin: 0 0 14px; max-width: var(--measure); }
+  .sub { color: var(--ink-2); }
+  strong { font-weight: 620; }
+  code { font-family: var(--mono); font-size: .88em; background: var(--sunk); padding: 1px 5px;
+         border-radius: 3px; color: var(--ink); }
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+  ul { margin: 0 0 14px; padding-left: 1.1em; max-width: var(--measure); }
+  li { margin-bottom: 7px; }
+  li::marker { color: var(--ink-3); }
+
+  /* 编号在这里是真的顺序：改动的推荐落地次序 */
+  .block { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 28px; }
+  .rail { position: sticky; top: 24px; align-self: start; }
+  .rail .tag { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+               color: var(--ink-3); display: block; margin-bottom: 6px; }
+  .rail .num { font-family: var(--mono); font-size: 30px; line-height: 1; color: var(--rule-strong);
+               font-variant-numeric: tabular-nums; }
+  @media (max-width: 760px) {
+    .block { grid-template-columns: 1fr; gap: 10px; }
+    .rail { position: static; display: flex; align-items: baseline; gap: 10px; }
+    .rail .tag { margin-bottom: 0; }
+    .rail .num { font-size: 18px; }
+  }
+
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11.5px;
+          letter-spacing: .04em; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--rule-strong);
+          color: var(--ink-2); white-space: nowrap; }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+  .pill.block-it { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+  .pill.block-it::before { background: var(--warn); }
+  .pill.ok { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .pill.ok::before { background: var(--accent); }
+  .titleline { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+
+  .evidence { background: var(--code-ground); color: var(--code-ink); border-radius: 8px; padding: 14px 16px;
+              overflow-x: auto; margin: 0 0 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.75;
+              white-space: pre; }
+  .evidence .c { color: var(--code-dim); }
+  .evidence .hit { color: #f0a56a; }
+  .evidence .good { color: #7fd8c6; }
+  .evidence-label { font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+                    color: var(--ink-3); margin: 0 0 6px; }
+
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 20px 22px;
+          margin-bottom: 16px; }
+  .card.warnish { border-left: 3px solid var(--warn); }
+  .card.okish { border-left: 3px solid var(--accent); }
+
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: 0 0 16px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-family: var(--mono); font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase;
+       color: var(--ink-3); font-weight: 500; }
+  td code { background: transparent; padding: 0; }
+  tbody tr:last-child td { border-bottom: 0; }
+
+  .diff { font-family: var(--mono); font-size: 12.5px; line-height: 1.8; background: var(--sunk); border-radius: 8px;
+          padding: 14px 16px; overflow-x: auto; margin-bottom: 16px; white-space: pre; }
+  .diff .add { color: var(--accent); }
+  .diff .ctx { color: var(--ink-3); }
+
+  figure { margin: 0 0 20px; }
+  figcaption { font-size: 13px; color: var(--ink-3); margin-top: 8px; }
+  svg { max-width: 100%; height: auto; display: block; }
+  footer.end { border-top: 1px solid var(--rule); padding-top: 24px; margin-top: 12px; color: var(--ink-3); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="head">
+    <p class="eyebrow">设计方案 · blade-agent</p>
+    <h1>让业务应用零配置用上平台的模型能力</h1>
+    <p class="lede">
+      业务应用要加 AI，今天必须让用户自己找一个模型服务地址和密钥填进去。目标用户是财务、法务、市场——这一步基本等于交付不了。
+      本方案把这件事变成「点一下登录」：其余全部由平台告诉应用。落地需要 blade-agent 改两处，都很小。
+    </p>
+    <div class="meta">
+      <span><b>日期</b> 2026-08-11</span>
+      <span><b>相关</b> PR #1652 · Issue #1630 · Issue #1627</span>
+      <span><b>状态</b> 待评审</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>结论先说</h2>
+    <p class="sub">授权链路<strong>不用改</strong>——复用现成的 <code>/api/auth/sdk/authorize</code> 就能跑通，已实测。真正挡路的是两件事，都在 blade-agent 侧，加起来不到二十行。</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>环节</th><th>现状</th><th>需要改动吗</th></tr></thead>
+        <tbody>
+          <tr><td>拿凭据</td><td>浏览器弹窗授权 → 一次性 code → 后端换 PAT</td><td><span class="pill ok">不用改</span></td></tr>
+          <tr><td>找网关地址</td><td>只在管理员接口暴露，普通用户 403</td><td><span class="pill block-it">必须改</span></td></tr>
+          <tr><td>列模型</td><td><code>/api/config/models</code> 已对普通用户开放</td><td><span class="pill ok">不用改</span></td></tr>
+          <tr><td>被撤销过 PAT 的用户</td><td>永远补签不出新令牌，授权必失败</td><td><span class="pill block-it">必须修</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>关键前提：网关认的就是 Blade 的 PAT</h2>
+    <p class="sub">整套方案成立，靠的是一个实测出来的事实——用户在平台上的身份凭据，本来就能直接调模型网关。所以不需要为模型服务再发一套密钥。</p>
+    <p class="evidence-label">实测</p>
+<div class="evidence"><span class="c"># 用平台签发的 PAT 直调网关</span>
+curl -H "Authorization: Bearer sk-blade-v3-…" http://&lt;gateway&gt;/v1/chat/completions
+<span class="good">→ 200 {"id":"gen-…","choices":[…]}</span>
+
+<span class="c"># 换成假 key</span>
+curl -H "Authorization: Bearer sk-fake" …
+<span class="hit">→ {"error":{"type":"authentication_error"}}</span></div>
+
+    <figure>
+      <p class="evidence-label">目标链路</p>
+      <svg viewBox="0 0 860 208" role="img" aria-label="链路示意：浏览器点击登录，弹窗到 Blade 授权页，回传一次性 code 给应用后端，后端换取 PAT 并向 Blade 查询网关地址与模型目录，随后直接调用网关。">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+          </marker>
+        </defs>
+        <g fill="none" stroke="currentColor" color="var(--rule-strong)" stroke-width="1.5">
+          <rect x="8" y="20" width="150" height="62" rx="8"/>
+          <rect x="8" y="122" width="150" height="62" rx="8"/>
+          <rect x="352" y="20" width="168" height="62" rx="8"/>
+          <rect x="352" y="122" width="168" height="62" rx="8"/>
+          <rect x="700" y="72" width="152" height="62" rx="8"/>
+        </g>
+        <g font-family="ui-monospace, monospace" font-size="11" fill="var(--ink-3)">
+          <text x="20" y="38">浏览器</text><text x="20" y="140">应用后端</text>
+          <text x="364" y="38">Blade 授权页</text><text x="364" y="140">Blade Agent</text>
+          <text x="712" y="90">LLM Gateway</text>
+        </g>
+        <g font-family="system-ui, sans-serif" font-size="13" fill="var(--ink)">
+          <text x="20" y="62">点「用 Blade 账号登录」</text>
+          <text x="20" y="164">持有密钥，代理对话</text>
+          <text x="364" y="62">用户点「允许并连接」</text>
+          <text x="364" y="164">签发 PAT / 提供配置</text>
+          <text x="712" y="114">直连模型</text>
+        </g>
+        <g stroke-width="1.5" fill="none" marker-end="url(#ar)">
+          <path d="M162,48 L346,48" stroke="var(--accent)" color="var(--accent)"/>
+          <path d="M436,86 L436,116" stroke="var(--accent)" color="var(--accent)"/>
+          <path d="M346,152 L166,152" stroke="var(--accent)" color="var(--accent)"/>
+          <path d="M83,88 L83,116" stroke="var(--rule-strong)" color="var(--rule-strong)"/>
+          <path d="M162,168 L694,116" stroke="var(--rule-strong)" color="var(--rule-strong)"/>
+        </g>
+        <g font-family="ui-monospace, monospace" font-size="10.5" fill="var(--accent)">
+          <text x="188" y="42">① 弹窗授权</text>
+          <text x="200" y="146">③ PAT · 网关地址 · 模型目录</text>
+        </g>
+        <g font-family="ui-monospace, monospace" font-size="10.5" fill="var(--ink-3)">
+          <text x="92" y="108">② code</text><text x="330" y="196">④ 用 PAT 调用</text>
+        </g>
+      </svg>
+      <figcaption>密钥全程不进浏览器：浏览器只经手一次性 code，PAT 由应用后端换取并持有。</figcaption>
+    </figure>
+  </section>
+
+  <section class="block">
+    <div class="rail"><span class="tag">改动</span><span class="num">01</span></div>
+    <div>
+      <div class="titleline"><h2>把网关地址告诉普通用户</h2><span class="pill block-it">硬缺口</span></div>
+      <p class="sub">这是唯一挡住「零配置」的结构性问题。</p>
+
+      <h3>现状</h3>
+      <p>网关地址只在管理员接口里。目标用户都不是管理员，于是这套方案对他们直接不成立，只能退回手工填地址。</p>
+<div class="evidence">GET /api/admin/model-config  → service.base_url <span class="good">✔ 有</span>  <span class="hit">但 _require_admin → 403「需要管理员权限」</span>
+GET /api/config/models       → {default, thinkingAvailable, models}  <span class="hit">✘ 没有地址</span></div>
+
+      <h3>为什么不能推算</h3>
+      <p>本想用「Blade 地址的主机 + 约定端口」推出来，查了部署才发现端口根本不是约定：</p>
+<div class="evidence">本机开发环境   BASE_URL=http://192.168.130.19:<span class="hit">30000</span>/v1
+bv 交付环境    BASE_URL=http://127.0.0.1:<span class="hit">31000</span>/v1</div>
+
+      <h3>API 设计</h3>
+      <p>给 <code>ModelsConfig</code>（<code>server/routes/config.py</code>）加一个字段。<code>_build_models_config</code> 手上已经拿着 <code>config.base_url</code>，顺手带出来即可。既然告诉了有哪些模型，就该告诉这些模型在哪。</p>
+<div class="diff"><span class="ctx">class ModelsConfig(BaseModel):</span>
+<span class="ctx">    default: str = ""</span>
+<span class="add">+   baseUrl: str = ""          # 模型服务地址，供应用直连；不含密钥</span>
+<span class="ctx">    thinkingAvailable: bool = False</span>
+<span class="ctx">    models: list[ModelOption] = …</span></div>
+
+      <div class="card okish">
+        <h3 style="margin-top:0">安全考虑</h3>
+        <p style="margin-bottom:0">网关地址不是秘密，<strong>密钥才是</strong>。调用者已经通过鉴权，而且他手上那枚 PAT 本来就能调这个网关——暴露地址没有放大任何权限。该守的边界仍然守着：密钥不进浏览器，只在应用自己的服务端。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="rail"><span class="tag">改动</span><span class="num">02</span></div>
+    <div>
+      <div class="titleline"><h2>撤销过 PAT 的用户永远补签不出新的</h2><span class="pill block-it">已在真实环境踩到</span></div>
+      <p class="sub">这个跟本方案无关，但不修的话，任何走 SDK 授权的场景都会随机失败，而且界面上完全看不出原因。</p>
+
+      <h3>现象</h3>
+      <p>用户点登录，授权页返回 200，但界面只说「登录未完成」。翻日志才看得到真实原因：</p>
+<div class="evidence">POST /api/auth/sdk/authorize → 200            <span class="c"># 看着像成功</span>
+<span class="hit">ensure_user_pat skipped for user 80b5…: api key already exists</span>
+<span class="hit">sdk authorization could not prepare PAT user=80b5… origin=…</span></div>
+
+      <h3>成因</h3>
+      <p>判断「是否已有 key」时<strong>没有排除已撤销的记录</strong>：看到一条 revoked 行就不再补签，随后取「活跃令牌」自然取不到，最终 <code>pat_unavailable</code>。</p>
+      <p>它和另一处联手形成死路：mock 模式启动时的 <code>revoke_stale_mock_keys</code> 会把<strong>真 PAT 一起撤掉</strong>。被撤过一次，用户就再也回不来。</p>
+
+      <h3>改动</h3>
+      <ul>
+        <li><code>ensure_user_pat</code> 的存在性判断加上「未撤销」条件，只有存在<em>活跃</em>令牌时才跳过补签。</li>
+        <li><code>revoke_stale_mock_keys</code> 限定只撤 mock 形态的令牌（<code>sk-blade-v3-&lt;user_id&gt;</code>，36 位带连字符），不要动真 PAT（32 位十六进制）。</li>
+        <li>授权页把 <code>pat_unavailable</code> 的原因透出到界面，别让用户对着「登录未完成」猜。</li>
+      </ul>
+      <div class="card warnish">
+        <p style="margin-bottom:0"><strong>排查提醒：</strong>这条链路上 <code>POST /api/auth/sdk/authorize</code> 返回 200 也可能是失败——<code>status: "error"</code> 是嵌在返回的 HTML 里的。只看 access log 的状态码会误判。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="rail"><span class="tag">提议</span><span class="num">03</span></div>
+    <div>
+      <div class="titleline"><h2>纯 LLM 模式的 npm 包</h2><span class="pill">建议做，但要限定形态</span></div>
+
+      <h3>必须是 Node 端，不能是浏览器端</h3>
+      <p>浏览器端要直连网关，就得把 PAT 放进前端。这与 <code>connect-blade-agent-frontend</code> 规则 5、以及现有「密钥只在服务端」的一贯做法直接冲突。当前设计里浏览器只经手一次性 code，这个性质不该为了做包而丢掉。</p>
+
+      <h3>包该封装什么</h3>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>能力</th><th>做什么</th></tr></thead>
+          <tbody>
+            <tr><td><code>exchange</code></td><td>一次性 code → PAT（补 <code>Origin</code> 头，读 <code>access_token</code>）</td></tr>
+            <tr><td><code>discover</code></td><td>问 Blade 要网关地址与模型目录，失败时降级到部署配置</td></tr>
+            <tr><td><code>client</code></td><td>返回 OpenAI 兼容客户端，已指向网关并带好 PAT</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>前置条件</h3>
+      <p>先把发布链路理顺。Issue #1630 记的是 npm 上 <code>1.1.1</code> 的包落后于仓库——<code>agent-react</code> 没导出 <code>style.full.css</code>，照文档写会直接构建失败。在那之前发新包，接入方装到的很可能不是我们写的这一版。</p>
+      <p>在此之前继续以<strong>单文件组件</strong>形态交付（<code>llm-chat.tsx</code> + <code>AgentChatPanel.tsx</code>），copy 一个文件就能用，不受发布链路影响。</p>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="rail"><span class="tag">提议</span><span class="num">04</span></div>
+    <div>
+      <div class="titleline"><h2>两个 SDK 各补两个方法</h2><span class="pill">同一块缺口，缺得很整齐</span></div>
+      <p class="sub">
+        把「服务端拿凭据」和「问平台要模型服务在哪」补进已有的包，不新起项目。
+        真正的增值只有平台知识这一层，HTTP 调用交给各生态的标准客户端。
+      </p>
+
+      <h3>现状对照</h3>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>能力</th><th>@blade-hq/agent-client</th><th>blade-agent-kit（Python）</th></tr></thead>
+          <tbody>
+            <tr><td>会话与聊天</td><td>有</td><td>有</td></tr>
+            <tr><td>浏览器弹窗登录</td><td>有 <code>auth.login()</code></td><td>不适用</td></tr>
+            <tr><td><strong>服务端 code → PAT</strong></td><td><span class="pill block-it">缺</span></td><td><span class="pill block-it">缺</span></td></tr>
+            <tr><td><strong>模型目录 / 网关地址</strong></td><td><code>models.list()</code> 有，但少 <code>baseUrl</code></td><td><span class="pill block-it">完全没有</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>auth.login()</code> 用到 <code>window.open</code>、<code>window.screen</code>，<strong>在 Node 里直接不可用</strong>。所以后端应用今天没有任何受支持的方式完成授权，只能自己拼 HTTP——本方案的应用侧就是这么拼的，并且踩了三个坑（见改动 2 下方）。这类知识本该沉进 SDK。</p>
+
+      <h3>JS：@blade-hq/agent-client</h3>
+      <div class="diff"><span class="ctx">// 1) 新增服务端换取入口。login() 是浏览器那条路，Node 用这个。</span>
+<span class="add">client.auth.exchangeCode({ code, state, clientOrigin }) → { accessToken, user }</span>
+<span class="ctx">//    内部负责补 Origin 头（缺了报 missing_request_origin）</span>
+<span class="ctx">//    并读 access_token 字段（不是 token）</span>
+
+<span class="ctx">// 2) ModelCatalog 带上地址，与服务端 ModelsConfig 对齐</span>
+<span class="ctx">interface ModelCatalog {</span>
+<span class="ctx">  default: string</span>
+<span class="add">+ baseUrl: string        // 模型服务地址，供应用直连</span>
+<span class="ctx">  models: ModelOption[]</span>
+<span class="ctx">}</span></div>
+
+      <h3>Python：blade-agent-kit</h3>
+      <p>它现在 <code>token</code> 完全靠外部传（<code>token=</code> 或 <code>BLADE_AGENT_TOKEN</code>），没有拿到令牌的任何途径。补齐后 Python 后端才有完整故事。保持 async-only 与现有风格一致，底层用已有的 <code>RestClient</code>。</p>
+      <div class="diff"><span class="add">+ async def exchange_code(base_url, code, state, client_origin) -> str</span>
+<span class="ctx">    # 模块级函数：拿到令牌之前还没有 client 实例</span>
+
+<span class="add">+ async def list_models(self) -> ModelCatalog   # {default, base_url, models}</span>
+<span class="ctx">    # 走 GET /api/config/models，普通用户即可</span></div>
+
+      <div class="card okish">
+        <h3 style="margin-top:0">故意不封装的部分</h3>
+        <p style="margin-bottom:0">
+          两边都<strong>不包装 OpenAI 客户端</strong>，只把 <code>{ baseUrl, apiKey, model }</code> 交出去，
+          让 Node 用 <code>openai</code> npm、Python 用 <code>openai</code> pypi。
+          这符合仓库既定原则：通用能力优先用成熟的独立库，不要为了统一入口重复实现包装。
+        </p>
+      </div>
+
+      <div class="card warnish">
+        <h3 style="margin-top:0">前置依赖，顺序不能乱</h3>
+        <ul style="margin-bottom:0">
+          <li>先做<strong>改动 1</strong>，否则 <code>baseUrl</code> 对普通用户拿不到，SDK 加了字段也是空的。</li>
+          <li>再修 <strong>#1630</strong> 发布链路。npm 上 <code>1.1.1</code> 已经落后于仓库（<code>models</code> 在源码里有、发布包里没有），这时候加 API，接入方装到的很可能没有。</li>
+          <li>Python 侧发布状态待确认后再排期。</li>
+        </ul>
+      </div>
+
+      <h3>值不值得做 Python 版</h3>
+      <p>
+        需要先确认消费方。本平台建出来的应用默认走 PocketBase + JS，<code>blade-agent-kit</code> 更像是给
+        「已有 Python 系统要接进来」的团队用的。<strong>没有这类接入方就先只写进方案、不实现</strong>，
+        避免维护一份没人用的并行实现。
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>改完之后是什么样</h2>
+    <p class="sub">应用启动只需要一个地址，其余全部由平台告诉它。这一段已在开发环境实测通过（管理员账号走的是发现路径）。</p>
+<div class="evidence"><span class="c"># 启动只给这一个</span>
+BLADE_AGENT_URL=http://&lt;host&gt;:8020
+
+<span class="c"># 用户点一下登录之后，自动得到</span>
+baseUrl  <span class="good">http://&lt;host&gt;:30000/v1</span>                 <span class="c">← 问平台要的</span>
+model    <span class="good">oryang/deepseek/deepseek-v4-flash</span>    <span class="c">← 模型目录默认项，下拉可换</span>
+apiKey   <span class="good">sk-b****7949</span>                        <span class="c">← 一次性 code 换的，只在服务端</span>
+configured: <span class="good">true</span>  <span class="c">→ 直接能对话</span></div>
+
+    <h3>降级路径</h3>
+    <p>任何一步问不到，都不许让用户对着一个空地址开始聊天：</p>
+    <ul>
+      <li>网关地址问不到 → 用部署给的 <code>gatewayUrl</code>；再没有就明确提示「当前账号读不到平台配置，请填写服务地址」。</li>
+      <li>模型目录列不出来 → 那一项自动退回输入框（对接别家模型服务时本来就无从列举）。</li>
+      <li>自定义模型服务 → 完整保留手工填写，手工改过即标回 <code>custom</code>。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>测试策略</h2>
+    <ul>
+      <li><strong>非管理员路径</strong>：用普通用户账号走完授权，确认能拿到 <code>baseUrl</code>。这是改动 1 的验收核心——当前只验过管理员。</li>
+      <li><strong>PAT 已撤销</strong>：先撤销某用户全部令牌，再走授权，应当补签成功而不是 <code>pat_unavailable</code>。</li>
+      <li><strong>降级</strong>：不给 <code>gatewayUrl</code> 且平台读不到时，界面必须给出可行动的提示。</li>
+      <li><strong>回归</strong>：授权链路对现有 SDK（<code>client.auth.login()</code>）行为不变。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>落地顺序</h2>
+    <p class="sub">按依赖排，前两项做完这套方案才对普通用户成立。</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>顺序</th><th>动作</th><th>规模</th><th>解锁什么</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>修 <code>ensure_user_pat</code> 与 <code>revoke_stale_mock_keys</code></td><td>小</td><td>授权流程不再随机死锁</td></tr>
+          <tr><td>2</td><td><code>ModelsConfig</code> 增加 <code>baseUrl</code></td><td>约 3 行</td><td>普通用户也能零配置</td></tr>
+          <tr><td>3</td><td>应用侧改读新字段，去掉管理员接口那条路</td><td>小</td><td>不再依赖管理员权限</td></tr>
+          <tr><td>4</td><td>修复 npm 发布链路（#1630）</td><td>中</td><td>为发包扫清前提</td></tr>
+          <tr><td>5</td><td>agent-client 补 <code>auth.exchangeCode</code> 与 <code>ModelCatalog.baseUrl</code></td><td>小</td><td>Node 后端不必自己拼 HTTP</td></tr>
+          <tr><td>6</td><td>blade-agent-kit 补 <code>exchange_code</code> 与 <code>list_models</code>（确认有消费方再做）</td><td>小</td><td>Python 后端补齐同等能力</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>不在本方案范围</h2>
+    <ul>
+      <li>不改授权内核 <code>server/routes/sdk_auth.py</code>——现有流程够用，已实测跑通。</li>
+      <li>不改另外两种接法的鉴权方式：SDK 接前端本来就是浏览器登录，SDK 接后端用 API 令牌。</li>
+      <li>不引入新的服务发现机制。blade-oauth 的 <code>/api/v1/config/global</code> 目前是空的，塞进去等于新造一套没人维护的配置源。</li>
+    </ul>
+  </section>
+
+  <footer class="end">
+    方案中的每条主张都来自开发环境实测：授权链路、网关鉴权、端口差异、PAT 死锁现象均已复现。
+  </footer>
+
+</div>
+</body>
+</html>

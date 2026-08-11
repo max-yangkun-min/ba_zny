@@ -26,6 +26,17 @@ const llm = createLlmChat({
     },
   ],
   configFile: fileURLToPath(new URL("./.data/config.json", import.meta.url)),
+  // 配上这一段，设置里就多一个「用 Blade 账号登录」——点一下自动配好模型服务，
+  // 用户不用自己去找密钥。拿到的 PAT 正是 LLM Gateway 认的凭据。
+  blade: process.env.BLADE_AGENT_URL
+    ? {
+        baseUrl: process.env.BLADE_AGENT_URL,
+        // 不配也行：登录后会问 Blade 自己在用哪个网关。这里只是问不到时的兜底，
+        // 别把端口写死在代码里——不同部署不一样（实测 30000 / 31000 都有）。
+        gatewayUrl: process.env.LLM_GATEWAY_URL,
+        model: process.env.LLM_MODEL,
+      }
+    : undefined,
   env: { baseUrl: process.env.LLM_BASE_URL, apiKey: process.env.LLM_API_KEY, model: process.env.LLM_MODEL },
 })
 

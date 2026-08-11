@@ -309,6 +309,14 @@ def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> Non
     content = (skill / "SKILL.md").read_text(encoding="utf-8")
 
     assert "密钥必须是界面上的配置项" in content
+    # 模型密钥优先走授权跳转，别让业务用户自己去申请
+    assert "优先让用户点一下登录，别让他去找 Key" in content
+    assert "crypto.getRandomValues" in content
+    assert "missing_request_origin" in content
+    panel = (skill / "examples/components/AgentChatPanel.tsx").read_text(encoding="utf-8")
+    assert "loginWithBlade" in panel and "getRandomValues" in panel
+    llm_login = (skill / "examples/components/llm-chat.tsx").read_text(encoding="utf-8")
+    assert "blade-login" in llm_login and "access_token" in llm_login
     # 令牌来源要指准，模型服务密钥和 Blade 令牌不是一回事。
     assert "19000" in content
     assert "我的令牌" in content

@@ -52,11 +52,12 @@ export function App() {
             "帮我把「东西迟迟不到，我要退款」这条反馈分个类",
             "把「货已发出请耐心等待」改写成更礼貌的客户回复",
           ]}
-          settingsHint="模型服务由部署这套系统的同事提供。密钥只保存在服务端，不会回传到浏览器。"
+          settingsHint="推荐直接用 Blade 账号登录，密钥自动配好。要接别家模型服务再自己填；两种方式下密钥都只保存在服务端，不会回传到浏览器。"
           settingsFields={[
             { id: "baseUrl", label: "服务地址", placeholder: "http://内网地址/v1" },
             { id: "apiKey", label: "密钥", type: "password" },
-            { id: "model", label: "模型名", placeholder: "模型名称" },
+            // 登录之后这一项会变成下拉，列出平台上能用的模型
+            { id: "model", label: "模型", placeholder: "模型名称", optionsEndpoint: "/api/settings/models" },
           ]}
           // 这一模式的历史归应用自己拼，所以要覆盖请求体
           buildChatBody={(_text: string, history: ChatMessage[]) => ({ messages: history })}
