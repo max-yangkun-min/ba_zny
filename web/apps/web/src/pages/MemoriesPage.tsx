@@ -304,6 +304,10 @@ export function MemoriesPage() {
 
   // 只读的共享记忆不参与批量操作：选中了也删不掉，只会让"删除 N 条"和实际结果对不上。
   const editableItems = items.filter((m) => m.editable !== false)
+  // "自己 vs 他人"分类：editable 恰好就是"我是不是这条记忆的写入者"，两者天然
+  // 等价，不用另外算一遍。
+  const myItems = editableItems
+  const otherItems = items.filter((m) => m.editable === false)
 
   const toggleSelectAll = () => {
     if (selectedIds.size === editableItems.length) {
@@ -511,18 +515,30 @@ export function MemoriesPage() {
                   />
                   <span>全选当前页</span>
                 </div>
-                {items.map((mem) => {
+                {/* 自己的记忆排前面，角色共享的排后面，用小标题分开显示。 */}
+                {[...myItems, ...otherItems].map((mem, index, grouped) => {
                   const isEditing = editingId === mem.id
                   const isExpanded = expandedIds.has(mem.id)
-                  // 角色/技能记忆所有人都能查看，但只有写入者能改；别人看到编辑按钮
-                  // 点下去只会失败，不如不显示。
+                  // 角色/技能记忆所有人都能查看，但只有写入者能改内容/删除；别人看到
+                  // 编辑/删除按钮点下去只会失败，不如不显示。
                   const canEdit = mem.editable !== false
+                  // 启停不一样：任何看得到这条记忆的人都能单独为自己启停（不影响
+                  // 别人），不受 canEdit 限制——这是共享记忆场景下唯一非所有者也
+                  // 能操作的动作。
+                  const canToggle = mem.can_toggle !== false
+                  const showGroupHeader =
+                    index === 0 || grouped[index - 1].editable !== mem.editable
 
                   return (
-                    <article
-                      key={mem.id}
-                      className={`group rounded-lg border border-border/80 bg-card px-4 py-4 text-sm transition hover:border-border hover:bg-muted/20 ${
-                        mem.disabled ? "opacity-65" : ""
+                    <div key={mem.id}>
+                      {showGroupHeader && (
+                        <div className="mb-2 mt-1 px-1 text-xs font-medium text-muted-foreground first:mt-0">
+                          {canEdit ? "我的记忆" : "角色共享"}
+                        </div>
+                      )}
+                      <article
+                        className={`group rounded-lg border border-border/80 bg-card px-4 py-4 text-sm transition hover:border-border hover:bg-muted/20 ${
+                          mem.disabled ? "opacity-65" : ""
                       }`}
                     >
                       <div className="flex gap-3">
@@ -604,7 +620,9 @@ export function MemoriesPage() {
                             {mem.owner && mem.scope !== "user" ? (
                               <span className="truncate">负责人 {mem.owner}</span>
                             ) : null}
-                            {canEdit ? null : <span>他人共享 · 只读</span>}
+                            {canEdit ? null : (
+                              <span>角色共享{canToggle ? "" : " · 只读"}</span>
+                            )}
                           </div>
                         </div>
 
@@ -619,46 +637,61 @@ export function MemoriesPage() {
                             {mem.disabled ? "已停用" : "启用中"}
                           </span>
 
-                          {!isEditing && canEdit && (
+                          {!isEditing && (canEdit || canToggle) && (
                             <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => startEdit(mem)}
-                                className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-                                title="编辑"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  patchMutation.mutate({
-                                    id: mem.id,
-                                    disabled: !mem.disabled,
-                                  })
-                                }
-                                className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-                                title={mem.disabled ? "启用" : "停用"}
-                              >
-                                {mem.disabled ? (
-                                  <Check className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Ban className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setPendingDelete({ kind: "single", memory: mem })}
-                                className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-[hsl(var(--swf-danger))]"
-                                title="删除"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(mem)}
+                                  className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                                  title="编辑"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {canToggle && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    patchMutation.mutate({
+                                      id: mem.id,
+                                      disabled: !mem.disabled,
+                                    })
+                                  }
+                                  className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                                  title={
+                                    mem.disabled
+                                      ? canEdit
+                                        ? "启用"
+                                        : "为自己启用（不影响其他人）"
+                                      : canEdit
+                                        ? "停用"
+                                        : "为自己停用（不影响其他人）"
+                                  }
+                                >
+                                  {mem.disabled ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Ban className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDelete({ kind: "single", memory: mem })}
+                                  className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-[hsl(var(--swf-danger))]"
+                                  title="删除"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
                       </div>
                     </article>
+                    </div>
                   )
                 })}
               </div>

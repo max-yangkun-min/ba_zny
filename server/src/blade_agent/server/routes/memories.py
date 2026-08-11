@@ -46,8 +46,11 @@ class MemoryResponse(BaseModel):
     last_hit_at: str | None
     disabled: bool
     source_session: str
-    # 角色/技能记忆是公共的，所有人都能查看，但只有写入者能改。
+    # 角色/技能记忆是公共的，所有人都能查看，但只有写入者能改内容/删除。
     editable: bool = True
+    # 编辑/删除之外，共享记忆任何看得到的人都能单独为自己启停（个人化覆盖，
+    # 不影响其他人）——editable=False 时这个仍可能是 True。
+    can_toggle: bool = True
 
 
 class MemoryListResponse(BaseModel):
@@ -103,8 +106,16 @@ SHARED_SCOPES = ("biz_role", "skill_comment")
 
 
 def _to_response(mem: dict[str, Any], *, user_id: str | None = None) -> MemoryResponse:
+    is_owner = user_id is None or mem.get("user_id") == user_id
+    # 作者已经禁用了共享行本身时，任何人的个人化覆盖都救不活它（见 store.py
+    # _override_alias_and_expr）——这种情况下不该再给非所有者展示一个点了也
+    # 没用的启停按钮。base_disabled 缺失（如走了没带这列的旧查询路径）时按
+    # 未禁用处理，不影响原有 owner-only 场景。
+    base_disabled = bool(mem.get("base_disabled", False))
+    can_toggle = is_owner or (mem.get("scope") in SHARED_SCOPES and not base_disabled)
     return MemoryResponse(
-        editable=user_id is None or mem.get("user_id") == user_id,
+        editable=is_owner,
+        can_toggle=can_toggle,
         id=mem["id"],
         type=mem["type"],
         content=mem["content"],
@@ -321,10 +332,10 @@ def get_memory(
     user_id: str = Depends(get_current_user_id),
 ):
     store = _get_memory_store()
-    mem = store.get(memory_id, user_id=user_id)
+    mem = store.get_visible(memory_id, user_id=user_id, shared_scopes=SHARED_SCOPES)
     if not mem:
         raise HTTPException(404, "Memory not found")
-    return _to_response(mem)
+    return _to_response(mem, user_id=user_id)
 
 
 @router.put("/{memory_id}", response_model=MemoryResponse)
@@ -407,25 +418,36 @@ def patch_memory(
     user_id: str = Depends(get_current_user_id),
 ):
     store = _get_memory_store()
-    service = _get_memory_service()
-    try:
-        if service is not None:
-            ok = service.update_memory(
-                memory_id=memory_id,
-                user_id=user_id,
-                disabled=int(body.disabled),
-            )
-        else:
-            ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
-        if not ok:
-            raise HTTPException(404, "Memory not found")
-    except MemoryServiceError as exc:
-        raise HTTPException(502, str(exc)) from exc
-
-    mem = store.get(memory_id, user_id=user_id)
+    mem = store.get_visible(memory_id, user_id=user_id, shared_scopes=SHARED_SCOPES)
     if mem is None:
         raise HTTPException(404, "Memory not found")
-    return _to_response(mem)
+    is_owner = mem.get("user_id") == user_id
+
+    if is_owner:
+        service = _get_memory_service()
+        try:
+            if service is not None:
+                ok = service.update_memory(
+                    memory_id=memory_id,
+                    user_id=user_id,
+                    disabled=int(body.disabled),
+                )
+            else:
+                ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
+            if not ok:
+                raise HTTPException(404, "Memory not found")
+        except MemoryServiceError as exc:
+            raise HTTPException(502, str(exc)) from exc
+    else:
+        # 非所有者只能改共享记忆（biz_role/skill_comment）在自己这边的启停——
+        # get_visible 已经把可见范围限定在"自己的 + 共享的"，走到这里必然是
+        # 后者。只写个人化覆盖，不碰原记录，其他用户看到的状态不受影响。
+        store.set_user_override(memory_id, user_id, body.disabled)
+
+    mem = store.get_visible(memory_id, user_id=user_id, shared_scopes=SHARED_SCOPES)
+    if mem is None:
+        raise HTTPException(404, "Memory not found")
+    return _to_response(mem, user_id=user_id)
 
 
 @router.delete("/{memory_id}")
@@ -464,10 +486,27 @@ def batch_operation(
             )
         else:
             count = store.batch_delete(body.ids, user_id=user_id)
-    elif body.action == "disable":
-        count = store.batch_update_disabled(body.ids, user_id=user_id, disabled=1)
-    elif body.action == "enable":
-        count = store.batch_update_disabled(body.ids, user_id=user_id, disabled=0)
+    elif body.action in ("disable", "enable"):
+        disabled = body.action == "disable"
+        owned_ids: list[int] = []
+        shared_ids: list[int] = []
+        for memory_id in body.ids:
+            mem = store.get_visible(memory_id, user_id=user_id, shared_scopes=SHARED_SCOPES)
+            if mem is None:
+                continue
+            if mem.get("user_id") == user_id:
+                owned_ids.append(memory_id)
+            else:
+                # get_visible 已限定可见范围，非所有者能看到的只剩共享记忆。
+                shared_ids.append(memory_id)
+        count = 0
+        if owned_ids:
+            count += store.batch_update_disabled(
+                owned_ids, user_id=user_id, disabled=int(disabled)
+            )
+        for memory_id in shared_ids:
+            store.set_user_override(memory_id, user_id, disabled)
+        count += len(shared_ids)
     else:
         raise HTTPException(400, f"Unknown action: {body.action}")
     return {"ok": True, "count": count}

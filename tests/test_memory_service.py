@@ -430,9 +430,12 @@ def test_memory_service_search_preserves_null_user_rows() -> None:
 
 
 def test_memory_service_search_biz_role_across_users() -> None:
+    """共享记忆对作者本人默认开，对其他用户默认关（opt-in）——其他用户没手动
+    启用过时搜不到，启用后才搜得到，且检索请求本身不按 user_id 过滤（共享桶
+    对所有相关用户都是同一份数据，只是"是否生效"按用户各自算）。"""
     store = _store()
     owner = "solution:dev/biz_role:frontend"
-    store.add(
+    memory_id = store.add(
         type="feedback",
         content="角色共享规范",
         source_session="s1",
@@ -444,10 +447,23 @@ def test_memory_service_search_biz_role_across_users() -> None:
     )
     service = MemoryService(store=store, client=FakeMem0Client())
 
-    results = service.search_memory(query="规范", user_id="reader", scope="biz_role", owner=owner)
+    # 作者本人：默认就能搜到自己写的共享记忆。
+    author_results = service.search_memory(
+        query="规范", user_id="author", scope="biz_role", owner=owner
+    )
+    assert len(author_results) == 1
 
-    assert len(results) == 1
-    assert "user_id" not in service._client.search_calls[0]["filters"]
+    # 其他用户没手动启用过：默认搜不到（opt-in）。
+    results = service.search_memory(query="规范", user_id="reader", scope="biz_role", owner=owner)
+    assert len(results) == 0
+
+    # 手动启用后才搜得到，且检索请求本身不按 user_id 过滤。
+    store.set_user_override(memory_id, "reader", False)
+    results_after_optin = service.search_memory(
+        query="规范", user_id="reader", scope="biz_role", owner=owner
+    )
+    assert len(results_after_optin) == 1
+    assert "user_id" not in service._client.search_calls[-1]["filters"]
 
 
 def test_lexical_memory_service_writes_and_recalls_without_embedding() -> None:

@@ -21,7 +21,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .. import db
-from ..db_models import Base, MemoryRow
+from ..db_models import Base, MemoryRow, MemoryUserOverride
 from ..llm import LLMProfile, OpenAICompatLLMClient
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ _ALL_COLUMNS = (
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
-    return {
+    d = {
         "id": row[0],
         "type": row[1],
         "content": row[2],
@@ -95,6 +95,80 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         "superseded_by": row[16],
         "write_reason": row[17],
     }
+    # _all_columns_effective() 额外带的第 19 列：共享行本身（作者视角）的原始
+    # disabled，供 API 层区分"我没订阅"和"作者已经禁用了"——后者不该再让非
+    # 所有者看到一个点了也没用的启停按钮（见 #1677 review）。_ALL_COLUMNS 没
+    # 这一列时（len(row) == 18）就没有这个 key，调用方按 owner-only 场景处理。
+    if len(row) > 18:
+        d["base_disabled"] = row[18]
+    return d
+
+
+def _all_columns_effective(user_id: str | None) -> tuple[Any, Any, tuple[Any, ...]]:
+    """``_ALL_COLUMNS`` 变体：第 10 位（disabled）换成按 user_id 算出的有效值，
+    并在末尾（第 19 位）追加共享行本身（作者视角）的原始 disabled。
+
+    返回 (override_alias, effective_disabled_expr, cols)——前 18 列位置与
+    ``_ALL_COLUMNS``/``_row_to_dict`` 完全一致，调用方仍可直接喂给
+    ``_row_to_dict``；第 19 列被 ``_row_to_dict`` 识别为 ``base_disabled``。
+    """
+    override, effective_disabled = _override_alias_and_expr(user_id)
+    cols = (
+        MemoryRow.id,
+        MemoryRow.type,
+        MemoryRow.content,
+        MemoryRow.source_session,
+        MemoryRow.user_id,
+        MemoryRow.skill_name,
+        MemoryRow.created_at,
+        MemoryRow.hit_count,
+        MemoryRow.last_hit_at,
+        MemoryRow.updated_at,
+        effective_disabled,
+        MemoryRow.record_type,
+        MemoryRow.scope,
+        MemoryRow.owner,
+        MemoryRow.topic,
+        MemoryRow.mem0_id,
+        MemoryRow.superseded_by,
+        MemoryRow.write_reason,
+        MemoryRow.disabled,
+    )
+    return override, effective_disabled, cols
+
+
+def _override_alias_and_expr(user_id: str | None) -> tuple[Any, Any]:
+    """按 user_id 建一个 MemoryUserOverride 的 join 别名和"有效 disabled"表达式。
+
+    四层优先级（从高到低）：
+    1. 作者把共享记忆本身禁用了（``MemoryRow.disabled`` 为真）——这是作者
+       撤回/暂停这条团队知识的信号，任何人的个人化覆盖都不能把它救活。这也
+       跟 mem0 语义检索保持一致：作者禁用时 ``MemoryService.update_memory``
+       会删掉对应向量，如果允许别人的 override 把它标成"有效"，召回候选里
+       会出现一条没有向量的行，语义搜索永远搜不到，行为不一致（见 review）。
+    2. 走到这一步说明 ``MemoryRow.disabled`` 为假（作者没禁用）。有 override
+       就用 override.disabled——我自己明确设过（订阅/取消订阅）就以我设的
+       为准；
+    3. 没 override 但这行是"我的"（user_id 匹配，或 user_id 为空的全局记忆）
+       ——启用（作者没禁用，我就是作者，二者一致）；
+    4. 没 override 且是"别人的"共享记忆——默认当作对我禁用（opt-in）。别人
+       写的共享记忆不会不请自来地进我的召回/记忆页，我得自己点开才算"订阅"
+       了它。
+
+    user_id 为 None 时没有"谁的 override/谁的记忆"可言，直接等价于原始
+    disabled（不区分自己/别人）。
+    """
+    if user_id is None:
+        return None, MemoryRow.disabled
+    override = sa.orm.aliased(MemoryUserOverride)
+    is_mine = sa.or_(MemoryRow.user_id.is_(None), MemoryRow.user_id == user_id)
+    effective = sa.case(
+        (MemoryRow.disabled.is_(True), sa.true()),
+        (override.disabled.isnot(None), override.disabled),
+        (is_mine, sa.false()),
+        else_=sa.true(),
+    )
+    return override, effective
 
 
 def _score(hit_count: int | None, last_hit_at: str | None, created_at: str) -> float:
@@ -291,8 +365,15 @@ class MemoryStore:
         user_condition: Any,
         skill_condition: Any,
         limit: int,
+        override_user_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """取候选行后在 Python 侧算分排序（原 SQL 打分片段见 ``_score``）。"""
+        """取候选行后在 Python 侧算分排序（原 SQL 打分片段见 ``_score``）。
+
+        ``override_user_id`` 非 None 时，召回按该用户对共享记忆
+        （biz_role/skill_comment）的个人化启停覆盖过滤——我把一条共享记忆
+        对自己禁用后，它不该再被召回进我的对话，但对其他用户不受影响。
+        """
+        override, effective_disabled = _override_alias_and_expr(override_user_id)
         cols = (
             MemoryRow.id,
             MemoryRow.type,
@@ -304,12 +385,18 @@ class MemoryStore:
             MemoryRow.hit_count,
             MemoryRow.last_hit_at,
             MemoryRow.updated_at,
-            MemoryRow.disabled,
+            effective_disabled,
         )
-        rows = s.execute(
-            sa.select(*cols).where(
-                user_condition, skill_condition, MemoryRow.disabled.is_(False)
+        stmt = sa.select(*cols).select_from(MemoryRow)
+        if override is not None:
+            stmt = stmt.outerjoin(
+                override,
+                sa.and_(
+                    override.memory_id == MemoryRow.id, override.user_id == override_user_id
+                ),
             )
+        rows = s.execute(
+            stmt.where(user_condition, skill_condition, effective_disabled.is_(False))
         ).all()
         scored = [
             (
@@ -358,11 +445,18 @@ class MemoryStore:
         with self._lock, self._sessionmaker() as s:
             skill_memories: list[dict[str, Any]] = []
             if skill_name:
+                # skill_comment 是共享桶：记忆页允许任何人为自己启停别人写的技能
+                # 备注，注入这边得跟上，否则"启用"了却从没真正生效——这里放宽到
+                # 也看 skill_comment scope 的行，谁写的都可能匹配；真正"对我是否
+                # 生效"交给 effective_disabled 判断（别人写的默认对我禁用，除非
+                # 我 opt-in 过），不会变成不请自来地把所有人的技能备注都注入。
+                skill_user_condition = sa.or_(user_condition, MemoryRow.scope == "skill_comment")
                 skill_memories = self._query_with_score(
                     s,
-                    user_condition=user_condition,
+                    user_condition=skill_user_condition,
                     skill_condition=MemoryRow.skill_name == skill_name,
                     limit=limit,
+                    override_user_id=user_id,
                 )
 
             remaining = limit - len(skill_memories)
@@ -373,6 +467,7 @@ class MemoryStore:
                     user_condition=user_condition,
                     skill_condition=MemoryRow.skill_name.is_(None),
                     limit=remaining,
+                    override_user_id=user_id,
                 )
 
         return skill_memories, general_memories
@@ -501,6 +596,61 @@ class MemoryStore:
             ).first()
         return _row_to_dict(row) if row else None
 
+    def get_visible(
+        self, id: int, *, user_id: str | None, shared_scopes: Sequence[str] = ()
+    ) -> dict[str, Any] | None:
+        """Get a memory id can see: owned by user_id, global, or in shared_scopes.
+
+        比 ``get()`` 宽——``get()`` 只放行自己名下的记忆，这个方法额外放行共享
+        记忆（biz_role/skill_comment），用于"能看到就该能对它做个人化启停"的场景。
+        返回的 ``disabled`` 是按 user_id 算出的有效值（含个人化覆盖）。
+        """
+        override, _effective_disabled, cols = _all_columns_effective(user_id)
+        own = MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
+        if shared_scopes:
+            own = sa.or_(own, MemoryRow.scope.in_(tuple(shared_scopes)))
+        stmt = sa.select(*cols).select_from(MemoryRow)
+        if override is not None:
+            stmt = stmt.outerjoin(
+                override,
+                sa.and_(override.memory_id == MemoryRow.id, override.user_id == user_id),
+            )
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(stmt.where(MemoryRow.id == id, own)).first()
+        return _row_to_dict(row) if row else None
+
+    def set_user_override(self, memory_id: int, user_id: str, disabled: bool) -> None:
+        """Upsert one user's personal disable override for a shared memory.
+
+        只写 override 表，不改 MemoryRow 本身——不影响其他用户看到/召回这条
+        共享记忆。调用方需先确认 user_id 对这条记忆有可见权限（见 ``get_visible``）。
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._sessionmaker() as s:
+            existing = s.execute(
+                sa.select(MemoryUserOverride.id).where(
+                    MemoryUserOverride.memory_id == memory_id,
+                    MemoryUserOverride.user_id == user_id,
+                )
+            ).first()
+            if existing is not None:
+                s.execute(
+                    sa.update(MemoryUserOverride)
+                    .where(MemoryUserOverride.id == existing[0])
+                    .values(disabled=disabled, updated_at=now)
+                )
+            else:
+                s.execute(
+                    sa.insert(MemoryUserOverride).values(
+                        memory_id=memory_id,
+                        user_id=user_id,
+                        disabled=disabled,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            s.commit()
+
     def get_by_scope_owner(self, id: int, *, scope: str, owner: str) -> dict[str, Any] | None:
         """Get a memory by id only when it belongs to the expected shared bucket."""
         with self._lock, self._sessionmaker() as s:
@@ -626,8 +776,22 @@ class MemoryStore:
                 pass a string to match that skill. Omit (sentinel) for all.
             shared_scopes: Scopes that everyone can read regardless of who
                 wrote them (role / skill memories are shared by design).
-            status: 'active' (disabled=0), 'disabled' (disabled=1), or None (all).
+            include_all_users: 跨用户列出（不加"是不是我的/共享的"过滤）。这个
+                模式专给 MemoryManagerAgent 写入前的去重搜索用——判断"团队里
+                是不是已经有条活的规则"，看的是行本身的状态，不是 user_id 对它
+                的个人化订阅状态；因此这个模式下 status 按 ``MemoryRow.disabled``
+                原始字段过滤，忽略个人化覆盖，避免"我还没订阅"被误判成"规则
+                不存在"从而重复/冲突写入。
+            status: 'active'/'disabled'。``include_all_users=False`` 时按
+                user_id 的**有效**状态过滤——共享记忆若 user_id 对它有个人化
+                覆盖，以覆盖值为准，不是共享行本身的 disabled 字段；
+                ``include_all_users=True`` 时按原始 disabled 字段过滤（见上）。
+                status 为 None 时不过滤。
         """
+        if include_all_users:
+            override, effective_disabled, cols = None, MemoryRow.disabled, _ALL_COLUMNS
+        else:
+            override, effective_disabled, cols = _all_columns_effective(user_id)
         conditions: list[Any] = []
         if not include_all_users:
             own_rows = (
@@ -655,18 +819,24 @@ class MemoryStore:
         if keyword:
             conditions.append(MemoryRow.content.like(f"%{_escape_like(keyword)}%", escape="\\"))
         if status == "active":
-            conditions.append(MemoryRow.disabled.is_(False))
+            conditions.append(effective_disabled.is_(False))
         elif status == "disabled":
-            conditions.append(MemoryRow.disabled.is_(True))
+            conditions.append(effective_disabled.is_(True))
+
+        count_stmt = sa.select(sa.func.count()).select_from(MemoryRow)
+        data_stmt = sa.select(*cols).select_from(MemoryRow)
+        if override is not None:
+            join_on = sa.and_(
+                override.memory_id == MemoryRow.id, override.user_id == user_id
+            )
+            count_stmt = count_stmt.outerjoin(override, join_on)
+            data_stmt = data_stmt.outerjoin(override, join_on)
 
         with self._lock, self._sessionmaker() as s:
-            total = s.execute(
-                sa.select(sa.func.count()).select_from(MemoryRow).where(*conditions)
-            ).scalar_one()
+            total = s.execute(count_stmt.where(*conditions)).scalar_one()
 
             rows = s.execute(
-                sa.select(*_ALL_COLUMNS)
-                .where(*conditions)
+                data_stmt.where(*conditions)
                 .order_by(MemoryRow.created_at.desc())
                 .limit(limit)
                 .offset(offset)
@@ -682,22 +852,31 @@ class MemoryStore:
         owner: str,
         limit: int,
     ) -> list[dict[str, Any]]:
+        """按 user_id 的个人化覆盖过滤共享记忆（biz_role/skill_comment）的召回候选。
+
+        scope="user" 的个人记忆本来就按 user_id 精确匹配、互不共享，覆盖表在这
+        条路径上不生效（没有"别人的记忆"这回事）。
+        """
+        override, effective_disabled, cols = _all_columns_effective(user_id)
         conditions: list[Any] = [
             MemoryRow.record_type == "memory",
             MemoryRow.scope == scope,
             MemoryRow.owner == owner,
-            MemoryRow.disabled.is_(False),
+            effective_disabled.is_(False),
         ]
         if scope == "user":
             conditions.append(
                 MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
             )
+        stmt = sa.select(*cols).select_from(MemoryRow)
+        if override is not None:
+            stmt = stmt.outerjoin(
+                override,
+                sa.and_(override.memory_id == MemoryRow.id, override.user_id == user_id),
+            )
         with self._lock, self._sessionmaker() as s:
             rows = s.execute(
-                sa.select(*_ALL_COLUMNS)
-                .where(*conditions)
-                .order_by(MemoryRow.created_at.desc())
-                .limit(limit)
+                stmt.where(*conditions).order_by(MemoryRow.created_at.desc()).limit(limit)
             ).all()
         return [_row_to_dict(r) for r in rows]
 

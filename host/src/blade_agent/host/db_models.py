@@ -139,6 +139,30 @@ class MemoryRow(Base):
     write_reason = sa.Column(sa.Text, nullable=True)
 
 
+class MemoryUserOverride(Base):
+    """单个用户对一条共享记忆（biz_role/skill_comment）的个人化启停覆盖。
+
+    只影响 override 所属的 user_id 本人的召回与记忆页展示，不改写 MemoryRow
+    本身——共享记忆对其他用户保持原样可见/可召回。
+    """
+
+    __tablename__ = "memory_user_overrides"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "memory_id", "user_id", name="idx_memory_user_overrides_uniq"
+        ),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    memory_id = sa.Column(
+        sa.Integer, sa.ForeignKey("memories.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = sa.Column(sa.Text, nullable=False)
+    disabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # sessions/payload_log_store.py :: PayloadLogStore（请求快照 + 调用统计）
 # ---------------------------------------------------------------------------

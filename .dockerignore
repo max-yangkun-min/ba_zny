@@ -36,6 +36,7 @@ tests/
 !web/packages/agent-react/public-api.md
 !cli/internal/cmd/skill_header.md
 !builtin-skills/**/*.md
+!builtin/**/*.md
 builtin-skills/blade-cli/
 
 # Misc

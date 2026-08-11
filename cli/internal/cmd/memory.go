@@ -52,6 +52,7 @@ func newMemorySearchCmd() *cobra.Command {
 	var (
 		scope, owner, topic, skill string
 		limit                      int
+		includeDisabled            bool
 	)
 	c := &cobra.Command{
 		Use:     "search <query>",
@@ -71,6 +72,13 @@ func newMemorySearchCmd() *cobra.Command {
 			addOptional(q, "owner", owner)
 			addOptional(q, "topic", topic)
 			addOptional(q, "skill_name", skill)
+			// 默认只看启用中的：共享记忆（biz_role/skill_comment）对非写入者
+			// 默认是停用状态（对方没手动订阅），混进搜索结果又不显眼地标出来，
+			// 会被误当成正常生效的记忆采信。要看全部（含停用/未订阅）显式加
+			// --include-disabled。
+			if !includeDisabled {
+				q["status"] = "active"
+			}
 
 			var resp memoryListResp
 			if err := cli.Get("/api/memories", q, &resp); err != nil {
@@ -84,6 +92,7 @@ func newMemorySearchCmd() *cobra.Command {
 	c.Flags().StringVar(&topic, "topic", "", "主题过滤")
 	c.Flags().StringVar(&skill, "skill", "", "限定 skill_name")
 	c.Flags().IntVar(&limit, "limit", 20, "返回条数上限")
+	c.Flags().BoolVar(&includeDisabled, "include-disabled", false, "包含已停用/未订阅的共享记忆")
 	return c
 }
 
@@ -272,6 +281,12 @@ func memoryShortBlock(m memory) string {
 	}
 	if len(meta) > 0 {
 		fmt.Fprintf(&b, "   %s\n", strings.Join(meta, " "))
+	}
+	// list/search 默认不按状态过滤（审计用途），停用的记忆混在结果里如果不
+	// 标出来，会被误当成正常生效的记忆采信——尤其是共享记忆默认对非写入者
+	// 停用（opt-in），大多数搜到的"停用"其实是"我还没手动订阅"，不是失效。
+	if m.Disabled {
+		fmt.Fprintf(&b, "   ⚠ 已停用（写入者视角，或你尚未启用这条共享记忆——参考前需确认）\n")
 	}
 	return b.String()
 }

@@ -717,3 +717,130 @@ def test_list_memories_includes_shared_role_and_skill_memories(tmp_path: Path) -
     assert contents["别人写的技能备注"]["editable"] is False
     assert contents["我自己的记忆"]["editable"] is True
     assert contents["我自己的记忆"]["id"] == own_id
+
+
+class TestSharedMemoryUserOverride:
+    """共享记忆（biz_role/skill_comment）不可编辑，但任何看得到的人都能为自己
+    单独启停——只影响自己，不改写共享行本身，其他用户不受影响。
+
+    默认规则：写入者自己默认启用；其他人默认**禁用**（opt-in），得自己手动
+    开过才生效，共享记忆不会不请自来地影响别人。
+    """
+
+    def _seed_shared(self, store, *, owner_user_id: str = "u2") -> int:
+        return store.add(
+            "experience",
+            "团队共享经验",
+            "s-other",
+            user_id=owner_user_id,
+            record_type="memory",
+            scope="biz_role",
+            owner="solution:app-dev/biz_role:frontend",
+        )
+
+    def test_get_shared_memory_by_non_owner_defaults_to_disabled(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        mid = self._seed_shared(store)
+
+        resp = client.get(f"/api/memories/{mid}", headers=_auth("u1"))
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["editable"] is False
+        assert body["can_toggle"] is True
+        assert body["disabled"] is True
+
+        # 写入者本人默认启用。
+        owner_body = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
+        assert owner_body["disabled"] is False
+
+    def test_patch_shared_memory_by_non_owner_opts_in_via_override(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        mid = self._seed_shared(store)
+
+        resp = client.patch(
+            f"/api/memories/{mid}", json={"disabled": False}, headers=_auth("u1")
+        )
+        assert resp.status_code == 200
+        assert resp.json()["disabled"] is False
+
+        # 对写入者（所有者）本人和其他没手动开过的用户毫无影响。
+        owner_view = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
+        assert owner_view["disabled"] is False
+
+        other_view = client.get(f"/api/memories/{mid}", headers=_auth("u3")).json()
+        assert other_view["disabled"] is True
+
+        # 覆盖是可逆的，且仍然只影响自己。
+        resp2 = client.patch(
+            f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u1")
+        )
+        assert resp2.json()["disabled"] is True
+
+    def test_patch_private_memory_of_another_user_still_404(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        mid = store.add("feedback", "私有", "s1", user_id="u1")
+
+        resp = client.patch(
+            f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u2")
+        )
+        assert resp.status_code == 404
+
+    def test_owner_can_still_fully_edit(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        mid = self._seed_shared(store)
+
+        resp = client.patch(
+            f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u2")
+        )
+        assert resp.status_code == 200
+        assert resp.json()["editable"] is True
+        assert resp.json()["disabled"] is True
+
+    def test_can_toggle_hidden_for_non_owner_when_author_disabled(self, tmp_path: Path):
+        """作者禁用共享行本身后，个人化覆盖救不活它——非所有者不该再看到一个
+        点了也没用的启停按钮（见 #1677 review）。"""
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        mid = self._seed_shared(store)
+
+        # 作者禁用前：非所有者能看到启停按钮。
+        before = client.get(f"/api/memories/{mid}", headers=_auth("u1")).json()
+        assert before["can_toggle"] is True
+
+        # 作者禁用共享行本身。
+        client.patch(f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u2"))
+
+        after = client.get(f"/api/memories/{mid}", headers=_auth("u1")).json()
+        assert after["can_toggle"] is False
+        assert after["disabled"] is True
+
+        # 所有者自己的按钮不受影响，一直能操作。
+        owner_view = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
+        assert owner_view["can_toggle"] is True
+
+    def test_batch_enable_mix_of_owned_and_shared_opts_in(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        own_id = store.add("feedback", "我的", "s1", user_id="u1")
+        store.update(own_id, user_id="u1", disabled=1)
+        shared_id = self._seed_shared(store)
+
+        resp = client.post(
+            "/api/memories/batch",
+            json={"action": "enable", "ids": [own_id, shared_id]},
+            headers=_auth("u1"),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["count"] == 2
+
+        # 自己的记忆真的被 enable 了（所有者写路径）。
+        assert store.get(own_id, user_id="u1")["disabled"] is False
+        # 共享记忆本身没被改，只有 u1 的覆盖生效（opt-in）。
+        assert store.get(shared_id, user_id="u2")["disabled"] is False
+        assert client.get(f"/api/memories/{shared_id}", headers=_auth("u1")).json()["disabled"] is False
+        # 没手动开过的第三个用户仍是默认禁用。
+        assert client.get(f"/api/memories/{shared_id}", headers=_auth("u3")).json()["disabled"] is True
