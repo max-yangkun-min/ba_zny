@@ -76,7 +76,7 @@ class DockerContainerCreateMixin:
         try:
             workspace_resolved = docker_module.safe_resolve_dir(self._root, "workspace")
             if self._builtin_skills_source_root is None:
-                raise SandboxCreateError("仓库 builtin-skills 目录不存在")
+                raise SandboxCreateError("仓库 builtin/skills 目录不存在")
             builtin_skills_source = resolve_host_bind_path(
                 self._builtin_skills_source_root,
                 client,

@@ -16,8 +16,6 @@
 !host/**
 !server/
 !server/**
-!builtin-skills/
-!builtin-skills/**
 !cli/
 !cli/**
 cli/dist/
@@ -65,6 +63,4 @@ browserd/dist/**
 !README.md
 !mess_mode/README.md
 !cli/internal/cmd/skill_header.md
-!builtin-skills/**/*.md
 !builtin/**/*.md
-builtin-skills/blade-cli/

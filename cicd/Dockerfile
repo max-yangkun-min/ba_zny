@@ -115,7 +115,6 @@ COPY builtin ./builtin
 COPY core ./core
 COPY host ./host
 COPY server ./server
-COPY builtin-skills ./builtin-skills
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底。

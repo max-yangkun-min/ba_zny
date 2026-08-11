@@ -116,7 +116,6 @@ COPY builtin ./builtin
 COPY core ./core
 COPY host ./host
 COPY server ./server
-COPY builtin-skills ./builtin-skills
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底（见最后自校验 RUN）。
@@ -236,7 +235,6 @@ COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
-COPY --from=python-final-slim /app/builtin-skills /app/builtin-skills
 COPY --from=blade-cli-build /out/ /app/cli/dist/
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
 # 路径须能被 _docker_helpers 的父目录遍历解析到（/app/browserd/dist、/app/chrome-cli）。

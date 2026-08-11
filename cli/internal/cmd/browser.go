@@ -249,11 +249,11 @@ func browserErrorHint(code string, message string) string {
 	case "permission_denied":
 		return "文件路径不可访问或不在允许范围内；请让用户确认可上传的具体文件路径。"
 	case "native_dialog_not_supported":
-		return "browser-control 不操作系统原生文件选择框；请改用 upload --ref <file-input-ref> --path <path>。"
+		return "user-browser 不操作系统原生文件选择框；请改用 upload --ref <file-input-ref> --path <path>。"
 	case "blade_control_overlay":
-		return "该目标属于 browser-control 自身控制层，不是网页业务元素；重新 read 选择业务页面中的 ref。"
+		return "该目标属于 user-browser 自身控制层，不是网页业务元素；重新 read 选择业务页面中的 ref。"
 	case "element_obscured_by_control_ui":
-		return "目标疑似被 browser-control 控制层遮挡；重新 read 获取 fresh ref 后再点击，不要认定为用户主动停止。"
+		return "目标疑似被 user-browser 控制层遮挡；重新 read 获取 fresh ref 后再点击，不要认定为用户主动停止。"
 	case "drag_requires_coordinates":
 		return "drag 只支持坐标拖动；先 read 获取 rect/drop_before_point/drop_after_point，再使用 --from-x --from-y --to-x --to-y。"
 	}
@@ -432,7 +432,7 @@ func newBrowserScreenshotCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVarP(&outPath, "output", "o", "", "截图保存路径（默认 ./browser-screenshots/shot-<时间>.png）")
-	c.Flags().BoolVar(&includeControlUI, "include-control-ui", false, "截图中包含 browser-control 自身控制层")
+	c.Flags().BoolVar(&includeControlUI, "include-control-ui", false, "截图中包含 user-browser 自身控制层")
 	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
 }

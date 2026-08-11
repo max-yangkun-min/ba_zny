@@ -108,7 +108,7 @@ def expected_persistent_mount_sources(
         raise create_error_cls(str(exc)) from exc
 
     if provider._builtin_skills_source_root is None:
-        raise create_error_cls("仓库 builtin-skills 目录不存在")
+        raise create_error_cls("仓库 builtin/skills 目录不存在")
     try:
         builtin_skills_source = resolve_host_bind_path(
             provider._builtin_skills_source_root,

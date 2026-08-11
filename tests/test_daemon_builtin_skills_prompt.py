@@ -57,9 +57,9 @@ def _make_stub(
     if include_browser:
         stub._builtin_skills.append(
             SkillMeta(
-                skill_id="browser",
-                dir_name="browser",
-                md_path="/root/.agents/skills/browser/SKILL.md",
+                skill_id="sandbox-browser",
+                dir_name="sandbox-browser",
+                md_path="/root/.agents/skills/sandbox-browser/SKILL.md",
                 source_kind="container",
             )
         )
@@ -103,8 +103,8 @@ def test_daemon_offline_degrades_to_empty() -> None:
 
 
 def test_daemon_session_drops_browser_skill() -> None:
-    """browser（browserd 镜像 + chrome-cli）依赖 Docker 沙盒，daemon 运行时没有
-    browserd（session_browser._browserd_base 对 daemon 会话直接 404）——列出来
+    """sandbox-browser（browserd 镜像 + chrome-cli）依赖 Docker 沙盒，daemon 运行时
+    没有 browserd（session_browser._browserd_base 对 daemon 会话直接 404）——列出来
     只会让智能体把网页任务派给一个打不通的工具，daemon 会话不该看到它。"""
     stub = _make_stub(
         runtime_type="daemon", blade_home="/home/alice/.blade", include_browser=True
@@ -118,4 +118,4 @@ def test_sandbox_session_keeps_browser_skill() -> None:
         runtime_type="sandbox", blade_home=None, include_browser=True
     )
     metas = stub._prompt_builtin_skills_for_session("s1")
-    assert {m.dir_name for m in metas} == {"mcp2cli", "browser"}
+    assert {m.dir_name for m in metas} == {"mcp2cli", "sandbox-browser"}

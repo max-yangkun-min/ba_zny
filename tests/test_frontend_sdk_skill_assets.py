@@ -5,7 +5,8 @@ from blade_agent.host.solutions.manifest import load_manifest, load_role_manifes
 
 SOLUTION_ROOT = (
     Path(__file__).parents[1]
-    / "builtin-skills"
+    / "builtin"
+    / "skills"
     / "connect-blade-agent-frontend"
     / "assets"
     / "resume-assistant-solution"
@@ -119,7 +120,7 @@ def test_release_requires_explicit_full_tag_confirmation() -> None:
 
 
 def test_frontend_skill_uses_the_public_file_count_api() -> None:
-    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     docs = "\n".join(
         path.read_text(encoding="utf-8") for path in skill_root.rglob("*.md")
     )
@@ -128,7 +129,7 @@ def test_frontend_skill_uses_the_public_file_count_api() -> None:
 
 
 def test_frontend_skill_routes_ai_intents_to_app_context_and_business_cli() -> None:
-    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     operations = (skill_root / "references" / "operations.md").read_text(
         encoding="utf-8"
@@ -145,7 +146,7 @@ def test_frontend_skill_routes_ai_intents_to_app_context_and_business_cli() -> N
 
 def test_frontend_skill_keeps_framework_start_paths_retryable() -> None:
     references = (
-        REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend" / "references"
+        REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend" / "references"
     )
     vue = (references / "vue.md").read_text(encoding="utf-8")
     react = (references / "react.md").read_text(encoding="utf-8")
@@ -156,7 +157,7 @@ def test_frontend_skill_keeps_framework_start_paths_retryable() -> None:
 
 
 def test_frontend_skill_requires_sandbox_login_authorization_automation() -> None:
-    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     operations = (skill_root / "references" / "operations.md").read_text(
         encoding="utf-8"
@@ -174,7 +175,7 @@ def test_frontend_skill_requires_sandbox_login_authorization_automation() -> Non
 
 
 def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url() -> None:
-    skill_root = REPO_ROOT / "builtin-skills" / "connect-blade-agent-frontend"
+    skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     operations = (skill_root / "references" / "operations.md").read_text(
         encoding="utf-8"

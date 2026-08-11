@@ -446,17 +446,17 @@ async def test_builtin_skills_resolver_filters_per_session() -> None:
     """builtin_skills_resolver 存在时必须覆盖构造时的静态 builtin_skills 列表。
 
     这是 Engine._builtin_skills_for_session 过滤 daemon 会话不该看到的
-    browser 技能这条链路的另一端——只在提示词展示层过滤（
+    sandbox-browser 技能这条链路的另一端——只在提示词展示层过滤（
     _prompt_builtin_skills_for_session）不够，search/UseSkill 这些直接读
     self._builtin_skills 的入口如果不跟着走 resolver，daemon 会话还是能
     通过它们绕过去拿到、加载这个技能。
     """
     builtin = SkillMeta(
-        skill_id="browser",
-        display_name="browser",
-        dir_name="browser",
+        skill_id="sandbox-browser",
+        display_name="sandbox-browser",
+        dir_name="sandbox-browser",
         description="沙盒内置浏览器",
-        md_path="/builtin/browser/SKILL.md",
+        md_path="/builtin/sandbox-browser/SKILL.md",
     )
 
     def resolver(session_id: str) -> list[SkillMeta]:
@@ -471,8 +471,8 @@ async def test_builtin_skills_resolver_filters_per_session() -> None:
         builtin_skills_resolver=resolver,
     )
 
-    assert service.search("sandbox-session", "browser")["results"]
-    assert service.search("daemon-session", "browser")["results"] == []
+    assert service.search("sandbox-session", "sandbox-browser")["results"]
+    assert service.search("daemon-session", "sandbox-browser")["results"] == []
 
 
 @pytest.mark.asyncio

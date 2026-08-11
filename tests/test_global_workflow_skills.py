@@ -14,8 +14,8 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
     assert set(by_id) == {
-        "browser",
-        "browser-control",
+        "sandbox-browser",
+        "user-browser",
         "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
@@ -25,11 +25,11 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
         "资源调度入口",
     }
 
-    assert builtin_skills_root() == Path("builtin-skills").resolve()
+    assert builtin_skills_root() == Path("builtin/skills").resolve()
 
     for skill_id in (
-        "browser",
-        "browser-control",
+        "sandbox-browser",
+        "user-browser",
         "connect-blade-agent-frontend",
         "develop-skill",
         "develop-solution",
@@ -55,10 +55,10 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
 
 def test_browser_skill_reference_points_to_discoverable_skill() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
-    browser = Path("builtin-skills/browser/SKILL.md").read_text(encoding="utf-8")
+    browser = Path("builtin/skills/sandbox-browser/SKILL.md").read_text(encoding="utf-8")
 
-    assert "browser-control skill" in browser
-    assert "browser-control" in by_id
+    assert "user-browser skill" in browser
+    assert "user-browser" in by_id
 
 
 def test_gis_skill_always_hides_leaflet_attribution() -> None:

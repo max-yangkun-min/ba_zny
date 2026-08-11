@@ -1,6 +1,6 @@
 ---
 blade_builtin: true
-name: browser
+name: sandbox-browser
 description: >
   沙盒内置浏览器——**所有网页任务的默认工具**：上网搜索、打开网站、浏览/操作
   公开网页，以及测试自己开发的 web 服务。通过 `chrome` 命令打开页面、点击、
@@ -8,7 +8,7 @@ description: >
   当用户要求"搜一下/打开某网站/在网上查、点、填"，或你写完 web 应用需要验证
   它真的能跑，或任务要求"打开看看/点一下试试/截个图"时，先读本 skill，然后在
   bash 里调用 `chrome ...`。仅当任务明确需要**用户本人的登录态/用户电脑上的
-  浏览器**时才改用 `blade browser`（见 browser-control skill）。
+  浏览器**时才改用 `blade browser`（见 user-browser skill）。
 ---
 
 # 沙盒浏览器（chrome）——网页任务的默认工具
@@ -23,7 +23,7 @@ description: >
 
 ## 与 blade browser 的分工（别用错）
 
-| | `chrome`（本 skill，**默认**） | `blade browser`（browser-control skill） |
+| | `chrome`（本 skill，**默认**） | `blade browser`（user-browser skill） |
 |---|---|---|
 | 操作对象 | 沙盒内置浏览器 | 用户电脑上的真实浏览器 |
 | 登录态 | 沙盒自己的（按用户持久化） | 用户本人的 cookie/登录态 |

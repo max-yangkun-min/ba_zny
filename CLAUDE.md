@@ -69,7 +69,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
-- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `browser-control`（23236）仍然超标。
+- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `user-browser`（23236）仍然超标。
 - **`GET /api/version` 不能动，也不能挪到鉴权后面**。`connect-blade-agent-frontend` 技能要求智能体先读它的 `version`，再按这个号装 `@blade-hq/agent-client` 并在 `package.json` 里钉死（NPM 的 `latest` 常落后于 Server）。改字段名、下线接口或加上鉴权，智能体都不会报错，只会装错版本，等接入方跑起来才暴露。它在鉴权白名单里，保持公开可读。
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。
 - **调 blade-agent 后端 API 必须走 `BladeClient`**（`@blade-hq/agent-client`），它会带 bearer token。`apps/web` 里用 `@/agent` 导出的 `apiFetch` / `apiFetchText` / `apiFetchResponse`——它们只是 `BladeClient` 的薄封装，带 token 的是 `BladeClient` 而不是这层封装。原生 `fetch` 只靠浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，返回 403/404，线上曾因此导致项目创建、导出、删除接连失败。例外只有两类：`packages/agent-client` 自身（它就是那个客户端的实现），以及非 blade-agent 的外部请求（如 `probePort`）。

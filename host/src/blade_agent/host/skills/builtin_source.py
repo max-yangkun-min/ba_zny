@@ -8,14 +8,14 @@ from pathlib import Path
 from .frontmatter import extract_skill_attrs_from_content, parse_frontmatter
 from .registry import SkillMeta
 
-_SKILL_PARENT_PARTS = ("builtin-skills",)
+_SKILL_PARENT_PARTS = ("builtin", "skills")
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 _REQUIRES_CONFIG_KEY = "blade_requires_config"
 GLOBAL_SKILLS_DIR = "/root/.agents/skills"
 
 
 def builtin_skills_root() -> Path | None:
-    """Walk upward to find the repository-level ``builtin-skills`` directory."""
+    """Walk upward to find the repository-level ``builtin/skills`` directory."""
     current = Path(__file__).resolve().parent
     while current != current.parent:
         candidate = current.joinpath(*_SKILL_PARENT_PARTS)

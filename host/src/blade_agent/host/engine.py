@@ -508,13 +508,13 @@ class Engine(
         （SkillUseService 的 builtin_skills_resolver）共用这份过滤结果，避免
         "改了提示词入口漏了 UseSkill/search 入口"——daemon 运行时没有 browserd
         （session_browser._browserd_base 对 daemon 会话直接 404），过滤掉
-        browser（browser-control 不依赖 browserd，不受影响）不能只在提示词层
-        做，否则 daemon 会话还是能通过 UseSkill/search 拿到它。
+        sandbox-browser（user-browser 不依赖 browserd，不受影响）不能只在
+        提示词层做，否则 daemon 会话还是能通过 UseSkill/search 拿到它。
         """
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and binding.runtime_type == "daemon":
-            return [meta for meta in self._builtin_skills if meta.dir_name != "browser"]
+            return [meta for meta in self._builtin_skills if meta.dir_name != "sandbox-browser"]
         return list(self._builtin_skills)
 
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:

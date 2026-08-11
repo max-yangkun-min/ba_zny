@@ -1,6 +1,6 @@
 ---
 blade_builtin: true
-name: browser-control
+name: user-browser
 description: >
   控制用户浏览器页面的操作手册：通过 `blade browser` 命令操作用户浏览器中
   绑定到当前会话的网页（打开、读取、点击、输入、滚动、截图）。
@@ -10,7 +10,7 @@ description: >
   然后在 bash 里调用 `blade browser ...`。前提：用户安装并连接了 Blade 浏览器插件。
 ---
 
-# 浏览器控制（blade browser）
+# 浏览器插件（blade browser）
 
 通过用户安装的 Blade 浏览器插件，控制用户浏览器中**绑定到当前会话**的页面。
 操作发生在用户自己的浏览器里，带用户登录态——适合操作用户已登录的网站。
