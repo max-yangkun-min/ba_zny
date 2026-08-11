@@ -1,5 +1,6 @@
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "@/components/layout/CenterPanel"
+import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
@@ -31,6 +32,7 @@ import {
   useChatStore,
   useUiStore,
   useConnectionStore,
+  useRuntimeFeaturesStore,
   useSessionStore,
   type MessageContent,
   resolveTextPreviewType,
@@ -1744,6 +1746,7 @@ function SessionPreview({
   const patchSession = useSessionStore((s) => s.patchSession)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const currentUserId = useAuthStore((s) => s.user?.id)
+  const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
   const sessionId = session.session_id
   // 只读判定按「归属」而非会话类型：只有不是本人拥有的会话才只读。多人协作里
   // 自己的任务会话（agent_board_task）也是自己的，应可编辑，不能再一律按类型置为 viewer。
@@ -1936,6 +1939,11 @@ function SessionPreview({
           />
         )}
       </div>
+      <SessionActionDialogs
+        sessionId={sessionId}
+        isOwner={isOwnedByMe}
+        publicSharingEnabled={publicSharingEnabled}
+      />
     </div>
   )
 }
