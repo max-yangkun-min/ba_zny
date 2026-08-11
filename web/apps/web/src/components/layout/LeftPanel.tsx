@@ -88,7 +88,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
 
       {showSessionHeader && historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">
-          <SessionDetail session={activeSession} />
+          <SessionDetail sessionId={activeSession.id} />
         </div>
       )}
       {showSessionHeader ? (

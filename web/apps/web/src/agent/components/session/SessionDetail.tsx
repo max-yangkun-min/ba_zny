@@ -1,6 +1,5 @@
 import * as sessionsApi from "../../api/sessions"
 import { cn } from "../../lib/utils"
-import type { SessionInfo } from "../../schemas/session"
 import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import * as Tooltip from "@radix-ui/react-tooltip"
@@ -76,23 +75,30 @@ export function SessionDetailTrigger({
   )
 }
 
-export function SessionDetail({ session }: { session: SessionInfo }) {
+export function SessionDetail({
+  sessionId,
+  onCheckout,
+}: {
+  sessionId: string
+  /** Fired after a node was restored, so a popover host can close itself. */
+  onCheckout?: () => void
+}) {
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null)
-  const isStreaming = useChatStore((state) => state.isStreaming[session.id] ?? false)
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const reloadSessionHistory = useSessionStore((state) => state.reloadSessionHistory)
   const queryClient = useQueryClient()
   const { data: tree } = useQuery({
-    queryKey: ["checkpoints", session.id],
-    queryFn: ({ signal }) => sessionsApi.getSessionCheckpoints(session.id, { signal }),
+    queryKey: ["checkpoints", sessionId],
+    queryFn: ({ signal }) => sessionsApi.getSessionCheckpoints(sessionId, { signal }),
   })
   const prevStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming) {
-      void queryClient.invalidateQueries({ queryKey: ["checkpoints", session.id] })
+      void queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
     }
     prevStreamingRef.current = isStreaming
-  }, [isStreaming, queryClient, session.id])
+  }, [isStreaming, queryClient, sessionId])
 
   const hasHistory = (tree?.nodes.length ?? 0) > 0
   const layout = useMemo(() => buildLayoutNodes(tree), [tree])
@@ -112,15 +118,16 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
     setPendingNodeId(node.id)
 
     try {
-      const result = await sessionsApi.checkoutSession(session.id, node.id, position)
+      const result = await sessionsApi.checkoutSession(sessionId, node.id, position)
       if (result.position === "before" && result.content.trim()) {
-        setRewindDraft(session.id, result.content)
+        setRewindDraft(sessionId, result.content)
       } else {
         // turn_end: clear input by setting empty string (null = no-op in ChatInput)
-        setRewindDraft(session.id, "")
+        setRewindDraft(sessionId, "")
       }
-      reloadSessionHistory(session.id)
-      await queryClient.invalidateQueries({ queryKey: ["checkpoints", session.id] })
+      reloadSessionHistory(sessionId)
+      await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
+      onCheckout?.()
     } finally {
       setPendingNodeId(null)
     }
@@ -284,7 +291,9 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
                             side="right"
                             sideOffset={8}
                             className={cn(
-                              "rounded-md border border-border bg-popover px-2 py-1 text-xs text-foreground shadow-md",
+                              // z-[60]：这张图会被放进回溯弹层（z-50 且背景不透明），
+                              // 消息预览不抬到弹层之上就会被它的背景吃掉。
+                              "z-[60] rounded-md border border-border bg-popover px-2 py-1 text-xs text-foreground shadow-md",
                               !node.isVirtual && node.isCurrent && "font-semibold",
                             )}
                           >

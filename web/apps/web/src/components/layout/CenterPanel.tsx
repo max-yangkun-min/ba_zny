@@ -8,8 +8,9 @@ import {
 import { ChatView } from "@/agent/components/chat"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 
 interface CenterPanelProps {
@@ -57,6 +58,20 @@ export function CenterPanel({
   )
   const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
 
+  // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
+  // 状态里记住是哪个会话打开的，切换会话时弹层自然消失，不用副作用去关。
+  const [rewind, setRewind] = useState<{ sessionId: string; anchorRect: DOMRect | null } | null>(
+    null,
+  )
+  // 技能编辑器的回溯语义不一样（可以连技能文件一起恢复，时间线不分叉），要按会话
+  // 认，不能只看调用方有没有传 onDoubleEscape——它的 embed 布局就没有传，光看
+  // handler 会把通用回溯装到技能编辑器会话上，把旧对话配上新文件。
+  const isSkillEditorSession =
+    activeSession?.solution_id === "skill_editor"
+    || activeSession?.template_id === "skill_editor"
+  const canRewind =
+    !onDoubleEscape && !isSkillEditorSession && activeSession?.viewer_role !== "viewer"
+
   if (!activeSessionId) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4">
@@ -103,7 +118,12 @@ export function CenterPanel({
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
         inputLabel={chatInputLabel}
-        onDoubleEscape={onDoubleEscape}
+        onDoubleEscape={
+          onDoubleEscape
+          ?? (canRewind
+            ? (anchorRect) => setRewind({ sessionId: activeSessionId, anchorRect })
+            : undefined)
+        }
         composerHint={composerHint}
         composerBanner={composerBanner}
         scrollToStartKey={scrollToStartKey}
@@ -139,6 +159,13 @@ export function CenterPanel({
           )
         }}
       />
+      {rewind?.sessionId === activeSessionId ? (
+        <SessionRewindPopover
+          sessionId={rewind.sessionId}
+          anchorRect={rewind.anchorRect}
+          onClose={() => setRewind(null)}
+        />
+      ) : null}
     </div>
   )
 }

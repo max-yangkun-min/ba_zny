@@ -184,10 +184,11 @@ interface Props {
   inputLabel?: string
   placeholderText?: string
   /**
-   * Opt-in: invoked when the user presses Escape twice quickly on the composer.
-   * Undefined for all consumers except the skill editor's rewind gesture, so
-   * the shared composer behaves identically to today when not provided. The
-   * composer's bounding rect is passed so the caller can anchor a popover.
+   * Opt-in: invoked when the user presses Escape twice quickly on the composer,
+   * and by the "回到之前的某一步" item in the composer menu. Undefined for
+   * consumers that do not offer rewind, so the shared composer behaves as
+   * before. The composer's bounding rect is passed so the caller can anchor a
+   * popover.
    */
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   /** Opt-in faint hint shown over the empty composer (e.g. the Esc-Esc tip). */
@@ -1540,7 +1541,7 @@ export function ChatInput({
             return true
           }
 
-          // Opt-in skill-editor rewind gesture: two quick Escapes on the
+          // Opt-in rewind gesture: two quick Escapes on the
           // composer. Reached only after the mention-menu early-returns above,
           // so the first Esc still closes an open "/" or "@" menu. No-op (and
           // identical to today) when onDoubleEscape is not provided.
