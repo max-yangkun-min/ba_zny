@@ -1,9 +1,13 @@
 import {
+  REPLAY_SPEED_OPTIONS,
   sessionsApi,
+  startReplaySessionOnce,
   trackEvent,
   copyToClipboard,
 } from "@/agent"
-import { Check, Copy, Loader2, Rocket, Star } from "lucide-react"
+import type { ReplaySpeed } from "@blade-hq/agent-client"
+import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
+import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { createSkillExtractionSession } from "./session-action-requests"
@@ -291,6 +295,156 @@ function GenerateAppDialog({
   )
 }
 
+/**
+ * 回放这个对话。
+ *
+ * 回放是小众功能，入口收在输入框的加号菜单里；点开才在这里选倍速。
+ * 它会派生一个新会话，源会话原样不动。
+ */
+function ReplaySessionDialog({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string
+  onClose: () => void
+}) {
+  const [speed, setSpeed] = useState<ReplaySpeed>(DEFAULT_REPLAY_SPEED)
+  const [starting, setStarting] = useState(false)
+  const [linkCopied, setLinkCopied] = useState(false)
+  const [preview, setPreview] = useState<{ supported: boolean; reason: string | null } | null>(
+    null,
+  )
+
+  useEffect(() => {
+    let alive = true
+    sessionsApi
+      .getReplayPreview(sessionId)
+      .then((result) => {
+        if (alive) setPreview({ supported: result.supported, reason: result.reason ?? null })
+      })
+      .catch(() => {
+        // 查不到就放行，让真正创建那步把关
+        if (alive) setPreview({ supported: true, reason: null })
+      })
+    return () => {
+      alive = false
+    }
+  }, [sessionId])
+
+  const blocked = preview?.supported === false
+
+  const handleStart = async () => {
+    setStarting(true)
+    try {
+      const replaySessionId = await startReplaySessionOnce(sessionId, speed)
+      if (!replaySessionId) return
+      onClose()
+      // 带方案的会话进 /chat 会被 ChatRouteBridge 自动转到 /sol/.../sess/...
+      window.location.href = `/chat/${replaySessionId}`
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "开启回放对话失败")
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const handleCopyLink = async () => {
+    const url = new URL(`/sess/${sessionId}/replay/new`, window.location.origin)
+    url.searchParams.set("speed", String(speed))
+    if (!(await copyToClipboard(url.toString()))) return
+    setLinkCopied(true)
+    window.setTimeout(() => setLinkCopied(false), 2000)
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">回放这个对话</h3>
+          <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            新开一个对话，把这次的过程原样重现一遍——用的是当时已经生成好的内容，
+            不会重新生成，所以每次结果都一样。适合演示和彩排。原对话不受影响。
+          </p>
+        </div>
+
+        <div className="space-y-4 px-5 py-4">
+          {blocked ? (
+            <p className="rounded-md bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-xs leading-5 text-[hsl(var(--swf-danger))]">
+              {preview?.reason || "这个对话不能回放"}
+            </p>
+          ) : (
+            <>
+              <div>
+                <div className="mb-2 text-sm font-medium text-[hsl(var(--foreground))]">
+                  播放速度
+                </div>
+                <div className="grid grid-cols-3 gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-0.5">
+                  {REPLAY_SPEED_OPTIONS.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      onClick={() => setSpeed(option)}
+                      aria-pressed={speed === option}
+                      className={`h-7 rounded text-xs font-medium transition-colors ${
+                        speed === option
+                          ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                          : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                      }`}
+                    >
+                      {option}x
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+                  进去之后照着原对话的问题问，就会逐句重现当时的回答；速度随时能改。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyLink()}
+                className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+              >
+                {linkCopied ? <Check size={13} /> : <Link2 size={13} />}
+                {linkCopied ? "已复制" : "复制链接，打开即按这个速度回放"}
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={starting}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleStart()}
+            disabled={starting || blocked || preview === null}
+            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {starting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+            {starting ? "创建中..." : "开始回放"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PublicShareDialog({
   sessionId,
   onClose,
@@ -438,6 +592,7 @@ export function SessionActionDialogs({
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)
+  const [showReplayDialog, setShowReplayDialog] = useState(false)
 
   const handleDownloadSession = useCallback(async () => {
     if (!sessionId) return
@@ -463,6 +618,8 @@ export function SessionActionDialogs({
         setShowGenerateApp(true)
       } else if (detail.commandId === "share_session" && publicSharingEnabled) {
         setShowShareDialog(true)
+      } else if (detail.commandId === "replay_session") {
+        setShowReplayDialog(true)
       }
     }
 
@@ -488,6 +645,12 @@ export function SessionActionDialogs({
         <PublicShareDialog
           sessionId={sessionId}
           onClose={() => setShowShareDialog(false)}
+        />
+      )}
+      {showReplayDialog && sessionId && (
+        <ReplaySessionDialog
+          sessionId={sessionId}
+          onClose={() => setShowReplayDialog(false)}
         />
       )}
     </>

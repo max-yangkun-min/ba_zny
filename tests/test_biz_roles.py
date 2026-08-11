@@ -147,6 +147,10 @@ def test_replay_session_preserves_source_biz_role_and_solution_snapshot(
         def __init__(self) -> None:
             self.replay_updates: list[tuple[str, dict[str, object]]] = []
             self.setup_snapshot: dict[str, object] | None = None
+            # 回放源必须是已结束的会话，validate_replay_source 会查这个状态
+            self.index = SimpleNamespace(
+                get=lambda _sid: SimpleNamespace(status=SimpleNamespace(value="completed"))
+            )
 
         def history_store(self, session_id: str):
             return _HistoryStore()
@@ -240,6 +244,12 @@ def test_replay_builtin_solution_preserves_source_skill_snapshot(
             return []
 
     class _SessionManager:
+        def __init__(self) -> None:
+            # 回放源必须是已结束的会话，validate_replay_source 会查这个状态
+            self.index = SimpleNamespace(
+                get=lambda _sid: SimpleNamespace(status=SimpleNamespace(value="completed"))
+            )
+
         def history_store(self, session_id: str):
             return _HistoryStore()
 

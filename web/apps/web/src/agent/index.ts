@@ -124,6 +124,11 @@ export { useCheckSolutionFile } from "./hooks/use-check-solution-file"
 export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
 export { useInputHistory } from "./hooks/use-input-history"
 export {
+  useSessionReplay,
+  startReplaySessionOnce,
+  REPLAY_SPEED_OPTIONS,
+} from "./hooks/use-session-replay"
+export {
   useModelConfig,
   usePreferredModel,
   useReasoningLevelPreference,

@@ -1,6 +1,7 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { useConfigStore } from "@/stores/config-store"
 import { sessionsApi, useAuthStore } from "@/agent"
+import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
@@ -403,7 +404,7 @@ function getReplaySpeedFromSearch(searchString: string): ReplaySpeed {
   if (speed === "1" || speed === "2" || speed === "5") {
     return Number(speed) as ReplaySpeed
   }
-  return 1
+  return DEFAULT_REPLAY_SPEED
 }
 
 function NotFoundPage() {

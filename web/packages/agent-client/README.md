@@ -139,6 +139,73 @@ await client.sessions.deleteSession(id)
 await client.sessions.getSessionTurns(id)             // 历史消息（投影格式，与实时流同构）
 ```
 
+### 会话回放（演示 / 彩排）
+
+拿一个已经聊完的会话当素材，重现当时的回复和工具调用，**完全不调用模型**。
+用来做演示和彩排：离线可跑、不花钱、不会临场翻车。
+
+**它不是把现有会话切成回放模式，而是派生一个新会话**，源会话原样不动：
+
+```ts
+// 1. 能不能拿它当素材（有并行子智能体、运行快照不完整的不行）
+const { supported, reason } = await client.sessions.getReplayPreview(sourceId)
+if (!supported) return show(reason)   // reason 可直接展示给用户
+
+// 2. 派生回放会话——这一步才是"进入回放"，返回的是一个全新的 session_id
+const { session_id: replayId } = await client.sessions.startReplaySession(sourceId)
+const fast = await client.sessions.startReplaySession(sourceId, 2)  // 或显式 1 | 2 | 5
+
+// 3. 连上它，一出生就带着 replay 状态
+const session = await client.sessions.connect(replayId)
+session.getState().replay
+// → { isReplay: true, speed: 5, sourceSessionId: sourceId }
+```
+
+不传倍速时用 `DEFAULT_REPLAY_SPEED`；所有创建入口都该用它，免得同一个源对话
+从不同入口开出来速度不一样。
+
+**连上之后不会自动播——它跟用户对台词**（下面的 `session` 都是第 3 步连上的**回放会话**）：
+
+```ts
+// 源会话当初第一句问的是"帮我查下当前目录"
+await session.send("帮我查下当前目录")   // 对得上：按倍速重现当时的回复和工具调用
+await session.send("今天天气怎么样")     // 对不上：抛 replayMismatch 等你决定（见下）
+```
+
+**回放中的状态和动作**都挂在会话上，和 `send()` 同级：
+
+```ts
+session.getState().replay      // { isReplay, speed, sourceSessionId } | null（不是回放会话）
+session.getState().viewerRole  // "viewer" 表示只读，改不动回放
+await session.setReplaySpeed(2)
+await session.exitReplay()     // 退出回放，之后的对话真的运行
+```
+
+改回放是 owner 专属（服务端 `PATCH` 走 owner 校验），只读身份下这两个动作是 no-op。
+
+`replay` 是 `SessionState` 的一部分，跟着快照订阅走——Vue 直接接 `shallowRef` 即可，
+不用自己拉状态：
+
+```ts
+const state = shallowRef(session.getState())   // session = connect(replayId) 的返回值
+session.subscribe(() => (state.value = session.getState()))
+// 模板里 state.value.replay?.isReplay / state.value.replay?.speed
+```
+
+连接会话时会一并拉好初始回放状态，所以第一帧就知道自己在不在回放。
+
+**输入冲突**：用户说的话和录制内容对不上时，服务端会推 `replayMismatch`，必须在事件里给出决定：
+
+```ts
+session.on("replayMismatch", ({ expectedMessage, actualMessage, respond }) => {
+  respond("keep_replay")      // 按录制内容继续
+  // respond("continue_replay")  // 从这里开始真的运行
+})
+```
+
+`replayMismatch` **只交给最先注册的处理器**；一个都没注册时默认 `continue_replay`
+（静默转为真实运行）。React 应用可直接用 `@blade-hq/agent-react` 的 `useReplay()`。
+
 ### 工作区文件
 
 ```ts
@@ -182,6 +249,8 @@ chat.getState()
 //   mode,            "planning" | "executing" | null
 //   connection,      连接状态："connected" | "connecting" | "reconnecting" | "disconnected"
 //   errorMessage,    最近一次运行错误
+//   replay,          回放状态：{ isReplay, speed, sourceSessionId } | null
+//   viewerRole,      "owner" | "viewer" | null（只读身份改不动会话）
 //   turns, askAnswers, agentLoops, activeCompaction   进阶字段
 // }
 
@@ -420,6 +489,7 @@ transformSlashCommand(skillId, prompt, { local: false, installed: false })
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **模型目录**：`ModelsResource`、`ModelCatalog`、`ModelOption`
 - **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`ImportSessionOptions`、`AppCliDefinition`、`AppCliAttachment`、`AttachAppOptions`、`PaginatedSessionsResult`、`SessionHistory`、`SessionContextStats`、`ShareLinkResult`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`SessionProfile`、`SessionDetail`、`SessionInfo`、`SessionStatus`、`SessionPortMapping`、`ModeId`、`TemplateId`、`PrimarySkillSnapshot`、`PrimarySkillParallelMode`
+- **会话回放**：`ReplayState`、`ReplaySpeed`、`ReplayPreview`、`ReplaySnapshot`、`toReplaySnapshot`、`DEFAULT_REPLAY_SPEED`
 - **会话状态机**：`SessionHub`、`SessionState`、`SendOptions`、`ConnectionStatus`、`AskUserAnswerData`、`AgentLoopInfo`、`ActiveCompactionState`、`createInitialSessionState`、`AgentSessionEventName`
 - **页面协作**：`EmbeddedChat`、`EmbeddedChatOptions`、`CommandHandler`、`CommandEnvelope`、`InboundAction`、`InboundEnvelope`、`isCommandEnvelope`、`isInboundEnvelope`
 - **消息与投影协议**：`MessageContent`、`MessageContentPart`、`TextContentPart`、`ImageUrlContentPart`、`FileContentPart`、`ToolCallInfo`、`ToolBridgeContent`、`CompactionInfo`、`MemoryRefInfo`、`ArchivedFileInfo`、`ArchivedToolCallInfo`、`TurnProjection`、`ContentBlock`、`PatchEnvelope`、`MemoryRef`、`buildMessageContent`、`normalizeMessageContent`、`isHiddenInternalMessage`、`transformSlashCommand`、`SkillMentionAvailability`、`extractTextAttachments`、`ParsedTextAttachment`、`ParsedTextContext`

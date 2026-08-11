@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 146 个公开声明。
+共 159 个公开声明。
 
 ## `ActiveCompactionState` (interface)
 
@@ -63,6 +63,7 @@ compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
 dispose: () => void
 downloadFile: (filePath: string, downloadName?: string) => Promise<void>
+exitReplay: () => Promise<void>
 getState: () => SessionState
 insertText: (text: string) => void
 isDisposed: boolean
@@ -72,6 +73,7 @@ on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionE
 onCommand: (action: string, handler: CommandHandler) => () => void
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sessionId: string
+setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: () => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void
 ```
@@ -463,6 +465,12 @@ createSocket: (options: CreateSocketOptions) => TypedSocket
 baseUrl: string
 path: string | undefined
 token: string | (() => string | null | undefined) | undefined
+```
+
+## `DEFAULT_REPLAY_SPEED` (const)
+
+```ts
+DEFAULT_REPLAY_SPEED: ReplaySpeed
 ```
 
 ## `EmbeddedChat` (interface)
@@ -892,6 +900,78 @@ payload: Record<string, unknown>
 type: string
 ```
 
+## `ReplayBar` (function)
+
+```ts
+ReplayBar: ({ isReplay, speed, onSpeedChange, onExit, canControl, className, }: ReplayBarProps) => JSX.Element | null
+```
+
+## `ReplayBarProps` (interface)
+
+```ts
+canControl: boolean | undefined
+className: string | undefined
+isReplay: boolean
+onExit: () => void
+onSpeedChange: (speed: ReplaySpeed) => void
+speed: ReplaySpeed
+```
+
+## `ReplayMismatch` (interface)
+
+```ts
+actualMessage: string
+expectedMessage: string
+resolve: (decision: "keep_replay" | "continue_replay") => void
+```
+
+## `ReplayMismatchPrompt` (function)
+
+```ts
+ReplayMismatchPrompt: ({ mismatch, className }: ReplayMismatchPromptProps) => JSX.Element | null
+```
+
+## `ReplayMismatchPromptProps` (interface)
+
+```ts
+className: string | undefined
+mismatch: ReplayMismatch | null
+```
+
+## `ReplayPreview` (interface)
+
+```ts
+intent: string | null | undefined
+reason: string | null | undefined
+session_id: string
+supported: boolean
+```
+
+## `ReplaySnapshot` (interface)
+
+```ts
+isReplay: boolean
+sourceSessionId: string | null
+speed: ReplaySpeed
+```
+
+## `ReplaySpeed` (type)
+
+```ts
+export type ReplaySpeed = 1 | 2 | 5
+```
+
+## `ReplayState` (interface)
+
+```ts
+autonomous_reason: string | null | undefined
+ended_at: string | null | undefined
+next_source_entry_id: string | null | undefined
+source_session_id: string | undefined
+speed: ReplaySpeed | undefined
+status: "replay" | "autonomous" | undefined
+```
+
 ## `RunOptions` (interface)
 
 ```ts
@@ -1128,6 +1208,7 @@ downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Pr
 exportSession: (sessionId: string) => Promise<void>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>
 getDownloadDirUrl: (sessionId: string, dirPath: string) => string
+getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
@@ -1149,12 +1230,12 @@ revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
-startReplaySession: (sourceSessionId: string, speed?: 1 | 2 | 5) => Promise<{ session_id: string; }>
+startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>
 switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string; leaf_id: string; }>
 tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?: string; add_generation_prompt?: boolean; enable_thinking?: boolean | null; tools?: Array<Record<string, unknown>>; }) => Promise<TokenizeResult>
 tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
-updateReplaySession: (sessionId: string, payload: { speed?: 1 | 2 | 5; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
+updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
 updateSession: (sessionId: string, payload: { intent?: string; }) => Promise<SessionDetail>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
@@ -1173,9 +1254,11 @@ errorMessage: string | null
 isStreaming: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null
+replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
 turns: TurnProjection[]
+viewerRole: "owner" | "viewer" | null
 ```
 
 ## `SessionStatus` (type)
@@ -1357,6 +1440,12 @@ status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefin
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
 ```
 
+## `toReplaySnapshot` (function)
+
+```ts
+toReplaySnapshot: (raw: ReplayState | null | undefined) => ReplaySnapshot | null
+```
+
 ## `transformSlashCommand` (function)
 
 ```ts
@@ -1464,6 +1553,28 @@ messages: ChatMessage[]
 reset: () => void
 send: (text: string) => Promise<boolean>
 stop: () => void
+```
+
+## `useReplay` (function)
+
+```ts
+useReplay: (session: AgentSession | null) => UseReplayResult
+```
+
+## `UseReplayResult` (interface)
+
+```ts
+canControl: boolean
+canReplay: boolean
+error: Error | null
+exitToAutonomous: () => Promise<void>
+isReplay: boolean
+isStarting: boolean
+mismatch: ReplayMismatch | null
+setSpeed: (speed: ReplaySpeed) => Promise<void>
+speed: ReplaySpeed
+startReplay: (speed?: ReplaySpeed) => Promise<string>
+unsupportedReason: string | null
 ```
 
 ## `UserInfo` (interface)

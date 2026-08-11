@@ -341,6 +341,35 @@ class SessionIndex:
             )
             s.commit()
 
+    def merge_replay_state(
+        self,
+        session_id: str,
+        merge: Callable[[dict[str, object]], dict[str, object] | None],
+    ) -> dict[str, object] | None:
+        """在锁内做 read-modify-write，返回落库后的状态。
+
+        回放状态有两个写入者——回放引擎每轮结束写回播放进度，用户随时可能改
+        倍速或退出。两边都必须走这里：任何一侧拆成"先读再写"，都会用自己读到
+        的旧快照覆盖对方这期间的写入。
+
+        ``merge`` 返回 None 表示放弃修改（例如这根本不是回放会话），不写库。
+        """
+        with self._lock, self._sessionmaker() as s:
+            raw = s.execute(
+                sa.select(SessionRow.replay_state).where(SessionRow.id == session_id)
+            ).scalar_one_or_none()
+            merged = merge(_load_replay_state(raw) or {})
+            if merged is None:
+                return None
+            serialized = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(replay_state=serialized, updated_at=_now().isoformat())
+            )
+            s.commit()
+        return merged
+
     def update_status(
         self,
         session_id: str,

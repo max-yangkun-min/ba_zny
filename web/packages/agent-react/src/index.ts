@@ -3,6 +3,8 @@ export { BladeProvider, useBladeClient } from "./context"
 export type { BladeProviderProps } from "./context"
 export { useAgentSession } from "./hooks/use-agent-session"
 export type { UseAgentSessionOptions, UseAgentSessionResult } from "./hooks/use-agent-session"
+export { useReplay } from "./hooks/use-replay"
+export type { ReplayMismatch, UseReplayResult } from "./hooks/use-replay"
 export { useLlmChat } from "./hooks/use-llm-chat"
 export type {
   ChatCompletionTool,
@@ -27,6 +29,10 @@ export type { LlmChatHandle, LlmChatProps } from "./components/LlmChat"
 export type { LlmAdvancedSettings, LlmOverride } from "./components/LlmAdvancedSettings"
 export { MarkdownContent } from "./components/MarkdownContent"
 export type { MarkdownContentProps } from "./components/MarkdownContent"
+export { ReplayBar } from "./components/ReplayBar"
+export type { ReplayBarProps } from "./components/ReplayBar"
+export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
+export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"
 
 // ============================== 客户端全量转出 ==============================

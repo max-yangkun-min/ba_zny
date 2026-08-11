@@ -68,6 +68,66 @@ await session?.send("你好")
 - 自动创建只发生一次（含 React StrictMode 双跑）；创建出的 id 通过 `onSessionCreated` 交还，重挂载时把它作为 `sessionId` 传回即可复用会话。
 - 同一 `sessionId` 的多次调用复用同一 `AgentSession` 实例（引用计数）；卸载后延迟释放，路由抖动不会断连。
 
+## useReplay
+
+会话回放（演示 / 彩排）：拿一个已经聊完的会话当素材，重现当时的回复和工具调用，
+**完全不调用模型**。
+
+**进入回放是"派生一个新会话"，不是把当前会话切模式**：`startReplay()` 返回的是新会话
+的 id，拿它去渲染（`<ChatView sessionId={newId} />` 或自己 `connect`）才进入回放。源会话
+原样不动。连上之后也不会自动播——用户照着源会话的问题问，才逐句重现。
+
+同一个 hook 覆盖两种身份——传进去的会话既可能是准备被回放的**源会话**，也可能是**回放中**的会话：
+
+```tsx
+// —— 源会话页面：提供"开始回放"入口 ——
+const { session: sourceSession } = useAgentSession(sourceId)
+const source = useReplay(sourceSession)
+
+source.canReplay        // false 时 source.unsupportedReason 可直接展示
+const replayId = await source.startReplay(5)   // 返回**新建的**回放会话 id，路由过去
+
+// —— 回放会话页面：状态与控制 ——
+const { session: replaySession } = useAgentSession(replayId)
+const replay = useReplay(replaySession)
+
+replay.isReplay         // 是不是在回放
+replay.speed            // 当前倍速
+replay.canControl       // 改回放是 owner 专属；分享出去的只读会话为 false
+replay.mismatch         // 输入和录制对不上时的待决策项
+await replay.setSpeed(2)
+await replay.exitToAutonomous()                // 退出回放，之后真的运行
+```
+
+配套两个组件，直接接上 `useReplay()` 的返回值即可：
+
+```tsx
+<ReplayBar
+  isReplay={replay.isReplay}
+  speed={replay.speed}
+  canControl={replay.canControl}
+  onSpeedChange={(s) => void replay.setSpeed(s)}
+  onExit={() => void replay.exitToAutonomous()}
+/>
+<ReplayMismatchPrompt mismatch={replay.mismatch} />
+```
+
+返回值见 `UseReplayResult`，冲突项见 `ReplayMismatch`，组件属性见 `ReplayBarProps` /
+`ReplayMismatchPromptProps`。
+
+只读身份（分享链接打开的会话）仍然会显示「回放模式」——这是会话事实，藏起来会让分享出去的
+回放看着像真实运行；但倍速和退出会被禁用，因为服务端的 `PATCH` 是 owner 专属。
+
+**`ChatView` 已经自带这一整套**——用它打开回放会话，状态条、倍速、退出、冲突卡片都在，
+不用自己接。下面这些 API 是给自建 UI 用的。
+
+**注册即接管**：底层的 `replayMismatch` 只交给最先注册的处理器。调用 `useReplay()`（或用
+`ChatView`）就意味着由它接管冲突；两者都不用则维持 SDK 默认行为——静默转为真实运行。
+
+回放状态本身住在 `SessionState.replay` 里，本 hook 只是它的 React 绑定。非 React 宿主
+（Vue、Svelte、自建 UI）直接订阅快照即可，不需要这个包，用法见
+[agent-client 的会话回放章节](../agent-client/README.md#会话回放演示--彩排)。
+
 ## ChatView
 
 完整聊天界面：消息列表（Markdown、代码高亮、工具调用、提问卡片）+ 输入框 + 连接状态条 + 登录引导。
@@ -223,4 +283,4 @@ blade-chat { --primary: 262 83% 58%; height: 640px; }
 
 为方便单包引入，本包 re-export 了 agent-client 的全部公开声明（`BladeClient`、`AgentSession`、`SessionState`、协议类型等），文档一律见 [agent-client 的 README](../agent-client/README.md)。完整签名见 [public-api.md](./public-api.md)。
 
-本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`ToolCallRenderer`、`MarkdownContent`、`MarkdownContentProps`。
+本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`ToolCallRenderer`、`MarkdownContent`、`MarkdownContentProps`。

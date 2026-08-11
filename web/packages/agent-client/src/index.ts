@@ -21,12 +21,13 @@ export type {
   TextFile,
   SolutionDefinition,
 } from "./session/definition"
-export { createInitialSessionState } from "./session/state"
+export { createInitialSessionState, toReplaySnapshot } from "./session/state"
 export type {
   AskUserAnswerData,
   AgentLoopInfo,
   ActiveCompactionState,
   ConnectionStatus,
+  ReplaySnapshot,
   SessionState,
 } from "./session/state"
 
@@ -99,11 +100,15 @@ export type {
   SkillMentionAvailability,
 } from "./schemas/message-utils"
 export type { ContentBlock, MemoryRef, PatchEnvelope, TurnProjection } from "./schemas/projection"
+export { DEFAULT_REPLAY_SPEED } from "./schemas/session"
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type {
   ModeId,
   PrimarySkillParallelMode,
   PrimarySkillSnapshot,
+  ReplayPreview,
+  ReplaySpeed,
+  ReplayState,
   SessionDetail,
   SessionPortMapping,
   PublishedSolutionRef,

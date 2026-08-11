@@ -1,7 +1,7 @@
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
-import type { SessionStatus } from "../schemas/session"
+import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入）。 */
 export interface AskUserAnswerData {
@@ -45,6 +45,28 @@ export interface SessionState {
   askAnswers: Record<string, AskUserAnswerData>
   agentLoops: Record<string, AgentLoopInfo>
   activeCompaction: ActiveCompactionState | null
+  /** 回放（演示 / 彩排）状态；不是回放会话时为 null。 */
+  replay: ReplaySnapshot | null
+  /** 当前身份对这个会话的权限；"viewer" 表示只读（分享链接打开的）。 */
+  viewerRole: "owner" | "viewer" | null
+}
+
+/** 回放会话的快照视图，由服务端的 replay_state 归一化而来。 */
+export interface ReplaySnapshot {
+  /** 仍在按录制内容走；转自主运行后为 false。 */
+  isReplay: boolean
+  speed: ReplaySpeed
+  sourceSessionId: string | null
+}
+
+/** 把服务端的 replay_state 归一化成快照；不是回放会话时返回 null。 */
+export function toReplaySnapshot(raw: ReplayState | null | undefined): ReplaySnapshot | null {
+  if (!raw || !raw.status) return null
+  return {
+    isReplay: raw.status === "replay",
+    speed: raw.speed ?? 1,
+    sourceSessionId: raw.source_session_id ?? null,
+  }
 }
 
 export function createInitialSessionState(sessionId: string): SessionState {
@@ -60,6 +82,8 @@ export function createInitialSessionState(sessionId: string): SessionState {
     askAnswers: {},
     agentLoops: {},
     activeCompaction: null,
+    replay: null,
+    viewerRole: null,
   }
 }
 

@@ -169,6 +169,11 @@ export class SessionHub {
         }),
       ensureConnected: () => this.ensureConnected(),
       fetchTurns: (sessionId) => this.client.sessions.getSessionTurns(sessionId),
+      fetchSessionInfo: (sessionId) => this.client.sessions.getSession(sessionId),
+      updateReplay: (sessionId, payload) =>
+        this.client.sessions
+          .updateReplaySession(sessionId, payload)
+          .then((result) => result.replay_state ?? null),
       listDir: (sessionId, dirPath) => this.client.sessions.listDir(sessionId, dirPath),
       countFiles: (sessionId, dirPath) => this.client.sessions.countFiles(sessionId, dirPath),
       downloadFile: (sessionId, filePath, downloadName) =>

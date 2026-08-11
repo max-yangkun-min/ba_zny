@@ -1,0 +1,78 @@
+import type { ReplaySpeed } from "@blade-hq/agent-client"
+import { Play } from "lucide-react"
+import { cn } from "../lib/utils"
+
+const SPEED_OPTIONS: ReplaySpeed[] = [1, 2, 5]
+
+export interface ReplayBarProps {
+  /** 非回放会话传 false 时整条不渲染。 */
+  isReplay: boolean
+  speed: ReplaySpeed
+  onSpeedChange: (speed: ReplaySpeed) => void
+  onExit: () => void
+  /** 传 useReplay().canControl。只读身份下仍然显示"在回放"，但操作按钮禁用。 */
+  canControl?: boolean
+  className?: string
+}
+
+/** 回放会话的顶部状态条：说明当前在回放、切换倍速、随时退出回放。 */
+export function ReplayBar({
+  isReplay,
+  speed,
+  onSpeedChange,
+  onExit,
+  canControl = true,
+  className,
+}: ReplayBarProps) {
+  if (!isReplay) return null
+
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-2 text-xs",
+        className,
+      )}
+    >
+      <span className="inline-flex items-center gap-1.5 font-medium text-[hsl(var(--foreground))]">
+        <Play size={13} />
+        回放模式
+      </span>
+      <span className="text-[hsl(var(--muted-foreground))]">
+        正在重现之前的对话
+      </span>
+      <div className="ml-auto flex items-center gap-2">
+        <div className="flex items-center gap-0.5 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-0.5">
+          {SPEED_OPTIONS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              onClick={() => onSpeedChange(option)}
+              aria-pressed={speed === option}
+              disabled={!canControl}
+              className={cn(
+                "h-6 rounded px-2 font-medium transition-colors",
+                speed === option
+                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
+                !canControl && "cursor-not-allowed opacity-50",
+              )}
+            >
+              {option}x
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={onExit}
+          disabled={!canControl}
+          className={cn(
+            "h-7 rounded-md border border-[hsl(var(--border))] px-2.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
+            !canControl && "cursor-not-allowed opacity-50 hover:bg-transparent",
+          )}
+        >
+          退出回放
+        </button>
+      </div>
+    </div>
+  )
+}

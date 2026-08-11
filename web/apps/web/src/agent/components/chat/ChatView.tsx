@@ -11,6 +11,7 @@ import {
 } from "../../stores/chat-store"
 import { ChatInput, type ChatSendOptions } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
+import { SessionReplayBar } from "./SessionReplayBar"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
 import { MessageList } from "./MessageList"
 import type { ChatViewCustomization } from "./customization"
@@ -132,6 +133,11 @@ export function ChatView({
         </div>
       )}
       {!isViewer && <ConnectionBanner />}
+      {/* 放在 ChatView 而不是各个布局里：所有会话界面（AppShell、软件工厂、
+          方案草稿、BladeCoaLayout）都经过这里，逐个布局挂会漏。
+          只读身份也要显示——"这是一场回放"是会话事实，藏起来会让分享出去的
+          回放看着像真实运行；控件由 canControl 禁用。 */}
+      <SessionReplayBar sessionId={sessionId} />
       {errorMessage && (
         <div className="flex items-start gap-2 border-b border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-4 py-3 text-sm text-[hsl(var(--swf-danger))]">
           <CircleAlert size={16} className="mt-0.5 shrink-0" />

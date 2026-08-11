@@ -71,6 +71,18 @@ def is_same_replay_input(actual: Any, expected: Any) -> bool:
 
 
 def validate_replay_source(session_manager: SessionManager, source_session_id: str) -> None:
+    """能不能拿这个会话当回放素材。
+
+    preview 和真正创建都走这里，所以加号菜单、``/replay/new`` 链接和 SDK
+    三个入口的判定天然一致——挡在某一个入口上，另外两个就会绕过去。
+    """
+    info = session_manager.index.get(source_session_id)
+    status = getattr(getattr(info, "status", None), "value", None)
+    if status in {"running", "streaming"}:
+        # 回放素材取自源会话的历史。这一轮还没落盘就派生，回放会读到半截历史，
+        # 一句都放不出来就自己结束了。
+        raise ReplayModeError("对话还在进行中，等这一轮结束再回放")
+
     store = session_manager.history_store(source_session_id)
     for entry in store.all_entries():
         loop_name = str(entry.get("loop_name") or "root")
@@ -236,7 +248,12 @@ async def run_replay_slice(
         if replay_slice.next_source_entry_id is None:
             next_state = mark_autonomous(next_state, reason="completed")
         session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
-        session_manager.update_replay_state(session_id, next_state)
+        # 读-合并-写必须在一把锁里：拆成两步的话，中间那次 PATCH（用户改倍速
+        # 或退出）会被这一轮的旧快照覆盖，正是这个合并要防的事。
+        next_state = session_manager.merge_replay_state(
+            session_id,
+            lambda latest: _merge_user_replay_changes(latest, next_state),
+        ) or next_state
         emit(
             event_handler,
             "session:updated",
@@ -317,6 +334,30 @@ def _emit_replayed_entry(
             loop_name=loop_name,
             tool_call_id=str(data.get("tool_call_id") or ""),
         )
+
+
+# 回放状态有两个写入者：用户（改倍速 / 退出）和回放引擎（每轮推进进度）。
+# 各自拥有不同字段，引擎回写时不能碰用户那几个，否则这一轮开始时的旧值会把
+# 播放期间的操作盖掉——界面显示改成功了，下一轮又弹回去。
+_USER_OWNED_REPLAY_FIELDS = ("speed", "status", "autonomous_reason")
+
+
+def _merge_user_replay_changes(
+    latest: dict[str, object],
+    next_state: dict[str, object],
+) -> dict[str, object]:
+    """把播放期间用户改过的字段合并进这一轮的回写结果。"""
+    if not latest:
+        return next_state
+    merged = dict(next_state)
+    for field in _USER_OWNED_REPLAY_FIELDS:
+        if field in latest:
+            merged[field] = latest[field]
+    # 这一轮把录制内容放完了，引擎自己也要转自主——用户没主动退出时以它为准。
+    if next_state.get("status") == "autonomous" and latest.get("status") != "autonomous":
+        merged["status"] = "autonomous"
+        merged["autonomous_reason"] = next_state.get("autonomous_reason")
+    return merged
 
 
 def mark_autonomous(

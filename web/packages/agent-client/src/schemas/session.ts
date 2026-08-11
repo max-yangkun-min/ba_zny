@@ -21,13 +21,33 @@ export type PublishedSolutionRef =
   | { source: "builtin"; name: string }
   | { source: "hub"; org: string; name: string }
 
+/** 回放时录制内容的播放倍速。 */
+export type ReplaySpeed = 1 | 2 | 5
+
+/**
+ * 新建回放会话时的默认倍速。
+ *
+ * 所有创建入口都用它——曾经侧栏走 API 默认 5x、设置菜单初始化成 1x，
+ * 同一个源对话从不同入口开出来速度不一样。
+ */
+export const DEFAULT_REPLAY_SPEED: ReplaySpeed = 5
+
 export interface ReplayState {
   source_session_id?: string
   status?: "replay" | "autonomous"
-  speed?: 1 | 2 | 5
+  speed?: ReplaySpeed
   next_source_entry_id?: string | null
   ended_at?: string | null
   autonomous_reason?: string | null
+}
+
+/** 某个会话能否作为回放来源。 */
+export interface ReplayPreview {
+  session_id: string
+  intent?: string | null
+  supported: boolean
+  /** supported 为 false 时给出的原因，可直接展示给用户。 */
+  reason?: string | null
 }
 
 export interface SessionPortMapping {

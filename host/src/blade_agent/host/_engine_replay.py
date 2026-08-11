@@ -53,18 +53,22 @@ class EngineReplayMixin:
         status: str | None = None,
         reason: str = "manual",
     ) -> dict[str, object] | None:
-        session = self.get_session(session_id)
-        if session is None:
+        if self.get_session(session_id) is None:
             raise ValueError(f"Session '{session_id}' not found")
-        replay_state = dict(session.replay_state or {})
-        if not replay_state:
-            return None
-        if speed is not None:
-            replay_state = update_replay_speed(replay_state, speed)
-        if status == "autonomous":
-            replay_state = mark_autonomous(replay_state, reason=reason)
-        self._session_manager.update_replay_state(session_id, replay_state)
-        return replay_state
+
+        def merge(latest: dict[str, object]) -> dict[str, object] | None:
+            if not latest:
+                return None
+            state = latest
+            if speed is not None:
+                state = update_replay_speed(state, speed)
+            if status == "autonomous":
+                state = mark_autonomous(state, reason=reason)
+            return state
+
+        # 和回放引擎的回写走同一把锁：分开读写的话，这次 PATCH 会用读到的旧
+        # next_source_entry_id 覆盖引擎刚推进的进度，下一句就会重放上一轮。
+        return self._session_manager.merge_replay_state(session_id, merge)
 
     def get_replay_mismatch_payload(
         self,

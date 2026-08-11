@@ -1,4 +1,9 @@
-import { apiFetchResponse, appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
+import {
+  apiFetchResponse,
+  appDevTemplatesApi,
+  useAuthStore,
+  useSessionStore,
+} from "@/agent"
 import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"

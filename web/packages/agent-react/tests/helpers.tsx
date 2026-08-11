@@ -42,6 +42,12 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
     login: login ?? (async () => ({ token: "test-token" })),
     sessions: {
       create: async () => AgentSession.fromTurns("created-session", turns),
+      // ChatView 自带回放处理，会查这个会话能不能当回放来源
+      getReplayPreview: async (sessionId: string) => ({
+        session_id: sessionId,
+        supported: true,
+        reason: null,
+      }),
     },
     hub: {
       connect: async (sessionId: string) => AgentSession.fromTurns(sessionId, turns),

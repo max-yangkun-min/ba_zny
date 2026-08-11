@@ -152,6 +152,27 @@ def test_build_initial_replay_state_derives_mode_before_first_user(tmp_path: Pat
     assert state["next_source_entry_id"] == first_id
 
 
+def test_validate_replay_source_rejects_running_session(tmp_path: Path) -> None:
+    """还在跑的会话不能当素材：历史没落盘，回放会一句都放不出来就结束。
+
+    挡在这里而不是某个按钮上——preview 和创建都走这个函数，加号菜单、
+    /replay/new 链接和 SDK 三个入口才会一致。
+    """
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    manager.history_store("source").append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题"}}
+    )
+    manager.index.update_status("source", SessionStatus.RUNNING)
+
+    with pytest.raises(ReplayModeError, match="还在进行中"):
+        validate_replay_source(manager, "source")
+
+    # 跑完就可以了
+    manager.index.update_status("source", SessionStatus.COMPLETED)
+    validate_replay_source(manager, "source")
+
+
 def test_validate_replay_source_rejects_child_loop(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path)
     _create_session(manager, "source")
@@ -338,6 +359,119 @@ async def test_run_replay_slice_marks_non_final_turn_completed(tmp_path: Path) -
     assert next_state["status"] == "replay"
     assert next_state["next_source_entry_id"] == second_id
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+
+def test_update_replay_session_preserves_engine_progress(tmp_path: Path) -> None:
+    """PATCH 不能用自己读到的旧快照覆盖引擎刚推进的播放进度。
+
+    两个写入者（用户改倍速 / 引擎写回进度）必须走同一把锁做 read-modify-write，
+    否则下一句会重放上一轮。
+    """
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "replay")
+    manager.update_replay_state(
+        "replay",
+        {"source_session_id": "source", "status": "replay", "speed": 1, "next_source_entry_id": "e2"},
+    )
+
+    def merge(latest: dict[str, object]) -> dict[str, object]:
+        return {**latest, "speed": 5}
+
+    merged = manager.merge_replay_state("replay", merge)
+
+    assert merged["speed"] == 5
+    # 引擎推进过的进度必须原样保留
+    assert merged["next_source_entry_id"] == "e2"
+    assert manager.index.get("replay").replay_state["next_source_entry_id"] == "e2"
+
+
+def test_merge_replay_state_skips_write_when_merge_returns_none(tmp_path: Path) -> None:
+    """不是回放会话时放弃修改，不要把 NULL 写回去。"""
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "plain")
+
+    assert manager.merge_replay_state("plain", lambda latest: None) is None
+    assert manager.index.get("plain").replay_state is None
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_keeps_exit_requested_during_turn(tmp_path: Path) -> None:
+    """播放途中用户点了退出回放，这一轮的回写不能把它盖掉。
+
+    next_state 是从 turn 开始时的快照拼出来的；不检查最新状态的话，界面会先
+    显示退出成功、状态条消失，下一轮又悄悄回到回放。
+    """
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题一"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "回答一"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题二"}}
+    )
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 5,
+        "next_source_entry_id": first_id,
+    }
+    # 这一轮开始后，用户通过 PATCH 请求了退出回放
+    manager.update_replay_state("replay", {**state, "status": "autonomous", "autonomous_reason": "manual"})
+
+    next_state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场问题一",
+        replay_state=state,
+        event_handler=None,
+    )
+
+    assert next_state["status"] == "autonomous"
+    assert next_state["autonomous_reason"] == "manual"
+    assert manager.index.get("replay").replay_state["status"] == "autonomous"
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_keeps_speed_changed_during_turn(tmp_path: Path) -> None:
+    """播放途中改的倍速同样不能被这一轮的回写盖回去。"""
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题一"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "回答一"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题二"}}
+    )
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 1,
+        "next_source_entry_id": first_id,
+    }
+    manager.update_replay_state("replay", {**state, "speed": 5})
+
+    next_state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场问题一",
+        replay_state=state,
+        event_handler=None,
+    )
+
+    assert next_state["speed"] == 5
+    assert next_state["status"] == "replay"
 
 
 @pytest.mark.asyncio

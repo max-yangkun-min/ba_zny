@@ -13,6 +13,8 @@ metadata:
 
 先记住当前 `SKILL.md` 所在目录是 `<skill_dir>`。所有链接都相对它：React 只读 `<skill_dir>/references/react.md`，Vue 只读 `<skill_dir>/references/vue.md`，HTML 只读 `<skill_dir>/references/html.md`；然后读 `<skill_dir>/references/operations.md` 和 `<skill_dir>/references/layout.md`。这三份文档已经完整，不要再去 Pi、npm、`assets` 或其他目录拼装示例。
 
+用户明确要做**演示模式 / 彩排 / 重放之前的对话**时，再读 `<skill_dir>/references/replay.md`；普通 AI 助手接入不需要它。
+
 ## 安装
 
 - 先 `curl ${BA_URL}/api/version` 读出 `version`，SDK 装这个版本并在 `package.json` 里钉死，不要用 `^`、`latest` 或手填版本号——NPM 的 `latest` 常落后于 Server，装错版本会出现授权、事件与工具行为对不上的问题。这个版本号只用于决定装哪个包，不要写进应用代码做版本比较。

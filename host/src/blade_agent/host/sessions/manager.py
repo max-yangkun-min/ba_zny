@@ -884,6 +884,13 @@ class SessionManager:
     ) -> None:
         self._index.update_replay_state(session_id, replay_state)
 
+    def merge_replay_state(
+        self,
+        session_id: str,
+        merge: Callable[[dict[str, object]], dict[str, object] | None],
+    ) -> dict[str, object] | None:
+        return self._index.merge_replay_state(session_id, merge)
+
     def update_intent(self, session_id: str, intent: str) -> None:
         self._index.update_intent(session_id, intent)
 

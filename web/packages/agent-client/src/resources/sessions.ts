@@ -1,7 +1,10 @@
 import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
+import { DEFAULT_REPLAY_SPEED } from "../schemas/session"
 import type {
   PublishedSolutionRef,
+  ReplayPreview,
+  ReplaySpeed,
   SessionDetail,
   SessionInfo,
   TemplateId,
@@ -435,15 +438,23 @@ export class SessionsResource {
     return this.client.json("PATCH", `/api/sessions/${sessionId}/pin`, { pinned })
   }
 
-  startReplaySession(sourceSessionId: string, speed: 1 | 2 | 5 = 5): Promise<{ session_id: string }> {
+  startReplaySession(
+    sourceSessionId: string,
+    speed: ReplaySpeed = DEFAULT_REPLAY_SPEED,
+  ): Promise<{ session_id: string }> {
     return this.client.json("POST", `/api/sessions/${sourceSessionId}/replay`, { speed })
   }
 
   updateReplaySession(
     sessionId: string,
-    payload: { speed?: 1 | 2 | 5; status?: "autonomous" },
+    payload: { speed?: ReplaySpeed; status?: "autonomous" },
   ): Promise<{ replay_state: SessionInfo["replay_state"] }> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}/replay`, payload)
+  }
+
+  /** 查询会话能否作为回放来源；不支持时 reason 可直接展示，用来提前禁用入口。 */
+  getReplayPreview(sessionId: string): Promise<ReplayPreview> {
+    return this.client.json("GET", `/api/sessions/${sessionId}/replay/preview`)
   }
 
   updateSharing(sessionId: string, shared: boolean): Promise<{ shared: boolean }> {

@@ -1106,3 +1106,78 @@ async def test_compact_session_returns_skipped_instead_of_500(monkeypatch) -> No
     result = await sessions_routes.compact_session("session-1", user_id="user-1")
 
     assert result == {"status": "skipped", "message": "无需整理：history too short"}
+
+
+class _ReplayPreviewEngine:
+    """回放 preview 只用到会话查询、来源校验和运行快照三件事。"""
+
+    def __init__(self, session, *, snapshot_error: Exception | None = None) -> None:
+        self._session = session
+        self._snapshot_error = snapshot_error
+        self.session_manager = object()
+
+    def get_session(self, session_id: str):
+        return self._session if session_id == self._session.id else None
+
+    def get_session_solution_snapshot(self, _session_id: str):
+        if self._snapshot_error is not None:
+            raise self._snapshot_error
+        return object()
+
+
+def _replay_preview(monkeypatch, engine, *, user_id: str, validate=lambda *_a, **_k: None):
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "validate_replay_source", validate)
+    return sessions_routes.get_replay_preview("session-1", user_id=user_id)
+
+
+# preview 是给界面提前禁用入口用的，它和 POST /replay 少查一项，
+# 用户就会遇到"按钮能点、点了报错"。以下三项都真实漏过。
+def test_replay_preview_supported_for_owner(monkeypatch) -> None:
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False, intent="pwd")
+
+    result = _replay_preview(monkeypatch, _ReplayPreviewEngine(session), user_id="user-1")
+
+    assert result["supported"] is True
+    assert result["reason"] is None
+
+
+def test_replay_preview_rejects_non_owner(monkeypatch) -> None:
+    """项目协作者能读别人的会话，但 POST /replay 走 _get_owned_session 会 403。"""
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=True, intent="pwd")
+
+    result = _replay_preview(monkeypatch, _ReplayPreviewEngine(session), user_id="user-2")
+
+    assert result["supported"] is False
+    assert result["reason"] == "只能回放自己的对话"
+
+
+def test_replay_preview_rejects_incomplete_snapshot(monkeypatch) -> None:
+    """缺 Skill 快照的会话要在这里就拦住，不能等到真正创建时才炸。"""
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False, intent="pwd")
+    engine = _ReplayPreviewEngine(
+        session,
+        snapshot_error=sessions_routes.CorruptedSessionError("运行快照不完整"),
+    )
+
+    result = _replay_preview(monkeypatch, engine, user_id="user-1")
+
+    assert result["supported"] is False
+    assert "运行快照不完整" in result["reason"]
+
+
+def test_replay_preview_rejects_unsupported_source(monkeypatch) -> None:
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False, intent="pwd")
+
+    def _reject(*_args, **_kwargs):
+        raise sessions_routes.ReplayModeError("不支持包含并行处理的会话")
+
+    result = _replay_preview(
+        monkeypatch,
+        _ReplayPreviewEngine(session),
+        user_id="user-1",
+        validate=_reject,
+    )
+
+    assert result["supported"] is False
+    assert "并行" in result["reason"]

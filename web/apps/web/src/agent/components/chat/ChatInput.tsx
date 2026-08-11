@@ -21,6 +21,7 @@ import {
   MicOff,
   Music,
   Paperclip,
+  Play,
   Plus,
   Rocket,
   RotateCcw,
@@ -2137,6 +2138,17 @@ export function ChatInput({
                         >
                           <Download size={14} />
                           导出会话
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            actionMenuRef.current?.removeAttribute("open")
+                            void onCommand("replay_session")
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                        >
+                          <Play size={14} />
+                          回放这个对话
                         </button>
                         {canShareSession ? (
                           <button

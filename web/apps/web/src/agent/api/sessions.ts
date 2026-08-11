@@ -102,6 +102,7 @@ export const updateSession = (...args: Parameters<SessionsResource["updateSessio
 export const pinSession = (...args: Parameters<SessionsResource["pinSession"]>) => r().pinSession(...args)
 export const startReplaySession = (...args: Parameters<SessionsResource["startReplaySession"]>) => r().startReplaySession(...args)
 export const updateReplaySession = (...args: Parameters<SessionsResource["updateReplaySession"]>) => r().updateReplaySession(...args)
+export const getReplayPreview = (...args: Parameters<SessionsResource["getReplayPreview"]>) => r().getReplayPreview(...args)
 export const updateSharing = (...args: Parameters<SessionsResource["updateSharing"]>) => r().updateSharing(...args)
 export const updateSessionMemory = (...args: Parameters<SessionsResource["updateSessionMemory"]>) => r().updateSessionMemory(...args)
 export const createShare = (...args: Parameters<SessionsResource["createShare"]>) => r().createShare(...args)

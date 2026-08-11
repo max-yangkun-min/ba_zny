@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
+import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
@@ -86,11 +87,32 @@ class FakeSocket {
 function makeClient(
   socket: FakeSocket,
   turnsBySession: Record<string, TurnProjection[]> = {},
+  replayStateBySession: Record<string, ReplayState | null> = {},
+  viewerRoleBySession: Record<string, "owner" | "viewer"> = {},
 ): BladeClient {
   return {
     socket: () => socket,
     sessions: {
       getSessionTurns: vi.fn(async (sessionId: string) => turnsBySession[sessionId] ?? []),
+      getSession: vi.fn(async (sessionId: string) => ({
+        replay_state: replayStateBySession[sessionId] ?? null,
+        viewer_role: viewerRoleBySession[sessionId],
+      })),
+      updateReplaySession: vi.fn(
+        async (
+          sessionId: string,
+          payload: { speed?: ReplaySpeed; status?: "autonomous" },
+        ) => {
+          const current = replayStateBySession[sessionId] ?? {}
+          const next: ReplayState = {
+            ...current,
+            ...(payload.speed ? { speed: payload.speed } : {}),
+            ...(payload.status ? { status: payload.status } : {}),
+          }
+          replayStateBySession[sessionId] = next
+          return { replay_state: next }
+        },
+      ),
       listDir: vi.fn(async () => [{ name: "简历.md", path: "输出/简历.md", is_dir: false }]),
       countFiles: vi.fn(async () => 1),
       downloadFile: vi.fn(async () => undefined),
@@ -341,6 +363,169 @@ describe("AgentSession + SessionHub", () => {
     expect(second.isDisposed).toBe(true)
     expect(hub.peek("s1")).toBeUndefined()
     expect(hub.peek("s2")).toBeUndefined()
+  })
+
+  it("连接回放会话时首帧快照就带上回放状态", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(
+      makeClient(socket, {}, { "s-replay": { status: "replay", speed: 5, source_session_id: "s0" } }),
+    ).connect("s-replay")
+
+    expect(session.getState().replay).toEqual({
+      isReplay: true,
+      speed: 5,
+      sourceSessionId: "s0",
+    })
+  })
+
+  it("先进房间再拉回放状态，避免错过这期间别处发出的变更", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket, {}, { "s-replay": { status: "replay", speed: 1 } })
+    const subscribedBeforeFetch: boolean[] = []
+    const original = client.sessions.getSession
+    client.sessions.getSession = ((sessionId: string) => {
+      subscribedBeforeFetch.push(socket.emittedEvents("session:subscribe").length > 0)
+      return original(sessionId)
+      // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
+    }) as any
+
+    await new SessionHub(client).connect("s-replay")
+
+    expect(subscribedBeforeFetch).toEqual([true])
+  })
+
+  it("普通会话的回放状态为 null", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s-plain")
+
+    expect(session.getState().replay).toBeNull()
+  })
+
+  it("服务端推送 session:updated 会同步回放状态到快照", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    socket.fire("session:updated", {
+      session_id: "s1",
+      replay_state: { status: "replay", speed: 2, source_session_id: "s0" },
+    })
+    expect(session.getState().replay).toEqual({
+      isReplay: true,
+      speed: 2,
+      sourceSessionId: "s0",
+    })
+
+    // 转自主之后 isReplay 必须落回 false，否则界面会一直显示"回放中"
+    socket.fire("session:updated", {
+      session_id: "s1",
+      replay_state: { status: "autonomous", speed: 2, source_session_id: "s0" },
+    })
+    expect(session.getState().replay?.isReplay).toBe(false)
+  })
+
+  it("setReplaySpeed / exitReplay 更新快照，非回放会话时不发请求", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(
+      socket,
+      {},
+      { "s-replay": { status: "replay", speed: 1, source_session_id: "s0" } },
+    )
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s-replay")
+
+    await session.setReplaySpeed(5)
+    expect(client.sessions.updateReplaySession).toHaveBeenCalledWith("s-replay", { speed: 5 })
+    expect(session.getState().replay?.speed).toBe(5)
+
+    await session.exitReplay()
+    expect(session.getState().replay?.isReplay).toBe(false)
+
+    const plain = await hub.connect("s-plain")
+    const callsBefore = (client.sessions.updateReplaySession as ReturnType<typeof vi.fn>).mock.calls
+      .length
+    await plain.setReplaySpeed(2)
+    await plain.exitReplay()
+    expect(
+      (client.sessions.updateReplaySession as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBe(callsBefore)
+    expect(plain.getState().replay).toBeNull()
+  })
+
+  it("回放控制串行执行：连点两个不会互相覆盖，失败也不影响已完成的", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(
+      socket,
+      {},
+      { "s-serial": { status: "replay", speed: 1, source_session_id: "s0" } },
+    )
+    const session = await new SessionHub(client).connect("s-serial")
+
+    const order: string[] = []
+    client.sessions.updateReplaySession = (async (
+      _sessionId: string,
+      payload: { speed?: ReplaySpeed; status?: "autonomous" },
+    ) => {
+      if (payload.speed) {
+        order.push("speed")
+        await sleep(20) // 倍速慢，但排在前面，必须先完成
+        return { replay_state: { status: "replay", speed: payload.speed } }
+      }
+      order.push("exit")
+      return { replay_state: { status: "autonomous", speed: 5 } }
+      // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
+    }) as any
+
+    // 用户点 5x 后立刻点退出：串行保证退出在倍速之后才发出
+    const speeding = session.setReplaySpeed(5)
+    const exiting = session.exitReplay()
+    await Promise.all([speeding, exiting])
+
+    expect(order).toEqual(["speed", "exit"])
+    expect(session.getState().replay?.isReplay).toBe(false)
+  })
+
+  it("一次控制失败不会卡住后续控制", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(
+      socket,
+      {},
+      { "s-recover": { status: "replay", speed: 1, source_session_id: "s0" } },
+    )
+    const session = await new SessionHub(client).connect("s-recover")
+
+    let calls = 0
+    client.sessions.updateReplaySession = (async () => {
+      calls++
+      if (calls === 1) throw new Error("网络错误")
+      return { replay_state: { status: "autonomous", speed: 1 } }
+      // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
+    }) as any
+
+    await expect(session.setReplaySpeed(5)).rejects.toThrow("网络错误")
+    await session.exitReplay()
+
+    expect(session.getState().replay?.isReplay).toBe(false)
+  })
+
+  it("只读身份看得到回放状态，但改不动", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(
+      socket,
+      {},
+      { "s-shared": { status: "replay", speed: 1 } },
+      { "s-shared": "viewer" },
+    )
+    const session = await new SessionHub(client).connect("s-shared")
+
+    // 回放身份是会话事实，只读也该看得到
+    expect(session.getState().replay?.isReplay).toBe(true)
+    expect(session.getState().viewerRole).toBe("viewer")
+
+    // 改回放是 owner 专属，服务端 PATCH 会 403，本地就挡掉
+    await session.setReplaySpeed(5)
+    await session.exitReplay()
+    expect(client.sessions.updateReplaySession).not.toHaveBeenCalled()
+    expect(session.getState().replay?.speed).toBe(1)
   })
 
   it("回放冲突只交给最先注册的交互处理器", async () => {

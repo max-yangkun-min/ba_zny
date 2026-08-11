@@ -59,6 +59,8 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   sessionId?: string
   /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
   beforeInput?: ReactNode
+  /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
+  banner?: ReactNode
 }
 
 /**
@@ -87,6 +89,7 @@ export function ChatSurface({
   onAnswer,
   sessionId,
   beforeInput,
+  banner,
 }: ChatSurfaceProps) {
   return (
     <div
@@ -97,6 +100,7 @@ export function ChatSurface({
       )}
     >
       <ConnectionBanner connection={connection} className={classNames?.banner} />
+      {banner}
       {/* 出错条的配色由 .blade-chat-error-bar 的 --destructive 变量给，别写死 red-*：
           Tailwind 的 dark: 变体跟的是系统偏好，会和 data-theme 主题打架。 */}
       {errorMessage && (

@@ -1,7 +1,7 @@
 import { ClientProjectionBuilder, type RawEvent } from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
-import type { SessionStatus } from "../schemas/session"
+import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
 import { Emitter, type AgentSessionEvents } from "./events"
 import type {
@@ -17,6 +17,7 @@ import {
   extractModeFromBlocks,
   markFailed,
   markInterrupted,
+  toReplaySnapshot,
   upsertTurn,
   withTurns,
   type AskUserAnswerData,
@@ -34,6 +35,14 @@ export interface SessionRuntime {
   ): Promise<Record<string, unknown> | undefined>
   ensureConnected(): void
   fetchTurns(sessionId: string): Promise<TurnProjection[]>
+  /** 会话详情，目前只用来取回放状态。 */
+  fetchSessionInfo(
+    sessionId: string,
+  ): Promise<{ replay_state?: ReplayState | null; viewer_role?: "owner" | "viewer" }>
+  updateReplay(
+    sessionId: string,
+    payload: { speed?: ReplaySpeed; status?: "autonomous" },
+  ): Promise<ReplayState | null>
   listDir(sessionId: string, dirPath: string): Promise<FileEntry[]>
   countFiles(sessionId: string, dirPath?: string): Promise<number>
   downloadFile(sessionId: string, filePath: string, downloadName?: string): Promise<void>
@@ -181,6 +190,11 @@ export class AgentSession {
 
   private joined = false
   private joinPending: Promise<void> | null = null
+  // 回放控制请求排成一条队列。连着点"5x"再点"退出回放"时，并发发出去的两个
+  // 请求响应可能乱序回来，晚到的旧值会把已经退出的会话又显示成回放中；用
+  // 序号丢弃过期响应又会在失败时留下中间态。串行执行就没有这些情况：每个
+  // 响应都是当时最新的，失败也只影响自己。
+  private replayQueue: Promise<unknown> = Promise.resolve()
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
   private recentChatEndAt = 0
@@ -214,6 +228,10 @@ export class AgentSession {
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
         fetchTurns: async () => turns,
+        // 静态历史没有回放身份可言，给个空详情即可，不要抛错——_bootstrap
+        // 不会跑到这里，但保持只读语义一致。
+        fetchSessionInfo: async () => ({ replay_state: null }),
+        updateReplay: async () => readonlyError(),
         listDir: async () => readonlyError(),
         countFiles: async () => readonlyError(),
         downloadFile: async () => readonlyError(),
@@ -566,10 +584,15 @@ export class AgentSession {
     this.joinPending = null
     try {
       await this.ensureJoined()
-      await this.syncTurnsFromHistory({
-        clearOnEmpty: true,
-        preserveChangesSince: turnsBeforeRejoin,
-      })
+      // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
+      // 改了倍速）不补的话，快照会一直停在旧值。
+      await Promise.all([
+        this.syncTurnsFromHistory({
+          clearOnEmpty: true,
+          preserveChangesSince: turnsBeforeRejoin,
+        }),
+        this.syncReplayFromSession(),
+      ])
     } catch {
       // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
     }
@@ -579,6 +602,52 @@ export class AgentSession {
   async _bootstrap(): Promise<void> {
     await this.syncTurnsFromHistory({ suppressErrors: false })
     await this.ensureJoined()
+    // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
+    // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
+    // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
+    await this.syncReplayFromSession()
+  }
+
+  /** 改回放是 owner 专属（服务端 PATCH 走 _get_owned_session）。 */
+  private get canControlReplay(): boolean {
+    return this.state.viewerRole !== "viewer"
+  }
+
+  /** 拉一次会话详情，填回放状态和只读身份；失败按非回放会话处理，不挡启动。 */
+  private async syncReplayFromSession(): Promise<void> {
+    try {
+      const info = await this.runtime.fetchSessionInfo(this.sessionId)
+      const replay = toReplaySnapshot(info.replay_state)
+      const viewerRole = info.viewer_role ?? null
+      this.update((s) => ({ ...s, replay, viewerRole }))
+    } catch {
+      // 会话详情拿不到不影响对话本身，回放控件不显示即可。
+    }
+  }
+
+  /** 调整回放倍速；不是回放会话、或只读身份时什么都不做。 */
+  async setReplaySpeed(speed: ReplaySpeed): Promise<void> {
+    if (!this.state.replay?.isReplay || !this.canControlReplay) return
+    await this.applyReplayControl({ speed })
+  }
+
+  /** 退出回放，之后的对话交给真实模型运行；不是回放会话、或只读身份时什么都不做。 */
+  async exitReplay(): Promise<void> {
+    if (!this.state.replay?.isReplay || !this.canControlReplay) return
+    await this.applyReplayControl({ status: "autonomous" })
+  }
+
+  /** 把一次回放控制请求排进队列；前一个完成后才发出，响应直接安装。 */
+  private applyReplayControl(
+    payload: { speed?: ReplaySpeed; status?: "autonomous" },
+  ): Promise<void> {
+    const run = this.replayQueue.then(async () => {
+      const result = await this.runtime.updateReplay(this.sessionId, payload)
+      this.update((s) => ({ ...s, replay: toReplaySnapshot(result) }))
+    })
+    // 队列本身不能被一次失败打断，否则后续控制永远排不上。
+    this.replayQueue = run.catch(() => undefined)
+    return run
   }
 
   /** @internal */
@@ -673,6 +742,10 @@ export class AgentSession {
   }): void {
     if (data.status) {
       this.update((s) => ({ ...s, status: data.status ?? s.status }))
+    }
+    if (data.replay_state !== undefined) {
+      const replay = toReplaySnapshot(data.replay_state as ReplayState | null)
+      this.update((s) => ({ ...s, replay }))
     }
     this.emitter.emit("sessionUpdated", {
       intent: data.intent,

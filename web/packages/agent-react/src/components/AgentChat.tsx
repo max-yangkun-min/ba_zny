@@ -4,6 +4,9 @@ import { LockKeyhole } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
+import { useReplay } from "../hooks/use-replay"
+import { ReplayBar } from "./ReplayBar"
+import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { cn } from "../lib/utils"
 import { ChatSurface, themeAttr, type ChatPresentationProps } from "./ChatSurface"
 
@@ -110,6 +113,9 @@ function ChatSessionView({
     createOptions,
     onSessionCreated,
   })
+  // 开箱即用的聊天界面自带回放处理：不接的话，用它打开回放会话就是个普通聊天
+  // ——看不出在回放、退不出去，说错话还会走"无人监听"兜底静默转成真实运行。
+  const replay = useReplay(session)
   const [stopRequested, setStopRequested] = useState(false)
   const [inputText, setInputText] = useState("")
 
@@ -160,7 +166,8 @@ function ChatSessionView({
     error && !isUnauthorizedError(error)
       ? error.message || "连接失败，请稍后重试"
       : null
-  const errorMessage = connectError ?? state?.errorMessage ?? null
+  // 回放控制失败（改倍速 / 退出）也要让人看见，否则点了毫无反馈。
+  const errorMessage = connectError ?? state?.errorMessage ?? replay.error?.message ?? null
 
   const handleSend = (text: string): Promise<boolean> => {
     setStopRequested(false)
@@ -180,6 +187,18 @@ function ChatSessionView({
       slots={slots}
       placeholder={placeholder}
       connection={state?.connection ?? "connecting"}
+      banner={
+        <>
+          <ReplayBar
+            isReplay={replay.isReplay}
+            speed={replay.speed}
+            canControl={replay.canControl}
+            onSpeedChange={(next) => void replay.setSpeed(next)}
+            onExit={() => void replay.exitToAutonomous()}
+          />
+          <ReplayMismatchPrompt mismatch={replay.mismatch} />
+        </>
+      }
       errorMessage={errorMessage}
       messages={state?.messages ?? []}
       isStreaming={isStreaming}
