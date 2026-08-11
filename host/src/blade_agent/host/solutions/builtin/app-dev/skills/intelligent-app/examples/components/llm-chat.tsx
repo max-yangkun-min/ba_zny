@@ -1,30 +1,25 @@
 // 单文件组件，copy 走就能用：直接调模型的后端。零依赖，Node 22+ 可直接 `node server.ts`。
 //
 //   import { createLlmChat } from "./llm-chat.tsx"
-//   const llm = createLlmChat({ systemPrompt: "你是订单业务助手，用简体中文简短回答。" })
+//   const llm = createLlmChat({ configFile: "./.data/config.json" })
 //   createServer(async (req, res) => {
-//     if (await llm.handle(req, res)) return   // 接管 /api/settings 、/api/chat
+//     if (await llm.handle(req, res)) return   // 接管 /api/settings 、/api/llm/*
 //     ...你自己的路由
 //   }).listen(3000)
 //
-// 它负责三件事：模型服务的配置（存服务端、只回掩码）、流式转发、失败如实上报。
-// 前端配 AgentChatPanel.tsx，事件格式已经对齐。
+// 它负责两件事：模型服务的配置（存服务端、只回掩码），以及把
+// /api/llm/chat/completions 原样转发到模型服务、只补上密钥。
+//
+// 这些接口自己没有鉴权。上线给多人用之前，务必在前面加一层你自己的登录校验——
+// 否则任何能访问这个端口的人都能改配置、也能借你的密钥调模型。所以浏览器不持有密钥，而协议仍是标准的 OpenAI 接口——
+// 前端配官方 SDK 的 ChatView（纯 LLM 模式）即可，见 LlmAssistantPane.tsx。
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
 
-/** 让模型能回调你自己的系统：声明函数 + 给出本地实现，组件负责跑完整个调用回合 */
-export interface LlmTool {
-  name: string
-  description: string
-  /** JSON Schema，描述参数 */
-  parameters: Record<string, unknown>
-  /** 真正去查你自己业务接口的地方 */
-  run: (args: Record<string, unknown>) => Promise<unknown> | unknown
-}
+/** 允许转发到模型服务的路径。别放开成前缀匹配，理由见转发那段的注释。 */
+const LLM_PROXY_ALLOWLIST = new Set(["chat/completions"])
 
 export interface LlmChatOptions {
-  /** 应用自己的身份和规矩 */
-  systemPrompt: string
   /**
    * 默认走「登录取 Key」：用户点一下跳到 Blade 授权页，回来就配好了，一个字不用填。
    * 拿到的 PAT 同时也是 LLM Gateway 认的凭据，所以不用另外申请模型服务密钥。
@@ -43,13 +38,6 @@ export interface LlmChatOptions {
     /** 登录后默认用哪个模型；不填就用 Blade 模型目录里的默认模型 */
     model?: string
   }
-  /**
-   * 模型能调的业务函数。直接调模型这一路没有智能体，所以"回调自己的系统"靠 function calling：
-   * 模型决定要调，组件在服务端执行你的 run，再把结果喂回去让它接着说。
-   */
-  tools?: LlmTool[]
-  /** 只把最近若干轮发给模型：越长越贵，也越容易超上下文 */
-  maxTurns?: number
   /** 配置落盘位置，记得加进 .gitignore */
   configFile?: string
   /** 环境变量只当初始值，用户在界面上改的优先 */
@@ -72,7 +60,6 @@ interface Config {
 const NOT_CONFIGURED = "还没有配置模型服务，请到设置里填写地址、密钥和模型名"
 
 export function createLlmChat(options: LlmChatOptions): LlmChat {
-  const maxTurns = options.maxTurns ?? 20
   const configFile = options.configFile ?? new URL("./.data/llm-config.json", `file://${process.cwd()}/`).pathname
   let config: Config = {
     baseUrl: options.env?.baseUrl ?? "",
@@ -100,20 +87,24 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
 
   const configured = () => Boolean(config.baseUrl && config.apiKey && config.model)
 
+  /** 转发要原样的请求体，不能像 readBody 那样解析过再拼回去。 */
+  async function readRaw(req: IncomingMessage): Promise<string> {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk as Buffer)
+    return Buffer.concat(chunks).toString("utf8")
+  }
+
   /**
    * 只有浏览器真能打开的 Blade 地址才配出现登录按钮。
    *
    * 沙盒里注入的是 `host.docker.internal` 这类只在容器内可解析的地址，直接给到前端
-   * 的话，弹窗打开就是一片空白，用户完全不知道为什么登录不了。
+   * 的话，弹窗打开就是一片空白，用户完全不知道为什么登录不了。只挡这一个名字：
+   * 离线部署常把 Blade 放在 blade.company.internal 这类私有域名下，浏览器解析得了。
    */
   function browserReachableBladeUrl(): string | null {
     if (!options.blade?.baseUrl) return null
     try {
-      const host = new URL(options.blade.baseUrl).hostname
-      // 只挡确定只在容器内可解析的那个名字。离线部署常把 Blade 放在
-      // blade.company.internal 这类私有域名下，用户的浏览器解析得了——一竿子打死
-      // 会让他们平白失去一键登录。
-      if (host === "host.docker.internal") return null
+      if (new URL(options.blade.baseUrl).hostname === "host.docker.internal") return null
       return options.blade.baseUrl
     } catch {
       return null
@@ -122,11 +113,6 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
 
   // 回给浏览器的永远是掩码：用户能看出配没配、配的是哪一把，但拿不到原文
   const mask = (key: string) => (!key ? "" : key.length <= 8 ? "****" : `${key.slice(0, 4)}****${key.slice(-4)}`)
-
-  const toolSpecs = (options.tools ?? []).map((t) => ({
-    type: "function",
-    function: { name: t.name, description: t.description, parameters: t.parameters },
-  }))
 
   async function callModel(messages: unknown[], stream: boolean): Promise<Response> {
     const url = `${config.baseUrl.replace(/\/$/, "")}/chat/completions`
@@ -139,7 +125,6 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
           model: config.model,
           messages,
           stream,
-          ...(toolSpecs.length ? { tools: toolSpecs } : {}),
         }),
       })
     } catch (err) {
@@ -156,31 +141,6 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
       throw new Error(`模型服务返回 ${resp.status}：${detail}`)
     }
     return resp
-  }
-
-  async function* deltas(resp: Response): AsyncGenerator<string> {
-    const reader = resp.body!.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ""
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split("\n")
-      buffer = lines.pop() ?? ""
-      for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed.startsWith("data:")) continue
-        const payload = trimmed.slice(5).trim()
-        if (payload === "[DONE]") return
-        try {
-          const delta = JSON.parse(payload).choices?.[0]?.delta?.content
-          if (delta) yield delta as string
-        } catch {
-          // 心跳或半行，忽略
-        }
-      }
-    }
   }
 
   function sendJson(res: ServerResponse, status: number, body: unknown) {
@@ -292,14 +252,12 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
         try {
           const body = await readBody(req)
           const nextBaseUrl = String(body.baseUrl ?? "").trim()
-          // 登录拿到的是 Blade 的 PAT，只能发给 Blade 那个网关。用户把地址改到别家
-          // 服务却留空密钥时，"留空=不改"会把 PAT 当成新服务的密钥发出去，等于把
-          // 账号令牌泄露给外部地址——这种情况必须让他填新密钥。
-          // 判据只看"地址变没变、有没有给新密钥"，不看 authMode：只改模型的那一次
-          // 保存会把 authMode 刷成 custom，再依赖它就漏了。
+          // 改地址就必须同时给出这家服务自己的密钥。"留空=不改"配上换地址，等于把
+          // 已经存着的密钥（登录之后就是用户的 Blade PAT）发给一个新地址——这份脚手架
+          // 没有鉴权，任何能访问端口的人都能用这一手把令牌骗走。
           if (config.baseUrl && nextBaseUrl !== config.baseUrl && !body.apiKey) {
             sendJson(res, 400, {
-              error: "换到别的模型服务时要填这家服务自己的密钥，登录拿到的凭据只对 Blade 有效",
+              error: "换模型服务地址时要同时填这家服务自己的密钥，已保存的密钥不会跟着换过去",
             })
             return true
           }
@@ -315,8 +273,7 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
           new URL(next.baseUrl) // 地址不合法就当场报错，别等到对话时才失败
           // 只有真的换了密钥才不再算"登录取的 Key"。沿用登录拿到的 PAT 时必须保住
           // blade 标记，否则界面会把它显示成用户自己填的密钥。
-          const authMode = body.apiKey ? "custom" : config.authMode
-          await save({ ...next, authMode })
+          await save({ ...next, authMode: body.apiKey ? "custom" : config.authMode })
           sendJson(res, 200, { ok: true, apiKeyMasked: mask(next.apiKey), configured: true })
         } catch (err) {
           sendJson(res, 400, { error: `保存失败：${(err as Error).message}` })
@@ -366,80 +323,43 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
         return true
       }
 
-      if (req.method === "POST" && url === "/api/chat") {
+      // 模型请求原样转发，只补上密钥。协议保持标准 OpenAI，所以前端可以直接用
+      // 官方 SDK 的 ChatView（纯 LLM 模式），不需要为这个应用专门写一套契约。
+      // 工具调用也因此留在前端：模型返回 tool_calls，前端执行后按标准回喂。
+      if (url.startsWith("/api/llm/")) {
+        // 只放行对话这一个接口，且只允许 POST。转发别人送来的路径等于把这台服务
+        // 变成一个带着密钥的开放代理：`/api/llm/%2e%2e/…` 一折叠就能打到网关上的
+        // 任意端点，而这份脚手架本身没有任何鉴权。
+        const upstreamPath = url.slice("/api/llm/".length)
+        if (req.method !== "POST" || !LLM_PROXY_ALLOWLIST.has(upstreamPath)) {
+          sendJson(res, 404, { error: "这个接口不开放转发" })
+          return true
+        }
         if (!configured()) {
           sendJson(res, 503, { error: NOT_CONFIGURED })
           return true
         }
-        let history: { role: string; content: string }[]
+        const target = `${config.baseUrl.replace(/\/$/, "")}/${upstreamPath}`
+        let upstream: Response
         try {
-          const body = await readBody(req)
-          history = Array.isArray(body.messages) ? (body.messages as typeof history) : []
-          if (history.length === 0) {
-            sendJson(res, 400, { error: "没有要发送的内容" })
-            return true
-          }
+          upstream = await fetch(target, {
+            method: req.method,
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
+            body: req.method === "GET" || req.method === "HEAD" ? undefined : await readRaw(req),
+          })
         } catch (err) {
-          sendJson(res, 400, { error: `请求格式不对：${(err as Error).message}` })
+          // fetch 抛出来的原始信息是 "fetch failed"，看不出是哪台服务连不上。
+          // 离线环境里地址配错是最常见的故障，这里必须把地址显示出来。
+          const cause = (err as { cause?: { code?: string } }).cause?.code ?? (err as Error).message
+          sendJson(res, 502, { error: `连不上模型服务 ${target}：${cause}` })
           return true
         }
-
-        // 工具回合会往里追加 assistant 的 tool_calls 和 tool 结果，所以放宽类型
-        const messages: Record<string, unknown>[] = [
-          { role: "system", content: options.systemPrompt },
-          ...history.slice(-maxTurns).map((m) => ({ role: m.role, content: m.content })),
-        ]
-
-        // 一旦开始流式就已经回了 200，后面的失败只能通过事件告诉前端
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
+        res.writeHead(upstream.status, {
+          "Content-Type": upstream.headers.get("content-type") ?? "application/json",
           "Cache-Control": "no-cache",
-          Connection: "keep-alive",
         })
-        const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-        try {
-          // 先给模型一次机会决定要不要调业务函数；调了就把结果喂回去，再流式作答。
-          // 过程用 step 事件报出去，用户看得见它查了什么，和智能体那一路的界面一致。
-          if (toolSpecs.length) {
-            const decision = await (await callModel(messages, false)).json()
-            const calls = decision.choices?.[0]?.message?.tool_calls ?? []
-            if (calls.length) {
-              // 只把最小结构传回去：网关返回的 assistant 消息里常带它自己不接受的字段
-              // （reasoning、多余的 role 等），原样回传会被判成非法请求。
-              messages.push({
-                role: "assistant",
-                content: decision.choices[0].message?.content ?? null,
-                tool_calls: calls.map((c: any) => ({
-                  id: c.id,
-                  type: "function",
-                  function: { name: c.function?.name, arguments: c.function?.arguments ?? "{}" },
-                })),
-              })
-              for (const call of calls) {
-                const tool = options.tools!.find((t) => t.name === call.function?.name)
-                send("step", { phase: "start", name: call.function?.name ?? "unknown" })
-                let result: unknown
-                let failed = false
-                try {
-                  if (!tool) throw new Error(`没有这个函数：${call.function?.name}`)
-                  result = await tool.run(JSON.parse(call.function.arguments || "{}"))
-                } catch (err) {
-                  failed = true
-                  result = { error: (err as Error).message }
-                }
-                send("step", { phase: "done", name: call.function?.name ?? "unknown", failed })
-                messages.push({
-                  role: "tool",
-                  tool_call_id: call.id,
-                  content: typeof result === "string" ? result : JSON.stringify(result),
-                })
-              }
-            }
-          }
-          for await (const delta of deltas(await callModel(messages, true))) send("delta", { text: delta })
-          send("done", {})
-        } catch (err) {
-          send("failed", { error: (err as Error).message })
+        if (upstream.body) {
+          for await (const chunk of upstream.body) res.write(chunk)
         }
         res.end()
         return true

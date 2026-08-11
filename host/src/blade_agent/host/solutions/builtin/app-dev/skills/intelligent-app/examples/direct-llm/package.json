@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@blade-hq/agent-react": "<版本>",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

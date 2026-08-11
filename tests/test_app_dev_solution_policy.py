@@ -313,8 +313,10 @@ def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> Non
     assert "优先让用户点一下登录，别让他去找 Key" in content
     assert "crypto.getRandomValues" in content
     assert "missing_request_origin" in content
-    panel = (skill / "examples/components/AgentChatPanel.tsx").read_text(encoding="utf-8")
-    assert "loginWithBlade" in panel and "getRandomValues" in panel
+    # 模式3 用 LlmAssistantPane，模式2 仍用 AgentChatPanel，两处都得有登录
+    for name in ("LlmAssistantPane.tsx", "AgentChatPanel.tsx"):
+        pane = (skill / f"examples/components/{name}").read_text(encoding="utf-8")
+        assert "loginWithBlade" in pane and "getRandomValues" in pane, name
     llm_login = (skill / "examples/components/llm-chat.tsx").read_text(encoding="utf-8")
     assert "blade-login" in llm_login and "access_token" in llm_login
     # 令牌来源要指准，模型服务密钥和 Blade 令牌不是一回事。
@@ -324,9 +326,10 @@ def test_intelligent_app_makes_the_key_a_ui_setting_not_just_an_env_var() -> Non
     assert "模式1 是例外，那里不许出现密钥输入框" in content
 
     # 配置项和掩码都在组件里，示例只负责声明字段
-    panel = (skill / "examples/components/AgentChatPanel.tsx").read_text(encoding="utf-8")
-    assert "settingsFields" in panel and "Masked" in panel
-    assert "测试连接" in panel
+    for name in ("AgentChatPanel.tsx", "LlmAssistantPane.tsx"):
+        panel = (skill / f"examples/components/{name}").read_text(encoding="utf-8")
+        assert "settingsFields" in panel and "Masked" in panel, name
+        assert "测试连接" in panel, name
     llm = (skill / "examples/components/llm-chat.tsx").read_text(encoding="utf-8")
     assert "/api/settings" in llm and "/api/settings/test" in llm
     assert "mask" in llm
@@ -342,7 +345,13 @@ def test_intelligent_app_ships_copyable_single_file_components() -> None:
     """组件要 copy 一个文件就能用：样式内置，不许拆出配套的 css 让人漏带。"""
     components = APP_DEV / "skills/intelligent-app/examples/components"
 
-    expected = {"AgentChatPanel.tsx", "AssistantPane.tsx", "llm-chat.tsx", "agent-bridge.tsx"}
+    expected = {
+        "AgentChatPanel.tsx",
+        "AssistantPane.tsx",
+        "LlmAssistantPane.tsx",
+        "llm-chat.tsx",
+        "agent-bridge.tsx",
+    }
     assert {p.name for p in components.iterdir()} == expected
 
     for name in ("AgentChatPanel.tsx", "AssistantPane.tsx"):
@@ -363,8 +372,20 @@ def test_intelligent_app_ships_copyable_single_file_components() -> None:
 
     llm = (components / "llm-chat.tsx").read_text(encoding="utf-8")
     assert "createLlmChat" in llm
-    assert "text/event-stream" in llm
-    assert "systemPrompt" in llm and "maxTurns" in llm
+    # 模型请求是原样转发、只补密钥：协议保持标准 OpenAI，前端才能直接用官方组件
+    assert "/api/llm/" in llm and "Authorization" in llm
+    # 后端不再自己跑工具循环，也不再拼消息（注释里提到 tool_calls 不算）
+    assert "systemPrompt" not in llm
+    assert "for (const call of calls)" not in llm
+
+    # 模式3 的聊天界面直接用 SDK 组件，不再手写第二套
+    llm_pane = (components / "LlmAssistantPane.tsx").read_text(encoding="utf-8")
+    assert "@blade-hq/agent-react" in llm_pane
+    assert 'mode="llm"' in llm_pane
+    # 密钥不进浏览器：组件只调自己后端的透传路径
+    assert 'baseURL: API.llm' in llm_pane and "apiKey" not in llm_pane.split("PANE_CSS")[0].replace(
+        'id: "apiKey"', ""
+    ).replace("apiKeyMasked", "")
 
 
 def test_intelligent_app_examples_are_all_runnable_chat_apps() -> None:
@@ -385,7 +406,10 @@ def test_intelligent_app_examples_are_all_runnable_chat_apps() -> None:
     # 三个示例都要带一个"回调自己的 API"的查询实现，光讲不给代码等于没有
     for mode in ("direct-llm", "agent-frontend", "agent-backend"):
         assert (examples / mode / "src/orders.tsx").is_file(), f"{mode} 缺业务查询接口"
-    assert "tools:" in (examples / "direct-llm/server.tsx").read_text(encoding="utf-8")
+    # 模式3 的工具走 OpenAI 标准多轮，声明和执行都在前端（浏览器直接调同源接口）
+    direct_app = (examples / "direct-llm/src/App.tsx").read_text(encoding="utf-8")
+    assert "onToolCall" in direct_app and "query_orders" in direct_app
+    assert "/api/orders" in direct_app
     for mode in ("agent-frontend", "agent-backend"):
         skill = (examples / mode / "src/order-skill.tsx").read_text(encoding="utf-8")
         assert "SKILL.md" in skill and "demo/order-query" in skill, mode
@@ -396,7 +420,7 @@ def test_intelligent_app_examples_are_all_runnable_chat_apps() -> None:
     import filecmp
 
     for mode, files in [
-        ("direct-llm", ["AgentChatPanel.tsx", "llm-chat.tsx"]),
+        ("direct-llm", ["LlmAssistantPane.tsx", "llm-chat.tsx"]),
         ("agent-backend", ["AgentChatPanel.tsx", "agent-bridge.tsx"]),
         ("agent-frontend", ["AssistantPane.tsx"]),
     ]:

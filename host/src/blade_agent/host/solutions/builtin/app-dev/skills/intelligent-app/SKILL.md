@@ -27,11 +27,11 @@ metadata:
 | | **模式1 SDK 接前端（首选）** | 模式2 SDK 接后端 | 模式3 直接调模型 |
 |---|---|---|---|
 | 链路 | 浏览器 → Blade | 浏览器 → 自己后端 → Blade | 浏览器 → 自己后端 → 模型服务 |
-| 谁在答 | 智能体，能用工具、能干活 | 智能体，同模式1 | 模型本身，没有工具 |
-| 对话历史归谁 | 智能体的会话 | 智能体的会话 | 应用自己拼 |
-| 用户看得见过程吗 | 全程可见，工具调用都在界面上 | 只看得到回话 | 只看得到回话 |
+| 谁在答 | 智能体，能用工具、能干活 | 智能体，同模式1 | 模型本身，只能调你声明的函数 |
+| 对话历史归谁 | 智能体的会话 | 智能体的会话 | 组件按轮数截断，默认 12 轮 |
+| 用户看得见过程吗 | 全程可见，工具调用都在界面上 | 只看得到回话 | 工具调用在界面上，但没有干活过程 |
 | 密钥 | 不需要，用户点击登录 | Blade 令牌，在自己后端 | 模型服务密钥，在自己后端 |
-| 要自己写多少 | **最少：聊天界面和登录都是现成的** | 后端转发自己写，界面也自己写 | 后端调用和聊天界面全自己写 |
+| 要自己写多少 | **最少：聊天界面和登录都是现成的** | 后端转发自己写，界面也自己写 | 聊天界面也是现成的，自己写一层透传转发 |
 | 一次回答等多久 | 几十秒到几分钟，看它要干多少活 | 同模式1 | 几秒 |
 
 **不要因为"智能体要访问我们自己的系统"就改用后端接法。** 那是另一件事，见下一节。
@@ -45,7 +45,7 @@ metadata:
 |---|---|---|
 | 模式1 SDK 接前端 | 建会话时带上 Skill，智能体在沙盒里自己调你的接口 | `agent-frontend/src/order-skill.tsx` |
 | 模式2 SDK 接后端 | 同模式1，Skill 由后端在建会话时带上 | `agent-backend/src/order-skill.tsx` |
-| 模式3 直接调模型 | function calling：声明函数，模型决定要调，**你在服务端执行**再把结果喂回去 | `direct-llm/server.tsx` 的 `tools` |
+| 模式3 直接调模型 | OpenAI 标准的 function calling：声明函数，模型决定要调，**前端执行**（调应用自己的同源接口）再按标准回喂 | `direct-llm/src/App.tsx` 的 `tools` / `onToolCall` |
 
 共同前提：**业务查询是你自己的 API，AI 只是决定什么时候调、怎么传参**。不要把业务逻辑写进
 提示词或 Skill 正文。
@@ -106,17 +106,22 @@ chat.sessionId   // 交给 ChatView 的 sessionId
 |---|---|---|
 | 浏览器直连 Blade 的助手面板（ChatView + 建会话带 Skill + 页面双向联动） | `components/AssistantPane.tsx` | `@blade-hq/agent-client` + `@blade-hq/agent-react` |
 | 把 Blade 智能体接到自己后端（会话复用、连接等待、并发闸、超时、过程转发） | `components/agent-bridge.tsx` | `@blade-hq/agent-client` |
-| 直接调模型的后端（配置存服务端、流式、function calling） | `components/llm-chat.tsx` | 无 |
-| 助手对话面板（状态灯 / 设置 / 消息 / 干活过程 / 输入框），模式2、3 共用 | `components/AgentChatPanel.tsx` | 只要 react |
+| 直接调模型的后端（配置存服务端、把模型请求原样转发只补密钥） | `components/llm-chat.tsx` | 无 |
+| 模型助手面板（登录 / 密钥 / 选模型 + 官方聊天组件的纯 LLM 模式） | `components/LlmAssistantPane.tsx` | `@blade-hq/agent-react` |
+| 助手对话面板（状态灯 / 设置 / 消息 / 干活过程 / 输入框），模式2 用 | `components/AgentChatPanel.tsx` | 只要 react |
 
 配法就三种：
 
 - **模式1 SDK 接前端（首选）** = `AssistantPane.tsx`，一个文件
 - **模式2 SDK 接后端** = `agent-bridge.tsx` + `AgentChatPanel.tsx`
-- **模式3 直接调模型** = `llm-chat.tsx` + `AgentChatPanel.tsx`
+- **模式3 直接调模型** = `llm-chat.tsx` + `LlmAssistantPane.tsx`
 
-模式2、3 共用同一套 SSE 事件约定（`delta` / `step` / `note` / `failed` / `done`），所以同一个面板
-接模型和接智能体都不用改。自己写后端时照着这套事件发就行。
+模式3 不自己写聊天界面：后端把 `/api/llm/*` 原样转发到模型服务、只补密钥，协议保持标准
+OpenAI，所以前端直接用官方 SDK 的 `<ChatView mode="llm">`。工具调用走 OpenAI 标准的多轮——
+声明和执行都在前端，浏览器直接调应用自己的同源接口。
+
+模式2 的后端是自己的桥接层，用一套 SSE 事件约定（`delta` / `step` / `note` / `failed` / `done`）
+喂给 `AgentChatPanel`。自己写后端时照着这套事件发就行。
 
 `examples/` 下三个子目录是把它们拼起来的完整应用，可运行，但里面的业务代码（订单列表那些）
 是演示用的，真正要复用的是 `components/`。
@@ -220,13 +225,17 @@ chat.sessionId   // 交给 ChatView 的 sessionId
 
 ## 模式3：直接调模型
 
-`examples/direct-llm/` —— 自己的后端调 OpenAI 兼容的 `/chat/completions`，流式回给页面。
+`examples/direct-llm/` —— 前端用官方 SDK 的 `<ChatView mode="llm">`，后端把 `/api/llm/*`
+原样转发到模型服务、只补密钥。
 
-- **调用只能发生在应用自己的后端。** 密钥不进浏览器、不进源码、不进仓库。
-- **对话历史是应用自己的事**：系统提示词、发多少轮、怎么裁剪都在你手里。别把整段历史无限
-  往上堆，越长越贵也越容易超上下文。
-- 这一接法没有智能体，只有一层 function calling。用户要它读文件、跑命令、产出成果，说明选错
-  了接法，换模式1。
+- **密钥不进浏览器**，只在应用自己的后端；也不进源码、不进仓库。转发时补 `Authorization`，
+  请求体和响应流原样，所以协议仍是标准 OpenAI，前端才能直接用官方组件。
+- **别自己写第二套聊天界面**：消息流、流式渲染、工具卡片组件里都有。应用只写自己的那部分
+  （登录、密钥、选模型）。
+- **工具走 OpenAI 标准的多轮**：`tools` 声明和 `onToolCall` 执行都在前端，浏览器直接调应用
+  自己的同源接口。组件按标准把结果回喂给模型，每一轮都渲染成工具卡片。
+- 对话历史由组件按 `historyTurns` 截断（默认 12 轮），别无限往上堆。
+- 这一接法没有智能体。用户要它读文件、跑命令、产出成果，说明选错了接法，换模式1。
 
 ## 三种都要守的
 
