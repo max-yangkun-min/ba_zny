@@ -3,10 +3,39 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// 录屏用来让用户看清测试证据，不能复用观看流的「标清」压缩思路。体积主要由
+// 空闲间隙截断控制；采集和封盘只做温和压缩，长 GOP 也不能让拖动回看等待一分钟。
+func TestRecordingQualityProfilePreservesText(t *testing.T) {
+	if recordMaxWidth != 1280 || recordMaxHeight != 800 {
+		t.Errorf("录屏输出画布应固定为 1280x800，实际 %dx%d", recordMaxWidth, recordMaxHeight)
+	}
+	if recordQuality < 85 {
+		t.Errorf("录屏 JPEG 质量过低: %d，网页文字会在封盘前已经发虚", recordQuality)
+	}
+	if recordCRF > 23 {
+		t.Errorf("录屏 H.264 CRF 过高: %d，二次有损编码会继续损伤文字", recordCRF)
+	}
+	if recordGOP > recordOutFPS*20 {
+		t.Errorf("录屏关键帧间隔过长: %d 帧，拖动回看最多应解码 20 秒", recordGOP)
+	}
+
+	filter := encodeFilter()
+	for _, want := range []string{
+		"scale=" + strconv.Itoa(recordMaxWidth) + ":" + strconv.Itoa(recordMaxHeight),
+		"pad=" + strconv.Itoa(recordMaxWidth) + ":" + strconv.Itoa(recordMaxHeight),
+		"format=yuv420p",
+	} {
+		if !strings.Contains(filter, want) {
+			t.Errorf("输出画布过滤器 %q 缺少 %q", filter, want)
+		}
+	}
+}
 
 func frames(sizes [][2]int, offsets ...time.Duration) []frameMeta {
 	base := time.Unix(0, 0)
