@@ -19,6 +19,26 @@ export interface ProvidersResponse {
   password_enabled: boolean
 }
 
+export interface ExchangeCodeParams {
+  /** 授权回调页 postMessage 回来的一次性 code。 */
+  code: string
+  /** 发起授权时用的 state，必须原样传回。 */
+  state: string
+  /** 发起授权的页面 origin，要和 authorize 时传的 `client_origin` 完全一致。 */
+  clientOrigin: string
+}
+
+export interface ExchangeCodeResult {
+  access_token: string
+  token_type: string
+  user: {
+    id: string
+    username: string
+    display_name: string
+    avatar_url: string | null
+  }
+}
+
 export class AuthResource {
   constructor(private client: BladeClient) {}
 
@@ -28,6 +48,25 @@ export class AuthResource {
    */
   login(options?: LoginOptions): Promise<LoginResult> {
     return this.client.login(options)
+  }
+
+  /**
+   * 用一次性 code 换 PAT。给**服务端**用：浏览器把 code 交给你自己的后端，
+   * 后端换到的 PAT 不进浏览器。浏览器里直接用 `login()` 就够了。
+   *
+   * 服务端调用时会自己补上 `Origin` 头（浏览器会自动带，服务端不会，缺了
+   * 后端报 `missing_request_origin`）。
+   */
+  exchangeCode(params: ExchangeCodeParams): Promise<ExchangeCodeResult> {
+    return this.client.jsonFromInit("/api/auth/sdk/token", {
+      method: "POST",
+      headers: { Origin: params.clientOrigin },
+      body: JSON.stringify({
+        code: params.code,
+        state: params.state,
+        client_origin: params.clientOrigin,
+      }),
+    })
   }
 
   /** 清除 login() 存储的令牌。 */

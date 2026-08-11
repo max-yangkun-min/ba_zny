@@ -76,6 +76,15 @@ await client.auth.getProviders() // 服务端支持的登录方式
 
 `login()` 失败时的错误都带中文原因：弹窗被拦截、窗口被关闭、超时。
 
+令牌要留在自己的服务端时，浏览器只把授权回调拿到的一次性 code 交给后端，由后端换：
+
+```ts
+// ExchangeCodeParams -> ExchangeCodeResult
+const { access_token } = await client.auth.exchangeCode({ code, state, clientOrigin })
+```
+
+`clientOrigin` 要和发起授权时用的 origin 一致；服务端调用会自动补 `Origin` 头。
+
 ## 会话：client.sessions
 
 ### 实时对话（推荐入口）
@@ -151,8 +160,10 @@ await chat.downloadFile("输出/简历.md", "简历.md") // 浏览器下载
 ### 模型目录
 
 ```ts
-const { default: defaultModel, models } = await client.models.list()
+const { default: defaultModel, models, baseUrl } = await client.models.list()
 // models: Array<{ id, label }>
+// baseUrl: 平台默认模型服务的 OpenAI 兼容地址，自建应用带用户令牌可直接调；
+//          各部署端口不同，别写死，老版本 Server 返回空串。
 ```
 
 ## AgentSession

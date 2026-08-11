@@ -1,3 +1,4 @@
+from blade_agent_kit.auth import ExchangedToken, exchange_code
 from blade_agent_kit.client import BladeAgentClient
 from blade_agent_kit.errors import BladeAgentKitError, BladeAuthError, BladeChatError
 from blade_agent_kit.events import ChatEnd, Event, RawEvent, SystemError, TurnEnd, TurnPatch, TurnStart
@@ -5,6 +6,8 @@ from blade_agent_kit.headless import HeadlessError, HeadlessRunner
 from blade_agent_kit.models import (
     Checkpoints,
     DirEntry,
+    ModelCatalog,
+    ModelOption,
     Session,
     SessionHistory,
     SessionPage,
@@ -38,9 +41,13 @@ __all__ = [
     "CreateSessionPayload",
     "DirEntry",
     "Event",
+    "exchange_code",
+    "ExchangedToken",
     "ExistingSolutionRef",
     "HeadlessError",
     "HeadlessRunner",
+    "ModelCatalog",
+    "ModelOption",
     "PreparedSolution",
     "PreparedSolutionAsset",
     "RawEvent",

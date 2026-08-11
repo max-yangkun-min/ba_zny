@@ -181,3 +181,32 @@ function startLogin() {
       } as unknown as MessageEvent),
   }
 }
+
+describe("授权失败时的窗口与文案", () => {
+  it("失败不关窗，并把错误码翻成能照着做的话", async () => {
+    let onMessage: ((event: MessageEvent) => void) | undefined
+    const popup = { closed: false, close: vi.fn(), location: { replace: vi.fn() } }
+    vi.stubGlobal("window", {
+      location: { origin: "http://testserver:23000" },
+      screen: { width: 1440, height: 900 },
+      open: vi.fn(() => popup),
+      addEventListener: vi.fn((name: string, listener: EventListener) => {
+        if (name === "message") onMessage = listener as (event: MessageEvent) => void
+      }),
+      removeEventListener: vi.fn(),
+    })
+    const client = { options: { baseUrl: "http://testserver:8020" }, json: vi.fn() } as unknown as BladeClient
+
+    const login = loginWithPopup(client)
+    const state = new URL(popup.location.replace.mock.calls[0][0]).searchParams.get("state")
+    onMessage?.({
+      origin: "http://testserver:8020",
+      source: popup,
+      data: { type: "blade-agent:sdk-auth", version: 1, status: "error", state, error: "pat_unavailable" },
+    } as unknown as MessageEvent)
+
+    await expect(login).rejects.toThrow(/重新登录 Blade/)
+    // 授权页那一屏写了原因和下一步，关掉之后用户手里只剩一个错误码
+    expect(popup.close).not.toHaveBeenCalled()
+  })
+})

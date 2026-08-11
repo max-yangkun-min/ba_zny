@@ -1,5 +1,8 @@
 """Dataclass payload parsing."""
 
+import pytest
+
+from blade_agent_kit.client import BladeAgentClient
 from blade_agent_kit.events import ChatEnd, RawEvent, TurnPatch
 from blade_agent_kit.models import Checkpoints, DirEntry, Session, SessionPage
 
@@ -73,3 +76,23 @@ def test_event_payloads() -> None:
     assert raw is not None
     assert raw.kind == "llm:response:delta"
     assert raw.payload == {"content": "hi"}
+
+
+@pytest.mark.asyncio
+async def test_list_models_exposes_gateway_base_url(monkeypatch) -> None:
+    async def fake_get_json(path: str, *, params: dict | None = None) -> dict:
+        assert path == "/api/config/models"
+        return {
+            "default": "deepseek-v3",
+            "baseUrl": "http://gateway.test:31000/v1",
+            "models": [{"id": "deepseek-v3", "label": "deepseek-v3"}],
+        }
+
+    client = BladeAgentClient("http://test", token="sk-blade-test")
+    monkeypatch.setattr(client._rest, "get_json", fake_get_json)
+
+    catalog = await client.list_models()
+    assert catalog.default == "deepseek-v3"
+    # 网关端口各部署不同，只能从这里读，不能推算
+    assert catalog.base_url == "http://gateway.test:31000/v1"
+    assert [m.id for m in catalog.models] == ["deepseek-v3"]

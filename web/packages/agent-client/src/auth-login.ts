@@ -41,6 +41,11 @@ function isAuthCallbackMessage(value: unknown): value is AuthCallbackMessage {
   )
 }
 
+/** 后端下发的是错误码，直接抛给用户看不懂；这里翻成能照着做的话。 */
+const AUTH_ERROR_HINTS: Record<string, string> = {
+  pat_unavailable: "没能为你准备访问凭据。请退出后重新登录 Blade 再试一次；若仍然失败，请联系管理员。",
+}
+
 function randomState(): string {
   const bytes = new Uint8Array(24)
   crypto.getRandomValues(bytes)
@@ -141,19 +146,25 @@ export async function loginWithPopup(
       if (event.data.state !== state) return
       const message = event.data
       stopCloseWatch()
-      try {
-        popup.close()
-      } catch {
-        // 跨域限制下 close 可能失败，忽略
+      // 失败时不要关窗：授权页在那一屏上写了失败原因和下一步怎么做，关掉之后
+      // 用户手里只剩一个错误码。成功和取消照旧关掉。
+      const closePopup = () => {
+        try {
+          popup.close()
+        } catch {
+          // 跨域限制下 close 可能失败，忽略
+        }
       }
       if (message.status === "denied") {
+        closePopup()
         settle(() => reject(new Error("你取消了授权，未完成登录。")))
         return
       }
       if (message.status !== "success" || !message.code) {
-        settle(() => reject(new Error(message.error || "登录失败，未取得授权码。")))
+        settle(() => reject(new Error(AUTH_ERROR_HINTS[message.error ?? ""] ?? message.error ?? "登录失败，未取得授权码。")))
         return
       }
+      closePopup()
       // code 一次性、5 分钟有效；连同 state 与 client_origin 一起换取 PAT
       client
         .json<{

@@ -20,6 +20,7 @@ from .headless import HeadlessRunner, _schema_to_json_schema
 from .models import (
     Checkpoints,
     DirEntry,
+    ModelCatalog,
     Session,
     SessionHistory,
     SessionPage,
@@ -89,6 +90,13 @@ class BladeAgentClient:
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected health response: {type(payload).__name__}")
         return payload
+
+    async def list_models(self) -> ModelCatalog:
+        """当前用户可选的模型，外加平台默认模型服务地址（``base_url``）。"""
+        payload = await self._rest.get_json("/api/config/models")
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected models response: {type(payload).__name__}")
+        return ModelCatalog.from_payload(payload)
 
     async def list_sessions(
         self,

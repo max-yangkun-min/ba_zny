@@ -41,7 +41,13 @@ export { isCommandEnvelope, isInboundEnvelope } from "./commands/protocol"
 // 只有会话、登录、模型目录、headless 进入类型化公共面。其余后端接口（技能、记忆、
 // 场景……）SDK 一律不封装：对照后端 Swagger（<baseUrl>/docs）用原生
 // fetch 调用，把 client.token 填进 Authorization 头即可。
-export type { AuthResource, ProvidersResponse, UserInfo } from "./resources/auth"
+export type {
+  AuthResource,
+  ExchangeCodeParams,
+  ExchangeCodeResult,
+  ProvidersResponse,
+  UserInfo,
+} from "./resources/auth"
 export type { HeadlessResource } from "./resources/headless"
 export { ModelsResource } from "./resources/models"
 export type { ModelCatalog, ModelOption } from "./resources/models"

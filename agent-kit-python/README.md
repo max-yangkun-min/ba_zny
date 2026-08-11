@@ -56,6 +56,36 @@ For long-running chats, `BladeAgentClient(..., reconnect_grace_seconds=30)` cont
 how long an active subscription waits for Socket.IO reconnection before surfacing a
 disconnect error. It is independent of the REST `timeout` argument.
 
+## Let users sign in instead of pasting a token
+
+If your app runs in a browser, the user does not need to create a token by hand.
+The page opens `<base_url>/api/auth/sdk/authorize`, the user clicks "allow", and the
+callback posts a one-time `code` back. Send that `code` to your Python backend and
+exchange it there, so the token never reaches the browser:
+
+```python
+from blade_agent_kit import exchange_code
+
+token = await exchange_code(
+    base_url,
+    code=code,
+    state=state,
+    # Must match the origin used to start the authorization.
+    client_origin="http://192.168.1.9:5173",
+)
+print(token.access_token)  # sk-blade-v3-...
+```
+
+The same token also works with the platform model service, so an app that only needs
+an LLM does not have to ask for a separate model key. Read the address and the model
+list from the catalog instead of hardcoding them - the gateway port differs between
+deployments:
+
+```python
+catalog = await client.list_models()
+print(catalog.base_url, catalog.default)
+```
+
 ## Application context and business CLI
 
 Install the application's own Python or Linux executable CLI under its business

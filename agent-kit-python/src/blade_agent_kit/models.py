@@ -183,3 +183,47 @@ def _number_or_none(value: Any) -> float | int | None:
     if isinstance(value, bool):
         return None
     return value if isinstance(value, int | float) else None
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    id: str
+    label: str
+    raw: dict[str, Any]
+
+    @classmethod
+    def from_payload(cls, data: dict[str, Any]) -> ModelOption:
+        return cls(
+            id=_str_field(data, "id"),
+            label=_str_field(data, "label"),
+            raw=_copy_raw(data),
+        )
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    """当前用户可选的模型，以及平台默认模型服务地址。
+
+    ``base_url`` 是 OpenAI 兼容的网关地址，自建应用带用户的 PAT 就能直接调它。
+    老版本 Server 不返回这个字段，此时为空串——别按端口去猜，各部署不一样。
+    """
+
+    default: str
+    models: list[ModelOption]
+    base_url: str
+    raw: dict[str, Any]
+
+    @classmethod
+    def from_payload(cls, data: dict[str, Any]) -> ModelCatalog:
+        raw_models = data.get("models")
+        models = (
+            [ModelOption.from_payload(item) for item in raw_models if isinstance(item, dict)]
+            if isinstance(raw_models, list)
+            else []
+        )
+        return cls(
+            default=_str_field(data, "default"),
+            models=models,
+            base_url=_str_field(data, "baseUrl"),
+            raw=_copy_raw(data),
+        )
