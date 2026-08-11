@@ -299,6 +299,7 @@ class Engine(
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
+                builtin_skills_resolver=self._builtin_skills_for_session,
                 session_skill_mutation=self.run_session_skill_mutation_async,
             )
         mark_stage("skill_use_service")
@@ -439,10 +440,6 @@ class Engine(
         return self._config.model
 
     @property
-    def browser_mirror_enabled(self) -> bool:
-        return bool(getattr(self._config, "sandbox_browser_mirror_enabled", False))
-
-    @property
     def sandbox_limits(self) -> SandboxResourceLimits:
         return self._sandbox_limits
 
@@ -504,6 +501,22 @@ class Engine(
         rebind = getattr(self._execution_runtime, "rebind_cached_runtime", None)
         return bool(rebind(session_id)) if callable(rebind) else False
 
+    def _builtin_skills_for_session(self, session_id: str) -> list[Any]:
+        """会话实际可用的 builtin skill 集合，不做 daemon 路径改写。
+
+        提示词展示（_prompt_builtin_skills_for_session）和技能解析/搜索/加载
+        （SkillUseService 的 builtin_skills_resolver）共用这份过滤结果，避免
+        "改了提示词入口漏了 UseSkill/search 入口"——daemon 运行时没有 browserd
+        （session_browser._browserd_base 对 daemon 会话直接 404），过滤掉
+        browser（browser-control 不依赖 browserd，不受影响）不能只在提示词层
+        做，否则 daemon 会话还是能通过 UseSkill/search 拿到它。
+        """
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is not None and binding.runtime_type == "daemon":
+            return [meta for meta in self._builtin_skills if meta.dir_name != "browser"]
+        return list(self._builtin_skills)
+
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
@@ -524,9 +537,9 @@ class Engine(
                         blade_home, ".agents", "skills", meta.dir_name, "SKILL.md"
                     ),
                 )
-                for meta in self._builtin_skills
+                for meta in self._builtin_skills_for_session(session_id)
             ]
-        return list(self._builtin_skills)
+        return self._builtin_skills_for_session(session_id)
 
     def _daemon_blade_home(self, daemon_id: str | None) -> str:
         registry = getattr(self, "_daemon_registry", None)

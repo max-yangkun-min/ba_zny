@@ -148,6 +148,7 @@ class SkillUseService:
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
         builtin_skills: list[SkillMeta] | None = None,
+        builtin_skills_resolver: Callable[[str], list[SkillMeta]] | None = None,
         session_skill_sync: Callable[[str], Awaitable[None]] | None = None,
         session_skill_mutation: (
             Callable[[str, Callable[[], Any]], Awaitable[Any]] | None
@@ -170,10 +171,22 @@ class SkillUseService:
         )
         self._skill_registry = skill_registry
         self._builtin_skills = list(builtin_skills or [])
+        self._builtin_skills_resolver = builtin_skills_resolver
         self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
         self._session_skill_sync = session_skill_sync
         self._session_skill_mutation = session_skill_mutation
+
+    def _builtin_skills_for(self, session_id: str) -> list[SkillMeta]:
+        """该会话实际可用的 builtin skill 集合。
+
+        有 resolver（Engine 按 daemon/sandbox 运行时过滤）就用它，没有（比如
+        测试直接构造 SkillUseService 不传）就退回构造时的静态列表——保持向后
+        兼容，不强制所有调用方都得传 resolver。
+        """
+        if self._builtin_skills_resolver is not None:
+            return self._builtin_skills_resolver(session_id)
+        return self._builtin_skills
 
     def set_session_skill_sync(
         self,
@@ -208,8 +221,9 @@ class SkillUseService:
     ) -> tuple[SkillMeta | None, bool]:
         def resolve() -> tuple[SkillMeta | None, bool]:
             registry_allowed = self._is_registry_allowed(session_id)
-            if self._builtin_skills:
-                builtin = self._kernel._match_in(requested, self._builtin_skills)
+            builtin_skills = self._builtin_skills_for(session_id)
+            if builtin_skills:
+                builtin = self._kernel._match_in(requested, builtin_skills)
                 if builtin is not None:
                     return builtin, False
             session = self._kernel._match_in(
@@ -260,7 +274,7 @@ class SkillUseService:
             raise TypeError("_registry_token must be a string or None")
         results = [
             meta
-            for meta in self._builtin_skills
+            for meta in self._builtin_skills_for(session_id)
             if _matches_query(
                 q,
                 meta.skill_id,
@@ -434,7 +448,10 @@ class SkillUseService:
             if not self._is_registry_allowed(session_id):
                 raise SkillArgumentError("当前 Solution 不允许更新 Blade Hub Skill")
             try:
-                if self._kernel._match_in(requested, self._builtin_skills) is not None:
+                if (
+                    self._kernel._match_in(requested, self._builtin_skills_for(session_id))
+                    is not None
+                ):
                     raise SkillArgumentError(
                         "平台内置 Skill 随 Blade Agent 版本更新，不能在会话中单独更新"
                     )
@@ -656,7 +673,10 @@ class SkillUseService:
         try:
             meta = self._kernel._match_in(
                 requested,
-                [*self._builtin_skills, *self._skill_registry.get_session_skills(session_root)],
+                [
+                    *self._builtin_skills_for(session_id),
+                    *self._skill_registry.get_session_skills(session_root),
+                ],
             )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc

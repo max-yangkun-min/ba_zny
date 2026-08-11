@@ -224,9 +224,11 @@ class DockerContainerCreateMixin:
         nano_cpus = self._cpu_nano_limit(docker_info)
         if nano_cpus is not None:
             run_kwargs["nano_cpus"] = nano_cpus
-        # 浏览器镜像开启时放宽 seccomp：沙盒内 headless Chrome/node 才能创建线程
-        # （详见 SandboxConfig.browser_seccomp 注释）。默认关闭 → security_opt 不设，行为不变。
-        if self._config.browser_mirror_enabled and self._config.browser_seccomp:
+        # 放宽 seccomp：沙盒内 headless Chrome/node 才能创建线程
+        # （详见 SandboxConfig.browser_seccomp 注释）。只对 default 沙盒放宽——
+        # browserd/Chrome 只在 default 沙盒里跑（见 _ensure_browserd），非 default
+        # （skill 专用容器）不需要这层放宽，不该无谓扩大它们的 syscall 过滤面。
+        if sandbox_type == "default" and self._config.browser_seccomp:
             run_kwargs["security_opt"] = [f"seccomp={self._config.browser_seccomp}"]
         if self._storage_quota_supported(docker_info):
             run_kwargs["storage_opt"] = {"size": storage_size}
@@ -235,14 +237,16 @@ class DockerContainerCreateMixin:
                 f"{container_port}/tcp": host_port
                 for host_port, container_port in port_bindings
             }
-        # 浏览器镜像开启时，给 browserd 的固定端口 9223 一个 docker 自动分配的宿主端口。
+        # 给 browserd 的固定端口 9223 一个 docker 自动分配的宿主端口。只对 default 沙盒
+        # 发布——browserd 只在 default 沙盒里启动（见 _ensure_browserd），非 default
+        # （skill 专用容器）发布了也没有 browserd 监听，白占一个宿主端口。
         # 默认只绑 127.0.0.1：后端与沙盒同宿主（host 网络部署），经 loopback 即可达；
         # 端口独立于用户 dev server 端口池，LLM 永不撞它；创建后由 _ensure_browserd 探测落盘。
         # bridge 网络部署（后端在独立容器、经宿主网关 IP 访问）时，把发布地址改到宿主可达
         # 地址（配 BLADE_BROWSERD_PUBLISH_HOST，如网关 IP 或 0.0.0.0），并同步把代理连接地址
         # 配到 BLADE_BROWSERD_PROXY_HOST——browserd 已有 token 鉴权（见 browserd/auth.go），
         # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
-        if self._config.browser_mirror_enabled:
+        if sandbox_type == "default":
             publish_host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
             run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (publish_host, None)
         try:

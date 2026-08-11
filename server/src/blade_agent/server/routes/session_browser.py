@@ -13,7 +13,7 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
 读出落盘宿主侧）：browserd 对非 loopback 来源强制校验 token，阻断同 bridge
 网络其他沙盒的直连（见 browserd/auth.go）。
 
-路由（总开关 sandbox_browser_mirror_enabled 关闭时整体 404）：
+路由：
 
     GET  /api/sessions/{sid}/browser/health
     GET  /api/sessions/{sid}/browser/tabs
@@ -85,9 +85,7 @@ _PROXY_HOST = os.environ.get("BLADE_BROWSERD_PROXY_HOST", "127.0.0.1")
 
 
 def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
-    """校验会话归属 + 功能开关，返回该会话 browserd 的 (基址, 鉴权头)。失败抛 HTTPException。"""
-    if not engine.browser_mirror_enabled:
-        raise HTTPException(404, "浏览器镜像未启用")
+    """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。失败抛 HTTPException。"""
     # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建 → 一直 503。
     # 前端只有对 404 才隐藏「浏览器」标签，503 会被当"未就绪但可用"而一直显示一个永远
     # 断开的标签。这里对 daemon 会话直接返回 404，让面板对这类会话不显示浏览器标签。

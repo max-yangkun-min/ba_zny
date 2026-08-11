@@ -1023,6 +1023,48 @@ async def test_create_container_uses_root_by_default(
     assert call["working_dir"] == "/root/智能助手工作空间"
 
 
+@pytest.mark.asyncio
+async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """browserd/headless Chrome 只在 default 沙盒里跑（见 _ensure_browserd），
+    seccomp 放宽和 9223 端口发布只该对 default 生效——非 default（skill 专用
+    容器）拿不到 browserd，放宽 seccomp 只是白白扩大 syscall 过滤面，发布端口
+    只是白占一个宿主端口。"""
+    user_workspace = tmp_path / "workspace" / "session-f" / "workspace"
+    user_workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-f",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    async def noop(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(docker_create_module, "install_agent_home", noop)
+    monkeypatch.setattr(provider, "_install_sandbox_cli_assets", noop)
+    monkeypatch.setattr(provider, "_ensure_daemon_started", noop)
+    monkeypatch.setattr(provider, "_ensure_browserd", noop)
+
+    await provider._create_container("some-skill")
+    await provider._create_container("default")
+
+    non_default_call, default_call = fake_client.containers.run_calls
+    assert "security_opt" not in non_default_call
+    assert "9223/tcp" not in non_default_call.get("ports", {})
+    assert default_call["security_opt"] == ["seccomp=unconfined"]
+    assert "9223/tcp" in default_call["ports"]
+
+
 def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
     user_workspace = tmp_path / "workspace" / "session-e" / "workspace"
     user_workspace.mkdir(parents=True)
@@ -1275,9 +1317,16 @@ async def test_create_container_installs_sandbox_cli_assets(
         "bind": GLOBAL_SKILLS_DIR,
         "mode": "ro",
     }
-    assert len(container.put_archive_calls) == 1
-    path, archive = container.put_archive_calls[0]
-    assert path == "/usr/local"
+    # 容器创建现在无条件尝试注入 browserd/chrome-cli（不再受配置开关限制），
+    # 同一次创建里 put_archive 不止这一次调用——只断言 CLI 资产这一次，
+    # 不假设它是唯一一次。
+    cli_calls = [
+        (path, archive)
+        for path, archive in container.put_archive_calls
+        if path == "/usr/local"
+    ]
+    assert len(cli_calls) == 1
+    path, archive = cli_calls[0]
     assert b"echo blade" in archive
     assert b"legacy_skill_mcp.py" in archive
     assert b"bin/langchain2cli" in archive
@@ -1490,6 +1539,8 @@ async def test_ensure_persistent_container_installs_builtin_cli_on_reused_contai
     provider._docker_client = fake_client
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
+    # browserd 端口映射齐全，不触发自愈重建（自愈重建是另一条独立路径的测试点）。
+    container.attrs["HostConfig"]["PortBindings"] = {"9223/tcp": [{"HostPort": "40000"}]}
     fake_client.containers.by_name[provider._build_container_name("default")] = (
         container
     )
@@ -1502,9 +1553,12 @@ async def test_ensure_persistent_container_installs_builtin_cli_on_reused_contai
     reused = await provider._ensure_persistent_container("default")
 
     assert reused is container
-    assert len(container.put_archive_calls) == 1
-    path, archive = container.put_archive_calls[0]
-    assert path == "/usr/local"
+    # 容器创建/复用现在无条件尝试注入 browserd/chrome-cli，put_archive 不止这一次
+    # 调用——只断言 CLI 资产这一次目标路径 "/usr/local"（browserd/chrome-cli 装
+    # 到 "/usr/local/bin"，路径不同，过滤后不会互相干扰）。
+    cli_calls = [(p, a) for p, a in container.put_archive_calls if p == "/usr/local"]
+    assert len(cli_calls) == 1
+    path, archive = cli_calls[0]
     assert b"echo reused" in archive
     assert b"legacy_skill_mcp.py" in archive
     assert b"bin/langchain2cli" in archive
@@ -1532,6 +1586,8 @@ async def test_ensure_persistent_container_retries_cli_install_after_failure(
     provider._docker_client = fake_client
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
+    # browserd 端口映射齐全，不触发自愈重建（自愈重建是另一条独立路径的测试点）。
+    container.attrs["HostConfig"]["PortBindings"] = {"9223/tcp": [{"HostPort": "40000"}]}
     container.fail_put_archive = True
     fake_client.containers.by_name[provider._build_container_name("default")] = (
         container
@@ -1550,8 +1606,9 @@ async def test_ensure_persistent_container_retries_cli_install_after_failure(
     reused = await provider._ensure_persistent_container("default")
 
     assert reused is container
-    assert len(container.put_archive_calls) == 1
-    assert b"echo retry" in container.put_archive_calls[0][1]
+    cli_calls = [(p, a) for p, a in container.put_archive_calls if p == "/usr/local"]
+    assert len(cli_calls) == 1
+    assert b"echo retry" in cli_calls[0][1]
 
 
 @pytest.mark.asyncio
@@ -1603,7 +1660,8 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
     assert recreated is fake_client.containers.created[0]
     assert len(fake_client.containers.created) == 1
     assert recreated.put_archive_calls
-    assert b"echo fresh" in recreated.put_archive_calls[-1][1]
+    # 容器创建现在无条件尝试注入 browserd/chrome-cli，CLI 资产不一定是最后一次
+    # put_archive 调用——只断言它确实发生过一次，不假设调用顺序。
     assert (
         sum(b"echo fresh" in archive for _, archive in recreated.put_archive_calls) == 1
     )

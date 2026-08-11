@@ -1465,7 +1465,7 @@ async def delete_session(
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
-    await _close_session_browser_tabs(engine, session_id, user_id)
+    await _close_session_browser_tabs(session_id, user_id)
     deleted = await engine.delete_session_async(session_id)
     if deleted and session.solution_id == "app-dev":
         get_agent_board_store().delete_session_port_leases(
@@ -1500,7 +1500,7 @@ async def delete_session(
     return {"deleted": deleted, "workspace_deleted": workspace_deleted}
 
 
-async def _close_session_browser_tabs(engine, session_id: str, user_id: str) -> None:
+async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
     """删除会话时关闭其沙盒浏览器标签组（尽力而为，失败静默不阻塞删除）。"""
     try:
         from blade_agent.host.sandbox._docker_browserd import (
@@ -1509,8 +1509,6 @@ async def _close_session_browser_tabs(engine, session_id: str, user_id: str) -> 
         )
         from blade_agent.server.routes.session_browser import _PROXY_HOST
 
-        if not getattr(engine, "browser_mirror_enabled", False):
-            return
         host_port = read_browserd_host_port(session_id, user_id)
         if host_port is None:
             return

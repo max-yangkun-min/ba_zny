@@ -1,7 +1,7 @@
 """沙盒浏览器镜像后端代理（WP2b）的针对性测试。
 
-重点守：① browserd 宿主端口的落盘/读取往返；② 功能开关关闭时路由整体不可用；
-③ browserd 未就绪时返回 503。真实帧流/注入在 130.22 沙盒镜像端到端验证，不在单测覆盖。
+重点守：① browserd 宿主端口的落盘/读取往返；② browserd 未就绪时返回 503。
+真实帧流/注入在 130.22 沙盒镜像端到端验证，不在单测覆盖。
 """
 
 from __future__ import annotations
@@ -44,31 +44,14 @@ def test_read_browserd_host_port_rejects_garbage() -> None:
         pf.unlink(missing_ok=True)
 
 
-def test_browserd_base_gated_by_feature_flag() -> None:
-    """功能开关关闭时 _browserd_base 抛 404（路由整体不可用）。"""
-    from fastapi import HTTPException
-
-    from blade_agent.server.routes.session_browser import _browserd_base
-
-    class _Engine:
-        browser_mirror_enabled = False
-
-    try:
-        _browserd_base(_Engine(), "sess-1", "user-1")
-    except HTTPException as exc:
-        assert exc.status_code == 404
-    else:
-        raise AssertionError("功能关闭时应抛 404")
-
-
 def test_browserd_base_not_ready_returns_503() -> None:
-    """开关开启但 browserd 端口未落盘（沙盒未就绪）时抛 503。"""
+    """browserd 端口未落盘（沙盒未就绪）时抛 503。"""
     from fastapi import HTTPException
 
     from blade_agent.server.routes.session_browser import _browserd_base
 
     class _Engine:
-        browser_mirror_enabled = True
+        pass
 
     sid = "test-not-ready-2026-0715"
     browserd_port_file(sid).unlink(missing_ok=True)  # 确保无端口文件
@@ -239,8 +222,6 @@ def test_browserd_base_attaches_token_header() -> None:
     from blade_agent.server.routes.session_browser import _browserd_base
 
     class _Engine:
-        browser_mirror_enabled = True
-
         def __getattr__(self, name):  # _get_owned_session 走 engine 内部结构，直接短路
             raise AssertionError(f"unexpected attr {name}")
 

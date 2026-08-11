@@ -4,7 +4,7 @@
 指向新端口，老会话的会话键文件会指向旧端口（#1269）；② 无 user_id 时会话键兜底
 不回退；③ 缓存命中快路径的 _ensure_browserd_alive：探测失败触发幂等的
 _ensure_browserd（#1270 存量沙盒补注入 / #1271 OOM self-heal），探测结果带 TTL
-缓存避免每个请求都 exec，功能关闭时全程空操作。
+缓存避免每个请求都 exec。
 """
 
 from __future__ import annotations
@@ -101,18 +101,8 @@ def _spy_ensure_browserd(m: DockerBrowserdMixin) -> list[Any]:
 
 
 @pytest.mark.asyncio
-async def test_alive_check_noop_when_feature_disabled() -> None:
-    m = _mixin(browser_mirror_enabled=False)
-    heals = _spy_ensure_browserd(m)
-    container = _container(exec_exit_code=1)
-    await m._ensure_browserd_alive(container)
-    assert container.calls == []  # 功能关闭：连探测都不做
-    assert heals == []
-
-
-@pytest.mark.asyncio
 async def test_alive_check_skips_heal_when_browserd_healthy() -> None:
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     heals = _spy_ensure_browserd(m)
     container = _container(exec_exit_code=0)
     await m._ensure_browserd_alive(container)
@@ -123,7 +113,7 @@ async def test_alive_check_skips_heal_when_browserd_healthy() -> None:
 
 @pytest.mark.asyncio
 async def test_token_read_uses_current_session_workdir() -> None:
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     calls: list[dict[str, Any]] = []
 
     def exec_run(**kwargs: Any) -> Any:
@@ -145,7 +135,7 @@ async def test_token_read_uses_current_session_workdir() -> None:
 async def test_alive_check_heals_when_probe_fails() -> None:
     """#1271：browserd 被 OOM 杀掉（health 探测非零）→ 触发一次 _ensure_browserd。
     #1270 同机制：存量沙盒从未注入过 browserd，探测同样失败。"""
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     heals = _spy_ensure_browserd(m)
     container = _container(exec_exit_code=1)
     await m._ensure_browserd_alive(container)
@@ -154,7 +144,7 @@ async def test_alive_check_heals_when_probe_fails() -> None:
 
 @pytest.mark.asyncio
 async def test_alive_check_heals_when_exec_raises() -> None:
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     heals = _spy_ensure_browserd(m)
     container = _container(exec_exit_code=RuntimeError("docker 抖动"))
     await m._ensure_browserd_alive(container)
@@ -164,7 +154,7 @@ async def test_alive_check_heals_when_exec_raises() -> None:
 @pytest.mark.asyncio
 async def test_alive_check_result_cached_within_ttl() -> None:
     """TTL 内重复调用不再 exec 探测（快路径每个请求都会走，必须省掉重复开销）。"""
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     _spy_ensure_browserd(m)
     container = _container(exec_exit_code=0)
     await m._ensure_browserd_alive(container)
@@ -175,7 +165,7 @@ async def test_alive_check_result_cached_within_ttl() -> None:
 @pytest.mark.asyncio
 async def test_alive_check_failure_also_cached_within_ttl() -> None:
     """修复失败同样记 TTL：browserd 二进制缺失等场景不应每个请求都重试注入。"""
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     heals = _spy_ensure_browserd(m)
     container = _container(exec_exit_code=1)
     await m._ensure_browserd_alive(container)
@@ -193,7 +183,7 @@ async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
         root=tmp_path,
         image="blade-sandbox:default",
         session_id="session-alive-fastpath",
-        config=SandboxConfig(image="blade-sandbox:default", browser_mirror_enabled=True),
+        config=SandboxConfig(image="blade-sandbox:default"),
     )
     cached = SimpleNamespace(
         id="cid-fast-1",
@@ -222,7 +212,7 @@ async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
 async def test_ensure_browserd_noop_for_non_default_sandbox_type() -> None:
     """非 default 沙盒类型（skill 专用容器）不发布 browserd，避免覆盖 default 的
     用户级端口/token 文件、让镜像面板连错实例（PR review）。"""
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     published: list[Any] = []
 
     async def fake_publish(container: Any, to_thread: Any) -> None:

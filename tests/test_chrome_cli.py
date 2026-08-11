@@ -60,7 +60,7 @@ def test_chrome_cli_unknown_verb_fails_fast() -> None:
 @pytest.mark.asyncio
 async def test_inject_chrome_cli_puts_executable() -> None:
     m = DockerBrowserdMixin()
-    m._config = SimpleNamespace(browser_mirror_enabled=True)
+    m._config = SimpleNamespace()
     m._session_id = "test-wp5"
     captured: dict[str, Any] = {}
 

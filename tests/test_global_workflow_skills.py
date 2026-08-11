@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from blade_agent.host._engine_helpers import prepare_builtin_skill_mount
 from blade_agent.host.skills.builtin_source import (
@@ -15,6 +14,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
     assert set(by_id) == {
+        "browser",
         "browser-control",
         "connect-blade-agent-frontend",
         "develop-skill",
@@ -28,6 +28,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     assert builtin_skills_root() == Path("builtin-skills").resolve()
 
     for skill_id in (
+        "browser",
         "browser-control",
         "connect-blade-agent-frontend",
         "develop-skill",
@@ -50,21 +51,6 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     for skill_id in ("develop-skill", "develop-solution"):
         content = (by_id[skill_id] / "SKILL.md").read_text(encoding="utf-8")
         assert len(content.splitlines()) < 100
-
-
-def test_browser_skill_follows_browser_mirror_config() -> None:
-    disabled = {path.name for path in iter_builtin_skill_dirs()}
-    enabled = {
-        path.name
-        for path in iter_builtin_skill_dirs(
-            SimpleNamespace(sandbox_browser_mirror_enabled=True)
-        )
-    }
-
-    assert "browser" not in disabled
-    assert "browser" in enabled
-    assert "browser-control" in disabled
-    assert "browser-control" in enabled
 
 
 def test_browser_skill_reference_points_to_discoverable_skill() -> None:

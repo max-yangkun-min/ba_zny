@@ -1,6 +1,5 @@
 ---
 blade_builtin: true
-blade_requires_config: sandbox_browser_mirror_enabled
 name: browser
 description: >
   沙盒内置浏览器——**所有网页任务的默认工具**：上网搜索、打开网站、浏览/操作

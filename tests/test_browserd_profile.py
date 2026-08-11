@@ -168,7 +168,7 @@ def test_engine_keeps_browser_auth_urls_when_token_disappears() -> None:
 
 @pytest.mark.asyncio
 async def test_health_cache_still_refreshes_changed_browser_auth() -> None:
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
     browser_auth = {
         "token": "sk-blade-v3-before-rotation",
         "cookie_name": SDK_PAT_COOKIE_NAME,
@@ -198,7 +198,7 @@ async def test_health_cache_still_refreshes_changed_browser_auth() -> None:
 
 @pytest.mark.asyncio
 async def test_browser_auth_refresh_failure_does_not_block_cached_container() -> None:
-    m = _mixin(browser_mirror_enabled=True)
+    m = _mixin()
 
     def fail_resolve() -> dict[str, Any]:
         raise RuntimeError("temporary resolver failure")

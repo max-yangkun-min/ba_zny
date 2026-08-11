@@ -41,7 +41,10 @@ class FakeContainer:
         self.status = status
         self.labels: dict[str, str] = {}
         self.attrs: dict[str, object] = {
-            "HostConfig": {"PidsLimit": 512},
+            # PortBindings 带 9223/tcp：避免触发 browserd 端口自愈重建
+            # （_needs_browserd_port_rebuild，见 docker.py）——这批测试关注的是
+            # 容器复用/冲突重试等逻辑，不是那条独立的自愈路径。
+            "HostConfig": {"PidsLimit": 512, "PortBindings": {"9223/tcp": [{"HostPort": "40000"}]}},
             "Mounts": [],
         }
         self.image = SimpleNamespace(attrs={"RepoDigests": ["image@sha256:test"]}, id="image-id")
@@ -116,6 +119,10 @@ class FakeContainers:
             "Memory": int(parse_bytes(str(kwargs["mem_limit"]))),
             "MemorySwap": int(parse_bytes(str(kwargs["memswap_limit"]))),
             "NanoCpus": kwargs.get("nano_cpus", 0),
+            # 避免新建的容器被 _needs_browserd_port_rebuild 判定为「缺端口映射」
+            # 又立刻触发一次自愈重建——真实创建时端口由 docker_container_create.py
+            # 传入 ports kwargs，这里的假容器直接标记齐全即可。
+            "PortBindings": {"9223/tcp": [{"HostPort": "40000"}]},
         }
         self.by_name[container.name] = container
         return container
@@ -234,6 +241,55 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
     client.containers.run.assert_not_called()
 
 
+def test_persistent_port_rebuild_skips_running_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缺 9223 端口映射的持久容器如果本来就在运行，不能被强杀重建。
+
+    容器里可能有用户正在跑的 dev server/后台进程；_remove_stale_persistent_container
+    是 force=True 强杀，为了补一个端口映射把这些活活杀掉不划算。这次复用先不带
+    browser 镜像，等容器下次自然停止/重启再补。
+    """
+    patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
+        lambda *a, **kw: False,
+    )
+    client = FakeDockerClient()
+    existing = FakeContainer(name="blade-user-user-1-default", status="running")
+    existing.labels = {LABEL_PERSISTENT: "true"}
+    del existing.attrs["HostConfig"]["PortBindings"]  # 功能上线前建的存量容器
+    client.containers.by_name[existing.name] = existing
+
+    container = asyncio.run(provider(tmp_path, client)._ensure_container("default"))
+
+    assert container is existing
+    existing.remove.assert_not_called()
+    client.containers.run.assert_not_called()
+
+
+def test_persistent_port_rebuild_recreates_stopped_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缺 9223 端口映射的持久容器如果本来就没在运行，可以安全重建补映射。"""
+    patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
+        lambda *a, **kw: False,
+    )
+    client = FakeDockerClient()
+    existing = FakeContainer(name="blade-user-user-1-default", status="exited")
+    existing.labels = {LABEL_PERSISTENT: "true"}
+    del existing.attrs["HostConfig"]["PortBindings"]  # 功能上线前建的存量容器
+    client.containers.by_name[existing.name] = existing
+
+    container = asyncio.run(provider(tmp_path, client)._ensure_container("default"))
+
+    assert container is not existing
+    existing.remove.assert_called_once_with(force=True)
+    client.containers.run.assert_called_once()
+
+
 def test_persistent_cached_container_updates_pid_limit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -249,7 +305,7 @@ def test_persistent_cached_container_updates_pid_limit(
 
     assert container is existing
     assert existing.client.api.pids_limit_calls == [2048]
-    assert existing.attrs["HostConfig"] == {"PidsLimit": 2048}
+    assert existing.attrs["HostConfig"]["PidsLimit"] == 2048
     p._ensure_browserd_alive.assert_awaited_once_with(existing, "default")
 
 

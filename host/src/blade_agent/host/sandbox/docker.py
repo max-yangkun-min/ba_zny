@@ -171,10 +171,7 @@ class SandboxConfig:
     #: 表示不设硬上限。
     cpu_limit_ratio: float = 0.5
     cpu_limit_max_cores: float = 4.0
-    #: 浏览器镜像功能总开关（默认关）。开启后：沙盒创建时注入并启动 browserd，
-    #: 并按 browser_seccomp 放宽 seccomp（沙盒内 headless Chrome 才能起线程）。
-    browser_mirror_enabled: bool = False
-    #: 浏览器镜像开启时给沙盒应用的 seccomp 设置（写入 security_opt: seccomp=<值>）。
+    #: 浏览器镜像给沙盒应用的 seccomp 设置（写入 security_opt: seccomp=<值>）。
     #: 空串=不改（用 daemon 默认）。默认 "unconfined"：宿主 Docker 20.10.9 + 新内核代际
     #: 错配下，任何活跃 seccomp 过滤器都会 EPERM 拒掉 glibc 的线程创建 syscall，Chrome/node
     #: 起不来；根治是升级宿主 Docker≥23（届时可把此值换成正规 profile 路径）。
@@ -534,8 +531,13 @@ class DockerSandboxProvider(
                 return container
 
             client = self._get_client()
+            # 复用路径下面会把没在跑的容器 start() 起来——之后 container.status 恒为
+            # running，不能拿来判断"这个容器本来是不是活跃的"。这里在 start() 之前
+            # 就把原始状态存下来，port-rebuild 判定要用这份快照，不能用 start 后的值。
+            container_was_running = False
             try:
                 container = await _to_thread(client.containers.get, name)
+                container_was_running = container.status == "running"
                 if persistent_container_mount_mismatch(
                     self, container, sandbox_type, SandboxCreateError
                 ):
@@ -592,13 +594,21 @@ class DockerSandboxProvider(
                     sandbox_type, name
                 )
 
-            if not created_and_initialized and self._needs_browserd_port_rebuild(
-                container, sandbox_type
+            if (
+                not created_and_initialized
+                and not container_was_running
+                and self._needs_browserd_port_rebuild(container, sandbox_type)
             ):
-                # 浏览器镜像已开，但这个复用的持久容器是本功能上线前建的、没有 9223 端口
-                # 映射。端口映射只能在创建时定，原地 self-heal 补不上（_ensure_browserd 的
-                # 落盘步骤会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的 /root
+                # 这个复用的持久容器是本功能上线前建的、没有 9223 端口映射。端口映射
+                # 只能在创建时定，原地 self-heal 补不上（_ensure_browserd 的落盘步骤
+                # 会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的 /root
                 # 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
+                # 只在容器「本来就没在跑」（container_was_running，start() 之前的快照，
+                # 不能用 start 后恒为 running 的 container.status）时才重建：如果它本来
+                # 就在运行，里面可能有用户正在跑的 dev server/后台进程，
+                # _remove_stale_persistent_container 是 force=True 强杀，为了补一个端口
+                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser 镜像（下次容器
+                # 自然重启/停止后再补），也不能强杀活跃容器。
                 old_id = container.id or container.short_id or name
                 logger.warning(
                     "持久容器 %s 缺 browserd 9223 端口映射（功能上线前所建），重建一次 (user=%s, type=%s)",
@@ -767,15 +777,13 @@ class DockerSandboxProvider(
         container: docker.models.containers.Container,
         sandbox_type: str = "default",
     ) -> bool:
-        """浏览器镜像已开、但复用的 default 容器没有 browserd 9223 端口映射时返回 True
+        """复用的 default 容器没有 browserd 9223 端口映射时返回 True
         （功能上线前所建的存量容器需重建一次才能被后端代理连到）。
 
         只对 default 沙盒判定：browserd 只为 default 发布，非 default（skill 专用容器）
         本就不该有 9223 映射——不排除的话会把它无谓重建、丢掉里面装好的依赖/正在跑的活，
         而重建出的端口对非 default 又是无用的（_ensure_browserd 对非 default 直接返回）。"""
         if sandbox_type != "default":
-            return False
-        if not getattr(self._config, "browser_mirror_enabled", False):
             return False
         try:
             bindings = (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}

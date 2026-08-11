@@ -138,7 +138,7 @@ class DockerBrowserdMixin:
         container: docker.models.containers.Container,
         sandbox_type: str = "default",
     ) -> None:
-        """注入 + 启动 browserd。功能关闭时是空操作。
+        """注入 + 启动 browserd。
 
         幂等：browserd 已在监听则跳过启动 —— 兼顾持久沙盒复用与 self-heal
         （进程被 OOM/重启丢失时，下次调用重新拉起）。
@@ -148,8 +148,6 @@ class DockerBrowserdMixin:
         的 user 级端口/token 文件，面板就连到了最后创建的 skill 容器的 browserd 上，
         显示空白或错误页面（见 PR review）。
         """
-        if not getattr(self._config, "browser_mirror_enabled", False):
-            return
         if sandbox_type != "default":
             return
         import asyncio
@@ -177,14 +175,11 @@ class DockerBrowserdMixin:
     ) -> None:
         """持久容器缓存命中的快路径上确认 browserd 存活，掉了就重新注入/启动。
 
-        补两个快路径跳过 _ensure_browserd 留下的洞：① 功能开关打开前就在缓存里
-        的存量持久沙盒永远拿不到注入；② browserd 被 OOM/容器内重启杀掉后无人自愈。
+        补 _ensure_browserd 留下的洞：browserd 被 OOM/容器内重启杀掉后无人自愈。
         成本控制：探测只是一次容器内 curl，结果按容器 id 缓存 BROWSERD_ALIVE_TTL_SEC，
         TTL 内直接返回；探测未通过才走一次完整的 _ensure_browserd（幂等，已在监听
         则跳过启动）。修复失败同样记 TTL，避免 browserd 不可用时每个请求都重试注入。
         """
-        if not getattr(self._config, "browser_mirror_enabled", False):
-            return
         if sandbox_type != "default":
             return
         import asyncio
@@ -382,7 +377,7 @@ class DockerBrowserdMixin:
     ) -> None:
         """注入 chrome CLI（Python 单文件，驱动沙盒预装 Playwright，无需构建）。
 
-        与 browserd 同开关同时机；缺失只降级（LLM 少一只手，镜像照常）。
+        与 browserd 同时机注入；缺失只降级（LLM 少一只手，镜像照常）。
         """
         source = resolve_chrome_cli_script()
         if source is None or not source.is_file():
