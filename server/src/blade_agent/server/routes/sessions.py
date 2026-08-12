@@ -1719,6 +1719,13 @@ async def delete_session(
     if deleted and workspace_to_delete is not None and workspace_to_delete.exists():
         await asyncio.to_thread(shutil.rmtree, workspace_to_delete)
         workspace_deleted = True
+    if deleted:
+        try:
+            from ..deps import get_search_index_runtime
+
+            get_search_index_runtime().index.delete_session(session_id)
+        except Exception:
+            log.debug("failed to delete search projection", exc_info=True)
     return {"deleted": deleted, "workspace_deleted": workspace_deleted}
 
 
@@ -1929,9 +1936,20 @@ async def rewind(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    return await engine.rewind(
+    result = await engine.rewind(
         session_id, body.checkpoint_id, mode=body.mode, linear=body.linear
     )
+    try:
+        from ..deps import get_search_index_runtime
+
+        get_search_index_runtime().request(
+            session_id,
+            conversation=True,
+            files=body.mode == "both" or body.mode == "code",
+        )
+    except Exception:
+        log.debug("failed to enqueue rewind search index rebuild", exc_info=True)
+    return result
 
 
 @router.post("/{session_id}/compact")
@@ -1955,13 +1973,24 @@ async def checkout(
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
-        return await engine.checkout(
+        result = await engine.checkout(
             session_id,
             body.checkpoint_id,
             body.position,
             mode=body.mode,
             linear=body.linear,
         )
+        try:
+            from ..deps import get_search_index_runtime
+
+            get_search_index_runtime().request(
+                session_id,
+                conversation=True,
+                files=body.mode in {"both", "code"},
+            )
+        except Exception:
+            log.debug("failed to enqueue checkout search index rebuild", exc_info=True)
+        return result
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -1973,7 +2002,16 @@ async def switch_branch(
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
-        return await engine.switch_branch(session_id, body.checkpoint_id)
+        result = await engine.switch_branch(session_id, body.checkpoint_id)
+        try:
+            from ..deps import get_search_index_runtime
+
+            get_search_index_runtime().request(
+                session_id, conversation=True, files=True
+            )
+        except Exception:
+            log.debug("failed to enqueue branch search index rebuild", exc_info=True)
+        return result
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

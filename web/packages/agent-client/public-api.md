@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 130 个公开声明。
+共 134 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -481,6 +481,42 @@ getImageParts: (content: MessageContent) => ImageUrlContentPart[]
 
 ```ts
 getTextContent: (content: MessageContent) => string
+```
+
+## `GlobalSearchConversationResult` (interface)
+
+```ts
+matched: "title" | "content"
+session: SessionInfo
+snippet: string
+type: "conversation"
+```
+
+## `GlobalSearchFileResult` (interface)
+
+```ts
+matched: "name" | "path"
+name: string
+path: string
+session: SessionInfo
+snippet: string
+type: "file"
+```
+
+## `GlobalSearchResult` (interface)
+
+```ts
+indexing: boolean
+items: GlobalSearchResultItem[]
+truncated: boolean
+```
+
+## `GlobalSearchResultItem` (type)
+
+```ts
+export type GlobalSearchResultItem =
+  | GlobalSearchConversationResult
+  | GlobalSearchFileResult
 ```
 
 ## `groupMessagesByLoop` (function)
@@ -1037,6 +1073,7 @@ probeSessionUrl: (sessionId: string, url: string) => Promise<{ reachable: boolea
 renameFile: (sessionId: string, filePath: string, newName: string) => Promise<{ path: string; }>
 revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }>
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
+searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
 startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>

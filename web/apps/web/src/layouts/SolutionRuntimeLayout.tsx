@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/react"
 import { LayoutType, type SessionInfo } from "@/agent"
+import { useOpenSessionFileQuery } from "@/components/session/use-open-session-file-query"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { ChatOnlyLayout } from "./ChatOnlyLayout"
 import { ChatPreviewLayout } from "./ChatPreviewLayout"
@@ -27,6 +28,7 @@ export function SolutionRuntimeLayout({
 }: SolutionRuntimeLayoutProps) {
   const layoutType = session.solution?.layout_type ?? LayoutType.Default
   const solutionId = session.solution_id ?? routeSolutionId
+  useOpenSessionFileQuery(sessionId)
 
   // 向后兼容：旧会话的 solution_generate 在数据库里存的 layout_type 还是 skill-editor
   if (solutionId === "solution_generate") {

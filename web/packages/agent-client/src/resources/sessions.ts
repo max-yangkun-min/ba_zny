@@ -98,6 +98,32 @@ export interface PaginatedSessionsResult {
   content_match_truncated?: boolean
 }
 
+export interface GlobalSearchConversationResult {
+  type: "conversation"
+  session: SessionInfo
+  snippet: string
+  matched: "title" | "content"
+}
+
+export interface GlobalSearchFileResult {
+  type: "file"
+  session: SessionInfo
+  path: string
+  name: string
+  snippet: string
+  matched: "name" | "path"
+}
+
+export type GlobalSearchResultItem =
+  | GlobalSearchConversationResult
+  | GlobalSearchFileResult
+
+export interface GlobalSearchResult {
+  items: GlobalSearchResultItem[]
+  truncated: boolean
+  indexing: boolean
+}
+
 interface ListSessionsPageParams {
   limit: number
   offset: number
@@ -397,6 +423,12 @@ export class SessionsResource {
 
   listSessionsWithSkillData(): Promise<SkillDevSession[]> {
     return this.client.json("GET", "/api/sessions/with-skill-data")
+  }
+
+  searchOwnedContent(params: { q: string; limit?: number }): Promise<GlobalSearchResult> {
+    const searchParams = new URLSearchParams({ q: params.q.trim() })
+    if (params.limit !== undefined) searchParams.set("limit", String(params.limit))
+    return this.client.json("GET", `/api/search?${searchParams.toString()}`)
   }
 
   createSession(

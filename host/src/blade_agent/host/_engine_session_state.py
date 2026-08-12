@@ -727,6 +727,18 @@ class EngineSessionStateMixin:
             offset=offset,
         )
 
+    def search_owned_content(self, *, user_id: str, q: str, limit: int = 50):
+        """Query the rebuildable conversation and file search projection."""
+        from .sessions.search_index import SessionSearchIndex
+
+        index = SessionSearchIndex(
+            self._session_manager.workspace,
+            session_index=self._session_manager.index,
+            session_manager=self._session_manager,
+            session_workspace=self._session_manager.existing_sandbox_workspace_for_session,
+        )
+        return index.search(user_id=user_id, q=q, limit=limit)
+
     def delete_session(self, session_id: str) -> bool:
         try:
             asyncio.get_running_loop()

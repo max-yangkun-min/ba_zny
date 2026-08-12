@@ -44,6 +44,14 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def history_stat_signature(path: Path) -> str:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return "missing"
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
 def _generate_id(existing: set[str]) -> str:
     while True:
         eid = os.urandom(4).hex()
@@ -94,6 +102,7 @@ class JsonlHistoryStore(HistoryStore):
         # Recomputed on load from the jsonl; mutated in-place by mark_deprecated.
         self._deprecated_ids: set[str] = set()
         self._dir_ensured = False
+        self._source_signature = "missing"
         self.load()
 
     @property
@@ -103,6 +112,10 @@ class JsonlHistoryStore(HistoryStore):
     @property
     def history_dir(self) -> Path:
         return self._history_dir
+
+    @property
+    def source_signature(self) -> str:
+        return self._source_signature
 
     @property
     def branches(self) -> list[str]:
@@ -151,6 +164,7 @@ class JsonlHistoryStore(HistoryStore):
     def load(self) -> bool:
         with _get_path_lock(self._session_file):
             if not self._session_file.exists():
+                self._source_signature = "missing"
                 return False
             self._raw_entries = []
             self._annotations = []
@@ -178,6 +192,7 @@ class JsonlHistoryStore(HistoryStore):
                 self._raw_entries.append(raw)
                 self._apply_loaded_entry(raw)
             self._dir_ensured = True
+            self._source_signature = history_stat_signature(self._session_file)
             return True
 
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
@@ -204,7 +219,12 @@ class JsonlHistoryStore(HistoryStore):
         self._annotations.append(raw)
         return str(raw["id"])
 
-    def entries(self, *, branch_tip: str | None = None) -> list[Entry]:
+    def entries(
+        self,
+        *,
+        branch_tip: str | None = None,
+        materialize_external: bool = True,
+    ) -> list[Entry]:
         chain: list[dict[str, Any]] = []
         visited: set[str] = set()
         current = branch_tip if branch_tip is not None else self._active_branch
@@ -213,7 +233,11 @@ class JsonlHistoryStore(HistoryStore):
             entry = self._by_id.get(current)
             if entry is None:
                 break
-            chain.append(self._materialize_entry(entry))
+            chain.append(
+                self._materialize_entry(
+                    entry, materialize_external=materialize_external
+                )
+            )
             parent_id = entry.get("parent_id")
             current = parent_id if isinstance(parent_id, str) else None
         chain.reverse()
@@ -647,6 +671,7 @@ class JsonlHistoryStore(HistoryStore):
                 self._dir_ensured = True
             with self._session_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(raw, ensure_ascii=False) + "\n")
+            self._source_signature = history_stat_signature(self._session_file)
 
     def _apply_loaded_entry(self, raw: dict[str, Any]) -> None:
         kind = raw.get("kind")
@@ -697,9 +722,18 @@ class JsonlHistoryStore(HistoryStore):
         if raw.get("activate_branch") is not False:
             self._active_branch = entry_id
 
-    def _materialize_entry(self, raw: dict[str, Any]) -> dict[str, Any]:
+    def _materialize_entry(
+        self,
+        raw: dict[str, Any],
+        *,
+        materialize_external: bool = True,
+    ) -> dict[str, Any]:
         entry = dict(raw)
-        if raw.get("kind") in MESSAGE_BEARING_KINDS and isinstance(raw.get("message"), dict):
+        if (
+            materialize_external
+            and raw.get("kind") in MESSAGE_BEARING_KINDS
+            and isinstance(raw.get("message"), dict)
+        ):
             entry["message"] = self._maybe_internalize_message(raw["message"])
         return entry
 

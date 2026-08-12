@@ -1,0 +1,431 @@
+"""Rebuildable session conversation and workspace filename search projections."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import logging
+from pathlib import Path
+from typing import Literal
+
+import sqlalchemy as sa
+
+from .. import db
+from ..db_models import (
+    SessionRow,
+    SessionSearchDocumentRow,
+    SessionSearchFileIndexRow,
+    SessionSearchFileRow,
+)
+from ..workspace.file_watcher import iter_visible_files
+from ._index_serialization import row_to_info
+from ._session_search import make_snippet
+from .history import FILE_REF_PREFIX, _extract_text, history_stat_signature
+from .index import SessionIndex, SessionInfo, _escape_like_prefix
+
+logger = logging.getLogger(__name__)
+
+MAX_MESSAGE_CHARS = 20_000
+MAX_BODY_CHARS = 2_000_000
+MAX_FILES_PER_SESSION = 5_000
+MAX_QUERY_LENGTH = 200
+
+
+@dataclass(frozen=True, slots=True)
+class SearchItem:
+    type: Literal["conversation", "file"]
+    session: SessionInfo
+    snippet: str
+    matched: Literal["title", "content", "name", "path"]
+    path: str | None = None
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    items: list[SearchItem]
+    truncated: bool
+
+
+def normalize_search_query(query: str) -> str:
+    value = query.strip()
+    if not 2 <= len(value) <= MAX_QUERY_LENGTH:
+        raise ValueError("搜索关键词长度必须在 2 到 200 个字符之间")
+    return value
+
+
+def _visible_message_body(entries: Iterable[dict[str, object]]) -> str:
+    parts: list[str] = []
+    total = 0
+    for entry in entries:
+        if entry.get("kind") != "message":
+            continue
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") not in {
+            "user",
+            "assistant",
+        }:
+            continue
+        text = _extract_text(message.get("content", ""))
+        if not text or text.startswith(FILE_REF_PREFIX):
+            continue
+        if "<system-reminder>" in text.lower():
+            # A reminder can be embedded alongside visible text. Keep only the
+            # ordinary text rather than copying internal prompt material.
+            import re
+
+            text = re.sub(
+                r"<system-reminder>[\s\S]*?</system-reminder>", "", text, flags=re.I
+            )
+        text = text.strip()[:MAX_MESSAGE_CHARS]
+        if not text:
+            continue
+        remaining = MAX_BODY_CHARS - total
+        if remaining <= 0:
+            break
+        text = text[:remaining]
+        parts.append(text)
+        total += len(text)
+    return "\n\n".join(parts)
+
+
+def _session_search_columns() -> tuple[sa.ColumnElement[object], ...]:
+    return SessionIndex._SELECT_COLUMNS  # type: ignore[return-value]
+
+
+class SessionSearchIndex:
+    """Own the search projection for one host workspace.
+
+    ``session_allowed`` is supplied by the server to keep Agent Board and daemon
+    policy out of the host layer. The projection remains safe to rebuild when a
+    session disappears or an indexing task fails.
+    """
+
+    def __init__(
+        self,
+        workspace: Path,
+        *,
+        session_index: SessionIndex | None = None,
+        session_manager: object | None = None,
+        session_workspace: Callable[[str], Path] | None = None,
+        session_allowed: Callable[[str], bool] | None = None,
+    ) -> None:
+        self.workspace = workspace.resolve()
+        self.index = session_index or SessionIndex(self.workspace)
+        self._session_manager = session_manager
+        self.session_workspace = session_workspace or (
+            lambda session_id: self.workspace / session_id / "workspace"
+        )
+        self.session_allowed = session_allowed or (lambda _session_id: True)
+        self._sessionmaker = db.get_sessionmaker(self.workspace / ".sessions.db")
+
+    def rebuild_session(self, session_id: str) -> None:
+        self.rebuild_conversation(session_id)
+        self.rebuild_files(session_id)
+
+    def rebuild_conversation(self, session_id: str) -> None:
+        session = self.index.get(session_id)
+        if (
+            session is None
+            or not session.user_id
+            or not self.session_allowed(session_id)
+        ):
+            self.delete_session(session_id)
+            return
+        history = self._history_store(session_id)
+        history.load()
+        body = _visible_message_body(self.index_history(session_id, history=history))
+        history_signature = history.source_signature
+        now = datetime.now(timezone.utc).isoformat()
+        with self._sessionmaker() as db_session:
+            statement = db.dialect_insert(db_session)(SessionSearchDocumentRow).values(
+                session_id=session_id,
+                user_id=session.user_id,
+                body=body,
+                history_signature=history_signature,
+                indexed_at=now,
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=["session_id"],
+                set_={
+                    "user_id": statement.excluded.user_id,
+                    "body": statement.excluded.body,
+                    "history_signature": statement.excluded.history_signature,
+                    "indexed_at": statement.excluded.indexed_at,
+                },
+            )
+            db_session.execute(statement)
+            db_session.commit()
+
+    def index_history(
+        self, session_id: str, *, history=None  # noqa: ANN001
+    ) -> list[dict[str, object]]:
+        store = history or self._history_store(session_id)
+        return [
+            dict(entry)
+            for entry in store.entries(materialize_external=False)
+        ]
+
+    def _history_path(self, session_id: str) -> Path:
+        if self._session_manager is not None:
+            return self._session_manager.history_dir(session_id) / "session.jsonl"
+        return self.workspace / session_id / ".blade" / "history" / "session.jsonl"
+
+    def _history_store(self, session_id: str):
+        if self._session_manager is not None:
+            return self._session_manager.history_store(session_id)
+        from .history import JsonlHistoryStore
+
+        return JsonlHistoryStore(
+            self.workspace / session_id,
+            history_dir=self.workspace / session_id / ".blade" / "history",
+        )
+
+    def rebuild_files(self, session_id: str) -> None:
+        session = self.index.get(session_id)
+        if (
+            session is None
+            or not session.user_id
+            or not self.session_allowed(session_id)
+        ):
+            self.delete_session(session_id)
+            return
+        root = self.session_workspace(session_id)
+        # A missing or symlink root means this instance cannot access the source.
+        # A real empty directory is different and must still receive a marker.
+        if not root.is_dir() or root.is_symlink():
+            return
+        path_iter = iter_visible_files(root)
+        paths = []
+        has_more = False
+        for path in path_iter:
+            if len(paths) == MAX_FILES_PER_SESSION:
+                has_more = True
+                break
+            paths.append(path)
+        if has_more:
+            logger.warning(
+                "session %s has more than %d searchable files; truncating",
+                session_id,
+                MAX_FILES_PER_SESSION,
+            )
+        updated_at = datetime.now(timezone.utc).isoformat()
+        with self._sessionmaker() as db_session:
+            db_session.execute(
+                sa.delete(SessionSearchFileRow).where(
+                    SessionSearchFileRow.session_id == session_id
+                )
+            )
+            db_session.execute(
+                sa.delete(SessionSearchFileIndexRow).where(
+                    SessionSearchFileIndexRow.session_id == session_id
+                )
+            )
+            db_session.execute(
+                sa.insert(SessionSearchFileIndexRow).values(
+                    session_id=session_id,
+                    user_id=session.user_id,
+                    indexed_at=updated_at,
+                )
+            )
+            if paths:
+                db_session.execute(
+                    sa.insert(SessionSearchFileRow),
+                    [
+                        {
+                            "session_id": session_id,
+                            "path": path,
+                            "user_id": session.user_id,
+                            "name": Path(path).name,
+                            "updated_at": updated_at,
+                        }
+                        for path in paths
+                    ],
+                )
+            db_session.commit()
+
+    def delete_session(self, session_id: str) -> None:
+        with self._sessionmaker() as db_session:
+            db_session.execute(
+                sa.delete(SessionSearchDocumentRow).where(
+                    SessionSearchDocumentRow.session_id == session_id
+                )
+            )
+            db_session.execute(
+                sa.delete(SessionSearchFileRow).where(
+                    SessionSearchFileRow.session_id == session_id
+                )
+            )
+            db_session.execute(
+                sa.delete(SessionSearchFileIndexRow).where(
+                    SessionSearchFileIndexRow.session_id == session_id
+                )
+            )
+            db_session.commit()
+
+    def _has_accessible_workspace(self, session_id: str) -> bool:
+        try:
+            root = self.session_workspace(session_id)
+            return root.is_dir() and not root.is_symlink()
+        except (OSError, PermissionError):
+            return False
+
+    def session_ids_with_accessible_workspaces(self) -> list[str]:
+        """Return local sessions whose workspace can be reconciled here."""
+        statement = sa.select(SessionRow.id).where(SessionRow.user_id.is_not(None))
+        with self._sessionmaker() as db_session:
+            session_ids = [str(row[0]) for row in db_session.execute(statement).all()]
+        return [
+            session_id
+            for session_id in session_ids
+            if self.session_allowed(session_id)
+            and self._has_accessible_workspace(session_id)
+        ]
+
+    def session_ids_without_files(self) -> list[str]:
+        statement = (
+            sa.select(SessionRow.id)
+            .outerjoin(
+                SessionSearchFileIndexRow,
+                SessionSearchFileIndexRow.session_id == SessionRow.id,
+            )
+            .where(
+                SessionRow.user_id.is_not(None),
+                SessionSearchFileIndexRow.session_id.is_(None),
+            )
+        )
+        with self._sessionmaker() as db_session:
+            return [
+                str(row[0])
+                for row in db_session.execute(statement).all()
+                if self.session_allowed(str(row[0]))
+                and self._has_accessible_workspace(str(row[0]))
+            ]
+
+    def _stale_session_ids(self, *, user_id: str | None = None) -> list[str]:
+        document = SessionSearchDocumentRow
+        statement = sa.select(SessionRow.id, document.history_signature).outerjoin(
+            document, document.session_id == SessionRow.id
+        )
+        conditions = [SessionRow.user_id.is_not(None)]
+        if user_id is not None:
+            conditions.append(SessionRow.user_id == user_id)
+        statement = statement.where(*conditions).order_by(SessionRow.updated_at.desc())
+        with self._sessionmaker() as db_session:
+            rows = db_session.execute(statement).all()
+        stale: list[str] = []
+        for session_id_value, indexed_signature in rows:
+            session_id = str(session_id_value)
+            if not self.session_allowed(session_id):
+                continue
+            try:
+                current_signature = history_stat_signature(self._history_path(session_id))
+            except (OSError, PermissionError):
+                continue
+            if indexed_signature is None or str(indexed_signature) != current_signature:
+                stale.append(session_id)
+        return stale
+
+    def has_stale_session_for_user(self, user_id: str) -> bool:
+        return bool(self._stale_session_ids(user_id=user_id))
+
+    def stale_session_ids(self, limit: int | None = None) -> list[str]:
+        session_ids = self._stale_session_ids()
+        return session_ids if limit is None else session_ids[:limit]
+
+    def search(self, *, user_id: str, q: str, limit: int = 50) -> SearchResult:
+        query = normalize_search_query(q)
+        limit = max(1, min(limit, 100))
+        lowered = query.lower()
+        pattern = f"%{_escape_like_prefix(lowered)}%"
+        title = sa.func.lower(SessionRow.intent).like(pattern, escape="\\")
+        body = sa.func.lower(SessionSearchDocumentRow.body).like(pattern, escape="\\")
+        file_name = sa.func.lower(SessionSearchFileRow.name).like(pattern, escape="\\")
+        file_path = sa.func.lower(SessionSearchFileRow.path).like(pattern, escape="\\")
+        session_columns = _session_search_columns()
+        items: list[SearchItem] = []
+        with self._sessionmaker() as db_session:
+            conversation_rows = db_session.execute(
+                sa.select(*session_columns, SessionSearchDocumentRow.body)
+                .outerjoin(
+                    SessionSearchDocumentRow,
+                    SessionSearchDocumentRow.session_id == SessionRow.id,
+                )
+                .where(
+                    SessionRow.user_id == user_id,
+                    sa.or_(
+                        title,
+                        sa.and_(
+                            SessionSearchDocumentRow.user_id == user_id,
+                            body,
+                        ),
+                    ),
+                )
+                .order_by(
+                    sa.case((title, 0), else_=1),
+                    SessionRow.updated_at.desc(),
+                    SessionRow.id,
+                )
+            ).all()
+            file_rows = db_session.execute(
+                sa.select(
+                    *session_columns,
+                    SessionSearchFileRow.path,
+                    SessionSearchFileRow.name,
+                )
+                .join(
+                    SessionSearchFileRow,
+                    SessionSearchFileRow.session_id == SessionRow.id,
+                )
+                .where(
+                    SessionRow.user_id == user_id,
+                    SessionSearchFileRow.user_id == user_id,
+                    sa.or_(file_name, file_path),
+                )
+                .order_by(
+                    sa.case((file_name, 0), else_=1),
+                    SessionRow.updated_at.desc(),
+                    SessionSearchFileRow.path,
+                )
+            ).all()
+        for row in conversation_rows:
+            info = row_to_info(
+                row[: len(session_columns)], legacy_checker=self.index._legacy_checker
+            )
+            if not self.session_allowed(info.id):
+                continue
+            # Title is preferred when both fields match, matching the result
+            # ordering and keeping one conversation row per session.
+            matched = "title" if lowered in info.intent.lower() else "content"
+            body_text = str(row[len(session_columns)] or "")
+            items.append(
+                SearchItem(
+                    "conversation",
+                    info,
+                    make_snippet(
+                        info.intent if matched == "title" else body_text, lowered
+                    ),
+                    matched,
+                )
+            )
+        for row in file_rows:
+            info = row_to_info(
+                row[: len(session_columns)], legacy_checker=self.index._legacy_checker
+            )
+            if not self.session_allowed(info.id):
+                continue
+            path, name = (
+                str(row[len(session_columns)]),
+                str(row[len(session_columns) + 1]),
+            )
+            matched = "name" if lowered in name.lower() else "path"
+            items.append(SearchItem("file", info, path, matched, path=path, name=name))
+        items.sort(
+            key=lambda item: (
+                0 if item.matched in {"title", "name"} else 1,
+                -item.session.updated_at.timestamp(),
+                item.path or item.session.id,
+            )
+        )
+        return SearchResult(items[:limit], len(items) > limit)

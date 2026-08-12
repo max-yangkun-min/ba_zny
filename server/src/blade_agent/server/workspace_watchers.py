@@ -99,6 +99,14 @@ class WorkspaceWatcherRegistry:
 
     async def _emit_workspace_files_changed(self, session_id: str) -> None:
         payload = {"session_id": session_id}
+        try:
+            from .deps import get_search_index_runtime
+
+            get_search_index_runtime().request(session_id, files=True)
+        except Exception:
+            logger.debug(
+                "failed to enqueue workspace search index rebuild", exc_info=True
+            )
         await self._sio.emit("workspace:files_changed", payload, room=session_id)
         if self._is_session_shared(session_id):
             await self._sio.emit(

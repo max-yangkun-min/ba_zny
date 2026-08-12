@@ -57,6 +57,57 @@ class SessionRow(Base):
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")
 
 
+class SessionSearchDocumentRow(Base):
+    """Derived, rebuildable conversation search projection."""
+
+    __tablename__ = "session_search_documents"
+    __table_args__ = (sa.Index("ix_session_search_documents_user", "user_id"),)
+
+    session_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = sa.Column(sa.Text, nullable=False)
+    body = sa.Column(sa.Text, nullable=False)
+    history_signature = sa.Column(sa.Text, nullable=False, server_default="")
+    indexed_at = sa.Column(sa.Text, nullable=False)
+
+
+class SessionSearchFileIndexRow(Base):
+    """Presence marker for a rebuilt file projection, including an empty directory."""
+
+    __tablename__ = "session_search_file_indexes"
+
+    session_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = sa.Column(sa.Text, nullable=False)
+    indexed_at = sa.Column(sa.Text, nullable=False)
+
+
+class SessionSearchFileRow(Base):
+    """Derived, rebuildable workspace file-name search projection."""
+
+    __tablename__ = "session_search_files"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("session_id", "path"),
+        sa.Index("ix_session_search_files_user", "user_id"),
+    )
+
+    session_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    path = sa.Column(sa.Text, nullable=False)
+    user_id = sa.Column(sa.Text, nullable=False)
+    name = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 class SessionIndexMigrationRow(Base):
     """Durable marker for one-time, data-preserving session migrations."""
 

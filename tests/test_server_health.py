@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
+from threading import Event
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -91,6 +93,42 @@ def test_lifespan_runs_periodic_sandbox_orphan_reaper(
         time.sleep(0.05)
 
     assert mock_reap.await_count == call_count_after_shutdown
+
+
+def test_lifespan_does_not_wait_for_search_reconciliation_and_cleans_it_up(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    reconciliation_started = Event()
+    reconciliation_cancelled = Event()
+    runtime_stopped = Event()
+
+    class BlockingSearchIndexRuntime:
+        async def start(self) -> None:
+            pass
+
+        async def reconcile_startup(self) -> None:
+            reconciliation_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                reconciliation_cancelled.set()
+                raise
+
+        async def stop(self) -> None:
+            runtime_stopped.set()
+
+    runtime = BlockingSearchIndexRuntime()
+    monkeypatch.setattr(app_module, "get_search_index_runtime", lambda: runtime)
+
+    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
+        with _make_client(tmp_path) as client:
+            assert reconciliation_started.wait(timeout=1.0)
+            response = client.get("/api/health")
+            assert response.status_code == 200
+
+    assert reconciliation_cancelled.is_set()
+    assert runtime_stopped.is_set()
 
 
 def test_lifespan_initializes_network_before_agent_board_recovery(

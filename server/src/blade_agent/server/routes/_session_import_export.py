@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import json
 import os
 import re
@@ -33,6 +34,8 @@ from blade_agent.host.solutions import (
     solution_ref_manifest_id,
 )
 from blade_agent.host.solutions.constants import BUILTIN_SOLUTION_IDS
+
+logger = logging.getLogger(__name__)
 
 
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
@@ -555,6 +558,12 @@ def _import_session_zip_file(
     finally:
         zf.close()
 
+    try:
+        from ..deps import get_search_index_runtime
+
+        get_search_index_runtime().request_session(session_id)
+    except Exception:
+        logger.debug("failed to enqueue imported session search index", exc_info=True)
     return {"session_id": session_id}
 
 

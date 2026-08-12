@@ -18,6 +18,26 @@ describe("BladeClient 鉴权通道", () => {
     )
   })
 
+  it("通过会话资源搜索自己拥有的对话和文件", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer pat-test")
+      return Response.json({ items: [], truncated: false, indexing: true })
+    })
+    const client = new BladeClient({
+      baseUrl: "https://blade.example.com",
+      token: "pat-test",
+      fetchImpl,
+    })
+
+    await expect(
+      client.sessions.searchOwnedContent({ q: " 项目 报告 ", limit: 25 }),
+    ).resolves.toEqual({ items: [], truncated: false, indexing: true })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://blade.example.com/api/search?q=%E9%A1%B9%E7%9B%AE+%E6%8A%A5%E5%91%8A&limit=25",
+      expect.objectContaining({ method: "GET" }),
+    )
+  })
+
   it("仅 socket 持有短期 token 时，REST 401 仍通过 cookie 刷新后重试", async () => {
     let apiAttempts = 0
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

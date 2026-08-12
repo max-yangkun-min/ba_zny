@@ -66,6 +66,7 @@ from blade_agent.server.routes._agent_board_task_runs import (
     request_task_session_stop,
 )
 from blade_agent.server.session_service_routes import current_service_url_from_env
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild
 from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
@@ -339,6 +340,7 @@ async def _persist_queued_chat_interruption(
             dict.fromkeys(client_request_ids)
         )
     remember_raw_terminal_event(session_id, interrupted_payload)
+    schedule_search_index_rebuild(session_id)
     await sio.emit("chat:end", interrupted_payload, room=session_id)
     session = engine.get_session(session_id)
     if session is not None and session.shared:

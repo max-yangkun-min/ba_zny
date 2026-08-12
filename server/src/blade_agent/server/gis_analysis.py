@@ -13,6 +13,7 @@ import socketio
 from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild
 
 log = logging.getLogger(__name__)
 
@@ -178,6 +179,7 @@ async def run_gis_analysis_chat_background(
         if not bridge.chat_ended:
             engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
             chat_end_payload = {"session_id": session_id, "status": "interrupted"}
+            schedule_search_index_rebuild(session_id)
             await sio.emit("chat:end", chat_end_payload, room=session_id)
             current_session = engine.get_session(session_id)
             if current_session is not None and current_session.shared:
@@ -197,6 +199,7 @@ async def run_gis_analysis_chat_background(
             room=session_id,
         )
         chat_end_payload = {"session_id": session_id, "status": "failed"}
+        schedule_search_index_rebuild(session_id)
         await sio.emit("chat:end", chat_end_payload, room=session_id)
         current_session = engine.get_session(session_id)
         if current_session is not None and current_session.shared:
@@ -211,6 +214,7 @@ async def run_gis_analysis_chat_background(
             room=session_id,
         )
         chat_end_payload = {"session_id": session_id, "status": "failed"}
+        schedule_search_index_rebuild(session_id)
         await sio.emit("chat:end", chat_end_payload, room=session_id)
         current_session = engine.get_session(session_id)
         if current_session is not None and current_session.shared:

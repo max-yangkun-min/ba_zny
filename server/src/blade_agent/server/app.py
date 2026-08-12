@@ -49,6 +49,7 @@ from .deps import (
     get_publish_service,
     get_analytics_store,
     get_scheduler,
+    get_search_index_runtime,
     get_session_service_route_store,
     set_socketio_server,
     get_user_db,
@@ -83,6 +84,7 @@ from .routes import (
     prod_workspaces,
     prod_solution,
     registry,
+    search,
     scheduled_tasks,
     self_test,
     agent_board,
@@ -625,6 +627,12 @@ def create_app(
         pat_ensure_task = asyncio.create_task(
             _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
         )
+        search_index_runtime = get_search_index_runtime()
+        await search_index_runtime.start()
+        startup_search_reconciliation_task = asyncio.create_task(
+            search_index_runtime.reconcile_startup(),
+            name="search-index-startup-reconciliation",
+        )
         event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
         mark_lifespan_stage("background_tasks_start")
         logger.info(
@@ -637,6 +645,12 @@ def create_app(
         try:
             yield
         finally:
+            startup_search_reconciliation_task.cancel()
+            try:
+                await startup_search_reconciliation_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            await search_index_runtime.stop()
             event_loop_lag_task.cancel()
             try:
                 await event_loop_lag_task
@@ -894,6 +908,7 @@ def create_app(
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)
+    app.include_router(search.router)
     app.include_router(swagger.router)
     app.include_router(self_test.router)
     app.include_router(frontend_config.router)

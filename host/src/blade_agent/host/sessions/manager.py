@@ -391,6 +391,32 @@ class SessionManager:
         shutil.rmtree(root)
         return True
 
+    def existing_sandbox_workspace_for_session(self, session_id: str) -> Path:
+        """Return the local workspace path without creating a missing directory.
+
+        Search reconciliation uses this variant so a service instance cannot
+        turn a remotely-owned session into an empty local workspace merely by
+        trying to index it.
+        """
+        session = self._index.get(session_id) if session_id else None
+        runtime_path = (
+            self.execution_workspace_path(session_id)
+            or (session.workspace_path if session is not None else None)
+            or self.project_workspace_path(session_id)
+        )
+        if runtime_path:
+            if self._workspace_host_path_resolver is not None:
+                host_path = self._workspace_host_path_resolver(session_id, runtime_path)
+                if host_path is not None:
+                    return host_path
+            return self._runtime_path_to_host(runtime_path, session)
+        if session is not None and session.user_id:
+            user_home = self._user_home_paths.get(session.user_id)
+            if user_home is None:
+                user_home = self.local_user_home(session.user_id)
+            return user_home / AGENT_WORKSPACE_DIR_NAME / session_id
+        return self.user_workspace(session_id)
+
     def sandbox_workspace_for_session(self, session_id: str) -> Path:
         """返回 sandbox / file API 实际使用的权威 workspace root。
 

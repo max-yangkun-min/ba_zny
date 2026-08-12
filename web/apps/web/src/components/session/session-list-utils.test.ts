@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   filterSessionsBySelectedSolution,
   getSelectedSolutionFromSession,
+  getSessionFileRoute,
   getSessionRoute,
 } from "./session-list-utils"
 
@@ -39,6 +40,9 @@ describe("selected Solution sessions", () => {
       solutionRef: { source: "hub", org: "org-a", name: "foo" },
     })
     expect(getSessionRoute(orgA)).toBe("/sol/org-a%2Ffoo/sess/org-a-session")
+    expect(getSessionFileRoute(orgA, "输出/报告.md", "报告.md")).toBe(
+      "/sol/org-a%2Ffoo/sess/org-a-session?file=%E8%BE%93%E5%87%BA%2F%E6%8A%A5%E5%91%8A.md&name=%E6%8A%A5%E5%91%8A.md",
+    )
   })
 
   it("does not mix a snapshot-only session into a Hub Solution scope", () => {

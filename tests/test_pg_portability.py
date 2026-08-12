@@ -54,6 +54,9 @@ _ALL_TABLES = (
     "multica_user_token_map",
     # host 侧表（docs/specs/260710-host-pg-migration/）
     "sessions",
+    "session_search_documents",
+    "session_search_file_indexes",
+    "session_search_files",
     "session_shares",
     "session_extra_info",
     "session_extra_task_index",
@@ -842,6 +845,38 @@ def test_port_pool_cross_host_isolation(tmp_path: Path, monkeypatch: pytest.Monk
 # ---------------------------------------------------------------------------
 
 
+def test_session_search_minimal_round_trip_on_pg(tmp_path: Path) -> None:
+    from blade_agent.host.sessions import JsonlHistoryStore, SessionIndex
+    from blade_agent.host.sessions.search_index import SessionSearchIndex
+
+    workspace = tmp_path / "search-pg"
+    session_index = SessionIndex(workspace)
+    search_index = SessionSearchIndex(workspace, session_index=session_index)
+    session_index.create("pg-search", "季度预算复盘", user_id="pg-user")
+    history = JsonlHistoryStore(
+        workspace / "pg-search",
+        history_dir=workspace / "pg-search" / ".blade" / "history",
+    )
+    history.create_header(session_id="pg-search", intent="季度预算复盘")
+    history.append(
+        {"kind": "message", "message": {"role": "user", "content": "现金流预测"}}
+    )
+    file_root = workspace / "pg-search" / "workspace"
+    file_root.mkdir(parents=True)
+    (file_root / "预算明细.xlsx").write_text("placeholder", encoding="utf-8")
+
+    search_index.rebuild_session("pg-search")
+
+    conversation = search_index.search(user_id="pg-user", q="现金流")
+    file_result = search_index.search(user_id="pg-user", q="预算明细")
+    assert [(item.session.id, item.matched) for item in conversation.items] == [
+        ("pg-search", "content")
+    ]
+    assert [(item.session.id, item.path) for item in file_result.items] == [
+        ("pg-search", "预算明细.xlsx")
+    ]
+
+
 def test_all_expected_tables_present_in_pg() -> None:
     import sqlalchemy as sa
 
@@ -856,7 +891,7 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 33
+    assert len(_ALL_TABLES) == 36
     assert set(_ALL_TABLES) <= tables
 
 

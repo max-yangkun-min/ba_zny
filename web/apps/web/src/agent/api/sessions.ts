@@ -2,6 +2,10 @@ import type { SessionInfo, SessionsResource } from "@blade-hq/agent-client"
 import { apiFetch, getClient } from "./client"
 export type {
   CreateSessionRequest,
+  GlobalSearchConversationResult,
+  GlobalSearchFileResult,
+  GlobalSearchResult,
+  GlobalSearchResultItem,
   FileEntry,
   ImportSessionOptions,
   PaginatedSessionsResult,
@@ -95,6 +99,9 @@ export const listSessionsPaginated = (...args: Parameters<SessionsResource["list
 export const listSessionsWithSkillData = (
   ...args: Parameters<SessionsResource["listSessionsWithSkillData"]>
 ): Promise<SkillDevSession[]> => r().listSessionsWithSkillData(...args)
+export const searchOwnedContent = (
+  ...args: Parameters<SessionsResource["searchOwnedContent"]>
+): ReturnType<SessionsResource["searchOwnedContent"]> => r().searchOwnedContent(...args)
 export const createSession = (...args: Parameters<SessionsResource["createSession"]>) => r().createSession(...args)
 export const createSessionWithRequest = (...args: Parameters<SessionsResource["createSessionWithRequest"]>) => r().createSessionWithRequest(...args)
 export const getSession = (...args: Parameters<SessionsResource["getSession"]>) => r().getSession(...args)

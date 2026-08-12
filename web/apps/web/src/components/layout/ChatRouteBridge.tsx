@@ -8,6 +8,7 @@ import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
 import { useRenderModeStore } from "@/stores/render-mode-store"
+import { useOpenSessionFileQuery } from "../session/use-open-session-file-query"
 
 type ChatRouteBridgeProps = {
   sessionId: string
@@ -21,6 +22,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
+  useOpenSessionFileQuery(sessionId)
 
   useEffect(() => {
     let cancelled = false
@@ -40,7 +42,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
           return false
         }
-        navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}`)
+        navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`)
         return true
       }
 

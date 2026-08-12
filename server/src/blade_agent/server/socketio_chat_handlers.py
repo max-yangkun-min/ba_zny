@@ -29,6 +29,7 @@ from blade_agent.server.deps import (
     validate_model_selection,
 )
 from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild
 from blade_agent.server.routes.app_cli import (
     app_context_snapshot_id,
     app_cli_state_lock,
@@ -818,6 +819,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         "status": "interrupted",
                     }
                     explicit_terminal_payload = chat_end_payload
+                    schedule_search_index_rebuild(session_id)
                     await sio.emit("chat:end", chat_end_payload, room=session_id)
                     current_session = engine.get_session(session_id)
                     if current_session is not None and current_session.shared:
@@ -848,6 +850,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 chat_end_payload = {"session_id": session_id, "status": "failed"}
                 explicit_terminal_payload = chat_end_payload
+                schedule_search_index_rebuild(session_id)
                 await sio.emit("chat:end", chat_end_payload, room=session_id)
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:
@@ -883,6 +886,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 chat_end_payload = {"session_id": session_id, "status": "failed"}
                 explicit_terminal_payload = chat_end_payload
+                schedule_search_index_rebuild(session_id)
                 await sio.emit("chat:end", chat_end_payload, room=session_id)
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:

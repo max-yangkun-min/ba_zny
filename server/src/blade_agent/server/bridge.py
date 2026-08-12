@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -22,6 +23,8 @@ from .observability import (
     observe_stage_duration_ms,
     observe_stream_delta,
 )
+
+logger = logging.getLogger(__name__)
 
 _FORWARDED_CONTROL_EVENTS = frozenset(
     {
@@ -288,6 +291,9 @@ class SocketBridge(EventHandler):
             self._response_done_loops.clear()
         elif event.type == "chat:end":
             self._mark_chat_ended(event)
+            from .search_index_runtime import schedule_search_index_rebuild
+
+            schedule_search_index_rebuild(session_id)
             self.last_chat_end_payload = {
                 **event.payload,
                 "session_id": event.session_id or self.session_id,

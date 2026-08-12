@@ -119,6 +119,11 @@ export function getSessionRoute(session: SessionInfo) {
   return getSolutionSessionRoute(session.solution_id, session.id)
 }
 
+export function getSessionFileRoute(session: SessionInfo, path: string, name: string) {
+  const params = new URLSearchParams({ file: path, name })
+  return `${getSessionRoute(session)}?${params.toString()}`
+}
+
 export function getSolutionSessionRoute(
   solutionId: string | null | undefined,
   sessionId: string,

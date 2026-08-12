@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from fnmatch import fnmatch
 import logging
 from pathlib import Path
@@ -32,6 +32,8 @@ PRUNE_DIRS = frozenset({
     "vendor",
 })
 
+SEARCH_PRUNE_DIRS = frozenset({"dist", "build"})
+
 SKIP_FILE_PATTERNS = frozenset({
     ".DS_Store",
     "Thumbs.db",
@@ -40,6 +42,42 @@ SKIP_FILE_PATTERNS = frozenset({
     "*.pyd",
     "*.so",
 })
+
+
+def iter_visible_files(dir_path: Path) -> Iterator[str]:
+    """Yield visible regular files as POSIX paths relative to ``dir_path``."""
+    if not dir_path.is_dir() or dir_path.is_symlink():
+        return
+    try:
+        for root, dirs, files in dir_path.walk(follow_symlinks=False):
+            visible_dirs: list[str] = []
+            for dirname in dirs:
+                if (
+                    dirname == ".ui"
+                    or dirname.startswith(".")
+                    or dirname in HIDDEN_DIRS
+                ):
+                    continue
+                visible_dirs.append(dirname)
+            dirs[:] = [
+                dirname
+                for dirname in visible_dirs
+                if dirname not in PRUNE_DIRS | SEARCH_PRUNE_DIRS
+            ]
+            for filename in files:
+                if filename.startswith(".") or any(
+                    fnmatch(filename, pattern) for pattern in SKIP_FILE_PATTERNS
+                ):
+                    continue
+                path = root / filename
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    yield path.relative_to(dir_path).as_posix()
+                except (OSError, PermissionError, ValueError):
+                    continue
+    except (OSError, PermissionError):
+        return
 
 
 class FileWatcher:

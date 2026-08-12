@@ -64,6 +64,7 @@ from .web_access_config import WebAccessSettingsStore
 
 if TYPE_CHECKING:
     import socketio
+    from .search_index_runtime import SearchIndexRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
+_search_index_runtime: "SearchIndexRuntime | None" = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
 _pat_sync_locks_guard = threading.Lock()
@@ -236,7 +238,7 @@ def init_deps(
     global _agent_platform_service
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
-    global _runtime_sandbox_limits_store, _web_access_store
+    global _runtime_sandbox_limits_store, _web_access_store, _search_index_runtime
     _pat_synced_at.clear()
     _pat_synced_tokens.clear()
     init_start = time.perf_counter()
@@ -374,6 +376,34 @@ def init_deps(
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
     _session_runtime_index = SessionRuntimeIndex(workspace)
+    session_runtime_index = _session_runtime_index
+    from .search_index_runtime import SearchIndexRuntime, build_search_index
+
+    def _search_session_allowed(session_id: str) -> bool:
+        runtime = session_runtime_index.get(session_id)
+        if runtime is not None and runtime.runtime_type == "daemon":
+            return False
+        if (
+            _agent_board_store is not None
+            and _agent_board_store.get_by_session(session_id) is not None
+        ):
+            return False
+        current = current_service_url_from_env()
+        if current is not None:
+            target = session_service_route_store.target_for_session(session_id)
+            if target is not None and target.service_url.rstrip("/") != current.rstrip(
+                "/"
+            ):
+                return False
+        return True
+
+    _search_index_runtime = SearchIndexRuntime(
+        build_search_index(
+            workspace,
+            engine=engine,
+            session_allowed=_search_session_allowed,
+        )
+    )
     mark_stage("store_construct")
     # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
     _migrated_v2 = _api_key_store.revoke_active_v2_keys()
@@ -600,6 +630,11 @@ def get_daemon_store() -> DaemonStore:
 def get_session_runtime_index() -> SessionRuntimeIndex:
     assert _session_runtime_index is not None, "SessionRuntimeIndex not initialized"
     return _session_runtime_index
+
+
+def get_search_index_runtime() -> "SearchIndexRuntime":
+    assert _search_index_runtime is not None, "Search index runtime not initialized"
+    return _search_index_runtime
 
 
 def get_daemon_registry() -> DaemonRegistry:
