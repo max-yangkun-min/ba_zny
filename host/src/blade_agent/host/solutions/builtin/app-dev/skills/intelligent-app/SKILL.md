@@ -156,7 +156,8 @@ OpenAI，所以前端直接用官方 SDK 的 `<ChatView mode="llm">`。工具调
 3. **把 code 交给你自己的后端**，由后端 `POST <BA_URL>/api/auth/sdk/token` 换 PAT。
    密钥全程不进浏览器，浏览器只经手 code。
 4. 模型服务地址和默认模型都别写死，读 `GET <BA_URL>/api/config/models` 的 `baseUrl` 与
-   `default`——那就是 Blade 自己在用的网关。**别猜端口**，不同部署不一样（实测 30000、31000）。
+   `defaultServiceModel`——那就是 Blade 自己在用的网关。**别猜端口**，不同部署不一样
+   （实测 30000、31000）。
 
 `examples/components/llm-chat.tsx` 传 `blade: { baseUrl }` 就启用这个入口；面板会自动多出
 登录按钮，下面仍保留手工填写，用来对接别家模型服务。
@@ -168,6 +169,9 @@ OpenAI，所以前端直接用官方 SDK 的 `<ChatView mode="llm">`。工具调
 - **后端换 token 要自己补 `Origin` 头**，值等于 `client_origin`，否则报 `missing_request_origin`
   （浏览器发请求时会自动带，服务端不会）。
 - **返回字段是 `access_token`**，不是 `token`；失败时 `detail` 可能是对象，别直接拼进字符串。
+- **模型名要用模型目录的 `defaultServiceModel` / `serviceModelId`，不是 `default` / `id`**。
+  后者是 Blade 内部标识，平台接了多个模型服务时形如 `provider-xxx::deepseek-v4-flash`，
+  发给网关只会回「模型不存在」；`serviceModelId` 为空的模型不在这个网关上，别放进选择器。
 
 ## 密钥必须是界面上的配置项
 

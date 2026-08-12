@@ -28,10 +28,12 @@ def _models_json() -> dict:
     result = config.get_models_config().model_dump(mode="json")
     result.pop("thinkingAvailable", None)
     result.pop("baseUrl", None)
+    result.pop("defaultServiceModel", None)
     for item in result["models"]:
         item.pop("thinkingAvailable", None)
         item.pop("reasoningLevels", None)
         item.pop("defaultReasoningLevel", None)
+        item.pop("serviceModelId", None)
     return result
 
 
@@ -870,3 +872,163 @@ async def test_models_route_gives_address_to_authenticated_user_without_cached_p
     result = await config.get_models_config_route(cast(Request, object()))
 
     assert result.baseUrl == "http://gateway.internal:31000/v1"
+
+
+def test_extra_provider_models_do_not_claim_the_platform_service_name() -> None:
+    """接了额外 provider 时，`id` 带 `provider-xxx::` 前缀，直接发给 baseUrl 会被拒。
+
+    自建应用照 SDK 文档拿 `default` + `baseUrl` 组合出去调，命中的恰好是这种 id
+    时，模型服务只会回一句「模型不存在」，接入方无从判断是自己写错还是平台没配。
+    """
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id="provider-abc123::deepseek-v4-flash",
+                model_id="deepseek-v4-flash",
+                provider_id="provider-abc123",
+                provider_name="or",
+            ),
+            EffectiveModel(
+                id="blade/qwen/qwen3.7-plus",
+                model_id="blade/qwen/qwen3.7-plus",
+                provider_name="网关",
+            ),
+        )
+    )
+
+    result = config._with_base_url(
+        config._build_runtime_models_config(
+            "provider-abc123::deepseek-v4-flash", catalog, ()
+        ),
+        "http://gateway.internal:30000/v1",
+    )
+
+    by_id = {option.id: option for option in result.models}
+    assert by_id["provider-abc123::deepseek-v4-flash"].serviceModelId == ""
+    assert by_id["blade/qwen/qwen3.7-plus"].serviceModelId == "blade/qwen/qwen3.7-plus"
+    # 平台默认模型来自额外 provider 时，直连场景退到第一个真能调的模型
+    assert result.default == "provider-abc123::deepseek-v4-flash"
+    assert result.defaultServiceModel == "blade/qwen/qwen3.7-plus"
+
+
+def test_default_service_model_prefers_the_platform_default() -> None:
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(id="fast", model_id="fast", provider_name="网关"),
+            EffectiveModel(id="pro", model_id="pro", provider_name="网关"),
+        )
+    )
+
+    result = config._with_base_url(
+        config._build_runtime_models_config("pro", catalog, ()),
+        "http://gateway.internal:30000/v1",
+    )
+
+    assert result.defaultServiceModel == "pro"
+
+
+@pytest.mark.asyncio
+async def test_models_route_hides_service_model_names_from_anonymous_callers(
+    monkeypatch,
+) -> None:
+    """地址、默认模型名、每个模型的服务端名字是一套东西，藏就整套藏。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
+
+    async def anonymous(_request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    monkeypatch.setattr(config.deps, "get_current_auth", anonymous)
+
+    result = await config.get_models_config_route(cast(Request, object()))
+
+    assert result.baseUrl == ""
+    assert result.defaultServiceModel == ""
+    assert result.models
+    assert all(option.serviceModelId == "" for option in result.models)
+
+
+def test_service_model_names_follow_the_active_provider() -> None:
+    """`baseUrl` 给的是当前生效 Provider 的地址，模型归属要跟它比。
+
+    默认 Provider 被删掉后平台会切到别的 Provider，这时 `id` 不带前缀的反而是
+    调不通的那批——跟字面的 "default" 比会把两边都标反。
+    """
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id="local::qwen3.5",
+                model_id="qwen3.5",
+                provider_id="local",
+                provider_name="本地",
+            ),
+            EffectiveModel(id="gpt-x", model_id="gpt-x", provider_name="旧网关"),
+        )
+    )
+
+    result = config._with_base_url(
+        config._build_runtime_models_config(
+            "local::qwen3.5", catalog, (), service_provider_id="local"
+        ),
+        "http://192.168.130.22:30001/v1",
+    )
+
+    by_id = {option.id: option for option in result.models}
+    assert by_id["local::qwen3.5"].serviceModelId == "qwen3.5"
+    assert by_id["gpt-x"].serviceModelId == ""
+    assert result.defaultServiceModel == "qwen3.5"
+
+
+def test_unusable_base_url_takes_the_service_model_names_with_it(monkeypatch) -> None:
+    """占位符没替换这类地址洗完是空的，模型名不能自己留下来。
+
+    地址、默认模型名、每个模型的服务端名字是一套，接入方按 serviceModelId 过滤出
+    "能直调"的模型，却拿不到地址，等于把无从判断的错误留给它。
+    """
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "https://gw.internal:${PORT}/v1")
+
+    result = config.get_models_config()
+
+    assert result.baseUrl == ""
+    assert result.defaultServiceModel == ""
+    assert result.models
+    assert all(option.serviceModelId == "" for option in result.models)
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "api_key"),
+    [("fixed_key", "sk-or-v1-provider-secret"), ("none", "")],
+    ids=["fixed_key", "none"],
+)
+def test_only_pat_callable_services_are_advertised_for_direct_calls(
+    monkeypatch, auth_mode: str, api_key: str
+) -> None:
+    """这组字段的含义是"带自己的 Blade PAT 能直接调"，只有 current_user 满足。
+
+    fixed_key 要服务端保管的密钥，PAT 调不通；none 压根不需要凭据，可接入方看到
+    地址照样会带上 PAT，而那个地址可能是外部服务，PAT 就进了别人的日志。
+    """
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "https://api.openrouter.ai/v1")
+    monkeypatch.setenv("API_KEY", api_key)
+    monkeypatch.setattr(config, "startup_model_auth_mode", lambda _key: auth_mode)
+
+    result = config.get_models_config()
+
+    assert result.baseUrl == ""
+    assert result.defaultServiceModel == ""
+    assert result.models  # 模型列表照给，能不能选走的是建会话那条路
+    assert all(option.serviceModelId == "" for option in result.models)
+
+
+def test_blade_pat_provider_keeps_direct_service_fields(monkeypatch) -> None:
+    """网关认的就是 Blade PAT（`sk-blade-` 或不要密钥）时才给直连那组字段。"""
+    monkeypatch.setenv("MODEL_ID", "env-model")
+    monkeypatch.setenv("BASE_URL", "http://gateway.internal:30000/v1")
+    monkeypatch.setenv("API_KEY", "sk-blade-v3-abc")
+
+    result = config.get_models_config()
+
+    assert result.baseUrl == "http://gateway.internal:30000/v1"
+    assert result.defaultServiceModel == "env-model"

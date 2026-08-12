@@ -15,6 +15,10 @@ class ModelOption:
     thinkingAvailable: bool = False
     reasoningLevels: list[str] = field(default_factory=list)
     defaultReasoningLevel: str = ""
+    # 把这个模型发给 ModelsConfig.baseUrl 那个服务时该用的名字。`id` 是平台内部
+    # 的模型标识，接了多个 provider 时形如 `provider-xxx::name`，直接发给
+    # baseUrl 会被拒（模型不存在）。不在 baseUrl 那个服务上的模型这里为空串。
+    serviceModelId: str = ""
 
 
 def parse_model_aliases(raw: str | None = None) -> dict[str, str]:

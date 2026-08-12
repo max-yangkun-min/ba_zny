@@ -214,11 +214,20 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
               headers: { Authorization: `Bearer ${data.access_token}` },
             })
             if (cat.ok) {
-              const catalog = (await cat.json()) as { baseUrl?: string; default?: string }
+              const catalog = (await cat.json()) as {
+                baseUrl?: string
+                default?: string
+                defaultServiceModel?: string
+              }
               const discovered = catalog?.baseUrl
               if (typeof discovered === "string" && discovered.trim()) gateway = discovered.trim()
-              if (!model && typeof catalog?.default === "string" && catalog.default.trim()) {
-                model = catalog.default.trim()
+              // 要 defaultServiceModel 不要 default：后者是 Blade 内部标识，平台接了
+              // 多个模型服务时带 `provider-xxx::` 前缀，发给网关只会回「模型不存在」。
+              // 用 ?? 不是 ||：老 Blade 没有这个字段（undefined）才退回 default，
+              // 新 Blade 给空串是在说「没有能直调的模型」，那就不该拿 default 顶上
+              const discoveredModel = catalog?.defaultServiceModel ?? catalog?.default
+              if (!model && typeof discoveredModel === "string" && discoveredModel.trim()) {
+                model = discoveredModel.trim()
               }
             }
           } catch {
@@ -295,11 +304,19 @@ export function createLlmChat(options: LlmChatOptions): LlmChat {
           if (!resp.ok) throw new Error(`模型目录返回 ${resp.status}`)
           const data = (await resp.json()) as {
             default?: string
-            models?: { id: string; label?: string }[]
+            defaultServiceModel?: string
+            models?: { id: string; label?: string; serviceModelId?: string }[]
           }
+          const items = data.models ?? []
+          // 提交的是 serviceModelId（网关认的名字），不是 id（Blade 内部标识）；
+          // serviceModelId 为空的模型不在这个网关上，列出来只会让用户选到调不通的。
+          // 老 Blade 整个字段都没有，那时只能原样列 id，否则一个都剩不下
+          const hasServiceNames = items.some((m) => m.serviceModelId !== undefined)
           sendJson(res, 200, {
-            default: data.default ?? "",
-            models: (data.models ?? []).map((m) => ({ id: m.id, label: m.label || m.id })),
+            default: data.defaultServiceModel ?? data.default ?? "",
+            models: (hasServiceNames ? items.filter((m) => Boolean(m.serviceModelId)) : items).map(
+              (m) => ({ id: (hasServiceNames ? m.serviceModelId : m.id) as string, label: m.label || m.id }),
+            ),
           })
         } catch (err) {
           // 列不出来不算致命：面板会退回手工输入

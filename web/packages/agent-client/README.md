@@ -227,11 +227,25 @@ await chat.downloadFile("输出/简历.md", "简历.md") // 浏览器下载
 ### 模型目录
 
 ```ts
-const { default: defaultModel, models, baseUrl } = await client.models.list()
-// models: Array<{ id, label }>
+const { default: defaultModel, models, baseUrl, defaultServiceModel } = await client.models.list()
+// models: Array<{ id, label, serviceModelId }>
 // baseUrl: 平台默认模型服务的 OpenAI 兼容地址，自建应用带用户令牌可直接调；
 //          各部署端口不同，别写死，老版本 Server 返回空串。
 ```
+
+**建会话选模型用 `default` / `id`，直接调 `baseUrl` 用 `defaultServiceModel` / `serviceModelId`。**
+两套名字不通用：`id` 是平台内部标识，平台接了多个模型服务时形如
+`provider-xxx::deepseek-v4-flash`，拿它去调 `baseUrl` 只会得到「模型不存在」。
+`serviceModelId` 为空串表示这个模型不在 `baseUrl` 那个服务上，做模型选择器时按它过滤。
+
+```ts
+// 自己调模型服务
+const body = { model: defaultServiceModel, messages, stream: true }
+```
+
+`baseUrl` 是**服务端视角**的地址。平台常配成 `http://127.0.0.1:30000/v1`——从自己后端转发
+没问题，直接交给浏览器就指向用户自己的机器了。默认形态是后端透传（密钥本来也不该进浏览器），
+浏览器直连只适合这个地址对浏览器同样可达的场景。
 
 ## AgentSession
 

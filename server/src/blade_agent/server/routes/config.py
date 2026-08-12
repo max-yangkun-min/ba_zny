@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from typing import cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -31,6 +32,10 @@ from blade_agent.server.model_catalog import (
     is_batch_only_model_id,
     resolve_platform_default,
 )
+from blade_agent.server.runtime_model_config import (
+    DEFAULT_PROVIDER_ID,
+    startup_model_auth_mode,
+)
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 
@@ -56,6 +61,10 @@ class ModelsConfig(BaseModel):
     # 不必再让用户去填地址；同样的值在 /api/admin/model-config 里，但那个接口
     # 只有管理员能读。匿名调用拿不到这个字段（见 get_models_config_route）。
     baseUrl: str = ""
+    # 直接调 baseUrl 时该用的默认模型名。`default` 是平台内部标识，接了多个
+    # provider 时带 `provider-xxx::` 前缀，发给 baseUrl 会被拒，所以直连场景
+    # 必须用这个字段而不是 `default`。没有可直调的模型时为空串。
+    defaultServiceModel: str = ""
 
 
 def _clear_model_capability_overrides_for_tests() -> None:
@@ -99,14 +108,32 @@ async def get_models_config_route(request: Request) -> ModelsConfig:
         # 这个接口鉴权失败时会退回匿名（历史行为），但内网模型服务地址不该匿名可读。
         # 认不出身份就只给模型列表。判据是"认没认出人"，不是"有没有缓存到 PAT"——
         # 刚登录、PAT 还没同步过来的用户同样该拿到地址。
-        config.baseUrl = ""
+        _clear_direct_service(config)
     return config
+
+
+def _clear_direct_service(config: ModelsConfig) -> None:
+    """去掉直连模型服务需要的那组字段。
+
+    地址、默认模型名、每个模型的服务端名字是一套东西：只给其中一部分，接入方会
+    拿着服务端模型名去调一个自己不知道的地址。要么整套都给，要么一个都不给。
+    """
+    config.baseUrl = ""
+    config.defaultServiceModel = ""
+    config.models = [
+        replace(option, serviceModelId="") if option.serviceModelId else option
+        for option in config.models
+    ]
 
 
 def get_models_config(
     user_auth: tuple[str, dict[str, str]] | None = None,
 ) -> ModelsConfig:
     runtime_catalog: EffectiveModelCatalog | None = None
+    # baseUrl 给的是当前生效 Provider 的地址，判断模型在不在这个服务上要跟它比，
+    # 不能跟字面的 "default" 比——切换 Provider 之后两者不是一回事。
+    service_provider_id = DEFAULT_PROVIDER_ID
+    service_auth_mode: str = "current_user"
     engine = None
     try:
         engine = deps.get_engine()
@@ -130,8 +157,11 @@ def get_models_config(
         models = catalog.as_extracted_models()
         runtime_catalog = catalog
         base_url = settings.service_config.base_url
+        service_provider_id = settings.active_provider_id
+        service_auth_mode = settings.auth_mode
     except AssertionError:
         base_url = config.base_url
+        service_auth_mode = startup_model_auth_mode(config.api_key)
         default_model = config.model.strip()
         if default_model.lower() == "auto":
             default_model = config._resolve_auto_model()
@@ -144,8 +174,14 @@ def get_models_config(
         profiles = cast(Callable[[], tuple[LLMProfile, ...]], configured_profiles)()
     if runtime_catalog is not None:
         return _with_base_url(
-            _build_runtime_models_config(default_model, runtime_catalog, profiles),
+            _build_runtime_models_config(
+                default_model,
+                runtime_catalog,
+                profiles,
+                service_provider_id=service_provider_id,
+            ),
             base_url,
+            auth_mode=service_auth_mode,
         )
     if not config.base_url.strip():
         return _build_models_config(
@@ -170,14 +206,52 @@ def get_models_config(
             thinking_available=_thinking_available(config, backend),
             profiles=profiles,
             base_profile=profile,
+            service_base_url=base_url,
         ),
         base_url,
+        auth_mode=service_auth_mode,
     )
 
 
-def _with_base_url(models_config: ModelsConfig, base_url: str) -> ModelsConfig:
-    models_config.baseUrl = _without_credentials(base_url)
+def _with_base_url(
+    models_config: ModelsConfig, base_url: str, *, auth_mode: str = "current_user"
+) -> ModelsConfig:
+    # 判据是"洗完还剩不剩地址"，不是"管理员填没填"：占位符没替换这类地址
+    # （`https://gw:${PORT}/v1`）洗完是空的，这时给出模型名等于告诉接入方
+    # 这些模型能直调，可它没有地址可调。
+    sanitized = _without_credentials(base_url) if base_url.strip() else ""
+    # 这组字段的含义就一句话：**带你自己的 Blade PAT 能直接调这个地址**。只有
+    # current_user 满足它，所以这里是白名单不是排除法——fixed_key 要服务端保管的
+    # 密钥，PAT 调不通；none 压根不需要凭据，可接入方看到地址照样会带上 PAT，
+    # 而那个地址可能是外部服务，PAT 就进了别人的日志。两种都不给。
+    if auth_mode != "current_user":
+        sanitized = ""
+    if not sanitized:
+        _clear_direct_service(models_config)
+        return models_config
+    models_config.baseUrl = sanitized
+    models_config.defaultServiceModel = _choose_default_service_model(models_config)
     return models_config
+
+
+def _choose_default_service_model(models_config: ModelsConfig) -> str:
+    """挑一个能直接发给 baseUrl 的默认模型。
+
+    平台默认模型可能来自额外接的 provider，那种模型不在 baseUrl 这个服务上，
+    直连场景只能退而求其次给列表里第一个能直调的。
+    """
+    by_id = {option.id: option for option in models_config.models}
+    preferred = by_id.get(models_config.default)
+    if preferred is not None and preferred.serviceModelId:
+        return preferred.serviceModelId
+    return next(
+        (
+            option.serviceModelId
+            for option in models_config.models
+            if option.serviceModelId
+        ),
+        "",
+    )
 
 
 def _without_credentials(base_url: str) -> str:
@@ -223,6 +297,8 @@ def _build_runtime_models_config(
     default_model: str,
     catalog: EffectiveModelCatalog,
     profiles: tuple[LLMProfile, ...],
+    *,
+    service_provider_id: str = DEFAULT_PROVIDER_ID,
 ) -> ModelsConfig:
     profiles_by_route = {
         (profile.config_id or profile.model): profile for profile in profiles
@@ -289,6 +365,12 @@ def _build_runtime_models_config(
                 thinkingAvailable=thinking_available,
                 reasoningLevels=reasoning_levels,
                 defaultReasoningLevel=default_reasoning_level,
+                # 别的 provider 有自己的地址，它们的模型不在 baseUrl 上
+                serviceModelId=(
+                    item.wire_model
+                    if item.provider_id == service_provider_id
+                    else ""
+                ),
             )
         )
     visible_ids = {option.id for option in options}
@@ -314,6 +396,7 @@ def _build_models_config(
     thinking_available: bool = False,
     profiles: tuple[LLMProfile, ...] = (),
     base_profile: LLMProfile | None = None,
+    service_base_url: str = "",
 ) -> ModelsConfig:
     model_ids = [
         model_id
@@ -368,11 +451,32 @@ def _build_models_config(
         resolved_default = choose_default_model(default_model, available_ids)
     except ValueError as exc:
         raise HTTPException(500, str(exc)) from exc
+    options = [
+        replace(
+            option,
+            serviceModelId=_service_model_id(
+                option.id, profiles_by_model.get(option.id), service_base_url
+            ),
+        )
+        for option in options
+    ]
     return ModelsConfig(
         default=resolved_default,
         thinkingAvailable=any(option.thinkingAvailable for option in options),
         models=options,
     )
+
+
+def _service_model_id(
+    model_id: str, profile: LLMProfile | None, service_base_url: str
+) -> str:
+    """这条路径上模型名就是发给服务的名字，只有指向别的地址的 profile 例外。"""
+    if not service_base_url.strip():
+        return ""
+    profile_base = (profile.api_base or "").strip() if profile is not None else ""
+    if profile_base and profile_base.rstrip("/") != service_base_url.strip().rstrip("/"):
+        return ""
+    return model_id
 
 
 def _apply_profile_options(
