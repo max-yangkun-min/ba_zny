@@ -3,17 +3,16 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// 录屏用来让用户看清测试证据，不能复用观看流的「标清」压缩思路。体积主要由
-// 空闲间隙截断控制；采集和封盘只做温和压缩，长 GOP 也不能让拖动回看等待一分钟。
-func TestRecordingQualityProfilePreservesText(t *testing.T) {
-	if recordMaxWidth != 1280 || recordMaxHeight != 800 {
-		t.Errorf("录屏输出画布应固定为 1280x800，实际 %dx%d", recordMaxWidth, recordMaxHeight)
+// 录屏用来让用户看清测试证据，不能复用观看流的「标清」压缩思路。更不能把真实页面
+// 缩进一个固定画布再补黑边——文件标称分辨率很高，真正承载文字的像素却被浪费了。
+func TestRecordingQualityProfilePreservesTextWithoutBlackBars(t *testing.T) {
+	if recordCaptureMax < 2560 {
+		t.Errorf("录屏采集上限过低: %d，2x 桌面超采样会被提前缩小", recordCaptureMax)
 	}
 	if recordQuality < 85 {
 		t.Errorf("录屏 JPEG 质量过低: %d，网页文字会在封盘前已经发虚", recordQuality)
@@ -25,15 +24,23 @@ func TestRecordingQualityProfilePreservesText(t *testing.T) {
 		t.Errorf("录屏关键帧间隔过长: %d 帧，拖动回看最多应解码 20 秒", recordGOP)
 	}
 
-	filter := encodeFilter()
-	for _, want := range []string{
-		"scale=" + strconv.Itoa(recordMaxWidth) + ":" + strconv.Itoa(recordMaxHeight),
-		"pad=" + strconv.Itoa(recordMaxWidth) + ":" + strconv.Itoa(recordMaxHeight),
-		"format=yuv420p",
-	} {
+	outW, outH := outputSize(2560, 1600)
+	if outW != 1280 || outH != 800 {
+		t.Fatalf("2x 桌面帧应等比输出为 1280x800，实际 %dx%d", outW, outH)
+	}
+	filter := encodeFilter(outW, outH)
+	for _, want := range []string{"scale=1280:800", "flags=lanczos", "format=yuv420p"} {
 		if !strings.Contains(filter, want) {
 			t.Errorf("输出画布过滤器 %q 缺少 %q", filter, want)
 		}
+	}
+	for _, forbidden := range []string{"pad=", "crop="} {
+		if strings.Contains(filter, forbidden) {
+			t.Errorf("输出画布过滤器 %q 不得包含 %q", filter, forbidden)
+		}
+	}
+	if w, h := outputSize(1170, 2532); w != 590 || h != 1280 {
+		t.Errorf("手机帧应保持竖屏比例且最长边 1280，实际 %dx%d", w, h)
 	}
 }
 
@@ -41,7 +48,7 @@ func frames(sizes [][2]int, offsets ...time.Duration) []frameMeta {
 	base := time.Unix(0, 0)
 	out := make([]frameMeta, len(offsets))
 	for i, d := range offsets {
-		w, h := recordMaxWidth, recordMaxHeight
+		w, h := 1280, 800
 		if i < len(sizes) {
 			w, h = sizes[i][0], sizes[i][1]
 		}
@@ -85,9 +92,9 @@ func TestConcatListRepeatsLastFrame(t *testing.T) {
 	}
 }
 
-// concat demuxer 要求同一次输入里帧尺寸一致（chrome --device 切手机模式会变尺寸）。
+// 同比例视口也可能因 DPR 改变而产生不同 JPEG 尺寸，编码前仍需按尺寸分段。
 func TestSplitBySize(t *testing.T) {
-	in := frames([][2]int{{1280, 800}, {1280, 800}, {390, 844}, {1280, 800}},
+	in := frames([][2]int{{1280, 800}, {1280, 800}, {2560, 1600}, {1280, 800}},
 		0, time.Second, 2*time.Second, 3*time.Second)
 	parts := splitBySize(in)
 	if len(parts) != 3 {
@@ -101,11 +108,11 @@ func TestSplitBySize(t *testing.T) {
 	}
 }
 
-// 编码是按尺寸分段做的，每段末帧拿固定尾帧时长。上报时长必须按同样的分段算，
+// 编码是按相同比例、不同像素尺寸分段做的，每段末帧拿固定尾帧时长。上报时长必须按同样的分段算，
 // 否则会少报（每次尺寸变化最多差 0.46 秒），用户拿到的长度对不上实际视频。
 func TestTotalVideoSecondsCountsEachSegmentTail(t *testing.T) {
-	// 3 帧：前两帧 1280x800，第三帧换尺寸 → 切成 2 段，各有一个尾帧。
-	in := frames([][2]int{{1280, 800}, {1280, 800}, {390, 844}},
+	// 3 帧：前两帧 1280x800，第三帧变成同一比例的 2560x1600 → 切成 2 段。
+	in := frames([][2]int{{1280, 800}, {1280, 800}, {2560, 1600}},
 		0, 100*time.Millisecond, 140*time.Millisecond)
 
 	// 合并算：帧0=0.1、帧1=0.04、帧2=尾帧0.5
@@ -125,6 +132,18 @@ func TestTotalVideoSecondsCountsEachSegmentTail(t *testing.T) {
 	same := frames(nil, 0, 100*time.Millisecond, 200*time.Millisecond)
 	if totalVideoSeconds(same) != videoSeconds(same) {
 		t.Error("只有一段时，分段算与合并算应当相等")
+	}
+}
+
+func TestSameAspectRejectsRecordingRatioChanges(t *testing.T) {
+	if !sameAspect(1280, 800, 2560, 1600) {
+		t.Error("同一 16:10 视口只改变 DPR 时应该继续录制")
+	}
+	if !sameAspect(1280, 800, 1279, 800) {
+		t.Error("JPEG 的一个像素取整误差不应误停录屏")
+	}
+	if sameAspect(1280, 800, 390, 844) {
+		t.Error("桌面切手机会改变宽高比，必须在异常帧写入前结束录屏")
 	}
 }
 
@@ -187,7 +206,7 @@ func TestShouldDetachRechecksOwnership(t *testing.T) {
 // chrome-cli 靠它决定要不要前置标签，必须按会话回答：报全局的话，A 在录屏会让同容器
 // 里无头运行的 B 也去抢全局前台，把 A 的录屏拽到 B 的无关页面上。
 func TestSessionHasActiveRecordingIsScoped(t *testing.T) {
-	rec := &recorder{wake: make(chan struct{}, 1)}
+	rec := &recorder{wake: make(chan struct{}, 1), started: time.Now(), capturing: true}
 	recMu.Lock()
 	recActive["sess-A"] = rec
 	recMu.Unlock()
@@ -205,6 +224,22 @@ func TestSessionHasActiveRecordingIsScoped(t *testing.T) {
 	}
 	if !hasActiveRecording() {
 		t.Error("全局视图仍应看到有录制在进行（idleReaper 据此不回收 Chrome）")
+	}
+	if got := recordingStatus("sess-A")["recording"]; got != true {
+		t.Errorf("镜像心跳应看到本会话正在录屏，实际 %v", got)
+	}
+	if got := recordingStatus("sess-B")["recording"]; got != false {
+		t.Errorf("镜像心跳不应看到其他会话的录屏，实际 %v", got)
+	}
+
+	// recorder 在 ffmpeg 封盘结束前仍留在 recActive，保证并发 stop 能等到同一份结果；
+	// 但采集一停，前端状态和 Chrome 保活/前置判断都应立即结束，不能继续显示增长的计时。
+	rec.setReason("开始封盘")
+	if got := recordingStatus("sess-A")["recording"]; got != false {
+		t.Errorf("停止采集后应立即隐藏录屏状态，实际 %v", got)
+	}
+	if sessionHasActiveRecording("sess-A") || hasActiveRecording() {
+		t.Error("仅在封盘的 recorder 不应再被视为正在采集")
 	}
 }
 

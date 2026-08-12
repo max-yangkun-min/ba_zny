@@ -837,8 +837,11 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch ev.Type {
-		case "ping": // 测延迟：原样回带客户端时间戳
-			writeJSON(map[string]any{"type": "pong", "t": ev.T})
+		case "ping": // 测延迟，同时复用这条每秒心跳同步本会话录屏状态
+			status := recordingStatus(session)
+			status["type"] = "pong"
+			status["t"] = ev.T
+			writeJSON(status)
 			continue
 		case "ack": // 归还信用 + 记 deliveryMs
 			mu.Lock()

@@ -50,6 +50,15 @@ const QUALITY_OPTS: { label: string; value: Quality }[] = [
   { label: "超清", value: 95 },
 ]
 
+const DESKTOP_VIEWPORT = { w: 1280, h: 800 }
+
+function fmtRecordingTime(elapsedMs: number) {
+  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+}
+
 function fmtRate(bytesPerSec: number) {
   if (bytesPerSec >= 1 << 20) return `${(bytesPerSec / (1 << 20)).toFixed(1)} MB/s`
   return `${Math.round(bytesPerSec / 1024)} KB/s`
@@ -203,10 +212,12 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   })
   const [levelName, setLevelName] = useState("")
   const [stage, setStage] = useState({ w: 0, h: 0 })
-  const [vp, setVp] = useState({ w: 1280, h: 800 })
+  const [vp, setVp] = useState(DESKTOP_VIEWPORT)
   const [latency, setLatency] = useState<number | null>(null)
   const [bw, setBw] = useState(0)
   const [fps, setFps] = useState(0)
+  const [recording, setRecording] = useState(false)
+  const [recordingElapsedMs, setRecordingElapsedMs] = useState(0)
   const bytesRef = useRef(0)
   const framesRef = useRef(0)
   const [ripples, setRipples] = useState<{ id: number; x: number; y: number }[]>([])
@@ -231,7 +242,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const reconnectTimerRef = useRef(0 as ReturnType<typeof setTimeout> | 0)
   const wheelRef = useRef({ x: 0, y: 0, dx: 0, dy: 0, m: 0, timer: 0 as ReturnType<typeof setTimeout> | 0 })
   const lastEmuRef = useRef("")
-  const emuTimerRef = useRef(0 as ReturnType<typeof setTimeout> | 0)
   useEffect(() => {
     tabsRef.current = tabs
   }, [tabs])
@@ -389,21 +399,21 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
   }
 
-  // 桌面视口：按观看区同比、宽下限 1280 覆盖远端渲染视口，整帧铺满面板。
+  // 桌面视口固定 16:10。用户拖动面板只改变画面在前端的显示尺寸，不能把远端页面
+  // 拖成长条或竖条；否则同一次录屏会中途改变宽高比，而 MP4 只有一套固定画布。
   // 采集 DPR 下限设为 2：普通显示器 devicePixelRatio=1 时按 1x 渲染，文字经 JPEG
   // 压缩后发虚。强制 ≥2x 超采样（只改渲染分辨率、不改 CSS 视口/布局，也不影响点击
   // 坐标映射——帧头是 CSS 视口尺寸），文字明显更清晰。标清/自适应低档有 ladder 的
   // maxWidth 上限会把超采样帧再降回去，不增流量；只有高档（放宽了采集上限）享受到。
   const captureDpr = () => Math.max(window.devicePixelRatio || 1, 2)
   const emulatePayload = () => {
-    const el = stageRef.current
-    const pw = el ? el.clientWidth : 0
-    const ph = el ? el.clientHeight : 0
-    if (pw <= 0 || ph <= 0)
-      return { type: "emulate", mobile: false, mw: 0, mh: 0, dpr: captureDpr() }
-    const mw = Math.max(Math.round(pw), 1280)
-    const mh = Math.max(1, Math.round((mw * ph) / pw))
-    return { type: "emulate", mobile: false, mw, mh, dpr: captureDpr() }
+    return {
+      type: "emulate",
+      mobile: false,
+      mw: DESKTOP_VIEWPORT.w,
+      mh: DESKTOP_VIEWPORT.h,
+      dpr: captureDpr(),
+    }
   }
 
   const sendEmulate = (newSession = false) => {
@@ -454,6 +464,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       // 被回收重启等），不是用户切标签触发的有意关闭。
       if (wsRef.current !== ws) return
       setConnected(false)
+      setRecording(false)
+      setRecordingElapsedMs(0)
       browserApi<{ alive: boolean; error?: string }>(sessionId, "GET", "/health")
         .then((r) => {
           if (!r?.data?.alive) setHealthMsg(r?.data?.error || "")
@@ -497,6 +509,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       }
       if (msg.type === "pong") {
         setLatency(Math.round(performance.now() - msg.t))
+        setRecording(Boolean(msg.recording))
+        setRecordingElapsedMs(msg.recording ? Number(msg.elapsed_ms) || 0 : 0)
         return
       }
       if (msg.type === "level") {
@@ -553,13 +567,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     // sessionId/target 变化触发正常重连；reconnectGen 是 onclose 里退避定时器
     // 特意递增的重试信号，两者都需要重新建连接，quality 变化不需要（现场切）。
   }, [sessionId, target, reconnectGen, browserDormant])
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅观看区尺寸变化才重设视口；sendEmulate 内部去重
-  useEffect(() => {
-    clearTimeout(emuTimerRef.current)
-    emuTimerRef.current = setTimeout(() => sendEmulate(), 300)
-    return () => clearTimeout(emuTimerRef.current)
-  }, [stage.w, stage.h])
 
   const navigate = () => {
     if (!url) return
@@ -1003,6 +1010,27 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             </div>
           </PopoverContent>
         </Popover>
+        {recording ? (
+          <output
+            title="智能体正在录制当前浏览器操作"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              flexShrink: 0,
+              whiteSpace: "nowrap",
+              color: "hsl(var(--swf-danger))",
+              fontSize: 12,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            <span
+              aria-hidden="true"
+              style={{ width: 7, height: 7, borderRadius: "50%", background: "currentColor" }}
+            />
+            正在录屏 {fmtRecordingTime(recordingElapsedMs)}
+          </output>
+        ) : null}
         <input
           placeholder="输入网址后回车，如 http://localhost:5173"
           value={url}
@@ -1084,8 +1112,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             position: "absolute",
             left: "50%",
             top: "50%",
-            width: stage.w,
-            height: Math.round((stage.w * vp.h) / vp.w),
+            width: Math.min(stage.w, (stage.h * vp.w) / vp.h),
+            height: Math.min(stage.h, (stage.w * vp.h) / vp.w),
             objectFit: "contain",
             transform: "translate(-50%, -50%)",
             // 还没收到过第一帧时 src 是空的，裸 <img> 会露出浏览器自己的"图片裂开"占位图标

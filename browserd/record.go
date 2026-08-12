@@ -26,7 +26,7 @@
 //     全程没打开面板；
 //   - 录制参数必须与观看端的自适应阶梯（ladder）解耦，否则用户网差降到「省流」档时，
 //     永久留档的录屏就是一段马赛克；
-//   - screencast.go 不用改。
+//   - 录制帧管线不复用 screencast.go；镜像连接只在现有心跳里展示录屏状态。
 //
 // 录制只收帧、只 ack，绝不发 Emulation.*：视口归镜像面板和 chrome-cli 管。
 // 唯一的例外是 cursorScript（虚拟光标 + 点击涟漪）：它必须由录制连接自己注入一遍，
@@ -37,16 +37,20 @@
 //
 // CDP screencast 是变化驱动的，页面不动就不产帧，所以智能体等页面加载/等网络的那些
 // 秒里一帧都没有。编码时给每帧单独指定时长（= 下一帧到达时刻 − 本帧到达时刻）并钳到
-// 0.5s 上限，10 分钟的测试通常只保留真正发生变化的几分钟。输出画布固定 1280×800；
-// JPEG 采集和 H.264 封盘都使用保留网页文字边缘的温和压缩，文件大小服从可读性，而不是
-// 反过来让一个极小的文件失去作为测试证据的价值。
+// 0.5s 上限，10 分钟的测试通常只保留真正发生变化的几分钟。采集允许最长边到 2560，
+// 封盘时按首帧比例缩到最长边 1280，绝不补黑边或裁剪；为满足 yuv420p 的偶数尺寸要求，
+// 输出边长最多向下调整一个像素。JPEG 采集和 H.264 封盘都使用保留网页文字边缘的温和
+// 压缩，文件大小服从可读性。
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/jpeg"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -61,13 +65,13 @@ import (
 
 // 录制参数（固定值，不随观看端画质档变化）。
 const (
-	recordQuality   = 85                // 采集 JPEG 质量；先保住文字边缘，再交给 H.264 做帧间压缩
-	recordMaxWidth  = 1280              // 采集上限宽（也是输出宽）
-	recordMaxHeight = 800               // 采集上限高（也是输出高）
-	recordEveryNth  = 2                 // 抽帧：约 10fps 上限
-	recordOutFPS    = 10                // 输出帧率（CFR，兼容性最好）
-	recordCRF       = 22                // H.264 温和压缩；避免 JPEG 帧在二次有损编码后文字发虚
-	recordGOP       = recordOutFPS * 12 // 12 秒一个关键帧，兼顾屏幕内容压缩与拖动回看的响应
+	recordQuality    = 85                // 采集 JPEG 质量；先保住文字边缘，再交给 H.264 做帧间压缩
+	recordCaptureMax = 2560              // 两个方向各自的采集上限；覆盖 2x 桌面和常见 3x 手机视口
+	recordOutputMax  = 1280              // 成品最长边；保持首帧比例，不用固定画布制造黑边
+	recordEveryNth   = 2                 // 抽帧：约 10fps 上限
+	recordOutFPS     = 10                // 输出帧率（CFR，兼容性最好）
+	recordCRF        = 22                // H.264 温和压缩；避免 JPEG 帧在二次有损编码后文字发虚
+	recordGOP        = recordOutFPS * 12 // 12 秒一个关键帧，兼顾屏幕内容压缩与拖动回看的响应
 
 	// 每帧时长的钳位区间。上限 0.5s 就是「空闲间隙截断」，省体积的主要来源。
 	recordMinFrameSec = 0.04
@@ -151,6 +155,7 @@ type recorder struct {
 	frames []frameMeta
 
 	mu         sync.Mutex
+	capturing  bool // false 表示已停止收帧、正在封盘；此时前端不应继续显示“正在录屏”
 	lastFrame  time.Time
 	frameCount int // 与 len(frames) 同步，供 RecordStatus 跨协程读
 	reason     string
@@ -302,17 +307,39 @@ func splitBySize(frames []frameMeta) [][]frameMeta {
 	return parts
 }
 
-// encodeFilter 把任意来源尺寸归一化到固定输出尺寸：等比缩放后加黑边。
-func encodeFilter() string {
-	return fmt.Sprintf(
-		"scale=%d:%d:force_original_aspect_ratio=decrease,"+
-			"pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p",
-		recordMaxWidth, recordMaxHeight, recordMaxWidth, recordMaxHeight,
-	)
+// outputSize 按原比例把首帧缩到最长边不超过 recordOutputMax。H.264 yuv420p 要求宽高
+// 为偶数；向下取偶数最多改变一个像素，不会引入肉眼可见的比例变化。
+func outputSize(w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 2, 2
+	}
+	scale := math.Min(1, float64(recordOutputMax)/float64(max(w, h)))
+	outW := max(2, int(math.Round(float64(w)*scale)))
+	outH := max(2, int(math.Round(float64(h)*scale)))
+	outW -= outW % 2
+	outH -= outH % 2
+	return outW, outH
+}
+
+// sameAspect 允许 JPEG/DPR 换算产生的一个像素取整误差，但不允许桌面/手机模式或面板
+// 宽高比变化混进同一个 MP4。单个 MP4 只有一套画布；比例变了就应在异常帧写入前封盘。
+func sameAspect(w1, h1, w2, h2 int) bool {
+	if w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0 {
+		return false
+	}
+	a := float64(w1) / float64(h1)
+	b := float64(w2) / float64(h2)
+	return math.Abs(a-b)/a <= 0.002
+}
+
+// encodeFilter 只做高质量等比缩放和像素格式转换。这里故意不提供 pad/crop：录屏文件
+// 只能包含真实页面画面，不能用黑边伪装成某个固定分辨率，也不能静默切掉页面内容。
+func encodeFilter(outW, outH int) string {
+	return fmt.Sprintf("scale=%d:%d:flags=lanczos,format=yuv420p", outW, outH)
 }
 
 // encodeFrames 把一批同尺寸的帧编码成一个 mp4。
-func encodeFrames(dir, out string, frames []frameMeta) error {
+func encodeFrames(dir, out string, frames []frameMeta, outW, outH int) error {
 	listPath := filepath.Join(dir, "frames-"+filepath.Base(out)+".txt")
 	if err := os.WriteFile(listPath, []byte(concatList(frames)), 0o600); err != nil {
 		return err
@@ -321,7 +348,7 @@ func encodeFrames(dir, out string, frames []frameMeta) error {
 	cmd := exec.Command("ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-f", "concat", "-safe", "0", "-i", listPath,
-		"-vf", encodeFilter(),
+		"-vf", encodeFilter(outW, outH),
 		"-r", strconv.Itoa(recordOutFPS),
 		"-c:v", "libx264", "-preset", "veryfast",
 		"-crf", strconv.Itoa(recordCRF),
@@ -375,13 +402,14 @@ func encodeAll(dir, outPath string, frames []frameMeta) error {
 	_ = tmp.Close() // ffmpeg 自己打开写；文件已由 O_EXCL 独占创建出来
 
 	parts := splitBySize(frames)
+	outW, outH := outputSize(frames[0].w, frames[0].h)
 	if len(parts) == 1 {
-		err = encodeFrames(dir, part, frames)
+		err = encodeFrames(dir, part, frames, outW, outH)
 	} else {
 		var segs []string
 		for i, p := range parts {
 			seg := filepath.Join(dir, fmt.Sprintf("seg-%04d.mp4", i))
-			if err = encodeFrames(dir, seg, p); err != nil {
+			if err = encodeFrames(dir, seg, p, outW, outH); err != nil {
 				break
 			}
 			segs = append(segs, seg)
@@ -445,14 +473,15 @@ func startRecorder(session, outPath string) (*recorder, error) {
 		return nil, fmt.Errorf("创建录屏临时目录失败: %w", err)
 	}
 	r := &recorder{
-		session:  session,
-		path:     outPath,
-		dir:      dir,
-		started:  time.Now(),
-		stop:     make(chan struct{}),
-		finished: make(chan struct{}),
-		ready:    make(chan struct{}),
-		wake:     make(chan struct{}, 1),
+		session:   session,
+		path:      outPath,
+		dir:       dir,
+		started:   time.Now(),
+		capturing: true,
+		stop:      make(chan struct{}),
+		finished:  make(chan struct{}),
+		ready:     make(chan struct{}),
+		wake:      make(chan struct{}, 1),
 	}
 	r.lastFrame = r.started
 	go r.run()
@@ -552,7 +581,7 @@ func (r *recorder) streamFrom(tid string) {
 	// 不能在 send 返回时就关——cdp.send 是 fire-and-forget，既不看写错误也不等回包。
 	screencastReqID := cdpConn.sendID("Page.startScreencast", map[string]any{
 		"format": "jpeg", "quality": recordQuality,
-		"maxWidth": recordMaxWidth, "maxHeight": recordMaxHeight,
+		"maxWidth": recordCaptureMax, "maxHeight": recordCaptureMax,
 		"everyNthFrame": recordEveryNth,
 	})
 
@@ -611,10 +640,6 @@ func (r *recorder) streamFrom(tid string) {
 			Params struct {
 				Data      string `json:"data"`
 				SessionID int    `json:"sessionId"`
-				Metadata  struct {
-					DeviceWidth  float64 `json:"deviceWidth"`
-					DeviceHeight float64 `json:"deviceHeight"`
-				} `json:"metadata"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(data, &msg) != nil {
@@ -640,6 +665,15 @@ func (r *recorder) streamFrom(tid string) {
 		if derr != nil {
 			continue
 		}
+		cfg, derr := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if derr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			continue
+		}
+		if len(r.frames) > 0 && !sameAspect(r.frames[0].w, r.frames[0].h, cfg.Width, cfg.Height) {
+			r.setReason("页面宽高比发生变化，录屏已自动结束")
+			r.stopOnce.Do(func() { close(r.stop) })
+			return
+		}
 		touchBusy() // 录制中算「在用」，别让 idleReaper 把 Chrome 回收掉
 
 		fp := filepath.Join(r.dir, fmt.Sprintf("f-%08d.jpg", len(r.frames)+1))
@@ -649,8 +683,7 @@ func (r *recorder) streamFrom(tid string) {
 		}
 		r.frames = append(r.frames, frameMeta{
 			path: fp, at: time.Now(),
-			w: int(msg.Params.Metadata.DeviceWidth),
-			h: int(msg.Params.Metadata.DeviceHeight),
+			w: cfg.Width, h: cfg.Height,
 		})
 		r.mu.Lock()
 		r.lastFrame = time.Now()
@@ -720,6 +753,7 @@ func (r *recorder) finalize() {
 
 func (r *recorder) setReason(reason string) {
 	r.mu.Lock()
+	r.capturing = false
 	if r.reason == "" {
 		r.reason = reason
 	}
@@ -765,9 +799,9 @@ func notifyFrontChanged() {
 // 的物理限制（一台 Chrome 只有一个前台标签在渲染），不在这里解决。
 func sessionHasActiveRecording(session string) bool {
 	recMu.Lock()
-	defer recMu.Unlock()
-	_, ok := recActive[recordSessionKey(session)]
-	return ok
+	rec := recActive[recordSessionKey(session)]
+	recMu.Unlock()
+	return rec != nil && rec.isCapturing()
 }
 
 // hasActiveRecording 报告是否有录制在进行。idleReaper 据此不回收 Chrome——录制中
@@ -775,8 +809,47 @@ func sessionHasActiveRecording(session string) bool {
 // chrome-cli 也据此把它操作的标签前置（录的就是前台标签，见文件头）。
 func hasActiveRecording() bool {
 	recMu.Lock()
-	defer recMu.Unlock()
-	return len(recActive) > 0
+	active := make([]*recorder, 0, len(recActive))
+	for _, rec := range recActive {
+		active = append(active, rec)
+	}
+	recMu.Unlock()
+	for _, rec := range active {
+		if rec.isCapturing() {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *recorder) isCapturing() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.capturing
+}
+
+// recordingStatus 是 REST 状态接口和镜像 WS 心跳的唯一录屏状态投影，确保主动停止、
+// 自动超时和异常封盘在两个前端入口得到同样结果。
+func recordingStatus(session string) map[string]any {
+	recMu.Lock()
+	rec := recActive[recordSessionKey(session)]
+	recMu.Unlock()
+	if rec == nil {
+		return map[string]any{"recording": false}
+	}
+	rec.mu.Lock()
+	capturing := rec.capturing
+	frames := rec.frameCount
+	rec.mu.Unlock()
+	if !capturing {
+		return map[string]any{"recording": false}
+	}
+	return map[string]any{
+		"recording":  true,
+		"path":       rec.path,
+		"elapsed_ms": time.Since(rec.started).Milliseconds(),
+		"frames":     frames,
+	}
 }
 
 // stopAllRecordings 在 browserd 退出时封盘全部录制，不留半截无法播放的文件。
@@ -912,21 +985,5 @@ func RecordStop(w http.ResponseWriter, r *http.Request) {
 // RecordStatus 报告本会话是否在录、录了多久。
 func RecordStatus(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
-	key := recordSessionKey(r.URL.Query().Get("session"))
-	recMu.Lock()
-	rec := recActive[key]
-	recMu.Unlock()
-	if rec == nil {
-		writeData(w, map[string]any{"recording": false})
-		return
-	}
-	rec.mu.Lock()
-	frames := rec.frameCount
-	rec.mu.Unlock()
-	writeData(w, map[string]any{
-		"recording":  true,
-		"path":       rec.path,
-		"elapsed_ms": time.Since(rec.started).Milliseconds(),
-		"frames":     frames,
-	})
+	writeData(w, recordingStatus(r.URL.Query().Get("session")))
 }
