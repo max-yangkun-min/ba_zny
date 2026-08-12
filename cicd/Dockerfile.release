@@ -112,6 +112,12 @@ FROM python-base AS python-build
 ARG TARGETARCH
 
 COPY builtin ./builtin
+# blade-cli 的 Go 源码不进运行时：一是没必要把源码发出去（在最终阶段 rm 只是藏进后
+# 一层，前一层的 blob 里还在，docker save 就能捞出来），二是它留在 dist 旁边会让
+# default_blade_cli_binary_path 的陈旧判定误判成"要重编"，而运行时镜像没有 Go，
+# 编不出来就返回 None，沙盒直接拿不到 blade。编译在 blade-cli-build 阶段单独做，
+# 它从构建上下文另拷一份源码，不受这里影响。
+RUN rm -rf builtin/clis/blade-cli
 COPY core ./core
 COPY host ./host
 COPY server ./server
@@ -233,10 +239,7 @@ COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
-# builtin/ 整棵树是从 python-final 拷来的，里面含 blade-cli 的 Go 源码；运行时镜像
-# 没有 Go，源码留着只会让 default_blade_cli_binary_path 的陈旧判定误判成"要重编"，
-# 编不出来就返回 None，沙盒直接拿不到 blade。先清掉源码，再放编译好的二进制。
-RUN rm -rf /app/builtin/clis/blade-cli
+# 源码已在 python-build 阶段剪掉（见那里的注释），这里只放编译好的二进制
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
 # 路径须能被 _docker_helpers 的父目录遍历解析到

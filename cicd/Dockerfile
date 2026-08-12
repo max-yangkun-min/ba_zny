@@ -114,6 +114,12 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     uv sync --frozen --no-dev --no-install-workspace
 
 COPY builtin ./builtin
+# blade-cli 的 Go 源码不进运行时：一是没必要把源码发出去（在最终阶段 rm 只是藏进后
+# 一层，前一层的 blob 里还在，docker save 就能捞出来），二是它留在 dist 旁边会让
+# default_blade_cli_binary_path 的陈旧判定误判成"要重编"，而运行时镜像没有 Go，
+# 编不出来就返回 None，沙盒直接拿不到 blade。编译在 blade-cli-build 阶段单独做，
+# 它从构建上下文另拷一份源码，不受这里影响。
+RUN rm -rf builtin/clis/blade-cli
 COPY core ./core
 COPY host ./host
 COPY server ./server

@@ -272,3 +272,18 @@ def test_no_pyarmor_line_limit_remains_in_active_checks() -> None:
         content = path.read_text(encoding="utf-8")
         assert "1500" not in content
         assert "pyarmor" not in content.lower()
+
+
+def test_release_image_does_not_ship_blade_cli_go_source() -> None:
+    """Go 源码不能进运行时镜像。
+
+    两个原因：源码没必要发出去（在最终阶段 rm 只是藏进后一层，前一层 blob 里还在），
+    而且它留在 dist 旁边会让陈旧判定误判成"要重编"——运行时没有 Go，编不出来就返回
+    None，沙盒直接拿不到 blade，还不报错。所以必须在产出那一层就剪掉。
+    """
+    for dockerfile in ("cicd/Dockerfile", "cicd/Dockerfile.release"):
+        content = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
+        copy_builtin = content.index("COPY builtin ./builtin\n")
+        prune = content.index("RUN rm -rf builtin/clis/blade-cli")
+        copy_binary = content.index("COPY --from=blade-cli-build /out/")
+        assert copy_builtin < prune < copy_binary, f"{dockerfile}: 剪裁位置不对"
