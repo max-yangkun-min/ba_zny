@@ -15,6 +15,7 @@ from blade_agent.server.bridge import (
     _RAW_SOCKET_PAYLOAD_LIMIT,
     shared_viewer_room,
     status_room,
+    token_room,
 )
 
 
@@ -442,7 +443,7 @@ async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() ->
 
     turn_events = [item for item in sio.emitted if item[0] == "turn:events"]
     assert len(turn_events) == 1
-    assert turn_events[0][2] == "session-1"
+    assert turn_events[0][2] == token_room("session-1")
     payload = turn_events[0][1]
     assert payload["session_id"] == "session-1"
     assert payload["events"] == [
@@ -483,9 +484,15 @@ async def test_socket_bridge_forwards_stream_reset_after_partial_content() -> No
     await asyncio.sleep(0)
 
     turn_events = [item for item in sio.emitted if item[0] == "turn:events"]
-    assert len(turn_events) == 1
-    forwarded = [event["type"] for event in turn_events[0][1]["events"]]
+    assert len(turn_events) == 2
+    forwarded = [
+        event["type"]
+        for _name, payload, _room in turn_events
+        for event in payload["events"]
+    ]
     assert forwarded == ["llm:content:delta", "llm:stream:reset"]
+    assert turn_events[0][2] == token_room("session-1")
+    assert turn_events[1][2] == "session-1"
 
 
 def test_socket_bridge_stream_reset_drops_agent_board_partial_state() -> None:
@@ -631,6 +638,11 @@ async def test_socket_bridge_chunks_large_tool_result_without_oversized_messages
     assert events[-1]["payload"]["content_from_deltas"] is True
     assert events[-1]["payload"]["content"] == ""
     assert events[0]["payload"]["content_reset"] is True
+    assert all(
+        event["payload"].get("content_from_done") is True
+        for event in events
+        if event["type"] == "tool:result:delta"
+    )
     assert "".join(
         event["payload"]["content"]
         for event in events
@@ -688,7 +700,124 @@ async def test_active_turn_replay_joins_room_before_live_flush() -> None:
     await subscribe_task
     await asyncio.sleep(0)
 
-    assert timeline == ["leave", "live", "replay", "enter", "live"]
+    assert timeline == ["leave", "leave", "live", "replay", "enter", "enter", "live"]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_routes_token_deltas_to_overlay_and_response_to_base() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"loop_name": "root", "content": "hello"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id="session-1",
+            payload={"loop_name": "root", "content": "hello", "tool_calls": []},
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    routed = [
+        (payload["events"][0]["type"], room)
+        for event, payload, room in sio.emitted
+        if event == "turn:events"
+    ]
+    assert routed == [
+        ("llm:content:delta", token_room("session-1")),
+        ("llm:response:done", "session-1"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_completes_interrupted_partial_content_on_base_room() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"loop_name": "root", "content": "partial"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={"loop_name": "root", "status": "interrupted"},
+        )
+    )
+    await asyncio.sleep(0)
+
+    base_events = [
+        raw_event
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == "session-1"
+        for raw_event in payload["events"]
+    ]
+    assert [event["type"] for event in base_events] == [
+        "llm:content:complete",
+        "chat:end",
+    ]
+    assert base_events[0]["payload"]["content"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_resets_completion_tracking_for_each_llm_turn() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(type="loop:turn", session_id="session-1", payload={"loop_name": "root"})
+    )
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "content": "",
+                "tool_calls": [
+                    {"id": "call-1", "function": {"name": "Read", "arguments": "{}"}}
+                ],
+            },
+        )
+    )
+    bridge.on_event(
+        Event(type="loop:turn", session_id="session-1", payload={"loop_name": "root"})
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"loop_name": "root", "content": "later partial"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={"loop_name": "root", "status": "interrupted"},
+        )
+    )
+    await asyncio.sleep(0)
+
+    completions = [
+        raw_event
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == "session-1"
+        for raw_event in payload["events"]
+        if raw_event["type"] == "llm:content:complete"
+    ]
+    assert [event["payload"]["content"] for event in completions] == ["later partial"]
 
 
 class _CountingAgentBoardStore:

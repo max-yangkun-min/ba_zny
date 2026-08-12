@@ -6,7 +6,7 @@ import { useCreateSession } from "../home/use-create-session"
 import { MobileScenarioCards } from "./MobileScenarioCards"
 import { MobileShell } from "./MobileShell"
 
-export function MobileHomePage() {
+export function MobileHomePage({ lite = false }: { lite?: boolean }) {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const createSession = useCreateSession()
   const [draft, setDraft] = useState("")
@@ -16,26 +16,33 @@ export function MobileHomePage() {
     clearActiveSession()
   }, [clearActiveSession])
 
+  useEffect(() => {
+    if (lite) setSelectedScenario(null)
+  }, [lite])
+
   return (
     <MobileShell title="Blade AI">
       {/* [&_h1]:text-[22px]：缩小桌面版 GreetingHeader 的 30px 标题以适配窄屏 */}
       <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
         <GreetingHeader />
-        <MobileScenarioCards
-          selectedScenarioId={selectedScenario?.id ?? null}
-          onSelectScenario={(scenario) => {
-            setSelectedScenario(scenario)
-          }}
-          onSelectPrompt={(prompt) => {
-            setDraft(prompt)
-            setSelectedScenario(null)
-          }}
-        />
+        {!lite ? (
+          <MobileScenarioCards
+            selectedScenarioId={selectedScenario?.id ?? null}
+            onSelectScenario={(scenario) => {
+              setSelectedScenario(scenario)
+            }}
+            onSelectPrompt={(prompt) => {
+              setDraft(prompt)
+              setSelectedScenario(null)
+            }}
+          />
+        ) : null}
       </div>
       {/* 与网页版一致：使用桌面 HomeInput（语音、加号菜单上传、选模型、规划/思考、技能引用）。
           创建失败时 HomeInput 内部会 toast 并保留草稿。 */}
       <div className="ba-mobile-home-input mobile-input-compact border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+6px)]">
         <HomeInput
+          lite={lite}
           value={draft}
           onValueChange={setDraft}
           selectedScenario={selectedScenario}

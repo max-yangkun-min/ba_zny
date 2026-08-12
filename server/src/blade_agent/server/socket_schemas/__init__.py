@@ -55,6 +55,7 @@ class SessionSubscribe(BaseModel):
     event_format: Literal["raw"] = "raw"
     after_sequence: int = Field(default=0, ge=0)
     resume: bool = False
+    stream_tokens: bool = True
 
 
 class SessionSubscribeBatch(BaseModel):

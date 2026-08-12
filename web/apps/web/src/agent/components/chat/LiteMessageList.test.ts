@@ -1,0 +1,227 @@
+import { describe, expect, it } from "vitest"
+import { parseRenderMode } from "../../../stores/render-mode-store"
+import type { ChatMessage } from "../../schemas/message"
+import type { PostChatFollowup } from "../../schemas/projection"
+import { buildLiteRows } from "./LiteMessageList"
+
+function message(
+  role: ChatMessage["role"],
+  entryId: string,
+  content: ChatMessage["content"],
+  extra: Partial<ChatMessage> = {},
+): ChatMessage {
+  return {
+    role,
+    entry_id: entryId,
+    content,
+    status: "completed",
+    loop_name: "root",
+    ...extra,
+  }
+}
+
+describe("轻量消息筛选", () => {
+  it("只保留用户文字、每条已完成回复以及最终成果和推荐", () => {
+    const followup: PostChatFollowup = {
+      assistant_entry_id: "assistant-final",
+      recaption: "不应单独显示的小结",
+      suggestions: ["继续完善"],
+      final_artifacts: [{ kind: "file", target: "report.pdf", label: "最终报告" }],
+    }
+    const rows = buildLiteRows({
+      messages: [
+        message(
+          "user",
+          "user-1",
+          "请生成报告\n\n[附件: data.xlsx] 已上传到工作区路径: data.xlsx",
+        ),
+        message("assistant", "assistant-thinking", "先分析数据", {
+          reasoning: "很长的思考过程",
+          tool_calls: [
+            {
+              id: "tool-1",
+              name: "Read",
+              arguments: JSON.stringify({ description: "读取上传的数据" }),
+              result: "内部工具结果",
+              status: "done",
+            },
+          ],
+        }),
+        message("assistant", "assistant-final", "报告已经生成"),
+        message("tool", "tool-result", "不应显示的工具结果"),
+      ],
+      followup,
+    })
+
+    expect(rows).toHaveLength(5)
+    expect(rows[0]).toMatchObject({ type: "text", role: "user", text: "请生成报告" })
+    expect(rows[1]).toMatchObject({
+      type: "text",
+      role: "assistant",
+      text: "先分析数据",
+    })
+    expect(rows[2]).toEqual({
+      type: "tool-description",
+      key: "tool-description-tool-1",
+      description: "读取上传的数据",
+      running: false,
+    })
+    expect(rows[3]).toMatchObject({
+      type: "text",
+      role: "assistant",
+      text: "报告已经生成",
+    })
+    expect(rows[4]).toEqual({
+      type: "followup",
+      key: "followup-assistant-final",
+      followup,
+    })
+    const displayedText = rows
+      .flatMap((row) => (row.type === "text" ? [row.text] : []))
+      .join("\n")
+    expect(displayedText).not.toContain("思考过程")
+    expect(displayedText).not.toContain("工具结果")
+    expect(displayedText).not.toContain("不应单独显示的小结")
+  })
+
+  it("忽略流式回复和思考增量，直到每条 assistant message 完成", () => {
+    const rows = buildLiteRows({
+      messages: [
+        message("user", "user-1", "你好"),
+        message("assistant", "assistant-completed", "第一条完成回复"),
+        message("assistant", "assistant-streaming", "仍在逐字生成", {
+          status: "streaming",
+          reasoning: "正在思考很多字",
+        }),
+      ],
+      followup: null,
+    })
+
+    expect(rows).toHaveLength(2)
+    expect(rows.at(-1)).toMatchObject({
+      type: "text",
+      role: "assistant",
+      text: "第一条完成回复",
+    })
+    expect(JSON.stringify(rows)).not.toContain("逐字生成")
+    expect(JSON.stringify(rows)).not.toContain("正在思考")
+  })
+
+  it.each(["interrupted", "failed"] as const)("显示 %s 回复中已生成的文字", (status) => {
+    const rows = buildLiteRows({
+      messages: [
+        message("assistant", `assistant-${status}`, "已经生成的部分回复", { status }),
+      ],
+      followup: null,
+    })
+
+    expect(rows).toEqual([
+      {
+        type: "text",
+        key: `assistant-${status}`,
+        role: "assistant",
+        text: "已经生成的部分回复",
+        entryIds: [`assistant-${status}`],
+      },
+    ])
+  })
+
+  it("暂停等待回答时同时显示解释文字和提问", () => {
+    const paused = message("assistant", "assistant-paused", "我还需要确认一个选项", {
+      status: "paused",
+      tool_calls: [
+        {
+          id: "ask-paused",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+          }),
+          status: "awaiting_answer",
+        },
+      ],
+    })
+
+    const rows = buildLiteRows({ messages: [paused], followup: null })
+
+    expect(rows.map((row) => row.type)).toEqual(["text", "question"])
+    expect(rows[0]).toMatchObject({
+      role: "assistant",
+      text: "我还需要确认一个选项",
+    })
+  })
+
+  it("没有回复文字时仍展示该轮的最终成果和推荐", () => {
+    const followup: PostChatFollowup = {
+      assistant_entry_id: "artifact-only",
+      suggestions: ["打开成果"],
+      final_artifacts: [{ kind: "file", target: "result.xlsx", label: "最终表格" }],
+    }
+    const rows = buildLiteRows({
+      messages: [message("assistant", "artifact-only", "")],
+      followup,
+    })
+
+    expect(rows).toEqual([
+      {
+        type: "followup",
+        key: "followup-artifact-only",
+        followup,
+      },
+    ])
+  })
+
+  it("保留根智能体和子智能体的交互提问卡", () => {
+    const rootQuestion = message("assistant", "assistant-question", "", {
+      tool_calls: [
+        {
+          id: "ask-root",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+          }),
+          status: "awaiting_answer",
+        },
+        {
+          id: "agent-1",
+          name: "Agent",
+          arguments: "{}",
+          status: "awaiting_answer",
+        },
+      ],
+    })
+    const childQuestion = message("assistant", "child-question", "", {
+      loop_name: "child-loop",
+      tool_calls: [
+        {
+          id: "ask-child",
+          name: "ask_user_question",
+          arguments: JSON.stringify({
+            questions: [{ question: "请选择部署位置", options: [{ label: "本地" }] }],
+          }),
+          status: "awaiting_answer",
+        },
+      ],
+    })
+    const rows = buildLiteRows({
+      messages: [rootQuestion, childQuestion],
+      sessionMessages: [rootQuestion, childQuestion],
+      agentLoops: { "child-loop": { toolCallId: "agent-1" } },
+      followup: null,
+    })
+
+    expect(
+      rows.filter((row) => row.type === "question").map((row) => row.toolCall.id),
+    ).toEqual(["ask-root", "ask-child"])
+  })
+
+})
+
+describe("渲染模式 query", () => {
+  it("只接受明确的轻量和完整模式", () => {
+    expect(parseRenderMode("lite")).toBe("lite")
+    expect(parseRenderMode("full")).toBe("full")
+    expect(parseRenderMode("embed")).toBeNull()
+    expect(parseRenderMode("lightweight")).toBeNull()
+    expect(parseRenderMode(null)).toBeNull()
+  })
+})

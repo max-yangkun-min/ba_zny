@@ -605,6 +605,11 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
     assert "mode:change" in event_types
     assert "plan:status:update" in event_types
     assert "loop:ask_user_answer" in event_types
+    response_done = next(
+        event for event in handler.events if event.type == "llm:response:done"
+    )
+    assert response_done.payload["content"] == "执行工具"
+    assert response_done.payload["tool_calls"][0]["id"] == "call_1"
 
 
 @pytest.mark.asyncio

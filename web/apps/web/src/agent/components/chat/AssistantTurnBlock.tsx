@@ -30,6 +30,13 @@ import {
   extractToolFilePath,
   formatToolName,
 } from "./display-utils"
+import {
+  collectTurnMessages,
+  getPersistentAskUserQuestions,
+  toolCallAnswered,
+} from "./assistant-turn-questions"
+
+export { collectTurnMessages, getPersistentAskUserQuestions } from "./assistant-turn-questions"
 
 interface Props {
   turnKey: string
@@ -53,21 +60,6 @@ const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 // 暂时隐藏轮次底部的文件交付卡片；保留组件，待交互方案优化后恢复。
 const SHOW_FILE_DELIVERY_CARDS = false
-
-function toolCallAnswered(
-  toolCall: ToolCallInfo,
-  sessionStatus: string | undefined,
-  answerData: AskUserAnswerData | undefined,
-) {
-  if (formatToolName(toolCall.name) !== "AskUserQuestion") {
-    return sessionStatus !== "waiting_for_input"
-  }
-  if (answerData) return true
-  return !(
-    toolCall.status === "awaiting_answer" ||
-    (toolCall.status === "done" && sessionStatus === "waiting_for_input")
-  )
-}
 
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消）默认展开为详细模式
 export function defaultTurnDisplayMode({
@@ -132,21 +124,6 @@ type ToolRenderItem =
   | { key: string; kind: "single"; toolCall: ToolCallInfo }
   | { key: string; kind: "read_group"; toolCalls: ToolCallInfo[] }
 
-type PersistentAskUserQuestion = {
-  toolCall: ToolCallInfo
-  turnBlocks: ChatMessage["blocks"]
-}
-
-export function getPersistentAskUserQuestions(
-  messages: ChatMessage[],
-): PersistentAskUserQuestion[] {
-  return messages.flatMap((message) =>
-    (message.tool_calls ?? [])
-      .filter((toolCall) => formatToolName(toolCall.name) === "AskUserQuestion")
-      .map((toolCall) => ({ toolCall, turnBlocks: message.blocks })),
-  )
-}
-
 function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   const items: ToolRenderItem[] = []
   let index = 0
@@ -194,66 +171,6 @@ function formatFileName(filePath: string) {
   return filePath.split("/").pop() ?? filePath
 }
 
-
-function getAgentToolCallIds(messages: ChatMessage[]) {
-  return new Set(
-    messages
-      .flatMap((message) => message.tool_calls ?? [])
-      .filter((toolCall) => formatToolName(toolCall.name) === "Agent")
-      .map((toolCall) => toolCall.id),
-  )
-}
-
-export function collectTurnMessages({
-  rootMessages,
-  sessionMessages,
-  agentLoops,
-}: {
-  rootMessages: ChatMessage[]
-  sessionMessages: ChatMessage[]
-  agentLoops: Record<string, { toolCallId: string }>
-}) {
-  const collectedLoopNames = new Set<string>()
-  const visitedToolCallIds = new Set<string>()
-  let pendingToolCallIds = [...getAgentToolCallIds(rootMessages)]
-
-  while (pendingToolCallIds.length > 0) {
-    const currentIds = pendingToolCallIds
-    pendingToolCallIds = []
-
-    for (const [loopName, info] of Object.entries(agentLoops)) {
-      if (collectedLoopNames.has(loopName) || visitedToolCallIds.has(info.toolCallId)) {
-        continue
-      }
-      if (!currentIds.includes(info.toolCallId)) {
-        continue
-      }
-      visitedToolCallIds.add(info.toolCallId)
-      collectedLoopNames.add(loopName)
-      const childMessages = sessionMessages.filter((message) => message.loop_name === loopName)
-      pendingToolCallIds.push(...getAgentToolCallIds(childMessages))
-    }
-  }
-
-  if (collectedLoopNames.size === 0) {
-    return rootMessages
-  }
-
-  const rootIds = new Set(rootMessages.map((message) => message.entry_id).filter(Boolean))
-  const childMessages = sessionMessages.filter(
-    (message) =>
-      message.loop_name &&
-      collectedLoopNames.has(message.loop_name) &&
-      (!message.entry_id || !rootIds.has(message.entry_id)),
-  )
-  const merged = [...rootMessages, ...childMessages]
-  merged.sort((a, b) => {
-    const ta = a.timestamp ?? ""
-    const tb = b.timestamp ?? ""
-    return ta < tb ? -1 : ta > tb ? 1 : 0
-  })
-  return merged
-}
 
 function AssistantTurnBlockBase({
   sessionId,

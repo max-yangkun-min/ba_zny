@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import socketio
 
 from blade_agent.server import socketio_handlers
+from blade_agent.server.bridge import token_room
 from test_server_socketio_handlers import _FakeEngine
 
 
@@ -17,6 +20,11 @@ async def test_owner_subscribe_defaults_to_raw_room(monkeypatch: pytest.MonkeyPa
     entered_rooms: list[tuple[str, str]] = []
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: None),
+    )
 
     async def fake_get_session(_sid: str) -> dict[str, str]:
         return {"user_id": "user-1"}
@@ -31,7 +39,49 @@ async def test_owner_subscribe_defaults_to_raw_room(monkeypatch: pytest.MonkeyPa
     )
 
     assert result is not None and result["ok"] is True
+    assert entered_rooms == [
+        ("sid-owner", "session01"),
+        ("sid-owner", token_room("session01")),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_owner_can_subscribe_without_token_overlay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine()
+    entered_rooms: list[tuple[str, str]] = []
+    left_rooms: list[tuple[str, str]] = []
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: None),
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_enter_room(sid: str, room: str) -> None:
+        entered_rooms.append((sid, room))
+
+    async def fake_leave_room(sid: str, room: str) -> None:
+        left_rooms.append((sid, room))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
+    sio.leave_room = fake_leave_room  # type: ignore[method-assign]
+
+    result = await sio.handlers["/"]["session:subscribe"](
+        "sid-owner", {"session_id": "session01", "stream_tokens": False}
+    )
+
+    assert result is not None and result["ok"] is True
     assert entered_rooms == [("sid-owner", "session01")]
+    assert left_rooms == [("sid-owner", token_room("session01"))]
 
 
 @pytest.mark.asyncio
@@ -53,6 +103,11 @@ async def test_raw_reconnect_replays_terminal_chat_end(monkeypatch: pytest.Monke
     emitted: list[tuple[str, dict[str, object], str | None]] = []
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _session_id: None),
+    )
     monkeypatch.setitem(
         socketio_handlers._recent_raw_terminal_events,
         "session01",

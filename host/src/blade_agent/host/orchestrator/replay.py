@@ -418,7 +418,15 @@ async def _replay_assistant_message(
         )
         if delay:
             await asyncio.sleep(delay)
-    emit(event_handler, "llm:response:done", session_id, loop_name="root")
+    emit(
+        event_handler,
+        "llm:response:done",
+        session_id,
+        loop_name="root",
+        content=content,
+        tool_calls=message.get("tool_calls") or [],
+        replayed=True,
+    )
 
 
 async def _execute_recorded_tools(

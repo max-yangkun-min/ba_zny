@@ -59,6 +59,41 @@ function isConversationTurn(turn: TurnProjection): boolean {
   )
 }
 
+function completedResponseText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return content == null ? "" : String(content)
+  return content
+    .filter(
+      (part): part is Record<string, unknown> =>
+        typeof part === "object" && part !== null && !Array.isArray(part),
+    )
+    .filter((part) => part.type === "text")
+    .map((part) => String(part.text ?? ""))
+    .join("")
+}
+
+function replaceTextContent(state: TurnState, content: string): void {
+  if (state.blocks.some((block) => block.type === "text")) return
+  const replacement = { type: "text" as const, content }
+  const blocks: TurnState["blocks"] = []
+  let inserted = false
+  for (const block of state.blocks) {
+    if (block.type === "text") {
+      if (content && !inserted) {
+        blocks.push(replacement)
+        inserted = true
+      }
+      continue
+    }
+    blocks.push(block)
+  }
+  if (content && !inserted) {
+    const toolIndex = blocks.findIndex((block) => block.type === "tool_use")
+    blocks.splice(toolIndex < 0 ? blocks.length : toolIndex, 0, replacement)
+  }
+  state.blocks = blocks
+}
+
 export class ClientProjectionBuilder {
   private activeTurns = new Map<string, TurnState>()
   private lastTurnIds = new Map<string, string>()
@@ -148,6 +183,9 @@ export class ClientProjectionBuilder {
         return this.onDelta(state, "thinking", "", String(payload.content ?? ""))
       case "llm:content:delta":
         return this.onDelta(state, "text", "", String(payload.content ?? ""))
+      case "llm:content:complete":
+        replaceTextContent(state, String(payload.content ?? ""))
+        return this.syncPatch(state)
       case "llm:tool_call:created":
         return this.onToolCallCreated(state, payload)
       case "llm:response:done":
@@ -526,6 +564,9 @@ export class ClientProjectionBuilder {
     if (model) state.model = model
     if (typeof payload.usage === "object" && payload.usage !== null) {
       state.usage = { ...(payload.usage as Record<string, unknown>) }
+    }
+    if ("content" in payload) {
+      replaceTextContent(state, completedResponseText(payload.content))
     }
 
     // apply tool calls from full response

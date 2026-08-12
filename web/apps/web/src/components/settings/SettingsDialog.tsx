@@ -25,6 +25,7 @@ import {
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
@@ -132,7 +133,7 @@ export function SettingsDialog({
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4"
       onClick={() => {
         if (!isSavingConfig) onOpenChange(false)
       }}
@@ -159,8 +160,8 @@ export function SettingsDialog({
         </div>
 
         {/* Body: left tabs + right panel */}
-        <div className="flex flex-1 overflow-hidden">
-          <nav className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2">
+        <div className="flex flex-1 flex-col overflow-hidden sm:flex-row">
+          <nav className="flex w-full shrink-0 gap-0.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r">
             <TabButton
               icon={<Settings size={13} />}
               label="通用"
@@ -193,7 +194,7 @@ export function SettingsDialog({
             />
           </nav>
 
-          <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {tab === "general" && (
               <GeneralPanel
                 backendUrlDraft={backendUrlDraft}
@@ -424,7 +425,7 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+      className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
         active
           ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
           : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))/0.6] hover:text-[hsl(var(--foreground))]"
@@ -752,6 +753,8 @@ function AdvancedPanel({
   onOpenModelService: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const renderMode = useRenderModeStore((state) => state.renderMode)
+  const setRenderMode = useRenderModeStore((state) => state.setRenderMode)
 
   const { data: systemInfo, isLoading } = useQuery<SystemInfoResponse>({
     queryKey: ["system-info"],
@@ -771,6 +774,48 @@ function AdvancedPanel({
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <div className="space-y-2">
+        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+          显示模式
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {([
+            {
+              value: "lite" as const,
+              title: "轻量模式",
+              description: "只显示会话、消息文字、最终成果和推荐内容，更省电流畅。",
+            },
+            {
+              value: "full" as const,
+              title: "完整模式",
+              description: "显示工具步骤、思考过程、计划、文件区等完整能力。",
+            },
+          ]).map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => setRenderMode(option.value)}
+              aria-pressed={renderMode === option.value}
+              className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                renderMode === option.value
+                  ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.08)]"
+                  : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--accent))]"
+              }`}
+            >
+              <div className="text-sm font-medium text-[hsl(var(--foreground))]">
+                {option.title}
+              </div>
+              <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+                {option.description}
+              </div>
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
+          也可通过 URL 的 ?render_mode=lite 或 ?render_mode=full 切换；选择会保存在当前浏览器。
+        </p>
+      </div>
+
       {/* 工具 */}
       <div className="space-y-2">
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">

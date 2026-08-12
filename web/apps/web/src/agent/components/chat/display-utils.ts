@@ -111,6 +111,12 @@ function getCommandDescription(args: Record<string, unknown> | null): string {
   return getStringArgValue(args, "description")
 }
 
+export function getToolDescription(toolCall: ToolCallInfo): string | null {
+  const args = safeParseJson(toolCall.arguments)
+  if (!isPlainObject(args)) return null
+  return getCommandDescription(args) || null
+}
+
 function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false): string | null {
   if (depth > 3) return null
   if (typeof value === "string") {

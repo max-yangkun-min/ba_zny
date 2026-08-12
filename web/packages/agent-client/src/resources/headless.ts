@@ -186,7 +186,11 @@ export class HeadlessResource {
       socket.on("chat:start", onChatStart)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
-      socket.emit("session:subscribe", { session_id, event_format: "raw" })
+      socket.emit("session:subscribe", {
+        session_id,
+        event_format: "raw",
+        stream_tokens: this.client.options.streamTokens !== false,
+      })
       socket.emit(
         "chat:send",
         {

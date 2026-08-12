@@ -27,6 +27,7 @@ import {
 
 /** SessionHub 注入给 AgentSession 的运行时依赖（socket 收发 + REST 补数）。 */
 export interface SessionRuntime {
+  streamTokens: boolean
   emitEvent(event: string, data: unknown): void
   emitWithAck(
     event: string,
@@ -224,6 +225,7 @@ export class AgentSession {
     const session = new AgentSession(
       sessionId,
       {
+        streamTokens: false,
         emitEvent: readonlyError,
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
@@ -1105,7 +1107,12 @@ export class AgentSession {
     const join = this.runtime
       .emitWithAck(
         "session:subscribe",
-        { session_id: this.sessionId, event_format: "raw", resume: true },
+        {
+          session_id: this.sessionId,
+          event_format: "raw",
+          resume: true,
+          stream_tokens: this.runtime.streamTokens,
+        },
         5_000,
       )
       .then((response) => {

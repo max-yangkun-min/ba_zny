@@ -10,6 +10,7 @@ import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 
@@ -27,6 +28,7 @@ interface CenterPanelProps {
   chatClassNames?: ChatViewClassNames
   initialDraft?: string
   initialDraftKey?: string
+  renderMode?: RenderMode
 }
 
 export function CenterPanel({
@@ -43,6 +45,7 @@ export function CenterPanel({
   chatClassNames,
   initialDraft,
   initialDraftKey,
+  renderMode,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -130,6 +133,7 @@ export function CenterPanel({
         scrollToEntryKey={scrollToEntryKey}
         initialDraft={initialDraft}
         initialDraftKey={initialDraftKey}
+        renderMode={renderMode}
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}

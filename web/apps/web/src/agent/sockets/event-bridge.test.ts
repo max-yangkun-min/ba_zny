@@ -313,6 +313,118 @@ describe("AgentSocket session room switching", () => {
     })
   })
 
+  it("切到轻量模式后为当前会话重新订阅无 token 事件", async () => {
+    const timedEmits = vi.fn()
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false, timedEmits))
+
+    agentSocket.subscribe("session-lite")
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+        ),
+      ).toBe(true),
+    )
+
+    agentSocket.setStreamTokens(false)
+
+    expect((agentSocket as unknown as { client: BladeClient }).client.options.streamTokens).toBe(
+      false,
+    )
+
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("当前回复结束后才切换 token 订阅", async () => {
+    const timedEmits = vi.fn()
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const agentSocket = new AgentSocket(
+      fakeClient(async () => [], false, timedEmits, handlers),
+    )
+
+    agentSocket.subscribe("session-toggle")
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+        ),
+      ).toBe(true),
+    )
+    timedEmits.mockClear()
+    handlers.get("chat:start")?.({ session_id: "session-toggle" })
+
+    agentSocket.setStreamTokens(false)
+    expect(
+      timedEmits.mock.calls.some(
+        ([event, payload]) =>
+          event === "session:subscribe" &&
+          (payload as { stream_tokens?: boolean }).stream_tokens === false,
+      ),
+    ).toBe(false)
+
+    handlers.get("chat:end")?.({
+      session_id: "session-toggle",
+      status: "completed",
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("当前回复中换会话时新会话使用期望的 token 订阅", async () => {
+    const timedEmits = vi.fn()
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const client = fakeClient(async () => [], false, timedEmits, handlers)
+    client.options.streamTokens = false
+    const agentSocket = new AgentSocket(client)
+
+    agentSocket.subscribe("session-lite")
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { session_id?: string }).session_id === "session-lite" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+        ),
+      ).toBe(true),
+    )
+    handlers.get("chat:start")?.({ session_id: "session-lite" })
+
+    agentSocket.setStreamTokens(true)
+    agentSocket.subscribe("session-full")
+
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { session_id?: string }).session_id === "session-full" &&
+            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+        ),
+      ).toBe(true),
+    )
+  })
+
   it("新用户消息进入列表后不再显示回答整理", () => {
     const assistant = {
       ...askTurn("cancelled"),

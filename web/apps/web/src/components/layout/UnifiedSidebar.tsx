@@ -33,6 +33,7 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -52,6 +53,7 @@ export function UnifiedSidebar({
   onToggleMode,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
+  const lite = useRenderModeStore((state) => state.renderMode === "lite")
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -92,7 +94,7 @@ export function UnifiedSidebar({
   const { data: publishedApps } = useQuery({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && !lite,
   })
 
   useEffect(() => {
@@ -229,12 +231,16 @@ export function UnifiedSidebar({
           >
             <Search size={16} aria-hidden="true" />
           </button>
-          <Link href="/projects" className={railButtonClass} title="软件工厂" aria-label="软件工厂">
-            <Code2 size={16} aria-hidden="true" />
-          </Link>
-          <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
-            <CalendarClock size={16} aria-hidden="true" />
-          </Link>
+          {!lite ? (
+            <>
+              <Link href="/projects" className={railButtonClass} title="软件工厂" aria-label="软件工厂">
+                <Code2 size={16} aria-hidden="true" />
+              </Link>
+              <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
+                <CalendarClock size={16} aria-hidden="true" />
+              </Link>
+            </>
+          ) : null}
         </div>
         <div className="my-3 w-full border-t border-sidebar-border" aria-hidden="true" />
         <Popover
@@ -391,37 +397,43 @@ export function UnifiedSidebar({
             )}
           </button>
         </div>
-        <Link
-          href="/projects"
-          className={cn(
-            SIDEBAR_NAV_ITEM_CLASS,
-            "font-medium",
-            location === "/projects" || location === "/projects/new" || location === "/studio/app-dev"
-              ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-          )}
-        >
-          <Code2 size={18} aria-hidden="true" />
-          <span>软件工厂</span>
-          {onlineAppCount > 0 ? (
-            <span className="ml-auto rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
-              {onlineAppCount} 个在线
-            </span>
-          ) : null}
-        </Link>
-        <Link
-          href="/scheduled"
-          className={cn(
-            SIDEBAR_NAV_ITEM_CLASS,
-            "font-medium",
-            location === "/scheduled"
-              ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-          )}
-        >
-          <CalendarClock size={18} aria-hidden="true" />
-          <span>定时任务</span>
-        </Link>
+        {!lite ? (
+          <>
+            <Link
+              href="/projects"
+              className={cn(
+                SIDEBAR_NAV_ITEM_CLASS,
+                "font-medium",
+                location === "/projects" ||
+                  location === "/projects/new" ||
+                  location === "/studio/app-dev"
+                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              <Code2 size={18} aria-hidden="true" />
+              <span>软件工厂</span>
+              {onlineAppCount > 0 ? (
+                <span className="ml-auto rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
+                  {onlineAppCount} 个在线
+                </span>
+              ) : null}
+            </Link>
+            <Link
+              href="/scheduled"
+              className={cn(
+                SIDEBAR_NAV_ITEM_CLASS,
+                "font-medium",
+                location === "/scheduled"
+                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              <CalendarClock size={18} aria-hidden="true" />
+              <span>定时任务</span>
+            </Link>
+          </>
+        ) : null}
       </nav>
 
       <section className="group/history flex min-h-0 flex-1 flex-col">

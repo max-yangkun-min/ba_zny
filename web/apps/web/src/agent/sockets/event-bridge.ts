@@ -484,7 +484,7 @@ export class AgentSocket {
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
-  private readonly joinedSessions = new Set<string>()
+  private readonly joinedSessions = new Map<string, boolean>()
   private readonly requestedJoins = new Set<string>()
   private readonly pendingJoins = new Map<string, Promise<void>>()
   private readonly recentChatEndAt = new Map<string, number>()
@@ -494,8 +494,12 @@ export class AgentSocket {
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
   private readonly projectionBuilder = new ClientProjectionBuilder()
+  private streamTokens: boolean
+  private desiredStreamTokens: boolean
 
   constructor(private client: BladeClient) {
+    this.streamTokens = client.options.streamTokens !== false
+    this.desiredStreamTokens = this.streamTokens
     this.socket = client.socket()
     this._bindStoreHandlers()
     this._bindConnectionHandlers()
@@ -711,6 +715,7 @@ export class AgentSocket {
           useChatStore.getState().markFailed(sessionId)
         }
         useChatStore.getState().setStreaming(sessionId, false)
+        this._applyDesiredStreamTokens(sessionId)
         invalidateContextStats(sessionId)
       }
     })
@@ -765,6 +770,7 @@ export class AgentSocket {
           useChatStore.getState().markFailed(sessionId)
         }
         useChatStore.getState().setStreaming(sessionId, false)
+        this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
         if (!data?.queued) {
@@ -823,6 +829,7 @@ export class AgentSocket {
         useSessionStore.getState().setErrorMessage(sessionId, message)
         useChatStore.getState().markFailed(sessionId)
         useChatStore.getState().setStreaming(sessionId, false)
+        this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "system:error",
@@ -855,6 +862,7 @@ export class AgentSocket {
           (response: { status: string; message?: string | null }) => {
             if (response.status === "accepted") return
             useChatStore.getState().setStreaming(sessionId, false)
+            this._applyDesiredStreamTokens(sessionId)
             useChatStore
               .getState()
               .addErrorMessage(sessionId, response.message || "消息未被服务端接受")
@@ -1364,6 +1372,10 @@ export class AgentSocket {
       this.joinedSessions.delete(previousSessionId)
       this.pendingJoins.delete(previousSessionId)
     }
+    if (!isSameSession) {
+      // 延迟切换只保护当前回复；换会话后新订阅应直接使用用户最新选择。
+      this.streamTokens = this.desiredStreamTokens
+    }
     this.subscribedSession = sessionId
     if (!isSameSession) {
       // Clear artifacts and card states from previous session
@@ -1373,7 +1385,7 @@ export class AgentSocket {
       useCardStateStore.getState().clearAllStates()
       this.projectionBuilder.reset()
     }
-    if (this.joinedSessions.has(sessionId)) {
+    if (this.joinedSessions.get(sessionId) === this.streamTokens) {
       void this.refreshRunningState(sessionId).catch(() => undefined)
     }
     void this._ensureJoined(sessionId)
@@ -1445,6 +1457,7 @@ export class AgentSocket {
       this.joinedSessions.delete(previousSessionId)
       this.pendingJoins.delete(previousSessionId)
     }
+    this.streamTokens = this.desiredStreamTokens
     this.previewArtifactsByToolCall.clear()
     this.deliveredBridgeKeys.clear()
   }
@@ -1472,7 +1485,7 @@ export class AgentSocket {
       return Promise.resolve()
     }
 
-    if (this.joinedSessions.has(sessionId)) {
+    if (this.joinedSessions.get(sessionId) === this.streamTokens) {
       return Promise.resolve()
     }
 
@@ -1482,10 +1495,15 @@ export class AgentSocket {
       return pending
     }
 
+    const requestedStreamTokens = this.streamTokens
     const join = new Promise<void>((resolve, reject) => {
       this.socket.timeout(5_000).emit(
         "session:subscribe",
-        { session_id: sessionId, event_format: "raw" },
+        {
+          session_id: sessionId,
+          event_format: "raw",
+          stream_tokens: requestedStreamTokens,
+        },
         (err: Error | null, response?: { ok?: boolean; message?: string; is_running?: boolean }) => {
           if (err) {
             reject(err)
@@ -1496,7 +1514,7 @@ export class AgentSocket {
             return
           }
           if (this.requestedJoins.has(sessionId)) {
-            this.joinedSessions.add(sessionId)
+            this.joinedSessions.set(sessionId, requestedStreamTokens)
           }
           if (response?.is_running) {
             useSessionStore.getState().updateSessionStatus(sessionId, "running")
@@ -1553,6 +1571,30 @@ export class AgentSocket {
           resolve(response.is_running)
         },
       )
+    })
+  }
+
+  setStreamTokens(streamTokens: boolean) {
+    if (this.desiredStreamTokens === streamTokens) return
+    this.desiredStreamTokens = streamTokens
+    // setBaseUrl 会重建 AgentSocket；同步回 client 让新实例沿用当前模式。
+    this.client.options.streamTokens = streamTokens
+    const sessionId = this.subscribedSession
+    if (!sessionId) {
+      this.streamTokens = streamTokens
+      return
+    }
+    if (useChatStore.getState().isStreaming[sessionId]) return
+    this._applyDesiredStreamTokens(sessionId)
+  }
+
+  private _applyDesiredStreamTokens(sessionId: string) {
+    if (this.streamTokens === this.desiredStreamTokens) return
+    this.streamTokens = this.desiredStreamTokens
+    const pending = this.pendingJoins.get(sessionId)
+    void (pending ?? Promise.resolve()).catch(() => undefined).then(() => {
+      if (this.subscribedSession !== sessionId) return
+      void this._ensureJoined(sessionId)
     })
   }
 
@@ -1666,6 +1708,7 @@ export class AgentSocket {
       }
       useChatStore.getState().removeOptimisticUserMessages(sessionId, [clientRequestId])
       useChatStore.getState().setStreaming(sessionId, false)
+      this._applyDesiredStreamTokens(sessionId)
       useChatStore
         .getState()
         .addErrorMessage(

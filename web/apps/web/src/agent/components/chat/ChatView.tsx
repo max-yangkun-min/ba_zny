@@ -1,5 +1,5 @@
 import { CircleAlert, Eye } from "lucide-react"
-import { useCallback, useMemo, useState, type ReactNode } from "react"
+import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
@@ -13,8 +13,18 @@ import { ChatInput, type ChatSendOptions } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { SessionReplayBar } from "./SessionReplayBar"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
-import { MessageList } from "./MessageList"
+import { LiteMessageList } from "./LiteMessageList"
 import type { ChatViewCustomization } from "./customization"
+import {
+  type RenderMode,
+  useRenderModeStore,
+} from "../../../stores/render-mode-store"
+
+// 轻量模式不加载完整消息树，避免初始化 Markdown、工具步骤、计划和复杂滚动逻辑。
+const FullMessageList = lazy(async () => {
+  const module = await import("./MessageList")
+  return { default: module.MessageList }
+})
 
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
@@ -32,6 +42,7 @@ export interface ChatViewProps extends ChatViewCustomization {
   scrollToEntryKey?: string | null
   initialDraft?: string
   initialDraftKey?: string
+  renderMode?: RenderMode
 }
 
 export function ChatView({
@@ -50,10 +61,14 @@ export function ChatView({
   scrollToEntryKey,
   initialDraft,
   initialDraftKey,
+  renderMode: requestedRenderMode,
   classNames,
   components,
   renderers,
 }: ChatViewProps) {
+  const globalRenderMode = useRenderModeStore((state) => state.renderMode)
+  const renderMode = requestedRenderMode ?? globalRenderMode
+  const lite = renderMode === "lite"
   const {
     messages,
     isStreaming,
@@ -73,14 +88,12 @@ export function ChatView({
   )
   const sessionStatus = session?.status
   const isViewer = session?.viewer_role === "viewer"
-  const turns = useChatStore((s) => s.turns[sessionId])
   const isCompacting = useChatStore(
     (s) =>
       s.activeCompactions[sessionId] != null || s.pendingCompactions[sessionId] === true,
   )
-  const postChatFollowup = useMemo(
-    () => latestPostChatFollowup(turns ?? []),
-    [turns],
+  const postChatFollowup = useChatStore((state) =>
+    latestPostChatFollowup(state.turns[sessionId] ?? []),
   )
   const onConfirmPlan = useCallback(
     (action: "execute" | "revise", text?: string) => {
@@ -107,7 +120,7 @@ export function ChatView({
         reasoningLevel: options?.reasoningLevel,
       })
     },
-    [mode, send],
+    [send, mode],
   )
   const appendNewUserMessage = useCallback(
     (message: string) => {
@@ -123,7 +136,6 @@ export function ChatView({
   )
   const SkillStatus = components?.SkillStatusBar
   const Composer = components?.Composer ?? ChatInput
-
   return (
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classNames?.root ?? ""}`}>
       {isViewer && (
@@ -144,30 +156,53 @@ export function ChatView({
           <span>{errorMessage}</span>
         </div>
       )}
-      <MessageList
-        key={sessionId}
-        sessionId={sessionId}
-        messages={messages}
-        onAnswer={
-          isViewer
-            ? undefined
-            : (msg, toolCallId, answerData) =>
-                send(msg, mode, {
-                  tool_call_id: toolCallId,
-                  ...answerData,
-                })
-        }
-        sessionStatus={sessionStatus}
-        onConfirmPlan={isViewer ? undefined : onConfirmPlan}
-        customization={customization}
-        scrollToStartKey={scrollToStartKey}
-        scrollToEntryKey={scrollToEntryKey}
-        newUserMessageKey={newUserMessageKey}
-        postChatFollowup={postChatFollowup}
-        isViewer={isViewer}
-        isLoadingHistory={isLoadingHistory}
-      />
-      {isViewer ? (
+      {lite ? (
+        <LiteMessageList
+          key={sessionId}
+          sessionId={sessionId}
+          messages={messages}
+          followup={postChatFollowup}
+          isViewer={isViewer}
+          isLoadingHistory={isLoadingHistory}
+          sessionStatus={sessionStatus}
+          onAnswer={
+            isViewer
+              ? undefined
+              : (msg, toolCallId, answerData) =>
+                  send(msg, mode, {
+                    tool_call_id: toolCallId,
+                    ...answerData,
+                  })
+          }
+        />
+      ) : (
+        <Suspense fallback={<ChatHistoryLoading />}>
+          <FullMessageList
+            key={sessionId}
+            sessionId={sessionId}
+            messages={messages}
+            onAnswer={
+              isViewer
+                ? undefined
+                : (msg, toolCallId, answerData) =>
+                    send(msg, mode, {
+                      tool_call_id: toolCallId,
+                      ...answerData,
+                    })
+            }
+            sessionStatus={sessionStatus}
+            onConfirmPlan={isViewer ? undefined : onConfirmPlan}
+            customization={customization}
+            scrollToStartKey={scrollToStartKey}
+            scrollToEntryKey={scrollToEntryKey}
+            newUserMessageKey={newUserMessageKey}
+            postChatFollowup={postChatFollowup}
+            isViewer={isViewer}
+            isLoadingHistory={isLoadingHistory}
+          />
+        </Suspense>
+      )}
+      {isViewer && !lite ? (
         <CurrentPlanPanel
           sessionId={sessionId}
           className={cn("mx-auto w-full max-w-3xl px-5 pb-3", classNames?.chatInputInner)}
@@ -188,7 +223,7 @@ export function ChatView({
           onCommand={onCommand}
           canShareSession={canShareSession}
           planPanel={
-            sessionId ? (
+            sessionId && !lite ? (
               <CurrentPlanPanel
                 sessionId={sessionId}
                 className="border-b border-[hsl(var(--border))] px-4"
@@ -208,8 +243,17 @@ export function ChatView({
           statusBarAddon={composerBanner}
           initialDraft={initialDraft}
           initialDraftKey={initialDraftKey}
+          lite={lite}
         />
       )}
+    </div>
+  )
+}
+
+function ChatHistoryLoading() {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
+      正在加载消息…
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { useConfigStore } from "@/stores/config-store"
+import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
 import { sessionsApi, useAuthStore } from "@/agent"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
@@ -119,10 +120,15 @@ const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage"
 
 export function App() {
   useSceneBranding()
+  const search = useSearch()
   const configInitialized = useConfigStore((s) => s.initialized)
   const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
   const [bootstrapped, setBootstrapped] = useState(false)
   const bootStartedRef = useRef(false)
+
+  useEffect(() => {
+    syncRenderModeFromUrl(search)
+  }, [search])
 
   useEffect(() => {
     if (!configInitialized || bootStartedRef.current) {

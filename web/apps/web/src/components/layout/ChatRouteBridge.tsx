@@ -7,6 +7,7 @@ import { AppShell } from "./AppShell"
 import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 type ChatRouteBridgeProps = {
   sessionId: string
@@ -17,6 +18,7 @@ type ChatRouteBridgeProps = {
 export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const isMobile = useIsMobile()
+  const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
 
@@ -99,6 +101,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   }, [navigate, redirectSolutionSessions, sessionId])
 
   useEffect(() => {
+    if (renderMode === "lite") return
     if (!isReady || activeSessionId !== sessionId) {
       return
     }
@@ -117,7 +120,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     return () => {
       window.removeEventListener("keydown", handleDebugShortcut)
     }
-  }, [activeSessionId, isReady, sessionId])
+  }, [activeSessionId, renderMode, isReady, sessionId])
 
   useEffect(() => {
     if (!isReady || activeSessionId !== sessionId) {
@@ -158,6 +161,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   }, [activeSessionId, isReady, sessionId])
 
   useEffect(() => {
+    if (renderMode === "lite") return
     if (!isReady || activeSessionId !== sessionId) {
       return
     }
@@ -193,7 +197,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, isReady, sessionId])
+  }, [activeSessionId, renderMode, isReady, sessionId])
 
   if (!isReady || sessionId !== activeSessionId) {
     return (

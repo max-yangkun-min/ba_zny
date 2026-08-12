@@ -79,6 +79,7 @@ interface HomeInputProps {
   onClearAppDevMode?: () => void
   selectedScenario?: QuickScenario | null
   onClearSelectedScenario?: () => void
+  lite?: boolean
 }
 
 type FileAttachment = {
@@ -169,6 +170,7 @@ export function HomeInput({
   onClearAppDevMode,
   selectedScenario = null,
   onClearSelectedScenario,
+  lite = false,
 }: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
@@ -574,6 +576,10 @@ export function HomeInput({
   const handleMicDisabledClick = () =>
     toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
+  useEffect(() => {
+    if (lite) setIsPlanningMode(false)
+  }, [lite])
+
   const handleSend = async () => {
     if (isSubmitting || isModelLoading) {
       return
@@ -605,9 +611,9 @@ export function HomeInput({
       await onSend(
         text,
         attachments,
-        isPlanningMode,
-        isAppDevMode,
-        selectedScenario,
+        lite ? false : isPlanningMode,
+        lite ? false : isAppDevMode,
+        lite ? null : selectedScenario,
         selectedModel || null,
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
@@ -758,37 +764,41 @@ export function HomeInput({
                   <FolderUp size={14} aria-hidden="true" />
                   上传文件夹
                 </button>
-                <PlanningToggle
-                  enabled={isPlanningMode}
-                  onChange={(next) => setIsPlanningMode(next)}
-                  disabled={isSubmitting}
-                />
-                {thinkingAvailable && reasoningLevels.length > 0 ? (
-                  <ReasoningModeSelect
-                    level={selectedReasoningLevel}
-                    levels={reasoningLevels}
-                    disabled={isSubmitting}
-                    onChange={setReasoningLevelPreference}
-                  />
+                {!lite ? (
+                  <>
+                    <PlanningToggle
+                      enabled={isPlanningMode}
+                      onChange={(next) => setIsPlanningMode(next)}
+                      disabled={isSubmitting}
+                    />
+                    {thinkingAvailable && reasoningLevels.length > 0 ? (
+                      <ReasoningModeSelect
+                        level={selectedReasoningLevel}
+                        levels={reasoningLevels}
+                        disabled={isSubmitting}
+                        onChange={setReasoningLevelPreference}
+                      />
+                    ) : null}
+                    <div className="flex items-center gap-2 px-3 py-2">
+                      {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                      <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                      <span className="shrink-0">模型</span>
+                      <ModelSelector
+                        value={selectedModel}
+                        onValueChange={(model) => {
+                          setPreferredModel(model)
+                        }}
+                        disabled={isSubmitting}
+                        compact
+                        placement="top"
+                      />
+                    </div>
+                  </>
                 ) : null}
-                <div className="flex items-center gap-2 px-3 py-2">
-                  {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
-                  <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                  <span className="shrink-0">模型</span>
-                  <ModelSelector
-                    value={selectedModel}
-                    onValueChange={(model) => {
-                      setPreferredModel(model)
-                    }}
-                    disabled={isSubmitting}
-                    compact
-                    placement="top"
-                  />
-                </div>
               </div>
             </details>
 
-            {isPlanningMode && (
+            {!lite && isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
                 <Lightbulb size={14} aria-hidden="true" />
                 <span className="home-input-mode-label">规划模式</span>
@@ -804,14 +814,14 @@ export function HomeInput({
               </div>
             )}
 
-            {skillStoreConnected ? (
+            {!lite && skillStoreConnected ? (
               <span className="home-input-status-chip hidden shrink-0 items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 text-xs text-[hsl(var(--muted-foreground))] sm:inline-flex">
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
                 已安装 {skillStats.installed_skill_count} 个技能
               </span>
             ) : null}
 
-            {isAppDevMode && (
+            {!lite && isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--muted))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--muted-foreground))]">
                 <Code2 size={14} aria-hidden="true" />
                 <span>软件工厂</span>
@@ -827,7 +837,7 @@ export function HomeInput({
               </div>
             )}
 
-            {selectedScenario && (
+            {!lite && selectedScenario && (
               <div className="flex min-w-0 items-center gap-1 rounded-lg bg-[hsl(var(--accent))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--foreground))]">
                 <span className="max-w-[40vw] truncate">{selectedScenario.name}</span>
                 <button

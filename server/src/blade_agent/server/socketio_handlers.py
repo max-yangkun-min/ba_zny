@@ -31,7 +31,13 @@ from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PRE
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.server.bridge import (
+    SocketBridge,
+    shared_viewer_room,
+    shared_viewer_token_room,
+    status_room,
+    token_room,
+)
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
     gis_analysis_user_message_from_payload as _gis_analysis_user_message_from_payload,
@@ -219,7 +225,13 @@ async def _emit_chat_failure_turn(
         Event(
             type="llm:response:done",
             session_id=session_id,
-            payload={"loop_name": "root", "status": "failed", "error": True},
+            payload={
+                "loop_name": "root",
+                "content": message,
+                "tool_calls": [],
+                "status": "failed",
+                "error": True,
+            },
         )
     )
     bridge._flush_raw_events()
@@ -842,17 +854,29 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+        overlay_room = (
+            token_room(session_id)
+            if access_level == "owner"
+            else shared_viewer_token_room(session_id)
+        )
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
         active_bridge = (
             _active_socket_bridges.get(session_id)
-            if is_running and access_level == "owner"
+            if is_running
             else None
         )
-        if active_bridge is not None:
-            await active_bridge.replay_and_subscribe(sid, room)
+        already_subscribed = room in set(sio.rooms(sid))
+        if active_bridge is not None and not already_subscribed:
+            await active_bridge.replay_and_subscribe(
+                sid, room, stream_tokens=payload.stream_tokens
+            )
         else:
             await sio.enter_room(sid, room)
+            if payload.stream_tokens:
+                await sio.enter_room(sid, overlay_room)
+            else:
+                await sio.leave_room(sid, overlay_room)
         await _refresh_session_access_host(sio, sid, session_id)
         engine = get_engine()
         session = engine.get_session(session_id)
@@ -960,7 +984,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
             else:
                 room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+                overlay_room = (
+                    token_room(session_id)
+                    if access_level == "owner"
+                    else shared_viewer_token_room(session_id)
+                )
                 await sio.enter_room(sid, room)
+                if item.stream_tokens:
+                    await sio.enter_room(sid, overlay_room)
+                else:
+                    await sio.leave_room(sid, overlay_room)
                 await _refresh_session_access_host(sio, sid, session_id)
                 is_running = session_id in bg and not bg[session_id].done()
                 results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
@@ -971,11 +1004,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         payload = await validate_socket_payload(sio, sid, SessionUnsubscribe, data)
         if payload is None:
             return
-        from blade_agent.server.bridge import status_room
-
         session_id = payload.session_id
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
+        await sio.leave_room(sid, token_room(session_id))
+        await sio.leave_room(sid, shared_viewer_token_room(session_id))
         await sio.leave_room(sid, status_room(session_id))
         await _socket_session_route_proxy.unsubscribe(sid=sid, session_id=session_id)
         await workspace_watchers.unsubscribe(sid, session_id)

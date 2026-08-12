@@ -1,12 +1,13 @@
 import type { QuickScenario } from "@/agent"
 import type { ReactNode } from "react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput, type HomeAttachment } from "./HomeInput"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
   launcher?: ReactNode
+  lite?: boolean
   onSendMessage: (
     text: string,
     attachments: HomeAttachment[],
@@ -20,15 +21,22 @@ interface HomeContentProps {
   ) => Promise<void> | void
 }
 
-export function HomeContent({ launcher, onSendMessage }: HomeContentProps) {
+export function HomeContent({ launcher, lite = false, onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
   const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
+
+  useEffect(() => {
+    if (!lite) return
+    setIsAppDevMode(false)
+    setSelectedScenario(null)
+  }, [lite])
 
   return (
     <div className="flex w-full max-w-[680px] flex-col gap-5">
       <GreetingHeader />
       <HomeInput
+        lite={lite}
         value={draft}
         onValueChange={setDraft}
         onSend={onSendMessage}
@@ -38,21 +46,23 @@ export function HomeContent({ launcher, onSendMessage }: HomeContentProps) {
         onClearSelectedScenario={() => setSelectedScenario(null)}
       />
       {launcher}
-      <QuickScenarioCards
-        onSelectScenarioPrompt={(prompt) => {
-          setDraft(prompt)
-          setSelectedScenario(null)
-          setIsAppDevMode(false)
-        }}
-        onSelectCustomScenario={(scenario) => {
-          setSelectedScenario(scenario)
-          setIsAppDevMode(false)
-        }}
-        onSelectAppDev={() => {
-          setIsAppDevMode(true)
-          setSelectedScenario(null)
-        }}
-      />
+      {!lite ? (
+        <QuickScenarioCards
+          onSelectScenarioPrompt={(prompt) => {
+            setDraft(prompt)
+            setSelectedScenario(null)
+            setIsAppDevMode(false)
+          }}
+          onSelectCustomScenario={(scenario) => {
+            setSelectedScenario(scenario)
+            setIsAppDevMode(false)
+          }}
+          onSelectAppDev={() => {
+            setIsAppDevMode(true)
+            setSelectedScenario(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

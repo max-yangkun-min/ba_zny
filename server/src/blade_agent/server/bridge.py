@@ -94,6 +94,14 @@ _RAW_FORWARDED_EVENTS = frozenset(
 _STREAM_DELTA_EVENTS = frozenset(
     {"llm:thinking:delta", "llm:content:delta", "tool:result:delta"}
 )
+_TOKEN_OVERLAY_EVENTS = frozenset(
+    {
+        "llm:thinking:delta",
+        "llm:content:delta",
+        "llm:tool_call:created",
+        "tool:result:delta",
+    }
+)
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
 _AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:done"})
@@ -108,8 +116,18 @@ _TOOL_RESULT_CHUNK_BYTES = 256 * 1024
 # session -> agent-board project 的归属在会话生命周期内基本不变，但存在
 # 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
+
+
 def shared_viewer_room(session_id: str) -> str:
     return f"{session_id}:shared"
+
+
+def token_room(session_id: str) -> str:
+    return f"{session_id}:tokens"
+
+
+def shared_viewer_token_room(session_id: str) -> str:
+    return f"{session_id}:shared:tokens"
 
 
 def status_room(session_id: str) -> str:
@@ -203,6 +221,8 @@ class SocketBridge(EventHandler):
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
         self._raw_emit_lock = asyncio.Lock()
         self._raw_stream_sequence = 0
+        self._partial_content_by_loop: dict[str, str] = {}
+        self._response_done_loops: set[str] = set()
 
     def update_session_shared(self, shared: bool) -> None:
         """Keep the active bridge in sync with the session sharing setting."""
@@ -264,6 +284,8 @@ class SocketBridge(EventHandler):
             # A new run reopens the gate: this handler is reused across runs
             # when a background completion wakes the session.
             self._reset_chat_end_guard()
+            self._partial_content_by_loop.clear()
+            self._response_done_loops.clear()
         elif event.type == "chat:end":
             self._mark_chat_ended(event)
             self.last_chat_end_payload = {
@@ -291,6 +313,7 @@ class SocketBridge(EventHandler):
 
         if event.type == "llm:stream:reset":
             self._drop_agent_board_partial_state(session_id)
+        self._track_response_content(event)
         self._maybe_emit_agent_board_file_op(event)
 
         if event.type in _FORWARDED_CONTROL_EVENTS:
@@ -323,6 +346,8 @@ class SocketBridge(EventHandler):
                 )
 
         # main room: 转发原始事件，不走 projection builder
+        if event.type == "chat:end":
+            self._forward_incomplete_content()
         self._forward_raw_event(event)
         if event.type == "chat:end":
             self._flush_raw_events_then_chat_end(payload)
@@ -345,14 +370,41 @@ class SocketBridge(EventHandler):
 
     # --- Raw event forwarding (main room) ---
 
+    def _track_response_content(self, event: Event) -> None:
+        loop_name = str(event.payload.get("loop_name") or "root")
+        if event.type in {"loop:turn", "llm:stream:reset"}:
+            self._partial_content_by_loop.pop(loop_name, None)
+            self._response_done_loops.discard(loop_name)
+        elif event.type == "llm:content:delta":
+            self._partial_content_by_loop[loop_name] = (
+                self._partial_content_by_loop.get(loop_name, "")
+                + str(event.payload.get("content") or "")
+            )
+        elif event.type == "llm:response:done":
+            self._response_done_loops.add(loop_name)
+
+    def _forward_incomplete_content(self) -> None:
+        for loop_name, content in self._partial_content_by_loop.items():
+            if not content or loop_name in self._response_done_loops:
+                continue
+            self._queue_wire_event(
+                {
+                    "type": "llm:content:complete",
+                    "payload": {"loop_name": loop_name, "content": content},
+                }
+            )
+
+    def _queue_wire_event(self, wire: dict[str, Any]) -> None:
+        self._raw_stream_sequence += 1
+        wire["stream_sequence"] = self._raw_stream_sequence
+        self._event_buffer.append(wire)
+        self._pending_raw_events.append(wire)
+
     def _forward_raw_event(self, event: Event) -> None:
         if event.type not in _RAW_FORWARDED_EVENTS:
             return
         for wire in self._to_wire_events(event):
-            self._raw_stream_sequence += 1
-            wire["stream_sequence"] = self._raw_stream_sequence
-            self._event_buffer.append(wire)
-            self._pending_raw_events.append(wire)
+            self._queue_wire_event(wire)
         # 原始事件统一进入短批次。过去非 delta 事件会立即冲刷，
         # 高频 tool-call 参数片段因此退化为“一事件一 emit”。
         self._schedule_raw_event_flush()
@@ -381,6 +433,7 @@ class SocketBridge(EventHandler):
                 "payload": {
                     **delta_payload,
                     "content": chunk,
+                    "content_from_done": True,
                     **({"content_reset": True} if index == 0 else {}),
                 },
             }
@@ -505,21 +558,45 @@ class SocketBridge(EventHandler):
 
     async def _emit_raw_events(self, events: list[dict[str, Any]]) -> None:
         async with self._raw_emit_lock:
-            frames = self._raw_event_frames(events)
-            for payload, size in frames:
+            await self._emit_routed_events(events)
+
+    @staticmethod
+    def _is_token_overlay_event(event: dict[str, Any]) -> bool:
+        payload = event.get("payload")
+        if (
+            event.get("type") == "tool:result:delta"
+            and isinstance(payload, dict)
+            and payload.get("content_from_done") is True
+        ):
+            return False
+        return str(event.get("type") or "") in _TOKEN_OVERLAY_EVENTS
+
+    def _route_segments(
+        self, events: list[dict[str, Any]]
+    ) -> list[tuple[bool, list[dict[str, Any]]]]:
+        segments: list[tuple[bool, list[dict[str, Any]]]] = []
+        for event in events:
+            token_overlay = self._is_token_overlay_event(event)
+            if segments and segments[-1][0] == token_overlay:
+                segments[-1][1].append(event)
+            else:
+                segments.append((token_overlay, [event]))
+        return segments
+
+    async def _emit_routed_events(self, events: list[dict[str, Any]]) -> None:
+        shared = self._session_is_shared()
+        for token_overlay, segment in self._route_segments(events):
+            owner_room = token_room(self.session_id) if token_overlay else self.session_id
+            viewer_room = (
+                shared_viewer_token_room(self.session_id)
+                if token_overlay
+                else shared_viewer_room(self.session_id)
+            )
+            for payload, size in self._raw_event_frames(segment):
                 observe_socket_emit("turn:events", size)
-                await self.sio.emit(
-                    "turn:events",
-                    payload,
-                    room=self.session_id,
-                )
-            if self._session_is_shared():
-                for payload, _ in frames:
-                    await self.sio.emit(
-                        "turn:events",
-                        payload,
-                        room=shared_viewer_room(self.session_id),
-                    )
+                await self.sio.emit("turn:events", payload, room=owner_room)
+                if shared:
+                    await self.sio.emit("turn:events", payload, room=viewer_room)
 
     def _flush_raw_events_then_chat_end(self, terminal: dict[str, Any]) -> None:
         """Emit the final raw batch before the terminal control event."""
@@ -532,21 +609,7 @@ class SocketBridge(EventHandler):
 
         async def emit_ordered() -> None:
             async with self._raw_emit_lock:
-                frames = self._raw_event_frames(pending)
-                for raw_payload, size in frames:
-                    observe_socket_emit("turn:events", size)
-                    await self.sio.emit(
-                        "turn:events",
-                        raw_payload,
-                        room=self.session_id,
-                    )
-                if shared:
-                    for raw_payload, _ in frames:
-                        await self.sio.emit(
-                            "turn:events",
-                            raw_payload,
-                            room=shared_viewer_room(self.session_id),
-                        )
+                await self._emit_routed_events(pending)
                 await self.sio.emit("chat:end", terminal, room=self.session_id)
                 if shared:
                     await self.sio.emit(
@@ -576,7 +639,9 @@ class SocketBridge(EventHandler):
         """Return frame-safe batches for replaying the active turn."""
         return self._raw_event_frames(self.get_event_buffer())
 
-    async def replay_and_subscribe(self, sid: str, room: str) -> None:
+    async def replay_and_subscribe(
+        self, sid: str, room: str, *, stream_tokens: bool = True
+    ) -> None:
         """Replay the active turn before atomically joining its live room."""
         # Let a flush task that was already scheduled enter the lock first. Any
         # events still pending once we own the lock are covered by the replay
@@ -588,21 +653,24 @@ class SocketBridge(EventHandler):
                 self._raw_event_flush_handle = None
             pending = self._pending_raw_events
             self._pending_raw_events = []
+            overlay_room = (
+                shared_viewer_token_room(self.session_id)
+                if room == shared_viewer_room(self.session_id)
+                else token_room(self.session_id)
+            )
             await self.sio.leave_room(sid, room)
-            pending_frames = self._raw_event_frames(pending)
-            for event_payload, size in pending_frames:
-                observe_socket_emit("turn:events", size)
-                await self.sio.emit("turn:events", event_payload, room=self.session_id)
-            if self._session_is_shared():
-                for event_payload, _ in pending_frames:
-                    await self.sio.emit(
-                        "turn:events",
-                        event_payload,
-                        room=shared_viewer_room(self.session_id),
-                    )
-            for event_payload, _ in self.get_event_frames():
+            await self.sio.leave_room(sid, overlay_room)
+            await self._emit_routed_events(pending)
+            replay_events = [
+                event
+                for event in self.get_event_buffer()
+                if stream_tokens or not self._is_token_overlay_event(event)
+            ]
+            for event_payload, _ in self._raw_event_frames(replay_events):
                 await self.sio.emit("turn:events", event_payload, to=sid)
             await self.sio.enter_room(sid, room)
+            if stream_tokens:
+                await self.sio.enter_room(sid, overlay_room)
 
     @staticmethod
     def _tool_name_from_event_payload(payload: dict[str, Any]) -> str:

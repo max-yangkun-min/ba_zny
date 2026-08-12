@@ -23,6 +23,70 @@ def _root_pause_payload() -> dict[str, object]:
     }
 
 
+def test_completed_response_builds_text_without_token_deltas() -> None:
+    builder = ProjectionBuilder()
+
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn_id": "lite"})
+    )
+    completed = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=1,
+            payload={"loop_name": "root", "content": "一次性完整回复", "tool_calls": []},
+        )
+    )
+
+    assert isinstance(completed, TurnProjection)
+    assert completed.status == "completed"
+    assert [(block.type, block.content) for block in completed.blocks] == [
+        ("text", "一次性完整回复")
+    ]
+
+
+def test_completed_response_preserves_streamed_block_order() -> None:
+    builder = ProjectionBuilder()
+
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn_id": "ordered"})
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={"loop_name": "root", "content": "前半段"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:thinking:delta",
+            seconds=2,
+            payload={"loop_name": "root", "content": "中间思考"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=3,
+            payload={"loop_name": "root", "content": "后半段"},
+        )
+    )
+    completed = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=4,
+            payload={"loop_name": "root", "content": "前半段后半段", "tool_calls": []},
+        )
+    )
+
+    assert isinstance(completed, TurnProjection)
+    assert [(block.type, block.content) for block in completed.blocks] == [
+        ("text", "前半段"),
+        ("thinking", "中间思考"),
+        ("text", "后半段"),
+    ]
+
+
 def test_streaming_root_ask_user_pause_sets_awaiting_answer() -> None:
     builder = ProjectionBuilder()
     pause_payload = _root_pause_payload()

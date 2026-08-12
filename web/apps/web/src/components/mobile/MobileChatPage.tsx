@@ -6,8 +6,11 @@ import { useState } from "react"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
 import { MobileShell } from "./MobileShell"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 export function MobileChatPage() {
+  const renderMode = useRenderModeStore((state) => state.renderMode)
+  const lite = renderMode === "lite"
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const title = useSessionStore(
     (state) => state.sessions.find((session) => session.id === state.activeSessionId)?.intent,
@@ -39,6 +42,7 @@ export function MobileChatPage() {
     <MobileShell
       title={title?.trim() || "新会话"}
       actions={
+        lite ? null :
         <button
           type="button"
           aria-label="查看文件"
@@ -49,10 +53,10 @@ export function MobileChatPage() {
         </button>
       }
     >
-      {/* 不再覆盖 Composer：聊天详情直接使用网页版全功能 ChatInput（语音、上传、选模型、
-          规划/思考、整理会话等），与桌面保持同步。首页问候输入仍用精简 MobileComposer。 */}
+      {/* 共用网页版 ChatInput；轻量模式只收起附加控件，仍保留语音、上传、@ 和 /。 */}
       <ChatView
         sessionId={activeSessionId}
+        renderMode={renderMode}
         classNames={{
           // chat-compact：移动端整体收紧字号（见 app.css）
           root: "flex-1 chat-compact",
@@ -65,18 +69,22 @@ export function MobileChatPage() {
           chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
         }}
       />
-      <MobileFileDrawer
-        open={fileDrawerOpen}
-        onOpenChange={setFileDrawerOpen}
-        sessionId={activeSessionId}
-        onOpenFile={handleOpenFile}
-      />
-      <MobileFilePreview
-        onClose={() => {
-          setMobilePreviewOpen(false)
-          setFileDrawerOpen(true)
-        }}
-      />
+      {!lite ? (
+        <>
+          <MobileFileDrawer
+            open={fileDrawerOpen}
+            onOpenChange={setFileDrawerOpen}
+            sessionId={activeSessionId}
+            onOpenFile={handleOpenFile}
+          />
+          <MobileFilePreview
+            onClose={() => {
+              setMobilePreviewOpen(false)
+              setFileDrawerOpen(true)
+            }}
+          />
+        </>
+      ) : null}
     </MobileShell>
   )
 }

@@ -13,7 +13,12 @@ from blade_agent.core.events import emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.server.bridge import shared_viewer_room, status_room
+from blade_agent.server.bridge import (
+    shared_viewer_room,
+    shared_viewer_token_room,
+    status_room,
+    token_room,
+)
 from blade_agent.server import socketio_handlers
 from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.deps import RuntimeEnvStore
@@ -1666,6 +1671,9 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
     content_event = next(item for item in raw_events if item["type"] == "llm:content:delta")
     assert content_event["payload"]["content"].startswith("模型服务暂时不可用")
     assert "sk-test-secret" not in content_event["payload"]["content"]
+    response_done = next(item for item in raw_events if item["type"] == "llm:response:done")
+    assert response_done["payload"]["content"] == content_event["payload"]["content"]
+    assert response_done["payload"]["tool_calls"] == []
     assert not any(event in {"turn:start", "turn:patch", "turn:end"} for event, _, _ in emitted)
     assert any(event == "system:error" for event, _data, _room in emitted)
     assert any(event == "chat:end" for event, _data, _room in emitted)
@@ -2155,7 +2163,10 @@ async def test_subscribe_allows_shared_viewer_access(
         {"session_id": "session01"},
     )
 
-    assert entered_rooms == [("sid-viewer", shared_viewer_room("session01"))]
+    assert entered_rooms == [
+        ("sid-viewer", shared_viewer_room("session01")),
+        ("sid-viewer", shared_viewer_token_room("session01")),
+    ]
     assert emitted == []
 
 
@@ -2176,11 +2187,11 @@ async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
         {"session_id": "session01"},
     )
 
-    from blade_agent.server.bridge import status_room
-
     assert left_rooms == [
         ("sid-viewer", "session01"),
         ("sid-viewer", shared_viewer_room("session01")),
+        ("sid-viewer", token_room("session01")),
+        ("sid-viewer", shared_viewer_token_room("session01")),
         ("sid-viewer", status_room("session01")),
     ]
 

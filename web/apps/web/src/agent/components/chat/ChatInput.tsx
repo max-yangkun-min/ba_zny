@@ -205,6 +205,8 @@ interface Props {
   /** Optional one-shot draft text used when the composer first mounts. */
   initialDraft?: string
   initialDraftKey?: string
+  /** 精简附加控件，但保留语音、上传、@ 和 / 输入能力。 */
+  lite?: boolean
 }
 
 export type FileComposerAttachment = {
@@ -923,6 +925,7 @@ export function ChatInput({
   statusBarAddon,
   initialDraft,
   initialDraftKey,
+  lite = false,
 }: Props) {
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
@@ -2112,7 +2115,7 @@ export function ChatInput({
                         回到之前的某一步
                       </button>
                     ) : null}
-                    {onCommand ? (
+                    {onCommand && !lite ? (
                       <>
                         <button
                           type="button"
@@ -2189,7 +2192,7 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
-                    {onToggleMode ? (
+                    {onToggleMode && !lite ? (
                       <PlanningToggle
                         enabled={isPlanning}
                         onChange={() => {
@@ -2199,7 +2202,7 @@ export function ChatInput({
                         disabled={isBusy}
                       />
                     ) : null}
-                    {thinkingAvailable && reasoningLevels.length > 0 ? (
+                    {!lite && thinkingAvailable && reasoningLevels.length > 0 ? (
                       <ReasoningModeSelect
                         level={selectedReasoningLevel}
                         levels={reasoningLevels}
@@ -2207,24 +2210,26 @@ export function ChatInput({
                         onChange={setReasoningLevelPreference}
                       />
                     ) : null}
-                    <div className="flex items-center gap-2 px-3 py-2">
-                      {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
-                      <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                      <span className="shrink-0">模型</span>
-                      <ModelSelector
-                        value={selectedModel}
-                        onValueChange={(model) => {
-                          setSelectedModel(model)
-                          if (activeSessionId) {
-                            patchSession(activeSessionId, { model })
-                          }
-                          setPreferredModel(model)
-                        }}
-                        compact
-                        placement="top"
-                      />
-                    </div>
-                    {activeSessionId && actionMenuOpen ? (
+                    {!lite ? (
+                      <div className="flex items-center gap-2 px-3 py-2">
+                        {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                        <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                        <span className="shrink-0">模型</span>
+                        <ModelSelector
+                          value={selectedModel}
+                          onValueChange={(model) => {
+                            setSelectedModel(model)
+                            if (activeSessionId) {
+                              patchSession(activeSessionId, { model })
+                            }
+                            setPreferredModel(model)
+                          }}
+                          compact
+                          placement="top"
+                        />
+                      </div>
+                    ) : null}
+                    {!lite && activeSessionId && actionMenuOpen ? (
                       <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
                         <SkillStatusBarComponent
                           sessionId={activeSessionId}
@@ -2244,7 +2249,9 @@ export function ChatInput({
                   </div>
                 </details>
                 <ConnectButton />
-                {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
+                {!lite && activeSessionId ? (
+                  <BackgroundTasksPill sessionId={activeSessionId} />
+                ) : null}
               </div>
               <div className="flex items-center gap-1.5">
                 <button

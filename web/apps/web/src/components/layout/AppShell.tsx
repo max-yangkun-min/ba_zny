@@ -19,6 +19,7 @@ import { SessionTitleBar } from "./SessionTitleBar"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
 const EMPTY_MESSAGES: never[] = []
@@ -86,6 +87,7 @@ function FixedBrowserPreviewSync() {
 }
 
 export function AppShell() {
+  const renderMode = useRenderModeStore((state) => state.renderMode)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
@@ -123,6 +125,26 @@ export function AppShell() {
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     />
   )
+
+  if (renderMode === "lite") {
+    return (
+      <UnifiedShell
+        variant="inner"
+        showHeader={false}
+        sidebarMode={sidebarMode}
+        onSidebarModeChange={handleSidebarModeChange}
+      >
+        <div className="flex h-full min-w-0 flex-col overflow-hidden">
+          <header className="flex h-[52px] shrink-0 items-center justify-center border-b border-[hsl(var(--border))] bg-header-bg px-4">
+            <SessionTitleBar />
+          </header>
+          <div className="min-h-0 flex-1">
+            <CenterPanel renderMode="lite" />
+          </div>
+        </div>
+      </UnifiedShell>
+    )
+  }
 
   return (
     <UnifiedShell

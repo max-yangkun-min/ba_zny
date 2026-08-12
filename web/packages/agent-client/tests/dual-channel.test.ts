@@ -56,6 +56,71 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("没有 token 增量时从完整响应构建文本", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "lite-turn" } },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", content: "一次性完整回复", tool_calls: [] },
+      },
+    ])
+    const final = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "lite-turn",
+    )
+
+    if (!final || final.kind !== "upsert") throw new Error("missing lite turn")
+    expect(final.turn.status).toBe("completed")
+    expect(final.turn.blocks).toEqual([{ type: "text", content: "一次性完整回复" }])
+  })
+
+  it("完整响应不重排已流式构建的文本和思考块", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "ordered-turn" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "前半段" } },
+      {
+        type: "llm:thinking:delta",
+        payload: { loop_name: "root", content: "中间思考" },
+      },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "后半段" } },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", content: "前半段后半段", tool_calls: [] },
+      },
+    ])
+    const final = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "ordered-turn",
+    )
+
+    if (!final || final.kind !== "upsert") throw new Error("missing ordered turn")
+    expect(final.turn.blocks.map((block) => [block.type, block.content])).toEqual([
+      ["text", "前半段"],
+      ["thinking", "中间思考"],
+      ["text", "后半段"],
+    ])
+  })
+
+  it("中断时使用语义通道补发的完整文本", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      {
+        type: "loop:turn",
+        payload: { loop_name: "root", turn_id: "interrupted-lite-turn" },
+      },
+      {
+        type: "llm:content:complete",
+        payload: { loop_name: "root", content: "中断前已生成" },
+      },
+      { type: "chat:end", payload: { loop_name: "root", status: "interrupted" } },
+    ])
+    const final = updates.find(
+      (update) =>
+        update.kind === "upsert" && update.turn.turn_id === "interrupted-lite-turn",
+    )
+
+    if (!final || final.kind !== "upsert") throw new Error("missing interrupted turn")
+    expect(final.turn.status).toBe("interrupted")
+    expect(final.turn.blocks).toEqual([{ type: "text", content: "中断前已生成" }])
+  })
+
   it("重试流会清除上一次的文本和半截工具调用", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "retry-turn" } },

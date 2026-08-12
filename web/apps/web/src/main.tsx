@@ -5,6 +5,7 @@ import {
   BladeClientProvider,
   attachClientToStores,
   bootstrapBladeClient,
+  getSocket,
   resolveEffectiveTheme,
   setAnalyticsClient,
   useRuntimeFeaturesStore,
@@ -21,6 +22,7 @@ import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { checkForAppUpdate, setupNativeShell } from "./lib/native-shell"
+import { useRenderModeStore } from "./stores/render-mode-store"
 
 // 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
 registerStaleChunkReload()
@@ -52,7 +54,15 @@ const queryClient = new QueryClient({
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
-const client = bootstrapBladeClient({ baseUrl: currentBackendUrl })
+const client = bootstrapBladeClient({
+  baseUrl: currentBackendUrl,
+  streamTokens: useRenderModeStore.getState().renderMode !== "lite",
+})
+
+useRenderModeStore.subscribe((state, previous) => {
+  if (state.renderMode === previous.renderMode) return
+  getSocket().setStreamTokens(state.renderMode !== "lite")
+})
 
 function applyBackendUrl(nextUrl: string) {
   if (nextUrl === currentBackendUrl) {

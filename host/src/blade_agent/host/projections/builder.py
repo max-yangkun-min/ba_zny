@@ -42,6 +42,7 @@ from ._state import (
     PAUSE_TOOL_NAMES as _PAUSE_TOOL_NAMES,
     TurnState as _TurnState,
     blocks_from_history_message as _blocks_from_history_message,
+    extract_text as _extract_text,
     tool_status_from_result as _tool_status_from_result,
 )
 from .._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
@@ -309,6 +310,10 @@ class ProjectionBuilder:
 
         if event_type == "llm:content:delta":
             return self._buffer_stream_delta(state, "text", "", str(payload.get("content") or ""))
+
+        if event_type == "llm:content:complete":
+            self._replace_text_content(state, str(payload.get("content") or ""))
+            return self._sync_patch(state)
 
         if event_type == "tool:result:delta":
             return self._buffer_stream_delta(
@@ -588,6 +593,8 @@ class ProjectionBuilder:
         )
 
     def _apply_response_payload(self, state: _TurnState, payload: dict[str, Any]) -> None:
+        if "content" in payload:
+            self._replace_text_content(state, _extract_text(payload.get("content")))
         tool_calls = payload.get("tool_calls")
         if not isinstance(tool_calls, list):
             return
@@ -601,6 +608,28 @@ class ProjectionBuilder:
                 tool_name=str(function.get("name") or ""),
                 arguments=str(function.get("arguments") or ""),
             )
+
+    @staticmethod
+    def _replace_text_content(state: _TurnState, content: str) -> None:
+        if any(block.type == "text" for block in state.blocks):
+            return
+        replacement = ContentBlock(type="text", content=content)
+        blocks: list[ContentBlock] = []
+        inserted = False
+        for block in state.blocks:
+            if block.type == "text":
+                if content and not inserted:
+                    blocks.append(replacement)
+                    inserted = True
+                continue
+            blocks.append(block)
+        if content and not inserted:
+            tool_index = next(
+                (index for index, block in enumerate(blocks) if block.type == "tool_use"),
+                len(blocks),
+            )
+            blocks.insert(tool_index, replacement)
+        state.blocks = blocks
 
     def _apply_tool_result(
         self,
