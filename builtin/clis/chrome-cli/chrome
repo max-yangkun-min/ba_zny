@@ -199,6 +199,14 @@ class ChromeError(Exception):
 # 快速可见性探测的封顶等待——见 execute_verb 里的 fail_fast_if_not_visible。
 _VISIBILITY_PRECHECK_MS = 2500
 
+#: 历史前进后退的先导探测窗口。bfcache 恢复不发导航事件，等满 --timeout 纯属浪费，
+#: 所以先用一个短窗口把"事件不来"这件事确认掉，再决定还要不要继续等（见 back/forward）。
+_HISTORY_PROBE_MS = 1500
+#: 轮询地址时"target 已经不在了"的标记——区别于"这一拍没读到"。
+_TARGET_GONE = object()
+#: commit 已经到达之后，给地址栏生效留的一点余量。
+_HISTORY_SETTLE_S = 0.5
+
 # 原生分段输入框：接收数字键盘分段输入，不认字面字符——见 human_type。
 _SEGMENTED_INPUT_TYPES = {"date", "month", "week", "time", "datetime-local"}
 
@@ -1765,13 +1773,85 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         check_outcome(p, "hover", None, None, _live_url(p), before_fp)
     elif verb in ("back", "forward"):
         p = pick()
-        # 等 commit 不等 load：回退命中 bfcache 时页面是从缓存恢复的，不会再触发一次
-        # load，等它必然超时（实测 15s 全额空等）。commit 表示导航已经生效，足够了。
+        # 历史前进后退有三种走法，等法各不相同，先用一个短探测把它们分开：
+        #   1. 命中 bfcache——页面从内存恢复，不发网络请求，既没有 load 也没有
+        #      commit，等哪个事件都是空等（第一版等 load 实测空等 15 秒）。但地址
+        #      是立刻就变的，所以探测超时 + 地址已变 = 走成了，立即返回。
+        #      （playwright 文档对 go_back/go_forward 有一条注记：BFCache 恢复会导致
+        #      "timeouts and a desynchronized Page state"。实测在我们这套环境里只应验
+        #      了前半句：超时会发生，Page 却没有失同步——多次 back/forward 穿梭后
+        #      url/title/text/eval/fill/click/wait/screenshot 全部作用在恢复出来的那个
+        #      文档上，eval 也在正确的执行上下文里。原因大概是那条注记针对的是
+        #      playwright 自己拉起、且默认关掉 BFCache 的浏览器；我们是 CDP 连到
+        #      browserd 管的 Chrome，DOM 相关调用每次都按 CDP 事件重新解析上下文。）
+        #   2. 没有可回退/前进的历史——go_back/go_forward 不会等，直接返回 None。
+        #   3. 真的要重新走网络——commit 可能比探测窗口慢得多。这一种必须把调用方
+        #      给的 --timeout 用满，不能拿探测窗口当上限把它腰斩了。
         go = p.go_back if verb == "back" else p.go_forward
-        before_url = _live_url(p)
-        # 不看返回值：从 bfcache 恢复时它也是 None，据此判断会把成功的回退报成"到头了"
-        go(timeout=timeout_ms, wait_until="commit")
-        now = _live_url(p)
+        # 读地址不能经过页面自身：导航卡住时 page.evaluate 会一直阻塞到它落地，
+        # 轮询的 deadline 根本插不进去，--timeout 就成了摆设（实测服务端挂 30 秒，
+        # --timeout 3000 也要等满 30 秒）。browser 端点与单页健康度无关，
+        # Target.getTargets 一定返回——见 _all_target_infos。
+        info = getattr(p, "_blade_tinfo", None)
+        tid = info[0] if info else None
+
+        def history_url():
+            if not tid:
+                # 没解析出 target id（resolve_page_ids 会故意跳过 URL 重复的标签页）。
+                # 这里也不能退回 _live_url：它照样是页面自身的 CDP 往返，导航卡住时
+                # 一样阻塞，--timeout 一样失效。改读 page.url 这个本地缓存属性（零
+                # IO，不会挂）。它的已知缺陷是"纯 sleep 循环里不刷新"——所以每拍都
+                # 先做一次 browser 级调用（下面的 _all_target_infos，与单页健康度
+                # 无关、不会挂），让 playwright 的事件队列有机会派发，缓存跟着更新。
+                _all_target_infos(browser)
+                try:
+                    return p.url
+                except Exception:
+                    return None
+            infos = _all_target_infos(browser)
+            if infos is None:
+                return None  # 这一拍没读到（CDP 抖动），交给下一拍，别误判成"地址变了"
+            for ti in infos:
+                if ti.get("targetId") == tid:
+                    return ti.get("url")
+            # 拿到了完整列表但没有这个 target：页面已经不在了。这跟"读不到"是两回事，
+            # 当成"地址没变"会一路等到 timeout，再以"导航没落地"结案——故障又被盖掉。
+            return _TARGET_GONE
+
+        before_url = history_url()
+        started = time.time()
+        no_history = False
+        probe_timed_out = False
+        # 只接住"等事件超时"这一种：事件不来是常态（bfcache 恢复根本不发事件），
+        # 不是失败。页面关闭、CDP 断开、协议错误必须原样抛出——把它们一并吞掉，
+        # 就会走进下面的地址轮询，最后以"导航没落地"结案，真实故障被伪装掉，
+        # Session.run 那层也就拿不到可诊断的原因了。
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        try:
+            no_history = go(timeout=min(_HISTORY_PROBE_MS, timeout_ms), wait_until="commit") is None
+        except PlaywrightTimeoutError:
+            probe_timed_out = True
+        if no_history:
+            deadline = started  # 压根没动，不用等
+        elif probe_timed_out:
+            deadline = started + timeout_ms / 1000.0  # 情况 3：调用方的 --timeout 说了算
+        else:
+            deadline = time.time() + _HISTORY_SETTLE_S  # commit 已到，只等地址栏跟上
+        now = history_url() or before_url
+        while now == before_url and time.time() < deadline:
+            time.sleep(0.05)
+            now = history_url() or before_url
+        if now is _TARGET_GONE:
+            raise ChromeError(f"{verb}: 标签页在导航过程中消失了（被关闭或渲染进程崩溃），这次前进/后退的结果无法确认")
+        if now == before_url and probe_timed_out:
+            # 情况 3 等满了还没落地：导航确实发出去了，只是慢或者卡住。这跟"没有历史
+            # 可回退"是两回事，不能共用那句提示——那会让调用方以为已经到头、就此收手，
+            # 而浏览器可能过一会儿才把这次导航落地，页面在它背后换掉。报失败。
+            raise ChromeError(
+                f"{verb}: 等了 {timeout_ms}ms 地址仍未变化。历史导航已经发出但没落地"
+                f"（慢或卡住），页面之后可能还会变——加大 --timeout 重试，或先用 url 确认当前位置"
+            )
         log(now)
         if now == before_url:
             log("↳ 地址没变，可能已经到头了（没有可回退/前进的历史）")

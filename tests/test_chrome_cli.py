@@ -467,12 +467,46 @@ def test_chrome_cli_registers_business_verbs() -> None:
         assert f'"{verb}"' in text.split("BOOLEAN_FLAGS")[0], verb
 
 
-def test_chrome_cli_history_navigation_waits_for_commit() -> None:
-    """回退不能等 load：命中 bfcache 时那个事件不会再来，必然空等到超时。"""
+def test_chrome_cli_history_navigation_does_not_depend_on_navigation_events() -> None:
+    """历史前进后退不能依赖任何导航事件，且三种走法各等各的。
+
+    命中 bfcache 时页面从内存恢复，不发网络请求，load 和 commit 都不会来——等哪个都
+    可能空等满 timeout（第一版等 load 实测空等 15 秒）。判据只能是"地址变没变"。
+    但"不等事件"不等于"一律短等"：真要重走网络时 commit 可能比探测窗口慢得多，
+    那种情况必须把调用方给的 --timeout 用满，不能拿探测窗口当上限腰斩掉。
+    """
     assert CHROME_CLI is not None
     text = CHROME_CLI.read_text(encoding="utf-8")
-    segment = text.split('elif verb in ("back", "forward")')[1][:800]
-    assert 'wait_until="commit"' in segment
+    # 截到下一个动词分支为止，不要按固定长度切——加几行注释就会把断言切没
+    segment = text.split('elif verb in ("back", "forward")')[1].split('elif verb == "close"')[0]
+    # 导航调用只接住"等事件超时"：事件不来是常态，不是失败。页面关闭、CDP 断开、
+    # 协议错误必须原样抛出——一并吞掉就会走进地址轮询、以"导航没落地"结案，真实
+    # 故障被盖掉，Session.run 那层也拿不到可诊断的原因
+    probe = segment.split("no_history = go(")[1][:200]
+    assert "except PlaywrightTimeoutError:" in probe
+    assert "except Exception:" not in probe
+    # 判据是地址，不是返回值也不是事件
+    assert "now == before_url" in segment
+    # 探测窗口只用来分辨"事件来不来"，不能拿它当等待上限
+    assert "_HISTORY_PROBE_MS" in segment
+    # 探测超时（可能是 bfcache，也可能是慢导航）时，上限是调用方的 timeout
+    assert "started + timeout_ms" in segment
+    # 没有可回退的历史时立即返回，不拿 timeout 干等
+    assert "no_history" in segment and "deadline = started" in segment
+    # 等满了还没落地必须报失败：那是"导航发出去了但没到"，跟"没有历史"是两回事，
+    # 共用那句提示会让调用方以为已经到头、就此收手，而页面之后还会在它背后换掉
+    assert "raise ChromeError(" in segment
+    # 轮询地址不能经过页面自身：导航卡住时 page.evaluate 会阻塞到它落地，
+    # deadline 插不进去，--timeout 形同虚设（实测挂 30 秒就等满 30 秒）
+    assert "_all_target_infos(browser)" in segment
+    # 连"解析不出 target id"那条退路也不能碰页面自身（同 URL 的标签页会被
+    # resolve_page_ids 故意跳过，这条路真会走到）：退到本地缓存的 page.url，
+    # 不能退到 _live_url——那是页面自身的 CDP 往返，一样会被卡住的导航阻塞
+    assert "_live_url(" not in segment
+    assert "return p.url" in segment
+    # 轮询期间标签页没了要立刻报出来：跟"这一拍没读到"必须分开，当成"地址没变"
+    # 会一路等到 timeout 再以"导航没落地"结案，同样是把故障盖掉
+    assert "_TARGET_GONE" in segment
 
 
 def test_chrome_cli_verbs_raise_instead_of_exiting() -> None:
