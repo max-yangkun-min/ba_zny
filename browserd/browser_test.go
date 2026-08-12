@@ -1,12 +1,29 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// fakeCDPUnreachable 起一个真实的 httptest server 让 CDPBase 指过去，/json 故意
+// 答一段非法内容——用来稳定触发 listPagesOK() 的失败路径，不依赖"猜一个应该
+// 没人监听的固定端口"这种运气。固定端口号有风险：开发机/CI worker 上一旦真有
+// 什么东西监听在那个端口，测试要么等 cdpHTTP 超时、要么走错分支（因为 /json
+// 不报错了，只是答的不是预期内容）。
+func fakeCDPUnreachable(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("not json"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
 
 func TestChromeExecutableFindsPlaywrightChromiumLayouts(t *testing.T) {
 	t.Setenv("CHROME_BIN", "")

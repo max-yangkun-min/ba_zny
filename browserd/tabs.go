@@ -6,6 +6,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 func writeData(w http.ResponseWriter, v any) {
@@ -75,6 +77,10 @@ func Tabs(w http.ResponseWriter, r *http.Request) {
 		// lastUsed（最近使用时刻，UnixMilli）：chrome-cli 在"当前 tab"指针失效时
 		// 用它挑 MRU 兜底，避免回退到最老 tab（把"搜杭州"读成最先打开的西安）。
 		item["lastUsed"] = tabOwners.lastUsed(t.ID)
+		// humanActive=最近几秒内有人在这个标签页的镜像面板上操作（见 human_control.go）。
+		// 按标签而非按会话记：chrome-cli 只在要操作*这个*标签时才需要避让，同会话下
+		// 人操作别的标签不受影响。
+		item["humanActive"] = humanActivity.active(t.ID)
 		if session == "" {
 			item["session"] = tabOwners.ownerOf(t.ID)
 		}
@@ -93,6 +99,16 @@ func readURL(r *http.Request) string {
 
 // guardTab 校验 tab 归属：请求带 ?session= 且 tab 已归属其他会话 → 403。
 // 返回 tab id 与是否放行。无主 tab 放行（面板/CLI 后续可收养）。
+//
+// 放行即 touchTab：调这个函数的 8 个 handler（ClaimTab/CloseTab/TabBack/
+// TabForward/TabReload/TabActivate/TabTouch/TabNavigate）无一例外都是在对这个
+// 具体标签做点什么，"这个标签刚被用过"对它们全部成立——收拢到这一个入口后，
+// 以后任何新增的标签相关端点只要走 guardTab 就自动拿到正确的冻结节流行为，不
+// 用再指望每个 handler 自己记得调一次 touchTab（这正是这次被 review 反复抓到
+// 的那类"改了一个入口漏了另一个"问题的根治点，见 hibernate.go 顶部注释）。
+// 各 handler 里原本各自补的 touchTab/tabOwners.touch 调用已经删掉，改由这里
+// 统一记账；只留了 activateTab 内部那一次没删——它还被 record.go 的
+// RecordStart 直接调用，不经过 guardTab，删了这个非 HTTP 路径就没人记账了。
 func guardTab(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	session := r.URL.Query().Get("session")
@@ -102,12 +118,50 @@ func guardTab(w http.ResponseWriter, r *http.Request) (string, bool) {
 			return id, false
 		}
 	}
+	touchTab(id, 0)
 	return id, true
 }
 
+// tabCreationLeaseTTL：chrome-cli 的 chrome new 在自己用 Playwright 直接建页面
+// （不经过 NewTab 这条已加锁的路径）之前占的位置能撑多久，见 creationLease 注释。
+// 留够 ctx.new_page() + 认领候选轮询（最多 20 * 100ms）+ 网络往返的余量。
+const tabCreationLeaseTTL = 10 * time.Second
+
+// TabCreationLease 供 chrome-cli 的 `chrome new` 在 ctx.new_page()（自己的
+// Playwright 连接直接建页面，不经过 NewTab）之前调用：给这个会话占一个"我正在
+// 建标签"的位置，租约到期前 otherSessionOwnsTabs 对别的会话会保守地当成"有
+// 冲突"，防止页面已经在 Chrome 里存在、但还没轮到 claim_tab 登记这段窗口被一次
+// 没带 --confirm 的 shutdown 连带杀掉。租约自然过期（不需要显式"释放"调用）：
+// chrome-cli 半路崩了也不会永久卡住后续的 shutdown。
+//
+// 也持有 shutdownGuardMu：不然这次登记本身可能夹在 ShutdownHandler 已经查过
+// "没有别的会话在建标签"、还没真正调用 Shutdown() 之间落地——那种情况下租约
+// 记上了也没用，这次 shutdown 已经决定要放行了。跟 NewTab/ClaimTab 拿的是
+// 同一把锁，效果是：只要有 shutdown 正在检查/执行，新租约请求就老实等着，
+// 等它结束后再登记，保证不会被"刚好错过检查窗口"。
+func TabCreationLease(w http.ResponseWriter, r *http.Request) {
+	touchBusy()
+	shutdownGuardMu.Lock()
+	defer shutdownGuardMu.Unlock()
+	session := r.URL.Query().Get("session")
+	if session == "" {
+		writeErr(w, http.StatusBadRequest, "缺少 session 参数")
+		return
+	}
+	markCreationLease(session, time.Now().Add(tabCreationLeaseTTL).UnixMilli())
+	writeData(w, map[string]any{"ok": true})
+}
+
 // NewTab 新建一个标签页（body 可选 {"url": "..."}；?session= 登记归属并按会话执行上限）。
+//
+// 全程持有 shutdownGuardMu（见 sessions.go 注释）：跟 ShutdownHandler 的
+// "检查有没有别的会话在用 + 真正关闭"这段互斥，不然标签刚创建、还没来得及在
+// tabOwners 里登记，就可能被一次没带 --confirm 的 shutdown（此时检查看不到
+// 这个还没登记的标签）连带杀掉。
 func NewTab(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
+	shutdownGuardMu.Lock()
+	defer shutdownGuardMu.Unlock()
 	if err := ensureChrome(); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -128,9 +182,13 @@ func NewTab(w http.ResponseWriter, r *http.Request) {
 }
 
 // ClaimTab 把已存在的标签页登记给会话（chrome CLI 经 playwright 自建 page 后注册）。
-// 已归属其他会话时 403；登记后按会话执行上限。
+// 已归属其他会话时 403；登记后按会话执行上限。全程持有 shutdownGuardMu，理由
+// 同 NewTab：标签在 Chrome 里已经存在但还没登记的这段窗口，一样可能被一次
+// 没带 --confirm 的 shutdown 连带杀掉。
 func ClaimTab(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
+	shutdownGuardMu.Lock()
+	defer shutdownGuardMu.Unlock()
 	id, ok := guardTab(w, r)
 	if !ok {
 		return
@@ -145,32 +203,48 @@ func ClaimTab(w http.ResponseWriter, r *http.Request) {
 	reply(w, nil)
 }
 
-// CloseTab 关闭指定标签页。
+// CloseTab 关闭指定标签页。只经镜像面板的"×"按钮调用（人工操作，chrome-cli
+// 的 close 动词走自己的 Playwright 连接直接 p.close()，不经过这个端点），标记
+// 一次人工活跃——见 TabBack 注释。
 func CloseTab(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	id, ok := guardTab(w, r)
 	if !ok {
 		return
 	}
+	humanActivity.touch(id)
 	reply(w, closeTab(id))
 }
 
 // TabBack / TabForward / TabReload / TabActivate / TabNavigate：作用于指定标签页的导航控制。
+//
+// TabBack/TabForward/TabReload/TabNavigate 只经镜像面板工具栏调用（后退/前进/
+// 刷新/地址栏前往，见 BrowserMirror.tsx 的 act()）——chrome-cli 的 goto/reload
+// 动词走自己的 Playwright 连接直接操作，不经过这几个端点。既然只有人会走这条
+// 路径，标记一次人工活跃，让 require_no_human_control 的判断覆盖到工具栏操作，
+// 不只是页面内的鼠标/键盘输入：人在地址栏敲了新网址、点了后退，跟人在页面里
+// 点了一下一样，都该让智能体对这个标签暂停手。TabActivate 不标记——它同时被
+// chrome-cli 的 activate_tab_id（agent 侧）和镜像面板切标签（人侧）调用，标记
+// 了会把 agent 自己的前置动作误判成人工干预，反而卡死 agent 对自己刚激活的
+// 标签的后续操作。
 func TabBack(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
+		humanActivity.touch(id)
 		reply(w, tabHistory(id, -1))
 	}
 }
 func TabForward(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
+		humanActivity.touch(id)
 		reply(w, tabHistory(id, +1))
 	}
 }
 func TabReload(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
+		humanActivity.touch(id)
 		reply(w, tabReload(id))
 	}
 }
@@ -181,12 +255,30 @@ func TabActivate(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// TabTouch 只刷新"最近使用"时间戳（冻结了顺带唤醒），不像 TabActivate 那样把
+// 标签前置到 Chrome 界面、广播给镜像面板跟随——chrome-cli 的 click/fill/type/
+// press/eval 这些不该在镜像面板里跳来跳去的动词用这个端点，见 hibernate.go。
+//
+// 可选 ?busy_ms=N：给这个标签续一个 N 毫秒的冻结豁免租约，供 `chrome wait`
+// 这类可能超过闲置阈值的长阻塞操作用，见 markBusyUntil 注释。
+func TabTouch(w http.ResponseWriter, r *http.Request) {
+	touchBusy()
+	if id, ok := guardTab(w, r); ok {
+		busyMs, _ := strconv.ParseInt(r.URL.Query().Get("busy_ms"), 10, 64)
+		touchTab(id, busyMs)
+		reply(w, nil)
+	}
+}
+
+// TabNavigate 只经镜像面板地址栏调用（人工输入网址回车），见上面 TabBack 的注释——
+// chrome-cli 的 goto 动词走自己的 Playwright 连接，不经过这个端点。标记一次人工活跃。
 func TabNavigate(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	id, ok := guardTab(w, r)
 	if !ok {
 		return
 	}
+	humanActivity.touch(id)
 	url := readURL(r)
 	// "home" 哨兵：前端主页按钮不知道 browserd 内部端口，由此处展开成导航主页地址
 	if url == "home" {
@@ -196,7 +288,6 @@ func TabNavigate(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil)
 		return
 	}
-	tabOwners.touch(id) // 导航即"最近使用"
-	markFront(id)       // 导航即前置，watcher 据此广播让面板跟到该标签
+	markFront(id) // 导航即前置，watcher 据此广播让面板跟到该标签（"最近使用"已经在 guardTab 里记过）
 	reply(w, tabNavigate(id, url))
 }

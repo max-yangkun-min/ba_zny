@@ -87,7 +87,9 @@ async def test_inject_chrome_cli_puts_executable() -> None:
     assert content == Path(CHROME_CLI).read_bytes()
 
 
-def _run_snippet(code: str, session: str | None) -> str:
+def _run_snippet(
+    code: str, session: str | None, extra_env: dict[str, str] | None = None
+) -> str:
     """在子进程里以给定 BLADE_SESSION_ID 环境加载 chrome 脚本并执行断言代码。"""
     import os
 
@@ -97,6 +99,8 @@ def _run_snippet(code: str, session: str | None) -> str:
         env.pop("BLADE_SESSION_ID", None)
     else:
         env["BLADE_SESSION_ID"] = session
+    if extra_env:
+        env.update(extra_env)
     loader = (
         "import importlib.util, importlib.machinery, sys; "
         f"spec = importlib.util.spec_from_file_location('chrome_cli', {str(CHROME_CLI)!r}, "
@@ -137,6 +141,28 @@ def test_chrome_cli_reload_verb_registered() -> None:
     assert out == "True"
 
 
+def test_chrome_cli_mark_creation_lease_fails_loud_on_error() -> None:
+    """复现了 Codex review 抓到的真实 bug：mark_creation_lease() 之前请求失败时
+    静默 pass，chrome new 会在没有占位租约保护的情况下继续 ctx.new_page()——
+    并发的另一个会话如果正好在跑一次没带 --confirm 的 chrome shutdown（现在
+    Shutdown() 优先走 CDP 优雅关闭，shutdownGuardMu 可能被占住到 browserCloseBudget
+    那么久），这个刚建的新标签就可能被连带杀掉，而 agent 完全无感知。
+    改成失败必须让 chrome new 报错，不能悄悄地假装安全——用一个必然连不上的端口
+    验证请求失败时会抛 ChromeError，而不是吞掉异常继续往下走。
+    """
+    out = _run_snippet(
+        "\n"
+        "try:\n"
+        "    m.mark_creation_lease()\n"
+        "    print('no-error')\n"
+        "except m.ChromeError as e:\n"
+        "    print('ChromeError:' + str(e))\n",
+        "test-sess",
+        extra_env={"BLADE_BROWSERD": "http://127.0.0.1:1"},
+    )
+    assert out.startswith("ChromeError:"), f"占位租约失败时应该抛 ChromeError，got: {out}"
+
+
 def test_chrome_cli_current_tid_tracks_most_recent_set() -> None:
     """_set_current 只在拿到有效 target id 时覆盖，空值不清空已有指针。
 
@@ -163,6 +189,39 @@ def test_chrome_cli_record_path_is_absolute_and_bypasses_daemon() -> None:
     assert "/record/start" in src
     # record 在 daemon_request_with_retry 之前分流
     assert src.index('if verb == "record":') < src.index("resp = daemon_request_with_retry(")
+
+
+def test_chrome_cli_shutdown_bypasses_daemon() -> None:
+    """chrome shutdown 不该经 playwright daemon——马上要关的就是那个 CDP 连接
+    背后的 Chrome，走 daemon 拿 CDP 连接反而本末倒置，直接 HTTP 打 browserd。"""
+    assert CHROME_CLI is not None
+    src = Path(CHROME_CLI).read_text()
+    assert "/shutdown" in src
+    assert src.index('if verb == "shutdown":') < src.index("resp = daemon_request_with_retry(")
+
+
+def test_chrome_cli_shutdown_confirm_flag_forwarded() -> None:
+    """--confirm 必须原样透传给 browserd 的 confirm=1，不能本地悄悄吞掉——
+    browserd 靠这个参数判断"是不是已经跟用户确认过、可以强关"。"""
+    out = _run_snippet(
+        "import urllib.request\n"
+        "captured = {}\n"
+        "class FakeResp:\n"
+        "    def __enter__(self):\n"
+        "        return self\n"
+        "    def __exit__(self, *a):\n"
+        "        return False\n"
+        "    def read(self):\n"
+        "        return b'{\"data\": {\"ok\": true, \"wasRunning\": true}}'\n"
+        "def fake_urlopen(req, timeout=None):\n"
+        "    captured['url'] = req.full_url\n"
+        "    return FakeResp()\n"
+        "urllib.request.urlopen = fake_urlopen\n"
+        "m.shutdown_verb({'confirm': True})\n"
+        "print('confirm=1' in captured['url'])",
+        None,
+    )
+    assert out.splitlines()[-1] == "True"
 
 
 def test_chrome_cli_activates_tab_while_recording() -> None:
@@ -197,6 +256,83 @@ def test_chrome_cli_new_tab_activates_before_navigating() -> None:
     )
     assert branch.index("activate_tab_id(new_id)") < branch.index("np.goto("), (
         "前置要排在导航之前，否则导航过程录不到"
+    )
+
+
+def test_chrome_cli_human_active_on_checks_matching_tab_only() -> None:
+    """human_active_on 必须按标签 id 精确匹配，不能把别的标签的活跃状态错当成
+    目标标签的——这是"人操作标签 A 不该拦住智能体操作标签 B"这个不变量的根基。"""
+    out = _run_snippet(
+        "m.browserd_tabs = lambda scoped=False: ["
+        "  {'id': 'tab-a', 'humanActive': True},"
+        "  {'id': 'tab-b', 'humanActive': False},"
+        "]; "
+        "print(m.human_active_on('tab-a'), m.human_active_on('tab-b'), "
+        "m.human_active_on('tab-missing'), m.human_active_on(None))",
+        None,
+    )
+    assert out == "True False False False"
+
+
+def test_chrome_cli_human_active_on_fails_open_when_browserd_unreachable() -> None:
+    """browserd 查不到（None）时必须保可用，不能把智能体永久锁死。"""
+    out = _run_snippet(
+        "m.browserd_tabs = lambda scoped=False: None; "
+        "print(m.human_active_on('tab-a'))",
+        None,
+    )
+    assert out == "False"
+
+
+def test_chrome_cli_require_no_human_control_blocks_only_active_tab() -> None:
+    """require_no_human_control 对活跃标签必须抛 ChromeError 拒绝执行，
+    对非活跃/无标签信息的页面必须放行，不能一刀切。"""
+    out = _run_snippet(
+        "from types import SimpleNamespace\n"
+        "m.browserd_tabs = lambda scoped=False: [{'id': 'tab-a', 'humanActive': True}]\n"
+        "active_page = SimpleNamespace(_blade_tinfo=('tab-a', ''))\n"
+        "idle_page = SimpleNamespace(_blade_tinfo=('tab-b', ''))\n"
+        "no_info_page = SimpleNamespace()\n"
+        "blocked = False\n"
+        "try:\n"
+        "    m.require_no_human_control(active_page)\n"
+        "except m.ChromeError:\n"
+        "    blocked = True\n"
+        "m.require_no_human_control(idle_page)\n"
+        "m.require_no_human_control(no_info_page)\n"
+        "print(blocked)",
+        None,
+    )
+    assert out == "True"
+
+
+def test_chrome_cli_mutating_verbs_are_not_read_only() -> None:
+    """人工接管检查（require_no_human_control）不再要求每个会改变页面状态的
+    动词分支自己调用一次——统一收在 pick() 内部的 _focus() 出口，只有落在
+    READ_ONLY_PICK_VERBS 里的动词才会跳过。这次真实踩过旧模式的坑：upload/
+    download/hover/back/forward 加进来时都漏了单独调用 require_no_human_control，
+    review 抓到才发现——改成"默认挡、显式声明只读才放行"，新增动词只要还走
+    pick() 就自动继承保护，不用再指望每个分支自己记得调一次。
+
+    这里锁两条不变量：① 已知会改变页面状态的动词一个都不能被误列进
+    READ_ONLY_PICK_VERBS（否则会被当成只读、悄悄跳过保护）；② _focus() 内部
+    确实统一调用了 require_no_human_control，不是一段已经被删掉的死代码。
+    """
+    out = _run_snippet(
+        "mutating = {'goto', 'reload', 'click', 'fill', 'type', 'select', 'press', 'eval',"
+        " 'close', 'upload', 'download', 'hover', 'back', 'forward'}\n"
+        "leaked = sorted(mutating & m.READ_ONLY_PICK_VERBS)\n"
+        "print(leaked)",
+        None,
+    )
+    assert out == "[]", f"这些动词被误列进 READ_ONLY_PICK_VERBS，会跳过人工接管检查: {out}"
+
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    focus_start = source.index("def _focus(p):")
+    focus_end = source.index('if flags.get("tab") is not None:', focus_start)
+    assert "require_no_human_control(" in source[focus_start:focus_end], (
+        "_focus() 应该统一调用 require_no_human_control，不能被悄悄删掉"
     )
 
 

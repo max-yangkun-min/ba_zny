@@ -261,13 +261,16 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		fail(front, err.Error())
 		return
 	}
-	tabOwners.touch(targetID) // 被镜像观看即"最近使用"，LRU 驱逐时不误伤它
+	touchTab(targetID, 0) // 被镜像观看即"最近使用"，顺带唤醒（冻结的标签不能拿来看画面）；watched 状态另外单独豁免
+	markWatched(targetID)
+	defer unmarkWatched(targetID)
 	back, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
 		fail(front, "连接 Chrome 失败: "+err.Error())
 		return
 	}
 	defer back.Close()
+	defer trackCDPConn()() // 镜像面板占着的这条长连接不能被冻结节流算成"外部客户端在用"
 	conn := &cdp{ws: back}
 	control := q.Get("control") == "1"
 	auto := q.Get("auto") == "1"
@@ -928,6 +931,25 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if !control {
 			continue
+		}
+		// 只有真正的主动交互（点击/按键/滚轮/粘贴/拖选）才算"人正在操作"，记一次活跃
+		// 供 chrome-cli 判断"该不该暂停对这个标签页的操作"（按标签而非按会话记：同
+		// 会话下人和智能体各操作不同标签互不冲突，见 human_control.go）。鼠标移动
+		// （不按键）是被动信号——面板打开着、鼠标悬在上面不动手，或者只是划过去看一眼，
+		// 都会连续产生 mousemove——如果也算活跃，人只要把鼠标放在面板上（哪怕不点
+		// 任何东西）就会持续刷新 6 秒窗口、把 agent 在这个标签上的操作堵到几乎打不开
+		// （真实场景踩到过：随便动一下鼠标，agent 的命令就接连被拒）。mousemove 只用
+		// 于画虚拟光标（hideCursorForUser 已经单独处理），不该参与这个判定。
+		//
+		// 同时刷新 tabOwners.used（touchTab，冻结节流吃的就是这个时间戳）：这条连接
+		// 打开期间 markWatched 让 isWatched(id) 一直豁免冻结，但那只是"正在看不冻"，
+		// 不代表 tabOwners.used 跟着更新——手动模式下真的点了/敲了这个标签，是最正
+		// 经的一次"用过"信号，如果这里不刷新，用户操作完随手关掉面板
+		// （unmarkWatched 一发，isWatched 豁免立刻失效），下一轮扫描会拿一个"面板刚
+		// 连上时"那么老的旧时间戳去算，可能直接把刚用过的标签冻结掉。
+		if ev.Type != "mouse" || ev.Sub != "move" {
+			humanActivity.touch(targetID)
+			touchTab(targetID, 0)
 		}
 		switch ev.Type {
 		case "paste": // 把文本写进远端当前焦点元素（比模拟按键更可靠）

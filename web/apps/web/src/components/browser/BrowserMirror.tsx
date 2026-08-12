@@ -5,7 +5,7 @@
 // 协议见后端 browserd screencast.go：
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
-import { apiFetch, getAuthedUrl } from "@/agent"
+import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ArrowRight, Bot, ChevronDown, Hand, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -178,12 +178,15 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [tabs, setTabs] = useState<TabInfo[]>([])
   const tabsRef = useRef<TabInfo[]>([])
   const [target, setTarget] = useState("")
-  // 两个持久模式：Agent 模式（面板跟着 agent 正操作的标签走）/ 手动模式（用户接管，
-  // 面板不再被 agent 的标签切换拽走）。切换只能靠显式动作：人在画面里点/敲 = 自动切
-  // 到手动模式；只有主动点"跟随 Agent"按钮才切回 agent 模式——不再有停手 N 秒自动
-  // 交还这回事（旧版本有个闲置超时，这次按需求去掉：模式要长期保持，不能自己漂移
-  // 回去，尤其是人正在看一个 agent 没打算离开的页面时）。用 ref 供 WS 消息回调读取
-  // （避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃标签，供切回时跳回。
+  // 两个全局模式：Agent 模式（默认，画面只读——人在上面点/敲都不会转发到远端页面，
+  // 也不会触发接管，面板照常跟着 agent 正操作的标签走）/ 手动模式（人已经显式点过
+  // "手动模式"按钮，真正接管了输入，面板不再被 agent 的标签切换拽走）。切换只能靠
+  // 这一个全局按钮，没有任何隐式触发（不因为点了画面、切了标签条、敲了键就自动
+  // 接管）——之前有过按"人在画面里点/敲"自动切换的版本，会导致 agent 正在干活时
+  // 被随手一点就打断，且很容易因为切标签条之类的操作把模式带到跟直觉不符的状态
+  // （同一次会话，看 A 标签是"Agent 模式"、看 B 标签又变成"手动模式"）。用 ref
+  // 供 WS 消息回调读取（避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃
+  // 标签，供切回时跳回。
   const [followPaused, setFollowPaused] = useState(false)
   const followPausedRef = useRef(false)
   const agentActiveRef = useRef("")
@@ -205,6 +208,28 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       setFollowPaused(true)
     }
   }
+  // agent 开始新一轮执行时，如果面板还停在手动模式（人之前接管、后来没手动切回），
+  // 自动切回 Agent 模式——不能让"人之前随手留下的手动模式"卡住 agent 接下来的操作。
+  // 只在 false→true 的上升沿触发一次，不在持续 streaming 期间反复调用。
+  const wasStreamingRef = useRef(false)
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resumeFollow 闭包读最新 ref，仅按 isStreaming 触发
+  useEffect(() => {
+    if (isStreaming && !wasStreamingRef.current && followPausedRef.current) {
+      // 手动模式下鼠标键正按着（拖拽/框选中途）时如果直接切到 Agent 模式，
+      // sendControl 会因为模式已经切过去而吞掉随后真实发生的 mouseup——远端页面
+      // 收到过 mousePressed 却永远等不到配对的 mouseReleased，滑块/拖拽/框选类
+      // 组件会卡在"按住"状态，直到下一次输入才可能被间接重置。切模式之前，趁
+      // 还在手动模式（sendControl 还放行）先把这次按下补一个释放。
+      const d = dragRef.current
+      if (d.active) {
+        sendControl({ type: "mouse", sub: "up", x: d.x, y: d.y, button: "left", buttons: 0, modifiers: 0 })
+        d.active = false
+      }
+      resumeFollow()
+    }
+    wasStreamingRef.current = isStreaming
+  }, [isStreaming])
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
     if (s == null || s === "auto") return "auto"
@@ -310,6 +335,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }, [sessionId, browserDormant])
 
   const newTab = async () => {
+    // 跟 act()/closeTab() 同理：新建标签也是主动操作浏览器，Agent 模式下不能放行。
+    if (!followPausedRef.current) {
+      toast.info("当前是 Agent 模式，请先点\"手动模式\"再操作浏览器")
+      return
+    }
     try {
       const known = new Set(tabs.map((t) => t.id))
       await browserApi(sessionId, "POST", "/tabs", { url: "about:blank" })
@@ -332,6 +362,12 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }, [])
 
   const closeTab = async (id: string) => {
+    // 跟 act() 同理：关标签页也是 REST 调用，browserd 会把它标记成"人在操作"，
+    // Agent 模式下不能放行，否则关闭按钮就是"空气墙"上的一个洞。
+    if (!followPausedRef.current) {
+      toast.info("当前是 Agent 模式，请先点\"手动模式\"再关闭标签页")
+      return
+    }
     // 关掉的是正在观看的标签时，先把 target 切到 MRU 里上一个操作过的标签：让镜像流
     // 立刻改连新目标，旧连接的 onclose 因 target 已变（wsRef 不再指向它）走"有意关闭"
     // 分支、不再退避重连到已删除的 target，从根上避免面板顶部弹"标签页不存在"红色报错。
@@ -356,12 +392,23 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     browserApi(sessionId, "POST", `/tabs/${id}/activate`).catch(() => {})
   }
 
-  // 用户手动点标签条切标签：切到 agent 当前正操作的标签 = 回到同步、恢复跟随；
-  // 切到别的标签 = 视为接管，暂停跟随（否则 agent 一动就被拽回去）。
+  // 用户手动点标签条切标签：只是换一下面板里显示哪个标签（纯查看），不改变
+  // Agent 模式/手动模式——模式只认那个全局按钮，点标签条本身不算接管，不然光是
+  // 点标签条切着看一圈，模式就在两种状态间跳来跳去（实测出现过：同一次会话，
+  // 面板显示 A 标签时是"Agent 模式"，切到 B 标签时又变成"手动模式"）。
+  //
+  // Agent 模式下不能带着调 switchTab 里的 /activate：那个端点会把 Chrome 全局
+  // 的"前置标签"真的切过去（screencast 连的是具体 target id，不依赖前置状态，
+  // 面板照样能正常显示切换后的标签，不需要靠 /activate），有录制在跑时录制画面
+  // 跟的正是这个全局前置状态（见 record.go 的 frontSnapshot），单纯点标签条切着
+  // 看一圈就可能把录制画面带偏——跟"Agent 模式下点击不会影响页面"这条承诺矛盾。
+  // 手动模式下才带 /activate：这时候是人在真的接管、有意切过去操作。
   const onUserTabClick = (id: string) => {
-    switchTab(id)
-    if (id === agentActiveRef.current) resumeFollow()
-    else pauseFollow()
+    if (followPausedRef.current) {
+      switchTab(id)
+    } else {
+      setTarget(id)
+    }
   }
 
   const followNewTab = async () => {
@@ -389,8 +436,26 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o))
   }
 
+  // 真正的交互事件（点击/拖选/滚轮/复制/粘贴/按键）只在手动模式（人已经显式点按钮
+  // 接管）下转发。Agent 模式时画面是只读的"空气墙"：人在上面点/敲都不会真的作用到
+  // 页面上，agent 正在操作时不会被意外打断——必须先点"手动模式"按钮才能穿透。
+  // 跟 send() 分开：level/quality/emulate/ack/ping/refresh 这类协议/会话消息不受
+  // 模式影响，任何时候都要正常收发。
+  const sendControl = (o: unknown) => {
+    if (!followPausedRef.current) return
+    send(o)
+  }
+
+  // 工具栏的后退/前进/刷新/主页/地址栏导航都是 REST 调用（不经过 sendControl 那条
+  // WS 路径），browserd 那边会把它们标记成"人在操作这个标签"（human_control.go）。
+  // Agent 模式承诺"点击不会作用到页面上、不会打断 agent"，这几个按钮同样要守住这条
+  // 承诺，不能只挡画面里的点击——不然按钮本身就是那堵"空气墙"上的一个洞。
   const act = async (suffix: string, body?: unknown) => {
     if (!target) return
+    if (!followPausedRef.current) {
+      toast.info("当前是 Agent 模式，请先点\"手动模式\"再操作浏览器")
+      return
+    }
     try {
       await browserApi(sessionId, "POST", `/tabs/${target}/${suffix}`, body)
       send({ type: "refresh" })
@@ -630,9 +695,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }
   const finishMouseUp = (e: MouseLikeEvent) => {
     const pt = mapClientXY(e.clientX, e.clientY)
-    send({ type: "mouse", sub: "up", x: pt.x, y: pt.y, button: "left", buttons: 0, modifiers: mods(e) })
+    sendControl({ type: "mouse", sub: "up", x: pt.x, y: pt.y, button: "left", buttons: 0, modifiers: mods(e) })
     const d = dragRef.current
-    if (d.active && d.moved) send({ type: "select", x1: d.x, y1: d.y, x2: pt.x, y2: pt.y })
+    if (d.active && d.moved) sendControl({ type: "select", x1: d.x, y1: d.y, x2: pt.x, y2: pt.y })
     d.active = false
   }
   const onMouse = (sub: string) => (e: React.MouseEvent) => {
@@ -641,6 +706,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       finishMouseUp(e)
       return
     }
+    if (!followPausedRef.current) return // Agent 模式下画面只读，点击不转发也不接管
     const pt = mapXY(e)
     const st = stageRef.current
     if (st) {
@@ -649,9 +715,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
     imeRef.current?.focus({ preventScroll: true })
     addRipple(e)
-    pauseFollow() // 用户在页面里点了 = 接管，暂停自动跟随（否则 agent 一动就被拽走）
     dragRef.current = { x: pt.x, y: pt.y, active: true, moved: false }
-    send({ type: "mouse", sub, x: pt.x, y: pt.y, button: "left", buttons: 1, modifiers: mods(e) })
+    sendControl({ type: "mouse", sub, x: pt.x, y: pt.y, button: "left", buttons: 1, modifiers: mods(e) })
   }
   // 在图片区域内按下、拖到区域外再松手时，浏览器把 mouseup 派发给光标当时所在的
   // 元素而不是 img——只在 img 上挂 onMouseUp 完全收不到这个事件，远端页面收到
@@ -668,15 +733,16 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     return () => window.removeEventListener("mouseup", onWindowMouseUp)
   }, [])
   const onMove = (e: React.MouseEvent) => {
+    if (!followPausedRef.current) return // Agent 模式下画面只读，移动鼠标不转发
     const now = performance.now()
     if (now - lastMoveRef.current < 45) return
     lastMoveRef.current = now
     const pt = mapXY(e)
-    send({ type: "mouse", sub: "move", x: pt.x, y: pt.y, buttons: e.buttons, modifiers: mods(e) })
+    sendControl({ type: "mouse", sub: "move", x: pt.x, y: pt.y, buttons: e.buttons, modifiers: mods(e) })
     const d = dragRef.current
     if (d.active && e.buttons & 1 && Math.abs(pt.x - d.x) + Math.abs(pt.y - d.y) > 3) {
       d.moved = true
-      send({ type: "select", x1: d.x, y1: d.y, x2: pt.x, y2: pt.y })
+      sendControl({ type: "select", x1: d.x, y1: d.y, x2: pt.x, y2: pt.y })
     }
   }
   const queueWheel = (x: number, y: number, deltaX: number, deltaY: number, modifiers = 0) => {
@@ -688,7 +754,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     w.m = modifiers
     if (!w.timer) {
       w.timer = setTimeout(() => {
-        send({ type: "wheel", x: w.x, y: w.y, deltaX: w.dx, deltaY: w.dy, modifiers: w.m })
+        sendControl({ type: "wheel", x: w.x, y: w.y, deltaX: w.dx, deltaY: w.dy, modifiers: w.m })
         w.dx = 0
         w.dy = 0
         w.timer = 0
@@ -696,19 +762,20 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
   }
   const onWheel = (e: React.WheelEvent) => {
+    if (!followPausedRef.current) return // Agent 模式下画面只读，滚轮不转发
     const { x, y } = mapXY(e as unknown as React.MouseEvent)
     queueWheel(x, y, e.deltaX, e.deltaY, mods(e))
   }
-  const copySelection = () => send({ type: "copy" })
+  const copySelection = () => sendControl({ type: "copy" })
   const pasteFromClipboard = () => {
     const p = navigator.clipboard?.readText?.()
     if (!p) {
-      send({ type: "paste" })
+      sendControl({ type: "paste" })
       return
     }
     p.then(
-      (text) => send(text ? { type: "paste", text } : { type: "paste" }),
-      () => send({ type: "paste" }),
+      (text) => sendControl(text ? { type: "paste", text } : { type: "paste" }),
+      () => sendControl({ type: "paste" }),
     )
   }
   // 组合结束（或非组合的文本插入，如 macOS 长按选音标）后，把 textarea 里攒出的整段
@@ -716,11 +783,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const flushIme = () => {
     const ta = imeRef.current
     if (!ta || !ta.value) return
-    send({ type: "key", sub: "char", text: ta.value })
+    sendControl({ type: "key", sub: "char", text: ta.value })
     ta.value = ""
   }
   const onKey = (e: React.KeyboardEvent) => {
-    pauseFollow() // 用户在页面里敲键 = 接管，暂停自动跟随
+    if (!followPausedRef.current) return // Agent 模式下画面只读，敲键不转发也不接管
     // 输入法组合中：按键属于输入法（key 为 "Process"/keyCode 229），不转发也不
     // preventDefault，否则组合被打断；组合结果统一由 flushIme 发送。
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -737,11 +804,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
     e.preventDefault()
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
-      send({ type: "key", sub: "char", text: e.key })
+      sendControl({ type: "key", sub: "char", text: e.key })
       return
     }
-    send({ type: "key", sub: "down", key: e.key, modifiers: mods(e) })
-    send({ type: "key", sub: "up", key: e.key, modifiers: mods(e) })
+    sendControl({ type: "key", sub: "down", key: e.key, modifiers: mods(e) })
+    sendControl({ type: "key", sub: "up", key: e.key, modifiers: mods(e) })
   }
 
   // flexShrink:0 + whiteSpace:nowrap 兜底：这些按钮是地址栏 flex 行里的子项，
@@ -833,7 +900,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           title={
             followPaused
               ? "手动模式：你正在接管，面板不会被 agent 的标签切换拽走。点此切回 Agent 模式。"
-              : "Agent 模式：面板跟着 agent 正在操作的标签走。点此切到手动模式自己接管（在画面里点击/打字也会自动切过去）。"
+              : "Agent 模式：画面只读，点击/打字不会作用到页面上，agent 操作不会被打断。点此切到手动模式才能接管操作。"
           }
           style={{
             ...toolBtn,
@@ -1183,7 +1250,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           onCompositionEnd={() => {
             composingRef.current = false
             flushIme()
-            pauseFollow() // 组合结束后重新起一个完整的闲置窗口，而不是沿用组合期间续期剩下的零头
           }}
           onInput={() => {
             // 组合中的中间态（isComposing 的 input 事件）不发；只有非组合插入

@@ -1,5 +1,5 @@
 import type { BladeClient } from "@blade-hq/agent-client"
-import { isAgentBrowserToolCall } from "../lib/agent-browser-command"
+import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
@@ -1277,10 +1277,24 @@ export class AgentSocket {
   /** agent 一旦在沙盒里跑 `chrome ...`（操作内置浏览器）就自动把右侧面板切到
    *  「浏览器」标签，让用户围观。与文件预览共用 rightTabActivationId → 谁最后发生
    *  谁占据面板，不再是文件单向碾压。用户手动切走别的标签会关掉 rightPanelAutoJump
-   *  （见 RightPanel.setTab），此后浏览器活动只标未读、不再抢占。 */
+   *  （见 RightPanel.setTab），此后浏览器活动只标未读、不再抢占。
+   *
+   *  `chrome shutdown` 排除在外，不触发跳转也不标未读：这条命令的意图是关闭
+   *  浏览器省资源，把面板重新拽出来、重新连上镜像流（viewers 从 0 变回 >0）
+   *  跟这个意图直接矛盾，会让"关闭"实际不生效。
+   *
+   *  去重标记必须放在 shutdown 判断之后：工具调用参数是流式到达的，前半段
+   *  单看可能刚好是一条完整的纯 `chrome shutdown`（比如后面还要接
+   *  `&& chrome new ...` 但还没流到），如果这时候就标了去重，等参数继续流到
+   *  变成复合命令、不再是纯 shutdown 时，后续每次调用都会被最上面那行 dedupe
+   *  提前拦掉，永远评估不到最新的参数——历史记录一次性加载完整参数、不会有
+   *  这个"中途只看到一半"的问题，于是流式和历史对同一条最终命令算出不同结果，
+   *  违反"流式与历史必须产生相同结果"这条不变量。只有真的要展开面板时才标
+   *  去重，命中 shutdown 分支时不标，让后续参数增量继续重新判断。 */
   private _maybeRevealBrowserPanel(toolCall: { id: string; arguments?: string }) {
     if (this.browserRevealedToolCalls.has(toolCall.id)) return
     if (!isAgentBrowserToolCall(toolCall.arguments)) return
+    if (isAgentBrowserShutdownToolCall(toolCall.arguments)) return
     this.browserRevealedToolCalls.add(toolCall.id)
     const uiStore = useUiStore.getState()
     if (uiStore.rightPanelAutoJump) {

@@ -36,7 +36,16 @@ var CDPBase = envOr("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
 // 发生过，/health 的 lastErr 就是为这类情况准备的）。认证同步是在 browserAuthMu 里
 // 发这些请求的，一旦永久挂住，锁跟着永不释放，launchChrome 和 Shutdown 里的
 // resetBrowserAuthSync 会连同 launchMu / procMu 一起被拖死。
-var cdpHTTP = &http.Client{Timeout: 10 * time.Second}
+//
+// DisableKeepAlives：不留 HTTP 连接池。CDP 端口上的连接数会被 hibernate.go 的
+// cdpClientCount() 当成"有没有外部客户端在用"的信号（见 hibernateTick 注释）；
+// 默认 keep-alive 会让 alive()/listPagesOK() 这类频繁调用在 Chrome 那头留一个
+// 长期 ESTABLISHED 的连接，但它不属于 trackCDPConn 记的 ourCDPConns（那个只认
+// WebSocket 连接），也不是真的"外部客户端"——不关掉的话，只要 browserd 自己
+// 刚好查过一次 CDP，hibernateTick 就会把这个连接误判成账不上的外部访问，整轮
+// 跳过，冻结节流形同虚设。回环连接本身握手代价可以忽略，不担心关掉 keep-alive
+// 的性能影响。
+var cdpHTTP = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 // cdpDialer 同理，给 CDP WebSocket 握手一个比 gorilla 默认值（45s）更贴合本地回环的上限。
 var cdpDialer = &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
@@ -264,6 +273,7 @@ func withBrowser(fn func(*cdp) error) error {
 		return err
 	}
 	defer back.Close()
+	defer trackCDPConn()()
 	return fn(&cdp{ws: back})
 }
 
@@ -506,6 +516,7 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 	chrome = cmd
 	chromePgid = cmd.Process.Pid // Setpgid:true 下，进程组 gid == 组长（本进程）的 pid
 	procMu.Unlock()
+	writeChromePidFile(cmd.Process.Pid) // browserd 自己被重启后仍能找回它，见 Shutdown()
 	// 收尸交给 reapChildren() 统一处理（见该函数注释：只收 Chrome 这一个进程组，
 	// 不影响 ffmpeg 等其它子进程自己的 Cmd.Wait()）。这里只管等端口就绪，
 	// 「chrome == nil」由 reapChildren() 在检测到本进程退出时清空。
@@ -527,20 +538,247 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 	return false, fmt.Errorf("Chrome 调试端口 %s 未就绪", CDPBase)
 }
 
-// Shutdown 回收本进程拉起的 Chrome（整进程组）。附着的外部 Chrome 不动。
-func Shutdown() {
+// chromePidFile 记录当前"自己拉起"的 Chrome 主进程 pid，供 browserd 自身被
+// 重启后（self-heal/手动重启）仍能找回并关掉那个孤儿 Chrome——不然新进程实例
+// 内存里的 chrome 变量是 nil，Shutdown() 无从下手：进程其实还在跑、占着 CPU，
+// 但 ShutdownHandler 会误报"本来就没在运行"。只在 launchChrome() 里写，真正
+// 外部、非 browserd 拉起的 Chrome（生命周期不归 browserd 管，不能碰）天然不会
+// 出现在这个文件里，见 findOrphanedChromePid 注释。
+var chromePidFile = "/tmp/blade-chrome-owned.pid"
+
+func writeChromePidFile(pid int) {
+	_ = os.WriteFile(chromePidFile, []byte(strconv.Itoa(pid)), 0o600)
+}
+
+func clearChromePidFile() {
+	_ = os.Remove(chromePidFile)
+}
+
+// findOrphanedChromePid 读回上一个 browserd 实例落盘的 pid，校验它是不是仍然是
+// 我们认识的那个 Chrome（cmdline 里带我们固定塞的 remote-debugging-port，防止
+// pid 被系统回收复用给别的无关进程）后才返回，否则返回 0。
+//
+// 不因为设了 BLADE_CHROME_CDP 就提前放弃：这个 env 只是让 CDPBase/cdpPort()
+// 指到一个非默认端口，不代表 Chrome 一定是外部生命周期——有的沙盒场景会用它
+// 给 browserd 自己拉起的 Chrome 指定端口，browserd 重启后仍然要能凭 pid 文件
+// 找回并关掉自己拉起的孤儿。chromePidFile 只在 launchChrome() 里写（见该函数
+// 注释），真正外部、非 browserd 拉起的 Chrome 天然不会出现在这个文件里，下面
+// 的 pid+cmdline 校验本身就足够分清"是不是我们拉的"，不需要靠 env 是否设置
+// 这种粗粒度的启发式再加一层，加了反而会在前一种场景下漏关自己的孤儿进程。
+func findOrphanedChromePid() int {
+	b, err := os.ReadFile(chromePidFile)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return 0
+	}
+	want := fmt.Sprintf("--remote-debugging-port=%d", cdpPort())
+	if !strings.Contains(string(cmdline), want) {
+		return 0
+	}
+	return pid
+}
+
+// browserCloseBudget 是"CDP Browser.close 往返 + 等进程真的退出"这一整套优雅
+// 关闭尝试的总预算，超出直接放弃转 SIGKILL——不能让它借用 cdpHTTP（10s）/
+// cdpDialer（10s 握手）/ call()（5s 读）这几个各自独立的超时叠加到 15s+。
+// chrome-cli 的 shutdown_verb 等 /shutdown 响应本身只给了 10s（见
+// chrome-cli/chrome shutdown_verb），CDP 卡死（Chrome 活着但不应答）时如果
+// Shutdown() 自己先把这 10s 耗光，chrome-cli 会先超时收到假的"浏览器服务不可
+// 达"，其实 browserd 还在正常关闭——这个预算必须明显小于那个 10s 才有意义。
+const browserCloseBudget = 4 * time.Second
+
+// Shutdown 关掉当前在管的 Chrome（整进程组），本进程拉起的、或上一个 browserd
+// 实例拉起后自己被重启丢了句柄的孤儿都算；返回是否真的杀了点什么。附着的外部
+// Chrome（BLADE_CHROME_CDP）永远不动。
+//
+// 优先用 CDP 官方的 Browser.close 请求 Chrome 自行退出（有机会正常落盘 profile/
+// cookie），失败或超时才回退到 SIGKILL 硬杀——两个分支（本进程拉起的/孤儿）都是
+// 同一个固定 CDP 端口，orphan 场景一样能收到 Browser.close。
+//
+// 真的杀掉时把 lastLaunch 清零：不清的话，如果这次关闭发生在上次拉起 12 秒内
+// （比如刚拉起来就立刻判断不需要了），ensureChrome() 的冷却防抖会以为"上次
+// 拉起还没起来、正在等"，白等最多 3 秒再报"启动中"，而不是真的重新拉起——
+// 跟 ShutdownHandler 自己承诺的"下次任何操作会自动重新拉起"矛盾。锁顺序跟
+// ensureChrome() 保持一致（先 launchMu 后 procMu）；CDP 往返期间不占 procMu，
+// 只占 launchMu（跟 syncBrowserAuthBestEffort 在 ensureChrome() 里的做法一致），
+// 避免挡住 reapChildren() 收尸。
+//
+// owned 分支一旦决定要杀，立刻在这里把 chrome 清空，不等真正杀掉之后再清：
+// SIGKILL 兜底发出后，reapChildren() 的 Wait4 几乎立刻就能收到这个进程的退出
+// 状态，如果这时候 chrome 还没置空，它会把 chrome.Process.Pid == pid 判定成
+// "这是我们在管的 Chrome 意外退出"，进而把这次主动关闭的 SIGKILL 误判成 OOM
+// killer 干的（wasOOMKilled 只看 Signaled()+SIGKILL，分不清是谁发的），触发
+// 8 秒的 OOM 退避——紧跟着的下一条浏览器命令会被 ensureChrome() 拒绝，报一句
+// 名不副实的"疑似刚因内存不足被杀死"，其实只是正常关闭。提前清空后，
+// reapChildren 收尸时看到的已经是 chrome==nil，不会再触发这条误判。
+func Shutdown() bool {
+	launchMu.Lock()
+	defer launchMu.Unlock()
+
 	procMu.Lock()
-	defer procMu.Unlock()
-	if chrome == nil || chrome.Process == nil {
+	owned := chrome != nil && chrome.Process != nil
+	pid := 0
+	if owned {
+		pid = chrome.Process.Pid
+		chrome = nil
+	}
+	procMu.Unlock()
+	if !owned {
+		pid = findOrphanedChromePid()
+	}
+	if pid == 0 {
+		return false
+	}
+
+	resetBrowserAuthSync()
+	if !closeBrowserGracefully(pid) {
+		killChromeGroup(pid)
+	}
+
+	clearChromePidFile()
+	lastLaunch = time.Time{}
+	return true
+}
+
+// closeBrowserGracefully 通过 CDP 官方的 Browser.close 请求 Chrome 自行退出。
+// 等待期间只用 kill -0（Signal(0)）探活，不调用 wait()/Wait4()——Chrome 主进程的
+// 收尸统一由 reapChildren() 负责（见该函数注释），这里重复 wait 会跟它打架。
+// Browser.close 得到响应前 Chrome 往往已经断开 WS 连接，call() 的错误因此不作数，
+// 只看进程是否真的退出；预算耗尽仍存活则返回 false，调用方回退 SIGKILL 保底。
+//
+// CDP 往返放进 goroutine、用 select 卡一个总预算，而不是直接同步调用 withBrowser：
+// CDP 卡死时 withBrowser 自己可能要等到 cdpHTTP/cdpDialer/call() 各自的超时叠加
+// 起来才返回（最长 15s+），远超 browserCloseBudget，必须能在预算到点时不再等
+// 它、直接转向硬杀（该 goroutine 会在自己的超时后独立收尾，不影响这里提前返回）。
+func closeBrowserGracefully(pid int) bool {
+	deadline := time.Now().Add(browserCloseBudget)
+
+	closeDone := make(chan struct{})
+	go func() {
+		_ = withBrowser(func(conn *cdp) error {
+			_, err := conn.call("Browser.close", nil)
+			return err
+		})
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(time.Until(deadline)):
+		return false
+	}
+
+	for {
+		if !processAlive(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// processAlive 用 kill -0 探活，不消费退出状态（哪个 goroutine 能 wait 这个 pid
+// 见 reapChildren() 注释）。
+func processAlive(pid int) bool {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return process.Signal(syscall.Signal(0)) == nil
+}
+
+// killChromeGroup 硬杀 Chrome 整个进程组，Browser.close 走不通或超时时的兜底。
+// 直接用 -pid 而不是先 syscall.Getpgid(pid) 查出来再杀：这个函数唯一的两个调用
+// 来源（chrome.Process.Pid 和 findOrphanedChromePid()）最终都来自 launchChrome()
+// 里 Setpgid:true 拉起的同一个 Chrome 主进程，pid 本身就是组长、天然等于自己的
+// pgid（见 launchArgs 调用处注释）。如果反过来先查 Getpgid 再杀，一旦传进来的
+// pid 不是组长（比如测试里没设 Setpgid 的假进程，会继承调用方自己的进程组），
+// 就会把 -Getpgid(pid) 解出的那个更大的组一锅端，误杀不相关的进程——曾经真的
+// 因为这样把跑测试的 go test 自己都杀掉过。
+func killChromeGroup(pid int) {
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// ShutdownHandler 主动释放 Chrome 进程（智能体判断当前不再需要浏览器时调用，
+// 不用等 idleReaper 的默认 10 分钟空闲超时）。下次任何请求经 ensureChrome
+// 秒级拉回一个全新的 Chrome——不保留关闭前的标签，跟 idleReaper 自动回收后
+// 再拉起是同一种"空白重开"语义，不做持久化恢复（曾经做过按会话落盘/冷启动
+// 恢复标签的机制，因为智能体误判调用 shutdown 时可能连带丢掉用户还在用的、
+// 但当下没在镜像面板里看的标签数据，权衡后已经去掉，见 git 历史）。
+//
+// 镜像面板有观看端时硬性拒绝，不接受 confirm 绕过：viewers 是后端能直接核实
+// 的信号（不像"用户是不是已经在聊天里同意关闭"那种只有智能体自己知道、后端
+// 没法验证的东西），"正在看的人不会被没商量地打断"应该是一个不留例外的边界，
+// 不是一个"智能体自认为问过用户就能绕开"的软限制。这也顺带解决了另一个问题：
+// 镜像面板开着时，它自己的 /stream 连接（断线会自动重连，重连时 browserd 会
+// ensureChrome）和轮询 /tabs 都会在数秒内让 Chrome 复活，允许 confirm 强关只
+// 会关出一个"表面成功、实际立刻被复活"的假象；卡在这道硬边界之前，就不存在
+// 「先假装成功、再被复活」这种半吊子状态了——要么真关成功（此时必然没有观看
+// 端在拉着它），要么老老实实报错。
+//
+// 存在归属别的会话的标签页时默认拒绝（session 为空则任何已归属标签都算别人
+// 的），可以带 ?confirm=1 强制执行——这是跨会话协调问题，不是"正在看的人被
+// 实时打断"，允许智能体在确认过之后强制推进。
+//
+// 录制中始终拒绝，不受 confirm 影响：直接杀会让 ffmpeg 收不到收尾信号，
+// 录屏文件要么损坏要么丢失，必须先 chrome record stop。
+func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
+	touchBusy()
+	if hasActiveRecording() {
+		writeErr(w, http.StatusConflict, "有录制正在进行，请先 chrome record stop 再关闭浏览器")
 		return
 	}
-	resetBrowserAuthSync()
-	if pgid, err := syscall.Getpgid(chrome.Process.Pid); err == nil {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	} else {
-		_ = chrome.Process.Kill()
+	if n := viewers.Load(); n > 0 {
+		writeErr(w, http.StatusConflict,
+			fmt.Sprintf("镜像面板当前有 %d 个观看端，正在看的人不能被没商量地关掉，"+
+				"拒绝关闭（不接受 confirm 强制）。等对方关闭面板后再试", n))
+		return
 	}
-	chrome = nil
+	// 从这里到真正 Shutdown() 之间跟 NewTab/ClaimTab 互斥，见 shutdownGuardMu
+	// 注释——不然这次检查刚放行，别的会话的新标签就插进来，紧接着被一并关掉。
+	shutdownGuardMu.Lock()
+	defer shutdownGuardMu.Unlock()
+	if r.URL.Query().Get("confirm") != "1" {
+		session := r.URL.Query().Get("session")
+		if otherSessionOwnsTabs(session) {
+			writeErr(w, http.StatusConflict,
+				"有别的会话正在使用这个共享 Chrome（有它的标签页打开），拒绝关闭。"+
+					"确认要关（比如已经跟用户确认过）请带 confirm=1 重试")
+			return
+		}
+	}
+	// 真正杀之前在锁内再查一次 viewers 和录制：Shutdown() 现在优先走 CDP 优雅
+	// 关闭，期间会有真实的网络往返（至多 browserCloseBudget），比之前纯信号
+	// 量级的硬杀多出一个可观的窗口——镜像面板/chrome record start 在这段时间
+	// 内新连上来的观看端、新开始的录制，最上面那两次锁外检查是看不到的
+	// （StreamHandler 的 viewers.Add、RecordStart 的 recActive 登记都不经过
+	// shutdownGuardMu），这里加锁重查就够收窄到几乎无害的量级——RecordStart
+	// 真正登记进 recActive 之前还有 ensureChrome/activateTab/建目录这几步网络
+	// 和文件系统调用垫着，不可能挤进"这次复查"到"下面调用 Shutdown()"之间那
+	// 几条语句的窗口，不需要反过来让 StreamHandler/RecordStart 也去抢这把锁。
+	// wasRunning 取 Shutdown() 自己的返回值，不能用 ownedChromeRunning() 预判——
+	// 后者只认"这个进程实例自己拉起的"，browserd 中途被重启过（self-heal/手动
+	// 重启）时会误判为 false，谎称"本来就没在运行"，其实孤儿 Chrome 还在占 CPU。
+	if hasActiveRecording() {
+		writeErr(w, http.StatusConflict, "有录制正在进行，请先 chrome record stop 再关闭浏览器")
+		return
+	}
+	if n := viewers.Load(); n > 0 {
+		writeErr(w, http.StatusConflict,
+			fmt.Sprintf("镜像面板当前有 %d 个观看端，正在看的人不能被没商量地关掉，"+
+				"拒绝关闭（不接受 confirm 强制）。等对方关闭面板后再试", n))
+		return
+	}
+	wasRunning := Shutdown()
+	writeData(w, map[string]any{"ok": true, "wasRunning": wasRunning})
 }
 
 // ownedChromeRunning 报告是否有「本进程拉起且仍在运行」的 Chrome（空闲回收只回收自己拉的）。
@@ -548,6 +786,17 @@ func ownedChromeRunning() bool {
 	procMu.Lock()
 	defer procMu.Unlock()
 	return chrome != nil && chrome.Process != nil
+}
+
+// chromeMightBeRunning 报告"有没有可能存在一个 Chrome 进程"——本进程拉起的、
+// 或者上一个 browserd 实例拉起后自己被重启丢了句柄的孤儿，都算。跟
+// ownedChromeRunning 不同，这个不依赖 CDP/网络可达性，纯粹查进程/pid 文件，
+// Chrome 卡住答不上 /json 也不影响这里的判断。供 otherSessionOwnsTabs 用：
+// 如果连这一步都是"没有"，压根不存在"别的会话在用共享 Chrome"这回事，不该
+// 被 CDP 查询失败的 fail-closed 逻辑误伤成"拒绝"——那种情况下 Shutdown()
+// 本来就会走到"没什么好关的"这条无害空操作分支。
+func chromeMightBeRunning() bool {
+	return ownedChromeRunning() || findOrphanedChromePid() > 0
 }
 
 // cdpClientCount 数 CDP 端口上的既存 TCP 连接（内核表 /proc/net/tcp 中
@@ -596,24 +845,71 @@ func browserUA() string {
 }
 
 // listPages 返回所有 page 类型的标签页（过滤 service worker / iframe 等其它 target）。
+// 查询失败（连不上/解析失败）跟"真的一个标签都没有"一样返回空列表——大多数
+// 调用方（/tabs 展示、常规操作）不需要区分，Chrome 连不上时展示"空"本来就是
+// 合理的降级。需要区分"没有"和"查不清楚"的场景（比如 ShutdownHandler 判断
+// 有没有别的会话在用）用 listPagesOK。
 func listPages() []target {
+	pages, _ := listPagesOK()
+	return pages
+}
+
+// listPagesOK 同 listPages，但额外报告这次查询本身有没有成功。ok=false 时
+// 调用方不能把它当成"确认没有标签"——尤其是拿它做安全判断的场景（有没有别的
+// 会话在用共享 Chrome），CDP 查询失败时必须能区分出来走保守路径，不然一次
+// 网络抖动/CDP 响应短暂卡住就能悄悄绕过跨会话保护。
+func listPagesOK() (pages []target, ok bool) {
 	resp, err := cdpHTTP.Get(CDPBase + "/json")
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, false
+	}
 	var ts []target
 	if json.Unmarshal(b, &ts) != nil {
-		return nil
+		return nil, false
 	}
-	pages := ts[:0]
+	out := ts[:0]
 	for _, t := range ts {
 		if t.Type == "page" {
-			pages = append(pages, t)
+			out = append(out, t)
 		}
 	}
-	return pages
+	return out, true
+}
+
+// shutdownGuardQueryBudget 是 otherSessionOwnsTabs 挂在 chrome shutdown 请求路径
+// 上那次 CDP 查询的预算，明显小于 cdpHTTP 全局的 10s。CDP 卡死（Chrome 活着但
+// /json 不回包）时，这次查询如果借用全局的 10s 超时，chrome-cli 的
+// shutdown_verb 只给 /shutdown 响应等 10s（见 chrome-cli/chrome）——查询本身就
+// 把预算耗光的话，agent 会先超时收到一句笼统的"浏览器服务不可达"，永远看不到
+// ShutdownHandler 真正想给的、更有用的"有别的会话在用、带 --confirm 重试"这条
+// 拒绝理由。跟 closeBrowserGracefully 同样的做法：查询放进 goroutine，用 select
+// 卡住等待，预算到点直接按查询失败处理（fail-closed，语义不变）。
+const shutdownGuardQueryBudget = 4 * time.Second
+
+// listPagesOKBounded 同 listPagesOK，但用 budget 卡住等待上限；超时按查询失败
+// （ok=false）处理，调用方据此走保守路径。那个内部 goroutine 会在自己触发的
+// cdpHTTP 超时后独立收尾，不影响这里提前返回。
+func listPagesOKBounded(budget time.Duration) (pages []target, ok bool) {
+	type result struct {
+		pages []target
+		ok    bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		p, k := listPagesOK()
+		done <- result{p, k}
+	}()
+	select {
+	case r := <-done:
+		return r.pages, r.ok
+	case <-time.After(budget):
+		return nil, false
+	}
 }
 
 // targetExists 报告给定 target id 当前是否仍是一个可连的 page（用于优雅处理
@@ -806,6 +1102,7 @@ func withTab(id string, fn func(*cdp) error) error {
 		return err
 	}
 	defer back.Close()
+	defer trackCDPConn()()
 	return fn(&cdp{ws: back})
 }
 

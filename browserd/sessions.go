@@ -26,6 +26,58 @@ var ownersFile = envOr("BROWSERD_TAB_SESSIONS_FILE", "/tmp/blade-browserd-tab-se
 
 var tabOwners = loadOwners()
 
+// shutdownGuardMu 序列化"新建/认领标签"和"主动 shutdown 的检查+执行"这两类
+// 操作，防一个 TOCTOU 竞态：ShutdownHandler 查过一遍 otherSessionOwnsTabs()
+// 确认没有别的会话拥有标签、准备放行，但在这之后、真正调用 Shutdown() 杀掉
+// Chrome 之前，另一个会话的 NewTab/ClaimTab 请求插了进来——它们跟这次检查不
+// 共享任何锁，创建/认领的标签这次检查根本看不见。不堵住这个窗口，一次没带
+// --confirm 的 shutdown 就可能干掉别的会话刚创建、这个检查本该拦住的标签。
+// NewTab/ClaimTab 拿锁覆盖从"可能创建/认领新标签"到"标签在 tabOwners 里落地"
+// 的全过程，不能只锁最后的 claim() 调用——否则标签已经在 Chrome 里创建/存在，
+// 只是还没来得及登记，Shutdown() 依然可能先把它杀了，registration 变成给一个
+// 已经不存在的标签认领，问题没被真正堵住。
+var shutdownGuardMu sync.Mutex
+
+// creationLease：chrome-cli 的 `chrome new` 直接用自己的 Playwright 连接
+// ctx.new_page() 建页面，不经过 browserd 的 POST /tabs——这个创建动作完全在
+// shutdownGuardMu 覆盖范围之外，等 claim_tab（POST /tabs/{id}/claim）把它
+// 拿进锁里时，页面早就已经存在了。这段"页面已经在 Chrome 里、还没轮到
+// claim_tab"的窗口，用一个租约（跟 hibernate.go 的 busyUntilMs 同一个思路：
+// 自然过期而不是"开始/结束"两次调用配对，chrome-cli 半路崩了也不会永久卡死）
+// 让 otherSessionOwnsTabs 知道"这个会话正在建标签，先当成有冲突处理"。
+var (
+	creationLeaseMu    sync.Mutex
+	creationLeaseUntil = map[string]int64{} // session -> 租约到期的 UnixMilli
+)
+
+// markCreationLease 供 /tabs/creation-lease 调用：session 即将创建一个标签，
+// 在租约到期前，otherSessionOwnsTabs 对"别的会话"会保守地当成"有"处理。
+func markCreationLease(session string, untilMs int64) {
+	if session == "" {
+		return
+	}
+	creationLeaseMu.Lock()
+	creationLeaseUntil[session] = untilMs
+	creationLeaseMu.Unlock()
+}
+
+// otherSessionHasPendingCreation 报告是否存在"别的会话"仍在租约期内的建标签
+// 意图。自己会话的租约不算——不会拦住自己紧接着的 shutdown。
+func otherSessionHasPendingCreation(session string, now time.Time) bool {
+	creationLeaseMu.Lock()
+	defer creationLeaseMu.Unlock()
+	nowMs := now.UnixMilli()
+	for s, until := range creationLeaseUntil {
+		if s == session {
+			continue
+		}
+		if nowMs < until {
+			return true
+		}
+	}
+	return false
+}
+
 type ownerRegistry struct {
 	mu     sync.Mutex
 	owners map[string]string // targetID -> sessionID
@@ -36,6 +88,17 @@ func loadOwners() *ownerRegistry {
 	r := &ownerRegistry{owners: map[string]string{}, used: map[string]int64{}}
 	if b, err := os.ReadFile(ownersFile); err == nil {
 		_ = json.Unmarshal(b, &r.owners)
+	}
+	// used 只在内存里记账，不落盘（见字段注释），browserd 重启（self-heal/手动
+	// 重启）后从磁盘恢复的 owners 天然缺一份 used：如果留成零值，
+	// shouldHibernate 的 lastUsed==0 分支会把这些标签当成"刚建、还没用过"永久
+	// 豁免冻结——Chrome 若是孤儿继续存活（见 findOrphanedChromePid），这些标签
+	// 可能早就该冻结了，却因为这次重启白白免疫到天荒地老。用"重启这一刻"当
+	// 起点补一份 used，让它们正常进入按闲置时长倒计时——跟真实最后使用时刻比
+	// 会晚一点（最多晚一个 hibernateIdleTimeout），但好过永久豁免。
+	now := time.Now().UnixMilli()
+	for tabID := range r.owners {
+		r.used[tabID] = now
 	}
 	return r
 }
@@ -109,8 +172,13 @@ func (r *ownerRegistry) prune(live map[string]bool) {
 }
 
 // livePages 返回存活 page 列表并顺带 prune 归属表（所有会话视图的统一入口）。
+// 查询本身失败时不 prune——失败返回的空列表不代表"真的没有标签了"，按它清空
+// 归属表会把一次 CDP 抖动放大成全体会话的标签归属记录被误删。
 func livePages() []target {
-	pages := listPages()
+	pages, ok := listPagesOK()
+	if !ok {
+		return pages
+	}
 	live := make(map[string]bool, len(pages))
 	for _, p := range pages {
 		live[p.ID] = true
@@ -132,6 +200,60 @@ func sessionPages(session string) []target {
 		}
 	}
 	return out
+}
+
+// otherSessionOwnsTabs 报告当前存活标签页里是否存在归属"别的会话"的。
+// 供 ShutdownHandler 判断"关闭这个共享 Chrome 会不会波及别的会话"。
+//
+// 查不清楚（CDP 查询失败）时保守地当成"有"处理，不能当成"没有"——不然一次
+// 网络抖动/CDP 响应短暂卡住，就能悄悄绕过跨会话保护，把可能还在用的共享
+// Chrome 直接关掉。ShutdownHandler 就是这个函数唯一的消费方，其它场景（/tabs
+// 展示等）用 livePages()/listPages() 本来就是失败即空、合理降级，不用这个。
+//
+// 但 fail closed 只在"Chrome 可能真的在跑、只是这次查不清楚"时才有意义——
+// Chrome 已经不在跑了（idle 回收后、崩溃后、或 browserd 刚起还没人碰过浏览器）
+// 时 /json 同样连不上，若不加区分，一次普通的 `chrome shutdown`（不带
+// --confirm）会被误判成"别的会话在用"而拒绝，跟它自己承诺的"Chrome 没在跑
+// 就是无害空操作"矛盾。chromeMightBeRunning() 不依赖网络，先排除"压根没有
+// Chrome"这种不可能有冲突的情况。
+func otherSessionOwnsTabs(session string) bool {
+	if !chromeMightBeRunning() {
+		return false
+	}
+	// 别的会话正在租约期内建标签（chrome-cli 的 chrome new 在 ctx.new_page()
+	// 之前占的位置，见 creationLease 注释）：那个页面可能已经在 Chrome 里存在了，
+	// 只是还没轮到 claim_tab 把它登记进 tabOwners，下面基于 pages/tabOwners 的
+	// 检查看不见它，必须单独查这个信号。
+	if otherSessionHasPendingCreation(session, time.Now()) {
+		return true
+	}
+	// 用有预算上限的查询，不直接借 listPagesOK 的全局 10s 超时：这次查询挂在
+	// chrome shutdown 的请求路径上，见 shutdownGuardQueryBudget 注释。
+	pages, ok := listPagesOKBounded(shutdownGuardQueryBudget)
+	if !ok {
+		return true
+	}
+	live := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		live[p.ID] = true
+	}
+	tabOwners.prune(live)
+	return tabsOwnedByOtherSession(pages, tabOwners, session)
+}
+
+// tabsOwnedByOtherSession 是 otherSessionOwnsTabs 去掉了 CDP 依赖的纯逻辑版本
+// （单测直接灌 pages，不需要真的连 Chrome）。无主标签（如 browserd 自带的导航
+// 主页，本来就不归属任何会话）不算别人的——不然每次都会因为那个常驻的主页
+// 标签而误判，谁都关不掉。session 为空（未声明会话的调用）视为任何已归属的
+// 标签都算别人的，从严处理。
+func tabsOwnedByOtherSession(pages []target, owners *ownerRegistry, session string) bool {
+	for _, p := range pages {
+		owner := owners.ownerOf(p.ID)
+		if owner != "" && owner != session {
+			return true
+		}
+	}
+	return false
 }
 
 // enforceTabCaps 在新建/收养一个 tab 前腾位置：

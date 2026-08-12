@@ -568,6 +568,7 @@ func (r *recorder) streamFrom(tid string) {
 		return
 	}
 	defer conn.Close()
+	defer trackCDPConn()() // 录屏占着的这条长连接不能被冻结节流算成"外部客户端在用"
 	cdpConn := &cdp{ws: conn}
 	cdpConn.send("Page.enable", nil)
 	// 虚拟光标与点击涟漪：让观看录屏的人看出每次点击落在页面的哪个位置。

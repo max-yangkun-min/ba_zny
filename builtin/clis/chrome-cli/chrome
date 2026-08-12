@@ -83,8 +83,17 @@ DEVICES = {
 VERBS = {
     "goto", "reload", "url", "title", "click", "fill", "type", "select", "press", "text",
     "attr", "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
-    "record", "upload", "download", "hover", "back", "forward",
+    "record", "shutdown", "upload", "download", "hover", "back", "forward",
 }
+#: pick() 解析出目标页面后，除了这几个真正只读、不改变页面/浏览器状态的动词
+#: （标题/正文/属性/HTML 是纯读取，wait 是被动等待不主动操作页面，screenshot/
+#: shot/pdf 是渲染快照不派发输入事件），其余任何会经 pick() 落地到具体页面的
+#: 动词都默认按"会改状态"处理、统一挡 require_no_human_control——不再要求
+#: execute_verb 里每个动词分支自己记得调一次。这是刻意反过来的默认值：新增动词
+#: 忘了加保护 = 静默漏防护（这次真实踩过，upload/download/hover/back/forward
+#: 加进来时就漏了，review 抓到才补上），而"只读动词被误挡"是当场报错、显式暴露
+#: 的失败，加进这个集合就好，不会静默埋下问题。
+READ_ONLY_PICK_VERBS = {"url", "title", "text", "attr", "html", "wait", "screenshot", "shot", "pdf"}
 BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
 #: 这些动词重复执行是安全的（幂等，或"重复一次"顶多产生无害的副作用，比如多一个
 #: 空标签页）——daemon 因为瞬时故障（连不上、命令执行到一半断连、触发 Page 层面的
@@ -99,7 +108,7 @@ BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
 #: 交给 agent 自己判断要不要重试（见 daemon_request_with_retry）。
 IDEMPOTENT_VERBS = {
     "goto", "reload", "url", "title", "text", "attr", "html",
-    "wait", "screenshot", "shot", "pdf", "tabs", "new", "fill",
+    "wait", "screenshot", "shot", "pdf", "tabs", "new", "fill", "shutdown",
 }
 #: select 不算幂等：它会触发页面的 input/change 处理器，如果处理器本身有副作用
 #: （筛选/排序/提交表单等），daemon 连接在请求已发出后断开重连时盲目重试，
@@ -147,6 +156,16 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
   chrome record status             看当前是否在录
   chrome tabs                      列出标签页（序号 / 标题 / url，只含本会话的）
   chrome close                     关闭标签页
+  chrome shutdown [--confirm]      确认这一段浏览器任务做完、不再需要时主动关闭 Chrome
+                                    释放 CPU/内存（默认 10 分钟无人用才会自动回收，不想
+                                    等就用它）。镜像面板有观看端时**始终拒绝，不接受
+                                    --confirm**——正在看的人不能被没商量地关掉，这是硬
+                                    边界，不是可以自己判断绕过的软限制。有别的会话正
+                                    用着这个共享 Chrome 的标签时也会先拒绝，这种情况
+                                    跟用户确认过、确实要关了可以加 --confirm 重试。下次
+                                    任何操作会自动重新拉起，只是要重新加载页面。有
+                                    录制在进行时始终拒绝（不受 --confirm
+                                    影响），提示先 chrome record stop
   chrome url | title               当前地址 / 标题
 
   会话隔离: Chrome 按用户共享（登录态互通），标签页按会话分组——本 CLI 只看、
@@ -438,6 +457,112 @@ def browserd_watching() -> bool:
         return False
 
 
+def human_active_on(target_id: str | None) -> bool:
+    """指定标签页最近几秒内是否有人在镜像面板上手动操作它（browserd 按标签统计，
+    见 browserd/human_control.go）。按标签而非按会话查——同会话下人操作别的标签
+    不该影响这个标签的判定。browserd 不可达时返回 False（保可用，查不到状态不能
+    把智能体锁死）。"""
+    if not target_id:
+        return False
+    for t in browserd_tabs() or []:
+        if t.get("id") == target_id:
+            return bool(t.get("humanActive"))
+    return False
+
+
+def touch_tab_id(tab_id: str | None, busy_ms: int | None = None) -> None:
+    """标记指定标签"刚被用过"（冻结了顺带唤醒），不像 activate_tab_id 那样把它
+    前置到镜像面板——click/fill/type/press/eval 这些不该在人没操作时把面板的
+    跟随焦点跳过去，见 browserd/hibernate.go 顶部注释。
+
+    busy_ms：给这个标签续一个冻结豁免租约（见 browserd markBusyUntil 注释），
+    供 `chrome wait` 这类可能超过闲置阈值的长阻塞操作用——那类等待不落地
+    activate_page，光靠这次 touch 本身刷新的"最近使用"撑不过整个等待时长。
+    """
+    if not tab_id:
+        return
+    import urllib.request
+
+    query = _session_query()
+    if busy_ms:
+        query = f"{query}&busy_ms={busy_ms}" if query else f"?busy_ms={busy_ms}"
+    try:
+        req = urllib.request.Request(f"{BROWSERD}/tabs/{tab_id}/touch{query}", method="POST")
+        urllib.request.urlopen(req, timeout=2).close()
+    except OSError:
+        pass
+
+
+def mark_cdp_client_lease() -> None:
+    """daemon 进程每处理一条命令都调一次：声明自己持有的那条 Playwright CDP
+    连接是被追踪的，不该被 browserd 的 hibernateTick 误判成"账不上的外部客户端"
+    （那样会让 2 分钟闲置冻结在正常 agent 使用场景下形同虚设，见
+    browserd/hibernate.go 的 cdpClientLeaseTTL 注释）。失败静默忽略——最坏情况
+    只是这一轮冻结节流的判断稍微保守一点，不是安全相关的租约，不需要像
+    mark_creation_lease 那样失败就报错。
+    """
+    if not SESSION_ID:
+        return
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{BROWSERD}/cdp-clients/lease{_session_query()}", method="POST"
+        )
+        urllib.request.urlopen(req, timeout=2).close()
+    except OSError:
+        pass
+
+
+def mark_creation_lease() -> None:
+    """`chrome new` 用自己的 Playwright 连接直接 ctx.new_page() 建页面，不经过
+    browserd 已加锁的 POST /tabs——页面在 Chrome 里已经存在、但还没轮到后面的
+    claim_tab 登记这段窗口，之前没有任何东西挡着一次没带 --confirm 的
+    chrome shutdown 把它连带杀掉（并发多会话时才会踩到）。在 ctx.new_page()
+    之前调用这个端点占一个位置，见 browserd/sessions.go 的 creationLease 注释。
+
+    这个端点跟 ShutdownHandler 共用 shutdownGuardMu：如果正好有另一个会话的
+    chrome shutdown 卡在优雅关闭那段 CDP 往返里（最多 browserCloseBudget=4s，
+    见 browserd/browser.go），这次登记请求会跟着在锁上等到那么久。超时时间必须
+    明显盖过这个 4s，不然请求会在锁还没轮到自己之前就先撤退——而且撤退后不能
+    像 touch_tab_id 那样静默放过继续往下走：这个端点存在的唯一意义就是在这种
+    并发窗口里占位，注册不上却继续 ctx.new_page()，等于让新建的标签毫无保护地
+    暴露在正在进行的 shutdown 面前，跟完全没调用这个函数没有区别。注册不上就让
+    chrome new 直接报错，不要悄悄地假装安全。
+    """
+    if not SESSION_ID:
+        return
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{BROWSERD}/tabs/creation-lease{_session_query()}", method="POST"
+        )
+        urllib.request.urlopen(req, timeout=6).close()
+    except OSError as e:
+        raise ChromeError(f"占位新建标签失败，浏览器服务可能正忙或不可达: {e}") from e
+
+
+def require_no_human_control(page) -> None:
+    """会改变页面状态的动词执行前调用：这个标签页如果最近有人在手动操作，拒绝
+    执行并明确告诉智能体原因，而不是悄悄和人的操作打架。
+
+    顺带标记这个标签"刚被用过"：browserd 有个两分钟无操作就冻结标签节流 CPU
+    的机制（见 hibernate.go），但它原本只在 goto/reload（走 activate_page）时
+    刷新"最近使用"——click/fill/type/press/eval 不落地那条路径，如果不在这里
+    补一下，智能体正在这些标签上操作时反而会被判定成闲置、中途被冻结。这个
+    检查点恰好覆盖全部 8 个会改变页面状态的动词，是统一补齐的最佳位置。
+    """
+    info = getattr(page, "_blade_tinfo", None)
+    target_id = info[0] if info else None
+    if human_active_on(target_id):
+        raise ChromeError(
+            "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
+            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+        )
+    touch_tab_id(target_id)
+
+
 def _record_request(path: str, payload: dict | None, method: str):
     """请求 browserd 的 /record/* 并返回 data 字段。
 
@@ -502,6 +627,39 @@ def record_verb(pos: list[str]) -> None:
             print("当前没有在录屏")
     else:
         raise ChromeError("record 用法: chrome record start [文件] | stop | status")
+
+
+def shutdown_verb(flags: dict) -> None:
+    """chrome shutdown —— 主动释放共享 Chrome 的薄封装。不需要 CDP 连接，不占
+    playwright daemon（跟 record_verb 一样）。
+
+    --confirm 只对"有别的会话在用"这一种情况有效：跟用户确认过、明确要强关
+    了才加。**镜像面板有人在看的时候，browserd 会始终拒绝，--confirm 对这
+    种情况完全无效**——这是硬边界，不是可以自己判断绕过的软限制，报错信息
+    里说"拒绝关闭"就照做，不要重试。
+    """
+    import urllib.error
+    import urllib.request
+
+    query = _session_query()
+    if flags.get("confirm"):
+        query = f"{query}&confirm=1" if query else "?confirm=1"
+    req = urllib.request.Request(f"{BROWSERD}/shutdown{query}", data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = (json.load(r) or {}).get("data") or {}
+    except urllib.error.HTTPError as e:
+        try:
+            msg = (json.load(e) or {}).get("error", {}).get("message") or e.reason
+        except ValueError:
+            msg = e.reason
+        raise ChromeError(str(msg)) from e
+    except OSError as e:
+        raise ChromeError(f"浏览器服务不可达: {e}") from e
+    if data.get("wasRunning"):
+        print("已关闭 Chrome，释放 CPU/内存。下次任何操作会自动重新拉起，只是要重新加载页面")
+    else:
+        print("Chrome 本来就没在运行，无需关闭")
 
 
 def claim_tab(target_id: str | None) -> bool:
@@ -991,6 +1149,10 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             渲染后台标签，录的就是前台那个（见 browserd/record.go）。"""
             if p is not None and browserd_watching():
                 activate_tab_id(tid_of(p))
+            # 统一在这一个出口挡人工接管检查，见 READ_ONLY_PICK_VERBS 注释——
+            # 不再要求每个动词分支自己记得调 require_no_human_control。
+            if p is not None and verb not in READ_ONLY_PICK_VERBS:
+                require_no_human_control(p)
             return p
 
         if flags.get("tab") is not None:
@@ -1444,10 +1606,17 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         else:
             log(p.evaluate(f"() => ({DEEP_HTML_JS})(document.documentElement)"))
     elif verb == "eval":
-        r = pick().evaluate(pos[0])
+        p = pick()
+        r = p.evaluate(pos[0])
         log("undefined" if r is None else r)
     elif verb == "wait":
         p = pick()
+        # 长阻塞等待可能超过 browserd 两分钟闲置冻结的阈值（比如 --for-text 轮询
+        # 后端慢任务，超时设到几分钟），而这几个 wait_for_* 都不落地
+        # activate_page、不会刷新"最近使用"。给这个标签续一个覆盖整个等待时长
+        # 的冻结豁免租约，缓冲量给足（+30s），避免临界超时时租约刚好先到期。
+        info = getattr(p, "_blade_tinfo", None)
+        touch_tab_id(info[0] if info else None, busy_ms=timeout_ms + 30_000)
         if flags.get("networkidle"):
             p.wait_for_load_state("networkidle", timeout=timeout_ms)
         elif flags.get("for-url"):
@@ -1493,6 +1662,7 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         # 找不到当前 tab。改成依次尝试认领每个候选，谁认领成功就是谁；仍然不对
         # 新页开 per-page CDP——与 check_outcome 同一套零挂起策略。
         before = all_tab_ids()
+        mark_creation_lease()  # 占位：见 mark_creation_lease 注释
         np = ctx.new_page()
         new_id = None
         tried: set[str] = set()
@@ -1606,7 +1776,8 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         if now == before_url:
             log("↳ 地址没变，可能已经到头了（没有可回退/前进的历史）")
     elif verb == "close":
-        pick().close()
+        p = pick()  # 人可能正盯着这个标签，不能被智能体悄悄关掉——pick() 内部统一挡
+        p.close()
         log("ok")
 
 
@@ -1665,6 +1836,7 @@ class Session:
         timeout_ms = int(num(flags.get("timeout"), 15000))
         cdp = str(flags.get("cdp") or CDP_DEFAULT)
         browser = self.browser_for(cdp)
+        mark_cdp_client_lease()  # 续约：这条 daemon 复用的 CDP 连接仍在被正常追踪
         try:
             execute_verb(browser, verb, flags, pos, timeout_ms)
         except ChromeError:
@@ -1942,6 +2114,14 @@ def main() -> None:
     if verb == "record":
         try:
             record_verb(pos)
+        except ChromeError as e:
+            die(str(e))
+        return
+
+    # 关闭 Chrome 同理：不需要 CDP 连接（连接对象马上就要没了）
+    if verb == "shutdown":
+        try:
+            shutdown_verb(flags)
         except ChromeError as e:
             die(str(e))
         return

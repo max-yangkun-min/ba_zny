@@ -129,9 +129,12 @@ func main() {
 	mux.HandleFunc("GET /health", Health)
 	mux.HandleFunc("GET /tabs", Tabs)
 	mux.HandleFunc("POST /tabs", NewTab)
+	mux.HandleFunc("POST /tabs/creation-lease", TabCreationLease)
+	mux.HandleFunc("POST /cdp-clients/lease", CDPClientLease)
 	mux.HandleFunc("DELETE /tabs/{id}", CloseTab)
 	mux.HandleFunc("POST /tabs/{id}/claim", ClaimTab)
 	mux.HandleFunc("POST /tabs/{id}/activate", TabActivate)
+	mux.HandleFunc("POST /tabs/{id}/touch", TabTouch)
 	mux.HandleFunc("POST /tabs/{id}/reload", TabReload)
 	mux.HandleFunc("POST /tabs/{id}/back", TabBack)
 	mux.HandleFunc("POST /tabs/{id}/forward", TabForward)
@@ -142,11 +145,13 @@ func main() {
 	mux.HandleFunc("POST /record/start", RecordStart)
 	mux.HandleFunc("POST /record/stop", RecordStop)
 	mux.HandleFunc("GET /record", RecordStatus)
+	mux.HandleFunc("POST /shutdown", ShutdownHandler)
 	mux.HandleFunc("/cdp/", DevToolsProxy)
 
 	cleanRecordTmp() // 上次被杀时留下的录屏中间文件，没人会再用
 
 	go idleReaper()
+	go hibernateIdleTabs()
 	go recordShutdownHook()
 
 	log.Printf("blade-browserd 监听 %s（CDP: %s）", addr, CDPBase)

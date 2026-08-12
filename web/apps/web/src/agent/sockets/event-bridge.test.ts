@@ -11,6 +11,7 @@ import {
   useChatStore,
 } from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
+import { useUiStore } from "../stores/ui-store"
 import { AgentSocket } from "./event-bridge"
 
 describe("App Dev preview routing", () => {
@@ -657,5 +658,137 @@ describe("流式与历史加载渲染等价", () => {
     expect(snapshotMessageListRenderPlan(streamingPlan)).toEqual(
       snapshotMessageListRenderPlan(historyPlan),
     )
+  })
+})
+
+describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
+  it("chrome shutdown 不触发面板跳转，其它 chrome 命令照常跳转", () => {
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+
+    const shutdownTurn: TurnProjection = {
+      id: "turn-shutdown",
+      sequence: 1,
+      turn_id: "turn-shutdown",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-shutdown",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"chrome shutdown --confirm"}',
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects("session-shutdown-panel", shutdownTurn)
+
+    // 正准备关浏览器，面板不该被这条命令自己重新拽出来——不然镜像流一连上
+    // viewers 又变回 >0，关闭这个动作实际就没生效（这正是触发这次改动的 bug）。
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+
+    const openTurn: TurnProjection = {
+      ...shutdownTurn,
+      id: "turn-open",
+      turn_id: "turn-open",
+      tool_calls: [
+        {
+          id: "call-open",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"chrome open http://localhost:3000"}',
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects("session-shutdown-panel", openTurn)
+
+    // 对照组：普通浏览器操作还是要正常跳转过去，不能被这次改动误伤。
+    expect(useUiStore.getState().activeRightTab).toBe("browser")
+  })
+
+  // 复合命令：shutdown 之外还带着别的浏览器动作时，不能把整条命令当纯 shutdown
+  // 抑制掉面板跳转——后半段的 `chrome new` 才是这次工具调用真正要看的东西。
+  it("shutdown 之外还有别的浏览器动作的复合命令照常跳转", () => {
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+
+    const compositeTurn: TurnProjection = {
+      id: "turn-composite",
+      sequence: 1,
+      turn_id: "turn-composite",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-composite",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"chrome shutdown && chrome new http://localhost:3000"}',
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects("session-composite-panel", compositeTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("browser")
+  })
+
+  // 复现了 Codex review 抓到的真实 bug：工具调用参数是流式到达的，前半段单看
+  // 可能刚好是一条完整的纯 chrome shutdown（比如后面还要接 && chrome new ...
+  // 但还没流到）。旧实现在命中 shutdown 分支之前就先标了去重，等参数继续流到
+  // 变成复合命令时，后续调用会被去重提前拦掉，永远评估不到最新参数——同一条
+  // 最终命令，历史一次性加载（上面那个用例）会跳转，流式却不会，违反"流式与
+  // 历史必须产生相同结果"这条不变量。
+  it("流式参数从纯 shutdown 增量变成复合命令时也要跳转（不能被过早的去重拦住）", () => {
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+
+    const makeTurn = (args: string): TurnProjection => ({
+      id: "turn-streaming-composite",
+      sequence: 1,
+      turn_id: "turn-streaming-composite",
+      loop_id: "root",
+      role: "assistant",
+      status: "streaming",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-streaming-composite",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: args,
+          status: "streaming",
+        },
+      ],
+    })
+
+    // 第一次到达的增量参数恰好是一条完整、可解析的纯 shutdown：不该跳转，这一步是对的。
+    agentSocket._applyProjectionSideEffects(
+      "session-streaming-composite",
+      makeTurn('{"command":"chrome shutdown"}'),
+    )
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+
+    // 参数继续流入，变成复合命令：这次必须跳转，不能因为上一步的判断被去重拦住。
+    agentSocket._applyProjectionSideEffects(
+      "session-streaming-composite",
+      makeTurn('{"command":"chrome shutdown && chrome new http://localhost:3000"}'),
+    )
+    expect(useUiStore.getState().activeRightTab).toBe("browser")
   })
 })
