@@ -83,9 +83,9 @@ echo "==> uv sync"
 uv sync
 
 # ── CLI 构建（如果存在） ──
-if [ -d cli ]; then
+if [ -d builtin/clis/blade-cli ]; then
   echo "==> build CLI"
-  make -C cli build-all
+  make -C builtin/clis/blade-cli build-all
 fi
 
 # ── 前端依赖 + 构建 workspace 包 ──

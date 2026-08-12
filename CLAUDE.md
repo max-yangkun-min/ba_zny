@@ -130,7 +130,7 @@ uv run python scripts/check_test_shards.py
 把源码 bind mount 进已部署的容器来调试（而不是跑本地 dev server）时，有三件事和直觉不符——「改完重启没变化」基本都是踩了这几条：
 
 - **前端改完必须先 `cd web && pnpm build` 再重启容器。** 容器只服务 `web/apps/web/dist` 构建产物，挂载源码不会触发构建。这是最常见的原因。
-- **`cli/` 改完必须为容器的 Linux 架构重新构建 `cli/dist/blade`，并把 `cli/dist` 一起挂载，然后重建容器。** 只挂载 `core/host/server/web` 不会更新镜像里的 CLI；只重启或重建沙盒仍会注入旧二进制。
+- **`builtin/clis/blade-cli/` 改完必须为容器的 Linux 架构重新构建 `builtin/clis/blade-cli/dist/blade`，并把这个 `dist` 一起挂载，然后重建容器。** 只挂载 `core/host/server/web` 不会更新镜像里的 CLI；只重启或重建沙盒仍会注入旧二进制。
 - **后端 Python 挂载后直接跑源码 `.py`**，覆盖正式镜像里编译好的 `.so`，所以以本地源码为准；重启容器即可生效。
 
 重跑部署脚本发版会替换掉调试挂载，需要重新应用。具体的 compose 文件、脚本名和路径取决于那台机器怎么部署的，看部署目录里的 `docker-compose.dev.yaml` 和配套脚本。

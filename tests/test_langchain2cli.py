@@ -10,7 +10,7 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).parents[1]
-CLI = REPO_ROOT / "builtin" / "cli" / "langchain2cli.py"
+CLI = REPO_ROOT / "builtin" / "clis" / "langchain2cli" / "langchain2cli.py"
 
 
 def _write_tools(tmp_path: Path, source: str) -> Path:

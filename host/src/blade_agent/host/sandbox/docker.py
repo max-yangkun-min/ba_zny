@@ -878,10 +878,12 @@ class DockerSandboxProvider(
 
     def _resolve_builtin_cli_asset(self, filename: str) -> Path:
         for parent in Path(__file__).resolve().parents:
-            candidate = parent / "builtin" / "cli" / filename
+            candidate = parent / "builtin" / "clis" / "langchain2cli" / filename
             if candidate.is_file():
                 return candidate
-        raise SandboxCreateError(f"内置 CLI 资产不存在: builtin/cli/{filename}")
+        raise SandboxCreateError(
+            f"内置 CLI 资产不存在: builtin/clis/langchain2cli/{filename}"
+        )
 
     def _resolve_blade_cli_binary(self) -> Path | None:
         default_path = resolve_blade_cli_binary()

@@ -11,7 +11,7 @@ APP_DEV_PAGE = Path("web/apps/web/src/components/studio/app-dev/AppDevPage.tsx")
 WORKSPACE_IMPORT_DIALOG = Path(
     "web/apps/web/src/components/studio/app-dev/WorkspaceImportDialog.tsx"
 )
-CLI_COMMANDS = Path("cli/internal/cmd")
+CLI_COMMANDS = Path("builtin/clis/blade-cli/internal/cmd")
 SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
 
 

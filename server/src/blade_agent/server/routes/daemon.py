@@ -149,7 +149,7 @@ def delete_instance(
 # --------------- 下载 ---------------
 
 def _cli_dist_dir() -> Path:
-    return Path(__file__).resolve().parents[5] / "cli" / "dist"
+    return Path(__file__).resolve().parents[5] / "builtin" / "clis" / "blade-cli" / "dist"
 
 
 _PLATFORM_MAP = {
@@ -175,7 +175,8 @@ def download_daemon_binary(platform: str) -> FileResponse:
     if not bin_path.is_file():
         raise HTTPException(
             404,
-            f"binary not built for {platform}, run: cd cli && make build-daemon",
+            f"binary not built for {platform}, "
+            f"run: cd builtin/clis/blade-cli && make build-daemon",
         )
     return FileResponse(
         bin_path,

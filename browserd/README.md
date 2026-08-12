@@ -14,7 +14,7 @@
 make build-all     # CGO_ENABLED=0 Linux 静态二进制 → dist/blade-browserd
 ```
 
-与 `cli/dist/blade` 同机制：产物进后端镜像，沙盒创建时由后端注入并启动。
+与 `builtin/clis/blade-cli/dist/blade` 同机制：产物进后端镜像，沙盒创建时由后端注入并启动。
 不占沙盒端口池、不映射宿主端口——仅容器网络内可达，鉴权由后端代理负责。
 
 ## 配置（环境变量，均有默认值）

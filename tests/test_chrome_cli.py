@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import py_compile
+import re
 import subprocess
 import sys
 import tarfile
@@ -302,3 +303,95 @@ def test_chrome_cli_select_snapshots_tabs_for_new_tab_detection() -> None:
     assert "before = all_tab_ids()" in branch
     assert "pages_before = {id(pg) for pg in ctx.pages}" in branch
     assert 'check_outcome(p, "select", before, pages_before, before_url, before_fp)' in branch
+
+
+def test_chrome_cli_exposes_business_verbs_in_help() -> None:
+    """帮助里必须能查到这几个动词。
+
+    智能体不一定读得到技能正文，很多时候就是直接敲 --help。`--confirm` 就吃过这个亏：
+    功能一直有、只写在技能里，帮助一个字没提。
+    """
+    assert CHROME_CLI is not None
+    out = subprocess.run(
+        [sys.executable, str(CHROME_CLI), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    for verb in ("chrome upload", "chrome download", "chrome hover", "chrome back"):
+        assert verb in out, verb
+    assert "--confirm" in out
+
+
+def test_chrome_cli_registers_business_verbs() -> None:
+    """动词要真的注册进 VERBS，否则会被当成未知命令。"""
+    assert CHROME_CLI is not None
+    text = CHROME_CLI.read_text(encoding="utf-8")
+    for verb in ("upload", "download", "hover", "back", "forward"):
+        assert f'"{verb}"' in text.split("BOOLEAN_FLAGS")[0], verb
+
+
+def test_chrome_cli_history_navigation_waits_for_commit() -> None:
+    """回退不能等 load：命中 bfcache 时那个事件不会再来，必然空等到超时。"""
+    assert CHROME_CLI is not None
+    text = CHROME_CLI.read_text(encoding="utf-8")
+    segment = text.split('elif verb in ("back", "forward")')[1][:800]
+    assert 'wait_until="commit"' in segment
+
+
+def test_chrome_cli_verbs_raise_instead_of_exiting() -> None:
+    """execute_verb 里报错只能 raise ChromeError，不能调 die()。
+
+    execute_verb 跑在常驻 daemon 里，die() 抛的 SystemExit 不是 Exception，
+    _daemon_handle 捕不到，整个 daemon 会退出——客户端只看到一句"daemon 不可用"，
+    真正的诊断信息全丢了，而且非幂等动词（download 已经点过）不会被自动重试。
+    """
+    assert CHROME_CLI is not None
+    text = CHROME_CLI.read_text(encoding="utf-8")
+    body = text.split("def execute_verb(")[1].split("\nclass Session:")[0]
+    code = [ln for ln in body.split("\n") if not ln.lstrip().startswith("#")]
+    assert not [ln for ln in code if "die(" in ln]
+
+
+def test_chrome_cli_outcome_checks_have_baseline_shot() -> None:
+    """凡是调 check_outcome 的动词，动作前必须先静默截 BEFORE_SHOT。
+
+    check_outcome 判不出变化时会让智能体比对 BEFORE_SHOT / AFTER_SHOT 两张图。
+    分支里不截基线的话，daemon 是新起的就没有这个文件，daemon 是复用的就是上一条
+    命令留下的无关画面——两种都不会报错，只会让智能体照着错的图下结论。
+    upload / hover 这类只改 input 值或 CSS 的动作，几乎必然走到这一步。
+    """
+    assert CHROME_CLI is not None
+    text = CHROME_CLI.read_text(encoding="utf-8")
+    body = text.split("def execute_verb(")[1].split("\nclass Session:")[0]
+    branches = re.split(r"\n    (?:el)?if verb ", body)[1:]
+    missing = [
+        b.split("\n")[0].strip(" :")
+        for b in branches
+        if "check_outcome(" in b and "_snapshot_silent(p, BEFORE_SHOT)" not in b
+    ]
+    assert not missing, missing
+
+
+def test_chrome_cli_reports_dialog_even_when_command_fails() -> None:
+    """命令失败时也要把 JS 对话框内容报出来。
+
+    对话框恰恰最常让命令失败：导出按钮先弹「确定导出全部数据？」，默认取消后
+    download 等不到下载而报错。只报「没等到下载」的话智能体会去怀疑选择器，而它
+    真正需要的是这句确认文案——拿去问用户，再决定要不要加 --confirm 重试。
+    所以上报必须挂在 Session.run 的 finally 上，不能写在 execute_verb 末尾。
+    """
+    assert CHROME_CLI is not None
+    text = CHROME_CLI.read_text(encoding="utf-8")
+    run_body = text.split("    def run(self, verb, flags, pos):")[1].split("\n    def close(")[0]
+    assert re.search(r"finally:\s*\n\s+report_dialog_if_any\(\)", run_body)
+    verb_body = text.split("def execute_verb(")[1].split("\ndef report_dialog_if_any")[0]
+    assert "report_dialog_if_any()" not in verb_body, "已由 finally 统一上报，不要再报一次"
+
+    out = _run_snippet(
+        "m._last_dialog = {'type': 'confirm', 'message': '确定导出全部数据？'}; "
+        "m._accept_dialog = False; m.report_dialog_if_any()",
+        None,
+    )
+    assert "确定导出全部数据？" in out
+    assert "已默认取消" in out and "--confirm" in out

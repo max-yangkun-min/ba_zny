@@ -144,6 +144,10 @@ chrome screenshot [文件]         截图；--full 整页，--device iphone 手�
 chrome record start [文件]       开始录屏（录你操作的过程，给用户回看）
 chrome record stop               结束录屏，返回文件路径与大小
 chrome record status             看当前是否在录
+chrome hover <选择器>            悬停（要悬停才展开的菜单）
+chrome upload <选择器> <文件...>  传文件（目标是 <input type=file>，可多选）
+chrome download <选择器> [文件]   点一下并接住下载，存到你指定的路径
+chrome back | forward            后退 / 前进
 chrome tabs                      列标签页（序号/标题/url）
 chrome close                     关标签页
 ```

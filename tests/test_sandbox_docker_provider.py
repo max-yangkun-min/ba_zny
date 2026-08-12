@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -1420,7 +1421,7 @@ def test_default_blade_cli_binary_path_uses_local_linux_blade(
     module_path = (
         project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
     )
-    blade_binary = project_root / "cli" / "dist" / "blade"
+    blade_binary = project_root / "builtin" / "clis" / "blade-cli" / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
     blade_binary.parent.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
@@ -1437,7 +1438,7 @@ def test_default_blade_cli_binary_path_builds_missing_linux_blade(
     module_path = (
         project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
     )
-    cli_dir = project_root / "cli"
+    cli_dir = project_root / "builtin" / "clis" / "blade-cli"
     blade_binary = cli_dir / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
     cli_dir.mkdir(parents=True)
@@ -1475,7 +1476,7 @@ def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
     module_path = (
         project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
     )
-    cli_dir = project_root / "cli"
+    cli_dir = project_root / "builtin" / "clis" / "blade-cli"
     blade_binary = cli_dir / "dist" / "blade"
     go_binary = tmp_path / "go"
     module_path.parent.mkdir(parents=True)
@@ -1507,7 +1508,7 @@ def test_default_blade_cli_binary_path_ignores_host_platform_blade(
     module_path = (
         project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
     )
-    blade_binary = project_root / "cli" / "dist" / "blade"
+    blade_binary = project_root / "builtin" / "clis" / "blade-cli" / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
     blade_binary.parent.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
@@ -1952,3 +1953,37 @@ def test_cpu_limit_is_skipped_when_host_cores_are_unknown(tmp_path: Path) -> Non
     assert info is None
     assert provider._cpu_nano_limit(info) is None
     assert provider._storage_quota_supported(info) is False
+
+
+def test_default_blade_cli_binary_path_keeps_binary_when_build_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """编不出来时要保留已有二进制。
+
+    正式镜像里没有 Go：源码一旦被判成"比二进制新"，构建必然失败。这时返回 None 会让
+    沙盒直接没有 blade——比用一个可能偏旧的糟得多，而且不报错，只是安静地没有。
+    """
+    project_root = tmp_path / "repo"
+    module_path = (
+        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    )
+    cli_dir = project_root / "builtin" / "clis" / "blade-cli"
+    blade_binary = cli_dir / "dist" / "blade"
+    module_path.parent.mkdir(parents=True)
+    blade_binary.parent.mkdir(parents=True)
+    module_path.write_text("", encoding="utf-8")
+    blade_binary.write_bytes(_linux_elf_header_for_current_arch())
+    # 源码比二进制新 → 判定为陈旧，会去尝试构建
+    source = cli_dir / "main.go"
+    source.write_text("package main\n", encoding="utf-8")
+    future = blade_binary.stat().st_mtime + 60
+    os.utime(source, (future, future))
+
+    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
+    # 没有可用的 Go
+    monkeypatch.setattr(docker_helpers_module, "resolve_go_binary", lambda: None)
+
+    assert (
+        docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True)
+        == blade_binary
+    )

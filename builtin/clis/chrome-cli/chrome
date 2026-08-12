@@ -83,7 +83,7 @@ DEVICES = {
 VERBS = {
     "goto", "reload", "url", "title", "click", "fill", "type", "select", "press", "text",
     "attr", "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
-    "record",
+    "record", "upload", "download", "hover", "back", "forward",
 }
 BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm", "networkidle"}
 #: 这些动词重复执行是安全的（幂等，或"重复一次"顶多产生无害的副作用，比如多一个
@@ -129,6 +129,10 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
   chrome type  <选择器> <文本>     逐字键入
   chrome select <选择器> --option <文本>  选中原生 <select> 的选项（按可见文本，
                                     一次选中，不用数方向键；镜像面板里能看见点在哪）
+  chrome hover <选择器>            悬停（要悬停才展开的菜单用它）
+  chrome upload <选择器> <文件...>  传文件（目标是 <input type=file>，可多选）
+  chrome download <选择器> [文件]   点一下并接住下载，存到你指定的路径（默认用服务端给的文件名）
+  chrome back | forward            后退 / 前进
   chrome press [选择器] <键>       按键（如 Enter / Control+a）
   chrome text  [选择器]            取可见文本（默认 body）→ stdout，可直接断言
   chrome html  [选择器]            取 HTML（默认整页）
@@ -153,6 +157,8 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
   通用选项: --tab <序号> | --url <子串>  选目标标签页（默认=当前操作的 tab，
             即上次操作过或刚 new 的那个；显式指定可跨 tab）
             --timeout <ms>（默认 15000）  --cdp <地址>
+            --confirm  本条操作若触发 JS 对话框（confirm/alert）则**接受**；
+                       默认取消，先看命令回报的对话框原文，有后果的操作问过用户再加这个重试
   截图选项: --viewport 1280x800  --wait <ms>  --clip x,y,w,h  --fast
             --fresh --goto <url>（一次性私有 Chrome 截图，不碰共享实例）
             --quality <1-100>（jpg）  --mobile（=iPhone 视口）
@@ -1521,20 +1527,108 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             np.goto(pos[0], wait_until="load", timeout=timeout_ms)
         fresh = session_pages(browser, ctx)
         log({"i": fresh.index(np) if np in fresh else len(fresh), "url": np.url})
+    elif verb == "upload":
+        # 传文件：目标是 <input type=file>。业务应用里"传发票/传合同"是第一个功能，
+        # 没有这个动词就只能靠 eval 硬塞，塞不出真实的 change 事件。
+        p = pick()
+        selector, paths = pos[0], pos[1:]
+        if not paths:
+            raise ChromeError("upload 要给至少一个文件路径")
+        files = []
+        for raw in paths:
+            f = os.path.abspath(os.path.expanduser(raw))
+            if not os.path.isfile(f):
+                raise ChromeError(f"文件不存在: {f}")
+            files.append(f)
+        # 和 select 同构：set_input_files 会派发真实 change 事件，处理器里
+        # window.open 或 target=_blank 提交（"选完文件自动上传"是常见写法）打开的
+        # 新标签，不快照 tab 就没人认领，后续命令静默留在旧页。
+        before = all_tab_ids()
+        pages_before = {id(pg) for pg in ctx.pages}
+        before_url, before_fp = _live_url(p), _dom_fingerprint(p)
+        _snapshot_silent(p, BEFORE_SHOT)
+        show_cursor_at(p, selector)
+        p.set_input_files(selector, files, timeout=timeout_ms)
+        log("ok")
+        check_outcome(p, "upload", before, pages_before, before_url, before_fp)
+    elif verb == "download":
+        # 点一下并接住下载。业务应用的"导出 Excel/报表"没有这个就验不了——
+        # 文件默认落在容器里一个临时目录，用户和 agent 都找不到。
+        p = pick()
+        selector = pos[0]
+        target = os.path.abspath(os.path.expanduser(pos[1])) if len(pos) > 1 else None
+        show_cursor_at(p, selector)
+        try:
+            with p.expect_download(timeout=timeout_ms) as info:
+                p.click(selector, timeout=timeout_ms)
+            dl = info.value
+        except Exception as exc:
+            # 这里必须 raise ChromeError 而不是 die()：execute_verb 跑在常驻 daemon
+            # 里，die() 的 sys.exit 抛的是 SystemExit（不是 Exception），_daemon_handle
+            # 捕不到，整个 daemon 会直接退出，客户端只看到一句"daemon 不可用"，真正
+            # 的诊断信息全丢了。
+            raise ChromeError(
+                "点了但没等到下载："
+                f"{type(exc).__name__}。确认这个元素真的会触发下载；"
+                "如果它只是普通链接，用 goto 打开"
+            ) from exc
+        dest = target or os.path.join(
+            os.getcwd(), dl.suggested_filename or "download.bin"
+        )
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        dl.save_as(dest)
+        size = os.path.getsize(dest)
+        log({"path": dest, "bytes": size, "suggested": dl.suggested_filename})
+        if size == 0:
+            log("↳ 文件是空的，多半没下完或服务端返回了空响应")
+    elif verb == "hover":
+        # 悬停才展开的菜单，没有这个动词点不到二级项
+        p = pick()
+        before_fp = _dom_fingerprint(p)
+        # 悬停展开的菜单常常只改 CSS，URL 和文本指纹都不变，必然走到 check_outcome
+        # 的模糊态去让智能体比对两张图——基线不在这里截，那张图要么不存在，要么是
+        # 上一条命令留下的无关画面。
+        _snapshot_silent(p, BEFORE_SHOT)
+        show_cursor_at(p, pos[0])
+        p.hover(pos[0], timeout=timeout_ms)
+        log("ok")
+        check_outcome(p, "hover", None, None, _live_url(p), before_fp)
+    elif verb in ("back", "forward"):
+        p = pick()
+        # 等 commit 不等 load：回退命中 bfcache 时页面是从缓存恢复的，不会再触发一次
+        # load，等它必然超时（实测 15s 全额空等）。commit 表示导航已经生效，足够了。
+        go = p.go_back if verb == "back" else p.go_forward
+        before_url = _live_url(p)
+        # 不看返回值：从 bfcache 恢复时它也是 None，据此判断会把成功的回退报成"到头了"
+        go(timeout=timeout_ms, wait_until="commit")
+        now = _live_url(p)
+        log(now)
+        if now == before_url:
+            log("↳ 地址没变，可能已经到头了（没有可回退/前进的历史）")
     elif verb == "close":
         pick().close()
         log("ok")
 
-    # 本条命令若触发了 JS 对话框：默认已安全应答（取消，除非带 --confirm），把内容回报，
-    # 让 agent 按闭环判断——有后果的（清空/删除/离开）要先问用户，确实要做才加 --confirm 重试。
-    if _last_dialog is not None:
-        act = "已接受" if _accept_dialog else "已默认取消（未执行）"
-        print(
-            f'↳ 页面弹出对话框({_last_dialog.get("type")})：'
-            f'"{_last_dialog.get("message")}" —— {act}。'
-            "若这是删除/重置/离开等有后果的确认，请先把内容告诉用户、由用户决定；"
-            "用户确认要做，才对该操作加 --confirm 重试。"
-        )
+
+def report_dialog_if_any() -> None:
+    """本条命令若触发了 JS 对话框：默认已安全应答（取消，除非带 --confirm），把内容回报，
+    让 agent 按闭环判断——有后果的（清空/删除/离开）要先问用户，确实要做才加 --confirm 重试。
+
+    **必须在命令失败的路径上也报**，所以由 Session.run 的 finally 调用、而不是写在
+    execute_verb 末尾：对话框恰恰最常让命令失败——比如导出按钮先弹一句"确定导出全部
+    数据？"，默认取消后 download 等不到下载而报错。只报"没等到下载"的话，智能体会去
+    怀疑选择器，而它真正需要看到的是这句确认文案，好拿去问用户、再决定要不要
+    加 --confirm 重试。
+    """
+    if _last_dialog is None:
+        return
+    act = "已接受" if _accept_dialog else "已默认取消（未执行）"
+    print(
+        f'↳ 页面弹出对话框({_last_dialog.get("type")})：'
+        f'"{_last_dialog.get("message")}" —— {act}。'
+        "若这是删除/重置/离开等有后果的确认，请先把内容告诉用户、由用户决定；"
+        "用户确认要做，才对该操作加 --confirm 重试。"
+    )
 
 
 class Session:
@@ -1581,6 +1675,8 @@ class Session:
             if self._browser is not None and not self._browser.is_connected():
                 self._browser = None
             raise ChromeError(_short_error(e)) from None
+        finally:
+            report_dialog_if_any()
 
     def close(self):
         try:

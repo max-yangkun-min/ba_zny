@@ -76,10 +76,10 @@ FROM ${GOLANG_IMAGE} AS blade-cli-build
 
 ARG TARGETARCH
 ENV CGO_ENABLED=0
-WORKDIR /app/cli
-COPY cli/go.mod cli/go.sum ./
+WORKDIR /app/builtin/clis/blade-cli
+COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
 RUN go mod download
-COPY cli ./
+COPY builtin/clis/blade-cli ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags "-s -w" -o "/out/blade" . && \
     mkdir -p /out/linux-amd64 /out/linux-arm64 \
@@ -233,11 +233,16 @@ COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
-COPY --from=blade-cli-build /out/ /app/cli/dist/
+# builtin/ 整棵树是从 python-final 拷来的，里面含 blade-cli 的 Go 源码；运行时镜像
+# 没有 Go，源码留着只会让 default_blade_cli_binary_path 的陈旧判定误判成"要重编"，
+# 编不出来就返回 None，沙盒直接拿不到 blade。先清掉源码，再放编译好的二进制。
+RUN rm -rf /app/builtin/clis/blade-cli
+COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
-# 路径须能被 _docker_helpers 的父目录遍历解析到（/app/browserd/dist、/app/chrome-cli）。
+# 路径须能被 _docker_helpers 的父目录遍历解析到
+# （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
 COPY --from=browserd-build /out/ /app/browserd/dist/
-COPY chrome-cli/chrome /app/chrome-cli/chrome
+COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode

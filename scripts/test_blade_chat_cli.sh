@@ -8,10 +8,10 @@ cd "$REPO_ROOT"
 : "${BLADE_API_TOKEN:?BLADE_API_TOKEN must be set by the test environment}"
 
 TEST_OUTPUT="${BLADE_CHAT_TEST_OUTPUT:-$(mktemp -d)}"
-BLADE="$REPO_ROOT/cli/dist/blade"
+BLADE="$REPO_ROOT/builtin/clis/blade-cli/dist/blade"
 mkdir -p "$TEST_OUTPUT"
 
-make -C cli build >/dev/null
+make -C builtin/clis/blade-cli build >/dev/null
 curl -fsS "$BLADE_API_URL/api/health" >/dev/null
 
 set +e
@@ -57,10 +57,10 @@ rg -q 'status: completed' "$TEST_OUTPUT/ask-user.txt"
 ASSET_SESSION="$(
   "$BLADE" chat run \
     '读取 input/source.txt，并严格按本地 Skill 的要求生成 output/summary.md。' \
-    --solution "$REPO_ROOT/cli/testdata/chat/solution" \
+    --solution "$REPO_ROOT/builtin/clis/blade-cli/testdata/chat/solution" \
     --biz-role mock-reviewer \
-    --skill "$REPO_ROOT/cli/testdata/chat/skill" \
-    --file "$REPO_ROOT/cli/testdata/chat/input/source.txt=input/source.txt" \
+    --skill "$REPO_ROOT/builtin/clis/blade-cli/testdata/chat/skill" \
+    --file "$REPO_ROOT/builtin/clis/blade-cli/testdata/chat/input/source.txt=input/source.txt" \
     -d --jq '.session_id'
 )"
 "$BLADE" chat wait "$ASSET_SESSION"
@@ -70,7 +70,7 @@ rg -q 'summary.md' "$TEST_OUTPUT/files.txt"
 PPT_SESSION="$(
   "$BLADE" chat run \
     '请制作一份 3 页的“CLI Mock Review”演示文稿，包含封面、进展、下一步，并将有效的 PowerPoint 文件保存为 output/cli-mock-review.pptx。' \
-    --file "$REPO_ROOT/cli/testdata/chat/make_mock_pptx.py=input/make_mock_pptx.py" \
+    --file "$REPO_ROOT/builtin/clis/blade-cli/testdata/chat/make_mock_pptx.py=input/make_mock_pptx.py" \
     -d --jq '.session_id'
 )"
 "$BLADE" chat wait "$PPT_SESSION"

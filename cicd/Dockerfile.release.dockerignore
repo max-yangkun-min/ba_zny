@@ -14,18 +14,18 @@
 !host/**
 !server/
 !server/**
-!cli/
-!cli/**
-cli/dist/
-cli/dist/**
+!builtin/clis/blade-cli/
+!builtin/clis/blade-cli/**
+builtin/clis/blade-cli/dist/
+builtin/clis/blade-cli/dist/**
 
 !browserd/
 !browserd/**
 browserd/dist/
 browserd/dist/**
 
-!chrome-cli/
-!chrome-cli/**
+!builtin/clis/chrome-cli/
+!builtin/clis/chrome-cli/**
 
 !browser-extension/
 !browser-extension/**
@@ -60,5 +60,5 @@ browserd/dist/**
 *.md
 !README.md
 !mess_mode/README.md
-!cli/internal/cmd/skill_header.md
+!builtin/clis/blade-cli/internal/cmd/skill_header.md
 !builtin/**/*.md

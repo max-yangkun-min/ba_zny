@@ -81,7 +81,7 @@ jobs:
               - 'web/**'
               - '.github/workflows/ci.yml'
             cli:
-              - 'cli/**'
+              - 'builtin/clis/blade-cli/**'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
               - '.github/workflows/ci.yml'
@@ -101,15 +101,15 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: cli/go.mod
-          cache-dependency-path: cli/go.sum
+          go-version-file: builtin/clis/blade-cli/go.mod
+          cache-dependency-path: builtin/clis/blade-cli/go.sum
 
       - name: Test and lint
-        working-directory: cli
+        working-directory: builtin/clis/blade-cli
         run: make test lint
 
       - name: Cross-compile release targets
-        working-directory: cli
+        working-directory: builtin/clis/blade-cli
         run: |
           for target in \
             linux/amd64 linux/arm64 \

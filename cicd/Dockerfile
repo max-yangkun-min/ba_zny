@@ -46,10 +46,10 @@ FROM ${GOLANG_IMAGE} AS blade-cli-build
 
 ARG TARGETARCH
 ENV CGO_ENABLED=0
-WORKDIR /app/cli
-COPY cli/go.mod cli/go.sum ./
+WORKDIR /app/builtin/clis/blade-cli
+COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
 RUN go mod download
-COPY cli ./
+COPY builtin/clis/blade-cli ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags "-s -w" -o "/out/blade" . && \
     mkdir -p /out/linux-amd64 /out/linux-arm64 \
@@ -175,11 +175,12 @@ WORKDIR /app
 
 
 COPY --from=python-final /app /app
-COPY --from=blade-cli-build /out/ /app/cli/dist/
+COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
-# 路径须能被 _docker_helpers 的父目录遍历解析到（/app/browserd/dist、/app/chrome-cli）。
+# 路径须能被 _docker_helpers 的父目录遍历解析到
+# （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
 COPY --from=browserd-build /out/ /app/browserd/dist/
-COPY chrome-cli/chrome /app/chrome-cli/chrome
+COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose

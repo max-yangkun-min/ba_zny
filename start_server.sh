@@ -10,8 +10,8 @@ cd "$(dirname "$0")"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}localhost,127.0.0.1,::1"
 export no_proxy="${no_proxy:+$no_proxy,}localhost,127.0.0.1,::1"
 
-if [ -d cli ]; then
-  make -C cli build-all
+if [ -d builtin/clis/blade-cli ]; then
+  make -C builtin/clis/blade-cli build-all
 fi
 
 # .env 可选：新检出的仓库只带 .env.example，没有 .env 时 uv --env-file

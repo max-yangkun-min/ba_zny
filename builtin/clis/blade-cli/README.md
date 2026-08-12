@@ -14,7 +14,7 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 ## 构建
 
 ```bash
-cd cli
+cd builtin/clis/blade-cli
 make build              # 当前平台，输出 dist/blade
 make build-all          # 本机架构的 Linux 沙盒二进制，输出 dist/blade
 ```

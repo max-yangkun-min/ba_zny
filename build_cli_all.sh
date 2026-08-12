@@ -3,6 +3,6 @@ set -euo pipefail
 
 output_dir="$(pwd)"
 
-cd cli
+cd builtin/clis/blade-cli
 make build-daemon
 go build -trimpath -ldflags "$(make -s print-ldflags)" -o "${output_dir}/blade" .
