@@ -29,6 +29,7 @@ interface FakeClientOptions {
   hasToken?: boolean
   turns?: TurnProjection[]
   login?: () => Promise<unknown>
+  downloadFile?: (sessionId: string, path: string, name?: string) => Promise<void>
 }
 
 /**
@@ -36,7 +37,7 @@ interface FakeClientOptions {
  * 的静态会话，绕过网络与 Socket.IO。
  */
 export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
-  const { hasToken = true, turns = [], login } = options
+  const { hasToken = true, turns = [], login, downloadFile } = options
   const fake = {
     hasToken: () => hasToken,
     login: login ?? (async () => ({ token: "test-token" })),
@@ -48,6 +49,7 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
         supported: true,
         reason: null,
       }),
+      downloadFile: downloadFile ?? (async () => undefined),
     },
     hub: {
       connect: async (sessionId: string) => AgentSession.fromTurns(sessionId, turns),

@@ -1,5 +1,9 @@
-import type { AgentSession, BladeClient, CreateSessionRequest } from "@blade-hq/agent-client"
-import { BladeApiError } from "@blade-hq/agent-client"
+import type {
+  AgentSession,
+  BladeClient,
+  CreateSessionRequest,
+} from "@blade-hq/agent-client"
+import { BladeApiError, latestPostChatFollowup } from "@blade-hq/agent-client"
 import { LockKeyhole } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useBladeClient } from "../context"
@@ -201,10 +205,12 @@ function ChatSessionView({
       }
       errorMessage={errorMessage}
       messages={state?.messages ?? []}
+      postChatFollowup={latestPostChatFollowup(state?.turns ?? [])}
       isStreaming={isStreaming}
       isStopping={isStopping}
       inputText={inputText}
       onInputChange={setInputText}
+      onSuggestion={setInputText}
       onSend={handleSend}
       onStop={handleStop}
       sessionStatus={state?.status ?? undefined}

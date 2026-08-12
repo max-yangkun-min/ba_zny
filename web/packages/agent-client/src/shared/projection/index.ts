@@ -1,3 +1,8 @@
-export { ClientProjectionBuilder, type RawEvent, type ProjectionUpdate } from "./builder"
+export {
+  acceptedPostChatFollowupCompletesLatestRun,
+  ClientProjectionBuilder,
+  type RawEvent,
+  type ProjectionUpdate,
+} from "./builder"
 export { type TurnState, createTurnState, snapshot, PAUSE_TOOL_NAMES } from "./state"
 export { projectHistory, type RawHistoryEntry } from "./history"

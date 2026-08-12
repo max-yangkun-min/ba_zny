@@ -1,4 +1,8 @@
-import { ClientProjectionBuilder, type RawEvent } from "../shared/projection"
+import {
+  acceptedPostChatFollowupCompletesLatestRun,
+  ClientProjectionBuilder,
+  type RawEvent,
+} from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
@@ -694,8 +698,11 @@ export class AgentSession {
         this.emitter.emit("workspaceChanged", {})
       }
     }
-    if (terminalChatEndStatus) {
-      this.finishStreaming(terminalChatEndStatus)
+    if (
+      terminalChatEndStatus ||
+      acceptedPostChatFollowupCompletesLatestRun(events, updates)
+    ) {
+      this.completeChat(terminalChatEndStatus ?? "completed")
     }
   }
 
@@ -707,10 +714,7 @@ export class AgentSession {
   /** @internal */
   _handleChatEnd(status: string): void {
     this.flushPatches()
-    this.finishStreaming(status)
-    this.recentChatEndAt = Date.now()
-    void this.syncTurnsFromHistory()
-    this.emitter.emit("chatEnd", { status })
+    this.completeChat(status)
   }
 
   /** @internal */
@@ -893,6 +897,13 @@ export class AgentSession {
       else if (status === "failed") next = markFailed(next)
       return next
     })
+  }
+
+  private completeChat(status: string): void {
+    this.finishStreaming(status)
+    this.recentChatEndAt = Date.now()
+    void this.syncTurnsFromHistory()
+    this.emitter.emit("chatEnd", { status })
   }
 
   private applyTurn(turn: TurnProjection): void {

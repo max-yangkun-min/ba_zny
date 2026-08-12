@@ -237,6 +237,95 @@ describe("AgentSocket running state recovery", () => {
     })
   })
 
+  it("收到当前轮会话小结时兜底清理遗漏的流式状态", () => {
+    const sessionId = "session-followup-terminal"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    useChatStore.getState().setTurns(sessionId, [
+      {
+        ...askTurn("cancelled"),
+        id: "assistant-1",
+        turn_id: "assistant-1",
+        role: "assistant",
+      },
+    ])
+    useChatStore.getState().setStreaming(sessionId, true)
+    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "assistant-1",
+            recaption: "已完成",
+            suggestions: [],
+          },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+  })
+
+  it("旧轮会话小结后已有新轮事件时保留流式状态", () => {
+    const sessionId = "session-followup-before-next-run"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    useChatStore.getState().setStreaming(sessionId, true)
+    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "assistant-1",
+            recaption: "上一轮已完成",
+            suggestions: [],
+          },
+        },
+        {
+          type: "user:message",
+          payload: { entry_id: "user-2", content: "继续处理" },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(true)
+  })
+
+  it("新轮已在此前批次启动时忽略单独到达的旧轮会话小结", () => {
+    const sessionId = "session-stale-followup-own-batch"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    useChatStore.getState().setTurns(sessionId, [
+      {
+        ...askTurn("cancelled"),
+        id: "user-2",
+        turn_id: "user-2",
+        role: "user",
+      },
+    ])
+    useChatStore.getState().setStreaming(sessionId, true)
+    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "assistant-1",
+            recaption: "上一轮已完成",
+            suggestions: [],
+          },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(true)
+  })
+
   it("点击整理后立即占位，并在服务端拒绝并发发送时保留消息", async () => {
     const sessionId = "session-pending-compaction"
     let finishCompaction:

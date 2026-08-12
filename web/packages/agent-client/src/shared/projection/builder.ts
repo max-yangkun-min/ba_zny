@@ -11,7 +11,6 @@ import {
   buildSystemNotificationBlock,
   buildSystemNotificationTurn,
   type ChildPauseInfo,
-  type FinalArtifact,
   normalizeChildPause,
   normalizePostChatFollowup,
   setToolCallStatus,
@@ -35,16 +34,41 @@ export type ProjectionUpdate =
       workspacePath?: string
     }
 
-interface PostChatFollowup {
-  assistant_entry_id: string
-  recaption: string
-  suggestions: string[]
-  final_artifacts: FinalArtifact[]
+function hasChatRunEvent(events: RawEvent[]): boolean {
+  return events.some(
+    (event) =>
+      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
+  )
 }
 
-type FollowupTurn = TurnProjection & {
-  post_chat_followup?: PostChatFollowup | null
+/**
+ * 缺失 chat:end 时的终态兜底。只有被投影接受到当前 assistant turn 的 followup
+ * 才能结束流式态；陈旧 followup 或其后已有新轮事件时均返回 false。
+ */
+export function acceptedPostChatFollowupCompletesLatestRun(
+  events: RawEvent[],
+  updates: ProjectionUpdate[],
+): boolean {
+  const acceptedAssistantEntryIds = new Set(
+    updates.flatMap((update) => {
+      if (update.kind !== "upsert") return []
+      const followup = update.turn.post_chat_followup
+      return followup?.assistant_entry_id ? [followup.assistant_entry_id] : []
+    }),
+  )
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== "session:post_chat_followup") continue
+    const assistantEntryId = String(event.payload.assistant_entry_id ?? "")
+    return (
+      acceptedAssistantEntryIds.has(assistantEntryId) &&
+      !hasChatRunEvent(events.slice(index + 1))
+    )
+  }
+  return false
 }
+
+type FollowupTurn = TurnProjection
 
 function isConversationTurn(turn: TurnProjection): boolean {
   return (

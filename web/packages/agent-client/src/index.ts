@@ -99,7 +99,15 @@ export type {
   ParsedTextContext,
   SkillMentionAvailability,
 } from "./schemas/message-utils"
-export type { ContentBlock, MemoryRef, PatchEnvelope, TurnProjection } from "./schemas/projection"
+export type {
+  ContentBlock,
+  FinalArtifact,
+  MemoryRef,
+  PatchEnvelope,
+  PostChatFollowup,
+  TurnProjection,
+} from "./schemas/projection"
+export { latestPostChatFollowup } from "./schemas/projection-utils"
 export { DEFAULT_REPLAY_SPEED } from "./schemas/session"
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type {
@@ -126,7 +134,7 @@ export { Task, TaskStatus } from "./schemas/task"
 export type { BackgroundTask, BackgroundTaskStopResult } from "./schemas/background"
 
 // 低层通道（apps/web 等高级集成用；一般第三方不需要）
-export { ClientProjectionBuilder } from "./shared/projection"
+export { acceptedPostChatFollowupCompletesLatestRun, ClientProjectionBuilder } from "./shared/projection"
 export type { RawEvent } from "./shared/projection"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"

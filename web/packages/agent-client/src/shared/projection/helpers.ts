@@ -601,7 +601,7 @@ export interface FinalArtifact {
   label: string
 }
 
-const MAX_FINAL_ARTIFACTS = 3
+const MAX_FINAL_ARTIFACTS = 20
 
 /**
  * 服务端已经清洗过一遍，这里只挡住渲染不了的形态。绝对路径要留着：会话的真实

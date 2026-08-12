@@ -15,9 +15,9 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
     return null
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex w-fit max-w-full flex-col gap-4 rounded-xl border border-[hsl(var(--border)/0.75)] bg-[hsl(var(--muted)/0.28)] px-3 py-3 sm:min-w-[340px] sm:max-w-[680px]">
       {followup.recaption ? (
-        <div className="w-full rounded-xl border border-[hsl(var(--border)/0.75)] bg-[hsl(var(--muted)/0.38)] px-3 py-2.5 sm:w-fit sm:min-w-[340px] sm:max-w-[680px]">
+        <section aria-label="本轮小结" className="flex flex-col gap-2">
           <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
             <Sparkles size={14} aria-hidden="true" />
             本轮小结
@@ -25,17 +25,19 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
           <p className="text-[13px] leading-5 text-[hsl(var(--foreground)/0.9)]">
             {followup.recaption}
           </p>
-        </div>
+          {artifacts.length > 0 ? (
+            <FinalArtifactCards artifacts={artifacts} sessionId={sessionId} />
+          ) : null}
+        </section>
       ) : null}
-      {artifacts.length > 0 ? (
-        <div className="flex flex-col items-start gap-1.5">
-          <div className="px-1 text-xs text-[hsl(var(--muted-foreground))]">本轮成果：</div>
+      {!followup.recaption && artifacts.length > 0 ? (
+        <section aria-label="本轮小结">
           <FinalArtifactCards artifacts={artifacts} sessionId={sessionId} />
-        </div>
+        </section>
       ) : null}
       {followup.suggestions.length > 0 ? (
-        <div className="flex flex-col items-start gap-1.5">
-          <div className="px-1 text-xs text-[hsl(var(--muted-foreground))]">下一步可以：</div>
+        <section className="flex flex-col items-start gap-1.5" aria-label="下一步建议">
+          <div className="text-xs font-medium text-[hsl(var(--muted-foreground))]">下一步可以</div>
           {/*
             grid + w-fit：列宽取最长那条建议，每个 chip 拉伸到同一宽度。chip 各自
             自适应时右边缘参差，箭头竖排对不齐；等宽后箭头 ml-auto 就整齐了，同时
@@ -62,7 +64,7 @@ export function PostChatFollowupBlock({ sessionId, followup, isViewer }: Props) 
               </button>
             ))}
           </div>
-        </div>
+        </section>
       ) : null}
     </div>
   )

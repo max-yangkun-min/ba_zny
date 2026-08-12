@@ -1,4 +1,4 @@
-import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
+import type { AskUserAnswerData, ChatMessage, PostChatFollowup } from "@blade-hq/agent-client"
 import { isHiddenInternalMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
@@ -6,6 +6,7 @@ import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
+import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import type { ToolCallRenderer } from "./ToolCallBlock"
 import {
   ErrorMessageBlock,
@@ -61,6 +62,8 @@ function getMessageResetSignature(messages: ChatMessage[]): string {
 
 interface Props {
   messages: ChatMessage[]
+  postChatFollowup?: PostChatFollowup | null
+  onSuggestion?: (value: string) => void
   isStreaming: boolean
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
@@ -68,7 +71,7 @@ interface Props {
   toolCallRenderer?: ToolCallRenderer
   emptyState?: ReactNode
   className?: string
-  /** 传给助手消息的 Markdown 渲染，用于把 MEDIA 行折叠成文件下载卡片。 */
+  /** 会话 id；传给助手消息的统一上下文。 */
   sessionId?: string
 }
 
@@ -78,6 +81,8 @@ interface Props {
  */
 export function MessageList({
   messages,
+  postChatFollowup,
+  onSuggestion,
   isStreaming,
   sessionStatus,
   askAnswers,
@@ -215,6 +220,17 @@ export function MessageList({
                               toolCallRenderer={toolCallRenderer}
                               sessionId={sessionId}
                             />
+                            {postChatFollowup &&
+                            block.messages.some(
+                              (message) =>
+                                message.entry_id === postChatFollowup.assistant_entry_id,
+                            ) ? (
+                              <PostChatFollowupBlock
+                                followup={postChatFollowup}
+                                sessionId={sessionId}
+                                onSuggestion={onSuggestion}
+                              />
+                            ) : null}
                           </RenderErrorBoundary>
                         </div>
                       )

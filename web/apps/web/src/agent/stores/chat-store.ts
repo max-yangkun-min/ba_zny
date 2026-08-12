@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import { latestPostChatFollowup } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
 import { normalizeMessageContent } from "../lib/chat"
@@ -6,7 +7,6 @@ import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "
 import type {
   ContentBlock,
   PatchEnvelope,
-  PostChatFollowup,
   TurnProjection,
 } from "../schemas/projection"
 import { createClientActions, type ClientAwareState } from "./client-aware"
@@ -99,22 +99,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-export function latestPostChatFollowup(turns: TurnProjection[]): PostChatFollowup | null {
-  for (let index = turns.length - 1; index >= 0; index -= 1) {
-    const turn = turns[index]
-    if (
-      turn.loop_id === "root" &&
-      (turn.role === "user" || turn.role === "assistant") &&
-      (turn.kind ?? "message") === "message" &&
-      !turn.blocks.some((block) =>
-        ["mode_change", "plan_status", "ask_user_answer"].includes(block.type),
-      )
-    ) {
-      return turn.role === "assistant" ? (turn.post_chat_followup ?? null) : null
-    }
-  }
-  return null
-}
+export { latestPostChatFollowup }
 
 function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
   if (typeof turn.parent_fork_tool_call_id === "string" && turn.parent_fork_tool_call_id.length > 0) {

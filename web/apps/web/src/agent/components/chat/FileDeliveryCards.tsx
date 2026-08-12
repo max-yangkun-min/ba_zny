@@ -1,4 +1,4 @@
-import { Download, Loader2 } from "lucide-react"
+import { Download, Film, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionFilePath, resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
@@ -54,6 +54,13 @@ function getExtLabel(name: string): string {
   return EXT_LABELS[ext] ?? ext.toUpperCase()
 }
 
+const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "mkv", "avi"])
+
+function isVideoFile(name: string): boolean {
+  const ext = name.split(".").pop()?.toLowerCase() ?? ""
+  return VIDEO_EXTS.has(ext)
+}
+
 /** 从该轮工具调用中提取智能体写入的工作区文件（去重、按出现顺序）。 */
 export function collectDeliveredFiles(
   toolCalls: ToolCallInfo[],
@@ -80,6 +87,8 @@ export function DeliveryCard({
   name,
   sessionId,
   description,
+  displayName,
+  compact = false,
 }: {
   /** 文件路径：工作目录下的相对路径，或容器内的绝对路径。 */
   path: string
@@ -87,6 +96,10 @@ export function DeliveryCard({
   sessionId: string
   /** 副标题；不传时按扩展名显示「Markdown · AI 生成」这类默认说明。 */
   description?: string
+  /** 卡片可读名称；下载文件名仍使用 name。 */
+  displayName?: string
+  /** 会话总结使用正文 MEDIA 卡片的紧凑样式。 */
+  compact?: boolean
 }) {
   const [opening, setOpening] = useState(false)
 
@@ -116,23 +129,39 @@ export function DeliveryCard({
   )
 
   return (
-    <div className="file-delivery-card group/delivery relative flex w-[320px] max-w-full items-center self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--muted)/0.6)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]">
+    <div
+      data-artifact-kind={isVideoFile(name) ? "video" : "file"}
+      className={compact
+        ? "file-delivery-card group/delivery relative flex w-full max-w-full items-stretch self-start overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.45)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
+        : "file-delivery-card group/delivery relative flex w-[320px] max-w-full items-center self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--muted)/0.6)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
+      }
+    >
       <button
         type="button"
         onClick={() => void handleOpen()}
         disabled={opening}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-[14px] px-[15px] py-[13px] text-left focus:outline-none disabled:cursor-wait"
-        aria-label={`打开文件：${name}`}
+        className={compact
+          ? "flex min-w-0 flex-1 items-center gap-1.5 bg-transparent py-1.5 pl-2 pr-8 text-left text-[hsl(var(--card-foreground))] focus:outline-none disabled:cursor-wait"
+          : "flex min-w-0 flex-1 items-center gap-3 rounded-[14px] px-[15px] py-[13px] text-left focus:outline-none disabled:cursor-wait"
+        }
+        aria-label={`打开文件：${displayName || name}`}
+        title={displayName ? `${displayName}\n${name}` : name}
       >
-        <span className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]">
+        <span className={compact
+          ? "flex h-5 w-5 shrink-0 items-center justify-center text-[hsl(var(--primary))]"
+          : "flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]"
+        }>
           {opening ? (
-            <Loader2 size={22} className="animate-spin" aria-hidden="true" />
+            <Loader2 size={compact ? 15 : 22} className="animate-spin" aria-hidden="true" />
+          ) : isVideoFile(name) ? (
+            <Film size={compact ? 15 : 22} aria-hidden="true" />
           ) : (
             <FileGlyph />
           )}
         </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">{name}</span>
+        <span className={compact ? "min-w-0" : "flex min-w-0 flex-1 flex-col gap-0.5"}>
+          <span className={compact ? "block truncate text-xs font-medium leading-5" : "truncate text-[15px] font-semibold text-[hsl(var(--foreground))]"}>{displayName || name}</span>
+          {!compact ? (
           <span className="flex items-center gap-1.5 truncate text-[12.5px] text-[hsl(var(--muted-foreground))]">
             {description ? (
               <span className="truncate">{description}</span>
@@ -144,17 +173,21 @@ export function DeliveryCard({
               </>
             )}
           </span>
+          ) : null}
         </span>
       </button>
       <a
         href={downloadUrl}
         download={name}
         onClick={(event) => event.stopPropagation()}
-        className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
+        className={compact
+          ? "absolute inset-y-0 right-0 flex w-7 items-center justify-center bg-transparent text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,color] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100 group-focus-within/delivery:opacity-100"
+          : "absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
+        }
         title="下载文件"
-        aria-label={`下载文件：${name}`}
+        aria-label={`下载文件：${displayName || name}`}
       >
-        <Download size={16} aria-hidden="true" />
+        <Download size={compact ? 13 : 16} aria-hidden="true" />
       </a>
     </div>
   )

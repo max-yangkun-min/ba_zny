@@ -44,6 +44,19 @@ export interface MemoryRef {
   skill_name?: string | null
 }
 
+export interface FinalArtifact {
+  kind: "file" | "link"
+  target: string
+  label: string
+}
+
+export interface PostChatFollowup {
+  assistant_entry_id: string
+  recaption?: string
+  suggestions: string[]
+  final_artifacts?: FinalArtifact[]
+}
+
 export interface TurnProjection {
   id: string
   sequence: number
@@ -73,6 +86,7 @@ export interface TurnProjection {
   trigger?: "auto" | "manual" | "forced_retry" | null
   failure_reason?: string | null
   fallback_applied?: boolean | null
+  post_chat_followup?: PostChatFollowup | null
 }
 
 export interface ArchivedFileInfo {

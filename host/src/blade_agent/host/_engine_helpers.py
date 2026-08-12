@@ -43,7 +43,7 @@ from .skills.registry import copy_skill_common
 logger = logging.getLogger(__name__)
 
 _POST_CHAT_FOLLOWUP_TOOL_NAME = "submit_conversation_followup"
-_MAX_FINAL_ARTIFACTS = 3
+_MAX_FINAL_ARTIFACTS = 20
 _LINK_PREFIXES = ("http://", "https://")
 
 
@@ -520,7 +520,7 @@ async def generate_conversation_followup(
             "final_artifacts 只在这一轮确实产出了用户会想打开来看的东西时才填："
             "写好的报告、表格、文档，导出的数据文件，做出来的网站或应用地址。"
             "target 填工作区内的文件路径，或 http/https 网址；"
-            "label 用 5 词以内说明它是什么。最多三项，最重要的排最前。"
+            "label 用 5 词以内说明它是什么。最多二十项，最重要的排最前。"
             "只是回答问题、查资料、读代码、改了几行实现，或者东西还没做完时，传空数组。"
             "不要列中间过程文件、日志、临时脚本、调试产物，也不要把同一个东西列两遍。"
             "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"

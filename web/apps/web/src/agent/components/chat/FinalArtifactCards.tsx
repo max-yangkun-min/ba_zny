@@ -1,6 +1,8 @@
-import { ArrowUpRight, Globe } from "lucide-react"
+import { ArrowUpRight, ChevronDown, Globe } from "lucide-react"
+import { useState } from "react"
 import type { FinalArtifact } from "../../schemas/projection"
 import { DeliveryCard } from "./FileDeliveryCards"
+import { isLoopbackUrl, openInSandboxBrowser } from "../../lib/sandbox-browser-link"
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() || path
@@ -15,31 +17,49 @@ function hostOf(url: string): string {
   }
 }
 
-function LinkCard({ url, label }: { url: string; label: string }) {
+function LinkCard({ url, label, sessionId }: { url: string; label: string; sessionId: string }) {
   const host = hostOf(url)
+  const local = isLoopbackUrl(url)
+  const content = (
+    <>
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center text-[hsl(var(--primary))]">
+        <Globe size={15} aria-hidden="true" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium leading-5">{label || host}</span>
+      </span>
+      <ArrowUpRight
+        size={13}
+        className="absolute right-2 shrink-0 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,transform] group-hover/link:translate-x-0.5 group-hover/link:opacity-100 group-focus-visible/link:opacity-100"
+        aria-hidden="true"
+      />
+    </>
+  )
+
+  if (local) {
+    return (
+      <button
+        type="button"
+        onClick={() => void openInSandboxBrowser(sessionId, url)}
+        data-artifact-kind="website"
+        className="group/link relative flex w-full max-w-full items-center gap-1.5 self-start rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-1.5 pl-2 pr-2.5 text-left text-[hsl(var(--card-foreground))] shadow-sm transition-colors hover:border-[hsl(var(--primary)/0.45)] hover:bg-[hsl(var(--accent)/0.45)] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+        title={`${label || host}\n${url}`}
+      >
+        {content}
+      </button>
+    )
+  }
 
   return (
     <a
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="group/link flex w-[320px] max-w-full items-center gap-3 self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-[15px] py-[13px] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--muted)/0.6)] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-      title={url}
+      data-artifact-kind="website"
+      className="group/link relative flex w-full max-w-full items-center gap-1.5 self-start rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-1.5 pl-2 pr-2.5 text-[hsl(var(--card-foreground))] shadow-sm transition-colors hover:border-[hsl(var(--primary)/0.45)] hover:bg-[hsl(var(--accent)/0.45)] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+      title={`${label || host}\n${url}`}
     >
-      <span className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]">
-        <Globe size={22} aria-hidden="true" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
-          {label || host}
-        </span>
-        <span className="truncate text-[12.5px] text-[hsl(var(--muted-foreground))]">{host}</span>
-      </span>
-      <ArrowUpRight
-        size={16}
-        className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-hover/link:translate-x-0.5"
-        aria-hidden="true"
-      />
+      {content}
     </a>
   )
 }
@@ -52,23 +72,56 @@ export function FinalArtifactCards({
   artifacts: FinalArtifact[]
   sessionId: string
 }) {
+  const [expanded, setExpanded] = useState(false)
   if (artifacts.length === 0) return null
+  const hasMore = artifacts.length > 3
+  const visibleArtifacts = expanded ? artifacts : artifacts.slice(0, 3)
+  const columnCount = Math.min(artifacts.length, 3)
+  const gridWidth = columnCount * 180 + Math.max(0, columnCount - 1) * 6
 
   return (
-    <div className="flex flex-col gap-2">
-      {artifacts.map((artifact) =>
-        artifact.kind === "link" ? (
-          <LinkCard key={artifact.target} url={artifact.target} label={artifact.label} />
-        ) : (
-          <DeliveryCard
-            key={artifact.target}
-            path={artifact.target}
-            name={basename(artifact.target)}
-            sessionId={sessionId}
-            description={artifact.label}
+    <div className="flex max-w-full flex-col gap-1.5">
+      <div
+        style={{
+          width: `min(100%, ${gridWidth}px)`,
+          gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+        }}
+        className={
+          expanded && hasMore
+            ? "grid max-h-[144px] max-w-full gap-1.5 overflow-y-auto pr-1"
+            : "grid max-w-full gap-1.5"
+        }
+      >
+        {visibleArtifacts.map((artifact) =>
+          artifact.kind === "link" ? (
+            <LinkCard key={artifact.target} url={artifact.target} label={artifact.label} sessionId={sessionId} />
+          ) : (
+            <DeliveryCard
+              key={artifact.target}
+              path={artifact.target}
+              name={basename(artifact.target)}
+              displayName={artifact.label || undefined}
+              sessionId={sessionId}
+              compact
+            />
+          ),
+        )}
+      </div>
+      {hasMore ? (
+        <button
+          type="button"
+          onClick={() => setExpanded((current) => !current)}
+          className="flex w-fit items-center gap-0.5 text-[11px] leading-4 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          aria-expanded={expanded}
+        >
+          <span>{expanded ? "收起" : `展开 ${artifacts.length - 3} 个`}</span>
+          <ChevronDown
+            size={13}
+            className={expanded ? "rotate-180 transition-transform" : "transition-transform"}
+            aria-hidden="true"
           />
-        ),
-      )}
+        </button>
+      ) : null}
     </div>
   )
 }

@@ -12,11 +12,10 @@ import {
 import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
 import { apiFetch, getAuthedUrl } from "../../api/client"
+import { openInSandboxBrowser } from "../../lib/sandbox-browser-link"
 import { cn, copyToClipboard } from "../../lib/utils"
-import { useUiStore } from "../../stores/ui-store"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 import { ExternalLinkDialog } from "./ExternalLinkDialog"
-import { FileCardComponent, type FileCardProps } from "./FileCardComponent"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
@@ -29,10 +28,6 @@ const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
 // DEPLOY_PORT_START/END,deploy skill 的 pick-port 复用同一个区间分配)。这类地址
 // 发布在宿主机上，不是当前沙盒自己起的服务；沙盒里自己起的本地开发服务器
 // (Vite/Express 这类)约定用远低于这个区间的端口，不会跟这个区间冲突。
-const BLADE_OS_DEPLOY_PORT_START = 25001
-const BLADE_OS_DEPLOY_PORT_END = 27000
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"])
-
 /** 「在浏览器中打开」走的是沙盒里的 browserd(见 BrowserMirror.tsx)，运行在
  * 沙盒自己的网络命名空间里——127.0.0.1/localhost 在它自己看来就是它自己，不是
  * 宿主机。部署到 Blade OS 的应用发布在宿主机上（这类地址端口落在
@@ -42,23 +37,6 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"])
  * docker 网络，这个域名专门用来从容器内部访问宿主机。不能无差别把所有
  * 127.0.0.1/localhost 都改写：沙盒自己起的本地开发服务器（端口不落在这个区间）
  * 就是要用 127.0.0.1 才对，改了反而会打不开。 */
-function rewriteForSandboxBrowser(rawUrl: string): string {
-  try {
-    const url = new URL(rawUrl)
-    const port = Number(url.port)
-    if (
-      LOOPBACK_HOSTS.has(url.hostname) &&
-      port >= BLADE_OS_DEPLOY_PORT_START &&
-      port <= BLADE_OS_DEPLOY_PORT_END
-    ) {
-      url.hostname = "host.docker.internal"
-    }
-    return url.toString()
-  } catch {
-    return rawUrl
-  }
-}
-
 /** 在会话的沙盒浏览器（「浏览器」面板）中打开链接：新建归属本会话的标签页，
  * 并把右侧面板切到「浏览器」标签——不然新标签开在用户看不见的地方，等于白点。
  * 失败静默（浏览器镜像未启用等），不打断用户。
@@ -67,31 +45,13 @@ function rewriteForSandboxBrowser(rawUrl: string): string {
  * 要不要自动跟过去围观"，跟这里不是一回事：用户点"在浏览器中打开"是**直接的
  * 前台操作**，就是奔着看这个新标签去的，不该被"后台自动跳转"开关拦下来只留一个
  * 未读点。*/
-async function openInSandboxBrowser(sessionId: string, url: string): Promise<void> {
-  try {
-    await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/browser/tabs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: rewriteForSandboxBrowser(url) }),
-    })
-    const uiStore = useUiStore.getState()
-    uiStore.clearRightPanelTabUnread("browser")
-    uiStore.setActiveRightTab("browser")
-  } catch (error) {
-    console.warn("open in sandbox browser failed", error)
-  }
-}
-
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"
-const FILE_CARD_TAG = "blade-file-card"
-const AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
 const CUSTOM_ALLOWED_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
   [SYSTEM_REMINDER_TAG]: [],
   [TOOL_CALL_TAG]: ["data-key", "data-raw"],
-  [FILE_CARD_TAG]: ["data-rel-path", "data-name"],
 }
 const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
@@ -412,18 +372,6 @@ function decodeMarkdownPath(src: string): string {
 
 const MARKDOWN_IMAGE_PATTERN =
   /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
-/**
- * MEDIA 行。模型经常给这一行加点装饰——写成列表项、加粗、包引号、末尾补句号，
- * 这些都还是同一个意思，识别不了就会把内部标记裸露给用户，所以一并放宽。
- *
- * 尾部的包裹符用反向引用要求和开头那组一模一样：没写开头装饰就一个字符都不剥，
- * 否则 `draft_`、`报表*` 这种本来就以这些字符结尾的文件名会被削掉最后一位，
- * 卡片指向一个不存在的路径。行尾标点同理只认中文标点和逗号分号——英文句点是
- * 扩展名分隔符，不能碰。
- */
-const MEDIA_LINE_RE =
-  /^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+)?(?<wrap>[`"'*_]*)MEDIA:[ \t]*(?<path>\S+?)\k<wrap>[ \t]*[。，、；;,]?[ \t]*$/gm
-
 function resolveSessionImageMarkdown(children: string, sessionId: string): string {
   return children.replace(
     MARKDOWN_IMAGE_PATTERN,
@@ -439,65 +387,6 @@ function resolveSessionImageMarkdown(children: string, sessionId: string): strin
       return `![${alt}](<${resolved}>${title})`
     },
   )
-}
-
-function stripWorkspacePrefix(path: string, sessionId: string): string | null {
-  const sessionRoot = `/root/${AGENT_WORKSPACE_DIR_NAME}/${sessionId}`
-  const normalizedPath = path.startsWith(sessionRoot.slice(1))
-    ? `/${path}`
-    : path
-  if (normalizedPath === sessionRoot || normalizedPath === `${sessionRoot}/`) {
-    return null
-  }
-  let relPath: string
-  if (normalizedPath.startsWith(`${sessionRoot}/`)) {
-    relPath = normalizedPath.slice(sessionRoot.length + 1)
-  } else if (!normalizedPath.startsWith("/")) {
-    relPath = normalizedPath.replace(/^\.\//, "")
-  } else {
-    return null
-  }
-  if (!relPath || relPath.startsWith("../") || relPath.includes("/../")) {
-    return null
-  }
-  return relPath
-}
-
-function unwrapMediaPath(path: string): string | null {
-  if (!path.startsWith("<")) return path
-  const closingBracket = path.indexOf(">")
-  if (closingBracket < 0) return null
-  return `${path.slice(1, closingBracket)}${path.slice(closingBracket + 1)}`
-}
-
-function basename(path: string): string {
-  return path.split("/").filter(Boolean).pop() || path
-}
-
-function escapeAttribute(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-}
-
-export function collapseMediaTags(children: string, sessionId: string): string {
-  return children.replace(MEDIA_LINE_RE, (match: string, _wrap: string, absPath: string) => {
-    const normalizedPath = unwrapMediaPath(absPath)
-    if (!normalizedPath) {
-      // 流式输出里尖括号还没闭合，等后续 token 到齐再判断，先原样留着。
-      return match
-    }
-    const relPath = stripWorkspacePrefix(normalizedPath, sessionId)
-    if (!relPath) {
-      // 路径不属于本会话工作区（模型写错了会话、指到了工作区外），卡片点开也是 404。
-      // 但 MEDIA: 是内部标记，不能就这么摆给用户看——退化成文件名。
-      return `\`${basename(normalizedPath)}\``
-    }
-    const name = basename(relPath)
-    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}">${escapeAttribute(name)}</${FILE_CARD_TAG}>`
-  })
 }
 
 export function collapseInlineToolCalls(children: string): string {
@@ -546,8 +435,7 @@ export function MarkdownContent({
     () => {
       if (typeof children !== "string") return children
       const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
-      const withMediaCards = sessionId ? collapseMediaTags(withResolvedImages, sessionId) : withResolvedImages
-      return collapseInlineToolCalls(withMediaCards)
+      return collapseInlineToolCalls(withResolvedImages)
     },
     [children, sessionId],
   )
@@ -565,11 +453,8 @@ export function MarkdownContent({
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
-      [FILE_CARD_TAG]: (fileCardProps: FileCardProps) => (
-        <FileCardComponent {...fileCardProps} sessionId={sessionId} />
-      ),
     }),
-    [components, sessionId],
+    [components],
   )
   const resolvedRehypePlugins = useMemo(
     () => buildRehypePlugins(resolvedAllowedTags),

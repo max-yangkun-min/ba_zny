@@ -3,7 +3,13 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 159 个公开声明。
+共 163 个公开声明。
+
+## `acceptedPostChatFollowupCompletesLatestRun` (function)
+
+```ts
+acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
+```
 
 ## `ActiveCompactionState` (interface)
 
@@ -539,6 +545,14 @@ path: string
 tags: string[] | undefined
 ```
 
+## `FinalArtifact` (interface)
+
+```ts
+kind: "link" | "file"
+label: string
+target: string
+```
+
 ## `getFileParts` (function)
 
 ```ts
@@ -615,6 +629,12 @@ isHiddenInternalMessage: (message: Pick<ChatMessage, "role" | "content">) => boo
 
 ```ts
 isInboundEnvelope: (value: unknown) => value is InboundEnvelope
+```
+
+## `latestPostChatFollowup` (function)
+
+```ts
+latestPostChatFollowup: (turns: TurnProjection[]) => PostChatFollowup | null
 ```
 
 ## `LayoutType` (enum)
@@ -840,6 +860,15 @@ loop_id: string
 patch_type: string
 sequence: number
 turn_id: string
+```
+
+## `PostChatFollowup` (interface)
+
+```ts
+assistant_entry_id: string
+final_artifacts: FinalArtifact[] | undefined
+recaption: string | undefined
+suggestions: string[]
 ```
 
 ## `PreparedSolution` (interface)
@@ -1473,6 +1502,7 @@ loop_id: string
 memory_refs: MemoryRef[] | null | undefined
 model: string | null | undefined
 parent_fork_tool_call_id: string | null | undefined
+post_chat_followup: PostChatFollowup | null | undefined
 role: "user" | "assistant" | "system"
 saved_ratio: number | null | undefined
 sequence: number

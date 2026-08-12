@@ -7,7 +7,11 @@ import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
 import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
-import { ClientProjectionBuilder, type RawEvent } from "@blade-hq/agent-client"
+import {
+  acceptedPostChatFollowupCompletesLatestRun,
+  ClientProjectionBuilder,
+  type RawEvent,
+} from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import type { SessionStatus } from "../schemas/session"
@@ -686,6 +690,10 @@ export class AgentSocket {
       }
       const applyStartedAt = performance.now()
       const updates = this.projectionBuilder.processBatch(data.events)
+      const followupCompletesRun = acceptedPostChatFollowupCompletesLatestRun(
+        data.events,
+        updates,
+      )
       for (const update of updates) {
         if (update.kind === "upsert") {
           useChatStore.getState().upsertTurn(sessionId, update.turn)
@@ -705,13 +713,14 @@ export class AgentSocket {
         }
       }
       this._reportFrontendTelemetry("turn_events_apply", performance.now() - applyStartedAt)
-      if (terminalChatEndStatus) {
+      if (terminalChatEndStatus || followupCompletesRun) {
+        const terminalStatus = terminalChatEndStatus ?? "completed"
         useSessionStore
           .getState()
-          .updateSessionStatus(sessionId, sessionStatusFromChatEnd(terminalChatEndStatus))
-        if (terminalChatEndStatus === "interrupted") {
+          .updateSessionStatus(sessionId, sessionStatusFromChatEnd(terminalStatus))
+        if (terminalStatus === "interrupted") {
           useChatStore.getState().markInterrupted(sessionId)
-        } else if (terminalChatEndStatus === "failed") {
+        } else if (terminalStatus === "failed") {
           useChatStore.getState().markFailed(sessionId)
         }
         useChatStore.getState().setStreaming(sessionId, false)

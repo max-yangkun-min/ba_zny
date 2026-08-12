@@ -716,6 +716,78 @@ describe("AgentSession + SessionHub", () => {
 
   })
 
+  it("缺失 chat:end 时由当前轮会话小结结束流式状态", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const chatEnd = vi.fn()
+    session.on("chatEnd", chatEnd)
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+        {
+          type: "llm:content:delta",
+          payload: { loop_name: "root", content: "完整回答" },
+        },
+      ],
+    })
+    expect(session.getState().isStreaming).toBe(true)
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: {
+            assistant_entry_id: "a1",
+            recaption: "工作已经完成并验证",
+            suggestions: [],
+          },
+        },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().status).toBe("completed")
+    expect(chatEnd).toHaveBeenCalledWith({ status: "completed" })
+  })
+
+  it("新轮已启动时忽略单独到达的旧轮会话小结", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+        { type: "llm:content:delta", payload: { loop_name: "root", content: "旧回答" } },
+        { type: "chat:end", payload: { loop_name: "root", status: "completed" } },
+      ],
+    })
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "user:message", payload: { entry_id: "u2", content: "继续" } },
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a2" } },
+      ],
+    })
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: { assistant_entry_id: "a1", recaption: "旧轮小结", suggestions: [] },
+        },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().status).toBe("running")
+  })
+
   it("对话整理事件不会把空闲会话标成回复运行中", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

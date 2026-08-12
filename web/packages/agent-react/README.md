@@ -254,8 +254,6 @@ models.filter((m) => m.serviceModelId)
 <MarkdownContent content={markdownText} />
 ```
 
-传了 `sessionId` 才会把智能体产出文件的 `MEDIA:` 行折叠成下载卡片（下载要用它）。`ChatView` 内部已经传好，只有单独用 `MarkdownContent` 时需要自己给：
-
 ```tsx
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
 ```

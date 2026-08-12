@@ -555,6 +555,8 @@ describe("回答后整理实时与历史一致性", () => {
         // 绝对路径要留着：项目会话的工作目录用业务名称，取文件那一层认它。
         { kind: "file", target: "/root/年度经营/报告.md", label: "年度总结" },
         { kind: "link", target: "https://demo.example.com/app", label: "在线演示" },
+        { kind: "file", target: "明细.xlsx", label: "数据明细" },
+        { kind: "file", target: "演示.mp4", label: "演示视频" },
         { kind: "file", target: "../别的会话/x.md", label: "越界" },
       ],
     }
@@ -583,6 +585,8 @@ describe("回答后整理实时与历史一致性", () => {
     expect(historicalAssistant?.post_chat_followup?.final_artifacts).toEqual([
       { kind: "file", target: "/root/年度经营/报告.md", label: "年度总结" },
       { kind: "link", target: "https://demo.example.com/app", label: "在线演示" },
+      { kind: "file", target: "明细.xlsx", label: "数据明细" },
+      { kind: "file", target: "演示.mp4", label: "演示视频" },
     ])
 
     const builder = new ClientProjectionBuilder()

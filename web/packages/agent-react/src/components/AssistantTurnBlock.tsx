@@ -16,7 +16,7 @@ interface Props {
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   toolCallRenderer?: ToolCallRenderer
-  /** 传给 Markdown 渲染，用于把 MEDIA 行折叠成文件下载卡片。 */
+  /** 会话 id；传给 Markdown 渲染的统一上下文。 */
   sessionId?: string
 }
 

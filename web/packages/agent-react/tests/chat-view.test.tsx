@@ -44,6 +44,68 @@ describe("ChatView", () => {
       expect(screen.getByText("开始对话")).toBeTruthy()
     })
   })
+
+  it("渲染历史投影中的结构化会话小结和成果", async () => {
+    const downloadFile = vi.fn(async () => undefined)
+    const assistantId = "assistant-with-followup"
+    const turns = [
+      makeTurn({ role: "user", blocks: [{ type: "text", content: "生成报告" }] }),
+      makeTurn({
+        id: assistantId,
+        turn_id: assistantId,
+        role: "assistant",
+        blocks: [{ type: "text", content: "报告已生成。" }],
+        post_chat_followup: {
+          assistant_entry_id: assistantId,
+          recaption: "已整理季度数据并生成报告。",
+          suggestions: ["继续生成演示稿"],
+          final_artifacts: [
+            { kind: "file", target: "reports/季度经营分析报告.xlsx", label: "季度经营分析报告" },
+            { kind: "link", target: "https://example.com/dashboard", label: "经营看板" },
+          ],
+        },
+      }),
+    ]
+    const client = makeFakeClient({ turns, downloadFile })
+    renderWithClient(<ChatView sessionId="s1" />, client)
+
+    await waitFor(() => expect(screen.getByText("已整理季度数据并生成报告。")).toBeTruthy())
+    fireEvent.click(screen.getByRole("button", { name: "下载 季度经营分析报告" }))
+    expect(downloadFile).toHaveBeenCalledWith(
+      "s1",
+      "reports/季度经营分析报告.xlsx",
+      "季度经营分析报告.xlsx",
+    )
+    expect(screen.getByRole("link", { name: /经营看板/ }).getAttribute("href")).toBe(
+      "https://example.com/dashboard",
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /继续生成演示稿/ }))
+    expect((screen.getByLabelText("聊天输入") as HTMLTextAreaElement).value).toBe("继续生成演示稿")
+  })
+
+  it("新用户消息到达后隐藏上一轮会话小结", async () => {
+    const assistantId = "assistant-old-followup"
+    const turns = [
+      makeTurn({
+        id: assistantId,
+        turn_id: assistantId,
+        role: "assistant",
+        blocks: [{ type: "text", content: "上一轮完成" }],
+        post_chat_followup: {
+          assistant_entry_id: assistantId,
+          recaption: "不应继续显示的小结",
+          suggestions: [],
+          final_artifacts: [],
+        },
+      }),
+      makeTurn({ role: "user", blocks: [{ type: "text", content: "开始下一轮" }] }),
+    ]
+    renderWithClient(<ChatView sessionId="s1" />, makeFakeClient({ turns }))
+
+    await waitFor(() => expect(screen.getByText("开始下一轮")).toBeTruthy())
+    expect(screen.queryByText("不应继续显示的小结")).toBeNull()
+  })
 })
 
 describe("AskUserQuestion", () => {

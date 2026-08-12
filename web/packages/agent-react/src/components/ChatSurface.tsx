@@ -1,4 +1,9 @@
-import type { AskUserAnswerData, ChatMessage, ConnectionStatus } from "@blade-hq/agent-client"
+import type {
+  AskUserAnswerData,
+  ChatMessage,
+  ConnectionStatus,
+  PostChatFollowup,
+} from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
 import type { ReactNode } from "react"
 import { cn } from "../lib/utils"
@@ -47,10 +52,12 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   connection: ConnectionStatus
   errorMessage: string | null
   messages: ChatMessage[]
+  postChatFollowup?: PostChatFollowup | null
   isStreaming: boolean
   isStopping: boolean
   inputText: string
   onInputChange: (value: string) => void
+  onSuggestion?: (value: string) => void
   onSend: (text: string) => Promise<boolean>
   onStop: () => void
   sessionStatus?: string
@@ -78,10 +85,12 @@ export function ChatSurface({
   connection,
   errorMessage,
   messages,
+  postChatFollowup,
   isStreaming,
   isStopping,
   inputText,
   onInputChange,
+  onSuggestion,
   onSend,
   onStop,
   sessionStatus,
@@ -112,6 +121,8 @@ export function ChatSurface({
       {slots?.header}
       <MessageList
         messages={messages}
+        postChatFollowup={postChatFollowup}
+        onSuggestion={onSuggestion}
         isStreaming={isStreaming}
         sessionStatus={sessionStatus}
         askAnswers={askAnswers}

@@ -939,12 +939,12 @@ def test_final_artifacts_keep_absolute_paths_and_drop_unopenable_targets() -> No
     ]
 
 
-def test_final_artifacts_are_capped_at_three() -> None:
+def test_final_artifacts_keep_more_than_three_and_cap_at_twenty() -> None:
     artifacts = helpers_module.normalize_final_artifacts(
-        [{"target": f"f{index}.md", "label": str(index)} for index in range(6)]
+        [{"target": f"f{index}.md", "label": str(index)} for index in range(24)]
     )
 
-    assert [item["target"] for item in artifacts] == ["f0.md", "f1.md", "f2.md"]
+    assert [item["target"] for item in artifacts] == [f"f{index}.md" for index in range(20)]
 
 
 @pytest.mark.asyncio

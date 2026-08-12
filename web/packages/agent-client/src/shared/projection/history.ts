@@ -9,7 +9,6 @@ import {
   applyChildPauseToParent,
   buildCompactionTurn,
   buildSystemNotificationTurn,
-  type FinalArtifact,
   normalizePostChatFollowup,
   setToolCallStatus,
 } from "./helpers"
@@ -24,16 +23,7 @@ export interface RawHistoryEntry {
   [key: string]: unknown
 }
 
-interface PostChatFollowup {
-  assistant_entry_id: string
-  recaption: string
-  suggestions: string[]
-  final_artifacts: FinalArtifact[]
-}
-
-type FollowupTurn = TurnProjection & {
-  post_chat_followup?: PostChatFollowup | null
-}
+type FollowupTurn = TurnProjection
 
 /** Rebuild completed UI turns from raw persisted history entries. */
 export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {

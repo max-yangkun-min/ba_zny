@@ -361,14 +361,16 @@ export function MessageList({
           : ""
       }|${
         // 产物卡片也占高度：漏了它，卡片出现后虚拟列表不会重新测量这一行。
-        (postChatFollowup?.final_artifacts ?? []).map((artifact) => artifact.target).join(",")
+        (postChatFollowup?.final_artifacts ?? [])
+          .map((artifact) => artifact.target)
+          .join(",")
       }`,
     [messages, postChatFollowup],
   )
 
   const followupTurnId = useMemo(() => {
     if (!postChatFollowup) return null
-    if (postChatFollowup?.assistant_entry_id) {
+    if (postChatFollowup.assistant_entry_id) {
       const exactBlock = renderBlocks.find(
         (block): block is AssistantTurnRenderBlock =>
           block.type === "assistant_turn" &&
