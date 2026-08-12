@@ -30,6 +30,7 @@ from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
 from blade_agent.services.multica import AgentPlatformService
 from blade_agent.services.sandbox_port_pool import SandboxPortPool
+from .app_analytics_store import AnalyticsStore
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
@@ -82,6 +83,7 @@ _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
+_analytics_store: AnalyticsStore | None = None
 _prod_solution_store: ProdSolutionStore | None = None
 _agent_biz_role_store: AgentBizRoleStore | None = None
 _agent_platform_service: AgentPlatformService | None = None
@@ -229,7 +231,7 @@ def init_deps(
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry, _session_runtime_index
     global _scheduled_task_store, _scheduler
-    global _sandbox_port_pool, _publish_service
+    global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
     global _agent_platform_service
     global _workspace_assistant_session_store
@@ -382,6 +384,13 @@ def init_deps(
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
+    _analytics_store = AnalyticsStore(workspace / ".sessions.db")
+    try:
+        removed_analytics_events = _analytics_store.cleanup_expired()
+        if removed_analytics_events:
+            logger.info("removed %d expired analytics events", removed_analytics_events)
+    except Exception:
+        logger.warning("analytics retention cleanup failed", exc_info=True)
     _publish_service = PublishService(
         engine=engine,
         deploy_manager=DeployManager(
@@ -620,6 +629,10 @@ def get_publish_service() -> PublishService:
     assert _publish_service is not None, "PublishService not initialized"
     return _publish_service
 
+
+def get_analytics_store() -> AnalyticsStore:
+    assert _analytics_store is not None, "AnalyticsStore not initialized"
+    return _analytics_store
 
 
 def _get_or_refresh_token(

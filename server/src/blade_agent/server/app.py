@@ -47,6 +47,7 @@ from .deps import (
     get_engine,
     get_payload_log_store,
     get_publish_service,
+    get_analytics_store,
     get_scheduler,
     get_session_service_route_store,
     set_socketio_server,
@@ -60,6 +61,7 @@ from .routes import (
     admin_env,
     admin_sandbox_limits,
     admin_web_access,
+    app_analytics,
     api_keys,
     blade_os_deploy,
     config,
@@ -304,6 +306,19 @@ async def _run_startup_agent_board_recovery() -> None:
         )
     except Exception:
         logger.warning("agent board recovery failed (non-fatal)", exc_info=True)
+
+
+async def _run_analytics_cleanup(interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS) -> None:
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            removed = await asyncio.to_thread(get_analytics_store().cleanup_expired)
+            if removed:
+                logger.info("cleaned up %d expired analytics events", removed)
+        except Exception:
+            logger.debug("analytics retention cleanup failed (non-fatal)", exc_info=True)
 
 
 async def _run_asset_cleanup(
@@ -588,6 +603,7 @@ def create_app(
         asset_cleanup_task = asyncio.create_task(
             _run_asset_cleanup(engine.session_asset_store)
         )
+        analytics_cleanup_task = asyncio.create_task(_run_analytics_cleanup())
         published_app_reconcile_task = asyncio.create_task(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
         )
@@ -663,6 +679,11 @@ def create_app(
             startup_agent_board_recovery_task.cancel()
             try:
                 await startup_agent_board_recovery_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            analytics_cleanup_task.cancel()
+            try:
+                await analytics_cleanup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             asset_cleanup_task.cancel()
@@ -859,6 +880,7 @@ def create_app(
     app.include_router(stats.router)
     app.include_router(observability.router)
     app.include_router(published_apps.router)
+    app.include_router(app_analytics.router)
     app.include_router(blade_os_deploy.router)
     app.include_router(market_publish.router)
     app.include_router(prod_solution.router)

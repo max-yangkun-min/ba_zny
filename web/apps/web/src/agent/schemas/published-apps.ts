@@ -6,6 +6,7 @@ export type PublishedAppStatus = typeof PublishedAppStatus.infer
 export const PublishedApp = type({
   session_id: "string",
   name: "string",
+  "analytics_app_id?": "string | null",
   url: "string",
   host_port: "number",
   app_port: "number",

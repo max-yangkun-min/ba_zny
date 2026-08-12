@@ -62,6 +62,9 @@ _AUTH_WHITELIST: tuple[str, ...] = (
     "/api/frontend_config",
     # 手机端在登录前就要查版本和下安装包，必须公开
     "/api/mobile",
+    # Published applications report anonymous page views without the author's
+    # session credentials; the collector validates the public app identity.
+    "/api/app-runtime/v1/events",
 )
 """这些路径上跳过 API key 解析，由各自原有的鉴权 / 公开策略处理。"""
 

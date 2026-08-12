@@ -650,3 +650,43 @@ class SessionRuntimeRow(Base):
     daemon_id = sa.Column(sa.Text, nullable=True)  # FK → daemon_instances.id
     blade_home = sa.Column(sa.Text, nullable=True)
     bound_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Platform-managed analytics for published applications
+# ---------------------------------------------------------------------------
+
+
+class AppAnalyticsApp(Base):
+    __tablename__ = "app_analytics_apps"
+
+    app_id = sa.Column(sa.Text, primary_key=True)
+    service_key = sa.Column(sa.Text, nullable=True, unique=True, index=True)
+    owner_id = sa.Column(sa.Text, nullable=False, index=True)
+    session_id = sa.Column(sa.Text, nullable=True, index=True)
+    app_name = sa.Column(sa.Text, nullable=False, server_default="")
+    name = sa.Column(sa.Text, nullable=False, server_default="")
+    deployment_id = sa.Column(sa.Text, nullable=True)
+    service_url = sa.Column(sa.Text, nullable=True)
+    status = sa.Column(sa.Text, nullable=False, server_default="")
+    enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class AppAnalyticsEvent(Base):
+    __tablename__ = "app_analytics_events"
+    __table_args__ = (
+        sa.Index("idx_app_analytics_event_app_time", "app_id", "occurred_at"),
+        sa.Index("idx_app_analytics_event_app_visitor", "app_id", "visitor_hash"),
+    )
+
+    event_id = sa.Column(sa.Text, primary_key=True)
+    app_id = sa.Column(sa.Text, nullable=False)
+    deployment_id = sa.Column(sa.Text, nullable=True)
+    event_type = sa.Column(sa.Text, nullable=False)
+    route = sa.Column(sa.Text, nullable=False, server_default="/")
+    title = sa.Column(sa.Text, nullable=False, server_default="")
+    visitor_hash = sa.Column(sa.Text, nullable=False)
+    occurred_at = sa.Column(sa.Text, nullable=False)
+    received_at = sa.Column(sa.Text, nullable=False)

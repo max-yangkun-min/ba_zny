@@ -4,7 +4,7 @@ import {
   type PublishedAppStatus,
 } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, ExternalLink, Loader2, RefreshCw, Rocket, Trash2, X } from "lucide-react"
+import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -44,6 +44,7 @@ export function PublishedAppsPage() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [confirmingApp, setConfirmingApp] = useState<PublishedApp | null>(null)
+  const [analyticsApp, setAnalyticsApp] = useState<PublishedApp | null>(null)
 
   const { data, isError, isFetching, isPending, refetch } = useQuery({
     queryKey: ["published-apps"],
@@ -126,6 +127,7 @@ export function PublishedAppsPage() {
                       key={app.session_id}
                       app={app}
                       onUnpublish={() => setConfirmingApp(app)}
+                      onAnalytics={() => setAnalyticsApp(app)}
                     />
                   ))}
                 </tbody>
@@ -134,6 +136,10 @@ export function PublishedAppsPage() {
           )}
         </main>
       </div>
+
+      {analyticsApp ? (
+        <AnalyticsDialog app={analyticsApp} onClose={() => setAnalyticsApp(null)} />
+      ) : null}
 
       {confirmingApp ? (
         <UnpublishDialog
@@ -155,9 +161,11 @@ export function PublishedAppsPage() {
 function PublishedAppRow({
   app,
   onUnpublish,
+  onAnalytics,
 }: {
   app: PublishedApp
   onUnpublish: () => void
+  onAnalytics: () => void
 }) {
   const url = resolveAppUrl(app.url)
   const disabledLink = app.status !== "running"
@@ -204,6 +212,14 @@ function PublishedAppRow({
         </span>
       </td>
       <td className="px-5 py-4 text-right">
+        <button
+          type="button"
+          onClick={onAnalytics}
+          className="mr-2 inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-[hsl(var(--primary))] hover:bg-[hsl(var(--accent))]"
+        >
+          <BarChart3 size={14} />
+          访问数据
+        </button>
         <button
           type="button"
           onClick={onUnpublish}
@@ -288,4 +304,51 @@ function UnpublishDialog({
       </div>
     </div>
   )
+}
+
+function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => void }) {
+  const { data: summary, isPending: summaryPending } = useQuery({
+    queryKey: ["published-app-analytics-summary", app.analytics_app_id],
+    queryFn: () => publishedAppsApi.getAnalyticsSummary(app.analytics_app_id ?? ""),
+    enabled: Boolean(app.analytics_app_id),
+  })
+  const { data: series, isPending: seriesPending, isError: seriesError } = useQuery({
+    queryKey: ["published-app-analytics-series", app.analytics_app_id],
+    queryFn: () => publishedAppsApi.getAnalyticsTimeseries(app.analytics_app_id ?? "", 7),
+    enabled: Boolean(app.analytics_app_id),
+  })
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+      <div className="w-full max-w-2xl rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
+          <div><h2 className="text-base font-semibold">访问数据</h2><p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{app.name}</p></div>
+          <button type="button" onClick={onClose} className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]" aria-label="关闭"><X size={16} /></button>
+        </div>
+        {!app.analytics_app_id ? <EmptyState title="该应用暂未启用访问统计" /> : summaryPending ? <LoadingState /> : summary ? (
+          <div className="p-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Metric label={`${summary.period_days} 天访客`} value={summary.visitors} />
+              <Metric label={`${summary.period_days} 天访问`} value={summary.page_views} />
+              <Metric
+                label="最近 7 天"
+                value={seriesPending ? "加载中" : seriesError ? "暂不可用" : series?.items.reduce((sum, item) => sum + item.page_views, 0) ?? 0}
+              />
+              <Metric label="状态" value={app.status === "running" ? "运行中" : "已停止"} />
+            </div>
+            <div className="mt-5 rounded-md border border-[hsl(var(--border))] p-4">
+              <div className="mb-3 text-sm font-medium">最近 7 天</div>
+              <div className="space-y-2 text-xs">
+                {seriesPending ? <div className="text-[hsl(var(--muted-foreground))]">趋势加载中</div> : seriesError ? <div className="text-[hsl(var(--muted-foreground))]">趋势暂不可用</div> : (series?.items ?? []).map((item) => <div key={item.date} className="flex items-center gap-3"><span className="w-24 text-[hsl(var(--muted-foreground))]">{item.date}</span><div className="h-2 flex-1 rounded bg-[hsl(var(--muted))]"><div className="h-2 rounded bg-[hsl(var(--primary))]" style={{ width: `${Math.min(100, item.page_views * 10)}%` }} /></div><span className="w-20 text-right">{item.page_views} 次 / {item.visitors} 人</span></div>)}
+                {!seriesPending && !seriesError && (series?.items.length ?? 0) === 0 ? <div className="text-[hsl(var(--muted-foreground))]">暂无访问数据</div> : null}
+              </div>
+            </div>
+          </div>
+        ) : <EmptyState title="访问数据暂不可用" />}
+      </div>
+    </div>
+  )
+}
+
+function Metric({ label, value }: { label: string; value: number | string }) {
+  return <div className="rounded-md border border-[hsl(var(--border))] p-3"><div className="text-xs text-[hsl(var(--muted-foreground))]">{label}</div><div className="mt-1 text-xl font-semibold">{value}</div></div>
 }

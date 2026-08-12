@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from blade_agent.host.deploy import DeployManager, DeployRecord
+from blade_agent.host.deploy.manager import DeployStatus
 
 from .blade_os_client import BladeOsClient
 
@@ -776,6 +777,30 @@ class PublishService:
         )
         name = self._blade_os_deploy_name(session_id, app_name)
         archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
+        analytics_app_id: str | None = None
+        public_api_url = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+        if public_api_url:
+            try:
+                from blade_agent.server.app_runtime import inject_analytics_into_archive
+                from blade_agent.server.deps import get_analytics_store
+
+                analytics_app_id = get_analytics_store().ensure_app(
+                    service_key=name,
+                    owner_id=user_id,
+                    name=title or app_name,
+                    app_name=app_name,
+                    session_id=session_id,
+                    enabled=True,
+                )
+                archive = await asyncio.to_thread(
+                    inject_analytics_into_archive,
+                    archive,
+                    endpoint=public_api_url,
+                    app_id=analytics_app_id,
+                )
+            except Exception:
+                analytics_app_id = None
+                logger.warning("failed to enable analytics for %s", name, exc_info=True)
         archive_rel_path = await self._persist_deploy_archive(source_dir, app_name, archive)
         result = await self._blade_os_client.upload_deployment(
             archive=archive,
@@ -788,6 +813,23 @@ class PublishService:
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
         data = result.data if isinstance(result.data, dict) else {}
+        if analytics_app_id:
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                get_analytics_store().ensure_app(
+                    service_key=name,
+                    owner_id=user_id,
+                    deployment_id=str(data.get("id", "")) or None,
+                    name=title or app_name,
+                    app_name=app_name,
+                    session_id=session_id,
+                    service_url=str(data.get("service_url") or "") or None,
+                    status=str(data.get("status") or ""),
+                    enabled=True,
+                )
+            except Exception:
+                logger.warning("failed to update analytics deployment for %s", name, exc_info=True)
         return BladeOsDeployResult(
             id=str(data.get("id", "")),
             name=name,
@@ -994,7 +1036,29 @@ class PublishService:
         records = [r for r in records if r.user_id == user_id]
         if session_ids is not None:
             records = [r for r in records if r.session_id in session_ids]
-        return [self._record_to_dict(record) for record in records]
+        items = [self._record_to_dict(record) for record in records]
+        by_identity = {(item["session_id"], item["name"]): item for item in items}
+        try:
+            from blade_agent.server.deps import get_analytics_store
+
+            for analytics in get_analytics_store().list_owned_apps(user_id):
+                session_id = analytics["session_id"]
+                app_name = analytics["app_name"]
+                if not session_id or not app_name:
+                    continue
+                if session_ids is not None and session_id not in session_ids:
+                    continue
+                key = (session_id, app_name)
+                item = by_identity.get(key)
+                if item is None:
+                    item = self._analytics_app_to_dict(analytics)
+                    by_identity[key] = item
+                    items.append(item)
+                elif analytics["enabled"]:
+                    item["analytics_app_id"] = analytics["analytics_app_id"]
+        except Exception:
+            logger.debug("failed to merge analytics apps into published app list", exc_info=True)
+        return items
 
     async def _list_deploys_cached(self) -> list[DeployRecord]:
         cached, expires = self._deploy_cache
@@ -1215,10 +1279,42 @@ class PublishService:
             os_reason=reason,
         )
 
+    def _analytics_app_to_dict(self, analytics: dict[str, Any]) -> dict[str, Any]:
+        raw_status = str(analytics.get("status") or "exited").lower()
+        status: DeployStatus = (
+            raw_status if raw_status in {"running", "restarting"} else "exited"
+        )  # type: ignore[assignment]
+        return {
+            "session_id": str(analytics.get("session_id") or ""),
+            "name": str(analytics.get("app_name") or analytics.get("name") or ""),
+            "analytics_app_id": str(analytics.get("analytics_app_id") or "") or None,
+            "url": str(analytics.get("service_url") or ""),
+            "host_port": 0,
+            "app_port": 0,
+            "icon": "",
+            "open_in": "newTab",
+            "created_at": 0,
+            "status": status,
+            "os_app_id": str(analytics.get("service_key") or ""),
+            "os_registered": False,
+        }
+
     def _record_to_dict(self, record: DeployRecord) -> dict[str, Any]:
+        analytics_app_id: str | None = None
+        try:
+            from blade_agent.server.deps import get_analytics_store
+
+            analytics = get_analytics_store().get_by_service_key(
+                self._blade_os_deploy_name(record.session_id, record.name),
+                record.user_id,
+            )
+            analytics_app_id = str(analytics.app_id) if analytics is not None and analytics.enabled is True else None
+        except Exception:
+            logger.debug("failed to load analytics state for %s", record.name, exc_info=True)
         return {
             "session_id": record.session_id,
             "name": record.name,
+            "analytics_app_id": analytics_app_id,
             "url": self._url(record.host_port),
             "host_port": record.host_port,
             "app_port": record.app_port,

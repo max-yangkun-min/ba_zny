@@ -16,6 +16,7 @@ from starlette.datastructures import Headers
 
 from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
+from blade_agent.server.app_analytics_store import AnalyticsStore
 from blade_agent.server.routes.market_publish import upload_market_screenshot
 from blade_agent.services.app_publish import (
     AppManifest,
@@ -745,6 +746,7 @@ def _write_deploy_dir(workspace: Path) -> None:
     )
     (deploy_dir / "meta.yaml").write_text("install_required: true\n", encoding="utf-8")
     (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "index.html").write_text("<html><body>app</body></html>", encoding="utf-8")
 
 
 def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: Path) -> None:
@@ -1114,6 +1116,66 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(tmp_path: P
     persisted = workspace / expected_rel
     assert persisted.is_file()
     assert persisted.read_bytes() == archive
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_injects_stable_analytics_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+    )
+    first = analytics.get_by_service_key(
+        f"app/{generate_os_app_id('s1', '我的应用')}", "u1",
+    )
+    assert first is not None
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        html = archive.read("app/index.html").decode()
+    assert str(first.app_id) in html
+    assert "https://blade.example.com/api/app-runtime/v1/events" in html
+
+    await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="我的应用", title="新展示名称", username="tester",
+    )
+    second = analytics.get_by_service_key(
+        f"app/{generate_os_app_id('s1', '我的应用')}", "u1",
+    )
+    assert second is not None
+    assert second.app_id == first.app_id
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_without_public_api_does_not_register_analytics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    assert analytics.get_by_service_key(f"app/{generate_os_app_id('s1', 'x')}", "u1") is None
 
 
 @pytest.mark.asyncio

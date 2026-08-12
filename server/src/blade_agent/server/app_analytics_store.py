@@ -1,0 +1,374 @@
+"""Small platform-managed analytics store for published applications."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import sqlalchemy as sa
+from blade_agent.host import db
+from blade_agent.host.db_models import AppAnalyticsApp, AppAnalyticsEvent
+
+_MAX_EVENTS = 20
+_MAX_ROUTE_LENGTH = 256
+_MAX_TITLE_LENGTH = 200
+_MAX_EVENT_ID_LENGTH = 128
+_MAX_VISITOR_ID_LENGTH = 256
+_RETENTION_DAYS = 90
+_MAX_EVENTS_PER_MINUTE = 1_000
+_APP_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
+_SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _parse_time(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise AnalyticsValidationError("occurred_at must be ISO 8601") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_route(value: str) -> str:
+    route = str(value or "/").strip()
+    if not route.startswith("/"):
+        route = "/" + route
+    route = route.split("?", 1)[0].split("#", 1)[0]
+    return route[:_MAX_ROUTE_LENGTH] or "/"
+
+
+def _hash_visitor(app_id: str, visitor_id: str) -> str:
+    return hashlib.sha256(f"{app_id}\0{visitor_id}".encode()).hexdigest()
+
+
+class AnalyticsValidationError(ValueError):
+    pass
+
+
+class AnalyticsStore:
+    def __init__(self, db_path: Path) -> None:
+        self._sessionmaker = db.get_sessionmaker(db_path)
+
+    @staticmethod
+    def validate_app_id(value: str) -> str:
+        app_id = str(value or "").strip()
+        if not _APP_ID_RE.fullmatch(app_id):
+            raise AnalyticsValidationError("invalid app_id")
+        return app_id
+
+    @staticmethod
+    def _validate_service_key(value: str) -> str:
+        service_key = str(value or "").strip()
+        if not _SERVICE_KEY_RE.fullmatch(service_key):
+            raise AnalyticsValidationError("invalid service_key")
+        return service_key
+
+    def ensure_app(
+        self,
+        *,
+        service_key: str,
+        owner_id: str,
+        deployment_id: str | None = None,
+        name: str = "",
+        app_name: str = "",
+        session_id: str | None = None,
+        service_url: str | None = None,
+        status: str = "",
+        enabled: bool = True,
+    ) -> str:
+        """Create once by immutable managed-service identity, then update in place."""
+        service_key = self._validate_service_key(service_key)
+        owner_id = str(owner_id)
+        now = _iso(_now())
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp).where(AppAnalyticsApp.service_key == service_key)
+            )
+            if row is None:
+                app_id = f"app_{secrets.token_hex(12)}"
+                row = AppAnalyticsApp(
+                    app_id=app_id,
+                    service_key=service_key,
+                    owner_id=owner_id,
+                    session_id=session_id,
+                    app_name=app_name[:200],
+                    name=name[:200],
+                    deployment_id=deployment_id,
+                    service_url=service_url,
+                    status=status[:64],
+                    created_at=now,
+                    updated_at=now,
+                    enabled=enabled,
+                )
+                session.add(row)
+            else:
+                if str(row.owner_id) != owner_id:
+                    raise PermissionError("应用统计归属不匹配")
+                app_id = str(row.app_id)
+                session.execute(
+                    sa.update(AppAnalyticsApp)
+                    .where(AppAnalyticsApp.app_id == app_id)
+                    .values(
+                        name=name[:200] or str(row.name),
+                        app_name=app_name[:200] or str(row.app_name),
+                        session_id=session_id or row.session_id,
+                        deployment_id=deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
+                        service_url=service_url or row.service_url,
+                        status=status[:64] or str(row.status),
+                        enabled=enabled,
+                        updated_at=now,
+                    )
+                )
+            session.commit()
+            return app_id
+
+    def register_app(
+        self,
+        *,
+        app_id: str,
+        owner_id: str,
+        deployment_id: str | None = None,
+        name: str = "",
+        service_key: str | None = None,
+        app_name: str = "",
+        session_id: str | None = None,
+        service_url: str | None = None,
+        status: str = "",
+        enabled: bool = True,
+    ) -> None:
+        """Explicit registration retained for imports, tests, and backfills."""
+        app_id = self.validate_app_id(app_id)
+        now = _iso(_now())
+        with self._sessionmaker() as session:
+            row = session.get(AppAnalyticsApp, app_id)
+            if row is None:
+                session.add(
+                    AppAnalyticsApp(
+                        app_id=app_id,
+                        service_key=(self._validate_service_key(service_key) if service_key else None),
+                        owner_id=str(owner_id),
+                        session_id=session_id,
+                        app_name=app_name[:200],
+                        name=name[:200],
+                        deployment_id=deployment_id,
+                        service_url=service_url,
+                        status=status[:64],
+                        created_at=now,
+                        updated_at=now,
+                        enabled=enabled,
+                    )
+                )
+            else:
+                if str(row.owner_id) != str(owner_id):
+                    raise PermissionError("应用统计归属不匹配")
+                values: dict[str, object] = {
+                    "name": name[:200] or str(row.name),
+                    "app_name": app_name[:200] or str(row.app_name),
+                    "session_id": session_id or row.session_id,
+                    "deployment_id": deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
+                    "service_url": service_url or row.service_url,
+                    "status": status[:64] or str(row.status),
+                    "enabled": enabled,
+                    "updated_at": now,
+                }
+                if service_key:
+                    values["service_key"] = self._validate_service_key(service_key)
+                session.execute(
+                    sa.update(AppAnalyticsApp)
+                    .where(AppAnalyticsApp.app_id == app_id)
+                    .values(**values)
+                )
+            session.commit()
+
+    def list_owned_apps(self, owner_id: str) -> list[dict[str, Any]]:
+        with self._sessionmaker() as session:
+            rows = session.execute(
+                sa.select(
+                    AppAnalyticsApp.app_id,
+                    AppAnalyticsApp.service_key,
+                    AppAnalyticsApp.session_id,
+                    AppAnalyticsApp.app_name,
+                    AppAnalyticsApp.name,
+                    AppAnalyticsApp.deployment_id,
+                    AppAnalyticsApp.service_url,
+                    AppAnalyticsApp.status,
+                    AppAnalyticsApp.enabled,
+                )
+                .where(AppAnalyticsApp.owner_id == str(owner_id))
+                .order_by(AppAnalyticsApp.created_at.desc())
+            ).all()
+        return [
+            {
+                "analytics_app_id": str(row.app_id),
+                "service_key": str(row.service_key) if row.service_key is not None else "",
+                "session_id": str(row.session_id) if row.session_id is not None else "",
+                "app_name": str(row.app_name),
+                "name": str(row.name),
+                "deployment_id": str(row.deployment_id) if row.deployment_id is not None else "",
+                "service_url": str(row.service_url) if row.service_url is not None else "",
+                "status": str(row.status),
+                "enabled": bool(row.enabled),
+            }
+            for row in rows
+        ]
+
+    def get_by_service_key(self, service_key: str, owner_id: str) -> AppAnalyticsApp | None:
+        service_key = self._validate_service_key(service_key)
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp).where(AppAnalyticsApp.service_key == service_key)
+            )
+            if row is None:
+                return None
+            if str(row.owner_id) != str(owner_id):
+                raise PermissionError("应用统计归属不匹配")
+            session.expunge(row)
+            return row
+
+    def ingest(self, events: list[dict[str, Any]]) -> dict[str, int]:
+        if not events or len(events) > _MAX_EVENTS:
+            raise AnalyticsValidationError(f"events must contain 1-{_MAX_EVENTS} items")
+        accepted = 0
+        duplicates = 0
+        now = _now()
+        app_event_counts: dict[str, int] = {}
+        for raw in events:
+            app_id = self.validate_app_id(str(raw.get("app_id") or ""))
+            app_event_counts[app_id] = app_event_counts.get(app_id, 0) + 1
+        with self._sessionmaker() as session:
+            for app_id, incoming_count in app_event_counts.items():
+                recent_count = session.scalar(
+                    sa.select(sa.func.count(AppAnalyticsEvent.event_id)).where(
+                        AppAnalyticsEvent.app_id == app_id,
+                        AppAnalyticsEvent.received_at >= _iso(now - timedelta(minutes=1)),
+                    )
+                )
+                if int(recent_count or 0) + incoming_count > _MAX_EVENTS_PER_MINUTE:
+                    raise AnalyticsValidationError("analytics rate limit exceeded")
+            for raw in events:
+                event_id = str(raw.get("event_id") or "").strip()
+                app_id = self.validate_app_id(str(raw.get("app_id") or ""))
+                event_type = str(raw.get("type") or "").strip()
+                visitor_id = str(raw.get("visitor_id") or "").strip()
+                if not event_id or len(event_id) > _MAX_EVENT_ID_LENGTH:
+                    raise AnalyticsValidationError("invalid event_id")
+                if event_type != "page_view":
+                    raise AnalyticsValidationError("unsupported analytics event")
+                if not visitor_id or len(visitor_id) > _MAX_VISITOR_ID_LENGTH:
+                    raise AnalyticsValidationError("invalid visitor_id")
+                occurred_at = _parse_time(str(raw.get("occurred_at") or ""))
+                if occurred_at < now - timedelta(days=7) or occurred_at > now + timedelta(minutes=10):
+                    raise AnalyticsValidationError("occurred_at is outside the accepted window")
+                raw_page = raw.get("page")
+                page: dict[str, Any] = raw_page if isinstance(raw_page, dict) else {}
+                route = _normalize_route(str(page.get("path") or "/"))
+                title = str(page.get("title") or "").replace("\x00", "")[:_MAX_TITLE_LENGTH]
+                deployment_id = str(raw.get("deployment_id") or "")[:128] or None
+                existing = session.get(AppAnalyticsEvent, event_id)
+                if existing is not None:
+                    if str(existing.app_id) != app_id:
+                        raise AnalyticsValidationError("event_id belongs to another app")
+                    duplicates += 1
+                    continue
+                app = session.get(AppAnalyticsApp, app_id)
+                if app is None or app.enabled is not True:
+                    raise AnalyticsValidationError("unknown analytics app")
+                stored_deployment_id = (
+                    str(app.deployment_id) if app.deployment_id is not None else None
+                )
+                if deployment_id and stored_deployment_id and deployment_id != stored_deployment_id:
+                    raise AnalyticsValidationError("deployment does not belong to app")
+                session.add(
+                    AppAnalyticsEvent(
+                        event_id=event_id,
+                        app_id=app_id,
+                        deployment_id=deployment_id or stored_deployment_id,
+                        event_type=event_type,
+                        route=route,
+                        title=title,
+                        visitor_hash=_hash_visitor(app_id, visitor_id),
+                        occurred_at=_iso(occurred_at),
+                        received_at=_iso(now),
+                    )
+                )
+                accepted += 1
+            session.commit()
+        return {"accepted": accepted, "duplicates": duplicates}
+
+    def assert_owner(self, app_id: str, owner_id: str) -> None:
+        app_id = self.validate_app_id(app_id)
+        with self._sessionmaker() as session:
+            row = session.get(AppAnalyticsApp, app_id)
+            if row is None or str(row.owner_id) != str(owner_id):
+                raise PermissionError("无权查看该应用统计")
+
+    def summary(self, app_id: str, owner_id: str) -> dict[str, Any]:
+        self.assert_owner(app_id, owner_id)
+        cutoff = _iso(_now() - timedelta(days=_RETENTION_DAYS))
+        with self._sessionmaker() as session:
+            row = session.execute(
+                sa.select(
+                    sa.func.count(AppAnalyticsEvent.event_id),
+                    sa.func.count(sa.distinct(AppAnalyticsEvent.visitor_hash)),
+                    sa.func.min(AppAnalyticsEvent.occurred_at),
+                    sa.func.max(AppAnalyticsEvent.occurred_at),
+                ).where(
+                    AppAnalyticsEvent.app_id == app_id,
+                    AppAnalyticsEvent.occurred_at >= cutoff,
+                )
+            ).one()
+        return {
+            "app_id": app_id,
+            "period_days": _RETENTION_DAYS,
+            "page_views": int(row[0] or 0),
+            "visitors": int(row[1] or 0),
+            "first_seen_at": row[2],
+            "last_seen_at": row[3],
+        }
+
+    def timeseries(self, app_id: str, owner_id: str, *, days: int = 7) -> dict[str, Any]:
+        self.assert_owner(app_id, owner_id)
+        days = max(1, min(int(days), _RETENTION_DAYS))
+        cutoff = _iso(_now() - timedelta(days=days))
+        with self._sessionmaker() as session:
+            rows = session.execute(
+                sa.select(AppAnalyticsEvent.occurred_at, AppAnalyticsEvent.visitor_hash)
+                .where(
+                    AppAnalyticsEvent.app_id == app_id,
+                    AppAnalyticsEvent.occurred_at >= cutoff,
+                )
+                .order_by(AppAnalyticsEvent.occurred_at.asc())
+            ).all()
+        grouped: dict[str, dict[str, Any]] = {}
+        for occurred_at, visitor_hash in rows:
+            day = str(occurred_at)[:10]
+            item = grouped.setdefault(day, {"date": day, "page_views": 0, "visitors": set()})
+            item["page_views"] += 1
+            item["visitors"].add(visitor_hash)
+        items = [
+            {"date": day, "page_views": item["page_views"], "visitors": len(item["visitors"])}
+            for day, item in sorted(grouped.items())
+        ]
+        return {"app_id": app_id, "days": days, "items": items}
+
+    def cleanup_expired(self, *, now: datetime | None = None) -> int:
+        cutoff = _iso((now or _now()) - timedelta(days=_RETENTION_DAYS))
+        with self._sessionmaker() as session:
+            result = session.execute(
+                sa.delete(AppAnalyticsEvent).where(AppAnalyticsEvent.occurred_at < cutoff)
+            )
+            session.commit()
+            return int(getattr(result, "rowcount", 0) or 0)
