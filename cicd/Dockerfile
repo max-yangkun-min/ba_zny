@@ -110,7 +110,6 @@ COPY server/pyproject.toml server/pyproject.toml
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --no-install-workspace
 
-COPY coding_templates ./coding_templates
 COPY builtin ./builtin
 COPY core ./core
 COPY host ./host

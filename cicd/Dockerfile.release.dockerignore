@@ -6,8 +6,6 @@
 !scripts/
 !scripts/build_native_extensions.py
 
-!coding_templates/
-!coding_templates/**
 !builtin/
 !builtin/**
 !core/
