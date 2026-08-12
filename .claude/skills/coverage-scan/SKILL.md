@@ -23,6 +23,7 @@ user-invocable: true
 - 生成的 REST 类型：`cd web/packages/agent-client && pnpm gen:types:check`（CI 会跑）
 - 两个 SDK：`web/packages/agent-client/src/`、`agent-kit-python/src/blade_agent_kit/payloads.py`
 - 聊天 UI 有**两份平行实现**：`apps/web/src/agent/components/chat/` 与 `packages/agent-react/src/components/`，一批同名组件各自演进，内置 Web 完全没引用 SDK（#1597）
+- `apps/web/src/agent/` 还有**第三个消费者**：`browser-extension` 用 `#blade-agent-ui` 别名直接编译这棵源码树，但别名**只映射 `src/agent/`**。所以 `agent/` 下不能反向 import `@/components/`、`@/hooks/`——`apps/web` 编译得过，扩展会挂
 - 流式与历史**两条通道**
 - 提示词和 Skill 文档里写死的工具名
 - 测试断言

@@ -20,9 +20,13 @@ import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
+import { checkForAppUpdate, setupNativeShell } from "./lib/native-shell"
 
 // 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
 registerStaleChunkReload()
+
+// 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
+setupNativeShell()
 
 // Embed mode: accept backend_url from URL params
 const params = new URLSearchParams(location.search)
@@ -177,6 +181,8 @@ async function loadRuntimeConfig(baseUrl: string) {
 waitForConfig()
   .then(() => {
     void loadRuntimeConfig(currentBackendUrl)
+    // 放在配置就绪后：版本检查要走 BladeClient，需要 baseUrl 已确定
+    void checkForAppUpdate()
   })
   .finally(() => {
     useConfigStore.subscribe((state) => {

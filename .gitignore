@@ -76,3 +76,6 @@ docs/specs/260715-frontend-ui-optimization/*.jpeg
 
 # browserd 的默认 go build 产物（正式产物在 browserd/dist/，镜像里从源码重建）
 browserd/browserd
+
+# 手机安装包发布目录（二进制产物，不入库）
+data/mobile-releases/

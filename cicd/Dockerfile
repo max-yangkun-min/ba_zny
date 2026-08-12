@@ -28,6 +28,9 @@ COPY web/apps/web/package.json apps/web/package.json
 COPY web/packages/agent-client/package.json packages/agent-client/package.json
 COPY web/packages/agent-react/package.json packages/agent-react/package.json
 COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
+# 手机壳工程不参与镜像构建，但 --frozen-lockfile 要求 workspace 内每个包的
+# manifest 都在场，否则 lockfile 对不上。原生工程目录由 .dockerignore 排除。
+COPY web/apps/mobile/package.json apps/mobile/package.json
 COPY web/e2e-sdk/package.json e2e-sdk/package.json
 COPY web/scripts/install-git-hooks.cjs scripts/install-git-hooks.cjs
 
@@ -191,7 +194,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \
     rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf && \
-    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+    mkdir -p /app/data/frontend_config /app/data/mobile-releases /app/workspace /app/agent_env/skills
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入（剔除回归=构建失败）。

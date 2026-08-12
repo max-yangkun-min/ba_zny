@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Blade AI</title>
+    <!-- 断网部署环境，不引用任何外部资源 -->
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        padding: calc(env(safe-area-inset-top) + 32px) 20px calc(env(safe-area-inset-bottom) + 20px);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: #0b0b0c;
+        color: #e5e5e5;
+      }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .sub { color: #8b8b8b; font-size: 13px; margin-bottom: 24px; }
+      button {
+        display: block;
+        width: 100%;
+        /* 44px 是可靠点按的下限，手机上别再小 */
+        min-height: 48px;
+        margin-bottom: 10px;
+        padding: 12px 14px;
+        font-size: 15px;
+        text-align: left;
+        color: #e5e5e5;
+        background: #17171a;
+        border: 1px solid #2a2a2e;
+        border-radius: 10px;
+      }
+      button:active { background: #202024; }
+      button .addr { display: block; margin-top: 2px; color: #8b8b8b; font-size: 12px; }
+      .row { display: flex; gap: 8px; }
+      .row input {
+        flex: 1;
+        min-width: 0;
+        min-height: 48px;
+        padding: 12px 14px;
+        /* 16px 以下 iOS 聚焦会自动放大页面 */
+        font-size: 16px;
+        color: #e5e5e5;
+        background: #17171a;
+        border: 1px solid #2a2a2e;
+        border-radius: 10px;
+      }
+      .row button { width: auto; flex: 0 0 auto; margin-bottom: 0; }
+      .hint { margin-top: 20px; color: #6b6b6b; font-size: 12px; line-height: 1.7; }
+      #countdown { color: #8b8b8b; font-size: 13px; margin-bottom: 16px; min-height: 20px; }
+    </style>
+  </head>
+  <body>
+    <h1>选择环境</h1>
+    <div class="sub">摇一摇可以随时回到这里</div>
+    <div id="countdown"></div>
+    <div id="presets"></div>
+    <div class="row">
+      <input id="custom" type="url" inputmode="url" placeholder="http://192.168.1.10:8020" />
+      <button id="go">前往</button>
+    </div>
+    <div class="hint">
+      地址要带协议和端口。选过一次之后下次启动会自动进入，
+      倒计时期间点任意环境可以改。
+    </div>
+
+    <script>
+      // 第一项是默认线：没选过时倒计时自动进入它
+      var PRESETS = [
+        { name: "Alpha", url: "http://a.bladeai.com.cn:8020" },
+        { name: "Beta", url: "http://beta.bladeai.com.cn:8020" },
+      ]
+      var STORAGE_KEY = "blade.shell.target"
+      var AUTO_JUMP_MS = 2000
+
+      // 原生摇一摇回到本页时带上 ?pick=1，此时不自动跳转，等用户选。
+      var forcePick = location.search.indexOf("pick=1") >= 0
+      var timer = null
+
+      function normalize(url) {
+        var value = (url || "").trim()
+        if (!value) return ""
+        if (!/^https?:\/\//i.test(value)) value = "http://" + value
+        return value.replace(/\/+$/, "")
+      }
+
+      function go(url) {
+        var target = normalize(url)
+        if (!target) return
+        if (timer) clearInterval(timer)
+        try {
+          localStorage.setItem(STORAGE_KEY, target)
+        } catch (e) {
+          // 隐私模式等场景下写不了，不影响本次跳转
+        }
+        location.replace(target)
+      }
+
+      var presetsEl = document.getElementById("presets")
+      PRESETS.forEach(function (item) {
+        var btn = document.createElement("button")
+        btn.innerHTML = "<strong></strong><span class='addr'></span>"
+        btn.querySelector("strong").textContent = item.name
+        btn.querySelector(".addr").textContent = item.url
+        btn.onclick = function () { go(item.url) }
+        presetsEl.appendChild(btn)
+      })
+
+      var customEl = document.getElementById("custom")
+      document.getElementById("go").onclick = function () { go(customEl.value) }
+      customEl.onkeydown = function (event) {
+        if (event.key === "Enter") go(customEl.value)
+      }
+
+      var saved = null
+      try {
+        saved = localStorage.getItem(STORAGE_KEY)
+      } catch (e) {
+        saved = null
+      }
+      if (saved) {
+        customEl.value = saved
+      }
+
+      // 没选过时也自动进默认线，别让每次装完都先答一道选择题
+      var target = saved || PRESETS[0].url
+      if (target && !forcePick) {
+        var remain = AUTO_JUMP_MS
+        var countdownEl = document.getElementById("countdown")
+        var render = function () {
+          countdownEl.textContent = "即将进入 " + target + "（" + Math.ceil(remain / 1000) + "s）"
+        }
+        render()
+        timer = setInterval(function () {
+          remain -= 200
+          if (remain <= 0) {
+            clearInterval(timer)
+            go(target)
+            return
+          }
+          render()
+        }, 200)
+        // 碰一下页面就取消自动跳转，避免想改环境却来不及点
+        document.addEventListener("touchstart", function () {
+          if (!timer) return
+          clearInterval(timer)
+          timer = null
+          countdownEl.textContent = "已取消自动进入"
+        }, { once: true })
+      }
+    </script>
+  </body>
+</html>

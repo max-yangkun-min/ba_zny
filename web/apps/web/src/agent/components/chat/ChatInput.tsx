@@ -102,6 +102,8 @@ import {
 } from "./extensions/skill-mention"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
+// 有意不进 agent-react：引导下载的是 Blade 官方 App，第三方接入方嵌入时不该出现。
+import { ConnectButton } from "./ConnectButton"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
@@ -2241,6 +2243,7 @@ export function ChatInput({
                     ) : null}
                   </div>
                 </details>
+                <ConnectButton />
                 {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
               </div>
               <div className="flex items-center gap-1.5">

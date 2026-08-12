@@ -1,0 +1,76 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "cn.com.bladeai.agent"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "cn.com.bladeai.agent"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // 由构建命令注入，与发布清单里的版本保持一致：
+        //   ./gradlew assembleRelease -PbladeVersionName=1.0.1 -PbladeVersionCode=2
+        // 不注入时用占位值。若原生版本不随发布号变化，App.getInfo() 会一直报旧版，
+        // 升级提示就会无限重复出现。
+        versionCode project.hasProperty("bladeVersionCode") ? bladeVersionCode.toInteger() : 1
+        versionName project.hasProperty("bladeVersionName") ? bladeVersionName : "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // 签名凭据从本机 ~/.gradle/gradle.properties 读，不入库。
+    // 签名一旦变化，已安装的用户必须先卸载才能装新版（Android 不允许不同签名覆盖安装），
+    // 所以这把密钥必须长期保存并备份。
+    signingConfigs {
+        release {
+            def keystorePath = project.findProperty("bladeKeystore")
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword project.findProperty("bladeKeystorePassword")
+                keyAlias project.findProperty("bladeKeyAlias") ?: "blade"
+                keyPassword project.findProperty("bladeKeyPassword")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // 没配凭据的环境（如 CI）仍能构建出 unsigned 包，不至于直接失败
+            if (project.hasProperty("bladeKeystore")) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
