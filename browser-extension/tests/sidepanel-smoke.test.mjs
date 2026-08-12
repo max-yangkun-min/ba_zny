@@ -540,7 +540,7 @@ assert.match(
 assert.match(
   sidepanelReactTsx,
   /function PageStatusBar[\s\S]*已连接当前网页/,
-  "React sidepanel should show a compact current-page browser-control connection status",
+  "React sidepanel should show a compact current-page user-browser connection status",
 );
 assert.doesNotMatch(
   sidepanelReactTsx,

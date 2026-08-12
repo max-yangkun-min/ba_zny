@@ -19,7 +19,7 @@ export async function getElementCoords(tabId, refId, options = {}) {
         : el.querySelector?.("input[type='file']");
       if (!options.allowFileInput && fileInput) {
         return {
-          error: "该目标会打开系统原生文件选择框，browser-control 不支持点击上传按钮；请使用 upload --ref <file-input-ref> --path <path>",
+          error: "该目标会打开系统原生文件选择框，user-browser 不支持点击上传按钮；请使用 upload --ref <file-input-ref> --path <path>",
           code: "native_dialog_not_supported",
         };
       }
@@ -27,7 +27,7 @@ export async function getElementCoords(tabId, refId, options = {}) {
         const target = el.ownerDocument.getElementById(el.getAttribute("for") || "");
         if (!options.allowFileInput && target?.matches?.("input[type='file']")) {
           return {
-            error: "该目标会打开系统原生文件选择框，browser-control 不支持点击上传按钮；请使用 upload --ref <file-input-ref> --path <path>",
+            error: "该目标会打开系统原生文件选择框，user-browser 不支持点击上传按钮；请使用 upload --ref <file-input-ref> --path <path>",
             code: "native_dialog_not_supported",
           };
         }
@@ -96,7 +96,7 @@ export async function getElementCoords(tabId, refId, options = {}) {
 
       return {
         error: hitControl
-          ? "Element " + refId + " is obscured by browser-control UI. Run read again or retry after scrolling."
+          ? "Element " + refId + " is obscured by user-browser UI. Run read again or retry after scrolling."
           : "Element " + refId + " is covered by another element. Run read again or choose a visible control.",
         code: hitControl ? "element_obscured_by_control_ui" : "element_not_clickable",
         suspected_control_overlay_misclick: hitControl || undefined,

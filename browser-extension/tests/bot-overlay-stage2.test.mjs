@@ -237,7 +237,7 @@ assert.match(
   "bot:submitTask should reuse the browser-extension REST chat.send on a per-tab session with the full browser runtime context",
 );
 
-// the runtime context must tell the agent it operates on the current webpage (browser-control
+// the runtime context must tell the agent it operates on the current webpage (user-browser
 // startup protocol), matching the side panel — not just the short safety boundary.
 assert.match(
   background,

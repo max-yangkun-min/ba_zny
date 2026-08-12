@@ -324,7 +324,7 @@ blade browser wait 1
 blade browser read
 ```
 
-- 如果 `click` 上传按钮后打开原生文件框、页面卡住或返回能力边界，说明 browser-control 不能操作 OS 文件框；改用 `upload`，或让用户人工选择文件。
+- 如果 `click` 上传按钮后打开原生文件框、页面卡住或返回能力边界，说明 user-browser 不能操作 OS 文件框；改用 `upload`，或让用户人工选择文件。
 - 用户要求上传本地文件时，必须保留用户提供的宿主机路径原文，先 `read --filter all` 找 `upload_summary type=file_input`，然后直接 `upload --ref ... --path "<用户提供的路径>"`；不要先点击上传按钮，不要把宿主机路径改写成 agent 工作区路径。
 - 如果只有 `upload_summary type=upload_trigger` 或可见按钮“选择附件/上传附件”，不要点击它；这通常会打开 OS 文件框。应说明当前页面未暴露可自动设置的 file input，或要求更新/重载扩展后重新 read。
 
