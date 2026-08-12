@@ -424,8 +424,22 @@ export function RightPanel({
         ? undefined
         : "file"
     const target = buildProjectFileArtifact(filePath, nextContent, Date.now(), previewType)
-    // App Dev 项目文件流式写入沿用原行为：面板折叠时也弹开。
-    revealWorkspaceArtifact(target, artifactKey, { revealWhenCollapsed: true })
+    // App Dev 项目文件流式写入沿用原行为：面板折叠时也弹开。但同一次编辑操作
+    // 按 STREAM_DELTA_FLUSH_INTERVAL 节流会多次触发这个事件（加上完成态再一
+    // 次），不是第一片内容时只静默刷新，不重新抢页签——否则用户手动切走后，
+    // 下一片流式内容一到又被强制拽回预览页。
+    //
+    // 用 event.content_delta 判断"是不是第一片"，不能用 isSameOp（同一个
+    // tool_call_id 的客户端累积标记）：流式 provider 偶尔不给 tool_call_id，
+    // host 会把它记成空串，同一 session 里后续每一次全新 Write 都会撞上同一个
+    // opKey，isSameOp 永远为真且不会复位；content_delta 是服务端按 offset
+    // 生命周期算的（一次操作完成就清空 offset），不受这个撞键影响（见
+    // review：撞键场景下 isSameOp 会把用户切走的页签/关掉的文件误判成"续传"，
+    // 该给的揭示提示和未读标记就丢了）。
+    revealWorkspaceArtifact(target, artifactKey, {
+      revealWhenCollapsed: true,
+      silentUpdate: Boolean(event.content_delta),
+    })
   }, [])
 
   useEffect(() => {
