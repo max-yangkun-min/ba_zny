@@ -16,7 +16,16 @@ from blade_agent.host.solutions import (
     HubSolutionRef,
     SessionSolutionIdentity,
 )
-from blade_agent.server.auth import UserDB, is_platform_admin_claims
+from blade_auth_client.users.provisioner import CasdoorClaims
+
+from blade_agent.server.auth import (
+    AuthenticatedUser,
+    UserDB,
+    claims_to_dict,
+    is_platform_admin_claims,
+    platform_admin_claim,
+    resolve_admin,
+)
 from blade_agent.server.routes._session_import_export import import_session_zip
 
 
@@ -105,6 +114,128 @@ def test_platform_admin_is_union_with_bootstrap(user_db: UserDB) -> None:
     assert user_db.is_admin("first-regular")
     assert user_db.is_admin("bo-admin")
     assert {row["source"] for row in user_db.list_admins()} == {"bootstrap", "oauth"}
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        ({"is_admin": True}, True),
+        ({"role": "superadmin"}, True),
+        ({"is_admin": False}, False),
+        ({"role": "user"}, False),
+        ({"roles": ["member"]}, False),
+        ({}, None),
+        ({"sub": "u1", "email": "u1@example.com"}, None),
+    ],
+)
+def test_platform_admin_claim_is_tri_state(claims: dict[str, object], expected: bool | None) -> None:
+    assert platform_admin_claim(claims) is expected
+
+
+@pytest.mark.parametrize(
+    ("is_admin", "expected"),
+    [(True, True), (False, False), (None, None)],
+)
+def test_platform_admin_claim_on_real_sdk_claims(is_admin: bool | None, expected: bool | None) -> None:
+    """必须按生产的 claims 形态验证：SDK 的 roles 缺省是 ``[]``，不是没表态的反证。"""
+    claims = CasdoorClaims(sub="u1", is_admin=is_admin)
+    assert claims.roles == []
+    assert platform_admin_claim(claims) is expected
+    # auth_setup 会把 CasdoorClaims 摊成 dict 再传下来，两种形态结论必须一致
+    assert (
+        platform_admin_claim(
+            {"sub": claims.sub, "role": None, "roles": claims.roles, "is_admin": claims.is_admin}
+        )
+        is expected
+    )
+
+
+def test_api_key_request_cannot_bootstrap(user_db: UserDB) -> None:
+    """没有 BO 表态的 API Key（legacy 本地 key）不能在空表时把自己写成管理员。"""
+    auth = AuthenticatedUser(
+        user_id="u1", username="u1", avatar_url=None, claims={"sub": "u1"}, via_api_key=True
+    )
+    assert not resolve_admin(user_db, auth)
+    assert user_db.list_admins() == []
+
+    # 已经是管理员的人用 API Key 访问，照样读得到
+    user_db.grant_admin("u1")
+    assert resolve_admin(user_db, auth)
+
+
+def test_v3_pat_carries_bo_admin_claim(user_db: UserDB) -> None:
+    """v3 PAT 是 BO 验签过的完整身份：管理员用它访问要照常判成管理员。"""
+    admin = AuthenticatedUser(
+        user_id="bo-admin",
+        username="bo-admin",
+        avatar_url=None,
+        claims=claims_to_dict(CasdoorClaims(sub="bo-admin", is_admin=True)),
+        via_api_key=True,
+    )
+    assert resolve_admin(user_db, admin)
+
+    # 同一条链路上，BO 说不是管理员的人也要照常被撤销
+    user_db.grant_admin("ex-admin", source="oauth")
+    ex_admin = AuthenticatedUser(
+        user_id="ex-admin",
+        username="ex-admin",
+        avatar_url=None,
+        claims=claims_to_dict(CasdoorClaims(sub="ex-admin", is_admin=False)),
+        via_api_key=True,
+    )
+    assert not resolve_admin(user_db, ex_admin)
+
+
+def test_api_key_request_honors_env_whitelist(user_db: UserDB) -> None:
+    """env 白名单是运维显式配置，API Key 入口也要认。"""
+    auth = AuthenticatedUser(
+        user_id="ops",
+        username="ops",
+        avatar_url=None,
+        claims={"sub": "ops", "email": "ops@example.com"},
+        via_api_key=True,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("BLADE_ADMIN_USER_IDS", "ops")
+        assert resolve_admin(user_db, auth)
+
+
+def test_regular_bo_user_never_bootstraps(user_db: UserDB) -> None:
+    """BO 明说不是管理员时，哪怕是第一个进来的人也不能被兜底提权。"""
+    assert not user_db.ensure_admin_from_env_or_bootstrap("u1", platform_admin=False)
+    assert not user_db.is_admin("u1")
+    assert user_db.list_admins() == []
+
+
+def test_bo_downgrade_revokes_admin(user_db: UserDB) -> None:
+    """BO 后台把管理员降级成普通用户后，BA 这边跟着掉权限。"""
+    assert user_db.ensure_admin_from_env_or_bootstrap("u1")  # bootstrap
+    assert user_db.ensure_admin_from_env_or_bootstrap("u2", platform_admin=True)  # oauth
+
+    assert not user_db.ensure_admin_from_env_or_bootstrap("u1", platform_admin=False)
+    assert not user_db.ensure_admin_from_env_or_bootstrap("u2", platform_admin=False)
+    assert user_db.list_admins() == []
+
+
+def test_bo_downgrade_keeps_manual_and_env_admin(user_db: UserDB) -> None:
+    """手动 / env 白名单是运维显式动作，不受 BO 表态撤销。"""
+    user_db.grant_admin("u1")
+    assert user_db.ensure_admin_from_env_or_bootstrap("u1", platform_admin=False)
+
+    # 先由 BO 授予、后被运维手动确认的，来源要升级成 manual，否则 BO 降级会连它一起删
+    assert user_db.ensure_admin_from_env_or_bootstrap("u3", platform_admin=True)
+    user_db.grant_admin("u3")
+    assert user_db.ensure_admin_from_env_or_bootstrap("u3", platform_admin=False)
+    assert user_db.is_admin("u3")
+
+    assert user_db.ensure_admin_from_env_or_bootstrap(
+        "u2",
+        email="admin@example.com",
+        platform_admin=False,
+        admin_user_ids=set(),
+        admin_emails={"admin@example.com"},
+    )
+    assert {row["user_id"]: row["source"] for row in user_db.list_admins()}["u2"] == "env"
 
 
 def test_cannot_revoke_last_admin(user_db: UserDB) -> None:

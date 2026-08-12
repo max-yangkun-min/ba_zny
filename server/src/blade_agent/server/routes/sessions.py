@@ -63,7 +63,7 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionError,
     RemoteSolutionManifestError,
 )
-from blade_agent.server.auth import AuthenticatedUser, is_platform_admin_claims
+from blade_agent.server.auth import AuthenticatedUser, resolve_admin
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
     get_current_auth,
@@ -506,10 +506,7 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
 
 
 def _console_is_admin(auth: AuthenticatedUser) -> bool:
-    email = str(auth.claims.get("email") or "") if isinstance(auth.claims, dict) else ""
-    return get_user_db().ensure_admin_from_env_or_bootstrap(
-        auth.user_id, email=email, platform_admin=is_platform_admin_claims(auth.claims)
-    )
+    return resolve_admin(get_user_db(), auth)
 
 
 @router.get("/console/users")

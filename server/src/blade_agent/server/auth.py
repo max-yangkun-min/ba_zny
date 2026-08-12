@@ -40,6 +40,8 @@ from .oauth.models import OAuthUserInfo
 # 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
 PLATFORM_USER_ID = "__platform__"
 _PLATFORM_ADMIN_ROLES = frozenset({"admin", "superadmin"})
+# 运维显式授予的来源：BO 的表态管不着它们
+_EXPLICIT_ADMIN_SOURCES = frozenset({"env", "manual"})
 
 
 def _claim_value(claims: Any, key: str) -> Any:
@@ -90,6 +92,43 @@ def is_platform_admin_claims(claims: Any) -> bool:
     return False
 
 
+def platform_admin_claim(claims: Any) -> bool | None:
+    """BO 对这个身份的表态：True=管理员，False=普通用户，None=没表态。
+
+    三态必须分开：mock 登录的 claims 里根本没有 is_admin/role，压成 False 会让
+    「BO 明说不是管理员」和「没人说过」走同一条路，本地开发就再也产不出管理员。
+
+    判「有没有表态」只认真正带信息的值：``auth_setup`` 组装 claims 时会把 SDK 的
+    ``CasdoorClaims.roles`` 原样带上，而它缺省就是 ``[]``——空列表按「表态」算的话
+    三态立刻退化回两态。
+    """
+    if is_platform_admin_claims(claims):
+        return True
+    if _claim_value(claims, "is_admin") is not None:
+        return False
+    if _claim_value(claims, "role") or _claim_value(claims, "roles"):
+        return False
+    return None
+
+
+def claims_to_dict(claims: Any) -> dict[str, Any]:
+    """把 SDK 的 ``CasdoorClaims`` 摊成 BA 内部统一的 claims 形状。
+
+    只允许有这一份：cookie/JWT 与 v3 PAT 两条认证链路都要带出同样的字段，否则
+    「管理员是谁」在两条链路上会得出不同结论。
+    """
+    return {
+        "sub": getattr(claims, "sub", None),
+        "email": getattr(claims, "email", None),
+        "name": getattr(claims, "name", None),
+        "preferred_username": getattr(claims, "preferred_username", None),
+        "role": getattr(claims, "role", None),
+        "roles": getattr(claims, "roles", None),
+        "is_admin": getattr(claims, "is_admin", None),
+        "properties": getattr(claims, "properties", None),
+    }
+
+
 class User(BaseModel):
     id: str
     username: str
@@ -107,6 +146,21 @@ class AuthenticatedUser:
     auth_type: Literal["casdoor"] = "casdoor"
     token: str = ""
     claims: dict[str, Any] | None = None
+    # API Key 认证的请求拿不到 BO 的 admin claims，管理员判定只能只读，见 resolve_admin
+    via_api_key: bool = False
+
+
+def resolve_admin(user_db: UserDB, auth: AuthenticatedUser) -> bool:
+    """所有管理员网关的唯一判定入口——判定规则只允许有这一份。"""
+    claims = auth.claims if isinstance(auth.claims, dict) else {}
+    return user_db.ensure_admin_from_env_or_bootstrap(
+        auth.user_id,
+        email=str(claims.get("email") or ""),
+        platform_admin=platform_admin_claim(auth.claims),
+        # API Key 请求带不出 BO 的表态：能读不能兜底提权，否则表空时任何一个
+        # 普通用户拿自己的 key 打一次管理接口，就把自己写成了管理员。
+        allow_bootstrap=not auth.via_api_key,
+    )
 
 
 @dataclass(frozen=True)
@@ -166,7 +220,8 @@ class UserDB:
         user_id: str,
         *,
         email: str | None = None,
-        platform_admin: bool = False,
+        platform_admin: bool | None = None,
+        allow_bootstrap: bool = True,
         admin_user_ids: set[str] | None = None,
         admin_emails: set[str] | None = None,
     ) -> bool:
@@ -185,6 +240,24 @@ class UserDB:
                 self._grant_admin(s, user_id, "env")
                 s.commit()
             return True
+        if platform_admin is False:
+            # BO 明说不是管理员：既不能 bootstrap，也要撤掉此前由 BO/兜底授予的
+            # 权限（BO 后台降级后必须跟着掉）。env 白名单是运维显式配置，上面
+            # 已经先返回，不受这里影响。
+            with self._session() as s:
+                row = s.get(UserAdmin, user_id)
+                if row is None:
+                    return False
+                # 绝大多数请求都是普通用户，先读一次避免把纯判定变成写事务。
+                if row.source not in ("oauth", "bootstrap"):
+                    # env / manual 是运维显式动作，不由 BO 撤销。
+                    return True
+                s.delete(row)
+                s.commit()
+            return False
+
+        if not allow_bootstrap:
+            return self.is_admin(user_id)
 
         # 原 BEGIN IMMEDIATE 保护的是从这里开始的"判断 admin_count==0 + 写入"——
         # 单进程用 Lock 序列化；PG 下额外拿 advisory lock 防跨进程 bootstrap 竞态。
@@ -234,7 +307,12 @@ class UserDB:
         stmt = db.dialect_insert(s)(UserAdmin).values(
             user_id=user_id, source=source, created_at=datetime.now(timezone.utc).isoformat()
         )
-        stmt = stmt.on_conflict_do_nothing(index_elements=["user_id"])
+        if source in _EXPLICIT_ADMIN_SOURCES:
+            # env / manual 是运维显式动作，要能覆盖已有的 oauth / bootstrap 来源，
+            # 否则 BO 把这个人降级时，连运维手动授予的权限一起删掉。
+            stmt = stmt.on_conflict_do_update(index_elements=["user_id"], set_={"source": source})
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=["user_id"])
         s.execute(stmt)
 
     def _is_admin(self, s: Session, user_id: str) -> bool:

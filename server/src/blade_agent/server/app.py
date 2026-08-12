@@ -758,10 +758,22 @@ def create_app(
     # 在 SDK router 之前注册同路径，FastAPI 先匹配先生效。
     @app.get("/api/auth/me")
     async def api_key_me_override(request: Request):
-        from .auth import User as UserModel
+        from .auth import AuthenticatedUser, User as UserModel, resolve_admin
         api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
         if api_key_user is not None:
-            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(api_key_user.id)
+            # 和其他管理员入口共用同一个 resolver：env 白名单、v3 PAT 带出的 BO
+            # 表态都要照常生效，只有 bootstrap 兜底被 via_api_key 关掉。
+            api_key_claims = getattr(request.state, "api_key_claims", None)
+            is_admin = resolve_admin(
+                get_user_db(),
+                AuthenticatedUser(
+                    user_id=api_key_user.id,
+                    username=api_key_user.username,
+                    avatar_url=api_key_user.avatar_url,
+                    claims=api_key_claims if isinstance(api_key_claims, dict) else None,
+                    via_api_key=True,
+                ),
+            )
             return {
                 "id": api_key_user.id,
                 "username": api_key_user.username,
@@ -775,21 +787,18 @@ def create_app(
         from .auth_setup import authenticate_request
         try:
             auth_user = await authenticate_request(request, allow_query_token=True)
-            from .auth import is_platform_admin_claims
-            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(
-                auth_user.user_id,
-                platform_admin=is_platform_admin_claims(auth_user.claims),
-            )
+            from .auth import resolve_admin
+            claims_map = auth_user.claims if isinstance(auth_user.claims, dict) else {}
+            is_admin = resolve_admin(get_user_db(), auth_user)
             await ensure_user_pat_async(
                 auth_user.user_id,
                 bearer_token=auth_user.token,
             )
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
-            claims = auth_user.claims or {}
             display_name = (
-                claims.get("name")
-                or claims.get("preferred_username")
+                claims_map.get("name")
+                or claims_map.get("preferred_username")
                 or auth_user.username
             )
             return {

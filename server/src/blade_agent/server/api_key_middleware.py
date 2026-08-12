@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, ApiKeyRecord, ApiKeyStore
-from .auth import UserDB
+from .auth import UserDB, claims_to_dict
 from .auth_setup import verify_and_provision_cached
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                 return JSONResponse(status_code=401, content={"detail": "api key revoked"})
             request.state.api_key_user = user
             request.state.api_key_token = token
-            request.state.api_key_claims = {"sub": claims.sub, "email": claims.email}
+            # v3 PAT 是 BO 验签过的完整身份，admin claims 必须原样带下去——
+            # 裁成 {sub,email} 的话，BO 管理员用 PAT 访问会被判成普通用户。
+            request.state.api_key_claims = claims_to_dict(claims)
             if record is not None:
                 request.state.api_key_record = record
             response = await call_next(request)

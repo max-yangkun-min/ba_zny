@@ -29,7 +29,7 @@ from blade_auth_client.fastapi.deps import (
 from fastapi import HTTPException, Request, status
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
-from .auth import AuthenticatedUser, User, UserDB, is_platform_admin_claims
+from .auth import AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
 from .deps_license import enforce_license
 
 logger = logging.getLogger(__name__)
@@ -314,7 +314,7 @@ def _build_me_serializer(user_db: UserDB):
         is_admin = user_db.ensure_admin_from_env_or_bootstrap(
             user.id,
             email=email,
-            platform_admin=is_platform_admin_claims(claims),
+            platform_admin=platform_admin_claim(claims),
         )
         return {
             "id": user.id,
@@ -413,6 +413,7 @@ async def authenticate_request(
             avatar_url=api_key_user.avatar_url,
             token=downstream_token,
             claims=api_key_claims if isinstance(api_key_claims, dict) else {"sub": api_key_user.id, "email": None},
+            via_api_key=True,
         )
 
     auth = get_auth()
@@ -447,16 +448,7 @@ async def authenticate_request(
         username=user.username,
         avatar_url=user.avatar_url,
         token=token,
-        claims={
-            "sub": claims.sub,
-            "email": claims.email,
-            "name": claims.name,
-            "preferred_username": claims.preferred_username,
-            "role": getattr(claims, "role", None),
-            "roles": claims.roles,
-            "is_admin": claims.is_admin,
-            "properties": claims.properties,
-        },
+        claims=claims_to_dict(claims),
     )
 
 
