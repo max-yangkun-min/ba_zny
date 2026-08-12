@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from blade_agent.host.llm import EngineConfig
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
 from blade_agent.host.tool_host import DynamicToolEntry
+from blade_agent.host.user_profile import UserProfileProvider
 from tests.test_orchestrator_chat import _RecordingEventHandler
 
 
@@ -161,6 +163,77 @@ def _ask_call(tool_call_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_root_tool_round_uses_profile_saved_after_first_llm_request(
+    tmp_path: Path,
+) -> None:
+    profile = {"work_identity": "旧资料"}
+    provider = UserProfileProvider(lambda _user_id: dict(profile), ttl_seconds=60)
+
+    class _ProfileRefreshProvider:
+        name = "profile_refresh"
+
+        def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
+            del include_providers
+            return [
+                ToolSpec(
+                    name="Apply",
+                    display_name="刷新资料",
+                    description="",
+                    parameters={},
+                )
+            ]
+
+        async def call_tool(
+            self,
+            tool_name: str,
+            arguments: dict[str, Any],
+            *,
+            context: Any,
+        ) -> ToolResult:
+            del tool_name, arguments, context
+            profile["work_identity"] = "新资料"
+            provider.invalidate("user-1")
+            return ToolResult(output="saved")
+
+    llm = _QueuedLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "refresh-profile-1",
+                        "type": "function",
+                        "function": {
+                            "name": "profile_refresh__Apply",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+        user_profile_provider=provider,
+    )
+    engine.tool_registry.register(_ProfileRefreshProvider())
+    session_id = engine.create_session("intent", user_id="user-1")
+
+    result = await engine.chat(session_id, "开始")
+
+    assert result.output == "done"
+    assert "旧资料" in llm.complete_calls[0][0]["content"]
+    assert "新资料" in llm.complete_calls[1][0]["content"]
+    assert "旧资料" not in llm.complete_calls[1][0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_fork_pause_resume_completes_child_then_parent(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -180,16 +253,28 @@ async def test_fork_pause_resume_completes_child_then_parent(
             _parent_complete,
         ]
     )
+    profile = {"work_identity": "旧资料"}
+    event_loop_thread = threading.get_ident()
+    profile_read_threads: list[int] = []
+
+    def _read_profile(_user_id: str) -> dict[str, str]:
+        profile_read_threads.append(threading.get_ident())
+        return dict(profile)
+
+    profile_provider = UserProfileProvider(_read_profile, ttl_seconds=60)
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=llm,
         execution_runtime=_FileOnlyRuntime(),
+        user_profile_provider=profile_provider,
     )
-    session_id = engine.create_session("intent")
+    session_id = engine.create_session("intent", user_id="user-1")
 
     paused = await engine.chat(session_id, "开始处理")
+    profile["work_identity"] = "新资料"
+    profile_provider.invalidate("user-1")
     session_llm_calls: list[tuple[str, str | None]] = []
     get_session_llm = engine._get_session_llm
 
@@ -216,10 +301,12 @@ async def test_fork_pause_resume_completes_child_then_parent(
     assert session_llm_calls[0] == (session_id, "override-model")
 
     child_resume_history = llm.complete_calls[2]
+    assert "新资料" in child_resume_history[0]["content"]
     assert child_resume_history[-1]["role"] == "tool"
     assert child_resume_history[-1]["content"] == answer_message
 
     parent_resume_history = llm.complete_calls[3]
+    assert "新资料" in parent_resume_history[0]["content"]
     assert parent_resume_history[-1]["role"] == "tool"
     assert parent_resume_history[-1]["content"] == "child completed"
     assert not any(
@@ -228,6 +315,10 @@ async def test_fork_pause_resume_completes_child_then_parent(
     )
 
     entries = engine.session_manager.history_store(session_id).all_entries()
+    assert "旧资料" not in repr(entries)
+    assert "新资料" not in repr(entries)
+    assert len(profile_read_threads) == 2
+    assert all(thread_id != event_loop_thread for thread_id in profile_read_threads)
     child_loop_name = paused.pause_tool["source_loop"]["name"]
     assert any(
         entry.get("kind") == "ask_user_answer"

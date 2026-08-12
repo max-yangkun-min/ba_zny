@@ -22,6 +22,7 @@ from .fork_pause import ChildPauseState, build_child_pause_entry
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus
 from .tool_host import MutableLoopToolRegistry
+from .user_profile import replace_user_profile_prompt, resolve_user_profile_prompt
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +290,19 @@ class ForkResumeMixin:
             session_id,
             pause_state.tool_registry_token or registry_token,
         ):
+            async def _resolve_child_system_prompt() -> str:
+                def _resolve() -> str:
+                    return replace_user_profile_prompt(
+                        pause_state.system_prompt,
+                        resolve_user_profile_prompt(
+                            getattr(self, "_user_profile_provider", None),
+                            self._resolve_user_profile_subject,
+                            session_id,
+                        ),
+                    )
+
+                return await asyncio.to_thread(_resolve)
+
             child_result = await agent_loop(
                 llm=self._get_session_llm(session_id, child_llm_config.model),
                 llm_config=child_llm_config,
@@ -322,6 +336,7 @@ class ForkResumeMixin:
                 ),
                 plan_progress_tracker=self._get_plan_tracker(session_id),
                 tracing_provider=self._tracing_provider,
+                system_prompt_resolver=_resolve_child_system_prompt,
             )
 
         if child_result.finish_reason == "paused" and child_result.pause_tool is not None:

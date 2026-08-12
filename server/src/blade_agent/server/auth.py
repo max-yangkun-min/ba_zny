@@ -32,6 +32,7 @@ from .db_models import (
     UserAdmin,
     UserBizRoleWhitelist,
     UserEnvBucket,
+    UserProfile,
     UserPreference,
 )
 from .oauth.models import OAuthUserInfo
@@ -167,6 +168,16 @@ def resolve_admin(user_db: UserDB, auth: AuthenticatedUser) -> bool:
 class OAuthProvisionResult:
     user: User
     was_created: bool
+
+
+@dataclass(frozen=True)
+class UserProfileRecord:
+    work_identity: str | None = None
+    primary_goal: str | None = None
+    coding_experience: str | None = None
+    result_preference: str | None = None
+    onboarding_handled: bool = False
+    updated_at: datetime | None = None
 
 
 class UserDB:
@@ -365,6 +376,135 @@ class UserDB:
     # ------------------------------------------------------------------
     # Preferences / env buckets
     # ------------------------------------------------------------------
+
+    def get_user_profile(self, user_id: str) -> UserProfileRecord:
+        with self._session() as s:
+            row = s.execute(
+                sa.select(
+                    UserProfile.work_identity,
+                    UserProfile.primary_goal,
+                    UserProfile.coding_experience,
+                    UserProfile.result_preference,
+                    UserProfile.onboarding_handled,
+                    UserProfile.updated_at,
+                ).where(UserProfile.user_id == user_id)
+            ).first()
+            if row is None:
+                return UserProfileRecord()
+            return UserProfileRecord(
+                work_identity=None if row[0] is None else str(row[0]),
+                primary_goal=None if row[1] is None else str(row[1]),
+                coding_experience=None if row[2] is None else str(row[2]),
+                result_preference=None if row[3] is None else str(row[3]),
+                onboarding_handled=bool(row[4]),
+                updated_at=row[5] if isinstance(row[5], datetime) else None,
+            )
+
+    @staticmethod
+    def _upsert_user_profile(
+        s: Session,
+        user_id: str,
+        *,
+        insert_values: dict[str, object],
+        update_values: dict[str, object],
+    ) -> None:
+        dialect = s.get_bind().dialect.name
+        if dialect in {"sqlite", "postgresql"}:
+            stmt = db.dialect_insert(s)(UserProfile).values(
+                user_id=user_id,
+                **insert_values,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id"],
+                set_=update_values,
+            )
+            s.execute(stmt)
+            return
+        # Dameng does not compile SQLite/PostgreSQL ON CONFLICT syntax. A
+        # single MERGE statement keeps first writes atomic across server workers.
+        insert_columns = {"user_id": user_id, **insert_values}
+        update_sql = ", ".join(
+            f"target.{field} = :update_{field}" for field in update_values
+        )
+        insert_names = ", ".join(insert_columns)
+        insert_params = ", ".join(f":insert_{field}" for field in insert_columns)
+        params = {
+            **{f"update_{field}": value for field, value in update_values.items()},
+            **{f"insert_{field}": value for field, value in insert_columns.items()},
+            "match_user_id": user_id,
+        }
+        s.execute(
+            sa.text(
+                "MERGE INTO user_profiles target "
+                "USING (SELECT :match_user_id AS user_id FROM DUAL) source "
+                "ON (target.user_id = source.user_id) "
+                f"WHEN MATCHED THEN UPDATE SET {update_sql} "
+                f"WHEN NOT MATCHED THEN INSERT ({insert_names}) "
+                f"VALUES ({insert_params})"
+            ),
+            params,
+        )
+
+    def save_user_profile(
+        self,
+        user_id: str,
+        *,
+        work_identity: str | None = None,
+        primary_goal: str | None = None,
+        coding_experience: str | None = None,
+        result_preference: str | None = None,
+    ) -> UserProfileRecord:
+        values = {
+            "work_identity": work_identity,
+            "primary_goal": primary_goal,
+            "coding_experience": coding_experience,
+            "result_preference": result_preference,
+            "onboarding_handled": True,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        with self._session() as s:
+            self._upsert_user_profile(
+                s,
+                user_id,
+                insert_values=values,
+                update_values=values,
+            )
+            s.commit()
+        return self.get_user_profile(user_id)
+
+    def skip_user_profile(self, user_id: str) -> UserProfileRecord:
+        now = datetime.now(timezone.utc)
+        values = {"onboarding_handled": True, "updated_at": now}
+        with self._session() as s:
+            self._upsert_user_profile(
+                s,
+                user_id,
+                insert_values=values,
+                update_values=values,
+            )
+            s.commit()
+        return self.get_user_profile(user_id)
+
+    def clear_user_profile(self, user_id: str) -> UserProfileRecord:
+        now = datetime.now(timezone.utc)
+        with self._session() as s:
+            values = {
+                "work_identity": None,
+                "primary_goal": None,
+                "coding_experience": None,
+                "result_preference": None,
+                "updated_at": now,
+            }
+            self._upsert_user_profile(
+                s,
+                user_id,
+                insert_values={"onboarding_handled": False, **values},
+                # Deliberately exclude onboarding_handled: clear preserves the
+                # existing state.
+                update_values=values,
+            )
+            s.commit()
+        return self.get_user_profile(user_id)
 
     def get_preference(self, user_id: str, key: str) -> str | None:
         with self._session() as s:

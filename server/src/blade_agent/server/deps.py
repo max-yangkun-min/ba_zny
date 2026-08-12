@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -35,6 +36,7 @@ from .app_analytics_store import AnalyticsStore
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
+from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
@@ -72,6 +74,7 @@ _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 
 _engine: Engine | None = None
 _user_db: UserDB | None = None
+_user_profile_provider: UserProfileProvider | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
@@ -106,6 +109,24 @@ _pat_sync_locks: dict[str, threading.Lock] = {}
 _PAT_SYNC_TTL_SECONDS = 300.0
 _pat_synced_at: dict[str, float] = {}
 _pat_synced_tokens: dict[str, str] = {}
+
+
+def _make_user_profile_subject_resolver(
+    engine: Engine,
+    agent_board_store: AgentBoardStore,
+) -> Callable[[str], str | None]:
+    def _resolve(session_id: str) -> str | None:
+        session = engine.session_manager.index.get(session_id)
+        if session is None:
+            return None
+        # Agent Board task runs execute headlessly on project-owner resources,
+        # but a shared project does not currently persist the human execution
+        # subject. Do not mistake the resource owner for that person.
+        if session.is_headless and agent_board_store.get_by_session(session_id):
+            return None
+        return session.user_id
+
+    return _resolve
 
 
 def _pat_sync_lock(user_id: str) -> threading.Lock:
@@ -227,7 +248,7 @@ def init_deps(
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
-    global _engine, _user_db, _quick_scenario_store, _agent_board_store
+    global _engine, _user_db, _user_profile_provider, _quick_scenario_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
@@ -255,6 +276,13 @@ def init_deps(
         last_stage = now
 
     user_db = UserDB(workspace / ".sessions.db")
+    # Profile writes can land on a different server process from the session
+    # owner. Until invalidation is shared across processes, a positive local TTL
+    # would violate the "next LLM turn sees the save/clear" contract.
+    user_profile_provider = UserProfileProvider(
+        user_db.get_user_profile,
+        ttl_seconds=0,
+    )
     startup_config = EngineConfig()
     runtime_model_config_store = RuntimeModelSettingsStore(user_db)
     model_settings = runtime_model_config_store.load_settings(startup_config)
@@ -294,6 +322,7 @@ def init_deps(
         config=config,
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
+        user_profile_provider=user_profile_provider,
     )
     from .model_runtime import apply_runtime_model_settings
 
@@ -305,12 +334,16 @@ def init_deps(
     session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
     _engine = engine
     _user_db = user_db
+    _user_profile_provider = user_profile_provider
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
     _session_service_route_store = session_service_route_store
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _agent_board_store = agent_board_store
+    engine.set_user_profile_subject_resolver(
+        _make_user_profile_subject_resolver(engine, agent_board_store)
+    )
     engine.session_manager.set_project_workspace_resolver(
         lambda session_id: (
             project.workspace_path
@@ -475,6 +508,11 @@ def get_engine() -> Engine:
 def get_user_db() -> UserDB:
     assert _user_db is not None, "UserDB not initialized"
     return _user_db
+
+
+def get_user_profile_provider() -> UserProfileProvider:
+    assert _user_profile_provider is not None, "User profile provider not initialized"
+    return _user_profile_provider
 
 
 def get_runtime_sandbox_limits_store() -> RuntimeSandboxLimitsStore:

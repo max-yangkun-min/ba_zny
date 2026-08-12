@@ -1,4 +1,4 @@
-"""server 平台数据的 ORM 模型——15 张表的唯一 schema 来源。
+"""server 平台数据的 ORM 模型——平台表的唯一 schema 来源。
 
 覆盖范围见 docs/specs/260709-server-pg-migration/00-总体计划.md §3:
 auth(UserDB)7 张 + api_keys 共表 + scheduled_tasks 2 张 + prod_solution 3 张 +
@@ -81,6 +81,25 @@ class UserPreference(Base):
     key = sa.Column(sa.Text, primary_key=True)
     value = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.TIMESTAMP, server_default=sa.func.now())
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    work_identity = sa.Column(sa.Text, nullable=True)
+    primary_goal = sa.Column(sa.Text, nullable=True)
+    coding_experience = sa.Column(sa.Text, nullable=True)
+    result_preference = sa.Column(sa.Text, nullable=True)
+    onboarding_handled = sa.Column(
+        sa.Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
+    updated_at = sa.Column(
+        sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()
+    )
 
 
 class UserEnvBucket(Base):

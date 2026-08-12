@@ -82,6 +82,7 @@ from .tool_host import (
     ToolRegistry,
 )
 from .tracing import create_tracing_provider
+from .user_profile import UserProfileProvider
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,7 @@ class Engine(
         memory_service: MemoryService | None = None,
         memory_client: Mem0Client | None = None,
         chat_orchestrator: ChatOrchestrator | None = None,
+        user_profile_provider: UserProfileProvider | None = None,
     ) -> None:
         engine_start = time.perf_counter()
         last_stage = engine_start
@@ -145,6 +147,8 @@ class Engine(
         )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
+        self._user_profile_provider = user_profile_provider
+        self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
         # 管理员配的沙盒资源上限。刻意不放进 _config：保存模型配置会整体替换 _config，
         # 基线是启动时的配置，放进去会被静默改回默认值。
         self._sandbox_limits = SandboxResourceLimits()
@@ -368,6 +372,8 @@ class Engine(
             workspace_runtime_rebinder=self.rebind_session_workspace,
             session_skill_root_resolver=self._session_manager.sandbox_skill_root,
             session_skill_display_root_resolver=self._session_skill_display_root,
+            user_profile_provider=self._user_profile_provider,
+            user_profile_subject_resolver=self._resolve_user_profile_subject,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)

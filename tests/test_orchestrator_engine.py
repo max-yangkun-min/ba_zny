@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,7 @@ from blade_agent.host.sessions import TemplateId
 from blade_agent.host.sessions.modes import EXECUTING_MODE
 from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.user_profile import UserProfileProvider
 
 from tests.test_orchestrator_chat import (
     _RecordingChatOrchestrator,
@@ -303,9 +305,12 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
 ) -> None:
     captured: dict[str, Any] = {}
     child_entries: list[tuple[str, dict[str, Any]]] = []
+    refreshed_system_prompts: list[str] = []
+    event_loop_thread = threading.get_ident()
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
+        refreshed_system_prompts.append(await kwargs["system_prompt_resolver"]())
         return AgentLoopResult(
             output="child summary",
             turns_used=5,
@@ -336,8 +341,10 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         ),
     )
     prompt_build_kwargs: dict[str, Any] = {}
+    prompt_build_threads: list[int] = []
 
     def _capture_build_prompt(**kwargs):
+        prompt_build_threads.append(threading.get_ident())
         prompt_build_kwargs.update(kwargs)
         return PromptBuildResult(
             system_prompt="system prompt", user_message_injections=()
@@ -371,6 +378,13 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         max_turns=9,
     )
 
+    profile_read_threads: list[int] = []
+
+    def _read_profile(user_id: str) -> dict[str, str]:
+        profile_read_threads.append(threading.get_ident())
+        return {"coding_experience": "我不写代码"}
+
+    profile_provider = UserProfileProvider(_read_profile, ttl_seconds=0)
     result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
@@ -380,6 +394,8 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         llm=_StubLLM(),
         event_handler=None,
         on_entry=lambda loop_name, entry: child_entries.append((loop_name, entry)),
+        user_profile_provider=profile_provider,
+        user_profile_subject_resolver=lambda _session_id: "user-1",
     )
 
     assert captured["max_turns"] == 9
@@ -393,6 +409,14 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert "你是一个子智能体" in prompt_build_kwargs["base_prompt"]
     assert "禁止派生子智能体" in prompt_build_kwargs["base_prompt"]
     assert [skill.skill_id for skill in prompt_build_kwargs["skills"]] == ["blade-cli"]
+    assert "我不写代码" in prompt_build_kwargs["user_profile"]
+    assert "我不写代码" not in captured["history"][-1]["content"]
+    assert callable(captured["system_prompt_resolver"])
+    assert refreshed_system_prompts == ["system prompt"]
+    assert len(profile_read_threads) == 2
+    assert all(thread_id != event_loop_thread for thread_id in profile_read_threads)
+    assert len(prompt_build_threads) == 2
+    assert all(thread_id != event_loop_thread for thread_id in prompt_build_threads)
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
     assert child_entries == []

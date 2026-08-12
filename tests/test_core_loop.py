@@ -1343,11 +1343,18 @@ async def test_agent_loop_refreshes_system_prompt_after_workspace_change() -> No
         nonlocal workspace_change_calls
         workspace_change_calls += 1
 
+    resolver_calls = 0
+
+    def resolve_system_prompt() -> str:
+        nonlocal resolver_calls
+        resolver_calls += 1
+        return f"动态提示词 {resolver_calls} /root/projects/app"
+
     await agent_loop(
         llm=llm,
         llm_config=LLMRequestConfig(model="test-model"),
         system_prompt="旧工作目录",
-        system_prompt_resolver=lambda: "新工作目录 /root/projects/app",
+        system_prompt_resolver=resolve_system_prompt,
         history=[{"role": "user", "content": "切换目录"}],
         tool_specs=[{"type": "function", "function": {"name": "CD"}}],
         call_tool=caller,
@@ -1356,8 +1363,9 @@ async def test_agent_loop_refreshes_system_prompt_after_workspace_change() -> No
         on_workspace_path_changed=on_workspace_changed,
     )
 
-    assert llm.complete_calls[0][0]["content"] == "旧工作目录"
-    assert llm.complete_calls[1][0]["content"] == "新工作目录 /root/projects/app"
+    assert llm.complete_calls[0][0]["content"] == "动态提示词 1 /root/projects/app"
+    assert llm.complete_calls[1][0]["content"] == "动态提示词 2 /root/projects/app"
+    assert resolver_calls == 2
     assert workspace_change_calls == 1
 
 

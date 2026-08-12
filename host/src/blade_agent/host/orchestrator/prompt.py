@@ -291,6 +291,7 @@ class PromptBuilder:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         is_child_agent: bool = False,
+        user_profile: str | None = None,
     ) -> PromptBuildResult:
         role = (
             solution.role(biz_role_id) if solution is not None and biz_role_id else None
@@ -381,6 +382,7 @@ class PromptBuilder:
             ),
             self._build_env_keys_hint(available_env_keys),
             self._build_headless_constraint(output_schema) if headless else None,
+            user_profile,
             self._build_date_reminder(today),
             (
                 _build_solution_app_ui_protocol(solution, mode)

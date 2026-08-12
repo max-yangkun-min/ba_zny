@@ -18,6 +18,7 @@ import {
   Monitor,
   MonitorX,
   Settings,
+  UserRound,
   Variable,
   Wrench,
   X,
@@ -30,9 +31,16 @@ import { useRenderModeStore } from "@/stores/render-mode-store"
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
+import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 import { WebAccessCard } from "./WebAccessCard"
 
-export type SettingsTab = "general" | "api-keys" | "env-buckets" | "advanced" | "runtime"
+export type SettingsTab =
+  | "general"
+  | "profile"
+  | "api-keys"
+  | "env-buckets"
+  | "advanced"
+  | "runtime"
 
 interface SettingsDialogProps {
   open: boolean
@@ -52,6 +60,7 @@ export function SettingsDialog({
   const saveConfig = useConfigStore((state) => state.saveConfig)
   const configLoading = useConfigStore((state) => state.loading)
   const isAdmin = useAuthStore((state) => state.user?.is_admin ?? false)
+  const userId = useAuthStore((state) => state.user?.id ?? "")
   const [, navigate] = useLocation()
 
   const [tab, setTab] = useState<SettingsTab>("general")
@@ -169,6 +178,12 @@ export function SettingsDialog({
               onClick={() => setTab("general")}
             />
             <TabButton
+              icon={<UserRound size={13} />}
+              label="我的资料"
+              active={tab === "profile"}
+              onClick={() => setTab("profile")}
+            />
+            <TabButton
               icon={<KeyRound size={13} />}
               label="API Keys"
               active={tab === "api-keys"}
@@ -227,6 +242,9 @@ export function SettingsDialog({
                 }}
               />
             )}
+            {tab === "profile" && userId ? (
+              <UserProfileSettingsPanel key={userId} userId={userId} />
+            ) : null}
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
             {tab === "runtime" && (

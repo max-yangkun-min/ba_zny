@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -30,6 +31,7 @@ from .orchestrator.chat_solution_setup import (
 from .paths import with_home_alias
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
+from .user_profile import UserProfileProvider, resolve_user_profile_prompt
 from ._engine_helpers import (
     _find_session_skill,
     _with_parent_fork_tool_call_id,
@@ -142,6 +144,8 @@ async def spawn_fork_agent(
     on_child_pause: Callable[[ChildPauseState], None] | None = None,
     session_access_host_resolver: Callable[[str], Any | None] | None = None,
     tool_registry_token: str | None = None,
+    user_profile_provider: UserProfileProvider | None = None,
+    user_profile_subject_resolver: Callable[[str], str | None] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -267,33 +271,52 @@ async def spawn_fork_agent(
         if request.context.path_namespace == "native"
         else str(user_workspace)
     )
-    prompt = prompt_builder.build_prompt(
-        template=template,
-        solution=solution,
-        biz_role_id=prompt_biz_role_id,
-        session_id=session_id,
-        user_id=getattr(session_info, "user_id", None),
-        mode=session_manager.mode_manager.get_spec(request.context.mode),
-        base_prompt=DEFAULT_CHILD_AGENT_BASE_PROMPT,
-        tools=request.tool_registry.list_tools(),
-        skills=skills,
-        memory=memories_text,
-        cwd=with_home_alias(
-            child_cwd
-            if request.context.path_namespace == "native"
-            else session_manager.workspace_display_path(session_id)
-        ),
-        runtime_home=request.context.runtime_home,
-        path_namespace=request.context.path_namespace,
-        user_workspace=user_workspace,
-        sandbox_ports=sandbox_ports,
-        is_child_agent=True,
-    )
-    system_prompt = prompt.system_prompt
-    if skill_layer:
-        system_prompt = "\n\n".join(
-            part for part in (system_prompt, skill_layer) if part
+    def _build_child_prompt(*, user_profile: str | None = None) -> Any:
+        return prompt_builder.build_prompt(
+            template=template,
+            solution=solution,
+            biz_role_id=prompt_biz_role_id,
+            session_id=session_id,
+            user_id=getattr(session_info, "user_id", None),
+            mode=session_manager.mode_manager.get_spec(request.context.mode),
+            base_prompt=DEFAULT_CHILD_AGENT_BASE_PROMPT,
+            tools=request.tool_registry.list_tools(),
+            skills=skills,
+            memory=memories_text,
+            cwd=with_home_alias(
+                child_cwd
+                if request.context.path_namespace == "native"
+                else session_manager.workspace_display_path(session_id)
+            ),
+            runtime_home=request.context.runtime_home,
+            path_namespace=request.context.path_namespace,
+            user_workspace=user_workspace,
+            sandbox_ports=sandbox_ports,
+            is_child_agent=True,
+            user_profile=user_profile,
         )
+
+    def _build_child_prompt_with_current_profile() -> Any:
+        return _build_child_prompt(
+            user_profile=resolve_user_profile_prompt(
+                user_profile_provider,
+                user_profile_subject_resolver,
+                session_id,
+            )
+        )
+
+    async def _resolve_child_system_prompt() -> str:
+        child_prompt = await asyncio.to_thread(
+            _build_child_prompt_with_current_profile
+        )
+        return "\n\n".join(
+            part for part in (child_prompt.system_prompt, skill_layer) if part
+        )
+
+    prompt = await asyncio.to_thread(_build_child_prompt_with_current_profile)
+    system_prompt = "\n\n".join(
+        part for part in (prompt.system_prompt, skill_layer) if part
+    )
 
     user_prompt_parts: list[str] = []
     if parent_history_summary:
@@ -393,6 +416,7 @@ async def spawn_fork_agent(
             else None,
             plan_progress_tracker=request.plan_progress_tracker,
             tracing_provider=tracing_provider,
+            system_prompt_resolver=_resolve_child_system_prompt,
         )
         if result.finish_reason == "paused" and result.pause_tool is not None:
             child_pause_tool = dict(result.pause_tool)
@@ -420,6 +444,7 @@ async def spawn_fork_agent(
                 )
                 if callable(dynamic_snapshot):
                     dynamic_entries = tuple(dynamic_snapshot())
+                pause_prompt = await asyncio.to_thread(_build_child_prompt)
                 on_child_pause(
                     ChildPauseState(
                         session_id=session_id,
@@ -429,7 +454,11 @@ async def spawn_fork_agent(
                         parent_tool_call_id=str(request.parent_tool_call_id or ""),
                         description=request.description,
                         skill_id=request.skill_id,
-                        system_prompt=system_prompt,
+                        system_prompt="\n\n".join(
+                            part
+                            for part in (pause_prompt.system_prompt, skill_layer)
+                            if part
+                        ),
                         tool_registry_token=tool_registry_token,
                         llm_config=llm_config,
                         mode=request.context.mode,

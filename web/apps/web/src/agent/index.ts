@@ -102,6 +102,8 @@ export type {
 export * as sessionsApi from "./api/sessions"
 export type { SessionExtraInfo } from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
+export * as userProfileApi from "./api/user-profile"
+export type { SaveUserProfile, UserProfile } from "./api/user-profile"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
 export * as scheduledTasksApi from "./api/scheduled-tasks"

@@ -362,6 +362,24 @@ class EngineSessionStateMixin:
         info = self._session_manager.index.get(session_id)
         return info.user_id if info is not None else None
 
+    def _resolve_user_profile_subject(self, session_id: str) -> str | None:
+        if self._user_profile_subject_resolver is None:
+            return self._resolve_session_user_id(session_id)
+        try:
+            return self._user_profile_subject_resolver(session_id)
+        except Exception:
+            logger.warning(
+                "user profile subject resolver failed for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return None
+
+    def set_user_profile_subject_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._user_profile_subject_resolver = resolver
+
     def set_env_resolver(self, resolver: EnvResolver | None) -> None:
         self._env_resolver = resolver
 

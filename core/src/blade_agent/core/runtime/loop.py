@@ -588,7 +588,6 @@ async def agent_loop(
         tool_call_log: list[tuple[int, str, str, str]] = []
         call_index = 0
         final_output = ""
-        workspace_context_dirty = False
 
         def schedule_text_output_review() -> None:
             _schedule_plan_review_if_needed(
@@ -599,12 +598,14 @@ async def agent_loop(
             )
 
         while turn_index < turn_limit:
-            if workspace_context_dirty and system_prompt_resolver is not None:
+            # Request-scoped context (for example the current user's profile)
+            # must be refreshed before every actual LLM turn. This only replaces
+            # the in-memory system entry and never appends to history.
+            if system_prompt_resolver is not None:
                 refreshed_prompt = system_prompt_resolver()
                 if isinstance(refreshed_prompt, Awaitable):
                     refreshed_prompt = await refreshed_prompt
                 conversation[0] = {"role": "system", "content": refreshed_prompt}
-                workspace_context_dirty = False
             turns_used = turn_index + 1
             current_turn_id = (
                 context.turn_id_factory(turns_used)
@@ -1084,7 +1085,7 @@ async def agent_loop(
                         _apply_tool_result(item)
 
                 def _apply_tool_result(item: dict[str, Any]) -> AgentLoopResult | None:
-                    nonlocal call_index, final_output, workspace_context_dirty
+                    nonlocal call_index, final_output
                     call_index += 1
                     tool_call_log.append(
                         (
@@ -1131,7 +1132,6 @@ async def agent_loop(
                         skill_origin=skill_origin,
                     )
                     if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
-                        workspace_context_dirty = True
                         workspace_change = tool_result.metadata.get("workspace_change")
                         emit(
                             handler,

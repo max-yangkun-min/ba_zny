@@ -6,8 +6,9 @@ import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
-import { Redirect, Route, Switch, useParams, useSearch } from "wouter"
+import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
+import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { solutionIdFromRoute } from "./lib/solution-route"
 
@@ -186,6 +187,7 @@ function ShareRoute() {
 
 function MainApp() {
   const user = useAuthStore((s) => s.user)
+  const [path] = useLocation()
 
   if (!user) {
     return <LoginPage />
@@ -195,7 +197,7 @@ function MainApp() {
     return <EmbedView sessionId={embedSessionId} />
   }
 
-  return (
+  const routes = (
     <Switch>
       <Route path="/sessions" component={SessionsConsolePage} />
       <Route path="/memories" component={MemoriesPage} />
@@ -294,6 +296,16 @@ function MainApp() {
       <Route component={NotFoundPage} />
     </Switch>
   )
+
+  if (isProfileOnboardingBypassPath(path)) {
+    return routes
+  }
+
+  return <UserProfileGate userId={user.id}>{routes}</UserProfileGate>
+}
+
+export function isProfileOnboardingBypassPath(path: string): boolean {
+  return path === "/debug" || path.startsWith("/debug/")
 }
 
 function ProdWorkspaceIssueRoute() {

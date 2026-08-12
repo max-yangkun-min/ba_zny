@@ -59,6 +59,7 @@ from ..solutions import (
 )
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
+from ..user_profile import UserProfileProvider, resolve_user_profile_prompt
 from .chat_compaction import (
     CompactionTaskState,
     ManualCompactionConflictError,
@@ -180,6 +181,8 @@ class ChatOrchestrator:
         workspace_runtime_rebinder: Callable[[str], bool] | None = None,
         session_skill_root_resolver: Callable[[str], Path] | None = None,
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
+        user_profile_provider: UserProfileProvider | None = None,
+        user_profile_subject_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -188,6 +191,8 @@ class ChatOrchestrator:
         self._workspace_runtime_rebinder = workspace_runtime_rebinder
         self._session_skill_root_resolver = session_skill_root_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
+        self._user_profile_provider = user_profile_provider
+        self._user_profile_subject_resolver = user_profile_subject_resolver
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -634,6 +639,10 @@ class ChatOrchestrator:
         # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
         # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
         stage_started = time.monotonic()
+        initial_workspace_tree = self._maybe_build_workspace_tree(
+            session_info.id,
+            user_workspace,
+        )
         prompt, injection_result = await asyncio.to_thread(
             self._build_prompt,
             message=request.message,
@@ -654,6 +663,7 @@ class ChatOrchestrator:
             headless=request.headless,
             output_schema=request.output_schema,
             compaction_enabled=compaction_enabled,
+            workspace_tree=initial_workspace_tree,
         )
         prestart_timing["build_prompt_ms"] = (time.monotonic() - stage_started) * 1000.0
         prestart_timing["total_pre_chat_start_ms"] = sum(prestart_timing.values())
@@ -901,8 +911,16 @@ class ChatOrchestrator:
             return entry_id
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
+        initial_system_prompt_pending = True
+        loop_workspace_tree = initial_workspace_tree
 
         async def _refresh_system_prompt() -> str:
+            nonlocal initial_system_prompt_pending
+            if initial_system_prompt_pending:
+                # The initial prompt was just built for this request. Reuse it
+                # for the first request, then rebuild dynamic sections below.
+                initial_system_prompt_pending = False
+                return prompt.system_prompt
             refreshed_workspace = self._workspace_context(request.session_id).host_path
             refreshed_agents_md = (
                 await self._sandbox_agents_md_resolver(session_info.id)
@@ -916,7 +934,10 @@ class ChatOrchestrator:
             )
             refreshed_prompt, _ = await asyncio.to_thread(
                 self._build_prompt,
-                message=request.message,
+                # The original message injections were already constructed and
+                # persisted for this turn. Refreshing the system prompt must not
+                # repeat memory/skill search on every tool round.
+                message=None,
                 template=template,
                 solution=solution,
                 biz_role_id=prompt_biz_role_id,
@@ -936,6 +957,7 @@ class ChatOrchestrator:
                 headless=request.headless,
                 output_schema=request.output_schema,
                 compaction_enabled=compaction_enabled,
+                workspace_tree=loop_workspace_tree,
             )
             return refreshed_prompt.system_prompt
 
@@ -1337,6 +1359,7 @@ class ChatOrchestrator:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         compaction_enabled: bool = False,
+        workspace_tree: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1426,13 +1449,22 @@ class ChatOrchestrator:
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,
-            workspace_tree=self._maybe_build_workspace_tree(session_id, session_dir),
+            workspace_tree=(
+                workspace_tree
+                if workspace_tree is not None
+                else self._maybe_build_workspace_tree(session_id, session_dir)
+            ),
             compaction_enabled=compaction_enabled,
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,
             headless=headless,
             output_schema=output_schema,
+            user_profile=resolve_user_profile_prompt(
+                self._user_profile_provider,
+                self._user_profile_subject_resolver,
+                session_id,
+            ),
         )
         return prompt, injection_result
 

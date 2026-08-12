@@ -593,6 +593,8 @@ class EngineRuntimeMixin:
             tool_registry_token=self._resolve_session_registry_token(
                 request.context.session_id
             ),
+            user_profile_provider=self._user_profile_provider,
+            user_profile_subject_resolver=self._resolve_user_profile_subject,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

@@ -28,6 +28,7 @@ from blade_agent.host.solutions import SolutionRegistry
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
 from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
+from blade_agent.host.user_profile import UserProfileProvider
 
 
 def test_tracker_current_user_profile_uses_session_credentials() -> None:
@@ -305,8 +306,12 @@ class _RecordingPromptBuilder:
 
     def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
         self.build_calls.append(kwargs)
+        workspace_tree = kwargs.get("workspace_tree")
+        system_prompt = "system-prompt"
+        if workspace_tree:
+            system_prompt += f"\n\n# 工作区目录结构\n{workspace_tree}"
         return PromptBuildResult(
-            system_prompt="system-prompt",
+            system_prompt=system_prompt,
             user_message_injections=("inject-1", "inject-2"),
         )
 
@@ -548,6 +553,8 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
+        captured["first_system_prompt"] = await kwargs["system_prompt_resolver"]()
+        captured["second_system_prompt"] = await kwargs["system_prompt_resolver"]()
         await kwargs["on_workspace_path_changed"]()
         kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
         return AgentLoopResult(output="final-output", turns_used=2)
@@ -559,11 +566,18 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         return _StubLLM()
 
     session_manager = _RecordingSessionManager(tmp_path)
+    (session_manager.user_workspace("session-1") / "brief.txt").write_text(
+        "customer context",
+        encoding="utf-8",
+    )
     session_manager.index._session_info.solution_id = "general_chat"
     session_manager.index._session_info.template_id = None
     tool_registry = _RecordingToolRegistry()
     prompt_builder = _RecordingPromptBuilder()
     memory_store = _RecordingMemoryStore()
+    profile_provider = UserProfileProvider(
+        lambda user_id: {"work_identity": "法务" if user_id == "user-1" else None}
+    )
     orchestrator = ChatOrchestrator(
         llm=_StubLLM(),
         session_manager=session_manager,
@@ -579,6 +593,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         ),
         workspace_runtime_rebinder=lambda session_id: (
             workspace_rebind_calls.append(session_id) or True
+        ),
+        user_profile_provider=profile_provider,
+        user_profile_subject_resolver=lambda session_id: (
+            "user-1" if session_id == "session-1" else None
         ),
     )
 
@@ -602,7 +620,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         ("session-1", SessionStatus.RUNNING),
         ("session-1", SessionStatus.COMPLETED),
     ]
-    assert captured["system_prompt"] == "system-prompt"
+    assert captured["system_prompt"].startswith("system-prompt")
+    assert captured["first_system_prompt"] == captured["system_prompt"]
+    assert captured["second_system_prompt"] == captured["system_prompt"]
     assert captured["history"] == [
         {"role": "assistant", "content": "existing-history"},
         {"role": "user", "content": "inject-1\n\ninject-2\n\nhello"},
@@ -673,9 +693,14 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert prompt_builder.build_calls[0]["template"] is None
     assert prompt_builder.build_calls[0]["solution"].id == "general_chat"
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
+    assert "brief.txt" in prompt_builder.build_calls[0]["workspace_tree"]
+    assert "brief.txt" in prompt_builder.build_calls[1]["workspace_tree"]
     assert prompt_builder.build_calls[0]["skills"] == ["skill-a"]
+    assert "法务" in prompt_builder.build_calls[0]["user_profile"]
+    assert "法务" not in repr(captured["history"])
+    assert len(prompt_builder.build_calls) == 2
     assert "builtin/demo" not in prompt_builder.build_calls[0]["skills"]
-    assert builtin_resolver_calls == ["session-1"]
+    assert builtin_resolver_calls == ["session-1", "session-1"]
     assert memory_store.increment_calls == [[9]]
 
 
@@ -704,12 +729,17 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
     session_manager = _RecordingSessionManager(tmp_path)
     tool_registry = _RecordingToolRegistry()
     prompt_builder = _RecordingPromptBuilder()
+    profile_provider = UserProfileProvider(
+        lambda user_id: {"result_preference": "最终实现效果"}
+    )
     orchestrator = ChatOrchestrator(
         llm=_StubLLM(),
         session_manager=session_manager,
         tool_registry=tool_registry,
         prompt_builder=prompt_builder,
         skill_registry=_RecordingSkillRegistry(),
+        user_profile_provider=profile_provider,
+        user_profile_subject_resolver=lambda _session_id: "user-1",
     )
     handler = _RecordingEventHandler()
 
@@ -733,6 +763,7 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
     assert captured["on_no_tool_call"] is not None
     assert captured["tool_approval"].__class__.__name__ == "AutoApproveToolApproval"
     assert prompt_builder.build_calls[0]["headless"] is True
+    assert "最终实现效果" in prompt_builder.build_calls[0]["user_profile"]
     tool_names = [tool.name for tool in prompt_builder.build_calls[0]["tools"]]
     assert "submit_result" in tool_names
     assert "headless:submit_result" not in tool_names
