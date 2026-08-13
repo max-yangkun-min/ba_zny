@@ -583,10 +583,8 @@ jobs:
           PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
           NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
         run: |
-          for pkg in agent-client agent-react app-preview; do
-            if [ ! -d "packages/${pkg}/publish" ]; then
-              continue
-            fi
+          # app-preview 是主应用的内部离线包，只随镜像提供 tgz，不发布到公共 npm。
+          for pkg in agent-client agent-react; do
             name="@blade-hq/${pkg}"
             if npm view "${name}@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
               echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
@@ -749,14 +747,9 @@ jobs:
           raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}" "${SOURCE_REF}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="$(git rev-parse --short "${SOURCE_REF}")"
-          app_preview_package=""
-          if git cat-file -e "${SOURCE_REF}:web/packages/app-preview/package.json" 2>/dev/null; then
-            app_preview_package="- NPM: @blade-hq/app-preview@${RELEASE_TAG#v}"
-          fi
           package_details="$(cat <<EOF
           - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
           - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
-          ${app_preview_package}
           - PyPI: blade-agent-kit==${RELEASE_TAG#v}
           EOF
           )"

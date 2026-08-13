@@ -67,6 +67,24 @@ def test_standard_image_and_release_build_offline_sdk_packages() -> None:
     assert "PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}" in release_workflow
 
 
+def test_release_only_publishes_public_npm_sdk_packages() -> None:
+    release_workflow = (
+        REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
+    ).read_text(encoding="utf-8")
+
+    publish_step = release_workflow.split("- name: Publish NPM packages", 1)[1].split(
+        "- name: Setup uv", 1
+    )[0]
+    notification_step = release_workflow.split("- name: Render notification payload", 1)[
+        1
+    ]
+
+    assert "for pkg in agent-client agent-react; do" in publish_step
+    assert "for pkg in agent-client agent-react app-preview; do" not in publish_step
+    assert 'name="@blade-hq/app-preview"' not in publish_step
+    assert "@blade-hq/app-preview" not in notification_step
+
+
 def test_old_version_hotfix_also_publishes_sdk_packages() -> None:
     release_workflow = (
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
