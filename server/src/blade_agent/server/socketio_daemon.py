@@ -8,14 +8,182 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from typing import Any
+from collections import defaultdict
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from blade_agent.core.events import Event
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
 from .deps import get_session_runtime_index, get_socketio_server
 
 logger = logging.getLogger(__name__)
+
+_native_turn_events: dict[str, asyncio.Event] = {}
+_native_text_buffers: dict[str, list[str]] = defaultdict(list)
+_native_thinking_buffers: dict[str, list[str]] = defaultdict(list)
+_native_content_item_buffers: dict[tuple[str, str], list[str]] = defaultdict(list)
+_native_thinking_item_buffers: dict[tuple[str, str], list[str]] = defaultdict(list)
+_native_content_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
+_native_tool_call_payloads: dict[tuple[str, str], dict[str, Any]] = {}
+_native_tool_result_buffers: dict[tuple[str, str], list[str]] = defaultdict(list)
+_native_turn_status: dict[str, str] = {}
+_native_pending_requests: dict[str, dict[str, Any]] = {}
+
+
+def prepare_native_turn(session_id: str) -> asyncio.Event:
+    event = asyncio.Event()
+    _native_turn_events[session_id] = event
+    _native_text_buffers[session_id] = []
+    _native_thinking_buffers[session_id] = []
+    for key in [key for key in _native_content_item_buffers if key[0] == session_id]:
+        _native_content_item_buffers.pop(key, None)
+    for key in [key for key in _native_thinking_item_buffers if key[0] == session_id]:
+        _native_thinking_item_buffers.pop(key, None)
+    _native_content_items[session_id] = []
+    for key in [key for key in _native_tool_call_payloads if key[0] == session_id]:
+        _native_tool_call_payloads.pop(key, None)
+    _native_turn_status[session_id] = "running"
+    return event
+
+
+def native_text(session_id: str) -> str:
+    _native_turn_events.pop(session_id, None)
+    return "".join(_native_text_buffers.pop(session_id, []))
+
+
+def native_content_items(session_id: str) -> list[dict[str, Any]]:
+    return _native_content_items.pop(session_id, [])
+
+
+def native_thinking(session_id: str) -> str:
+    return "".join(_native_thinking_buffers.pop(session_id, []))
+
+
+def native_turn_status(session_id: str) -> str:
+    return _native_turn_status.pop(session_id, "completed")
+
+
+def native_pending_request(session_id: str) -> dict[str, Any] | None:
+    return _native_pending_requests.get(session_id)
+
+
+def _native_request_detail(value: Any, *, limit: int = 240) -> str:
+    """Extract a user-readable detail from a provider approval request."""
+    preferred_keys = (
+        "question", "message", "reason", "prompt", "description", "detail",
+        "command", "path", "cwd", "title", "name", "server", "tool",
+    )
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:limit]
+    if isinstance(value, dict):
+        for key in preferred_keys:
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()[:limit]
+        for candidate in value.values():
+            detail = _native_request_detail(candidate, limit=limit)
+            if detail:
+                return detail
+    elif isinstance(value, list):
+        for candidate in value:
+            detail = _native_request_detail(candidate, limit=limit)
+            if detail:
+                return detail
+    return ""
+
+
+def _native_request_question(method: str, params: dict[str, Any], provider_name: str = "Codex") -> tuple[str, str]:
+    """Map a provider request to a concrete question and supporting detail."""
+    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+    method_lower = method.lower()
+    if "commandexecution" in method_lower:
+        question = f"{provider_name} 请求批准执行命令"
+        detail = str(item.get("command") or params.get("command") or "").strip()
+    elif "filechange" in method_lower:
+        question = f"{provider_name} 请求批准修改文件"
+        detail = str(item.get("path") or params.get("path") or "").strip()
+        if not detail:
+            changes = item.get("changes") or params.get("changes")
+            if isinstance(changes, list):
+                paths = [
+                    str(change.get("path"))
+                    for change in changes
+                    if isinstance(change, dict) and change.get("path")
+                ]
+                detail = ", ".join(paths[:5])
+    elif "mcp" in method_lower or "elicitation" in method_lower:
+        question = f"{provider_name} 请求 MCP 服务提供信息"
+        detail = _native_request_detail(item) or _native_request_detail(params)
+    elif "permission" in method_lower or "approval" in method_lower:
+        question = f"{provider_name} 请求批准一项权限"
+        detail = _native_request_detail(item) or _native_request_detail(params)
+    else:
+        question = f"{provider_name} 请求处理一项外部请求"
+        detail = _native_request_detail(item) or _native_request_detail(params)
+    return question, detail
+
+
+def _native_file_change_detail(item: dict[str, Any]) -> str:
+    paths: list[str] = []
+    changes = item.get("changes")
+    if isinstance(changes, list):
+        for change in changes:
+            if isinstance(change, dict) and change.get("path"):
+                path = str(change["path"])
+                if path not in paths:
+                    paths.append(path)
+    path = item.get("path")
+    if isinstance(path, str) and path and path not in paths:
+        paths.append(path)
+    return ", ".join(paths[:5])
+
+
+async def respond_native_request(
+    *, session_id: str, daemon_id: str, answer: dict[str, Any] | None
+) -> None:
+    pending = _native_pending_requests.get(session_id)
+    if pending is None:
+        raise RuntimeError("Native 智能体当前没有等待回答的问题")
+    selections = answer.get("selections") if isinstance(answer, dict) else None
+    allowed = False
+    session_allowed = False
+    if isinstance(selections, dict):
+        for raw_indexes in selections.values():
+            indexes = raw_indexes if isinstance(raw_indexes, list) else [raw_indexes]
+            if any(index == 0 or str(index) == "0" for index in indexes):
+                allowed = True
+                break
+            if any(index == 1 or str(index) == "1" for index in indexes):
+                allowed = True
+                session_allowed = True
+                break
+    result: dict[str, Any]
+    if "requestApproval" in str(pending.get("method")):
+        decision = "acceptForSession" if session_allowed else ("accept" if allowed else "decline")
+        result = {"decision": decision}
+    else:
+        result = {
+            "action": "accept" if allowed else "decline",
+            "content": (answer or {}).get("custom") if allowed else None,
+        }
+    from .deps import get_daemon_registry
+
+    response = await get_daemon_registry().send_request(
+        daemon_id,
+        "native_respond",
+        {
+            "session_id": session_id,
+            "request_id": pending["request_id"],
+            "result": result,
+        },
+        timeout=10,
+    )
+    if not response.get("ok"):
+        raise RuntimeError(str(response.get("error") or "Native 智能体回答发送失败"))
+    _native_pending_requests.pop(session_id, None)
 
 HEARTBEAT_INTERVAL = 30
 
@@ -34,6 +202,7 @@ async def daemon_websocket_handler(
     api_url = websocket.query_params.get("api_url")
     daemon_os = websocket.query_params.get("os")
     daemon_arch = websocket.query_params.get("arch")
+    daemon_version = websocket.query_params.get("daemon_version")
 
     if not key:
         await websocket.close(code=4001, reason="missing key")
@@ -61,6 +230,7 @@ async def daemon_websocket_handler(
         arch=daemon_arch,
         blade_home=blade_home,
         workspace=workspace,
+        daemon_version=daemon_version,
     )
     daemon_id = instance.id
 
@@ -73,6 +243,7 @@ async def daemon_websocket_handler(
         blade_home=blade_home,
         user_home=user_home,
         api_url=api_url,
+        daemon_version=daemon_version,
         allowed_paths=instance.allowed_paths,
     )
 
@@ -82,6 +253,7 @@ async def daemon_websocket_handler(
         "user_id": user_id,
         "label": instance.label,
         "allowed_paths": conn.allowed_paths,
+        "agent_runtimes": instance.agent_runtimes,
     })
     logger.info(
         "daemon connected: id=%s machine=%s user=%s hostname=%s",
@@ -118,6 +290,20 @@ async def daemon_websocket_handler(
                 req_id = msg.get("id")
                 if req_id:
                     conn.resolve_pending(req_id, msg)
+            elif msg_type == "runtime_inventory":
+                runtimes = msg.get("runtimes")
+                if isinstance(runtimes, list):
+                    daemon_store.sync_agent_runtimes(daemon_id, runtimes)
+            elif msg_type == "native_event":
+                await _forward_native_event(msg, daemon_id=daemon_id)
+            elif msg_type == "native_request":
+                await _forward_native_request(msg, daemon_id=daemon_id)
+            elif msg_type in {"terminal_output", "terminal_exit", "terminal_error"}:
+                await daemon_registry.broadcast_terminal(
+                    daemon_id,
+                    str(msg.get("session_id") or ""),
+                    msg,
+                )
             elif msg_type in {"daemon:capture_frame", "daemon:capture_stopped"}:
                 await _forward_capture_event(msg, daemon_id=daemon_id)
     except WebSocketDisconnect:
@@ -180,3 +366,281 @@ async def _forward_capture_event(msg: dict, *, daemon_id: str) -> None:
         )
         return
     await get_socketio_server().emit(str(msg.get("type")), msg, room=session_id)
+
+
+async def _forward_native_event(msg: dict, *, daemon_id: str) -> None:
+    session_id = str(msg.get("session_id") or "").strip()
+    binding = get_session_runtime_index().get(session_id) if session_id else None
+    if (
+        binding is None
+        or binding.daemon_id != daemon_id
+        or binding.runtime_type != "native"
+    ):
+        logger.warning("dropping native event for unbound session: daemon=%s session=%s", daemon_id, session_id)
+        return
+    event_type = str(msg.get("event_type") or "").strip()
+    payload = msg.get("payload")
+    if not event_type or not isinstance(payload, dict):
+        return
+    provider = msg.get("provider")
+    if isinstance(provider, str) and provider and "provider" not in payload:
+        # Keep the provider marker on every native event. The shared
+        # projection uses it to distinguish a provider tool result from the
+        # BladeAgent tool protocol, whose result may be followed by another
+        # provider item in the same turn.
+        payload = {**payload, "provider": provider}
+    if event_type == "native:thread":
+        thread_id = str(payload.get("thread_id") or "").strip()
+        if thread_id:
+            get_session_runtime_index().update_provider_thread(session_id, thread_id)
+        return
+    if event_type == "llm:content:delta":
+        content = payload.get("content")
+        if isinstance(content, str):
+            item_id = str(payload.get("provider_item_id") or "")
+            is_final = payload.get("is_final_item") is True
+            if item_id and is_final:
+                phase = payload.get("phase")
+                previous = "".join(_native_content_item_buffers.get((session_id, item_id), []))
+                if content == previous:
+                    payload = None
+                elif content.startswith(previous):
+                    payload = {**payload, "content": content[len(previous):]}
+                _native_content_items[session_id].append({
+                    "id": item_id, "phase": phase,
+                    "text": content,
+                })
+            if payload is not None:
+                _native_text_buffers[session_id].append(str(payload.get("content") or ""))
+                if item_id and not is_final:
+                    _native_content_item_buffers[(session_id, item_id)].append(content)
+    elif event_type == "llm:thinking:delta":
+        content = payload.get("content")
+        if isinstance(content, str):
+            item_id = str(payload.get("provider_item_id") or "")
+            is_final = payload.get("is_final_item") is True
+            if item_id and is_final:
+                previous = "".join(_native_thinking_item_buffers.get((session_id, item_id), []))
+                if content == previous:
+                    payload = None
+                elif content.startswith(previous):
+                    payload = {**payload, "content": content[len(previous):]}
+            if payload is not None:
+                _native_thinking_buffers[session_id].append(str(payload.get("content") or ""))
+                if item_id and not is_final:
+                    _native_thinking_item_buffers[(session_id, item_id)].append(content)
+    elif event_type == "tool:result:delta":
+        tool_call_id = str(payload.get("tool_call_id") or "")
+        content = payload.get("content")
+        if tool_call_id and isinstance(content, str):
+            _native_tool_result_buffers[(session_id, tool_call_id)].append(content)
+    elif event_type == "llm:tool_call:created":
+        function = payload.get("function")
+        if isinstance(function, dict) and not isinstance(function.get("arguments"), str):
+            # Some native providers send structured arguments while the
+            # shared projection expects the OpenAI-style JSON string.
+            # Normalize only at the daemon-provider boundary so an object
+            # cannot degrade into "[object Object]" in the UI.
+            payload = {
+                **payload,
+                "function": {
+                    **function,
+                    "arguments": json.dumps(
+                        function.get("arguments") or {},
+                        ensure_ascii=False,
+                    ),
+                },
+            }
+        call_id = str(payload.get("id") or "")
+        if call_id:
+            _native_tool_call_payloads[(session_id, call_id)] = dict(payload)
+        _persist_native_tool_call(session_id, payload)
+    elif event_type == "tool:result:done":
+        _persist_native_tool_result(session_id, payload)
+    # Import lazily because socketio_handlers imports the daemon lifecycle
+    # helpers during application startup.
+    from .socketio_handlers import _active_socket_bridges
+
+    bridge = _active_socket_bridges.get(session_id)
+    if bridge is not None and payload is not None:
+        bridge.on_event(Event(type=event_type, session_id=session_id, payload=payload))
+    if event_type == "llm:response:done":
+        status = str(payload.get("status") or "completed")
+        if status in {"interrupted", "cancelled", "canceled"}:
+            _native_turn_status[session_id] = "interrupted"
+        elif status in {"failed", "error"}:
+            _native_turn_status[session_id] = "failed"
+        else:
+            # Codex versions that omit turn.status still emitted a successful
+            # turn/completed notification.  The absence of status is not a
+            # failure; the native runner must be allowed to finalize normally.
+            _native_turn_status[session_id] = "completed"
+        done = _native_turn_events.get(session_id)
+        if done is not None:
+            done.set()
+
+
+def _persist_native_tool_call(session_id: str, payload: dict[str, Any]) -> None:
+    from .deps import get_engine
+
+    call_id = str(payload.get("id") or "")
+    if not call_id:
+        return
+    function = payload.get("function") if isinstance(payload.get("function"), dict) else {}
+    history = get_engine().session_manager.history_store(session_id)
+    if any(
+        isinstance(entry, dict)
+        and isinstance(entry.get("message"), dict)
+        and any(str(call.get("id") or "") == call_id for call in entry["message"].get("tool_calls") or [])
+        for entry in history.all_entries()
+    ):
+        return
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments or {}, ensure_ascii=False)
+    tool_call: dict[str, Any] = {
+        "id": call_id, "type": "function",
+        "function": {"name": str(function.get("name") or "codex.tool"), "arguments": arguments},
+    }
+    provider = payload.get("provider")
+    if isinstance(provider, str) and provider:
+        tool_call["provider"] = provider
+    provider_method = payload.get("provider_request_method")
+    if isinstance(provider_method, str) and provider_method:
+        tool_call["provider_request_method"] = provider_method
+    history.append({
+        "kind": "message", "loop_name": "root",
+        "message": {"role": "assistant", "content": "", "tool_calls": [tool_call]},
+    })
+
+
+def _persist_native_tool_result(session_id: str, payload: dict[str, Any]) -> None:
+    from .deps import get_engine
+
+    call_id = str(payload.get("tool_call_id") or "")
+    if not call_id:
+        return
+    buffered = "".join(_native_tool_result_buffers.pop((session_id, call_id), []))
+    content = str(payload.get("content") or buffered)
+    history = get_engine().session_manager.history_store(session_id)
+    if any(
+        isinstance(entry, dict)
+        and entry.get("kind") == "tool_result"
+        and isinstance(entry.get("data"), dict)
+        and str(entry["data"].get("tool_call_id") or "") == call_id
+        for entry in history.all_entries()
+    ):
+        return
+    history.append({
+        "kind": "tool_result", "loop_name": "root",
+        "data": {"tool_call_id": call_id, "function": {"name": "codex.tool"},
+                 "content": content, "is_error": payload.get("status") in {"failed", "error"},
+                 "provider": payload.get("provider"),
+                 "provider_item_type": payload.get("provider_item_type"),
+                 "provider_item": payload.get("provider_item"),
+                 "duration_ms": payload.get("duration_ms"),
+                 "exit_code": payload.get("exit_code")},
+    })
+
+
+async def _forward_native_request(msg: dict, *, daemon_id: str) -> None:
+    session_id = str(msg.get("session_id") or "").strip()
+    binding = get_session_runtime_index().get(session_id) if session_id else None
+    if (
+        binding is None
+        or binding.daemon_id != daemon_id
+        or binding.runtime_type != "native"
+    ):
+        logger.warning("dropping native request for unbound session: daemon=%s session=%s", daemon_id, session_id)
+        return
+    request_id = msg.get("request_id")
+    method = str(msg.get("method") or "")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if not isinstance(request_id, int) or not method:
+        return
+    item_id = str(params.get("itemId") or params.get("item_id") or request_id)
+    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+    item_id = str(item.get("id") or item_id)
+    if not item:
+        created = _native_tool_call_payloads.get((session_id, item_id))
+        if isinstance(created, dict):
+            function = created.get("function") if isinstance(created.get("function"), dict) else {}
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    decoded = json.loads(arguments)
+                except json.JSONDecodeError:
+                    decoded = None
+                if isinstance(decoded, dict):
+                    item = decoded
+            elif isinstance(arguments, dict):
+                item = arguments
+    question_params = {**params, "item": item}
+    provider_name = str(msg.get("display_name") or msg.get("provider") or "Codex")
+    question, detail = _native_request_question(method, question_params, provider_name)
+    if "filechange" in method.lower() and not detail:
+        detail = _native_file_change_detail(item)
+    logger.warning(
+        "native provider request requires user input: session=%s method=%s detail=%s",
+        session_id,
+        method,
+        detail,
+    )
+    questions = [{
+        "question": question,
+        "header": provider_name,
+        "options": [
+            {"label": "允许", "description": detail or f"允许 {provider_name} 继续执行"},
+            {"label": "本会话允许", "description": f"后续同类请求在本次 {provider_name} 会话中自动允许"},
+            {"label": "拒绝", "description": "拒绝这次请求"},
+        ],
+    }]
+    tool_call_id = f"{str(msg.get('provider') or 'native')}-request:{request_id}"
+    _native_pending_requests[session_id] = {
+        "request_id": request_id,
+        "method": method,
+        "item_id": item_id,
+        "tool_call_id": tool_call_id,
+        "params": params,
+    }
+    from .socketio_handlers import _active_socket_bridges
+
+    arguments = {"description": detail, "questions": questions}
+    question_payload = {
+        "loop_name": "root", "id": tool_call_id,
+        "function": {"name": "AskUserQuestion", "arguments": json.dumps(arguments, ensure_ascii=False)},
+        "provider": msg.get("provider") or "native", "provider_request_id": request_id,
+        "provider_request_method": method,
+    }
+    # native_request does not pass through _forward_native_event, so persist
+    # the synthetic question explicitly before the live projection.
+    _persist_native_tool_call(session_id, question_payload)
+    bridge = _active_socket_bridges.get(session_id)
+    if bridge is not None:
+        bridge.on_event(Event(
+            type="llm:tool_call:created",
+            session_id=session_id,
+            payload=question_payload,
+        ))
+        bridge.on_event(Event(
+            type="tool:approval:required",
+            session_id=session_id,
+            payload={
+                "loop_name": "root", "tool_call_id": tool_call_id,
+                "tool_name": "AskUserQuestion", "reason": detail,
+                "related_tool_call_id": item_id if item_id != str(request_id) else None,
+            },
+        ))
+        bridge.on_event(Event(
+            type="chat:end",
+            session_id=session_id,
+            payload={
+                "status": "paused", "pause_tool_data": {
+                    "name": "builtin:AskUserQuestion", "tool_call_id": tool_call_id,
+                    "arguments": {"description": detail, "questions": questions},
+                },
+            },
+        ))
+    _native_turn_status[session_id] = "paused"
+    if done := _native_turn_events.get(session_id):
+        done.set()

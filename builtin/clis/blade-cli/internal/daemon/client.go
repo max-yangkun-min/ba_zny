@@ -45,6 +45,7 @@ type daemonPIDInfo struct {
 	Backend   string `json:"backend,omitempty"`
 	Key       string `json:"key,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
+	Version   string `json:"version,omitempty"`
 }
 
 type ClientStatus struct {
@@ -52,6 +53,7 @@ type ClientStatus struct {
 	Backend   string
 	Key       string
 	MachineID string
+	Version   string
 }
 
 func RunClient(ctx context.Context, cfg ClientConfig) error {
@@ -102,6 +104,11 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 		allowedPaths: []string{home},
 	}
 	server.eventSink = client.sendJSON
+	server.runtimeInventoryRefresh = func() (any, error) {
+		runtimes := discoverAgentRuntimes(server.home)
+		client.sendJSON(map[string]any{"type": "runtime_inventory", "runtimes": runtimes})
+		return map[string]any{"runtimes": runtimes}, nil
+	}
 
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -157,7 +164,7 @@ func resolveUserHome() (string, error) {
 }
 
 func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
-	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID)
+	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID, Version)
 	if err != nil {
 		return err
 	}
@@ -173,6 +180,9 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 	c.mu.Unlock()
 
 	fmt.Fprintln(os.Stderr, "connected")
+	inventoryCtx, stopInventory := context.WithCancel(ctx)
+	defer stopInventory()
+	go c.runtimeInventoryLoop(inventoryCtx)
 
 	// 消息循环
 	for {
@@ -198,6 +208,8 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 			c.sendJSON(map[string]string{"type": "pong"})
 		case "config_update":
 			c.handleConfigUpdate(msg)
+		case "terminal_input", "terminal_resize":
+			c.handleTerminalStreamMessage(msgType, msg)
 		default:
 			// RPC 请求（有 id + method 字段）
 			if _, hasID := msg["id"]; hasID {
@@ -206,6 +218,25 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 				}
 			}
 		}
+	}
+}
+
+func (c *Client) handleTerminalStreamMessage(msgType string, msg map[string]json.RawMessage) {
+	var params terminalSessionParams
+	paramsRaw := msg["params"]
+	if err := json.Unmarshal(paramsRaw, &params); err != nil {
+		c.sendJSON(map[string]any{"type": "terminal_error", "session_id": params.SessionID, "error": err.Error()})
+		return
+	}
+	var err error
+	switch msgType {
+	case "terminal_input":
+		_, err = c.server.inputTerminalSession(params)
+	case "terminal_resize":
+		_, err = c.server.resizeTerminalSession(params)
+	}
+	if err != nil {
+		c.sendJSON(map[string]any{"type": "terminal_error", "session_id": params.SessionID, "error": err.Error()})
 	}
 }
 
@@ -222,6 +253,26 @@ func (c *Client) handleConnected(msg map[string]json.RawMessage) {
 		c.updateAllowedPaths(paths)
 	}
 	fmt.Fprintf(os.Stderr, "registered: user=%s allowed_paths=%v\n", userID, paths)
+	c.sendJSON(map[string]any{
+		"type":     "runtime_inventory",
+		"runtimes": discoverAgentRuntimes(c.server.home),
+	})
+}
+
+func (c *Client) runtimeInventoryLoop(ctx context.Context) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.sendJSON(map[string]any{
+				"type":     "runtime_inventory",
+				"runtimes": discoverAgentRuntimes(c.server.home),
+			})
+		}
+	}
 }
 
 func (c *Client) handleConfigUpdate(msg map[string]json.RawMessage) {
@@ -329,7 +380,7 @@ func (c *Client) sendJSON(v any) {
 	}
 }
 
-func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) (string, error) {
+func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonVersion string) (string, error) {
 	u, err := url.Parse(backend)
 	if err != nil {
 		return "", fmt.Errorf("parse backend URL: %w", err)
@@ -374,6 +425,9 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) 
 	}
 	if machineID != "" {
 		q.Set("machine_id", machineID)
+	}
+	if daemonVersion != "" {
+		q.Set("daemon_version", daemonVersion)
 	}
 	q.Set("os", runtime.GOOS)
 	q.Set("arch", runtime.GOARCH)
@@ -464,7 +518,7 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
-	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID}
+	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID, Version: Version}
 	data, err := json.Marshal(info)
 	if err != nil {
 		return err
@@ -539,6 +593,7 @@ func ListClients(bladeHome string) []ClientStatus {
 			Backend:   info.Backend,
 			Key:       info.Key,
 			MachineID: info.MachineID,
+			Version:   info.Version,
 		})
 	}
 	return result

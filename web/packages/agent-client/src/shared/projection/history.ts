@@ -37,6 +37,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     { childLoopId: string; parentLoopId: string; parentToolCallId: string }
   >()
   const answeredToolCallIds = new Set<string>()
+  // Native daemon providers persist their tool item and final assistant text
+  // as separate history entries. Keep track of those tool-item turns so the
+  // refresh projection can restore the same assistant turn shown by the live
+  // event stream.
+  const nativeToolTurns = new Set<TurnProjection>()
   let latestRootMessage: FollowupTurn | null = null
   // root loop 最后一条 assistant turn，用于收尾时恢复未作答的提问。
   // 用户发言会清空它：此时提问已经被文字回复带过去了，不该再变回可作答。
@@ -109,6 +114,32 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         duration_ms: numberOrZero(message._duration_ms),
         started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
       }
+
+      const isNativeToolEntry =
+        role === "assistant" &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.some(
+          (toolCall) => isRecord(toolCall) && typeof toolCall.provider === "string",
+        )
+      const previousTurn = turns[turns.length - 1]
+      if (
+        role === "assistant" &&
+        previousTurn?.role === "assistant" &&
+        previousTurn.loop_id === loopId &&
+        nativeToolTurns.has(previousTurn)
+      ) {
+        previousTurn.blocks.push(...turn.blocks)
+        previousTurn.tool_calls.push(...turn.tool_calls)
+        previousTurn.status = turn.status
+        previousTurn.model = turn.model ?? previousTurn.model
+        previousTurn.usage = turn.usage ?? previousTurn.usage
+        previousTurn.duration_ms = turn.duration_ms || previousTurn.duration_ms
+        if (turn.started_at) previousTurn.started_at = turn.started_at
+        if (loopId === "root") latestRootMessage = previousTurn as FollowupTurn
+        latestAssistantByLoop.set(loopId, previousTurn)
+        continue
+      }
+
       if (
         loopId === "root" &&
         (role === "user" || role === "assistant")
@@ -116,12 +147,36 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         latestRootMessage = turn
       }
       turns.push(turn)
+      if (isNativeToolEntry) nativeToolTurns.add(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
       if (loopId === "root") {
         if (role === "assistant") latestRootAssistant = turn
         else if (role === "user") latestRootAssistant = null
       }
       for (const toolCall of toolCalls) toolOwners.set(toolCall.id, turn)
+      continue
+    }
+
+    if (kind === "tool_result") {
+      const data = entry.data ?? {}
+      const toolCallId = String(data.tool_call_id ?? "")
+      const owner = toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
+      if (owner && toolCallId) {
+        const rawContent = data.content
+        const content =
+          typeof rawContent === "string"
+            ? rawContent
+            : Array.isArray(rawContent)
+              ? rawContent
+              : String(rawContent ?? "")
+        const status = data.is_error === true
+          ? "error"
+          : inferToolStatus(typeof content === "string" ? content : JSON.stringify(content))
+        setToolCallStatus(owner, toolCallId, status, content, null)
+        if (!owner.blocks.some((block) => block.type === "tool_result" && block.tool_call_id === toolCallId)) {
+          owner.blocks.push({ type: "tool_result", content, tool_call_id: toolCallId })
+        }
+      }
       continue
     }
 

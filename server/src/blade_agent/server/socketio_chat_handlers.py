@@ -11,6 +11,7 @@ from typing import Any
 
 import socketio
 
+from blade_agent.core.events import Event
 from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server._socketio_chat_timing import (
@@ -26,6 +27,8 @@ from blade_agent.server.bridge import (
 from blade_agent.server.deps import (
     get_agent_board_store_optional,
     get_runtime_env_store,
+    get_daemon_registry,
+    get_session_runtime_index,
     validate_model_selection,
 )
 from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
@@ -67,6 +70,15 @@ from blade_agent.server.socketio_handlers import (
     remember_raw_terminal_event,
     get_socket_session_route_proxy,
     log_socket_session_route,
+)
+from blade_agent.server.socketio_daemon import (
+    native_pending_request,
+    native_text,
+    native_content_items,
+    native_thinking,
+    native_turn_status,
+    prepare_native_turn,
+    respond_native_request,
 )
 
 log = logging.getLogger(__name__)
@@ -198,6 +210,118 @@ def _mark_pending_chat_send_verified(task: asyncio.Task[Any] | None) -> None:
         _verified_queued_chat_send_tasks.add(task)
 
 
+async def _run_native_chat(
+    *,
+    sio: socketio.AsyncServer,
+    engine: Any,
+    bridge: SocketBridge,
+    session_id: str,
+    message: Any,
+    daemon_id: str,
+    runtime_id: str,
+    thread_id: str | None,
+    native_approval_policy: str | None = None,
+    askuser_answer: dict[str, Any] | None = None,
+) -> None:
+    raw_message, _ = _extract_text_from_message(message)
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        raise ValueError("Native 智能体当前只支持文本消息")
+    run_id = f"native:{int(time.time() * 1000)}"
+    bridge.on_event(Event(
+        type="chat:start",
+        session_id=session_id,
+        payload={"message": raw_message[:200], "loop_name": "root", "chat_run_id": run_id},
+    ))
+    bridge.on_event(Event(
+        type="loop:turn",
+        session_id=session_id,
+        payload={"loop_name": "root", "turn_id": run_id, "model": "codex"},
+    ))
+    history = engine.session_manager.history_store(session_id)
+    pending = native_pending_request(session_id)
+    if askuser_answer and pending is not None:
+        history.append({
+            "kind": "ask_user_answer",
+            "loop_name": "root",
+            "data": {"tool_call_id": pending.get("tool_call_id"), **askuser_answer},
+        })
+    else:
+        user_entry_id = history.append({
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "user", "content": raw_message},
+        })
+        bridge.on_event(Event(
+            type="user:message",
+            session_id=session_id,
+            payload={"entry_id": user_entry_id, "display_content": raw_message},
+        ))
+    done = prepare_native_turn(session_id)
+    if askuser_answer and pending is not None:
+        await respond_native_request(
+            session_id=session_id,
+            daemon_id=daemon_id,
+            answer=askuser_answer,
+        )
+        response = {"ok": True}
+    else:
+        response = await get_daemon_registry().send_request(
+            daemon_id,
+            "native_chat",
+            {
+                "session_id": session_id,
+                "runtime_id": runtime_id,
+                "thread_id": thread_id,
+                "approval_policy": native_approval_policy,
+                "message": raw_message,
+                "cwd": str(engine.get_session_sandbox(session_id) or ""),
+            },
+            timeout=30,
+        )
+    if not response.get("ok"):
+        raise RuntimeError(str(response.get("error") or "Native 智能体启动失败"))
+    try:
+        await asyncio.wait_for(done.wait(), timeout=24 * 60 * 60)
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError("Native 智能体响应超时") from exc
+    status = native_turn_status(session_id)
+    answer = native_text(session_id)
+    content_items = native_content_items(session_id)
+    thinking = native_thinking(session_id)
+    if status == "paused":
+        engine.session_manager.index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
+        return
+    if status != "completed":
+        final_status = "interrupted" if status == "interrupted" else "failed"
+        engine.session_manager.index.update_status(
+            session_id,
+            SessionStatus.INTERRUPTED if final_status == "interrupted" else SessionStatus.FAILED,
+        )
+        bridge.on_event(Event(
+            type="chat:end",
+            session_id=session_id,
+            payload={"status": final_status, "chat_run_id": run_id},
+        ))
+        return
+    if answer:
+        assistant_message: dict[str, Any] = {"role": "assistant", "content": answer}
+        if content_items:
+            assistant_message["provider_items"] = content_items
+        if thinking:
+            assistant_message["reasoning_content"] = thinking
+        history.append({
+            "kind": "message",
+            "loop_name": "root",
+            "message": assistant_message,
+        })
+    engine.session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
+    bridge.on_event(Event(
+        type="chat:end",
+        session_id=session_id,
+        payload={"status": "completed", "chat_run_id": run_id},
+    ))
+
+
 def register_chat_send_handler(sio: socketio.AsyncServer):
     """Register the ``chat:send`` Socket.IO event handler.
 
@@ -246,6 +370,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             mode = None
         output_schema = data.get("output_schema")
         compaction_ratio = data.get("compaction_ratio")
+        native_approval_policy = data.get("native_approval_policy")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
@@ -649,6 +774,26 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
             try:
+                runtime_binding = get_session_runtime_index().get(session_id)
+                if (
+                    runtime_binding is not None
+                    and runtime_binding.runtime_type == "native"
+                    and runtime_binding.daemon_id
+                    and runtime_binding.agent_runtime_id
+                ):
+                    await _run_native_chat(
+                        sio=sio,
+                        engine=engine,
+                        bridge=bridge,
+                        session_id=session_id,
+                        message=message,
+                        daemon_id=runtime_binding.daemon_id,
+                        runtime_id=runtime_binding.agent_runtime_id,
+                        thread_id=runtime_binding.provider_thread_id,
+                        native_approval_policy=native_approval_policy,
+                        askuser_answer=askuser_answer if has_resume_payload else None,
+                    )
+                    return
                 if should_update_model and model_override is not None:
                     update_session_model = getattr(engine, "update_session_model", None)
                     if callable(update_session_model):

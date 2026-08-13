@@ -7,6 +7,12 @@ import (
 	"testing"
 )
 
+func TestFirstLine(t *testing.T) {
+	if got := firstLine("codex-cli 1.2.3\nextra"); got != "codex-cli 1.2.3" {
+		t.Fatalf("firstLine = %q", got)
+	}
+}
+
 func TestBuildWSURLReportsHomeFromBladeHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	home := filepath.Join(t.TempDir(), "home")
@@ -18,6 +24,7 @@ func TestBuildWSURLReportsHomeFromBladeHome(t *testing.T) {
 		"blade-dev-01",
 		filepath.Join(home, ".blade"),
 		"machine-id",
+		"dev",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +49,7 @@ func TestBuildWSURLReportsHTTPAPIURLForWebSocketBackend(t *testing.T) {
 		"blade-dev-01",
 		"/root/.blade",
 		"machine-id",
+		"dev",
 	)
 	if err != nil {
 		t.Fatal(err)

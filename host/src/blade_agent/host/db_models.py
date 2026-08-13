@@ -771,8 +771,10 @@ class SessionRuntimeRow(Base):
     __tablename__ = "session_runtime"
 
     session_id = sa.Column(sa.Text, primary_key=True)
-    runtime_type = sa.Column(sa.Text, nullable=False)  # "sandbox" | "daemon"
+    runtime_type = sa.Column(sa.Text, nullable=False)  # "sandbox" | "daemon" | "native"
     daemon_id = sa.Column(sa.Text, nullable=True)  # FK → daemon_instances.id
+    agent_runtime_id = sa.Column(sa.Text, nullable=True)
+    provider_thread_id = sa.Column(sa.Text, nullable=True)
     blade_home = sa.Column(sa.Text, nullable=True)
     bound_at = sa.Column(sa.Text, nullable=False)
 

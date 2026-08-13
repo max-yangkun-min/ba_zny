@@ -34,6 +34,7 @@ class ChatSend(BaseModel):
     runtime_env: dict[str, str] | None = None
     app_context: dict[str, Any] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
+    native_approval_policy: Literal["unlessTrusted", "never"] | None = None
 
 
 class ChatAppend(BaseModel):

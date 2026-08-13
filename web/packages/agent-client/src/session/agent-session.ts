@@ -680,7 +680,11 @@ export class AgentSession {
   _handleTurnEvents(events: RawEvent[]): void {
     if (!events.length) return
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
-    if (!terminalChatEndStatus && hasChatRunEvent(events)) {
+    if (
+      !terminalChatEndStatus &&
+      hasChatRunEvent(events) &&
+      this.state.status !== "waiting_for_input"
+    ) {
       this.markRunningIfIdle()
     }
     if (this.state.turns.length) {

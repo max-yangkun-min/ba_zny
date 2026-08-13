@@ -53,6 +53,7 @@ from blade_agent.server.deps import (
     append_pending_user_message,
     get_api_key_store,
     get_background_sessions,
+    get_daemon_registry,
     get_engine,
     get_registry_pat_for_user,
     get_sandbox_port_pool,
@@ -628,6 +629,21 @@ async def stop_session(
     request_task_session_stop(session_id)
     engine = get_engine()
     engine.stop(session_id)
+    runtime_binding = get_session_runtime_index().get(session_id)
+    if (
+        runtime_binding is not None
+        and runtime_binding.runtime_type == "native"
+        and runtime_binding.daemon_id
+    ):
+        try:
+            await get_daemon_registry().send_request(
+                runtime_binding.daemon_id,
+                "native_cancel",
+                {"session_id": session_id},
+                timeout=2,
+            )
+        except Exception:
+            log.warning("native agent stop request failed: session=%s", session_id, exc_info=True)
     active_bridge = _active_socket_bridges.get(session_id)
     if active_bridge is not None and not active_bridge.chat_ended:
         engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)

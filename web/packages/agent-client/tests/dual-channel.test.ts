@@ -1236,3 +1236,127 @@ describe("提问卡片的流式与历史一致性", () => {
     expect(historicalToolCall?.result).toBe(streamedToolCall?.result)
   })
 })
+
+describe("原生智能体运行时的双通道一致性", () => {
+  it("native 工具完成后仍接收同一轮的最终文本", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "opencode-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          provider: "opencode",
+          id: "call-write",
+          function: { name: "write", arguments: '{"filePath":"a.txt"}' },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          provider: "opencode",
+          provider_item_type: "tool",
+          tool_call_id: "call-write",
+          content: "Wrote file successfully.",
+          status: "completed",
+        },
+      },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", provider: "opencode", content: "已写入文件。" },
+      },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", provider: "opencode", status: "completed" },
+      },
+    ])
+    const final = updates.at(-1)
+
+    if (!final || final.kind !== "upsert") throw new Error("missing native turn")
+    expect(final.turn.status).toBe("completed")
+    expect(
+      final.turn.blocks.some(
+        (block) => block.type === "text" && block.content === "已写入文件。",
+      ),
+    ).toBe(true)
+    expect(final.turn.tool_calls[0]?.status).toBe("done")
+  })
+
+  it("历史 tool_result 会把 Codex 工具从运行中还原为完成", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_codex",
+              type: "function",
+              function: { name: "codex.commandExecution", arguments: "{}" },
+            },
+          ],
+        },
+      },
+      {
+        id: "r1",
+        kind: "tool_result",
+        loop_name: "root",
+        data: {
+          tool_call_id: "call_codex",
+          content: "npm install completed",
+          is_error: false,
+          status: "completed",
+          exit_code: 0,
+        },
+      },
+    ] as never)
+
+    expect(turns[0]?.tool_calls[0]?.status).toBe("done")
+    expect(turns[0]?.tool_calls[0]?.result).toBe("npm install completed")
+  })
+
+  it("native 工具 entry 刷新后仍与最终回答属于同一轮", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      {
+        id: "native-tool",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_native",
+              type: "function",
+              provider: "codex",
+              function: { name: "codex.fileChange", arguments: "{}" },
+            },
+          ],
+        },
+      },
+      {
+        id: "native-result",
+        kind: "tool_result",
+        loop_name: "root",
+        data: { tool_call_id: "call_native", content: "completed" },
+      },
+      {
+        id: "native-answer",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "已完成" },
+      },
+    ] as never)
+
+    expect(turns).toHaveLength(1)
+    expect(turns[0]?.tool_calls[0]?.id).toBe("call_native")
+    expect(
+      turns[0]?.blocks.some((block) => block.type === "text" && block.content === "已完成"),
+    ).toBe(true)
+  })
+})

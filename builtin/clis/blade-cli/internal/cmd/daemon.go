@@ -96,13 +96,17 @@ func newDaemonListCmd() *cobra.Command {
 				fmt.Println("没有运行中的 daemon client")
 				return nil
 			}
-			fmt.Printf("%-8s  %-40s  %-16s  %s\n", "PID", "BACKEND", "KEY", "MACHINE_ID")
+			fmt.Printf("%-8s  %-40s  %-16s  %-18s  %s\n", "PID", "BACKEND", "KEY", "VERSION", "MACHINE_ID")
 			for _, c := range clients {
 				keyDisplay := c.Key
 				if len(keyDisplay) > 12 {
 					keyDisplay = keyDisplay[:12] + "..."
 				}
-				fmt.Printf("%-8d  %-40s  %-16s  %s\n", c.PID, c.Backend, keyDisplay, c.MachineID)
+				version := c.Version
+				if version == "" {
+					version = "legacy"
+				}
+				fmt.Printf("%-8d  %-40s  %-16s  %-18s  %s\n", c.PID, c.Backend, keyDisplay, version, c.MachineID)
 			}
 			return nil
 		},

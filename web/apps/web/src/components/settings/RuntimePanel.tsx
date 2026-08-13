@@ -2,12 +2,16 @@ import { apiFetch, useAuthStore, userPreferencesApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
-  Container,
+  CircleCheck,
+  CircleX,
   Copy,
   Download,
+  Bot,
   Loader2,
   Monitor,
   Pencil,
+  RefreshCw,
+  Terminal,
   Trash2,
 } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -24,6 +28,23 @@ interface DaemonInstance {
   workspace: string | null
   online: boolean
   allowed_paths: string[]
+  agent_runtimes?: AgentRuntime[]
+  daemon_version?: string | null
+}
+
+interface AgentRuntime {
+  id: string
+  provider: string
+  protocol: string
+  display_name: string
+  version?: string
+  status: string
+  capabilities?: Record<string, boolean>
+  diagnostic?: string | null
+}
+
+interface PlatformVersionResponse {
+  version: string
 }
 
 interface DaemonListResponse {
@@ -45,6 +66,8 @@ interface SandboxLimitsResponse extends SandboxLimits {
   pids_range: [number, number]
 }
 
+const agentCliWindows = new Map<string, Window>()
+
 export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
   const queryClient = useQueryClient()
   const serverOrigin = backendUrl || window.location.origin
@@ -61,13 +84,75 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
     queryFn: () => userPreferencesApi.getUserPreference("runtime.default"),
   })
 
-  const defaultRuntime = defaultQuery.data ?? "sandbox"
+  const platformVersionQuery = useQuery({
+    queryKey: ["platform-version"],
+    queryFn: () => apiFetch<PlatformVersionResponse>("/api/version"),
+    staleTime: 5 * 60 * 1000,
+  })
+
+  const defaultRuntime = defaultQuery.data ?? (defaultQuery.isFetched ? "sandbox" : undefined)
+  const platformVersion = platformVersionQuery.data?.version ?? "平台版本"
   const daemonKey = listQuery.data?.key ?? null
   const instances = listQuery.data?.instances ?? []
+  const [computerOrder, setComputerOrder] = useState<string[]>([])
+  const currentDaemon = instances.find(
+    (instance) =>
+      defaultRuntime === instance.id ||
+      (typeof defaultRuntime === "string" && defaultRuntime.startsWith(`native:${instance.id}:`)),
+  )
+  const currentNativeRuntime = currentDaemon?.agent_runtimes?.find(
+    (runtime) => defaultRuntime === `native:${currentDaemon.id}:${runtime.id}`,
+  )
+  const nativeRuntimeKey = typeof defaultRuntime === "string" && defaultRuntime.startsWith("native:")
+    ? defaultRuntime.split(":").slice(2).join(":")
+    : null
+  const currentComputerLoading = Boolean(nativeRuntimeKey && !currentDaemon && listQuery.isLoading)
+  const currentComputerName = currentDaemon?.label || (nativeRuntimeKey ? "远程电脑" : defaultRuntime === "sandbox" ? "云电脑沙盒" : "")
+  const currentComputerDescription = currentDaemon
+    ? currentDaemon.blade_home || currentDaemon.workspace || currentDaemon.hostname || "远程电脑运行环境"
+    : defaultRuntime === "sandbox" ? "默认的云端 Blade Agent 沙盒运行环境" : ""
+  const currentAgentName = currentDaemon
+    ? defaultRuntime === currentDaemon.id
+      ? "BladeAgent"
+      : currentNativeRuntime?.display_name || "BladeAgent"
+    : nativeRuntimeKey || (defaultRuntime === "sandbox" ? "BladeAgent" : "")
+  const currentAgentVersion = currentNativeRuntime?.version || (currentComputerLoading ? "版本加载中…" : platformVersion)
+  const currentDaemonVersion = currentDaemon
+    ? currentDaemon.daemon_version || "legacy"
+    : currentComputerLoading
+      ? "加载中…"
+      : null
+  const currentComputerOnline = currentDaemon ? currentDaemon.online : defaultRuntime === "sandbox"
+  const currentAgentAvailable = currentDaemon
+    ? currentDaemon.online &&
+      (!currentNativeRuntime || currentNativeRuntime.status === "ready")
+    : defaultRuntime === "sandbox"
+  const [selectedComputerId, setSelectedComputerId] = useState("sandbox")
+
+  useEffect(() => {
+    setSelectedComputerId(currentDaemon?.online ? currentDaemon.id : "sandbox")
+  }, [currentDaemon?.id, currentDaemon?.online])
+
+  useEffect(() => {
+    const incomingIds = instances.map((instance) => instance.id)
+    setComputerOrder((previous) => {
+      const retained = previous.filter((id) => incomingIds.includes(id))
+      const appended = incomingIds.filter((id) => !previous.includes(id))
+      const next = [...retained, ...appended]
+      return next.length === previous.length && next.every((id, index) => id === previous[index])
+        ? previous
+        : next
+    })
+  }, [instances])
+
+  const orderedInstances = (computerOrder.length > 0 ? computerOrder : instances.map((instance) => instance.id))
+    .map((id) => instances.find((instance) => instance.id === id))
+    .filter((instance): instance is (typeof instances)[number] => Boolean(instance))
 
   const setDefaultMutation = useMutation({
     mutationFn: (v: string) => userPreferencesApi.setUserPreference("runtime.default", v),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["runtime-default"] }),
+    onError: (error: Error) => toast.error(error.message || "运行时设置失败"),
   })
 
   const generateKeyMutation = useMutation({
@@ -87,44 +172,215 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
     },
   })
 
+  const detectAgentsMutation = useMutation({
+    mutationFn: (daemonId: string) =>
+      apiFetch(`/api/daemon/instances/${daemonId}/runtime-inventory`, { method: "POST" }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
+      toast.success("智能体检测完成")
+    },
+    onError: (error: Error) => toast.error(error.message || "智能体检测失败"),
+  })
+
+
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <div className="rounded-xl border-2 border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
+        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+          当前默认运行时
+        </div>
+        {defaultQuery.isLoading && defaultRuntime === undefined ? (
+          <div className="mt-2 flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+            <Loader2 size={15} className="animate-spin" />
+            <span>加载中…</span>
+          </div>
+        ) : (
+        <>
+        <div className="mt-1 flex min-w-0 items-center gap-3">
+          <div className="shrink-0 rounded-lg bg-[hsl(var(--muted))] p-2 text-[hsl(var(--muted-foreground))]">
+            <Monitor size={16} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                {currentComputerName}
+              </span>
+              <AvailabilityBadge available={currentComputerOnline} loading={currentComputerLoading}>
+                {currentComputerOnline ? "电脑在线" : "电脑离线"}
+              </AvailabilityBadge>
+            </div>
+            <div className="mt-0.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
+              {currentDaemon?.machine_id
+                ? `设备 ID：${currentDaemon.machine_id}`
+                : currentComputerDescription}
+            </div>
+            {currentDaemonVersion ? (
+              <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
+                <span className="shrink-0">daemon 版本：{currentDaemonVersion}</span>
+                {currentDaemon?.blade_home ? (
+                  <span className="min-w-0 truncate">目录：{currentDaemon.blade_home}</span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+        <div className="ml-11 mt-2 flex min-w-0 items-center gap-2 border-t border-[hsl(var(--border))] pt-2 text-xs">
+          <Bot size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+          <span className="truncate font-medium text-[hsl(var(--foreground))]">{currentAgentName}</span>
+          <span className="truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+            {currentAgentVersion}
+          </span>
+          <AvailabilityBadge available={currentAgentAvailable} loading={currentComputerLoading}>
+            {currentAgentAvailable ? "智能体可用" : "智能体不可用"}
+          </AvailabilityBadge>
+        </div>
+        </>
+        )}
+      </div>
+
       {/* 选择默认运行时 */}
       <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
         选择默认运行时
       </div>
 
-      <RuntimeCard
-        icon={<Container size={16} />}
-        name="Blade 沙盒"
-        description="Docker 容器运行环境"
-        selected={defaultRuntime === "sandbox"}
-        onSelect={() => setDefaultMutation.mutate("sandbox")}
-      />
-
       {listQuery.isLoading ? (
         <RuntimeListLoading />
       ) : (
-        instances.map((inst) => (
-          <DaemonCard
-            key={inst.id}
-            instance={inst}
-            selected={defaultRuntime === inst.id}
-            onSelect={() => {
-              if (!inst.online) {
-                toast.error("该 daemon 当前离线")
-                return
-              }
-              setDefaultMutation.mutate(inst.id)
-            }}
-            onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
-          />
-        ))
+        <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+          <div className="flex gap-1 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.28] p-1.5">
+            <ComputerTab
+              name="云电脑沙盒"
+              selected={selectedComputerId === "sandbox"}
+              onSelect={() => setSelectedComputerId("sandbox")}
+            />
+            {orderedInstances.map((inst) => (
+              <ComputerTab
+                key={inst.id}
+                name={inst.label}
+                selected={selectedComputerId === inst.id}
+                onSelect={() => setSelectedComputerId(inst.id)}
+              />
+            ))}
+          </div>
+
+          {selectedComputerId === "sandbox" ? (
+            <>
+              <RuntimeCard
+                icon={<Monitor size={16} />}
+                name="云电脑沙盒"
+                description="默认的云端 Blade Agent 沙盒运行环境"
+                embedded
+                selected={defaultRuntime === "sandbox"}
+                currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
+                showSelectionIndicator={false}
+                onSelect={() => setDefaultMutation.mutate("sandbox")}
+              />
+              <div className="relative ml-4 pl-4 before:absolute before:bottom-0 before:left-1 before:top-0 before:w-px before:bg-[hsl(var(--border))]">
+                <RuntimeCard
+                  icon={<Bot size={15} />}
+                  name="BladeAgent"
+                  description=""
+                  version={platformVersion}
+                  nested
+                  selected={defaultRuntime === "sandbox"}
+                  badge={null}
+                  onSelect={() => setDefaultMutation.mutate("sandbox")}
+                />
+              </div>
+            </>
+          ) : null}
+
+          {orderedInstances.filter((instance) => instance.id === selectedComputerId).map((inst) => {
+          const daemonSelected = defaultRuntime === inst.id
+          const selectedNativeRuntime = (inst.agent_runtimes ?? []).find(
+            (runtime) => defaultRuntime === `native:${inst.id}:${runtime.id}`,
+          )
+          const selectedAgentName = daemonSelected
+            ? "BladeAgent"
+            : selectedNativeRuntime?.display_name || null
+          const daemonIsSelected = Boolean(selectedAgentName)
+          return (
+            <div key={inst.id} className="space-y-0">
+              <DaemonCard
+                instance={inst}
+                selected={daemonIsSelected}
+                selectedAgentName={selectedAgentName}
+                embedded
+                onSelect={() => {
+                  if (!inst.online) {
+                    toast.error("该 daemon 当前离线")
+                    return
+                  }
+                  setDefaultMutation.mutate(inst.id)
+                }}
+                onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
+                onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime())}
+              />
+              <div className="flex items-center justify-end border-t border-[hsl(var(--border))] px-4 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => detectAgentsMutation.mutate(inst.id)}
+                  disabled={!inst.online || detectAgentsMutation.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-40"
+                  title={inst.online ? "重新加载用户 shell 环境并检测智能体" : "电脑离线时无法检测"}
+                >
+                  {detectAgentsMutation.isPending ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={12} />
+                  )}
+                  检测智能体
+                </button>
+              </div>
+              {inst.online ? <div className="relative ml-4 pl-4 before:absolute before:bottom-0 before:left-1 before:top-0 before:w-px before:bg-[hsl(var(--border))]">
+                <AgentRuntimeCard
+                  daemon={inst}
+                  runtime={{
+                    id: "blade-agent",
+                    provider: "blade-agent",
+                    protocol: "blade-agent",
+                    display_name: "BladeAgent",
+                    version: platformVersion,
+                    status: "ready",
+                  }}
+                  selected={daemonSelected}
+                  onSelect={() => {
+                    if (!inst.online) {
+                      toast.error("该 daemon 当前离线")
+                      return
+                    }
+                    setDefaultMutation.mutate(inst.id)
+                  }}
+                />
+                {(inst.agent_runtimes ?? []).map((runtime) => {
+                  const runtimeKey = `native:${inst.id}:${runtime.id}`
+                  return (
+                    <AgentRuntimeCard
+                      key={runtimeKey}
+                      daemon={inst}
+                      runtime={runtime}
+                      selected={defaultRuntime === runtimeKey}
+                      onSelect={() => {
+                        if (!inst.online || runtime.status !== "ready") {
+                          toast.error("该智能体当前不可用")
+                          return
+                        }
+                        setDefaultMutation.mutate(runtimeKey)
+                      }}
+                      onOpenCli={() => openAgentCliSession(inst.id, runtime.id)}
+                    />
+                  )
+                })}
+              </div> : null}
+            </div>
+          )
+          })}
+        </div>
       )}
 
       {/* 底部：密钥 + 启动命令 + 下载 */}
       <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-        <div className="text-xs font-medium text-[hsl(var(--foreground))]">Daemon 连接</div>
+        <div className="text-xs font-medium text-[hsl(var(--foreground))]">添加电脑</div>
 
         {/* 密钥 */}
         <div className="space-y-1.5">
@@ -357,13 +613,19 @@ function RuntimeListLoading() {
 function DaemonCard({
   instance,
   selected,
+  selectedAgentName,
+  embedded = false,
   onSelect,
   onRefresh,
+  onOpenCli,
 }: {
   instance: DaemonInstance
   selected: boolean
+  selectedAgentName: string | null
+  embedded?: boolean
   onSelect: () => void
   onRefresh: () => void
+  onOpenCli?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [labelDraft, setLabelDraft] = useState(instance.label)
@@ -392,19 +654,32 @@ function DaemonCard({
   })
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
-      className={`flex w-full items-center gap-3 rounded-xl border-2 px-4 py-3 text-left transition-colors ${
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onSelect()
+        }
+      }}
+      className={`${embedded
+        ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+        : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
+      } ${
         selected
-          ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
+          ? embedded
+            ? "bg-[hsl(var(--primary))/0.05]"
+            : "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
           : instance.online
             ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))/0.4]"
             : "border-[hsl(var(--border))] bg-[hsl(var(--card))] opacity-60"
       }`}
     >
       <div
-        className={`shrink-0 rounded-lg p-2 ${
+        className={`shrink-0 rounded-lg p-1.5 ${
           selected
             ? "bg-[hsl(var(--primary))/0.1] text-[hsl(var(--primary))]"
             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
@@ -464,14 +739,38 @@ function DaemonCard({
               离线
             </span>
           )}
+          {selectedAgentName ? (
+            <span className="rounded bg-[hsl(var(--primary))/0.1] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
+              智能体：{selectedAgentName}
+            </span>
+          ) : null}
         </div>
         <div className="mt-0.5 flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
           <span className="truncate">
-            {instance.online && instance.workspace ? instance.workspace : instance.hostname ?? ""}
+            {instance.workspace || instance.hostname || ""}
           </span>
           <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.machine_id}</span>
         </div>
+        <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
+          <span className="shrink-0">daemon 版本：{instance.daemon_version || "legacy"}</span>
+          {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
+        </div>
       </div>
+      {onOpenCli ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpenCli()
+          }}
+          disabled={!instance.online}
+          className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--primary))/0.1] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-35"
+          title={instance.online ? "打开终端" : "电脑离线，无法打开终端"}
+          aria-label={instance.online ? `打开 ${instance.label} 终端` : `${instance.label} 终端不可用`}
+        >
+          <Terminal size={15} />
+        </button>
+      ) : null}
       {!instance.online ? (
         <button
           type="button"
@@ -486,15 +785,59 @@ function DaemonCard({
           <Trash2 size={14} />
         </button>
       ) : null}
-      <div
-        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-          selected
-            ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
-            : "border-[hsl(var(--border))]"
-        }`}
-      >
-        {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
-      </div>
+    </div>
+  )
+}
+
+function AvailabilityBadge({
+  available,
+  loading = false,
+  children,
+  className = "",
+}: {
+  available: boolean
+  loading?: boolean
+  children: React.ReactNode
+  className?: string
+}) {
+  const Icon = loading ? Loader2 : available ? CircleCheck : CircleX
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+        loading
+          ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+          : available
+          ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+          : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+      } ${className}`}
+    >
+      <Icon size={11} className={loading ? "animate-spin" : undefined} />
+      {loading ? "加载中" : children}
+    </span>
+  )
+}
+
+function ComputerTab({
+  name,
+  selected,
+  onSelect,
+}: {
+  name: string
+  selected: boolean
+  onSelect: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+        selected
+          ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))] font-semibold text-[hsl(var(--primary-foreground))] shadow-sm"
+          : "border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card))/0.7] hover:text-[hsl(var(--foreground))]"
+      }`}
+    >
+      <Monitor size={14} className="shrink-0" />
+      <span className="truncate">{name}</span>
     </button>
   )
 }
@@ -503,27 +846,51 @@ function RuntimeCard({
   icon,
   name,
   description,
+  version,
   selected,
+  currentAgent,
+  badge = "默认",
+  nested = false,
+  embedded = false,
+  showSelectionIndicator = true,
   onSelect,
 }: {
   icon: React.ReactNode
   name: string
   description: string
+  version?: string
   selected: boolean
+  currentAgent?: string | null
+  badge?: string | null
+  nested?: boolean
+  embedded?: boolean
+  showSelectionIndicator?: boolean
   onSelect: () => void
 }) {
   return (
     <button
       type="button"
       onClick={onSelect}
-      className={`flex w-full items-center gap-3 rounded-xl border-2 px-4 py-3 text-left transition-colors ${
+      className={`${
+        nested
+          ? "relative flex w-full items-center gap-3 rounded-none border-0 px-3 py-1.5 text-left transition-colors before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-[hsl(var(--border))]"
+          : embedded
+            ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+            : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
+      } ${
         selected
-          ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
-          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))/0.4]"
+          ? nested
+            ? "bg-[hsl(var(--primary))/0.05] before:bg-[hsl(var(--primary))]"
+            : embedded
+              ? "bg-[hsl(var(--primary))/0.05]"
+              : "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
+          : nested
+            ? "bg-[hsl(var(--muted))/0.22] hover:bg-[hsl(var(--primary))/0.03]"
+            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))/0.4]"
       }`}
     >
       <div
-        className={`shrink-0 rounded-lg p-2 ${
+        className={`shrink-0 rounded-lg p-1.5 ${
           selected
             ? "bg-[hsl(var(--primary))/0.1] text-[hsl(var(--primary))]"
             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
@@ -534,23 +901,160 @@ function RuntimeCard({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-[hsl(var(--foreground))]">{name}</span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
-            默认
-          </span>
+          {version ? (
+            <span className="min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+              {version}
+            </span>
+          ) : null}
+          {badge ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
+              {badge}
+            </span>
+          ) : null}
+          {currentAgent ? (
+            <span className="rounded bg-[hsl(var(--primary))/0.1] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
+              当前：{currentAgent}
+            </span>
+          ) : null}
         </div>
-        <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
+        {description ? (
+          <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
+        ) : null}
       </div>
-      <div
-        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
+      {showSelectionIndicator ? (
+        <div
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
+            selected
+              ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
+              : "border-[hsl(var(--border))]"
+          }`}
+        >
+          {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
+        </div>
+      ) : null}
+    </button>
+  )
+}
+
+function openAgentCliSession(daemonId: string, runtimeId: string) {
+  const path = `/agent-cli/${encodeURIComponent(daemonId)}`
+  const windowName = `blade-cli-${daemonId}`
+  let target = agentCliWindows.get(daemonId)
+  if (!target || target.closed) {
+    target = window.open(path, windowName) || undefined
+    if (target) {
+      agentCliWindows.set(daemonId, target)
+    }
+  } else {
+    target.focus()
+  }
+  if (!target) {
+    window.location.href = `${path}?runtime_id=${encodeURIComponent(runtimeId)}`
+    return
+  }
+  const message = { type: "blade-agent-cli:open-runtime", daemonId, runtimeId }
+  for (const delay of [80, 200, 500, 1000]) {
+    window.setTimeout(() => target?.postMessage(message, window.location.origin), delay)
+  }
+}
+
+function getDefaultShellRuntime() {
+  if (typeof navigator !== "undefined" && /windows/i.test(`${navigator.platform} ${navigator.userAgent}`)) {
+    return "powershell"
+  }
+  return "bash"
+}
+
+function AgentRuntimeCard({
+  daemon,
+  runtime,
+  selected,
+  onSelect,
+  onOpenCli,
+}: {
+  daemon?: DaemonInstance
+  runtime: AgentRuntime
+  selected: boolean
+  onSelect: () => void
+  onOpenCli?: () => void
+}) {
+  const unavailable = Boolean(daemon && !daemon.online) || runtime.status !== "ready"
+  const cliUnavailable = unavailable || !onOpenCli
+  return (
+    <div
+      className={`relative flex w-full items-center gap-2 rounded-none border-0 py-1.5 pl-3 pr-2 text-left transition-colors before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-[hsl(var(--border))] ${
+        selected
+          ? "bg-[hsl(var(--primary))/0.05] before:bg-[hsl(var(--primary))]"
+          : unavailable
+            ? "bg-[hsl(var(--muted))/0.22] opacity-50"
+            : "bg-[hsl(var(--muted))/0.22] hover:bg-[hsl(var(--primary))/0.03]"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        disabled={unavailable}
+        className="flex min-w-0 items-center gap-3 text-left disabled:cursor-not-allowed"
+      >
+        <div
+          className={`shrink-0 rounded-lg p-1.5 ${
+            selected
+              ? "bg-[hsl(var(--primary))/0.1] text-[hsl(var(--primary))]"
+              : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+          }`}
+        >
+          <Bot size={15} />
+        </div>
+      </button>
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <button
+          type="button"
+          onClick={onSelect}
+          disabled={unavailable}
+          className="truncate text-sm font-medium text-[hsl(var(--foreground))] disabled:cursor-not-allowed"
+        >
+          {runtime.display_name || runtime.provider}
+        </button>
+        {runtime.version ? (
+          <span className="min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+            {runtime.version}
+          </span>
+        ) : null}
+        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+          runtime.status === "ready"
+            ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+            : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+        }`}>
+          {runtime.status === "ready" ? "可用" : "不可用"}
+        </span>
+        {onOpenCli ? (
+          <button
+            type="button"
+            onClick={onOpenCli}
+            disabled={cliUnavailable}
+            aria-label={`打开 ${runtime.display_name || runtime.provider} 的 CLI 会话`}
+            title={cliUnavailable ? "该智能体当前不可用" : "打开 CLI 会话"}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Terminal size={14} />
+          </button>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        onClick={onSelect}
+        disabled={unavailable}
+        aria-label={`选择 ${runtime.display_name || runtime.provider}`}
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 disabled:cursor-not-allowed ${
           selected
             ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
             : "border-[hsl(var(--border))]"
         }`}
       >
         {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
-      </div>
-    </button>
+      </button>
+    </div>
   )
 }
 
@@ -611,11 +1115,11 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
   const binaryName = os === "Windows" ? "blade.exe" : "blade"
   const downloadUrl = `${serverOrigin}/api/daemon/download/${platform}`
   const downloadCmd = os === "Windows"
-    ? `powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '${downloadUrl}' -OutFile '${binaryName}'"`
-    : `curl -L ${downloadUrl} -o ${binaryName}`
+    ? `$dir = Join-Path $HOME '.local\\bin'; New-Item -ItemType Directory -Force $dir | Out-Null; $tmp = Join-Path $dir '${binaryName}.tmp'; Invoke-WebRequest -Uri '${downloadUrl}' -OutFile $tmp; Move-Item -Force $tmp (Join-Path $dir '${binaryName}'); $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $dir)) { [Environment]::SetEnvironmentVariable('Path', (($dir, $userPath) -join ';'), 'User') }; $env:Path = \"$dir;$env:Path\"`
+    : `mkdir -p "$HOME/.local/bin" && curl -L ${downloadUrl} -o "$HOME/.local/bin/${binaryName}.tmp" && chmod +x "$HOME/.local/bin/${binaryName}.tmp" && mv -f "$HOME/.local/bin/${binaryName}.tmp" "$HOME/.local/bin/${binaryName}"`
   const runCmd = os === "Windows"
     ? `blade.exe daemon connect --backend ${serverOrigin} --key ${key} -d`
-    : `./blade daemon connect --backend ${serverOrigin} --key ${key} -d`
+    : `blade daemon connect --backend ${serverOrigin} --key ${key} -d`
 
   switch (os) {
     case "macOS":
@@ -624,9 +1128,13 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
           "# 下载blade运行时",
           downloadCmd,
           "# 解除macOS隔离",
-          "xattr -d com.apple.quarantine ./blade",
+          "xattr -d com.apple.quarantine \"$HOME/.local/bin/blade.tmp\" 2>/dev/null || true",
           "# 添加执行权限",
-          "chmod +x ./blade",
+          "chmod +x \"$HOME/.local/bin/blade.tmp\"",
+          "mv -f \"$HOME/.local/bin/blade.tmp\" \"$HOME/.local/bin/blade\"",
+          "# 加入用户 PATH",
+          "grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.profile\" 2>/dev/null || echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.profile\"",
+          "export PATH=\"$HOME/.local/bin:$PATH\"",
         ],
         run: runCmd,
       }
@@ -636,14 +1144,18 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
           "# 下载blade运行时",
           downloadCmd,
           "# 添加执行权限",
-          "chmod +x ./blade",
+          "chmod +x \"$HOME/.local/bin/blade.tmp\"",
+          "mv -f \"$HOME/.local/bin/blade.tmp\" \"$HOME/.local/bin/blade\"",
+          "# 加入用户 PATH",
+          "grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.profile\" 2>/dev/null || echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.profile\"",
+          "export PATH=\"$HOME/.local/bin:$PATH\"",
         ],
         run: runCmd,
       }
     case "Windows":
       return {
         setup: [
-          "# 下载blade运行时",
+          "# 下载并加入用户 PATH",
           downloadCmd,
         ],
         run: runCmd,
@@ -651,21 +1163,96 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
   }
 }
 
+type InstallMethod = "curl" | "wget" | "manual"
+
+function installScriptUrl(serverOrigin: string, platform: string, fetch: "curl" | "wget") {
+  return `${serverOrigin}/api/daemon/install-script/${platform}?fetch=${fetch}`
+}
+
+function onlineInstallCommand(
+  os: OsTab,
+  serverOrigin: string,
+  key: string,
+  platform: string,
+  fetch: "curl" | "wget",
+) {
+  const url = installScriptUrl(serverOrigin, platform, fetch)
+  if (os === "Windows") {
+    const source = fetch === "curl"
+      ? `(curl.exe -fsSL '${url}')`
+      : `(Invoke-WebRequest -UseBasicParsing '${url}').Content`
+    return `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create(${source})) -Backend '${serverOrigin}' -Key '${key}'"`
+  }
+  const downloader = fetch === "curl" ? "curl -fsSL" : "wget -qO-"
+  return `${downloader} '${url}' | sh -s -- '${serverOrigin}' '${key}'`
+}
+
+function InstallCommandTabs({
+  os,
+  serverOrigin,
+  daemonKey,
+  platform,
+  manual,
+}: {
+  os: OsTab
+  serverOrigin: string
+  daemonKey: string
+  platform: string
+  manual: string
+}) {
+  const [method, setMethod] = useState<InstallMethod>("curl")
+  const content = method === "manual"
+    ? manual
+    : onlineInstallCommand(os, serverOrigin, daemonKey, platform, method)
+  const [copied, setCopied] = useState(false)
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(content)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1">
+        {(["curl", "wget", "manual"] as InstallMethod[]).map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => setMethod(item)}
+            className={`rounded-md px-2 py-1 text-[11px] ${method === item
+              ? "bg-[hsl(var(--primary))] font-medium text-[hsl(var(--primary-foreground))]"
+              : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            }`}
+          >
+            {item === "manual" ? "手动执行" : `via ${item}`}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--muted))] px-3 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--foreground))]">
+          {content}
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+        >
+          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? "已复制" : "复制"}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 
 function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
   const currentOs = detectPlatform().startsWith("darwin") ? "macOS"
     : detectPlatform().startsWith("windows") ? "Windows" : "Linux"
   const currentPlatform = platformForOs(currentOs)
-  const [copied, setCopied] = useState(false)
 
   const { setup, run } = getInstructions(currentOs, serverOrigin, daemonKey)
-  const allText = [...setup, "# 启动", run].join("\n")
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(allText)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
 
   return (
     <div className="space-y-2">
@@ -683,29 +1270,15 @@ function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: strin
             <Download size={10} />
             下载blade运行时
           </a>
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          >
-            {copied ? <Check size={10} /> : <Copy size={10} />}
-            {copied ? "已复制" : "复制"}
-          </button>
         </div>
       </div>
-      <div className="rounded-lg bg-[hsl(var(--muted))] px-3 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--foreground))]">
-        {setup.map((line) => (
-          <div key={line}>
-            {line.startsWith("#") ? (
-              <span className="text-[hsl(var(--muted-foreground))]">{line}</span>
-            ) : (
-              line
-            )}
-          </div>
-        ))}
-        {setup.length > 0 ? <div className="text-[hsl(var(--muted-foreground))]"># 启动</div> : null}
-        <div>{run}</div>
-      </div>
+      <InstallCommandTabs
+        os={currentOs}
+        serverOrigin={serverOrigin}
+        daemonKey={daemonKey}
+        platform={currentPlatform}
+        manual={[...setup, "# 启动", run].join("\n")}
+      />
 
       {/* 其他版本 */}
       <OtherPlatformSection
@@ -737,17 +1310,9 @@ function OtherPlatformSection({
   const [open, setOpen] = useState(true)
   const [selectedOs, setSelectedOs] = useState<OsTab>("Linux")
   const [selectedArch, setSelectedArch] = useState("amd64")
-  const [copied, setCopied] = useState(false)
 
   const targetPlatformKey = `${selectedOs === "macOS" ? "darwin" : selectedOs === "Windows" ? "windows" : "linux"}-${selectedArch}`
   const { setup, run } = getInstructions(selectedOs, serverOrigin, daemonKey, selectedArch)
-  const allText = [...setup, "# 启动", run].join("\n")
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(allText)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
 
   return (
     <div className="space-y-2">
@@ -787,28 +1352,14 @@ function OtherPlatformSection({
               <Download size={10} />
               下载blade运行时
             </a>
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-            >
-              {copied ? <Check size={10} /> : <Copy size={10} />}
-              {copied ? "已复制" : "复制"}
-            </button>
           </div>
-          <div className="rounded-lg bg-[hsl(var(--muted))] px-3 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--foreground))]">
-            {setup.map((line) => (
-              <div key={line}>
-                {line.startsWith("#") ? (
-                  <span className="text-[hsl(var(--muted-foreground))]">{line}</span>
-                ) : (
-                  line
-                )}
-              </div>
-            ))}
-            {setup.length > 0 ? <div className="text-[hsl(var(--muted-foreground))]"># 启动</div> : null}
-            <div>{run}</div>
-          </div>
+          <InstallCommandTabs
+            os={selectedOs}
+            serverOrigin={serverOrigin}
+            daemonKey={daemonKey}
+            platform={targetPlatformKey}
+            manual={[...setup, "# 启动", run].join("\n")}
+          />
         </div>
       ) : null}
     </div>

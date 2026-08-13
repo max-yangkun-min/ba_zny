@@ -24,8 +24,10 @@ def _now_iso() -> str:
 @dataclass(frozen=True)
 class SessionRuntime:
     session_id: str
-    runtime_type: str  # "sandbox" | "daemon"
+    runtime_type: str  # "sandbox" | "daemon" | "native"
     daemon_id: str | None
+    agent_runtime_id: str | None
+    provider_thread_id: str | None
     blade_home: str | None
     bound_at: str
 
@@ -45,6 +47,8 @@ class SessionRuntimeIndex:
         session_id: str,
         runtime_type: str,
         daemon_id: str | None = None,
+        agent_runtime_id: str | None = None,
+        provider_thread_id: str | None = None,
         blade_home: str | None = None,
     ) -> SessionRuntime:
         """创建 session 的 runtime 绑定。"""
@@ -55,6 +59,8 @@ class SessionRuntimeIndex:
                     session_id=session_id,
                     runtime_type=runtime_type,
                     daemon_id=daemon_id,
+                    agent_runtime_id=agent_runtime_id,
+                    provider_thread_id=provider_thread_id,
                     blade_home=blade_home,
                     bound_at=now,
                 )
@@ -64,6 +70,8 @@ class SessionRuntimeIndex:
             session_id=session_id,
             runtime_type=runtime_type,
             daemon_id=daemon_id,
+            agent_runtime_id=agent_runtime_id,
+            provider_thread_id=provider_thread_id,
             blade_home=blade_home,
             bound_at=now,
         )
@@ -76,6 +84,8 @@ class SessionRuntimeIndex:
                     SessionRuntimeRow.session_id,
                     SessionRuntimeRow.runtime_type,
                     SessionRuntimeRow.daemon_id,
+                    SessionRuntimeRow.agent_runtime_id,
+                    SessionRuntimeRow.provider_thread_id,
                     SessionRuntimeRow.blade_home,
                     SessionRuntimeRow.bound_at,
                 ).where(SessionRuntimeRow.session_id == session_id)
@@ -86,8 +96,10 @@ class SessionRuntimeIndex:
             session_id=str(row[0]),
             runtime_type=str(row[1]),
             daemon_id=row[2],
-            blade_home=row[3],
-            bound_at=str(row[4]),
+            agent_runtime_id=row[3],
+            provider_thread_id=row[4],
+            blade_home=row[5],
+            bound_at=str(row[6]),
         )
 
     def delete(self, session_id: str) -> bool:
@@ -97,6 +109,20 @@ class SessionRuntimeIndex:
                 sa.delete(SessionRuntimeRow).where(
                     SessionRuntimeRow.session_id == session_id
                 )
+            )
+            s.commit()
+        return db.rowcount(result) > 0
+
+    def update_provider_thread(self, session_id: str, provider_thread_id: str) -> bool:
+        """Store the provider-native session ID once a CLI reports it."""
+        value = provider_thread_id.strip()
+        if not value:
+            return False
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(SessionRuntimeRow)
+                .where(SessionRuntimeRow.session_id == session_id)
+                .values(provider_thread_id=value)
             )
             s.commit()
         return db.rowcount(result) > 0

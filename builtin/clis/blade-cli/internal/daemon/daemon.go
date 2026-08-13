@@ -30,19 +30,24 @@ type Config struct {
 }
 
 type Server struct {
-	sockPath      string
-	workspace     string
-	home          string
-	readOnlyRoots []string
-	mu            sync.RWMutex
-	extraRoots    []string // client 模式：白名单路径
-	runningMu     sync.Mutex
-	running       map[string]*runningExecution
-	prepared      map[string]struct{}
-	cancelledPrep map[string]time.Time
-	eventSink     func(any)
-	captureMu     sync.Mutex
-	captureTasks  map[string]*captureTask
+	sockPath                string
+	workspace               string
+	home                    string
+	readOnlyRoots           []string
+	mu                      sync.RWMutex
+	extraRoots              []string // client 模式：白名单路径
+	runningMu               sync.Mutex
+	running                 map[string]*runningExecution
+	prepared                map[string]struct{}
+	cancelledPrep           map[string]time.Time
+	eventSink               func(any)
+	runtimeInventoryRefresh func() (any, error)
+	nativeMu                sync.Mutex
+	nativeSessions          map[string]nativeSession
+	terminalMu              sync.Mutex
+	terminalSessions        map[string]*terminalSession
+	captureMu               sync.Mutex
+	captureTasks            map[string]*captureTask
 }
 
 const sandboxMetaRoot = "/opt/blade/sandbox-meta"
@@ -242,6 +247,15 @@ func writeResponse(w io.Writer, resp response) error {
 
 func (s *Server) dispatch(req request) response {
 	switch req.Method {
+	case "runtime_inventory_refresh":
+		if s.runtimeInventoryRefresh == nil {
+			return response{OK: false, Error: "unknown method: runtime_inventory_refresh", Code: "unknown_method"}
+		}
+		result, err := s.runtimeInventoryRefresh()
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
 	case "ping":
 		return response{OK: true, Result: map[string]string{"status": "ok"}}
 	case "write_file":
@@ -427,6 +441,95 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"cancelled": cancelled}}
+	case "native_chat":
+		var params nativeCodexParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.nativeCodexChat(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"accepted": true}}
+	case "native_session_init":
+		var params nativeCodexInitParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.nativeCodexInit(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "native_cancel":
+		var params nativeCancelParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.cancelNativeCodex(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"cancelled": true}}
+	case "native_respond":
+		var params nativeRespondParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.nativeCodexRespond(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"sent": true}}
+	case "terminal_session_start":
+		var params terminalStartParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.startTerminalSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "terminal_session_list":
+		return response{OK: true, Result: s.listTerminalSessions()}
+	case "terminal_session_input":
+		var params terminalSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.inputTerminalSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "terminal_session_poll":
+		var params terminalSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.pollTerminalSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "terminal_session_resize":
+		var params terminalSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.resizeTerminalSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	case "terminal_session_stop":
+		var params terminalSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.stopTerminalSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
 	default:
 		return response{OK: false, Error: "unknown method", Code: "unknown_method"}
 	}

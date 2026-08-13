@@ -27,10 +27,12 @@ class DaemonConnection:
     blade_home: str | None = None
     user_home: str | None = None
     api_url: str | None = None
+    daemon_version: str | None = None
     allowed_paths: list[str] = field(default_factory=lambda: ["~/"])
     connected_at: float = field(default_factory=time.time)
     last_heartbeat: float = field(default_factory=time.time)
     _pending: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
+    _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def create_request(self, method: str, params: dict | None = None) -> tuple[str, dict]:
         req_id = uuid.uuid4().hex[:12]
@@ -57,11 +59,16 @@ class DaemonConnection:
         self._pending.clear()
 
     async def send_json(self, data: dict) -> None:
-        await self.ws.send_json(data)
+        async with self._send_lock:
+            await self.ws.send_json(data)
 
 
 class DaemonDisconnected(Exception):
     pass
+
+
+class DaemonVersionError(Exception):
+    """The connected daemon cannot handle a newer daemon RPC."""
 
 
 class DaemonOfflineError(Exception):
@@ -80,6 +87,7 @@ class DaemonRegistry:
     def __init__(self) -> None:
         self._connections: dict[str, DaemonConnection] = {}
         self._user_daemons: dict[str, set[str]] = {}
+        self._terminal_streams: dict[tuple[str, str], set[WebSocket]] = {}
 
     def register(
         self,
@@ -91,6 +99,7 @@ class DaemonRegistry:
         blade_home: str | None = None,
         user_home: str | None = None,
         api_url: str | None = None,
+        daemon_version: str | None = None,
         allowed_paths: list[str] | None = None,
     ) -> DaemonConnection:
         old = self._connections.get(daemon_id)
@@ -109,6 +118,7 @@ class DaemonRegistry:
             blade_home=blade_home,
             user_home=user_home,
             api_url=api_url,
+            daemon_version=daemon_version,
             allowed_paths=allowed_paths or ["~/"],
         )
         self._connections[daemon_id] = conn
@@ -129,6 +139,8 @@ class DaemonRegistry:
             )
             return None
         self._connections.pop(daemon_id, None)
+        for key in [key for key in self._terminal_streams if key[0] == daemon_id]:
+            self._terminal_streams.pop(key, None)
         user_daemons = self._user_daemons.get(conn.user_id)
         if user_daemons is not None:
             user_daemons.discard(daemon_id)
@@ -173,11 +185,30 @@ class DaemonRegistry:
         conn = self.get(daemon_id)
         if conn is None:
             raise DaemonDisconnected(f"daemon {daemon_id} not connected")
+        versioned_methods = {
+            "native_session_init", "native_chat", "native_respond", "native_cancel",
+            "runtime_inventory_refresh",
+            "terminal_session_start", "terminal_session_list", "terminal_session_input", "terminal_session_poll",
+            "terminal_session_resize", "terminal_session_stop",
+        }
+        if method in versioned_methods and not conn.daemon_version:
+            raise DaemonVersionError("当前 daemon 版本过低，请升级 daemon 后再使用该智能体")
         req_id, msg = conn.create_request(method, params)
         fut = conn.register_pending(req_id)
         await conn.send_json(msg)
         try:
-            return await asyncio.wait_for(fut, timeout=timeout)
+            result = await asyncio.wait_for(fut, timeout=timeout)
+            if (
+                isinstance(result, dict)
+                and not result.get("ok", True)
+                and result.get("code") == "unknown_method"
+            ):
+                raise DaemonVersionError("当前 daemon 版本过低，请升级 daemon 后再使用该功能")
+            return result
+        except DaemonDisconnected as exc:
+            if method in versioned_methods:
+                raise DaemonVersionError("当前 daemon 版本过低或已崩溃，请升级 daemon 后重试") from exc
+            raise
         except asyncio.TimeoutError:
             conn._pending.pop(req_id, None)
             raise DaemonDisconnected(f"daemon RPC timeout: {method}")
@@ -191,3 +222,28 @@ class DaemonRegistry:
             await conn.send_json({"type": "config_update", "allowed_paths": allowed_paths})
         except Exception:
             logger.warning("failed to push config to daemon: id=%s", daemon_id, exc_info=True)
+
+    async def subscribe_terminal(self, daemon_id: str, session_id: str, websocket: WebSocket) -> None:
+        self._terminal_streams.setdefault((daemon_id, session_id), set()).add(websocket)
+
+    async def unsubscribe_terminal(self, daemon_id: str, session_id: str, websocket: WebSocket) -> None:
+        key = (daemon_id, session_id)
+        subscribers = self._terminal_streams.get(key)
+        if subscribers is None:
+            return
+        subscribers.discard(websocket)
+        if not subscribers:
+            self._terminal_streams.pop(key, None)
+
+    async def broadcast_terminal(self, daemon_id: str, session_id: str, data: dict) -> None:
+        subscribers = list(self._terminal_streams.get((daemon_id, session_id), ()))
+        if not subscribers:
+            return
+        stale: list[WebSocket] = []
+        for websocket in subscribers:
+            try:
+                await websocket.send_json(data)
+            except Exception:
+                stale.append(websocket)
+        for websocket in stale:
+            await self.unsubscribe_terminal(daemon_id, session_id, websocket)
