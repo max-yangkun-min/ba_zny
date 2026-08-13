@@ -700,12 +700,17 @@ class PublishService:
         engine: Any,
         deploy_manager: DeployManager,
         blade_os_client: BladeOsClient | None = None,
+        agent_board_store: Any = None,
         public_host: str = "{HOST}",
         reconcile_grace_seconds: float = 300.0,
     ) -> None:
         self._engine = engine
         self._deploy_manager = deploy_manager
         self._blade_os_client = blade_os_client or BladeOsClient()
+        # 只用来把 session_id 反查成软件工厂"项目"id，给部署到 blade-os 的服务
+        # 打上 project_id 标签（见 deploy_to_blade_os）——不传就是不接这个能力，
+        # 不影响部署本身，只是拿不到"按项目分组的在线状态"。
+        self._agent_board_store = agent_board_store
         self._public_host = public_host
         self._sync_lock = asyncio.Lock()
         self._reconcile_grace_seconds = reconcile_grace_seconds
@@ -826,6 +831,7 @@ class PublishService:
             username=username,
             icon_name=icon_name,
             icon_background=icon_background,
+            project_id=self._resolve_project_id(session_id),
         )
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
@@ -866,6 +872,41 @@ class PublishService:
             verify_url=_sandbox_verify_url(data.get("service_url")),
             archive_path=archive_rel_path,
         )
+
+    async def get_deploy_online_summary(self, *, username: str) -> dict[str, Any]:
+        """软件工厂首页统计栏、项目卡片小绿点用：当前用户名下部署到 blade-os 的
+        服务里有几个在线，以及具体是哪几个项目。blade-os 未配置（本地/mock）时
+        不算错误，直接告知前端"未接入"，前端据此隐藏这项统计，不展示成"0 个
+        在线"（跟 D-09 未配置=跳过是同一个原则）。
+
+        ``online_project_ids``：只有 upload_deployment 时带了 project_id 的服务
+        才会出现在这里——这次改动之前部署的服务没有这个标签，要等下次重新
+        上线才会补上，不会向前追溯（见 blade_os_client.upload_deployment）。
+        """
+        if not self._blade_os_client.is_configured():
+            return {"configured": False, "online": 0, "total": 0, "online_project_ids": []}
+        result = await self._blade_os_client.list_deployments(owner=username)
+        if not result.ok:
+            return {"configured": True, "online": 0, "total": 0, "online_project_ids": []}
+        items = result.data if isinstance(result.data, list) else []
+        running = [item for item in items if isinstance(item, dict) and item.get("status") == "running"]
+        online_project_ids = sorted({str(item["project_id"]) for item in running if item.get("project_id")})
+        return {
+            "configured": True,
+            "online": len(running),
+            "total": len(items),
+            "online_project_ids": online_project_ids,
+        }
+
+    def _resolve_project_id(self, session_id: str) -> str | None:
+        if self._agent_board_store is None:
+            return None
+        try:
+            project = self._agent_board_store.get_by_session(session_id)
+        except Exception:
+            logger.warning("resolve project_id for session=%s failed", session_id, exc_info=True)
+            return None
+        return str(project.id) if project is not None else None
 
     async def _persist_deploy_archive(self, source_dir: Path, app_name: str, archive: bytes) -> str | None:
         """把打好的归档也落一份在项目自己的 deploy/ 目录下，方便用户在"项目文件"里

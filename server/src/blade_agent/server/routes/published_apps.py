@@ -66,6 +66,17 @@ async def list_apps(
         raise _unexpected_error("获取已发布应用列表", exc) from exc
 
 
+@router.get("/online-summary")
+async def get_online_summary(
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.get_deploy_online_summary(username=auth.username)
+    except Exception as exc:
+        raise _unexpected_error("获取上线服务统计", exc) from exc
+
+
 @router.get("/{session_id}")
 async def get_app(
     session_id: str,

@@ -24,6 +24,7 @@ import {
   startMobileFactoryNavigation,
 } from "@/components/mobile/factory/MobileFactoryNavigationLoading"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { fetchOnlineServicesSummary, ONLINE_SERVICES_QUERY_KEY } from "@/lib/blade-os-services"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
@@ -829,6 +830,19 @@ export function AppDevPage() {
     queryFn: fetchProjects,
   })
 
+  // blade-os 未接入(本地/mock 环境)时 configured 为 false，这项统计和跳转
+  // 链接整体不展示——不展示成"0 个在线"，避免看起来像是真的一个都没上线。
+  const onlineSummaryQuery = useQuery({
+    queryKey: ONLINE_SERVICES_QUERY_KEY,
+    queryFn: fetchOnlineServicesSummary,
+    refetchInterval: 30_000,
+  })
+  const onlineSummary = onlineSummaryQuery.data
+  const onlineProjectIds = useMemo(
+    () => new Set(onlineSummary?.onlineProjectIds ?? []),
+    [onlineSummary?.onlineProjectIds],
+  )
+
   const hubTemplatesQuery = useQuery({
     queryKey: ["app-dev", "templates"],
     queryFn: () => appDevTemplatesApi.list({ limit: 100 }),
@@ -1440,6 +1454,7 @@ export function AppDevPage() {
                     project={project}
                     tasks={tasksByProjectId.get(project.id)}
                     currentUserId={currentUserId}
+                    isOnline={onlineProjectIds.has(String(project.id))}
                     menuOpen={openMenuProjectId === project.id}
                     onOpen={() => openProjectHome(project.id)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
@@ -2796,6 +2811,7 @@ function ProjectCard({
   project,
   tasks,
   currentUserId,
+  isOnline,
   menuOpen,
   onOpen,
   onMenuOpenChange,
@@ -2808,6 +2824,7 @@ function ProjectCard({
   project: AppDevProject
   tasks: AppDevTask[] | undefined
   currentUserId?: string
+  isOnline: boolean
   menuOpen: boolean
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
@@ -2832,7 +2849,15 @@ function ProjectCard({
             <Folder size={18} />
           </span>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-foreground">{project.name}</h2>
+            <h2 className="flex items-center gap-1.5 truncate text-sm font-semibold text-foreground">
+              <span className="truncate">{project.name}</span>
+              {isOnline ? (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--swf-success))]"
+                  title="已部署到 Blade OS 且在线"
+                />
+              ) : null}
+            </h2>
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{projectSlug(project)}</p>
             {project.user_id && project.user_id !== currentUserId ? (
               <span

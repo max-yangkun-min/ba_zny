@@ -1,12 +1,11 @@
 import { cn } from "@/lib/utils"
 import {
-  publishedAppsApi,
   type SessionInfo,
   sessionsApi,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import {
   CalendarClock,
   Code2,
@@ -91,12 +90,6 @@ export function UnifiedSidebar({
       enabled: Boolean(user),
     })
 
-  const { data: publishedApps } = useQuery({
-    queryKey: ["published-apps"],
-    queryFn: () => publishedAppsApi.listPublishedApps(),
-    enabled: Boolean(user) && !lite,
-  })
-
   useEffect(() => {
     if (!inView || !hasNextPage || isFetchingNextPage) {
       return
@@ -139,7 +132,6 @@ export function UnifiedSidebar({
     [sessions],
   )
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
-  const onlineAppCount = publishedApps?.filter((app) => app.status !== "exited").length ?? 0
 
   function beginEditTitle(session: SessionInfo) {
     setEditingSessionId(session.id)
@@ -413,11 +405,6 @@ export function UnifiedSidebar({
             >
               <Code2 size={18} aria-hidden="true" />
               <span>软件工厂</span>
-              {onlineAppCount > 0 ? (
-                <span className="ml-auto rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
-                  {onlineAppCount} 个在线
-                </span>
-              ) : null}
             </Link>
             <Link
               href="/scheduled"

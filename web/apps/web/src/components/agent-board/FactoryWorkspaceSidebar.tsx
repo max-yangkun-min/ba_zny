@@ -16,6 +16,11 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
+import {
+  fetchOnlineServicesSummary,
+  ONLINE_SERVICES_QUERY_KEY,
+  openBladeOsServiceManager,
+} from "@/lib/blade-os-services"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -362,6 +367,15 @@ export function FactoryWorkspaceSidebar({
     queryKey: ["agent-board", "projects"],
     queryFn: fetchProjects,
   })
+  // 跟项目列表页头部那份统计同一个 queryKey，react-query 去重，不会多发请求；
+  // 放在这里是为了不管当前停在哪个页面（对话中、看板里……）都能在侧边栏看到，
+  // 不用先跳回项目列表页才看得到几个服务在线。
+  const onlineSummaryQuery = useQuery({
+    queryKey: ONLINE_SERVICES_QUERY_KEY,
+    queryFn: fetchOnlineServicesSummary,
+    refetchInterval: 30_000,
+  })
+  const onlineSummary = onlineSummaryQuery.data
   const draftsQuery = useQuery({
     queryKey: ["agent-board", "drafts"],
     queryFn: fetchFactoryDrafts,
@@ -869,6 +883,18 @@ export function FactoryWorkspaceSidebar({
               setPinnedOnly(false)
               navigate("/projects/list")
             }}
+            trailing={
+              !collapsed && onlineSummary?.configured && onlineSummary.online > 0 ? (
+                <button
+                  type="button"
+                  onClick={openBladeOsServiceManager}
+                  title="在新标签页打开「服务与应用管理」"
+                  className="ml-auto shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-[10px] font-medium leading-snug text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)] transition-colors hover:ring-[hsl(var(--swf-success)/0.6)]"
+                >
+                  {onlineSummary.online} 个在线
+                </button>
+              ) : null
+            }
           />
           <SidebarAction
             collapsed={collapsed}
@@ -1553,24 +1579,51 @@ function SidebarAction({
   icon,
   label,
   onClick,
+  trailing,
 }: {
   collapsed: boolean
   active?: boolean
   icon: import("react").ReactNode
   label: string
   onClick: () => void
+  trailing?: import("react").ReactNode
 }) {
+  if (!trailing) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`flex h-9 w-full items-center rounded-[8px] text-[13px] hover:bg-sidebar-item-hover ${
+          collapsed ? "justify-center" : "gap-2 px-2.5"
+        } ${active ? "bg-sidebar-item-active" : ""}`}
+        title={label}
+      >
+        {icon}
+        {!collapsed ? label : null}
+      </button>
+    )
+  }
+  // 带 trailing 的场景（比如"项目"旁边的在线服务徽标）需要一个独立可点的
+  // 子元素，跟主按钮不能互相嵌套，所以外层换成不可点的 div，两块各自是
+  // 真正的 <button>。
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex h-9 w-full items-center rounded-[8px] text-[13px] hover:bg-sidebar-item-hover ${
-        collapsed ? "justify-center" : "gap-2 px-2.5"
+    <div
+      className={`flex h-9 w-full items-center rounded-[8px] text-[13px] ${
+        collapsed ? "justify-center" : "gap-1 px-1"
       } ${active ? "bg-sidebar-item-active" : ""}`}
-      title={label}
     >
-      {icon}
-      {!collapsed ? label : null}
-    </button>
+      <button
+        type="button"
+        onClick={onClick}
+        className={`flex h-full min-w-0 flex-1 items-center rounded-[8px] hover:bg-sidebar-item-hover ${
+          collapsed ? "justify-center" : "gap-2 px-1.5"
+        }`}
+        title={label}
+      >
+        {icon}
+        {!collapsed ? <span className="truncate">{label}</span> : null}
+      </button>
+      {trailing}
+    </div>
   )
 }

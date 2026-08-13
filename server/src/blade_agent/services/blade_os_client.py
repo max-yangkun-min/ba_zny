@@ -127,6 +127,7 @@ class BladeOsClient:
         username: str | None = None,
         icon_name: str | None = None,
         icon_background: str | None = None,
+        project_id: str | None = None,
     ) -> BladeOsResult:
         """把打包好的部署归档(deploy/ + 源码)直传给 blade-os 的 upload 接口。
 
@@ -140,6 +141,11 @@ class BladeOsClient:
         按服务名自动生成一个语义上大致贴切的兜底图标,不是报错也不是留空。不传
         ``icon_variant``:blade-os 那边这个字段缺省就是 0,没必要让调用方操心
         这个装饰细节。
+
+        ``project_id``:软件工厂"项目"标识(不透明字符串,blade-os 不解析)。有了
+        这个字段,`list_deployments()` 才能按项目聚合在线状态——项目列表页每张
+        卡片上的"在线"小绿点就是靠它。这次上传之前部署的服务没有这个字段,
+        要等下次重新上线才会补上,不会向前追溯。
         """
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
@@ -150,20 +156,14 @@ class BladeOsClient:
             data["icon_name"] = icon_name
         if icon_background:
             data["icon_background"] = icon_background
+        if project_id:
+            data["project_id"] = project_id
         return await self._request(
             "POST",
             "/api/v1/services/managed/upload",
             files={"file": ("deploy.zip", archive, "application/zip")},
             form_data=data,
             timeout=_UPLOAD_TIMEOUT,
-        )
-
-    async def list_deployments(self) -> BladeOsResult:
-        """读取当前 compose 部署列表；Blade OS 是部署状态和访问地址的事实源。"""
-        if not self.is_configured():
-            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        return await self._request(
-            "GET", "/api/v1/services/managed", params={"kind": "deployment"}
         )
 
     async def find_deployment(self, name: str) -> BladeOsResult:
@@ -177,6 +177,17 @@ class BladeOsClient:
             if isinstance(item, dict) and item.get("name") == name:
                 return BladeOsResult(ok=True, state="ok", data=item)
         return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+
+    async def list_deployments(self, *, owner: str | None = None) -> BladeOsResult:
+        """列出 (kind=deployment) 的服务记录——软件工厂首页统计"在线服务数"用。
+        ``owner``:传当前用户名按创建者收窄；不传时 service token 身份下 blade-os
+        会返回全站记录（见 blade-os services_managed.py list_services 的鉴权分支）。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        params: dict[str, Any] = {"kind": "deployment"}
+        if owner:
+            params["owner"] = owner
+        return await self._request("GET", "/api/v1/services/managed", params=params)
 
     async def get_deployment_logs(self, deployment_id: str, *, tail: int = 200) -> BladeOsResult:
         if not self.is_configured():

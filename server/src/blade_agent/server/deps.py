@@ -462,6 +462,7 @@ def init_deps(
             network_env_getter=lambda: engine._network_monitor.startup,
         ),
         blade_os_client=BladeOsClient(),
+        agent_board_store=agent_board_store,
     )
     mark_stage("service_construct")
     init_auth(user_db)

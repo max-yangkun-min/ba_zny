@@ -390,6 +390,33 @@ async def test_blade_os_client_maps_auth_unreachable_and_filters_registry(
     )
     assert await registry_client.list_blade_app_ids() == {"blade-app-s1", "blade-app-s2"}
 
+    captured_params: list[str] = []
+    list_client = BladeOsClient(
+        base_url="http://blade-os.test",
+        service_token="token",
+        transport=httpx.MockTransport(
+            lambda request: (
+                captured_params.append(str(request.url.params)),
+                httpx.Response(200, json=[{"name": "app/a", "status": "running"}]),
+            )[1]
+        ),
+    )
+    list_result = await list_client.list_deployments(owner="tester")
+    assert list_result.ok is True
+    assert list_result.data == [{"name": "app/a", "status": "running"}]
+    assert captured_params == ["kind=deployment&owner=tester"]
+
+
+class _FakeAgentBoardStore:
+    """只实现 PublishService._resolve_project_id 用到的这一个方法。"""
+
+    def __init__(self, *, session_to_project: dict[str, int] | None = None) -> None:
+        self.session_to_project = session_to_project or {}
+
+    def get_by_session(self, session_id: str):
+        project_id = self.session_to_project.get(session_id)
+        return SimpleNamespace(id=project_id) if project_id is not None else None
+
 
 class _FakeBladeOsClient:
     def __init__(self, *, configured: bool = True, install_ok: bool = True) -> None:
@@ -402,9 +429,11 @@ class _FakeBladeOsClient:
         # ---- services/managed(blade-os compose 部署)——deploy skill 用 ----
         self.uploaded: list[tuple[bytes, str, str, str | None]] = []  # (archive, name, title, username)
         self.upload_icons: list[tuple[str | None, str | None]] = []  # (icon_name, icon_background)
+        self.upload_project_ids: list[str | None] = []  # upload_deployment() 收到的 project_id,顺序对齐 uploaded
         self.upload_ok = True
         self.upload_service_url: str | None = None  # 测试可覆盖,模拟上传即拿到 service_url 的情况
         self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
+        self.list_deployments_calls: list[str | None] = []  # list_deployments() 收到的 owner 参数
         self.list_deployments_ok = True
         self.find_deployment_state: str | None = None
         self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
@@ -448,19 +477,22 @@ class _FakeBladeOsClient:
         username: str | None = None,
         icon_name: str | None = None,
         icon_background: str | None = None,
+        project_id: str | None = None,
     ):
         self.uploaded.append((archive, name, title, username))
         self.upload_icons.append((icon_name, icon_background))
+        self.upload_project_ids.append(project_id)
         if not self.upload_ok:
             return BladeOsResult(ok=False, reason="上传失败", state="client_error")
-        row = {"id": f"svc-{name}", "status": "pending", "service_url": self.upload_service_url, "name": name}
+        row = {
+            "id": f"svc-{name}",
+            "status": "pending",
+            "service_url": self.upload_service_url,
+            "name": name,
+            "project_id": project_id,
+        }
         self.deployments[name] = row
         return BladeOsResult(ok=True, data=row)
-
-    async def list_deployments(self):
-        if not self.list_deployments_ok:
-            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
-        return BladeOsResult(ok=True, data=list(self.deployments.values()))
 
     async def find_deployment(self, name: str):
         if self.find_deployment_state:
@@ -473,6 +505,12 @@ class _FakeBladeOsClient:
         if row is None:
             return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
         return BladeOsResult(ok=True, data=row)
+
+    async def list_deployments(self, *, owner: str | None = None):
+        self.list_deployments_calls.append(owner)
+        if not self.list_deployments_ok:
+            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+        return BladeOsResult(ok=True, data=list(self.deployments.values()))
 
     async def get_deployment_logs(self, deployment_id: str, *, tail: int = 200):
         del tail
@@ -1521,6 +1559,112 @@ async def test_deploy_to_blade_os_requires_configured_client(tmp_path: Path) -> 
 
     with pytest.raises(PublishError, match="未配置"):
         await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+
+@pytest.mark.asyncio
+async def test_get_deploy_online_summary_counts_running_deployments(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments = {
+        "app/a": {"name": "app/a", "status": "running", "project_id": "6"},
+        "app/b": {"name": "app/b", "status": "running", "project_id": "12"},
+        "app/c": {"name": "app/c", "status": "error", "project_id": "6"},
+        # 没打 project_id 的老部署(改动前上线的)——不出现在 online_project_ids 里，
+        # 但仍计入总的 online/total 统计，不因为缺这个字段就被漏算。
+        "app/d": {"name": "app/d", "status": "running"},
+    }
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    summary = await service.get_deploy_online_summary(username="tester")
+
+    assert summary == {
+        "configured": True,
+        "online": 3,
+        "total": 4,
+        "online_project_ids": ["12", "6"],
+    }
+    assert blade_os.list_deployments_calls == ["tester"]
+
+
+@pytest.mark.asyncio
+async def test_get_deploy_online_summary_skips_when_blade_os_unconfigured(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=False),  # type: ignore[arg-type]
+    )
+
+    summary = await service.get_deploy_online_summary(username="tester")
+
+    assert summary == {"configured": False, "online": 0, "total": 0, "online_project_ids": []}
+
+
+@pytest.mark.asyncio
+async def test_get_deploy_online_summary_returns_zero_when_blade_os_unreachable(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.list_deployments_ok = False
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    summary = await service.get_deploy_online_summary(username="tester")
+
+    assert summary == {"configured": True, "online": 0, "total": 0, "online_project_ids": []}
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_resolves_project_id_from_agent_board_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    store = _FakeAgentBoardStore(session_to_project={"s1": 42})
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=store,
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用")
+
+    assert blade_os.upload_project_ids == ["42"]
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_omits_project_id_without_agent_board_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """没接 agent_board_store（比如老测试/老配置）时不该因为拿不到 project_id
+    就报错——部署本身照常成功，只是拿不到"按项目分组在线状态"这个能力。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用")
+
+    assert blade_os.upload_project_ids == [None]
 
 
 @pytest.mark.asyncio
