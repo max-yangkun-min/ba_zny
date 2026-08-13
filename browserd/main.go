@@ -130,7 +130,7 @@ func main() {
 	mux.HandleFunc("GET /tabs", Tabs)
 	mux.HandleFunc("POST /tabs", NewTab)
 	mux.HandleFunc("POST /tabs/creation-lease", TabCreationLease)
-	mux.HandleFunc("POST /cdp-clients/lease", CDPClientLease)
+	mux.HandleFunc("GET /cdp-clients/heartbeat", CDPClientHeartbeat)
 	mux.HandleFunc("DELETE /tabs/{id}", CloseTab)
 	mux.HandleFunc("POST /tabs/{id}/claim", ClaimTab)
 	mux.HandleFunc("POST /tabs/{id}/activate", TabActivate)

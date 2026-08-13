@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -363,22 +364,19 @@ func TestHibernateTickIgnoresOwnTrackedCDPConnections(t *testing.T) {
 		t.Fatal("多出一条没被记账的连接（模拟外部 CDP 客户端）时，这一轮该整体跳过，不该冻结")
 	}
 
-	// 场景 3：那条没被记账的连接实际是 chrome-cli daemon（已经报过租约）——不该
-	// 因为它就整轮跳过，闲置标签该正常冻结。复现了 Codex review 抓到的真实 bug：
-	// chrome-cli daemon 复用同一条 Playwright CDP 连接跨命令存活，之前没有租约
-	// 机制的话，只要这条连接还开着（哪怕已经空闲很久），hibernateTick 就会把它
-	// 误判成账不上的外部客户端，2 分钟闲置冻结在正常 agent 使用场景下形同虚设。
-	markCDPClientLease("sess-cli", time.Now())
-	t.Cleanup(func() {
-		cdpClientLeaseMu.Lock()
-		delete(cdpClientLeaseUntil, "sess-cli")
-		cdpClientLeaseMu.Unlock()
-	})
+	// 场景 3：那条没被记账的连接实际是 chrome-cli daemon（正在挂着心跳连接）——
+	// 不该因为它就整轮跳过，闲置标签该正常冻结。复现了 Codex review 抓到的真实
+	// bug：chrome-cli daemon 复用同一条 Playwright CDP 连接跨命令存活，之前没有
+	// 心跳机制的话，只要这条连接还开着（哪怕已经空闲很久），hibernateTick 就会
+	// 把它误判成账不上的外部客户端，2 分钟闲置冻结在正常 agent 使用场景下形同
+	// 虚设。
+	daemonHeartbeats.Add(1)
+	t.Cleanup(func() { daemonHeartbeats.Add(-1) })
 
 	hibernateTick(time.Now())
 
 	if !isFrozen("T1") {
-		t.Fatal("多出的那条连接已经报过 CDP 客户端租约（模拟 chrome-cli daemon），不该被当成账不上的外部客户端，闲置标签该正常冻结")
+		t.Fatal("多出的那条连接对应一条活着的 CDP 客户端心跳（模拟 chrome-cli daemon），不该被当成账不上的外部客户端，闲置标签该正常冻结")
 	}
 }
 
@@ -397,32 +395,62 @@ func TestSetFrozenAndIsFrozen(t *testing.T) {
 	}
 }
 
-func TestActiveCDPClientLeasesExpiresAndPrunes(t *testing.T) {
-	cdpClientLeaseMu.Lock()
-	cdpClientLeaseUntil = map[string]int64{}
-	cdpClientLeaseMu.Unlock()
-	t.Cleanup(func() {
-		cdpClientLeaseMu.Lock()
-		cdpClientLeaseUntil = map[string]int64{}
-		cdpClientLeaseMu.Unlock()
-	})
+// TestCDPClientHeartbeatTracksConnectionLifetime 验证心跳机制替代旧的基于
+// TTL 猜测的租约机制之后的核心行为：连接建立时计数加一、连接（不管是客户端
+// 主动断开、还是模拟进程被杀导致的连接中断）消失时计数立刻回落，不依赖任何
+// 时间猜测。这是 PR #1703 review 来回 5 轮之后从"缩小猜错窗口"改成"消灭猜"
+// 的结构性修复——见 CDPClientHeartbeat 的注释。
+func TestCDPClientHeartbeatTracksConnectionLifetime(t *testing.T) {
+	daemonHeartbeats.Store(0)
+	t.Cleanup(func() { daemonHeartbeats.Store(0) })
 
-	now := time.Now()
-	markCDPClientLease("sess-a", now)
-	markCDPClientLease("sess-b", now)
-	if n := activeCDPClientLeases(now); n != 2 {
-		t.Fatalf("两个会话都刚续约，应该都算有效，got=%d", n)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cdp-clients/heartbeat", CDPClientHeartbeat)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		srv.URL+"/cdp-clients/heartbeat?session=sess-hb", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if n := daemonHeartbeats.Load(); n != 1 {
+		t.Fatalf("心跳连接建立后应该计数为 1，got=%d", n)
 	}
 
-	// 过了 TTL 之后，应该被判过期并顺带清掉记录（不会无限增长）。
-	later := now.Add(cdpClientLeaseTTL + time.Second)
-	if n := activeCDPClientLeases(later); n != 0 {
-		t.Fatalf("超过 TTL 后应该都算过期，got=%d", n)
+	// 模拟 daemon 断开（不管是正常退出、还是被 os._exit(1)/OOM 硬杀，效果都是
+	// 底层连接被操作系统关掉）：取消客户端 context，让底层连接断开。
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for daemonHeartbeats.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	cdpClientLeaseMu.Lock()
-	remaining := len(cdpClientLeaseUntil)
-	cdpClientLeaseMu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("过期的租约应该被顺带清理掉，got=%d 条残留", remaining)
+	if n := daemonHeartbeats.Load(); n != 0 {
+		t.Fatalf("连接断开后计数应该立刻回落到 0，不需要等任何 TTL，got=%d", n)
+	}
+}
+
+// TestCDPClientHeartbeatRequiresSession 覆盖参数校验：没有 session 就没法把
+// 这条心跳归到哪个 daemon 名下，应该直接拒绝，不建立长连接、不计数。
+func TestCDPClientHeartbeatRequiresSession(t *testing.T) {
+	daemonHeartbeats.Store(0)
+	t.Cleanup(func() { daemonHeartbeats.Store(0) })
+
+	req := httptest.NewRequest(http.MethodGet, "/cdp-clients/heartbeat", nil)
+	w := httptest.NewRecorder()
+	CDPClientHeartbeat(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("缺少 session 参数应该拒绝，got status=%d", w.Code)
+	}
+	if n := daemonHeartbeats.Load(); n != 0 {
+		t.Fatalf("被拒绝的请求不该计数，got=%d", n)
 	}
 }

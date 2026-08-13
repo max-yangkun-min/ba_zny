@@ -163,6 +163,228 @@ def test_chrome_cli_mark_creation_lease_fails_loud_on_error() -> None:
     assert out.startswith("ChromeError:"), f"占位租约失败时应该抛 ChromeError，got: {out}"
 
 
+def test_chrome_cli_browser_for_restarts_heartbeat_only_on_default_reconnect() -> None:
+    """复现了 Codex review 在旧的基于 TTL 猜测的租约机制上来回抓到的 5 轮真实
+    bug（基准值不对、跨进程环境不同步、连接断了还续约、进程被看门狗/OOM 硬杀
+    导致来不及续约、连去了别的 Chrome 实例还照样续约）——本质问题是"用时间
+    租约猜一条连接还活不活着"这件事本身永远会有猜错的窗口。改成结构性方案：
+    daemon 每次真正(重新)连上 browserd 管的共享 Chrome 时，(重新)开一条挂在
+    browserd `/cdp-clients/heartbeat` 的常驻连接，daemon 不管以什么方式死
+    （正常退出/看门狗 os._exit(1)/OOM），操作系统关掉这条连接，browserd 立刻
+    知道，不用再猜任何时长。见 `_restart_cdp_heartbeat` 和 browserd
+    `CDPClientHeartbeat` 的注释。
+
+    心跳必须绑定"当前这条 CDP 连接"而不是"daemon 进程"本身，否则 Chrome
+    被 chrome shutdown 关掉、或者崩溃后重连，旧心跳会继续挂着掩护一个跟它
+    毫无关系的新 Chrome 实例（Codex review 后续又抓到的问题）——这里只锁
+    源码级不变量：① `browser_for()` 必须只在真正(重新)连上 `CDP_DEFAULT`
+    的那个分支里调 `_restart_cdp_heartbeat()`（--cdp 指向别的 Chrome 实例、
+    或者复用已有连接不重连的场景都不该触发）；② 旧的租约相关符号
+    （`mark_cdp_client_lease`、`idle_seconds` 续约、`_ensure_cdp_heartbeat`）
+    必须已经被删掉，不能残留一半新一半旧。
+    """
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    browser_for_start = source.index("    def browser_for(self, cdp: str):")
+    browser_for_end = source.index("    def run(self, verb, flags, pos):", browser_for_start)
+    browser_for_body = source[browser_for_start:browser_for_end]
+
+    reconnect_start = browser_for_body.index("if self._browser is None:")
+    reconnect_body = browser_for_body[reconnect_start:]
+    assert "if cdp == CDP_DEFAULT:" in reconnect_body, (
+        f"只有真正(重新)建立连接的分支里才该判断要不要挂心跳，got:\n{reconnect_body}"
+    )
+    assert "self._restart_cdp_heartbeat()" in reconnect_body, (
+        f"真正(重新)连上 CDP_DEFAULT 时应该调用 self._restart_cdp_heartbeat()，got:\n{reconnect_body}"
+    )
+    assert "mark_cdp_client_lease" not in source and "_ensure_cdp_heartbeat" not in source, (
+        "旧的基于 TTL 的租约机制、以及只在 daemon 生命周期起一次的旧版心跳，都应该被彻底删掉"
+    )
+
+
+def test_chrome_cli_browser_for_clears_stale_browser_cdp_session_on_reconnect() -> None:
+    """复现了 Codex review 抓到的真实 bug：`_all_target_infos()` 用模块级全局
+    `_browser_cdp`（跟 `Session._browser_endpoint` 是完全不同的两个东西，
+    只是曾经撞过名——已经改名规避这个混淆）缓存一条绑定在某个具体 `browser`
+    对象上的 browser 级 CDP 会话。`browser_for()` 换端点时会关掉旧的
+    `self._browser` 并连一个新的，但如果不清这个模块级缓存，`resolve_page_ids()`
+    的下一次调用会拿着一条连着已关闭 browser 的会话去查 `Target.getTargets`，
+    读到空结果甚至可能挂起，命令看起来就像"标签全部消失"——这是之前
+    `browser_for()` 从不真的换端点重连这个旧 bug 顺带掩盖掉的一个更早就
+    存在的缓存失效问题，修好那个旧 bug 之后这个才会真的暴露出来。
+
+    验证：`browser_for()` 因为端点不匹配触发重连时，模块级 `_browser_cdp`
+    会被清空。
+    """
+    out = _run_snippet(
+        "\n"
+        "class FakeBrowserConn:\n"
+        "    def is_connected(self):\n"
+        "        return True\n"
+        "    def close(self):\n"
+        "        pass\n"
+        "class FakeChromium:\n"
+        "    def connect_over_cdp(self, cdp, timeout=None):\n"
+        "        return FakeBrowserConn()\n"
+        "class FakePw:\n"
+        "    def __init__(self):\n"
+        "        self.chromium = FakeChromium()\n"
+        "s = m.Session()\n"
+        "s._pw = FakePw()\n"
+        "s.browser_for('cdp-A')\n"
+        "m._browser_cdp = 'fake-cached-session'\n"  # 模拟 _all_target_infos 已经缓存过一次
+        "s.browser_for('cdp-B')\n"
+        "print('module_browser_cdp=', m._browser_cdp)\n",
+        "test-sess",
+    )
+    assert "module_browser_cdp= None" in out, (
+        f"browser_for() 因端点变化重连时应该清掉模块级 _browser_cdp 缓存，got: {out}"
+    )
+
+
+def test_chrome_cli_browser_for_invalidates_heartbeat_when_leaving_default_endpoint() -> None:
+    """复现了 Codex review 抓到的真实 bug：daemon 先连了共享 Chrome（心跳
+    generation 变成 1），后面一条命令换成 `--cdp <私有实例>`——`browser_for()`
+    会关掉共享 Chrome 那条连接，但只有"重连回 `CDP_DEFAULT`"这个分支才会让
+    心跳失效（`_restart_cdp_heartbeat` 里递增 generation），"切去自定义端点"
+    根本不会走那个分支。结果是：共享 Chrome 的连接已经被主动关掉了，但它的
+    心跳还在原地挂着继续计数，这段时间里如果有别的直连 CDP 的客户端连上共享
+    Chrome，会被这条早就不对应任何连接的心跳顶替掉，`hibernateTick` 可能因此
+    冻结那个客户端正在用的标签。
+
+    验证：从 `CDP_DEFAULT` 切到别的端点时，`_heartbeat_generation` 必须递增
+    （不管这次是不是重连回默认端点，只要"刚关掉的连接原来是默认端点"这个
+    条件成立，心跳就该失效）。
+    """
+    out = _run_snippet(
+        "\n"
+        "class FakeBrowserConn:\n"
+        "    def __init__(self):\n"
+        "        self.closed = False\n"
+        "    def is_connected(self):\n"
+        "        return not self.closed\n"
+        "    def close(self):\n"
+        "        self.closed = True\n"
+        "class FakeChromium:\n"
+        "    def connect_over_cdp(self, cdp, timeout=None):\n"
+        "        return FakeBrowserConn()\n"
+        "class FakePw:\n"
+        "    def __init__(self):\n"
+        "        self.chromium = FakeChromium()\n"
+        "import threading\n"
+        "class FakeThread:\n"
+        "    def __init__(self, target=None, args=(), daemon=None):\n"
+        "        pass\n"
+        "    def start(self):\n"
+        "        pass\n"
+        "threading.Thread = FakeThread\n"
+        "s = m.Session()\n"
+        "s._pw = FakePw()\n"
+        "s.browser_for(m.CDP_DEFAULT)\n"
+        "gen_after_default = s._heartbeat_generation\n"
+        "s.browser_for('cdp-private')\n"
+        "gen_after_switch = s._heartbeat_generation\n"
+        "print('after_default=', gen_after_default, 'after_switch=', gen_after_switch)\n",
+        "test-sess",
+    )
+    assert "after_default= 1" in out, f"连上默认端点应该起心跳、generation 变成 1，got: {out}"
+    assert "after_switch= 2" in out, (
+        f"切去自定义端点时应该让心跳失效（generation 继续往前走），不能停在切换前的值，got: {out}"
+    )
+
+
+def test_chrome_cli_restart_cdp_heartbeat_bumps_generation_each_call() -> None:
+    """`_restart_cdp_heartbeat` 每次调用都必须递增 `_heartbeat_generation`，
+    这是让旧心跳线程发现自己过期、主动退出而不是继续重连的唯一信号（见
+    `_cdp_heartbeat_loop` 注释）——如果编号不递增，Chrome 重启后旧心跳就会
+    继续被当成"这条连接还活着"的证据，白白挂着掩护一个已经不存在的连接。
+    """
+    out = _run_snippet(
+        "\n"
+        "import sys, threading\n"
+        "class FakeThread:\n"
+        "    def __init__(self, target=None, args=(), daemon=None):\n"
+        "        pass\n"
+        "    def start(self):\n"
+        "        pass\n"
+        "sys.modules['threading'].Thread = FakeThread\n"
+        "s = m.Session()\n"
+        "gens = []\n"
+        "s._restart_cdp_heartbeat()\n"
+        "gens.append(s._heartbeat_generation)\n"
+        "s._restart_cdp_heartbeat()\n"
+        "gens.append(s._heartbeat_generation)\n"
+        "print(gens)\n",
+        "test-sess",
+    )
+    assert out == "[1, 2]", f"每次调用都应该让编号往前走一格，got: {out}"
+
+
+def test_chrome_cli_restart_cdp_heartbeat_noop_without_session() -> None:
+    """没有 SESSION_ID（沙盒外裸跑 chrome-cli，比如本地开发直连测试用的
+    Chrome）时不该起心跳——没有 session 概念，browserd 那边也没法归属这条
+    心跳是谁的，编号也不该往前走（不然下次真的有 session 时，第一次心跳的
+    编号就不是从 1 开始，虽然无伤大雅，但也没道理凭空跳号）。
+    """
+    out = _run_snippet(
+        "\n"
+        "s = m.Session()\n"
+        "s._restart_cdp_heartbeat()\n"
+        "print('generation=', s._heartbeat_generation)\n",
+        None,
+    )
+    assert "generation= 0" in out, f"没有 SESSION_ID 时不该起心跳、也不该动编号，got: {out}"
+
+
+def test_chrome_cli_browser_for_reconnects_when_cdp_endpoint_changes() -> None:
+    """复现了 Codex review 抓到的真实 bug：`browser_for()` 之前只判断缓存的
+    连接"是否还连着"，不判断这次要连的 `cdp` 跟缓存连接是不是同一个端点——
+    同一个 daemon 会话里先后混用默认 Chrome 和 `--cdp` 自定义端点时（比如先
+    `chrome new`、再 `chrome --cdp <私有实例> new`），后一条命令会悄悄复用前
+    一条连的那个缓存连接对象，实际操作到的完全不是它要求的那台 Chrome——
+    agent 以为在操作 A，实际动的是 B。这个缓存 bug 还连带影响
+    `_ensure_cdp_heartbeat` 的心跳开关判断（`run()` 里靠 `cdp == CDP_DEFAULT`
+    判断"这次是不是在用共享 Chrome"，端点跟缓存连接对不上时这个判断也会跟着错）。
+
+    用假的 playwright 对象验证：同一个 cdp 连续调用两次复用同一条缓存连接；
+    换一个不同的 cdp 调用会先关掉旧连接再重新连接。
+    """
+    out = _run_snippet(
+        "\n"
+        "class FakeBrowserConn:\n"
+        "    def __init__(self, cdp):\n"
+        "        self.cdp = cdp\n"
+        "        self.closed = False\n"
+        "    def is_connected(self):\n"
+        "        return not self.closed\n"
+        "    def close(self):\n"
+        "        self.closed = True\n"
+        "class FakeChromium:\n"
+        "    def __init__(self):\n"
+        "        self.connect_calls = []\n"
+        "    def connect_over_cdp(self, cdp, timeout=None):\n"
+        "        self.connect_calls.append(cdp)\n"
+        "        return FakeBrowserConn(cdp)\n"
+        "class FakePw:\n"
+        "    def __init__(self):\n"
+        "        self.chromium = FakeChromium()\n"
+        "s = m.Session()\n"
+        "s._pw = FakePw()\n"
+        "b1 = s.browser_for('cdp-A')\n"
+        "b2 = s.browser_for('cdp-A')\n"
+        "b3 = s.browser_for('cdp-B')\n"
+        "print(s._pw.chromium.connect_calls)\n"
+        "print('reused_same_endpoint=', b1 is b2)\n"
+        "print('old_closed_on_switch=', b1.closed)\n"
+        "print('new_endpoint=', b3.cdp)\n",
+        "test-sess",
+    )
+    assert "['cdp-A', 'cdp-B']" in out, f"同一端点连续调用不该重复 connect_over_cdp，got: {out}"
+    assert "reused_same_endpoint= True" in out, f"同一端点应该复用缓存连接，got: {out}"
+    assert "old_closed_on_switch= True" in out, f"换端点时应该先关掉旧连接，got: {out}"
+    assert "new_endpoint= cdp-B" in out, f"换端点后应该连到新端点，got: {out}"
+
+
 def test_chrome_cli_current_tid_tracks_most_recent_set() -> None:
     """_set_current 只在拿到有效 target id 时覆盖，空值不清空已有指针。
 

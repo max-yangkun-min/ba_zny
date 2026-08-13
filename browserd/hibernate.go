@@ -56,61 +56,44 @@ var (
 	// agent 使用场景下冻结节流基本不会触发，形同虚设。
 	ourCDPConns atomic.Int64
 
-	cdpClientLeaseMu    sync.Mutex
-	cdpClientLeaseUntil = map[string]int64{} // session -> 租约到期的 UnixMilli
+	// daemonHeartbeats：chrome-cli 的 daemon 进程当前挂着的 /cdp-clients/heartbeat
+	// 长连接数，见 CDPClientHeartbeat 注释。
+	daemonHeartbeats atomic.Int64
 )
 
-// cdpClientLeaseTTL：chrome-cli 的 daemon 进程会话内复用同一条 Playwright CDP
-// 连接（空闲 300s 才退出），这条连接会被 cdpClientCount() 数进去、但不属于
-// ourCDPConns（那个只认 browserd 自己拉的连接）——如果不单独记账，只要 chrome-cli
-// daemon 还连着（哪怕它已经空闲很久没收到新命令），hibernateTick 就会把它误判成
-// "有账不上的外部 CDP 客户端"，整轮跳过，冻结节流在正常 agent 使用场景下形同
-// 虚设（chrome-cli 的每条变更动词其实已经在经 /tabs/{id}/touch 老老实实报告
-// 活跃，不是真的"账不上"）。设 60s（覆盖 hibernateTick 的 30s 扫描间隔两轮），
-// 每条命令都续约（见 chrome-cli mark_cdp_client_lease）：daemon 真的空闲下来、
-// 命令不再进来时，租约会在一两轮扫描内自然过期，届时该冻结的还是照常冻结，
-// 不会永久豁免。
-const cdpClientLeaseTTL = 60 * time.Second
-
-// markCDPClientLease 供 /cdp-clients/lease 调用：session 声明自己持有一条正被
-// 正常追踪的外部 CDP 连接（目前特指 chrome-cli 的 daemon），不该被当成"账不上"
-// 的外部客户端。
-func markCDPClientLease(session string, now time.Time) {
-	if session == "" {
-		return
-	}
-	cdpClientLeaseMu.Lock()
-	cdpClientLeaseUntil[session] = now.Add(cdpClientLeaseTTL).UnixMilli()
-	cdpClientLeaseMu.Unlock()
-}
-
-// activeCDPClientLeases 报告当前仍在有效期内的租约数量，顺带清掉已过期的条目。
-func activeCDPClientLeases(now time.Time) int {
-	cdpClientLeaseMu.Lock()
-	defer cdpClientLeaseMu.Unlock()
-	nowMs := now.UnixMilli()
-	n := 0
-	for session, until := range cdpClientLeaseUntil {
-		if nowMs < until {
-			n++
-		} else {
-			delete(cdpClientLeaseUntil, session)
-		}
-	}
-	return n
-}
-
-// CDPClientLease 供 chrome-cli 的 daemon 进程调用：声明自己持有一条正被追踪的
-// 外部 CDP 连接，见 cdpClientLeaseTTL 注释。
-func CDPClientLease(w http.ResponseWriter, r *http.Request) {
-	touchBusy()
+// CDPClientHeartbeat 供 chrome-cli 的 daemon 进程调用：daemon 第一次要连
+// browserd 管的共享 Chrome 时开一条长连接挂在这里，此后 daemon 活着的整个
+// 生命周期里这个请求都不会返回。这条连接会被 cdpClientCount() 数进去、但不
+// 属于 ourCDPConns（那个只认 browserd 自己拉的连接）——如果不单独记账，只要
+// chrome-cli daemon 还连着（哪怕它已经空闲很久没收到新命令），hibernateTick
+// 就会把它误判成"有账不上的外部 CDP 客户端"，整轮跳过，冻结节流在正常
+// agent 使用场景下形同虚设。
+//
+// 这里之前是一套基于 TTL 的"租约"机制（session 上报一个空闲阈值，browserd
+// 按时间猜测这条连接还活不活着）——PR review 来回改了 5 轮，每轮都在收窄
+// 或修正"猜错"的窗口（基准值、跨进程环境不同步、连接已断开还续约、进程被
+// os._exit(1)/OOM 硬杀导致来不及续约、连去了别的 Chrome 实例还照样续约），
+// 但结构上永远消不掉这类窗口：时间租约本质是"数字对数字"的猜测，不管猜多准，
+// 到期前连接可能已经没了、到期后连接可能还在，这两种错配都会让 hibernateTick
+// 的整轮跳过判断失真。daemon 不管以什么方式死（正常空闲退出、被看门狗
+// os._exit(1)、被 OOM killer 杀掉），操作系统都会关掉它持有的全部文件描述符，
+// 这条连接会被动断开，r.Context().Done() 立刻收到通知——用「持有一条连接」
+// 替代「猜一个时长」，直接拿连接状态本身当信号，不再需要猜，也就没有"猜错"
+// 这个问题存在的空间了。
+func CDPClientHeartbeat(w http.ResponseWriter, r *http.Request) {
 	session := r.URL.Query().Get("session")
 	if session == "" {
 		writeErr(w, http.StatusBadRequest, "缺少 session 参数")
 		return
 	}
-	markCDPClientLease(session, time.Now())
-	writeData(w, map[string]any{"ok": true})
+	touchBusy()
+	daemonHeartbeats.Add(1)
+	defer daemonHeartbeats.Add(-1)
+	w.WriteHeader(http.StatusOK)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	<-r.Context().Done()
 }
 
 // trackCDPConn 供 browserd 自己每一处 dial CDP WebSocket 的地方调用，返回值在
@@ -308,15 +291,15 @@ func hibernateTick(now time.Time) {
 	// 两块已知、真正被追踪着的连接才能得到"账不上的外部连接数"：
 	//   - ourCDPConns：browserd 自己的连接（镜像面板 StreamHandler、录屏、
 	//     withTab 的临时连接），见 trackCDPConn。
-	//   - activeCDPClientLeases：chrome-cli daemon 复用的那条 Playwright CDP
-	//     连接，虽然不是 browserd 拉的，但它的每条变更动词都老实经
-	//     /tabs/{id}/touch 报告活跃，不是真的"账不上"，见 cdpClientLeaseTTL 注释。
+	//   - daemonHeartbeats：chrome-cli daemon 复用的那条 Playwright CDP 连接，
+	//     虽然不是 browserd 拉的，但它的每条变更动词都老实经 /tabs/{id}/touch
+	//     报告活跃，不是真的"账不上"，见 CDPClientHeartbeat 注释。
 	// 不减掉这两块的话，只要镜像面板开着、或者 chrome-cli daemon 还连着（哪怕
 	// 已经空闲很久），hibernateTick 就会把整轮跳过，正常 agent 使用场景下冻结
 	// 节流基本不会触发，形同虚设。跟 idleReaper 判断"要不要回收 Chrome"用的是
 	// 同一个原始信号，但那边天然更保守也没问题（最多晚点回收），这里不能照搬，
 	// 会直接废掉整个节流功能。
-	if int64(cdpClientCount()) > ourCDPConns.Load()+int64(activeCDPClientLeases(now)) {
+	if int64(cdpClientCount()) > ourCDPConns.Load()+daemonHeartbeats.Load() {
 		return
 	}
 	recording := hasActiveRecording()
