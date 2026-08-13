@@ -24,6 +24,16 @@ interface CliSessionSummary {
 
 interface CliSessionListResponse {
   sessions: CliSessionSummary[]
+  default_runtime_id?: string
+}
+
+interface DaemonInstanceSummary {
+  id: string
+  os?: string | null
+}
+
+interface DaemonInstanceListResponse {
+  instances: DaemonInstanceSummary[]
 }
 
 interface CliPollResponse {
@@ -55,9 +65,32 @@ export function AgentCliPage() {
   const [statusBySession, setStatusBySession] = useState<Record<string, string>>({})
   const [creatingRuntimeId, setCreatingRuntimeId] = useState<string | null>(null)
   const [loadedExistingSessions, setLoadedExistingSessions] = useState(false)
+  const [defaultShellRuntime, setDefaultShellRuntime] = useState<string | null>(null)
   const handledRequestRef = useRef("")
   const tabsRef = useRef<CliTab[]>([])
   const creatingRuntimeIdsRef = useRef(new Set<string>())
+
+  useEffect(() => {
+    let active = true
+
+    async function loadDaemonSystem() {
+      try {
+        const data = await apiFetch<DaemonInstanceListResponse>("/api/daemon/instances")
+        if (!active) return
+        const daemon = data.instances.find((instance) => instance.id === decodedDaemonId)
+        if (daemon) {
+          setDefaultShellRuntime(isWindowsDaemon(daemon.os) ? "powershell" : "bash")
+        }
+      } catch {
+        // The terminal-session request below may still provide the daemon OS.
+      }
+    }
+
+    void loadDaemonSystem()
+    return () => {
+      active = false
+    }
+  }, [decodedDaemonId])
 
   useEffect(() => {
     tabsRef.current = tabs
@@ -134,6 +167,7 @@ export function AgentCliPage() {
           `/api/daemon/instances/${encodeURIComponent(decodedDaemonId)}/cli-sessions`,
         )
         if (!active) return
+        setDefaultShellRuntime(data.default_runtime_id || "bash")
         const restoredTabs = [...data.sessions]
           .sort((left, right) => (left.started_at ?? 0) - (right.started_at ?? 0))
           .map((session) => ({
@@ -220,7 +254,6 @@ export function AgentCliPage() {
     }
   }, [activateSession, activeSessionId, decodedDaemonId, stopSession])
 
-  const defaultShellRuntime = getDefaultShellRuntime()
   const activeTab = tabs.find((tab) => tab.sessionId === activeSessionId)
   const visibleStatus = activeTab
     ? statusBySession[activeTab.sessionId] || "终端已连接"
@@ -279,10 +312,12 @@ export function AgentCliPage() {
               )}
               <button
                 type="button"
-                title={`新建 ${runtimeLabel(defaultShellRuntime)} 窗口`}
-                aria-label={`新建 ${runtimeLabel(defaultShellRuntime)} 窗口`}
-                onClick={() => void openRuntime(defaultShellRuntime, { newWindow: true })}
-                disabled={creatingRuntimeId === defaultShellRuntime}
+                title={defaultShellRuntime ? `新建 ${runtimeLabel(defaultShellRuntime)} 窗口` : "正在读取电脑系统"}
+                aria-label={defaultShellRuntime ? `新建 ${runtimeLabel(defaultShellRuntime)} 窗口` : "正在读取电脑系统"}
+                onClick={() => {
+                  if (defaultShellRuntime) void openRuntime(defaultShellRuntime, { newWindow: true })
+                }}
+                disabled={!defaultShellRuntime || creatingRuntimeId === defaultShellRuntime}
                 className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-wait disabled:opacity-50"
               >
                 <Plus size={15} />
@@ -480,8 +515,8 @@ function runtimeLabel(runtimeId: string) {
   return value || "CLI"
 }
 
-function getDefaultShellRuntime() {
-  return /windows/i.test(window.navigator.platform || window.navigator.userAgent) ? "powershell" : "bash"
+function isWindowsDaemon(os: string | null | undefined) {
+  return /^windows/i.test(os?.trim() || "")
 }
 
 function safeDecode(value: string) {

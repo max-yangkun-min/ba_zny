@@ -314,7 +314,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
                   setDefaultMutation.mutate(inst.id)
                 }}
                 onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
-                onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime())}
+                onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
               />
               <div className="flex items-center justify-end border-t border-[hsl(var(--border))] px-4 py-1.5">
                 <button
@@ -959,11 +959,8 @@ function openAgentCliSession(daemonId: string, runtimeId: string) {
   }
 }
 
-function getDefaultShellRuntime() {
-  if (typeof navigator !== "undefined" && /windows/i.test(`${navigator.platform} ${navigator.userAgent}`)) {
-    return "powershell"
-  }
-  return "bash"
+function getDefaultShellRuntime(os: string | null | undefined) {
+  return /^windows/i.test(os?.trim() || "") ? "powershell" : "bash"
 }
 
 function AgentRuntimeCard({

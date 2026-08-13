@@ -78,6 +78,7 @@ class TerminalSessionSummary(BaseModel):
 
 class TerminalSessionListResponse(BaseModel):
     sessions: list[TerminalSessionSummary]
+    default_runtime_id: str = "bash"
 
 
 class TerminalSessionInputRequest(BaseModel):
@@ -144,6 +145,11 @@ def _runtime_available(inst, runtime_id: str) -> bool:  # noqa: ANN001
         if runtime.get("id") == runtime_id and runtime.get("status") == "ready":
             return True
     return False
+
+
+def _default_terminal_runtime(inst) -> str:  # noqa: ANN001
+    """Choose the shell from the daemon host, not from the user's browser."""
+    return "powershell" if str(inst.os or "").lower().startswith("windows") else "bash"
 
 
 def _rpc_result(response: dict) -> dict:
@@ -266,7 +272,7 @@ async def list_cli_sessions(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> TerminalSessionListResponse:
-    _owned_online_instance(instance_id, user_id, store, registry)
+    inst = _owned_online_instance(instance_id, user_id, store, registry)
     try:
         result = _rpc_result(await registry.send_request(
             instance_id,
@@ -279,6 +285,7 @@ async def list_cli_sessions(
     sessions = result.get("sessions")
     return TerminalSessionListResponse(
         sessions=sessions if isinstance(sessions, list) else [],
+        default_runtime_id=_default_terminal_runtime(inst),
     )
 
 
@@ -536,22 +543,20 @@ def install_script(platform: str, fetch: str = "curl") -> PlainTextResponse:
 
     if platform.startswith("windows"):
         download_url = f'$($Backend.TrimEnd("/"))/api/daemon/download/{platform}'
-        script = f'''param(
-  [Parameter(Mandatory=$true)][string]$Backend,
-  [Parameter(Mandatory=$true)][string]$Key
-)
-$ErrorActionPreference = "Stop"
-$dir = Join-Path $HOME ".local\\bin"
-New-Item -ItemType Directory -Force $dir | Out-Null
-$target = Join-Path $dir "{filename}"
-Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $target
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not (($userPath -split ';') -contains $dir)) {{
-  [Environment]::SetEnvironmentVariable("Path", (($dir, $userPath) -join ';'), "User")
-}}
-$env:Path = "$dir;$env:Path"
-Write-Host "blade installed to $target"
-& $target daemon connect --backend $Backend --key $Key -d
+        # Keep statement separators explicit.  The documented one-line PowerShell
+        # installer uses ScriptBlock::Create((curl.exe ...)); some Windows curl/
+        # PowerShell combinations flatten the downloaded newlines before parsing.
+        script = f'''param([Parameter(Mandatory=$true)][string]$Backend, [Parameter(Mandatory=$true)][string]$Key);
+$ErrorActionPreference = "Stop";
+$dir = Join-Path $HOME ".local\\bin";
+New-Item -ItemType Directory -Force $dir | Out-Null;
+$target = Join-Path $dir "{filename}";
+Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $target;
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User");
+if (-not (($userPath -split ';') -contains $dir)) {{ [Environment]::SetEnvironmentVariable("Path", (($dir, $userPath) -join ';'), "User"); }};
+$env:Path = "$dir;$env:Path";
+Write-Host "blade installed to $target";
+& $target daemon connect --backend $Backend --key $Key -d;
 '''
         return PlainTextResponse(script)
 
