@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+  <body>
+    <iframe id="preview" src="http://127.0.0.1:4179/"></iframe>
+    <script>
+      window.previewMessages = []
+      window.addEventListener("message", (event) => {
+        if (event.source === document.querySelector("#preview").contentWindow) {
+          window.previewMessages.push({ origin: event.origin, data: event.data })
+        }
+      })
+    </script>
+  </body>
+</html>

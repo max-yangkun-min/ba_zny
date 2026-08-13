@@ -2,6 +2,7 @@ import { locateHtmlElementSource, type HtmlSourceLocation } from "./html-source-
 
 export interface HtmlElementSelectionRaw {
   tag: string
+  componentName?: string
   selectionMode?: "single" | "group"
   groupLabel?: string
   groupCount?: number
@@ -59,7 +60,7 @@ export interface HtmlElementSelectionContext {
   file: {
     path: string
     name: string
-    language: "html"
+    language: "html" | "jsx" | "tsx"
     content_hash: string
   }
   preview: {
@@ -129,6 +130,12 @@ export interface BuildHtmlElementSelectionInput {
   sourceKind?: "html_file" | "running_page"
   pageUrl?: string
   selection: HtmlElementSelectionRaw
+  sourceLocation?: {
+    path: string
+    line: number
+    column?: number
+    snippet: string
+  }
   selectedAt?: string
 }
 
@@ -232,6 +239,7 @@ function elementKindLabel(selection: HtmlElementSelectionRaw) {
 }
 
 function humanElementLabel(selection: HtmlElementSelectionRaw) {
+  if (selection.componentName?.trim()) return `组件「${selection.componentName.trim()}」`
   const kind = elementKindLabel(selection)
   const text = (selection.accessibleName || selection.visibleText || "").replace(/\s+/g, " ").trim()
   return text ? `${kind}「${text.slice(0, 24)}${text.length > 24 ? "…" : ""}」` : `${kind}<${selection.tag}>`
@@ -329,7 +337,7 @@ function contextMarkdown(context: HtmlElementSelectionContext) {
     ? source.search_anchors.map((anchor) => `- ${anchor}`).join("\n")
     : "- 无"
   const sourceSnippet = source.snippet?.trim()
-    ? `\n\n## 源 HTML 片段\n\`\`\`html\n${source.snippet.trim()}\n\`\`\``
+    ? `\n\n## 源码片段\n\`\`\`${context.file.language}\n${source.snippet.trim()}\n\`\`\``
     : ""
   const groupText = context.group
     ? `\n\n## 组合选区\n用户框选的是一组界面内容，不是单个孤立元素。请把这些内容作为同一个调整范围处理。\n${context.group.items
@@ -343,10 +351,14 @@ function contextMarkdown(context: HtmlElementSelectionContext) {
         .join("\n")}`
     : ""
   const targetLine = isRunningPage
-    ? `- 页面：\`${context.preview.url || context.file.path}\``
+    ? context.file.language === "html"
+      ? `- 页面：\`${context.preview.url || context.file.path}\``
+      : `- 源文件：\`${context.file.path}\`\n- 页面：\`${context.preview.url || "未知"}\``
     : `- 文件：\`${context.file.path}\``
   const sourceHint = isRunningPage
-    ? "这是用户在右侧预览中选中的运行页面内容。请优先根据页面 URL、可见文字、稳定标记和周边元素，在前端源码中定位对应组件或页面；不要要求用户提供 data 属性。"
+    ? context.file.language === "html"
+      ? "这是用户在右侧预览中选中的运行页面内容。请根据页面 URL 和选择器在前端源码中定位；不要要求用户提供 data 属性。"
+      : "这是用户在右侧预览中选中的 React 组件，源码位置已通过当前会话工作区校验。请优先从该位置开始修改。"
     : "这是用户在右侧 HTML 预览中选中的界面内容。请优先编辑指定文件，并用源 HTML 片段、稳定标记和可见文字定位，不要依赖截图猜测。"
   const screenshotNote = context.screenshot
     ? context.screenshot.included
@@ -417,6 +429,18 @@ export function buildHtmlElementSelectionContext(
           ? "运行页面未提供源 HTML，需结合前端源码和路由人工核对"
           : "未提供源 HTML，需结合文件内容人工核对",
       }
+  const verifiedSource = input.sourceLocation
+    ? {
+        snippet: input.sourceLocation.snippet,
+        startLine: input.sourceLocation.line,
+        endLine: input.sourceLocation.line,
+        startColumn: input.sourceLocation.column,
+        endColumn: input.sourceLocation.column,
+        searchAnchors: [`${input.sourceLocation.path}:${input.sourceLocation.line}`],
+        locatorConfidence: "high" as const,
+        reason: "由组件运行时提供并经当前会话工作区文件校验",
+      }
+    : source
   const viewport = input.selection.viewport ?? {
     width: 0,
     height: 0,
@@ -438,7 +462,9 @@ export function buildHtmlElementSelectionContext(
     file: {
       path: input.filePath,
       name: fileNameFromPath(input.filePath, input.fileName),
-      language: "html",
+      language: input.sourceLocation?.path.toLowerCase().endsWith(".tsx") ? "tsx"
+        : input.sourceLocation?.path.toLowerCase().endsWith(".jsx") ? "jsx"
+          : "html",
       content_hash: simpleContentHash(html || input.pageUrl || input.filePath),
     },
     preview: {
@@ -470,7 +496,7 @@ export function buildHtmlElementSelectionContext(
           items: groupItems,
         }
       : undefined,
-    source: sourceToContext(source),
+    source: sourceToContext(verifiedSource),
     screenshot: input.selection.screenshotDataUrl
       ? {
           included: true,
@@ -490,7 +516,7 @@ export function buildHtmlElementSelectionContext(
       next_siblings: limitList(input.selection.surroundings?.nextSiblings, limits),
     },
     limits: {
-      truncated: limits.truncated || Boolean(source.snippet?.endsWith("…")),
+      truncated: limits.truncated || Boolean(verifiedSource.snippet?.endsWith("…")),
       omitted_sensitive_fields: limits.omittedSensitiveFields,
     },
   }

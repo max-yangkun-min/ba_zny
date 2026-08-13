@@ -1,8 +1,8 @@
 import {
   buildHtmlElementSelectionContext,
   clearSessionAnalyticsContext,
-  getAuthedUrl,
   getSocket,
+  resolvePageSourceLocation,
   sessionsApi,
   setSessionAnalyticsContext,
   trackSessionEventOnce,
@@ -31,6 +31,11 @@ import {
   prependProjectContextToMessage,
   type ProjectMessageContext,
 } from "@/lib/project-message-context"
+import {
+  createBladePreviewEnvelope,
+  parseTrustedBladePreviewMessage,
+  type BladeComponentSelection,
+} from "@blade-hq/app-preview/runtime"
 
 interface AppDevPreviewPanelProps {
   sessionId: string
@@ -40,9 +45,6 @@ interface AppDevPreviewPanelProps {
 export const PREVIEW_START_MESSAGE = "启动预览服务"
 const PREVIEW_BLOCKING_STATUSES = new Set(["running", "waiting_for_input"])
 const SELECTION_UNAVAILABLE_HINT = "当前页面无法选择界面内容，可以直接在下面描述要改的地方"
-// 切到代理后验证渲染结果：iframe 的 load 不等应用自己的异步首屏，所以轮询而不是等一次
-const SELECTION_PROBE_INTERVAL_MS = 200
-const SELECTION_PROBE_TIMEOUT_MS = 3_000
 
 type PreviewMessageSender = (
   sessionId: string,
@@ -98,28 +100,6 @@ function buildRequestId() {
   return `page-select-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-function isBladeBridgeMessage(value: unknown): value is {
-  __bladeBridge: true
-  direction?: string
-  action: string
-  payload?: Record<string, unknown>
-} {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as { __bladeBridge?: unknown }).__bladeBridge === true &&
-    typeof (value as { action?: unknown }).action === "string"
-  )
-}
-
-function buildPreviewProxyUrl(sessionId: string, targetUrl: string) {
-  const url = new URL(targetUrl)
-  const path = url.pathname.split("/").map((segment) => encodeURIComponent(segment)).join("/")
-  const query = url.searchParams.toString()
-  const proxyPath = `/api/sessions/${sessionId}/preview-proxy/${url.port}${path || "/"}`
-  return `${getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)}${url.hash}`
-}
-
 function resolvePreviewUrl(url: string): string {
   return url.replace("{HOST}", window.location.hostname || "localhost")
 }
@@ -129,76 +109,8 @@ function previewPath(url: string): string {
   return `${parsed.pathname}${parsed.search}`
 }
 
-export function shouldFallbackToPreviewProxy({
-  reachable,
-  browserReachable,
-  iframeLoaded,
-  requiresProxy,
-  selectionBridgeReady,
-  useProxyPreview,
-  proxyBreaksPage,
-}: {
-  reachable: boolean
-  browserReachable: boolean | undefined
-  iframeLoaded: boolean
-  requiresProxy: boolean
-  selectionBridgeReady: boolean
-  useProxyPreview: boolean
-  proxyBreaksPage: boolean
-}): boolean {
-  return (
-    reachable
-    && !selectionBridgeReady
-    && !useProxyPreview
-    && !proxyBreaksPage
-    && (requiresProxy || browserReachable === false || !iframeLoaded)
-  )
-}
-
-/**
- * 选择界面内容要求页面里有桥接脚本，而桥接只有预览代理会注入，所以直连页面点击时会切代理。
- *
- * 代理会把页面挪到 Blade 后端的地址下，页面里 `/` 开头的资源引用随之全部指向 Blade 后端，
- * 构建产物和 dev server 会因此白屏（#1426 修的就是这个）；而样式脚本全内联的单文件页面
- * 走代理完全正常。切之前无法预判，所以改成切过去实测一次：白了就退回直连并记下
- * `proxyBreaksPage`，这个页面之后不再重试。
- *
- * `iframeLoaded` 参与判定是必要的：桥接在脚本执行时就发首次 ready，可能早于父页面注册
- * message 监听而丢失，只认 `selectionBridgeReady` 会让按钮永久灰死。
- */
-export function canSelectPageElements({
-  selectionBridgeReady,
-  iframeLoaded,
-  proxyBreaksPage,
-}: {
-  selectionBridgeReady: boolean
-  iframeLoaded: boolean
-  proxyBreaksPage: boolean
-}): boolean {
-  if (proxyBreaksPage) return false
-  return selectionBridgeReady || iframeLoaded
-}
-
-type ProbeElement = { getBoundingClientRect?: () => { width: number; height: number } }
-
-/**
- * 代理页面与 Blade 主界面同源，父窗口能直接读它的 DOM，用来判断应用是否真的渲染出来了。
- *
- * 只看有没有**可见**内容：现代前端应用的 HTML 是个空壳，脚本挂掉时 body 里只剩一个空容器。
- * `innerText` 本身是排版后的文本，隐藏节点和 `<noscript>` 不计入；媒体元素则要求真的占了
- * 位置，否则隐藏的图标雪碧图会把坏掉的页面判成正常。读不到（跨源或异常）一律当作没渲染。
- */
-export function hasRenderedContent(body: {
-  innerText?: string | null
-  querySelectorAll?: (selector: string) => ArrayLike<ProbeElement>
-} | null | undefined): boolean {
-  if (!body) return false
-  if ((body.innerText ?? "").trim().length > 0) return true
-  const media = body.querySelectorAll?.("img, canvas, svg, video, picture") ?? []
-  return Array.from(media).some((el) => {
-    const rect = el.getBoundingClientRect?.()
-    return Boolean(rect && rect.width > 0 && rect.height > 0)
-  })
+export function canSelectPageElements(selectionBridgeReady: boolean): boolean {
+  return selectionBridgeReady
 }
 
 async function probePreviewFromBrowser(url: string, signal: AbortSignal): Promise<boolean> {
@@ -425,26 +337,16 @@ function PreviewBrowser({
   const [selecting, setSelecting] = useState(false)
   const [iframeLoaded, setIframeLoaded] = useState(false)
   const [selectionBridgeReady, setSelectionBridgeReady] = useState(false)
-  const [useProxyPreview, setUseProxyPreview] = useState(false)
-  const [proxyBreaksPage, setProxyBreaksPage] = useState(false)
-  // 桥接就绪的镜像，供超时回调读取（state 会被闭包捕获成旧值）
-  const bridgeReadyRef = useRef(false)
-  // 为了拿桥接而切到代理、等待验证渲染结果时为 true
-  const probingSelectionRef = useRef(false)
-  const probeTimerRef = useRef<number | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const requestIdRef = useRef<string | null>(null)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
-  const selectionReady = canSelectPageElements({
-    selectionBridgeReady,
-    iframeLoaded,
-    proxyBreaksPage,
-  })
+  const selectionReady = canSelectPageElements(selectionBridgeReady)
   const selectionHint = selectionReady
     ? "点击后在页面预览中选择要调整的内容"
-    : proxyBreaksPage
+    : iframeLoaded
       ? SELECTION_UNAVAILABLE_HINT
       : "页面加载完成后可选择界面内容"
+  const previewOrigin = new URL(iframeUrl).origin
 
   useEffect(() => {
     trackSessionEventOnce(
@@ -454,21 +356,16 @@ function PreviewBrowser({
     )
   }, [baseUrl, sessionId])
 
-  const postToIframe = useCallback((action: string, requestId: string) => {
+  const postToIframe = useCallback((action: "start" | "cancel", requestId: string) => {
     iframeRef.current?.contentWindow?.postMessage(
-      {
-        __bladeBridge: true,
-        direction: "host-to-agent",
-        action,
-        payload: { requestId },
-      },
-      "*",
+      createBladePreviewEnvelope("host-to-preview", action, { requestId }),
+      previewOrigin,
     )
-  }, [])
+  }, [previewOrigin])
 
   const cancelSelection = useCallback(() => {
-    const requestId = requestIdRef.current ?? buildRequestId()
-    postToIframe("blade:cancelPageElementSelection", requestId)
+    const requestId = requestIdRef.current
+    if (requestId) postToIframe("cancel", requestId)
     requestIdRef.current = null
     setSelecting(false)
   }, [postToIframe])
@@ -481,100 +378,62 @@ function PreviewBrowser({
     const requestId = buildRequestId()
     requestIdRef.current = requestId
     setSelecting(true)
-    if (!selectionBridgeReady && !useProxyPreview) {
-      // 直连页面没有桥接，切到代理试一次。切完由 onLoad 验证是否真的渲染出来，
-      // 白了就退回直连——见 canSelectPageElements 的说明。
-      probingSelectionRef.current = true
-      bridgeReadyRef.current = false
-      setIframeLoaded(false)
-      setUseProxyPreview(true)
-      setRefreshKey((key) => key + 1)
-      return
-    }
-    postToIframe("blade:startPageElementSelection", requestId)
-  }, [postToIframe, selectionBridgeReady, selectionHint, selectionReady, useProxyPreview])
+    postToIframe("start", requestId)
+  }, [postToIframe, selectionHint, selectionReady])
 
   const onIframeLoad = useCallback(() => {
+    requestIdRef.current = null
+    setSelecting(false)
+    setSelectionBridgeReady(false)
     setIframeLoaded(true)
-    if (!probingSelectionRef.current) return
-    // iframe 的 load 不会等应用自己的异步首屏（动态 chunk、接口回来才渲染），
-    // 所以在上限内轮询，一旦通过就立刻停，只有到点还不通过才判定代理救不了这个页面。
-    const deadline = Date.now() + SELECTION_PROBE_TIMEOUT_MS
-    const check = () => {
-      if (!probingSelectionRef.current) return
-      let rendered = false
-      try {
-        rendered = hasRenderedContent(iframeRef.current?.contentDocument?.body)
-      } catch {
-        rendered = false
-      }
-      // 两个条件都要满足才算这次代理可用：页面真的画出来了，且桥接确实活着。
-      // 只看渲染会把「壳里有占位文字但脚本已挂」判成正常，只看桥接则页面白了也留在代理上。
-      // 这里的桥接消息不会丢——iframe 是在组件已挂载时重载的，监听器早就注册好了。
-      if (rendered && bridgeReadyRef.current) {
-        probingSelectionRef.current = false
-        return
-      }
-      if (Date.now() < deadline) {
-        probeTimerRef.current = window.setTimeout(check, SELECTION_PROBE_INTERVAL_MS)
-        return
-      }
-      probingSelectionRef.current = false
-      setProxyBreaksPage(true)
-      setSelecting(false)
-      requestIdRef.current = null
-      bridgeReadyRef.current = false
-      setSelectionBridgeReady(false)
-      setIframeLoaded(false)
-      setUseProxyPreview(false)
-      setRefreshKey((key) => key + 1)
-      toast.info(SELECTION_UNAVAILABLE_HINT)
-    }
-    probeTimerRef.current = window.setTimeout(check, SELECTION_PROBE_INTERVAL_MS)
-  }, [])
-
-  useEffect(() => () => {
-    if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
   }, [])
 
   useEffect(() => {
-    const listener = (event: MessageEvent) => {
-      if (event.source !== iframeRef.current?.contentWindow) return
-      if (!isBladeBridgeMessage(event.data)) return
-      const { action, payload } = event.data
-      const requestId = typeof payload?.requestId === "string" ? payload.requestId : ""
+    const listener = async (event: MessageEvent) => {
+      const envelope = parseTrustedBladePreviewMessage(
+        event,
+        iframeRef.current?.contentWindow ?? null,
+        previewOrigin,
+      )
+      if (!envelope || envelope.direction !== "preview-to-host") return
 
-      if (action === "blade:pageElementSelectionReady") {
-        bridgeReadyRef.current = true
+      if (envelope.action === "ready") {
         setSelectionBridgeReady(true)
-        if (!requestId && selecting && requestIdRef.current) {
-          postToIframe("blade:startPageElementSelection", requestIdRef.current)
-        }
         return
       }
 
-      if (action === "blade:pageElementSelectionCancelled") {
-        if (!requestId || requestId === requestIdRef.current) {
+      const requestId = envelope.payload.requestId
+      if (typeof requestId !== "string" || requestId !== requestIdRef.current) return
+      if (envelope.action === "cancel" || envelope.action === "error") {
+        if (requestId === requestIdRef.current) {
           requestIdRef.current = null
           setSelecting(false)
         }
         return
       }
 
-      if (action !== "blade:pageElementSelected") return
+      if (envelope.action !== "selected") return
+      const selection = envelope.payload as unknown as BladeComponentSelection
+      const source = selection.source
+        ? await resolvePageSourceLocation(sessionId, selection.source)
+        : null
       if (requestId !== requestIdRef.current) return
-      const page = typeof payload?.page === "object" && payload.page !== null
-        ? payload.page as Record<string, unknown>
-        : {}
-      const pageUrl = typeof page.url === "string" ? page.url : iframeUrl
-      const pageTitle = typeof page.title === "string" ? page.title : "页面预览"
       const result = buildHtmlElementSelectionContext({
-        filePath: pageUrl,
-        fileName: pageTitle,
-        title: pageTitle,
-        pageUrl,
+        filePath: source?.path ?? iframeUrl,
+        fileName: source?.path.split("/").pop() ?? selection.componentName ?? "页面预览",
+        title: selection.componentName ?? "页面预览",
+        pageUrl: iframeUrl,
         sourceKind: "running_page",
-        selection: payload?.selection as never,
+        sourceLocation: source ?? undefined,
+        selection: {
+          tag: selection.tag,
+          componentName: selection.componentName,
+          selectors: selection.selector
+            ? [{ kind: "css", value: selection.selector, confidence: "medium" }]
+            : [],
+          rect: selection.rect,
+          viewport: selection.viewport,
+        },
       })
       addPendingContext(sessionId, {
         label: result.label,
@@ -583,18 +442,12 @@ function PreviewBrowser({
       })
       requestIdRef.current = null
       setSelecting(false)
-      if (result.context.screenshot?.included) {
-        toast.success("页面内容和截图已加入上下文，可以输入修改意见")
-      } else if (result.context.screenshot?.included === false) {
-        toast.warning("页面内容已加入上下文，截图未生成，将使用文本定位")
-      } else {
-        toast.success("页面内容已加入上下文，可以输入修改意见")
-      }
+      toast.success(source ? "组件源码位置已加入上下文，可以输入修改意见" : "页面内容已加入上下文，可以输入修改意见")
     }
 
     window.addEventListener("message", listener)
     return () => window.removeEventListener("message", listener)
-  }, [addPendingContext, iframeUrl, postToIframe, selecting, sessionId])
+  }, [addPendingContext, iframeUrl, previewOrigin, sessionId])
 
   // 服务端代理探测，避免浏览器 CORS 限制
   const probeUrl = baseUrl
@@ -606,39 +459,13 @@ function PreviewBrowser({
   })
   const reachable = probeResult?.reachable
   const requiresProxy = probeResult?.requires_proxy ?? false
-  const { data: browserReachable } = useQuery({
+  useQuery({
     queryKey: ["app-dev-preview-browser-probe", sessionId, probeUrl],
     queryFn: ({ signal }) => probePreviewFromBrowser(probeUrl, signal),
     refetchInterval: 5_000,
     retry: false,
     enabled: Boolean(reachable) && !requiresProxy,
   })
-  const iframeSrc = useProxyPreview ? buildPreviewProxyUrl(sessionId, iframeUrl) : iframeUrl
-
-  useEffect(() => {
-    if (!shouldFallbackToPreviewProxy({
-      reachable: Boolean(reachable),
-      browserReachable,
-      iframeLoaded,
-      requiresProxy,
-      selectionBridgeReady,
-      useProxyPreview,
-      proxyBreaksPage,
-    })) return
-    const timer = window.setTimeout(() => {
-      setUseProxyPreview(true)
-      setRefreshKey((k) => k + 1)
-    }, 1000)
-    return () => window.clearTimeout(timer)
-  }, [
-    browserReachable,
-    iframeLoaded,
-    reachable,
-    requiresProxy,
-    selectionBridgeReady,
-    useProxyPreview,
-    proxyBreaksPage,
-  ])
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
@@ -648,10 +475,6 @@ function PreviewBrowser({
     setInputPath(normalizedPath)
     setIframeLoaded(false)
     setSelectionBridgeReady(false)
-    bridgeReadyRef.current = false
-    setUseProxyPreview(false)
-    setProxyBreaksPage(false)
-    probingSelectionRef.current = false
     setRefreshKey((k) => k + 1)
   }
 
@@ -663,10 +486,6 @@ function PreviewBrowser({
     cancelSelection()
     setIframeLoaded(false)
     setSelectionBridgeReady(false)
-    bridgeReadyRef.current = false
-    setUseProxyPreview(false)
-    setProxyBreaksPage(false)
-    probingSelectionRef.current = false
     setRefreshKey((k) => k + 1)
   }
 
@@ -727,6 +546,34 @@ function PreviewBrowser({
     )
   }
 
+  if (requiresProxy) {
+    return (
+      <div className="flex h-full flex-col">
+        <NavBar
+          viewport={viewport}
+          setViewport={setViewport}
+          inputPath={inputPath}
+          setInputPath={setInputPath}
+          onKeyDown={handleInputKeyDown}
+          onRefresh={handleRefresh}
+          onHome={handleHome}
+          onStartSelection={startSelection}
+          onCancelSelection={cancelSelection}
+          selecting={selecting}
+          selectionReady={false}
+          selectionHint="应用禁止在当前页面内打开，请在新标签页查看"
+          iframeUrl={iframeUrl}
+          fullscreen={fullscreen}
+          setFullscreen={setFullscreen}
+        />
+        <PreviewNotReady
+          title="应用禁止内嵌"
+          reason="应用返回的安全策略不允许嵌入预览。请使用地址栏右侧按钮在新标签页打开。"
+        />
+      </div>
+    )
+  }
+
   return (
     <div className={`flex flex-col ${fullscreen ? "fixed inset-0 z-50 bg-[hsl(var(--background))]" : "h-full"}`}>
       <NavBar
@@ -750,7 +597,7 @@ function PreviewBrowser({
         <iframe
           ref={iframeRef}
           key={refreshKey}
-          src={iframeSrc}
+          src={iframeUrl}
           title="页面预览"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
           className="app-dev-preview-frame h-full border-0 transition-colors"

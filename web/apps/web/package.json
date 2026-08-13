@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@agent/collab-editor": "workspace:*",
+    "@blade-hq/app-preview": "workspace:*",
     "@blade-hq/agent-client": "workspace:*",
     "@blade-hq/agent-react": "workspace:*",
     "@dagrejs/dagre": "^3.0.0",

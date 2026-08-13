@@ -196,6 +196,14 @@ export type {
   PendingHtmlElementContext,
 } from "./lib/html-element-selection"
 export {
+  isSafePageSourcePath,
+  resolvePageSourceLocation,
+} from "./lib/page-source-location"
+export type {
+  PageSourceLocationHint,
+  VerifiedPageSourceLocation,
+} from "./lib/page-source-location"
+export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,

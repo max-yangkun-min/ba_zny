@@ -166,6 +166,9 @@ jobs:
           if [ "${HAS_JS_SDK}" = "true" ]; then
             pnpm --filter @blade-hq/agent-client build
             pnpm --filter @blade-hq/agent-react build
+            if [ -d packages/app-preview ]; then
+              pnpm --filter @blade-hq/app-preview build
+            fi
             cd ..
             BLADE_SOURCE_ROOT="${GITHUB_WORKSPACE}" \
               node .release-tooling/scripts/build-sdk-static-packages.mjs
@@ -188,8 +191,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      # SDK 的 dist 传给 publish-packages 复用。它以前自己重装依赖再构建一遍
-      # 同样的两个包，那份重复构建现在没有了。
+      # SDK 的 dist 传给 publish-packages 复用，避免发布阶段重复构建。
       - uses: actions/upload-artifact@v4
         if: steps.detect_js_sdk.outputs.has_js_sdk == 'true'
         with:
@@ -197,6 +199,7 @@ jobs:
           path: |
             web/packages/agent-client/dist
             web/packages/agent-react/dist
+            web/packages/app-preview/dist
           retention-days: 1
           if-no-files-found: error
 
@@ -529,7 +532,7 @@ jobs:
 
       # 装依赖不能省：prepare-sdk-publish.mjs 要从 web/packages/*/node_modules
       # 把运行时依赖平铺进发布目录（离线 tgz 得自带这些包）。省掉的是构建——
-      # build-web 已经编译过同样的两个包，这里直接取它的 dist。
+      # build-web 已经编译过同样的前端包，这里直接取它们的 dist。
       - name: Install web dependencies
         if: needs.build-web.outputs.has_js_sdk == 'true'
         working-directory: web
@@ -580,7 +583,10 @@ jobs:
           PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
           NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
         run: |
-          for pkg in agent-client agent-react; do
+          for pkg in agent-client agent-react app-preview; do
+            if [ ! -d "packages/${pkg}/publish" ]; then
+              continue
+            fi
             name="@blade-hq/${pkg}"
             if npm view "${name}@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
               echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
@@ -743,9 +749,14 @@ jobs:
           raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}" "${SOURCE_REF}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="$(git rev-parse --short "${SOURCE_REF}")"
+          app_preview_package=""
+          if git cat-file -e "${SOURCE_REF}:web/packages/app-preview/package.json" 2>/dev/null; then
+            app_preview_package="- NPM: @blade-hq/app-preview@${RELEASE_TAG#v}"
+          fi
           package_details="$(cat <<EOF
           - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
           - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
+          ${app_preview_package}
           - PyPI: blade-agent-kit==${RELEASE_TAG#v}
           EOF
           )"

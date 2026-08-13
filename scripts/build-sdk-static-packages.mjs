@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 构建供断网环境直接下载的 SDK tgz，并生成机器可读清单。
-import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
@@ -34,7 +34,9 @@ execFileSync(process.execPath, [join(toolingRoot, "scripts", "prepare-sdk-publis
 })
 
 const packages = {}
-for (const pkgName of ["agent-client", "agent-react"]) {
+const packageNames = ["agent-client", "agent-react"]
+if (existsSync(join(webRoot, "packages", "app-preview"))) packageNames.push("app-preview")
+for (const pkgName of packageNames) {
   const publishDir = join(webRoot, "packages", pkgName, "publish")
   const output = execFileSync("npm", ["pack", "--pack-destination", outputDir], {
     cwd: publishDir,
@@ -53,7 +55,7 @@ writeFileSync(
       schema_version: 2,
       version: packageVersion,
       packages,
-      install: "npm install <本目录>/agent-client.tgz <本目录>/agent-react.tgz",
+      install: `npm install ${packageNames.map((name) => `<本目录>/${name}.tgz`).join(" ")}`,
       offline: "tgz 已内置 SDK 的全部非 peer 运行时依赖；React 与 React DOM 由宿主项目提供",
     },
     null,

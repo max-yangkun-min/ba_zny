@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 为 @blade-hq/agent-client 与 @blade-hq/agent-react 生成 npm 发布目录
+// 为 Blade 前端包生成 npm 发布目录
 // （<包>/publish/：dist + README + 重写过版本与 exports 的 package.json）。
 // workspace:* 依赖改写为同版本号，保证两包同步发布可安装。
 import {
@@ -83,7 +83,12 @@ function collectDependencyTree(source, collected = new Map()) {
   }
   return collected
 }
-for (const pkgName of ["agent-client", "agent-react"]) {
+const packageNames = ["agent-client", "agent-react"]
+if (existsSync(join(repoRoot, "web", "packages", "app-preview"))) {
+  packageNames.push("app-preview")
+}
+
+for (const pkgName of packageNames) {
   const pkgDir = join(repoRoot, "web", "packages", pkgName)
   const publishDir = join(pkgDir, "publish")
   const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"))
@@ -92,6 +97,9 @@ for (const pkgName of ["agent-client", "agent-react"]) {
   mkdirSync(publishDir, { recursive: true })
   cpSync(join(pkgDir, "dist"), join(publishDir, "dist"), { recursive: true })
   cpSync(join(pkgDir, "README.md"), join(publishDir, "README.md"))
+  for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+    if (existsSync(join(pkgDir, notice))) cpSync(join(pkgDir, notice), join(publishDir, notice))
+  }
   if (existsSync(join(pkgDir, "public-api.md"))) {
     cpSync(join(pkgDir, "public-api.md"), join(publishDir, "public-api.md"))
   }
@@ -99,7 +107,9 @@ for (const pkgName of ["agent-client", "agent-react"]) {
   const buildBundledDependencies = new Set(
     pkgName === "agent-react"
       ? Object.keys(pkg.dependencies ?? {}).filter((name) => name !== "@blade-hq/agent-client")
-      : [],
+      : pkgName === "app-preview"
+        ? Object.keys(pkg.dependencies ?? {})
+        : [],
   )
   const declaredDependencies = Object.fromEntries(
     Object.entries(pkg.dependencies ?? {})
@@ -143,7 +153,7 @@ for (const pkgName of ["agent-client", "agent-react"]) {
     main: "./dist/index.js",
     types: "./dist/index.d.ts",
     exports: pkg.publishConfig.exports,
-    files: ["dist", "README.md", "public-api.md"],
+    files: ["dist", "README.md", "public-api.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
     sideEffects: ["**/*.css"],
     publishConfig: { access: "public" },
     dependencies,

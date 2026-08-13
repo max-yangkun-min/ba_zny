@@ -996,27 +996,10 @@ def test_app_dev_port_acquire_rejects_daemon_runtime(
     assert exc_info.value.status_code == 409
 
 
-def test_shared_non_app_dev_session_cannot_proxy_owner_port(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = SimpleNamespace(
-        id="session-1",
-        user_id="user-1",
-        shared=True,
-        solution_id="general_chat",
+def test_session_preview_content_proxy_route_is_removed() -> None:
+    assert not any(
+        "/preview-proxy/" in route.path for route in sessions_routes.router.routes
     )
-    monkeypatch.setattr(sessions_routes, "get_engine", lambda: _FakeEngine(session))
-
-    with pytest.raises(HTTPException) as exc_info:
-        sessions_routes._proxy_session_preview(
-            "session-1",
-            21000,
-            "",
-            None,
-            "user-2",
-        )
-
-    assert exc_info.value.status_code == 403
 
 
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:

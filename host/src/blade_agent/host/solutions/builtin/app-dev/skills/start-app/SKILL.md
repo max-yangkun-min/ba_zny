@@ -119,6 +119,22 @@ git commit -m "init"
 尽早启动并用 `blade ui` 展示真实页面，让可见成果和执行反馈成为下一步判断的上下文，而不是
 只报告文件或地址。
 
+React + Vite 应用在开始展示前接入平台的组件选择包，让用户能直接在预览中点选要修改的组件。
+断网环境从当前 Blade 服务安装，不访问公网：
+
+```bash
+mkdir -p .blade-packages
+curl -fsS "$BLADE_API_URL/sdk/npm/app-preview.tgz" -o .blade-packages/app-preview.tgz
+npm install ./.blade-packages/app-preview.tgz
+```
+
+然后在 `vite.config.ts` 的 plugins 中加入
+`bladeAppPreview()`（从 `@blade-hq/app-preview/vite` 导入）。如果 Vite `root` 是 Workspace 的
+子目录，传 `workspaceRoot: ".."` 等相对路径指回 Workspace 根。不要为此代理页面请求、包装
+启动命令或改写应用资源路径；接入失败只影响组件选择，不应阻止页面直连预览。非 React/Vite
+应用保持原有实现，不要为了接包更换技术栈。保留这个本地 tgz，使后续断网构建不会重新访问
+Blade 服务或公网。
+
 当角色提示词列出了平台沙盒端口时，第一次启动一个新服务前先执行 `blade port acquire`
 拿一个端口；重启已有服务直接用它原来的端口，快照里写明了每个端口上跑过什么，不用再申请。
 端口稳定属于这个应用，按你自己的习惯把它交给应用即可。某个服务不再需要时，停掉它并执行

@@ -27,12 +27,15 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/apps/web/package.json apps/web/package.json
 COPY web/packages/agent-client/package.json packages/agent-client/package.json
 COPY web/packages/agent-react/package.json packages/agent-react/package.json
+COPY web/packages/app-preview/package.json packages/app-preview/package.json
 COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
 # 手机壳工程不参与镜像构建，但 --frozen-lockfile 要求 workspace 内每个包的
 # manifest 都在场，否则 lockfile 对不上。原生工程目录由 .dockerignore 排除。
 COPY web/apps/mobile/package.json apps/mobile/package.json
 COPY web/e2e-sdk/package.json e2e-sdk/package.json
 COPY web/scripts/install-git-hooks.cjs scripts/install-git-hooks.cjs
+COPY scripts/prepare-sdk-publish.mjs /app/scripts/prepare-sdk-publish.mjs
+COPY scripts/build-sdk-static-packages.mjs /app/scripts/build-sdk-static-packages.mjs
 
 RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile
@@ -42,6 +45,9 @@ COPY web ./
 RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/store,sharing=locked \
     pnpm --filter @blade-hq/agent-client build && \
     pnpm --filter @blade-hq/agent-react build && \
+    pnpm --filter @blade-hq/app-preview build && \
+    PACKAGE_VERSION="$(node -p "require('./packages/app-preview/package.json').version")" \
+      node ../scripts/build-sdk-static-packages.mjs && \
     pnpm build
 
 

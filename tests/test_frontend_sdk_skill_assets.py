@@ -54,14 +54,15 @@ def test_docker_context_keeps_sdk_api_references() -> None:
     assert "!web/packages/agent-react/public-api.md" in dockerignore
 
 
-def test_all_release_stages_build_offline_sdk_packages() -> None:
+def test_standard_image_and_release_build_offline_sdk_packages() -> None:
     development_dockerfile = (REPO_ROOT / "cicd" / "Dockerfile").read_text(
         encoding="utf-8"
     )
     release_workflow = (
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
     ).read_text(encoding="utf-8")
-    assert "build-sdk-static-packages.mjs" not in development_dockerfile
+    assert "COPY scripts/build-sdk-static-packages.mjs" in development_dockerfile
+    assert "node ../scripts/build-sdk-static-packages.mjs" in development_dockerfile
     assert "BLADE_SDK_VERSION: ${{ needs.prepare.outputs.package_version }}" in release_workflow
     assert "PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}" in release_workflow
 

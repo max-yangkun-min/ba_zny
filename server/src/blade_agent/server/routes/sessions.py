@@ -68,7 +68,6 @@ from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
-    get_current_user_id_with_query_token,
     get_agent_board_store,
     get_agent_board_store_optional,
     get_background_sessions,
@@ -89,10 +88,7 @@ from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
 )
-from blade_agent.server.routes._session_preview_proxy import (
-    preview_requires_proxy,
-    session_preview_proxy_response,
-)
+from blade_agent.server.routes._session_preview_probe import preview_requires_proxy
 from blade_agent.server.routes.sessions_helpers import (
     _fallback_history_token_breakdown,
     _get_owned_session,
@@ -2242,45 +2238,3 @@ def probe_session_url(
     except Exception:
         reachable = False
     return {"reachable": reachable, "requires_proxy": requires_proxy}
-
-
-def _proxy_session_preview(
-    session_id: str,
-    host_port: int,
-    proxy_path: str,
-    request: Request,
-    user_id: str,
-):
-    engine = get_engine()
-    session = _get_readable_session(engine, session_id, user_id)
-    if session.solution_id != "app-dev" and session.user_id != user_id:
-        raise HTTPException(403, "只有会话属主可以预览这个访问地址")
-    if host_port not in _allowed_preview_ports(session_id, session):
-        raise HTTPException(403, "只能预览当前会话的访问地址")
-    return session_preview_proxy_response(host_port, proxy_path, request)
-
-
-@router.get("/{session_id}/preview-proxy/{host_port}/{proxy_path:path}")
-def proxy_session_preview(
-    session_id: str,
-    host_port: int,
-    proxy_path: str,
-    request: Request,
-    user_id: str = Depends(get_current_user_id_with_query_token),
-):
-    """Serve a mapped preview app through Blade and inject selection support."""
-    return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
-
-
-@router.head(
-    "/{session_id}/preview-proxy/{host_port}/{proxy_path:path}", include_in_schema=False
-)
-def head_proxy_session_preview(
-    session_id: str,
-    host_port: int,
-    proxy_path: str,
-    request: Request,
-    user_id: str = Depends(get_current_user_id_with_query_token),
-):
-    """Check a mapped preview app through Blade without adding a second OpenAPI operation."""
-    return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
