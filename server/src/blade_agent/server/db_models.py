@@ -91,6 +91,12 @@ class UserProfile(Base):
     primary_goal = sa.Column(sa.Text, nullable=True)
     coding_experience = sa.Column(sa.Text, nullable=True)
     result_preference = sa.Column(sa.Text, nullable=True)
+    response_effort = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=5,
+        server_default=sa.text("5"),
+    )
     onboarding_handled = sa.Column(
         sa.Boolean,
         nullable=False,

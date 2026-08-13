@@ -1,7 +1,7 @@
 import { userProfileApi, type UserProfile } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, RefreshCw } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import {
   createUserProfileFormValue,
   serializeUserProfileForm,
@@ -40,7 +40,14 @@ export function UserProfileGate({ userId, children }: { userId: string; children
     return children
   }
 
-  return <UserProfileOnboarding userId={userId} profile={profileQuery.data} />
+  return (
+    <>
+      <div inert aria-hidden="true">
+        {children}
+      </div>
+      <UserProfileOnboarding userId={userId} profile={profileQuery.data} />
+    </>
+  )
 }
 
 function ProfileLoadFailureNotice({
@@ -94,17 +101,26 @@ function UserProfileOnboarding({ userId, profile }: { userId: string; profile: U
 
   const submitting = saveMutation.isPending || skipMutation.isPending
 
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [])
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] p-2 text-[hsl(var(--foreground))] sm:p-6">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto overscroll-contain bg-black/40 p-2 text-[hsl(var(--foreground))] sm:p-4">
       <form
-        className="flex max-h-[calc(100vh-1rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl sm:max-h-[calc(100vh-3rem)]"
+        aria-label="完善我的资料"
+        className="flex h-[min(620px,calc(100dvh-1rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl sm:h-[min(620px,calc(100dvh-2rem))]"
         onSubmit={(event) => {
           event.preventDefault()
           setError(null)
           saveMutation.mutate()
         }}
       >
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 sm:py-7">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 [scrollbar-gutter:stable] sm:px-8 sm:py-6">
           <UserProfileForm value={formValue} onChange={setFormValue} disabled={submitting} />
           {error ? (
             <p
@@ -137,6 +153,6 @@ function UserProfileOnboarding({ userId, profile }: { userId: string; profile: U
           </button>
         </div>
       </form>
-    </main>
+    </div>
   )
 }

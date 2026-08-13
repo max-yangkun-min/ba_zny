@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -172,10 +172,11 @@ class OAuthProvisionResult:
 
 @dataclass(frozen=True)
 class UserProfileRecord:
-    work_identity: str | None = None
-    primary_goal: str | None = None
+    work_identity: list[str] = field(default_factory=list)
+    primary_goal: list[str] = field(default_factory=list)
     coding_experience: str | None = None
     result_preference: str | None = None
+    response_effort: int = 5
     onboarding_handled: bool = False
     updated_at: datetime | None = None
 
@@ -216,6 +217,7 @@ class UserDB:
                 ("users", "org_id", "TEXT"),
                 ("user_api_keys", "plaintext", "TEXT"),
                 ("user_api_keys", "managed", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("user_profiles", "response_effort", "INTEGER NOT NULL DEFAULT 5"),
             ):
                 try:
                     conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -377,6 +379,40 @@ class UserDB:
     # Preferences / env buckets
     # ------------------------------------------------------------------
 
+    _PROFILE_CHOICES_PREFIX = "multi:v1:"
+
+    @classmethod
+    def _decode_profile_choices(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        raw = str(value).strip()
+        if not raw:
+            return []
+        if not raw.startswith(cls._PROFILE_CHOICES_PREFIX):
+            # Profiles saved before multi-select stored one untagged plain-text choice.
+            return [raw]
+        try:
+            parsed = json.loads(raw.removeprefix(cls._PROFILE_CHOICES_PREFIX))
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        normalized: list[str] = []
+        for item in parsed:
+            if not isinstance(item, str):
+                continue
+            cleaned = item.strip()
+            if cleaned and cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized
+
+    @classmethod
+    def _encode_profile_choices(cls, values: list[str]) -> str | None:
+        if not values:
+            return None
+        payload = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+        return f"{cls._PROFILE_CHOICES_PREFIX}{payload}"
+
     def get_user_profile(self, user_id: str) -> UserProfileRecord:
         with self._session() as s:
             row = s.execute(
@@ -385,6 +421,7 @@ class UserDB:
                     UserProfile.primary_goal,
                     UserProfile.coding_experience,
                     UserProfile.result_preference,
+                    UserProfile.response_effort,
                     UserProfile.onboarding_handled,
                     UserProfile.updated_at,
                 ).where(UserProfile.user_id == user_id)
@@ -392,12 +429,13 @@ class UserDB:
             if row is None:
                 return UserProfileRecord()
             return UserProfileRecord(
-                work_identity=None if row[0] is None else str(row[0]),
-                primary_goal=None if row[1] is None else str(row[1]),
+                work_identity=self._decode_profile_choices(row[0]),
+                primary_goal=self._decode_profile_choices(row[1]),
                 coding_experience=None if row[2] is None else str(row[2]),
                 result_preference=None if row[3] is None else str(row[3]),
-                onboarding_handled=bool(row[4]),
-                updated_at=row[5] if isinstance(row[5], datetime) else None,
+                response_effort=int(row[4]) if row[4] is not None else 5,
+                onboarding_handled=bool(row[5]),
+                updated_at=row[6] if isinstance(row[6], datetime) else None,
             )
 
     @staticmethod
@@ -449,16 +487,18 @@ class UserDB:
         self,
         user_id: str,
         *,
-        work_identity: str | None = None,
-        primary_goal: str | None = None,
+        work_identity: list[str] | None = None,
+        primary_goal: list[str] | None = None,
         coding_experience: str | None = None,
         result_preference: str | None = None,
+        response_effort: int = 5,
     ) -> UserProfileRecord:
         values = {
-            "work_identity": work_identity,
-            "primary_goal": primary_goal,
+            "work_identity": self._encode_profile_choices(work_identity or []),
+            "primary_goal": self._encode_profile_choices(primary_goal or []),
             "coding_experience": coding_experience,
             "result_preference": result_preference,
+            "response_effort": response_effort,
             "onboarding_handled": True,
             "updated_at": datetime.now(timezone.utc),
         }
@@ -493,6 +533,7 @@ class UserDB:
                 "primary_goal": None,
                 "coding_experience": None,
                 "result_preference": None,
+                "response_effort": 5,
                 "updated_at": now,
             }
             self._upsert_user_profile(

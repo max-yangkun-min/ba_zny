@@ -95,12 +95,12 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
   }
 
   const busy = saveMutation.isPending || clearMutation.isPending
-  const hasProfile = [
-    profileQuery.data.work_identity,
-    profileQuery.data.primary_goal,
-    profileQuery.data.coding_experience,
-    profileQuery.data.result_preference,
-  ].some(Boolean)
+  const hasProfile =
+    profileQuery.data.work_identity.length > 0 ||
+    profileQuery.data.primary_goal.length > 0 ||
+    Boolean(profileQuery.data.coding_experience) ||
+    Boolean(profileQuery.data.result_preference) ||
+    profileQuery.data.response_effort !== 5
 
   return (
     <>
@@ -228,7 +228,7 @@ function ProfileClearConfirmDialog({
           id="clear-profile-description"
           className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]"
         >
-          工作类型、主要工作、代码经验和结果偏好都会被清空。首次引导状态不会重置，确定清除吗？
+          工作类型、主要工作、代码经验和结果偏好会被清空，回答速度与质量会恢复为 5。首次引导状态不会重置，确定清除吗？
         </p>
         <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
           <button

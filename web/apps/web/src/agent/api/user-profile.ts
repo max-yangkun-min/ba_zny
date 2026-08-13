@@ -1,10 +1,11 @@
 import { apiFetch } from "./client"
 
 export interface UserProfile {
-  work_identity: string | null
-  primary_goal: string | null
+  work_identity: string[]
+  primary_goal: string[]
   coding_experience: string | null
   result_preference: string | null
+  response_effort: number
   onboarding_handled: boolean
   updated_at: string | null
 }
@@ -12,7 +13,11 @@ export interface UserProfile {
 export type SaveUserProfile = Partial<
   Pick<
     UserProfile,
-    "work_identity" | "primary_goal" | "coding_experience" | "result_preference"
+    | "work_identity"
+    | "primary_goal"
+    | "coding_experience"
+    | "result_preference"
+    | "response_effort"
   >
 >
 

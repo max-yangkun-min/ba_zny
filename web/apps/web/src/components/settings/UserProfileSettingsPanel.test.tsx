@@ -17,10 +17,11 @@ vi.mock("@/agent", () => ({ userProfileApi: profileApi }))
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 
 const existingProfile = {
-  work_identity: "供应链",
-  primary_goal: "分析和整理信息",
+  work_identity: ["供应链", "市场 / 运营"],
+  primary_goal: ["分析和整理信息"],
   coding_experience: "我偶尔会写",
   result_preference: "两者都看",
+  response_effort: 8,
   onboarding_handled: true,
   updated_at: "2026-08-12T10:00:00Z",
 }
@@ -111,7 +112,7 @@ describe("设置中的我的资料", () => {
     await act(async () => {
       queryClient.setQueryData(["user-profile", "user-a"], {
         ...existingProfile,
-        work_identity: "另一标签页的值",
+        work_identity: ["另一标签页的值"],
       })
       await Promise.resolve()
     })
@@ -136,10 +137,11 @@ describe("设置中的我的资料", () => {
     await waitForText("资料已保存")
 
     expect(profileApi.saveUserProfile).toHaveBeenCalledWith({
-      work_identity: "战略顾问",
-      primary_goal: "分析和整理信息",
+      work_identity: ["市场 / 运营", "战略顾问"],
+      primary_goal: ["分析和整理信息"],
       coding_experience: "我偶尔会写",
       result_preference: "两者都看",
+      response_effort: 8,
     })
     expect(container.textContent).toContain("资料已保存")
   })
@@ -152,6 +154,7 @@ describe("设置中的我的资料", () => {
     const input = container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
     setInput(input as HTMLInputElement, "尚未保存的修改")
     clickButton("清除全部资料")
+    expect(container.textContent).toContain("回答速度与质量会恢复为 5")
     expect(container.textContent).toContain("首次引导状态不会重置")
     clickButton("确认清除")
     await waitForText("资料清除失败")
@@ -166,10 +169,11 @@ describe("设置中的我的资料", () => {
   it("确认清除后清空四项资料，但继续显示引导已处理", async () => {
     profileApi.getUserProfile.mockResolvedValue(existingProfile)
     profileApi.clearUserProfile.mockResolvedValue({
-      work_identity: null,
-      primary_goal: null,
+      work_identity: [],
+      primary_goal: [],
       coding_experience: null,
       result_preference: null,
+      response_effort: 5,
       onboarding_handled: true,
       updated_at: "2026-08-12T12:00:00Z",
     })

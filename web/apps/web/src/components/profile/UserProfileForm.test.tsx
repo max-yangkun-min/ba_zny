@@ -5,7 +5,6 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   createUserProfileFormValue,
-  OTHER_PROFILE_CHOICE,
   serializeUserProfileForm,
   UserProfileForm,
   type UserProfileFormValue,
@@ -55,52 +54,75 @@ afterEach(() => {
 })
 
 describe("共享用户资料表单", () => {
-  it("空表单可以直接序列化为四个空字段", () => {
+  it("空表单使用平衡档，并可以直接序列化", () => {
     expect(serializeUserProfileForm(createUserProfileFormValue())).toEqual({
-      work_identity: null,
-      primary_goal: null,
+      work_identity: [],
+      primary_goal: [],
       coding_experience: null,
       result_preference: null,
+      response_effort: 5,
     })
   })
 
-  it("选择其他后才展开补充输入，并按中文原文保存", () => {
+  it("工作和任务支持多选，并允许各保留一个自定义补充", () => {
     renderForm()
 
-    expect(container.querySelector('[aria-label="请补充你的工作类型"]')).toBeNull()
+    clickLabel("市场 / 运营")
+    clickLabel("研发 / 工程")
     clickLabel("其他，我来补充", 0)
-
     const customInput = container.querySelector<HTMLInputElement>(
       '[aria-label="请补充你的工作类型"]',
     )
-    expect(customInput).not.toBeNull()
     setInput(customInput as HTMLInputElement, "  咨询顾问  ")
+    clickLabel("分析和整理信息")
     clickLabel("写文档、方案或汇报材料")
     clickLabel("我不写代码")
     clickLabel("最终实现效果和使用方法")
 
-    expect(currentValue.work_identity_choice).toBe(OTHER_PROFILE_CHOICE)
     expect(serializeUserProfileForm(currentValue)).toEqual({
-      work_identity: "咨询顾问",
-      primary_goal: "写文档、方案或汇报材料",
+      work_identity: ["市场 / 运营", "研发 / 工程", "咨询顾问"],
+      primary_goal: ["分析和整理信息", "写文档、方案或汇报材料"],
       coding_experience: "我不写代码",
       result_preference: "最终实现效果和使用方法",
+      response_effort: 5,
     })
   })
 
-  it("已有的自定义中文值回显为其他输入", () => {
+  it("已有单项资料按多选中的一个选项回显", () => {
     renderForm(
       createUserProfileFormValue({
-        work_identity: "供应链",
-        primary_goal: null,
+        work_identity: ["供应链"],
+        primary_goal: ["分析和整理信息"],
         coding_experience: null,
         result_preference: null,
+        response_effort: 9,
       }),
     )
 
-    const customInput = container.querySelector<HTMLInputElement>(
-      '[aria-label="请补充你的工作类型"]',
+    expect(
+      container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
+    ).toBe("供应链")
+    expect(
+      Array.from(container.querySelectorAll("label")).find(
+        (label) => label.textContent?.trim() === "分析和整理信息",
+      )?.querySelector("input")?.checked,
+    ).toBe(true)
+    expect(
+      container.querySelector<HTMLInputElement>('[aria-label="回答速度与质量偏好"]')?.value,
+    ).toBe("9")
+  })
+
+  it("拖动回答偏好后按 0 到 10 的整数保存", () => {
+    renderForm()
+
+    const slider = container.querySelector<HTMLInputElement>(
+      '[aria-label="回答速度与质量偏好"]',
     )
-    expect(customInput?.value).toBe("供应链")
+    expect(slider?.value).toBe("5")
+    setInput(slider as HTMLInputElement, "10")
+
+    expect(currentValue.response_effort).toBe(10)
+    expect(serializeUserProfileForm(currentValue).response_effort).toBe(10)
+    expect(container.textContent).toContain("显著延长等待时间")
   })
 })

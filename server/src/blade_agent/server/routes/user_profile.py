@@ -16,19 +16,17 @@ from blade_agent.server.auth import AuthenticatedUser, UserDB, UserProfileRecord
 router = APIRouter(prefix="/api/users/me/profile", tags=["user-profile"])
 
 PROFILE_FIELD_MAX_LENGTH = 200
-_PROFILE_FIELDS = (
-    "work_identity",
-    "primary_goal",
-    "coding_experience",
-    "result_preference",
-)
+PROFILE_CHOICE_MAX_ITEMS = 20
+_TEXT_PROFILE_FIELDS = ("coding_experience", "result_preference")
+_MULTI_PROFILE_FIELDS = ("work_identity", "primary_goal")
 
 
 class UserProfileResponse(BaseModel):
-    work_identity: str | None = None
-    primary_goal: str | None = None
+    work_identity: list[str] = Field(default_factory=list)
+    primary_goal: list[str] = Field(default_factory=list)
     coding_experience: str | None = None
     result_preference: str | None = None
+    response_effort: int = 5
     onboarding_handled: bool = False
     updated_at: datetime | None = None
 
@@ -36,18 +34,22 @@ class UserProfileResponse(BaseModel):
 class SaveUserProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    work_identity: str | None = Field(default=None, max_length=PROFILE_FIELD_MAX_LENGTH)
-    primary_goal: str | None = Field(default=None, max_length=PROFILE_FIELD_MAX_LENGTH)
+    work_identity: list[str] = Field(
+        default_factory=list, max_length=PROFILE_CHOICE_MAX_ITEMS
+    )
+    primary_goal: list[str] = Field(
+        default_factory=list, max_length=PROFILE_CHOICE_MAX_ITEMS
+    )
     coding_experience: str | None = Field(
         default=None, max_length=PROFILE_FIELD_MAX_LENGTH
     )
     result_preference: str | None = Field(
         default=None, max_length=PROFILE_FIELD_MAX_LENGTH
     )
+    response_effort: int = Field(default=5, ge=0, le=10)
 
-    @field_validator(*_PROFILE_FIELDS, mode="before")
     @classmethod
-    def normalize_profile_text(cls, value: object) -> object:
+    def _normalize_profile_text(cls, value: object) -> object:
         if not isinstance(value, str):
             return value
         normalized = value.strip()
@@ -59,6 +61,31 @@ class SaveUserProfileRequest(BaseModel):
                 "profile fields must not contain control or formatting characters"
             )
         return normalized or None
+
+    @field_validator(*_TEXT_PROFILE_FIELDS, mode="before")
+    @classmethod
+    def normalize_profile_text(cls, value: object) -> object:
+        return cls._normalize_profile_text(value)
+
+    @field_validator(*_MULTI_PROFILE_FIELDS, mode="before")
+    @classmethod
+    def normalize_profile_choices(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        if len(value) > PROFILE_CHOICE_MAX_ITEMS:
+            raise ValueError("too many profile choices")
+        normalized: list[str] = []
+        for item in value:
+            cleaned = cls._normalize_profile_text(item)
+            if cleaned is None:
+                continue
+            if not isinstance(cleaned, str):
+                return value
+            if len(cleaned) > PROFILE_FIELD_MAX_LENGTH:
+                raise ValueError("profile choice is too long")
+            if cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized
 
 
 def _serialize_updated_at(value: datetime | None) -> datetime | None:
@@ -78,6 +105,7 @@ def _as_response(record: UserProfileRecord) -> UserProfileResponse:
         primary_goal=record.primary_goal,
         coding_experience=record.coding_experience,
         result_preference=record.result_preference,
+        response_effort=record.response_effort,
         onboarding_handled=record.onboarding_handled,
         updated_at=_serialize_updated_at(record.updated_at),
     )

@@ -17,10 +17,11 @@ vi.mock("@/agent", () => ({ userProfileApi: profileApi }))
 import { UserProfileGate } from "./UserProfileOnboarding"
 
 const emptyProfile = {
-  work_identity: null,
-  primary_goal: null,
+  work_identity: [],
+  primary_goal: [],
   coding_experience: null,
   result_preference: null,
+  response_effort: 5,
   onboarding_handled: false,
   updated_at: null,
 }
@@ -85,6 +86,24 @@ afterEach(() => {
 })
 
 describe("首次认证后的资料引导", () => {
+  it("在主界面上方显示定高弹窗，并锁定背景滚动", async () => {
+    profileApi.getUserProfile.mockResolvedValue(emptyProfile)
+
+    await renderGate()
+
+    expect(container.textContent).toContain("普通 Web 主应用")
+    const background = Array.from(container.querySelectorAll<HTMLElement>("div")).find(
+      (element) => element.textContent === "普通 Web 主应用",
+    )
+    expect(background?.hasAttribute("inert")).toBe(true)
+    expect(background?.getAttribute("aria-hidden")).toBe("true")
+    const dialog = container.querySelector<HTMLElement>('form[aria-label="完善我的资料"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.className).toContain("h-[min(620px,calc(100dvh-1rem))]")
+    expect(dialog?.querySelector(".overflow-y-auto")).not.toBeNull()
+    expect(document.body.style.overflow).toBe("hidden")
+  })
+
   it("资料查询失败时进入普通 Web，并提供重试入口", async () => {
     profileApi.getUserProfile.mockRejectedValue(new Error("network down"))
 
@@ -108,10 +127,11 @@ describe("首次认证后的资料引导", () => {
     await waitForText("普通 Web 主应用")
 
     expect(profileApi.saveUserProfile).toHaveBeenCalledWith({
-      work_identity: null,
-      primary_goal: null,
+      work_identity: [],
+      primary_goal: [],
       coding_experience: null,
       result_preference: null,
+      response_effort: 5,
     })
     expect(container.textContent).toContain("普通 Web 主应用")
   })
