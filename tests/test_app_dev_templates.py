@@ -46,9 +46,11 @@ def test_list_hub_templates_normalizes_blade_hub_templates_field(
     monkeypatch.setattr(
         templates,
         "_hub_get_json",
-        lambda path, params: {
+        lambda path, params, headers=None: {
             "templates": [
                 {
+                    "id": "featured/demo",
+                    "owner": "featured",
                     "slug": "demo",
                     "title": "演示模板",
                     "summary": "快速开始",
@@ -75,7 +77,9 @@ def test_get_hub_template_accepts_plain_string_lists(
     monkeypatch.setattr(
         templates,
         "_hub_get_json",
-        lambda path, params=None: {
+        lambda path, params=None, headers=None: {
+            "id": "featured/coa",
+            "owner": "featured",
             "slug": "coa",
             "title": "COA 翼级简报系统",
             "category": {"id": "agent", "label": "含智能体"},
@@ -85,7 +89,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         },
     )
 
-    detail = templates.get_hub_template("coa")
+    detail = templates.get_hub_template("featured/coa")
 
     assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
     assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
@@ -98,7 +102,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
 ) -> None:
     observed: list[tuple[int, int]] = []
 
-    def fake_list(offset: int, limit: int):
+    def fake_list(offset: int, limit: int, headers=None):
         observed.append((offset, limit))
         return templates.SoftwareFactoryTemplateListResponse(
             items=[],
@@ -108,7 +112,11 @@ def test_app_dev_template_routes_proxy_list_and_download(
         )
 
     monkeypatch.setattr(app_dev_templates, "list_hub_templates", fake_list)
-    monkeypatch.setattr(app_dev_templates, "download_hub_template", lambda slug: b"zip")
+    monkeypatch.setattr(
+        app_dev_templates,
+        "download_hub_template",
+        lambda template_id, headers=None: b"zip",
+    )
     client = _make_client(tmp_path)
 
     list_response = client.get(
@@ -119,7 +127,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
     assert observed == [(0, 100)]
 
     download_response = client.get(
-        "/api/app-dev/templates/demo/download",
+        "/api/app-dev/templates/featured/demo/download",
         headers=_auth(),
     )
     assert download_response.status_code == 200
@@ -152,7 +160,7 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: client)
 
     with pytest.raises(HTTPException) as exc_info:
-        templates.download_hub_template("demo")
+        templates.download_hub_template("featured/demo")
 
     assert exc_info.value.status_code == 413
     assert stream.read_count == 2

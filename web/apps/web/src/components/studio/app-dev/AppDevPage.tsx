@@ -485,7 +485,7 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
     ...tags.slice(0, 3),
   ].filter(Boolean)
   return {
-    id: template.slug,
+    id: template.id,
     badge: template.badge?.text || firstTextChar(template.title),
     title: template.title,
     catLabel: template.category.label,
@@ -498,10 +498,15 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
     descLead: tagline,
     descBody: tagline,
     included: included.length > 0 ? Array.from(new Set(included)) : ["模板代码", "项目说明", "初始化资料"],
-    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.slug, template.cover) : undefined,
+    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.id, template.cover) : undefined,
     difficulty: template.meta.difficulty,
     estimatedMinutes: template.meta.estimated_minutes,
   }
+}
+
+/** `owner/slug` 逐段 encode——整体 encode 会把斜杠变成 %2F，路由和后端都认不出。 */
+function encodeTemplatePath(id: string): string {
+  return id.split("/").map(encodeURIComponent).join("/")
 }
 
 const DIFFICULTY_LABELS: Record<string, string> = {
@@ -644,13 +649,15 @@ export function AppDevPage() {
   const entryTrackedRef = useRef(false)
   const [isProjectListRoute] = useRoute("/projects/list")
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
-  const [, templateDetailParams] = useRoute("/projects/templates/:templateId")
+  const [, templateDetailParams] = useRoute("/projects/templates/:owner/:slug")
   const queryClient = useQueryClient()
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
   const [selectedTemplateId, setSelectedTemplateId] = useState("")
-  const detailTemplateId = templateDetailParams?.templateId ?? null
+  const detailTemplateId = templateDetailParams
+    ? `${templateDetailParams.owner}/${templateDetailParams.slug}`
+    : null
   const factoryActiveSection: "home" | "projects" | "templates" = isProjectListRoute
     ? "projects"
     : isTemplateCenterRoute || detailTemplateId
@@ -1103,14 +1110,15 @@ export function AppDevPage() {
       originalRequirement: string
     }) => {
       const response = await apiFetchResponse(
-        `/api/app-dev/templates/${encodeURIComponent(template.id)}/download`,
+        `/api/app-dev/templates/${encodeTemplatePath(template.id)}/download`,
       )
       if (!response.ok) {
         const body = await response.json().catch(() => ({ detail: "模板下载失败" }))
         throw new Error(body.detail ?? "模板下载失败")
       }
       const blob = await response.blob()
-      const file = new File([blob], `${template.id}.zip`, { type: "application/zip" })
+      const zipName = template.id.split("/").pop() || "template"
+      const file = new File([blob], `${zipName}.zip`, { type: "application/zip" })
       return createAppDevProject(
         {
           description: template.tagline,
@@ -1353,7 +1361,7 @@ export function AppDevPage() {
               onOpenProjects={openProjectsPage}
               onSelectTemplate={setSelectedTemplateId}
               onOpenTemplateDetail={(template) => {
-                navigate(`/projects/templates/${encodeURIComponent(template.id)}`)
+                navigate(`/projects/templates/${encodeTemplatePath(template.id)}`)
               }}
               draftRequirement={projectRequirement}
               onDraftRequirementChange={setProjectRequirement}

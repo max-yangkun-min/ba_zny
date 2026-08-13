@@ -67,6 +67,9 @@ export interface AppDevTemplateOutput {
 }
 
 export interface AppDevTemplateSummary {
+  /** BH 侧的模板 id，形如 `<owner>/<slug>`。所有按 id 取的接口都收它。 */
+  id: string
+  owner: string
   slug: string
   title: string
   summary: string
@@ -95,6 +98,14 @@ export interface AppDevTemplateListResponse {
   limit: number
 }
 
+/** 逐段 encode，斜杠保留——模板 id 是 `owner/slug` 两段，不能整体 encode。 */
+function encodePath(value: string): string {
+  return value
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/")
+}
+
 export class AppDevTemplatesResource {
   constructor(private client: BladeClient) {}
 
@@ -106,17 +117,13 @@ export class AppDevTemplatesResource {
     return this.client.json("GET", `/api/app-dev/templates${suffix}`)
   }
 
-  get(slug: string): Promise<AppDevTemplateDetail> {
-    return this.client.json("GET", `/api/app-dev/templates/${encodeURIComponent(slug)}`)
+  get(id: string): Promise<AppDevTemplateDetail> {
+    return this.client.json("GET", `/api/app-dev/templates/${encodePath(id)}`)
   }
 
-  getMediaUrl(slug: string, path: string): string {
-    const encodedPath = path
-      .split("/")
-      .map((part) => encodeURIComponent(part))
-      .join("/")
+  getMediaUrl(id: string, path: string): string {
     return this.client.buildAuthedUrl(
-      `/api/app-dev/templates/${encodeURIComponent(slug)}/media/${encodedPath}`,
+      `/api/app-dev/templates/${encodePath(id)}/media/${encodePath(path)}`,
     )
   }
 }

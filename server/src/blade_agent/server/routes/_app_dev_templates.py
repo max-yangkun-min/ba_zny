@@ -105,6 +105,9 @@ class SoftwareFactoryTemplateOutput(_LiftStr):
 
 
 class SoftwareFactoryTemplateSummary(BaseModel):
+    # BH 的模板 id 是 `<owner>/<slug>` 两段（owner = 预置 org / 个人空间 / 组织）。
+    id: str = ""
+    owner: str = ""
     slug: str
     title: str
     summary: str = ""
@@ -148,6 +151,11 @@ def _hub_api_url(path: str) -> str:
     return f"{_hub_base_url()}/api/software-factory{path}"
 
 
+def _quote_id(template_id: str) -> str:
+    """`owner/slug` → 逐段 quote 的 URL 片段（斜杠要保留，不能整体 quote）。"""
+    return "/".join(quote(part, safe="") for part in template_id.split("/") if part)
+
+
 def _raise_hub_error(exc: httpx.HTTPStatusError) -> None:
     status = exc.response.status_code
     if status == 404:
@@ -155,12 +163,16 @@ def _raise_hub_error(exc: httpx.HTTPStatusError) -> None:
     raise HTTPException(502, "模板中心暂时不可用，请稍后重试") from exc
 
 
-def _hub_get_json(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _hub_get_json(
+    path: str,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     try:
         with httpx.Client(
             timeout=HUB_TEMPLATE_TIMEOUT, follow_redirects=True
         ) as client:
-            response = client.get(_hub_api_url(path), params=params)
+            response = client.get(_hub_api_url(path), params=params, headers=headers)
             response.raise_for_status()
             payload = response.json()
     except httpx.HTTPStatusError as exc:
@@ -172,25 +184,37 @@ def _hub_get_json(path: str, params: dict[str, Any] | None = None) -> dict[str, 
     return payload
 
 
-def list_hub_templates(offset: int, limit: int) -> SoftwareFactoryTemplateListResponse:
-    payload = _hub_get_json("", {"offset": offset, "limit": limit})
+def list_hub_templates(
+    offset: int, limit: int, headers: dict[str, str] | None = None
+) -> SoftwareFactoryTemplateListResponse:
+    """列出**当前用户在 BH 可见**的模板。
+
+    headers 缺省（拿不到用户凭证）时 BH 按匿名处理，只会返回预置精选那一批。
+    """
+    payload = _hub_get_json("", {"offset": offset, "limit": limit}, headers)
     if "items" not in payload and "templates" in payload:
         payload = {**payload, "items": payload["templates"]}
     return SoftwareFactoryTemplateListResponse.model_validate(payload)
 
 
-def get_hub_template(slug: str) -> SoftwareFactoryTemplateDetail:
-    payload = _hub_get_json(f"/{quote(slug, safe='')}")
+def get_hub_template(
+    template_id: str, headers: dict[str, str] | None = None
+) -> SoftwareFactoryTemplateDetail:
+    payload = _hub_get_json(f"/{_quote_id(template_id)}", None, headers)
     return SoftwareFactoryTemplateDetail.model_validate(payload)
 
 
-def download_hub_template(slug: str) -> bytes:
+def download_hub_template(
+    template_id: str, headers: dict[str, str] | None = None
+) -> bytes:
     try:
         with httpx.Client(
             timeout=HUB_TEMPLATE_TIMEOUT, follow_redirects=True
         ) as client:
             with client.stream(
-                "GET", _hub_api_url(f"/{quote(slug, safe='')}/download")
+                "GET",
+                _hub_api_url(f"/{_quote_id(template_id)}/download"),
+                headers=headers,
             ) as response:
                 response.raise_for_status()
                 content_length = response.headers.get("content-length")
@@ -225,13 +249,14 @@ def _safe_zip_parts(raw_name: str) -> tuple[str, ...]:
 
 
 def fetch_hub_template_media(
-    slug: str,
+    template_id: str,
     media_path: str,
     range_header: str | None = None,
+    auth_headers: dict[str, str] | None = None,
 ) -> tuple[bytes, int, str | None, dict[str, str]]:
     parts = _safe_zip_parts(media_path)
     safe_media_path = "/".join(parts)
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = dict(auth_headers or {})
     if range_header:
         headers["Range"] = range_header
     try:
@@ -240,7 +265,8 @@ def fetch_hub_template_media(
         ) as client:
             response = client.get(
                 _hub_api_url(
-                    f"/{quote(slug, safe='')}/media/{quote(safe_media_path, safe='/')}"
+                    f"/{_quote_id(template_id)}"
+                    f"/media/{quote(safe_media_path, safe='/')}"
                 ),
                 headers=headers,
             )

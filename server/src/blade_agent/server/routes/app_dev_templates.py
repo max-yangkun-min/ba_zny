@@ -1,17 +1,25 @@
-"""App Dev template routes backed by Blade Hub."""
+"""App Dev template routes backed by Blade Hub.
+
+模板在 BH 侧的 id 是 ``<owner>/<slug>`` 两段，可见性由 BH 按调用者身份判定
+（预置精选 + 自己的 + 所在组织的 + 分享给我的）。所以这里的每次转发都要带上
+当前用户的凭证——不带就是匿名，BH 只会回预置那一批。
+"""
 
 from __future__ import annotations
 
 import asyncio
+from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from blade_agent.server.api_key_middleware import resolve_api_key_user
+from blade_agent.server.auth import AuthenticatedUser, User
 
 from ..deps import (
     get_api_key_store,
-    get_current_user_id,
-    get_current_user_id_with_query_token,
+    get_current_auth,
+    get_current_auth_with_query_token,
+    get_registry_pat_for_user_async,
     get_user_db,
 )
 from ._app_dev_templates import (
@@ -26,33 +34,59 @@ from ._app_dev_templates import (
 router = APIRouter(prefix="/api/app-dev/templates", tags=["app-dev"])
 
 
+async def _hub_headers(
+    user_id: str, bearer_token: str | None = None
+) -> dict[str, str] | None:
+    """BA→BH 的用户凭证：优先 blade-oauth 签发的 PAT，回退当前请求的 bearer。
+
+    与 build_registry_auth_headers 同义，只是走异步版本，别阻塞事件循环。
+    列表、详情、下载、素材四条代理路径必须都走这一个函数——媒体那条曾经只查 PAT、
+    没有 bearer 回退，结果 PAT 还没配发的用户看得到卡片却加载不出封面。
+
+    两者都拿不到就返回 None——调用方照常发请求，BH 按匿名处理（只回预置模板）。
+    """
+    token = (
+        await get_registry_pat_for_user_async(user_id, bearer_token=bearer_token)
+        or bearer_token
+    )
+    return {"Authorization": f"Bearer {token}"} if token else None
+
+
+async def _hub_headers_for(auth_user: AuthenticatedUser) -> dict[str, str] | None:
+    return await _hub_headers(auth_user.user_id, auth_user.token)
+
+
 @router.get("", response_model=SoftwareFactoryTemplateListResponse)
 async def list_app_dev_templates(
     offset: int = 0,
     limit: int = 100,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    del user_id
     safe_offset = max(offset, 0)
     safe_limit = min(max(limit, 1), 100)
-    return await asyncio.to_thread(list_hub_templates, safe_offset, safe_limit)
+    headers = await _hub_headers_for(auth_user)
+    return await asyncio.to_thread(list_hub_templates, safe_offset, safe_limit, headers)
 
 
-@router.get("/{slug}", response_model=SoftwareFactoryTemplateDetail)
+@router.get("/{owner}/{slug}", response_model=SoftwareFactoryTemplateDetail)
 async def get_app_dev_template(
+    owner: str,
     slug: str,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    del user_id
-    return await asyncio.to_thread(get_hub_template, slug)
+    headers = await _hub_headers_for(auth_user)
+    return await asyncio.to_thread(get_hub_template, f"{owner}/{slug}", headers)
 
 
-@router.get("/{slug}/media/{media_path:path}")
+@router.get("/{owner}/{slug}/media/{media_path:path}")
 async def get_app_dev_template_media(
+    owner: str,
     slug: str,
     media_path: str,
     request: Request,
 ):
+    # 素材由 <img>/<video> 直接引用，凭证只能走 query token：可能是 sk-blade-* API
+    # key，也可能是普通 JWT。两条路都要换出一份能让 BH 认人的 header。
     token = (request.query_params.get("token") or "").strip()
     if token.startswith("sk-blade-"):
         resolved = await resolve_api_key_user(
@@ -62,13 +96,21 @@ async def get_app_dev_template_media(
         )
         if resolved is None:
             raise HTTPException(401, "Unauthorized")
+        # resolve_api_key_user 的返回类型标成 object，与 extension_auth 一致地 cast 回 User
+        user = cast(User, resolved[0])
+        # API key 不是 BH 认得的 bearer，只能换成该用户的 PAT；换不到就只能匿名，
+        # 私有模板的素材会 404（BH 不接受 sk-blade-* 作身份）。
+        auth_headers = await _hub_headers(str(user.id))
     else:
-        await get_current_user_id_with_query_token(request)
+        auth_headers = await _hub_headers_for(
+            await get_current_auth_with_query_token(request)
+        )
     content, status_code, media_type, headers = await asyncio.to_thread(
         fetch_hub_template_media,
-        slug,
+        f"{owner}/{slug}",
         media_path,
         request.headers.get("range"),
+        auth_headers,
     )
     return Response(
         content=content,
@@ -78,13 +120,16 @@ async def get_app_dev_template_media(
     )
 
 
-@router.get("/{slug}/download")
+@router.get("/{owner}/{slug}/download")
 async def download_app_dev_template(
+    owner: str,
     slug: str,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    del user_id
-    zip_content = await asyncio.to_thread(download_hub_template, slug)
+    headers = await _hub_headers_for(auth_user)
+    zip_content = await asyncio.to_thread(
+        download_hub_template, f"{owner}/{slug}", headers
+    )
     safe_slug = slug.replace('"', "").replace("\r", "").replace("\n", "")
     return Response(
         content=zip_content,

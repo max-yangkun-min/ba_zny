@@ -1496,11 +1496,16 @@ export function FactoryWorkspaceSidebar({
                   <div className="px-3 pb-1 text-xs font-semibold text-[hsl(var(--muted-foreground))]">模板</div>
                   {searchTemplateResults.map((template) => (
                     <button
-                      key={template.slug}
+                      key={template.id}
                       type="button"
                       onClick={() => {
                         setSearchOpen(false)
-                        navigate(`/projects/templates/${encodeURIComponent(template.slug)}`)
+                        navigate(
+                          `/projects/templates/${template.id
+                            .split("/")
+                            .map(encodeURIComponent)
+                            .join("/")}`,
+                        )
                       }}
                       className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >
