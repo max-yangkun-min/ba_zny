@@ -16,6 +16,7 @@ import uuid
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -778,29 +779,45 @@ class PublishService:
         name = self._blade_os_deploy_name(session_id, app_name)
         archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
         analytics_app_id: str | None = None
+        analytics_ready = False
+        analytics_was_enabled = False
+        existing_analytics: Any | None = None
+        analytics_store: Any | None = None
         public_api_url = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
-        if public_api_url:
-            try:
-                from blade_agent.server.app_runtime import inject_analytics_into_archive
-                from blade_agent.server.deps import get_analytics_store
+        try:
+            from blade_agent.server.app_runtime import (
+                archive_has_analytics,
+                inject_analytics_into_archive,
+            )
+            from blade_agent.server.deps import get_analytics_store
 
-                analytics_app_id = get_analytics_store().ensure_app(
+            analytics_store = get_analytics_store()
+            existing_analytics = analytics_store.get_by_service_key(name, user_id)
+            analytics_was_enabled = bool(
+                existing_analytics is not None and existing_analytics.enabled is True
+            )
+            if public_api_url:
+                prepared_app_id = analytics_store.ensure_app(
                     service_key=name,
                     owner_id=user_id,
                     name=title or app_name,
                     app_name=app_name,
                     session_id=session_id,
-                    enabled=True,
+                    enabled=analytics_was_enabled,
                 )
                 archive = await asyncio.to_thread(
                     inject_analytics_into_archive,
                     archive,
                     endpoint=public_api_url,
-                    app_id=analytics_app_id,
+                    app_id=prepared_app_id,
                 )
-            except Exception:
-                analytics_app_id = None
-                logger.warning("failed to enable analytics for %s", name, exc_info=True)
+                analytics_app_id = prepared_app_id
+                analytics_ready = await asyncio.to_thread(archive_has_analytics, archive)
+        except Exception as exc:
+            analytics_app_id = None
+            analytics_ready = False
+            logger.warning("failed to prepare analytics for %s", name, exc_info=True)
+            raise PublishError("访问统计准备失败，未提交部署，请重试") from exc
         archive_rel_path = await self._persist_deploy_archive(source_dir, app_name, archive)
         result = await self._blade_os_client.upload_deployment(
             archive=archive,
@@ -813,11 +830,9 @@ class PublishService:
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
         data = result.data if isinstance(result.data, dict) else {}
-        if analytics_app_id:
-            try:
-                from blade_agent.server.deps import get_analytics_store
-
-                get_analytics_store().ensure_app(
+        try:
+            if analytics_app_id and analytics_store is not None:
+                analytics_store.ensure_app(
                     service_key=name,
                     owner_id=user_id,
                     deployment_id=str(data.get("id", "")) or None,
@@ -826,10 +841,23 @@ class PublishService:
                     session_id=session_id,
                     service_url=str(data.get("service_url") or "") or None,
                     status=str(data.get("status") or ""),
-                    enabled=True,
+                    enabled=analytics_ready,
                 )
-            except Exception:
-                logger.warning("failed to update analytics deployment for %s", name, exc_info=True)
+            elif not public_api_url and analytics_store is not None:
+                analytics_store.ensure_app(
+                    service_key=name,
+                    owner_id=user_id,
+                    deployment_id=str(data.get("id", "")) or None,
+                    name=title or app_name,
+                    app_name=app_name,
+                    session_id=session_id,
+                    service_url=str(data.get("service_url") or "") or None,
+                    status=str(data.get("status") or ""),
+                    enabled=False,
+                )
+        except Exception as exc:
+            logger.warning("failed to update analytics deployment for %s", name, exc_info=True)
+            raise PublishError("应用部署已提交，但访问统计状态更新失败，请重试发布") from exc
         return BladeOsDeployResult(
             id=str(data.get("id", "")),
             name=name,
@@ -873,7 +901,53 @@ class PublishService:
         self, *, session_id: str, user_id: str, app_name: str, action: str, username: str | None = None,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        deploy_name = self._blade_os_deploy_name(session_id, app_name)
+        lookup = await self._blade_os_client.find_deployment(deploy_name)
+        if not lookup.ok:
+            if action != "delete" or lookup.state != "not_found":
+                raise PublishError(
+                    f"查询 Blade OS 部署失败：{lookup.reason or lookup.state or '未知错误'}"
+                )
+            # A previous delete may have removed the remote service before the
+            # local analytics disable committed. Make confirmed not-found
+            # delete retries repair it without masking transient OS failures.
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                analytics_store = get_analytics_store()
+                snapshot = analytics_store.get_by_service_key(deploy_name, user_id)
+                if snapshot is None:
+                    return {"ok": True}
+                confirm = await self._blade_os_client.find_deployment(deploy_name)
+                if confirm.ok:
+                    raise PublishError("应用部署状态已变化，请刷新后重试")
+                if confirm.state != "not_found":
+                    raise PublishError(
+                        f"查询 Blade OS 部署失败：{confirm.reason or confirm.state or '未知错误'}"
+                    )
+                marked = analytics_store.mark_deleted_if_unchanged(
+                    service_key=deploy_name,
+                    owner_id=user_id,
+                    expected_updated_at=str(snapshot.updated_at),
+                )
+                if not marked:
+                    raise PublishError("应用部署状态已变化，请刷新后重试")
+            except PublishError:
+                raise
+            except Exception as exc:
+                raise PublishError("应用已拆除，但访问统计状态更新失败，请重试") from exc
+            return {"ok": True}
+        row = lookup.data if isinstance(lookup.data, dict) else {}
+        delete_snapshot: Any | None = None
+        if action == "delete":
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                delete_snapshot = get_analytics_store().get_by_service_key(
+                    deploy_name, user_id
+                )
+            except Exception as exc:
+                raise PublishError("访问统计状态读取失败，未执行拆除，请重试") from exc
         # stop/delete 会触发 blade-os 的市场安装门禁(有其他用户经市场安装时拦截,
         # spec 260723 v4.1)——之前这里不带 username,blade-os 那边把"没带真人身份
         # 的 service token 调用"当成 admin 级别直接放行,等于门禁对所有走软件工厂
@@ -894,7 +968,30 @@ class PublishService:
             result = await method(row["id"])
         if not result.ok:
             raise PublishError(f"{action} 失败：{result.reason}")
-        return result.data if isinstance(result.data, dict) else {"ok": True}
+        data = dict(result.data) if isinstance(result.data, dict) else {}
+        if action == "delete":
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                analytics_store = get_analytics_store()
+                if delete_snapshot is not None:
+                    marked = analytics_store.mark_deleted_if_unchanged(
+                        service_key=deploy_name,
+                        owner_id=user_id,
+                        expected_updated_at=str(delete_snapshot.updated_at),
+                    )
+                    if not marked:
+                        raise PublishError("应用部署状态已变化，请刷新后确认")
+            except Exception as exc:
+                logger.warning(
+                    "failed to disable analytics after deleting %s/%s",
+                    session_id,
+                    app_name,
+                    exc_info=True,
+                )
+                raise PublishError("应用已拆除，但访问统计状态更新失败，请重试") from exc
+            data["ok"] = True
+        return data or {"ok": True}
 
     async def change_blade_os_icon(
         self, *, session_id: str, user_id: str, app_name: str, icon_name: str, icon_background: str,
@@ -1041,7 +1138,24 @@ class PublishService:
         try:
             from blade_agent.server.deps import get_analytics_store
 
-            for analytics in get_analytics_store().list_owned_apps(user_id):
+            analytics_apps = get_analytics_store().list_owned_apps(user_id)
+            managed_by_name: dict[str, dict[str, Any]] = {}
+            managed_refresh_succeeded = False
+            if analytics_apps and self._blade_os_client.is_configured():
+                result = await self._blade_os_client.list_deployments()
+                if result.ok and isinstance(result.data, list):
+                    managed_refresh_succeeded = True
+                    managed_by_name = {
+                        str(row.get("name")): row
+                        for row in result.data
+                        if isinstance(row, dict) and row.get("name")
+                    }
+                elif not result.ok:
+                    logger.warning(
+                        "failed to refresh Blade OS deployments for app list: %s",
+                        result.reason,
+                    )
+            for analytics in analytics_apps:
                 session_id = analytics["session_id"]
                 app_name = analytics["app_name"]
                 if not session_id or not app_name:
@@ -1050,11 +1164,71 @@ class PublishService:
                     continue
                 key = (session_id, app_name)
                 item = by_identity.get(key)
+                managed = managed_by_name.get(str(analytics["service_key"]))
+                if managed is not None:
+                    try:
+                        get_analytics_store().update_deployment_state(
+                            service_key=str(analytics["service_key"]),
+                            owner_id=user_id,
+                            deployment_id=str(managed.get("id") or "") or None,
+                            service_url=str(managed.get("service_url") or "") or None,
+                            status=str(managed.get("status") or ""),
+                            expected_updated_at=str(analytics["updated_at"]),
+                        )
+                    except Exception:
+                        logger.debug(
+                            "failed to persist refreshed Blade OS state for %s",
+                            analytics["service_key"],
+                            exc_info=True,
+                        )
+                    managed_item = self._analytics_app_to_dict(
+                        analytics, managed, deployment_present=True
+                    )
+                    if item is None:
+                        by_identity[key] = managed_item
+                        items.append(managed_item)
+                    else:
+                        # A managed deployment supersedes a legacy record with
+                        # the same business identity, including lifecycle actions.
+                        item.clear()
+                        item.update(managed_item)
+                    continue
                 if item is None:
-                    item = self._analytics_app_to_dict(analytics)
+                    if managed_refresh_succeeded and analytics.get("status") != "deleted":
+                        try:
+                            marked = get_analytics_store().mark_deleted_if_unchanged(
+                                service_key=str(analytics["service_key"]),
+                                owner_id=user_id,
+                                expected_updated_at=str(analytics["updated_at"]),
+                            )
+                            if marked:
+                                analytics["status"] = "deleted"
+                                analytics["enabled"] = False
+                        except Exception:
+                            logger.debug(
+                                "failed to persist deleted Blade OS state for %s",
+                                analytics["service_key"],
+                                exc_info=True,
+                            )
+                    stored_deleted = analytics.get("status") == "deleted"
+                    deployment_present = not managed_refresh_succeeded and not stored_deleted
+                    fallback = {
+                        "status": (
+                            "exited"
+                            if managed_refresh_succeeded or stored_deleted
+                            else analytics.get("status")
+                        ),
+                        "service_url": analytics.get("service_url"),
+                        "created_at": analytics.get("created_at"),
+                    }
+                    item = self._analytics_app_to_dict(
+                        analytics,
+                        fallback,
+                        deployment_present=deployment_present,
+                    )
                     by_identity[key] = item
                     items.append(item)
-                elif analytics["enabled"]:
+                else:
                     item["analytics_app_id"] = analytics["analytics_app_id"]
         except Exception:
             logger.debug("failed to merge analytics apps into published app list", exc_info=True)
@@ -1279,24 +1453,52 @@ class PublishService:
             os_reason=reason,
         )
 
-    def _analytics_app_to_dict(self, analytics: dict[str, Any]) -> dict[str, Any]:
-        raw_status = str(analytics.get("status") or "exited").lower()
-        status: DeployStatus = (
-            raw_status if raw_status in {"running", "restarting"} else "exited"
-        )  # type: ignore[assignment]
+    def _analytics_app_to_dict(
+        self,
+        analytics: dict[str, Any],
+        managed: dict[str, Any],
+        *,
+        deployment_present: bool,
+    ) -> dict[str, Any]:
+        raw_status = str(managed.get("status") or "").lower()
+        if raw_status == "running":
+            status: DeployStatus = "running"
+        elif raw_status in {"pending", "building", "starting", "restarting"}:
+            status = "restarting"
+        else:
+            status = "exited"
+        created_at_raw = (
+            managed.get("created_at")
+            or managed.get("createdAt")
+            or analytics.get("created_at")
+            or 0
+        )
+        try:
+            created_at = float(created_at_raw)
+        except (TypeError, ValueError):
+            try:
+                created_at = datetime.fromisoformat(
+                    str(created_at_raw).replace("Z", "+00:00")
+                ).timestamp()
+            except ValueError:
+                created_at = 0.0
         return {
             "session_id": str(analytics.get("session_id") or ""),
             "name": str(analytics.get("app_name") or analytics.get("name") or ""),
             "analytics_app_id": str(analytics.get("analytics_app_id") or "") or None,
-            "url": str(analytics.get("service_url") or ""),
+            "deployment_source": "blade_os",
+            "deployment_present": deployment_present,
+            "url": (
+                str(managed.get("service_url") or "") if deployment_present else ""
+            ),
             "host_port": 0,
             "app_port": 0,
             "icon": "",
             "open_in": "newTab",
-            "created_at": 0,
+            "created_at": created_at,
             "status": status,
             "os_app_id": str(analytics.get("service_key") or ""),
-            "os_registered": False,
+            "os_registered": True,
         }
 
     def _record_to_dict(self, record: DeployRecord) -> dict[str, Any]:
@@ -1308,13 +1510,15 @@ class PublishService:
                 self._blade_os_deploy_name(record.session_id, record.name),
                 record.user_id,
             )
-            analytics_app_id = str(analytics.app_id) if analytics is not None and analytics.enabled is True else None
+            analytics_app_id = str(analytics.app_id) if analytics is not None else None
         except Exception:
             logger.debug("failed to load analytics state for %s", record.name, exc_info=True)
         return {
             "session_id": record.session_id,
             "name": record.name,
             "analytics_app_id": analytics_app_id,
+            "deployment_source": "legacy",
+            "deployment_present": True,
             "url": self._url(record.host_port),
             "host_port": record.host_port,
             "app_port": record.app_port,

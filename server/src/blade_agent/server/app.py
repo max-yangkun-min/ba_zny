@@ -895,8 +895,9 @@ def create_app(
     app.include_router(payload_logs.router)
     app.include_router(stats.router)
     app.include_router(observability.router)
-    app.include_router(published_apps.router)
+    # Static /api/published-apps/analytics must precede dynamic /{session_id}.
     app.include_router(app_analytics.router)
+    app.include_router(published_apps.router)
     app.include_router(blade_os_deploy.router)
     app.include_router(market_publish.router)
     app.include_router(prod_solution.router)

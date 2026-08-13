@@ -158,12 +158,18 @@ class BladeOsClient:
             timeout=_UPLOAD_TIMEOUT,
         )
 
+    async def list_deployments(self) -> BladeOsResult:
+        """读取当前 compose 部署列表；Blade OS 是部署状态和访问地址的事实源。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request(
+            "GET", "/api/v1/services/managed", params={"kind": "deployment"}
+        )
+
     async def find_deployment(self, name: str) -> BladeOsResult:
         """按 (kind=deployment, name) 查已上线的服务——不在本地存 blade-os 的 id，
         每次现查，blade-os 才是这条记录的唯一事实源。"""
-        if not self.is_configured():
-            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        result = await self._request("GET", "/api/v1/services/managed", params={"kind": "deployment"})
+        result = await self.list_deployments()
         if not result.ok:
             return result
         items = result.data if isinstance(result.data, list) else []

@@ -43,6 +43,16 @@ def analytics_script(*, endpoint: str, app_id: str) -> str:
 </script>'''
 
 
+def archive_has_analytics(archive: bytes) -> bool:
+    marker = _ANALYTICS_MARKER.encode("utf-8")
+    with zipfile.ZipFile(io.BytesIO(archive), "r") as source:
+        return any(
+            info.filename.lower().endswith((".html", ".htm"))
+            and marker in source.read(info.filename)
+            for info in source.infolist()
+        )
+
+
 def inject_analytics_into_archive(archive: bytes, *, endpoint: str, app_id: str) -> bytes:
     """Inject into HTML entry files without changing source files on disk."""
     script = analytics_script(endpoint=endpoint, app_id=app_id)

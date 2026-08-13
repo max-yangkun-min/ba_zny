@@ -7,6 +7,8 @@ export const PublishedApp = type({
   session_id: "string",
   name: "string",
   "analytics_app_id?": "string | null",
+  "deployment_source?": "'legacy' | 'blade_os'",
+  "deployment_present?": "boolean",
   url: "string",
   host_port: "number",
   app_port: "number",

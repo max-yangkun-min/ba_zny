@@ -193,6 +193,101 @@ class AnalyticsStore:
                 )
             session.commit()
 
+    def update_deployment_state(
+        self,
+        *,
+        service_key: str,
+        owner_id: str,
+        deployment_id: str | None = None,
+        service_url: str | None = None,
+        status: str = "",
+        expected_updated_at: str | None = None,
+    ) -> bool:
+        """Refresh deployment metadata without changing ingestion state.
+
+        When ``expected_updated_at`` is provided, the update is rejected if a
+        concurrent deploy/delete changed the lifecycle row after it was read.
+        """
+        service_key = self._validate_service_key(service_key)
+        now = _iso(_now())
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp).where(AppAnalyticsApp.service_key == service_key)
+            )
+            if row is None:
+                return False
+            if str(row.owner_id) != str(owner_id):
+                raise PermissionError("应用统计归属不匹配")
+            conditions = [AppAnalyticsApp.app_id == str(row.app_id)]
+            if expected_updated_at is not None:
+                conditions.append(AppAnalyticsApp.updated_at == expected_updated_at)
+            result = session.execute(
+                sa.update(AppAnalyticsApp)
+                .where(*conditions)
+                .values(
+                    deployment_id=deployment_id or row.deployment_id,
+                    service_url=service_url or row.service_url,
+                    status=status[:64] or str(row.status),
+                    updated_at=now,
+                )
+            )
+            session.commit()
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def disable_app(self, *, service_key: str, owner_id: str) -> None:
+        """Stop public ingestion without deleting existing analytics history."""
+        self._set_disabled(service_key=service_key, owner_id=owner_id, status=None)
+
+    def mark_deleted(self, *, service_key: str, owner_id: str) -> None:
+        """Record confirmed remote deletion and stop ingestion atomically."""
+        self._set_disabled(service_key=service_key, owner_id=owner_id, status="deleted")
+
+    def mark_deleted_if_unchanged(
+        self,
+        *,
+        service_key: str,
+        owner_id: str,
+        expected_updated_at: str,
+    ) -> bool:
+        """Persist absence only if no deploy/finalization changed this snapshot."""
+        service_key = self._validate_service_key(service_key)
+        now = _iso(_now())
+        with self._sessionmaker() as session:
+            result = session.execute(
+                sa.update(AppAnalyticsApp)
+                .where(
+                    AppAnalyticsApp.service_key == service_key,
+                    AppAnalyticsApp.owner_id == str(owner_id),
+                    AppAnalyticsApp.updated_at == expected_updated_at,
+                )
+                .values(enabled=False, status="deleted", updated_at=now)
+            )
+            session.commit()
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def _set_disabled(
+        self, *, service_key: str, owner_id: str, status: str | None
+    ) -> None:
+        service_key = self._validate_service_key(service_key)
+        now = _iso(_now())
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp).where(AppAnalyticsApp.service_key == service_key)
+            )
+            if row is None:
+                return
+            if str(row.owner_id) != str(owner_id):
+                raise PermissionError("应用统计归属不匹配")
+            values: dict[str, object] = {"enabled": False, "updated_at": now}
+            if status is not None:
+                values["status"] = status
+            session.execute(
+                sa.update(AppAnalyticsApp)
+                .where(AppAnalyticsApp.app_id == str(row.app_id))
+                .values(**values)
+            )
+            session.commit()
+
     def list_owned_apps(self, owner_id: str) -> list[dict[str, Any]]:
         with self._sessionmaker() as session:
             rows = session.execute(
@@ -205,6 +300,8 @@ class AnalyticsStore:
                     AppAnalyticsApp.deployment_id,
                     AppAnalyticsApp.service_url,
                     AppAnalyticsApp.status,
+                    AppAnalyticsApp.created_at,
+                    AppAnalyticsApp.updated_at,
                     AppAnalyticsApp.enabled,
                 )
                 .where(AppAnalyticsApp.owner_id == str(owner_id))
@@ -220,6 +317,8 @@ class AnalyticsStore:
                 "deployment_id": str(row.deployment_id) if row.deployment_id is not None else "",
                 "service_url": str(row.service_url) if row.service_url is not None else "",
                 "status": str(row.status),
+                "created_at": str(row.created_at),
+                "updated_at": str(row.updated_at),
                 "enabled": bool(row.enabled),
             }
             for row in rows

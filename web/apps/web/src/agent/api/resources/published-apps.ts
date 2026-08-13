@@ -29,12 +29,16 @@ export class PublishedAppsResource {
     return this.client.json("GET", `/api/published-apps/${encodeURIComponent(appId)}/analytics/timeseries?days=${days}`)
   }
 
-  async unpublishApp(sessionId: string, appName?: string): Promise<UnpublishAppResponse> {
+  async unpublishApp(
+    sessionId: string,
+    appName?: string,
+    deploymentSource: PublishedApp["deployment_source"] = "legacy",
+  ): Promise<UnpublishAppResponse> {
     const params = appName ? `?app_name=${encodeURIComponent(appName)}` : ""
-    const data = await this.client.json<unknown>(
-      "DELETE",
-      `/api/published-apps/${encodeURIComponent(sessionId)}${params}`,
-    )
+    const path = deploymentSource === "blade_os"
+      ? `/api/deploy-to-os/${encodeURIComponent(sessionId)}${params}`
+      : `/api/published-apps/${encodeURIComponent(sessionId)}${params}`
+    const data = await this.client.json<unknown>("DELETE", path)
     return UnpublishAppResponseSchema.assert(data)
   }
 }

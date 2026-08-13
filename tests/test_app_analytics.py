@@ -55,6 +55,75 @@ def test_app_identity_is_stable_by_service_key(tmp_path: Path) -> None:
     assert first.startswith("app_")
 
 
+def test_static_analytics_list_route_is_not_shadowed(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    get_analytics_store().register_app(app_id="app_list", owner_id="owner", name="Demo")
+
+    response = client.get("/api/published-apps/analytics", headers=_auth("owner"))
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["analytics_app_id"] == "app_list"
+
+
+def test_deployment_refresh_does_not_change_ingestion_state(tmp_path: Path) -> None:
+    _client(tmp_path)
+    store = get_analytics_store()
+    store.ensure_app(service_key="app/refresh", owner_id="owner", enabled=False)
+
+    store.update_deployment_state(
+        service_key="app/refresh",
+        owner_id="owner",
+        deployment_id="svc-1",
+        service_url="http://app.example/",
+        status="running",
+    )
+
+    row = store.get_by_service_key("app/refresh", "owner")
+    assert row is not None
+    assert row.enabled is False
+    assert row.service_url == "http://app.example/"
+    assert row.status == "running"
+
+
+def test_conditional_delete_does_not_overwrite_newer_deploy_state(tmp_path: Path) -> None:
+    _client(tmp_path)
+    store = get_analytics_store()
+    store.ensure_app(service_key="app/race", owner_id="owner", enabled=False)
+    stale = store.list_owned_apps("owner")[0]
+    store.ensure_app(
+        service_key="app/race", owner_id="owner", status="running", enabled=True,
+    )
+
+    marked = store.mark_deleted_if_unchanged(
+        service_key="app/race",
+        owner_id="owner",
+        expected_updated_at=stale["updated_at"],
+    )
+
+    row = store.get_by_service_key("app/race", "owner")
+    assert marked is False
+    assert row is not None
+    assert row.enabled is True
+    assert row.status == "running"
+
+
+def test_disable_app_preserves_history_but_rejects_new_events(tmp_path: Path) -> None:
+    _client(tmp_path)
+    store = get_analytics_store()
+    app_id = store.ensure_app(service_key="app/demo", owner_id="owner")
+    store.ingest([_event(app_id, "before-disable", "visitor")])
+
+    store.disable_app(service_key="app/demo", owner_id="owner")
+
+    assert store.summary(app_id, "owner")["page_views"] == 1
+    try:
+        store.ingest([_event(app_id, "after-disable", "visitor")])
+    except analytics_module.AnalyticsValidationError as exc:
+        assert "unknown analytics app" in str(exc)
+    else:
+        raise AssertionError("disabled app should reject new events")
+
+
 def test_app_analytics_counts_views_and_unique_visitors(tmp_path: Path) -> None:
     client = _client(tmp_path)
     store = get_analytics_store()

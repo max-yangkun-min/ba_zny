@@ -58,8 +58,11 @@ export function PublishedAppsPage() {
   )
 
   const unpublishMutation = useMutation({
-    mutationFn: ({ sessionId, appName }: { sessionId: string; appName?: string }) =>
-      publishedAppsApi.unpublishApp(sessionId, appName),
+    mutationFn: ({ sessionId, appName, deploymentSource }: {
+      sessionId: string
+      appName?: string
+      deploymentSource?: PublishedApp["deployment_source"]
+    }) => publishedAppsApi.unpublishApp(sessionId, appName, deploymentSource),
     onSuccess: async () => {
       setConfirmingApp(null)
       await queryClient.invalidateQueries({ queryKey: ["published-apps"] })
@@ -150,6 +153,7 @@ export function PublishedAppsPage() {
             unpublishMutation.mutate({
               sessionId: confirmingApp.session_id,
               appName: confirmingApp.name,
+              deploymentSource: confirmingApp.deployment_source,
             })
           }
         />
@@ -220,14 +224,16 @@ function PublishedAppRow({
           <BarChart3 size={14} />
           访问数据
         </button>
-        <button
-          type="button"
-          onClick={onUnpublish}
-          className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/10"
-        >
-          <Trash2 size={14} />
-          下线
-        </button>
+        {app.deployment_present !== false ? (
+          <button
+            type="button"
+            onClick={onUnpublish}
+            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/10"
+          >
+            <Trash2 size={14} />
+            下线
+          </button>
+        ) : null}
       </td>
     </tr>
   )

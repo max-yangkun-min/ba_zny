@@ -405,6 +405,8 @@ class _FakeBladeOsClient:
         self.upload_ok = True
         self.upload_service_url: str | None = None  # 测试可覆盖,模拟上传即拿到 service_url 的情况
         self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
+        self.list_deployments_ok = True
+        self.find_deployment_state: str | None = None
         self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
         self.action_usernames: list[str | None] = []  # stop/delete 各自收到的 username,跟 deployment_actions 顺序对齐
         self.icon_changes: list[tuple[str, str, str]] = []  # (id, icon_name, icon_background)
@@ -455,7 +457,18 @@ class _FakeBladeOsClient:
         self.deployments[name] = row
         return BladeOsResult(ok=True, data=row)
 
+    async def list_deployments(self):
+        if not self.list_deployments_ok:
+            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+        return BladeOsResult(ok=True, data=list(self.deployments.values()))
+
     async def find_deployment(self, name: str):
+        if self.find_deployment_state:
+            return BladeOsResult(
+                ok=False,
+                reason="不可达",
+                state=self.find_deployment_state,
+            )
         row = self.deployments.get(name)
         if row is None:
             return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
@@ -1069,11 +1082,14 @@ def test_snapshot_workspace_still_keeps_node_modules(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_deploy_to_blade_os_uploads_archive_and_returns_result(tmp_path: Path) -> None:
+async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_deploy_dir(workspace)
     blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -1155,16 +1171,204 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     )
     assert second is not None
     assert second.app_id == first.app_id
+    assert second.enabled is True
 
 
 @pytest.mark.asyncio
-async def test_deploy_to_blade_os_without_public_api_does_not_register_analytics(
+async def test_list_apps_refreshes_blade_os_status_and_service_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    app_id = analytics.ensure_app(
+        service_key=service_key, owner_id="u1", deployment_id="svc-1",
+        session_id="s1", app_name="x", status="pending", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "running",
+        "service_url": "http://127.0.0.1:26054/", "created_at": 1234,
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert len(items) == 1
+    assert items[0]["analytics_app_id"] == app_id
+    assert items[0]["deployment_source"] == "blade_os"
+    assert items[0]["deployment_present"] is True
+    assert items[0]["url"] == "http://127.0.0.1:26054/"
+    assert items[0]["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_prefers_blade_os_when_legacy_identity_collides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x", enabled=True,
+    )
+    deploy_manager = _FakeDeployManager()
+    deploy_manager.records["s1"] = DeployRecord(
+        session_id="s1", user_id="u1", name="x", app_port=3000, host_port=25001,
+        icon="", open_in="newTab", created_at=1, os_app_id="blade-app-legacy",
+        status="running", container_id="cid", container_name="legacy",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "running",
+        "service_url": "http://managed.example/",
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=deploy_manager,  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert len(items) == 1
+    assert items[0]["deployment_source"] == "blade_os"
+    assert items[0]["deployment_present"] is True
+    assert items[0]["url"] == "http://managed.example/"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_persists_refreshed_state_for_later_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
+        status="pending", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "running",
+        "service_url": "http://current.example/",
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    assert (await service.list_apps(user_id="u1"))[0]["url"] == "http://current.example/"
+    blade_os.list_deployments_ok = False
+    fallback = await service.list_apps(user_id="u1")
+
+    assert fallback[0]["url"] == "http://current.example/"
+    assert fallback[0]["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_preserves_confirmed_deletion_during_later_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
+        service_url="http://old.example/", status="running", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    deleted = await service.list_apps(user_id="u1")
+    blade_os.list_deployments_ok = False
+    fallback = await service.list_apps(user_id="u1")
+
+    assert deleted[0]["deployment_present"] is False
+    assert fallback[0]["deployment_present"] is False
+    assert fallback[0]["status"] == "exited"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_falls_back_to_stored_blade_os_state_when_refresh_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
+        service_url="http://stored.example/", status="running", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.list_deployments_ok = False
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert len(items) == 1
+    assert items[0]["url"] == "http://stored.example/"
+    assert items[0]["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_keeps_deleted_blade_os_analytics_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(
+        service_key=f"app/{generate_os_app_id('s1', 'x')}", owner_id="u1",
+        session_id="s1", app_name="x", enabled=True,
+    )
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+    assert len(items) == 1
+    assert items[0]["deployment_present"] is False
+    assert items[0]["status"] == "exited"
+    assert items[0]["analytics_app_id"] is not None
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_disables_existing_analytics_without_public_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
     monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
@@ -1175,11 +1379,71 @@ async def test_deploy_to_blade_os_without_public_api_does_not_register_analytics
 
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
 
-    assert analytics.get_by_service_key(f"app/{generate_os_app_id('s1', 'x')}", "u1") is None
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None
+    assert row.enabled is False
+    items = await service.list_apps(user_id="u1")
+    assert items[0]["analytics_app_id"] == str(row.app_id)
 
 
 @pytest.mark.asyncio
-async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(tmp_path: Path) -> None:
+async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.upload_ok = False
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="上传失败"):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None
+    assert row.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    (workspace / "index.html").write_bytes("中文".encode("gbk"))
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    row = analytics.get_by_service_key(f"app/{generate_os_app_id('s1', 'x')}", "u1")
+    assert row is not None
+    assert row.enabled is False
+    items = await service.list_apps(user_id="u1")
+    assert items[0]["analytics_app_id"] == str(row.app_id)
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """有的部署(比如复用已有服务重新上线)上传响应里可能直接带上 service_url——
     这时 verify_url 也得跟着算出来,不能只在后续的 status 查询里才补上,不然沙盒
     自己在 up 刚返回那一刻验证,拿到的还是用不了的 127.0.0.1(这次要修的问题,
@@ -1189,6 +1453,7 @@ async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(tmp
     _write_deploy_dir(workspace)
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.upload_service_url = "http://127.0.0.1:26054/"
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -1211,6 +1476,7 @@ async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
     workspace.mkdir()
     _write_deploy_dir(workspace)
     blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -1316,12 +1582,15 @@ def test_sandbox_verify_url(service_url: str | None, expected: str | None) -> No
 
 
 @pytest.mark.asyncio
-async def test_blade_os_deploy_action_dispatches_to_client(tmp_path: Path) -> None:
+async def test_blade_os_deploy_action_dispatches_to_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
     name = f"app/{generate_os_app_id('s1', 'x')}"
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -1339,7 +1608,91 @@ async def test_blade_os_deploy_action_dispatches_to_client(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(tmp_path: Path) -> None:
+async def test_blade_os_delete_does_not_mask_lookup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.find_deployment_state = "unreachable"
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="查询 Blade OS 部署失败"):
+        await service.blade_os_deploy_action(
+            session_id="s1", user_id="u1", app_name="x", action="delete",
+        )
+
+    row = analytics.get_by_service_key(name, "u1")
+    assert row is not None
+    assert row.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_blade_os_delete_retry_repairs_analytics_after_remote_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+    )
+
+    result = await service.blade_os_deploy_action(
+        session_id="s1", user_id="u1", app_name="x", action="delete",
+    )
+
+    assert result == {"ok": True}
+    row = analytics.get_by_service_key(name, "u1")
+    assert row is not None
+    assert row.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_blade_os_delete_disables_analytics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('s1', 'x')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    result = await service.blade_os_deploy_action(
+        session_id="s1", user_id="u1", app_name="x", action="delete",
+    )
+
+    assert result["ok"] is True
+    row = analytics.get_by_service_key(name, "u1")
+    assert row is not None
+    assert row.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """stop/delete 会触发 blade-os 的市场安装门禁(有其他用户装了就拦截),之前
     这里完全不传 username,blade-os 把"没带真人身份的 service token 调用"当成
     admin 级别直接放行——门禁对所有走软件工厂的停用/拆除形同虚设,跟直接用
@@ -1350,6 +1703,7 @@ async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(tmp_
     blade_os = _FakeBladeOsClient(configured=True)
     name = f"app/{generate_os_app_id('s1', 'x')}"
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
