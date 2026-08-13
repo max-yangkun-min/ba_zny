@@ -25,6 +25,14 @@ jobs:
             exit 1
           fi
 
+          # v2610.0.0 正式版发布前，v2610 只允许发布 v2610.0.0-alpha.N/beta.N。
+          # 创建正式版 Release 前必须先删除这段临时限制，恢复常规 CalVer 规则。
+          if [[ "${TAG}" == v2610* ]] && \
+             ! [[ "${TAG}" =~ ^v2610[.]0[.]0-(alpha|beta)[.](0|[1-9][0-9]*)$ ]]; then
+            echo "::error::v2610 当前只允许 v2610.0.0-alpha.N 或 v2610.0.0-beta.N。"
+            exit 1
+          fi
+
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "✅ tag ${TAG} 有对应的 GitHub Release，正常流程。"
             exit 0

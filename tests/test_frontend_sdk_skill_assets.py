@@ -98,6 +98,21 @@ def test_old_version_hotfix_also_publishes_sdk_packages() -> None:
     assert "-hotfix[.]" not in release_workflow
 
 
+def test_v2610_release_is_temporarily_limited_to_zero_point_zero_prereleases() -> None:
+    release_workflow = (
+        REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
+    ).read_text(encoding="utf-8")
+    tag_guard = (REPO_ROOT / ".github" / "workflows" / "v-tag-guard.yml").read_text(
+        encoding="utf-8"
+    )
+
+    for workflow in (release_workflow, tag_guard):
+        assert '"${' in workflow
+        assert "v2610[.]0[.]0-(alpha|beta)[.]" in workflow
+        assert "v2610.0.0 正式版发布前" in workflow
+        assert "创建正式版 Release 前必须先删除这段临时限制" in workflow
+
+
 def test_alpha_beta_and_stable_use_the_same_release_pipeline() -> None:
     release_workflow = (
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
