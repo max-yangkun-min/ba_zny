@@ -64,6 +64,8 @@ export type {
   GlobalSearchFileResult,
   GlobalSearchResult,
   GlobalSearchResultItem,
+  ResultFeedback,
+  ResultFeedbackReason,
   SessionContextStats,
   SessionHistory,
   ShareLinkResult,

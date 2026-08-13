@@ -1,4 +1,9 @@
-import type { AskUserAnswerData, ChatMessage, PostChatFollowup } from "@blade-hq/agent-client"
+import type {
+  AskUserAnswerData,
+  ChatMessage,
+  PostChatFollowup,
+  ResultFeedback,
+} from "@blade-hq/agent-client"
 import { isHiddenInternalMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
@@ -6,7 +11,11 @@ import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
-import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
+import {
+  HistoricalResultFeedback,
+  PostChatFollowupBlock,
+  type FollowupInteractionEvent,
+} from "./PostChatFollowupBlock"
 import type { ToolCallRenderer } from "./ToolCallBlock"
 import {
   ErrorMessageBlock,
@@ -73,6 +82,10 @@ interface Props {
   className?: string
   /** 会话 id；传给助手消息的统一上下文。 */
   sessionId?: string
+  isViewer?: boolean
+  onFollowupInteraction?: (event: FollowupInteractionEvent) => void
+  resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
+  onResultFeedbackSaved?: (feedback: ResultFeedback) => void
 }
 
 /**
@@ -91,6 +104,10 @@ export function MessageList({
   emptyState,
   className,
   sessionId,
+  isViewer = false,
+  onFollowupInteraction,
+  resultFeedbackByEntry = new Map(),
+  onResultFeedbackSaved,
 }: Props) {
   const renderBlocks = useMemo(() => {
     const visible = messages.filter((message) => {
@@ -204,6 +221,19 @@ export function MessageList({
                     }
 
                     if (block.type === "assistant_turn") {
+                      const blockFeedback = block.messages
+                        .map((message) =>
+                          message.entry_id
+                            ? resultFeedbackByEntry.get(message.entry_id)
+                            : undefined,
+                        )
+                        .find((feedback): feedback is ResultFeedback => feedback != null)
+                      const hasActiveFollowup = Boolean(
+                        postChatFollowup &&
+                          block.messages.some(
+                            (message) => message.entry_id === postChatFollowup.assistant_entry_id,
+                          ),
+                      )
                       return (
                         <div key={block.key} data-entry-id={block.messages[0]?.entry_id}>
                           <RenderErrorBoundary
@@ -220,15 +250,18 @@ export function MessageList({
                               toolCallRenderer={toolCallRenderer}
                               sessionId={sessionId}
                             />
-                            {postChatFollowup &&
-                            block.messages.some(
-                              (message) =>
-                                message.entry_id === postChatFollowup.assistant_entry_id,
-                            ) ? (
+                            {blockFeedback && !hasActiveFollowup ? (
+                              <HistoricalResultFeedback feedback={blockFeedback} />
+                            ) : null}
+                            {hasActiveFollowup && postChatFollowup ? (
                               <PostChatFollowupBlock
                                 followup={postChatFollowup}
                                 sessionId={sessionId}
                                 onSuggestion={onSuggestion}
+                                isViewer={isViewer}
+                                onInteraction={onFollowupInteraction}
+                                savedFeedback={blockFeedback}
+                                onFeedbackSaved={onResultFeedbackSaved}
                               />
                             ) : null}
                           </RenderErrorBoundary>

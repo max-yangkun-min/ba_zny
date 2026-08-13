@@ -6,8 +6,11 @@ import {
   attachClientToStores,
   bootstrapBladeClient,
   getSocket,
+  isAnalyticsGenerationCurrent,
   resolveEffectiveTheme,
+  setAnalyticsDisabled,
   setAnalyticsClient,
+  setAnalyticsLoading,
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
@@ -112,7 +115,10 @@ function waitForConfig(): Promise<void> {
   })
 }
 
-async function loadRuntimeConfig(baseUrl: string) {
+async function loadRuntimeConfig(
+  baseUrl: string,
+  analyticsGeneration = setAnalyticsLoading(),
+) {
   try {
     const {
       sentryDsn,
@@ -133,6 +139,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       memoryEnabled?: boolean
       checkpointsEnabled?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
+    if (!isAnalyticsGenerationCurrent(analyticsGeneration)) return
     if (sentryDsn) {
       Sentry.init({
         dsn: sentryDsn,
@@ -147,6 +154,10 @@ async function loadRuntimeConfig(baseUrl: string) {
       memoryEnabled: !!memoryEnabled,
       checkpointsEnabled: !!checkpointsEnabled,
     })
+    if (!posthogKey) {
+      setAnalyticsDisabled(analyticsGeneration)
+      return
+    }
     if (posthogKey) {
       const apiHost = posthogHost || "https://us.i.posthog.com"
       const isPostHogCloud = /\.i\.posthog\.com$/i.test(new URL(apiHost).hostname)
@@ -158,6 +169,10 @@ async function loadRuntimeConfig(baseUrl: string) {
         script.src = `${assetHost}/static/array.js`
         script.async = true
         script.onload = () => {
+          if (!isAnalyticsGenerationCurrent(analyticsGeneration)) {
+            resolve()
+            return
+          }
           const ph = (
             window as unknown as {
               posthog?: {
@@ -167,36 +182,51 @@ async function loadRuntimeConfig(baseUrl: string) {
             }
           ).posthog
           if (!ph) {
+            setAnalyticsDisabled(analyticsGeneration)
             resolve()
             return
           }
-          ph.init(posthogKey, {
-            api_host: apiHost,
-            person_profiles: "always",
-            disable_session_recording: true,
-            capture_pageview: true,
-          })
-          setAnalyticsClient(ph)
+          try {
+            ph.init(posthogKey, {
+              api_host: apiHost,
+              person_profiles: "identified_only",
+              disable_session_recording: true,
+              capture_pageview: false,
+              capture_pageleave: false,
+              autocapture: false,
+            })
+            setAnalyticsClient(ph, analyticsGeneration)
+          } catch {
+            setAnalyticsDisabled(analyticsGeneration)
+          }
           resolve()
         }
-        script.onerror = () => resolve()
+        script.onerror = () => {
+          setAnalyticsDisabled(analyticsGeneration)
+          resolve()
+        }
         document.head.appendChild(script)
       })
     }
   } catch {
+    setAnalyticsDisabled(analyticsGeneration)
     // 配置加载失败不影响主流程
   }
 }
 
+const initialAnalyticsGeneration = setAnalyticsLoading()
 waitForConfig()
   .then(() => {
-    void loadRuntimeConfig(currentBackendUrl)
+    void loadRuntimeConfig(currentBackendUrl, initialAnalyticsGeneration)
     // 放在配置就绪后：版本检查要走 BladeClient，需要 baseUrl 已确定
     void checkForAppUpdate()
   })
   .finally(() => {
     useConfigStore.subscribe((state) => {
-      applyBackendUrl(resolveBackendUrl(state.backendUrl))
+      const nextUrl = resolveBackendUrl(state.backendUrl)
+      if (nextUrl === currentBackendUrl) return
+      applyBackendUrl(nextUrl)
+      void loadRuntimeConfig(nextUrl)
     })
   })
 

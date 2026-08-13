@@ -18,6 +18,7 @@ import {
 } from "use-stick-to-bottom"
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
+import type { ResultFeedback } from "@blade-hq/agent-client"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
@@ -25,6 +26,7 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
+import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
@@ -146,6 +148,8 @@ interface Props {
   scrollToEntryKey?: string | null
   newUserMessageKey?: number
   postChatFollowup?: PostChatFollowup | null
+  resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
+  onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   isViewer?: boolean
   /** 历史消息还在加载中（大会话要等几秒）。 */
   isLoadingHistory?: boolean
@@ -162,6 +166,8 @@ export function MessageList({
   scrollToEntryKey,
   newUserMessageKey = 0,
   postChatFollowup = null,
+  resultFeedbackByEntry = new Map(),
+  onResultFeedbackSaved,
   isViewer = false,
   isLoadingHistory = false,
 }: Props) {
@@ -364,8 +370,10 @@ export function MessageList({
         (postChatFollowup?.final_artifacts ?? [])
           .map((artifact) => artifact.target)
           .join(",")
-      }`,
-    [messages, postChatFollowup],
+      }|${[...resultFeedbackByEntry.values()]
+        .map((feedback) => `${feedback.assistant_entry_id}:${feedback.updated_at}`)
+        .join(",")}`,
+    [messages, postChatFollowup, resultFeedbackByEntry],
   )
 
   const followupTurnId = useMemo(() => {
@@ -1262,6 +1270,8 @@ export function MessageList({
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
+            resultFeedbackByEntry={resultFeedbackByEntry}
+            onResultFeedbackSaved={onResultFeedbackSaved}
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
             stablePrefixEnd={stablePrefixEnd}
@@ -1295,6 +1305,8 @@ function MessageListContent({
   customization,
   followupTurnId,
   postChatFollowup,
+  resultFeedbackByEntry,
+  onResultFeedbackSaved,
   isViewer,
   isLoadingHistory,
   stablePrefixEnd,
@@ -1319,6 +1331,8 @@ function MessageListContent({
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
+  resultFeedbackByEntry: ReadonlyMap<string, ResultFeedback>
+  onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   isViewer: boolean
   isLoadingHistory: boolean
   stablePrefixEnd: number
@@ -1397,6 +1411,10 @@ function MessageListContent({
         (hasExitPlan || isFollowedByPlanningExit) &&
         onConfirmPlan &&
         sessionStatus === "waiting_for_input"
+      const blockFeedback = block.messages
+        .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
+        .find((feedback): feedback is ResultFeedback => feedback != null)
+      const isActiveFollowup = block.anchorId === followupTurnId
 
       return (
         <div
@@ -1450,11 +1468,16 @@ function MessageListContent({
               />
             </RenderErrorBoundary>
           ) : null}
-          {block.anchorId === followupTurnId ? (
+          {blockFeedback && !isActiveFollowup ? (
+            <HistoricalResultFeedback feedback={blockFeedback} />
+          ) : null}
+          {isActiveFollowup ? (
             <PostChatFollowupBlock
               sessionId={sessionId}
               followup={postChatFollowup}
               isViewer={isViewer}
+              savedFeedback={blockFeedback}
+              onFeedbackSaved={onResultFeedbackSaved}
             />
           ) : null}
         </div>

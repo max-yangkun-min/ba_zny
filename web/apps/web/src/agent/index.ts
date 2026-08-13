@@ -161,9 +161,20 @@ export {
   type WhatIfQuote,
 } from "./lib/whatif-prompt"
 export {
+  clearSessionAnalyticsContext,
+  getSessionAnalyticsContext,
+  isAnalyticsGenerationCurrent,
+  setAnalyticsDisabled,
   setAnalyticsClient,
+  setAnalyticsLoading,
+  setSessionAnalyticsContext,
   trackEvent,
+  trackEventOnce,
+  trackSessionEvent,
+  trackSessionEventOnce,
   type AnalyticsEventName,
+  type ProductAnalyticsContext,
+  type ProductSurface,
 } from "./lib/analytics"
 export {
   buildBinaryPreviewTarget,

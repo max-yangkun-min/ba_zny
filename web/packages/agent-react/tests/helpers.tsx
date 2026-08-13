@@ -1,4 +1,4 @@
-import { AgentSession, type BladeClient, type TurnProjection } from "@blade-hq/agent-client"
+import { AgentSession, type BladeClient, type ResultFeedback, type TurnProjection } from "@blade-hq/agent-client"
 import { render } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { BladeProvider } from "../src/context"
@@ -30,6 +30,8 @@ interface FakeClientOptions {
   turns?: TurnProjection[]
   login?: () => Promise<unknown>
   downloadFile?: (sessionId: string, path: string, name?: string) => Promise<void>
+  listResultFeedback?: (sessionId: string) => Promise<ResultFeedback[]>
+  putResultFeedback?: BladeClient["sessions"]["putResultFeedback"]
 }
 
 /**
@@ -37,7 +39,7 @@ interface FakeClientOptions {
  * 的静态会话，绕过网络与 Socket.IO。
  */
 export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
-  const { hasToken = true, turns = [], login, downloadFile } = options
+  const { hasToken = true, turns = [], login, downloadFile, listResultFeedback, putResultFeedback } = options
   const fake = {
     hasToken: () => hasToken,
     login: login ?? (async () => ({ token: "test-token" })),
@@ -50,6 +52,23 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
         reason: null,
       }),
       downloadFile: downloadFile ?? (async () => undefined),
+      listResultFeedback: listResultFeedback ?? (async () => []),
+      putResultFeedback:
+        putResultFeedback ??
+        (async (
+          sessionId: string,
+          assistantEntryId: string,
+          body: { helpful: boolean; reason?: string | null },
+        ) => ({
+          session_id: sessionId,
+          assistant_entry_id: assistantEntryId,
+          surface: "chat",
+          project_id: null,
+          helpful: body.helpful,
+          reason: body.reason ?? null,
+          created_at: "2026-08-12T00:00:00Z",
+          updated_at: "2026-08-12T00:00:00Z",
+        })),
     },
     hub: {
       connect: async (sessionId: string) => AgentSession.fromTurns(sessionId, turns),

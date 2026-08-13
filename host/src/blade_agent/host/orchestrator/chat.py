@@ -824,6 +824,7 @@ class ChatOrchestrator:
                     request.session_id,
                     entry_id=current_turn_start_entry_id,
                     display_content=display_content,
+                    chat_run_id=chat_run_id,
                 )
         # Persist memory injection for history rebuild (task 19)
         if memory_refs:

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { parseRenderMode } from "../../../stores/render-mode-store"
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
+import type { ResultFeedback } from "@blade-hq/agent-client"
 import { buildLiteRows } from "./LiteMessageList"
 
 function message(
@@ -21,11 +22,41 @@ function message(
 }
 
 describe("轻量消息筛选", () => {
+  it("旧轮次只插入已保存评分，不恢复 follow-up 内容", () => {
+    const oldFeedback: ResultFeedback = {
+      session_id: "s1",
+      assistant_entry_id: "assistant-old",
+      surface: "chat",
+      project_id: null,
+      helpful: false,
+      reason: "incomplete",
+      created_at: "2026-08-12T00:00:00Z",
+      updated_at: "2026-08-12T00:01:00Z",
+    }
+    const rows = buildLiteRows({
+      messages: [
+        message("assistant", "assistant-old", "旧结果"),
+        message("user", "user-new", "继续修改"),
+      ],
+      followup: null,
+      resultFeedbackByEntry: new Map([["assistant-old", oldFeedback]]),
+    })
+
+    expect(rows).toContainEqual({
+      type: "historical-feedback",
+      key: "historical-feedback-assistant-old",
+      feedback: oldFeedback,
+    })
+    expect(rows.some((row) => row.type === "followup")).toBe(false)
+  })
+
   it("只保留用户文字、每条已完成回复以及最终成果和推荐", () => {
     const followup: PostChatFollowup = {
       assistant_entry_id: "assistant-final",
       recaption: "不应单独显示的小结",
       suggestions: ["继续完善"],
+      feedback_eligible: false,
+      feedback_scope: "latest_result",
       final_artifacts: [{ kind: "file", target: "report.pdf", label: "最终报告" }],
     }
     const rows = buildLiteRows({
@@ -154,6 +185,8 @@ describe("轻量消息筛选", () => {
     const followup: PostChatFollowup = {
       assistant_entry_id: "artifact-only",
       suggestions: ["打开成果"],
+      feedback_eligible: false,
+      feedback_scope: "latest_result",
       final_artifacts: [{ kind: "file", target: "result.xlsx", label: "最终表格" }],
     }
     const rows = buildLiteRows({

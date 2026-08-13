@@ -1,7 +1,7 @@
 import { Download, Film, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
-import { getAuthedUrl } from "../../api/client"
-import { getSessionFilePath, resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { useBladeClient } from "../../provider"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useUiStore } from "../../stores/ui-store"
 import { extractToolFilePath, formatToolName } from "./display-utils"
@@ -89,6 +89,9 @@ export function DeliveryCard({
   description,
   displayName,
   compact = false,
+  onOpen,
+  onDownloadStarted,
+  onDownloadSucceeded,
 }: {
   /** 文件路径：工作目录下的相对路径，或容器内的绝对路径。 */
   path: string
@@ -100,8 +103,13 @@ export function DeliveryCard({
   displayName?: string
   /** 会话总结使用正文 MEDIA 卡片的紧凑样式。 */
   compact?: boolean
+  onOpen?: () => void
+  onDownloadStarted?: () => void
+  onDownloadSucceeded?: () => void
 }) {
+  const client = useBladeClient()
   const [opening, setOpening] = useState(false)
+  const [downloading, setDownloading] = useState(false)
 
   const handleOpen = async () => {
     if (opening) return
@@ -113,6 +121,7 @@ export function DeliveryCard({
       uiStore.setRightPanelCollapsed(false)
       uiStore.setActiveRightTab("preview")
       uiStore.pushArtifact(target)
+      onOpen?.()
       // 移动端（≤767px）：点击文件卡即打开全屏预览。用 matchMedia 同步判断，
       // 避免把 app 专属 hook 引入 vendored 的 src/agent 代码。断点与 use-is-mobile 保持一致。
       if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
@@ -123,10 +132,19 @@ export function DeliveryCard({
     }
   }
 
-  const downloadUrl = useMemo(
-    () => getAuthedUrl(getSessionFilePath(sessionId, path)),
-    [sessionId, path],
-  )
+  const handleDownload = async () => {
+    if (downloading) return
+    setDownloading(true)
+    onDownloadStarted?.()
+    try {
+      await client.sessions.downloadFile(sessionId, path, name)
+      onDownloadSucceeded?.()
+    } catch {
+      // 下载失败不能误报成功，也不能影响其他交互。
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   return (
     <div
@@ -176,10 +194,13 @@ export function DeliveryCard({
           ) : null}
         </span>
       </button>
-      <a
-        href={downloadUrl}
-        download={name}
-        onClick={(event) => event.stopPropagation()}
+      <button
+        type="button"
+        disabled={downloading}
+        onClick={(event) => {
+          event.stopPropagation()
+          void handleDownload()
+        }}
         className={compact
           ? "absolute inset-y-0 right-0 flex w-7 items-center justify-center bg-transparent text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,color] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100 group-focus-within/delivery:opacity-100"
           : "absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
@@ -187,8 +208,12 @@ export function DeliveryCard({
         title="下载文件"
         aria-label={`下载文件：${displayName || name}`}
       >
-        <Download size={compact ? 13 : 16} aria-hidden="true" />
-      </a>
+        {downloading ? (
+          <Loader2 size={compact ? 13 : 16} className="animate-spin" aria-hidden="true" />
+        ) : (
+          <Download size={compact ? 13 : 16} aria-hidden="true" />
+        )}
+      </button>
     </div>
   )
 }

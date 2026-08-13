@@ -140,6 +140,7 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
   onSessionCreated={(id) => ...}       // 自动创建的会话 id 交还调用方
   onSessionReady={(session) => ...}    // 会话实例就绪（页面协作高级用法）
   commands={{ "map.highlight": (data) => map.highlight(data) }}  // 智能体 → 页面指令
+  onFollowupInteraction={(event) => analytics.capture(event.type, event)} // 厂商无关交互回调
   placeholder="输入消息..."
   classNames={{ root: "...", banner: "...", messages: "...", input: "..." }}  // ChatViewClassNames
   renderers={{ toolCall: (info) => <MyToolCard info={info} /> }}              // ChatViewRenderers
@@ -148,6 +149,8 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 ```
 
 全部 props 见 `ChatViewProps`。样式说明：
+
+`onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置 PostHog 等分析厂商；宿主回调抛错也不会中断用户点击或下载。
 
 - 必须引入一份样式，按宿主有没有 Tailwind 二选一：
   - **`style.full.css`**（默认选它）：布局兜底 + 编译好的 Tailwind 产物，自包含，宿主没装 Tailwind 也是完整视觉。
@@ -301,4 +304,4 @@ blade-chat { --primary: 262 83% 58%; height: 640px; }
 
 为方便单包引入，本包 re-export 了 agent-client 的全部公开声明（`BladeClient`、`AgentSession`、`SessionState`、协议类型等），文档一律见 [agent-client 的 README](../agent-client/README.md)。完整签名见 [public-api.md](./public-api.md)。
 
-本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`ToolCallRenderer`、`MarkdownContent`、`MarkdownContentProps`。
+本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`FollowupInteractionEvent`、`ToolCallRenderer`、`MarkdownContent`、`MarkdownContentProps`。

@@ -24,7 +24,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 
 - **目标用户是财务、法务、市场、产品经理等非技术人员**。UI、功能命名、提示文案一律用业务语言，不要技术术语和开发者视角。
-- **部署在离线断网环境**。
+- **支持两类部署环境：离线断网的计划部署，以及可访问公网的联网部署。** 产品核心运行链路不得默认依赖公网；需要联网的能力（例如用户行为埋点）应支持按部署环境启用或关闭，且不能影响离线部署。
 - 本项目开发者不是英语母语者：代码命名、注释、文档优先用清晰常见的英文词汇，避开生僻或过度学术化的单词。
 
 ## 设计不变量
@@ -74,7 +74,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。
 - **调 blade-agent 后端 API 必须走 `BladeClient`**（`@blade-hq/agent-client`），它会带 bearer token。`apps/web` 里用 `@/agent` 导出的 `apiFetch` / `apiFetchText` / `apiFetchResponse`——它们只是 `BladeClient` 的薄封装，带 token 的是 `BladeClient` 而不是这层封装。原生 `fetch` 只靠浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，返回 403/404，线上曾因此导致项目创建、导出、删除接连失败。例外只有两类：`packages/agent-client` 自身（它就是那个客户端的实现），以及非 blade-agent 的外部请求（如 `probePort`）。
 - **悬停才出现的行内操作按钮不能占布局宽度**。`opacity-0` 的按钮照样撑开盒子，把同一行的名字挤成截断，而那块空间在不悬停时永远是空的——软件工厂侧栏的项目名就这么被吃掉了小半行，看上去只是"名字有点长"，不会有任何报错。用 `web/apps/web/src/app.css` 里的 `.hover-row` / `.hover-row-actions`：操作条绝对定位浮在行右端，下面垫一层同色渐变盖住文字。行背景不是侧栏底色时，在行容器上覆盖 `--hover-row-surface`。
-- **禁止引入外部 CDN 和互联网依赖**。字体放 `web/apps/web/public/fonts/`，Tailwind 用本地 `web/apps/web/public/tailwindcss.js`。加任何 HTML/CSS 外部 URL 前先确认有本地替代。例外：纯研发内部查看的中间 HTML（调研报告、方案草稿），不进产品运行路径的可以用 CDN。
+- **正式产品运行路径不得强依赖外部 CDN 或互联网资源**，以保证离线断网计划部署仍可用。字体放 `web/apps/web/public/fonts/`，Tailwind 用本地 `web/apps/web/public/tailwindcss.js`。联网部署可以接入外部服务（例如用户行为埋点），但必须可配置启停、失败可降级，不能阻塞核心功能；新增任何 HTML/CSS 外部 URL 前仍先确认有本地替代。例外：纯研发内部查看的中间 HTML（调研报告、方案草稿），不进产品运行路径的可以用 CDN。
 - **`host/tool_host/` 下禁止直接 IO 和进程调用**：不要 `import subprocess`、内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*`。路径解析用 `host/paths.py` 的 `resolve_tool_path()`，文件读写用 `ctx.runtime.file_system`，命令执行用 `ctx.runtime.command_runner`。注意这是**分层约束不是路径白名单**——智能体的运行时路径限制已在 #1446 取消，它可以访问进程权限范围内的任意绝对路径。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外。
 - **「调试日志」（`/debug/:sessionId`）是内部工具**，相关 REST client 和 schema 必须留在 `web/apps/web/src/` 内，禁止进 `web/packages/` 下的 SDK 包（`agent-client` / `agent-react`），否则会泄露给第三方接入方。后端 endpoint 也不对外宣传。
 - **`/plan-dev` 和 `/chat-dev` 是独立开发调试页，不要删**。它们看起来像废弃页面，实际是迭代和 debug 用的。

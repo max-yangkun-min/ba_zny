@@ -493,11 +493,50 @@ describe("平台注入消息的展示内容", () => {
 })
 
 describe("回答后整理实时与历史一致性", () => {
+  it("只有评分资格而没有小结、建议或产物时两条通道仍保留当前结果", async () => {
+    const followup = {
+      assistant_entry_id: "a1",
+      recaption: "",
+      suggestions: [],
+      final_artifacts: [],
+      feedback_eligible: true,
+      feedback_scope: "latest_result",
+    }
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "工作已经完成" },
+      },
+      {
+        id: "post-chat-followup:a1",
+        kind: "post_chat_followup",
+        loop_name: "root",
+        data: followup,
+      },
+    ] as never)
+    const historicalFollowup = historical[0]?.post_chat_followup
+    const builder = new ClientProjectionBuilder()
+    builder._seedTurns(historical.map((turn) => ({ ...turn, post_chat_followup: undefined })))
+    const update = builder
+      .processBatch([{ type: "session:post_chat_followup", payload: followup }])
+      .find((item) => item.kind === "upsert")
+
+    expect(update?.kind === "upsert" ? update.turn.post_chat_followup : null).toEqual(
+      historicalFollowup,
+    )
+    expect(historicalFollowup?.feedback_eligible).toBe(true)
+  })
+
   it("JSONL 和实时事件只附加到当前助手回答", async () => {
     const followup = {
       assistant_entry_id: "a1",
       recaption: "分析已经完成，主要问题是续费率下降",
       suggestions: ["查看分群数据", "继续分析原因", "导出完整报告"],
+      feedback_eligible: true,
+      feedback_scope: "latest_result",
     }
     const { projectHistory } = await import("../src/shared/projection/history")
     const historical = projectHistory([
@@ -543,6 +582,10 @@ describe("回答后整理实时与历史一致性", () => {
     expect((update.turn as FollowupTurn).post_chat_followup).toEqual(
       historicalAssistant?.post_chat_followup,
     )
+    expect(historicalAssistant?.post_chat_followup).toMatchObject({
+      feedback_eligible: true,
+      feedback_scope: "latest_result",
+    })
   })
 
   it("产物卡片两条通道一致，打不开的目标被丢掉", async () => {

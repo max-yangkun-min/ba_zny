@@ -20,6 +20,7 @@ export type {
   ChatViewProps,
   ChatViewRenderers,
   ChatViewSlots,
+  FollowupInteractionEvent,
 } from "./components/ChatView"
 // 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
 export { AgentChat } from "./components/AgentChat"

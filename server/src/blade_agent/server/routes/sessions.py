@@ -323,10 +323,30 @@ class SessionMemoryRequest(BaseModel):
     memory_enabled: bool
 
 
+FeedbackReason = Literal[
+    "not_solved",
+    "inaccurate",
+    "incomplete",
+    "needs_major_changes",
+    "too_slow",
+    "other",
+]
+
+
+class ResultFeedbackRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    helpful: bool
+    reason: FeedbackReason | None = None
+
+    @model_validator(mode="after")
+    def validate_reason(self) -> ResultFeedbackRequest:
+        if self.helpful and self.reason is not None:
+            raise ValueError("helpful feedback cannot include a negative reason")
+        return self
+
+
 class RegisterSessionPreviewRequest(BaseModel):
     url: str
-
-
 
 
 def _app_dev_port_scope(session_id: str) -> tuple[str, str]:
@@ -1766,6 +1786,64 @@ def get_session_messages(session_id: str, user_id: str = Depends(get_current_use
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return _get_session_turns(engine, session_id)
+
+
+def _result_feedback_to_dict(feedback: Any) -> dict[str, Any]:
+    return {
+        "session_id": feedback.session_id,
+        "assistant_entry_id": feedback.assistant_entry_id,
+        "surface": feedback.surface,
+        "project_id": feedback.project_id,
+        "helpful": feedback.helpful,
+        "reason": feedback.reason,
+        "created_at": feedback.created_at.isoformat(),
+        "updated_at": feedback.updated_at.isoformat(),
+    }
+
+
+@router.get("/{session_id}/feedback")
+def list_result_feedback(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return [
+        _result_feedback_to_dict(item)
+        for item in engine.session_manager.index.list_result_feedback(
+            session_id,
+            user_id,
+        )
+    ]
+
+
+@router.put("/{session_id}/turns/{assistant_entry_id}/feedback")
+def put_result_feedback(
+    session_id: str,
+    assistant_entry_id: str,
+    body: ResultFeedbackRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    session = _get_owned_session(engine, session_id, user_id)
+
+    project = None
+    board_store = get_agent_board_store_optional()
+    if board_store is not None:
+        project = board_store.get_by_session(session_id)
+    is_factory = project is not None or session.solution_id == "app-dev"
+    feedback = engine.session_manager.index.upsert_result_feedback(
+        user_id=user_id,
+        session_id=session_id,
+        assistant_entry_id=assistant_entry_id,
+        surface="software_factory" if is_factory else "chat",
+        project_id=str(project.id) if project is not None else None,
+        helpful=body.helpful,
+        reason=body.reason,
+    )
+    if feedback is None:
+        raise HTTPException(409, "只能评价当前最新的可评价结果")
+    return _result_feedback_to_dict(feedback)
 
 
 @router.post("/{session_id}/replay")

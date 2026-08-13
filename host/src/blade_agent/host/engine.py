@@ -1031,9 +1031,30 @@ class Engine(
             llm_config = LLMRequestConfig(
                 model=self._session_manager.get_session_config(session_id).model
             )
+        conversation = list(pending.get("conversation") or [])
+        plan_statuses = pending.get("plan_statuses")
+        if isinstance(plan_statuses, list) and plan_statuses:
+            status_counts = {
+                status: sum(1 for value in plan_statuses if value == status)
+                for status in ("pending", "running", "done", "failed")
+            }
+            conversation.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "<plan-status>当前计划步骤状态仅用于结果资格判断："
+                        + ", ".join(
+                            f"{status}={count}"
+                            for status, count in status_counts.items()
+                            if count
+                        )
+                        + "</plan-status>"
+                    ),
+                }
+            )
         result = await generate_conversation_followup(
             self._get_session_llm(session_id, llm_config.model),
-            list(pending.get("conversation") or []),
+            conversation,
             needs_title=bool(pending.get("needs_title")),
             llm_config=llm_config,
             trace_context=pending.get("trace_context"),
@@ -1059,9 +1080,12 @@ class Engine(
         recaption = str(result.get("recaption") or "")
         raw_artifacts = result.get("final_artifacts")
         final_artifacts = list(raw_artifacts) if isinstance(raw_artifacts, list) else []
+        feedback_eligible = result.get("feedback_eligible") is True
         # The recaption stands on its own — don't drop it just because the
         # suggestions came back empty.
-        valid_followup = bool(suggestions or recaption or final_artifacts)
+        valid_followup = bool(
+            suggestions or recaption or final_artifacts or feedback_eligible
+        )
         entries = history_store.entries()
         latest_user_id, latest_assistant_id = _latest_root_exchange_ids(entries)
         user_entry_id = str(pending.get("user_entry_id") or "")
@@ -1083,6 +1107,8 @@ class Engine(
                 assistant_entry_id=assistant_entry_id,
                 recaption=recaption,
                 suggestions=suggestions,
+                feedback_eligible=feedback_eligible,
+                feedback_scope="latest_result",
             )
             if final_artifacts:
                 event_data["final_artifacts"] = final_artifacts
@@ -1099,6 +1125,10 @@ class Engine(
             }
         )
         if followup_is_current:
+            self._session_manager.index.set_result_feedback_eligibility(
+                session_id,
+                assistant_entry_id if feedback_eligible else None,
+            )
             emit(
                 pending.get("event_handler")
                 or self._event_handler_for_session(session_id),

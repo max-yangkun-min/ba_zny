@@ -1,15 +1,16 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ArrowRight, Download, ExternalLink, FileText } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react"
-import { getAuthedUrl } from "../../api/client"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
   getTextContent,
   normalizeMessageContent,
 } from "../../lib/chat"
-import { getSessionFilePath } from "../../lib/session-file-preview"
+import { trackSessionEvent, trackSessionEventOnce } from "../../lib/analytics"
+import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
+import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import { useChatStore } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -21,6 +22,7 @@ import {
 } from "./assistant-turn-questions"
 import { buildMessageListBlocks } from "./message-list-blocks"
 import { getToolDescription, getToolTone } from "./display-utils"
+import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 
 // 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
 const QuestionBlock = lazy(async () => {
@@ -42,6 +44,12 @@ type FollowupRow = {
   followup: PostChatFollowup
 }
 
+type HistoricalFeedbackRow = {
+  type: "historical-feedback"
+  key: string
+  feedback: SavedResultFeedback
+}
+
 type QuestionRow = {
   type: "question"
   key: string
@@ -56,7 +64,7 @@ type ToolDescriptionRow = {
   running: boolean
 }
 
-type LiteRow = TextRow | FollowupRow | QuestionRow | ToolDescriptionRow
+type LiteRow = TextRow | FollowupRow | HistoricalFeedbackRow | QuestionRow | ToolDescriptionRow
 
 function messageText(message: ChatMessage) {
   return getTextContent(normalizeMessageContent(message.content)).trim()
@@ -76,11 +84,13 @@ export function buildLiteRows({
   followup,
   sessionMessages = messages,
   agentLoops = {},
+  resultFeedbackByEntry = new Map(),
 }: {
   messages: ChatMessage[]
   followup: PostChatFollowup | null
   sessionMessages?: ChatMessage[]
   agentLoops?: Record<string, { toolCallId: string }>
+  resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
 }): LiteRow[] {
   const blocks = buildMessageListBlocks({
     messages,
@@ -167,6 +177,17 @@ export function buildLiteRows({
         key: `followup-${followup.assistant_entry_id}`,
         followup,
       })
+    } else if (block.type === "assistant_turn") {
+      const feedback = block.messages
+        .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
+        .find((item): item is SavedResultFeedback => item != null)
+      if (feedback) {
+        rows.push({
+          type: "historical-feedback",
+          key: `historical-feedback-${feedback.assistant_entry_id}`,
+          feedback,
+        })
+      }
     }
   }
 
@@ -180,6 +201,8 @@ export function LiteMessageList({
   isViewer,
   isLoadingHistory,
   sessionStatus,
+  resultFeedbackByEntry = new Map(),
+  onResultFeedbackSaved,
   onAnswer,
 }: {
   sessionId: string
@@ -188,6 +211,8 @@ export function LiteMessageList({
   isViewer: boolean
   isLoadingHistory: boolean
   sessionStatus?: string
+  resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
+  onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -202,8 +227,9 @@ export function LiteMessageList({
         followup,
         sessionMessages: messages,
         agentLoops,
+        resultFeedbackByEntry,
       }),
-    [agentLoops, followup, messages],
+    [agentLoops, followup, messages, resultFeedbackByEntry],
   )
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -213,9 +239,11 @@ export function LiteMessageList({
         ? 280
         : rows[index]?.type === "followup"
           ? 150
-          : rows[index]?.type === "tool-description"
-            ? 42
-            : 96,
+          : rows[index]?.type === "historical-feedback"
+            ? 48
+            : rows[index]?.type === "tool-description"
+              ? 42
+              : 96,
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 4,
   })
@@ -227,7 +255,9 @@ export function LiteMessageList({
           ? `${row.key}:${row.toolCall.status ?? ""}`
           : row.type === "tool-description"
             ? `${row.key}:${row.running ? 1 : 0}`
-          : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
+            : row.type === "historical-feedback"
+              ? `${row.key}:${row.feedback.updated_at}`
+              : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
     )
     .join("|")
 
@@ -301,11 +331,15 @@ export function LiteMessageList({
                   </Suspense>
                 ) : row.type === "tool-description" ? (
                   <ToolDescription row={row} />
+                ) : row.type === "historical-feedback" ? (
+                  <HistoricalResultFeedback feedback={row.feedback} />
                 ) : (
                   <LiteFollowup
                     sessionId={sessionId}
                     followup={row.followup}
                     isViewer={isViewer}
+                    savedFeedback={resultFeedbackByEntry.get(row.followup.assistant_entry_id)}
+                    onFeedbackSaved={onResultFeedbackSaved}
                   />
                 )}
               </div>
@@ -364,40 +398,115 @@ function LiteFollowup({
   sessionId,
   followup,
   isViewer,
+  savedFeedback,
+  onFeedbackSaved,
 }: {
   sessionId: string
   followup: PostChatFollowup
   isViewer: boolean
+  savedFeedback?: SavedResultFeedback
+  onFeedbackSaved?: (feedback: SavedResultFeedback) => void
 }) {
+  const client = useBladeClient()
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
   const artifacts = followup.final_artifacts ?? []
+  useEffect(() => {
+    if (followup.suggestions.length > 0) {
+      trackSessionEventOnce(
+        `followup-shown:${sessionId}:${followup.assistant_entry_id}`,
+        "followup_suggestions_shown",
+        sessionId,
+        {
+          assistant_entry_id: followup.assistant_entry_id,
+          count: followup.suggestions.length,
+        },
+      )
+    }
+    for (let artifactIndex = 0; artifactIndex < artifacts.length; artifactIndex += 1) {
+      const artifact = artifacts[artifactIndex]
+      if (!artifact) continue
+      trackSessionEventOnce(
+        `final-artifact-shown:${sessionId}:${followup.assistant_entry_id}:${artifactIndex}`,
+        "final_artifacts_shown",
+        sessionId,
+        {
+          assistant_entry_id: followup.assistant_entry_id,
+          artifact_index: artifactIndex,
+          artifact_kind: artifact.kind,
+        },
+      )
+    }
+  }, [artifacts, followup.assistant_entry_id, followup.suggestions.length, sessionId])
+
+  const downloadArtifact = async (target: string, label: string, artifactIndex: number) => {
+    if (downloadingPath) return
+    setDownloadingPath(target)
+    trackSessionEvent("artifact_download_started", sessionId, {
+      assistant_entry_id: followup.assistant_entry_id,
+      artifact_index: artifactIndex,
+      artifact_kind: "file",
+    })
+    try {
+      await client.sessions.downloadFile(sessionId, target, label)
+      trackSessionEvent("artifact_download_succeeded", sessionId, {
+        assistant_entry_id: followup.assistant_entry_id,
+        artifact_index: artifactIndex,
+        artifact_kind: "file",
+      })
+    } catch {
+      // 下载失败由浏览器交互自然暴露，不影响消息和其他产物。
+    } finally {
+      setDownloadingPath(null)
+    }
+  }
+
   return (
     <div className="flex flex-col items-start gap-3">
       {artifacts.length > 0 ? (
         <div className="flex w-full flex-col items-start gap-1.5">
           <div className="text-xs text-[hsl(var(--muted-foreground))]">本轮成果</div>
-          {artifacts.map((artifact) =>
+          {artifacts.map((artifact, artifactIndex) =>
             artifact.kind === "link" ? (
               <a
-                key={artifact.target}
+                key={`${artifact.kind}:${artifactIndex}`}
                 href={artifact.target}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() =>
+                  trackSessionEventOnce(
+                    `artifact-opened:${sessionId}:${followup.assistant_entry_id}:${artifactIndex}`,
+                    "artifact_opened",
+                    sessionId,
+                    {
+                      assistant_entry_id: followup.assistant_entry_id,
+                      artifact_index: artifactIndex,
+                      artifact_kind: "link",
+                    },
+                  )
+                }
                 className="flex w-[320px] max-w-full items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm hover:bg-[hsl(var(--muted)/0.5)]"
               >
                 <ExternalLink size={16} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{artifact.label || artifact.target}</span>
               </a>
             ) : (
-              <a
-                key={artifact.target}
-                href={getAuthedUrl(getSessionFilePath(sessionId, artifact.target))}
-                download
+              <button
+                key={`${artifact.kind}:${artifactIndex}`}
+                type="button"
+                disabled={downloadingPath === artifact.target}
+                onClick={() =>
+                  void downloadArtifact(
+                    artifact.target,
+                    artifact.label || artifact.target.split("/").pop() || "download",
+                    artifactIndex,
+                  )
+                }
                 className="flex w-[320px] max-w-full items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm hover:bg-[hsl(var(--muted)/0.5)]"
               >
                 <FileText size={16} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{artifact.label || artifact.target}</span>
                 <Download size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-              </a>
+              </button>
             ),
           )}
         </div>
@@ -405,14 +514,23 @@ function LiteFollowup({
       {followup.suggestions.length > 0 ? (
         <div className="flex max-w-full flex-col items-start gap-1.5">
           <div className="text-xs text-[hsl(var(--muted-foreground))]">下一步可以</div>
-          {followup.suggestions.map((suggestion) => (
+          {followup.suggestions.map((suggestion, suggestionIndex) => (
             <button
               key={suggestion}
               type="button"
               disabled={isViewer}
-              onClick={() =>
+              onClick={() => {
+                trackSessionEventOnce(
+                  `followup-adopted:${sessionId}:${followup.assistant_entry_id}:${suggestionIndex}`,
+                  "followup_suggestion_adopted",
+                  sessionId,
+                  {
+                    assistant_entry_id: followup.assistant_entry_id,
+                    suggestion_index: suggestionIndex,
+                  },
+                )
                 useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
-              }
+              }}
               className="flex max-w-full items-center gap-2 rounded-xl bg-[hsl(var(--muted)/0.62)] px-3 py-2 text-left text-sm disabled:opacity-60"
             >
               <span>{suggestion}</span>
@@ -421,6 +539,13 @@ function LiteFollowup({
           ))}
         </div>
       ) : null}
+      <ResultFeedback
+        sessionId={sessionId}
+        followup={followup}
+        isViewer={isViewer}
+        savedFeedback={savedFeedback}
+        onSaved={onFeedbackSaved}
+      />
     </div>
   )
 }

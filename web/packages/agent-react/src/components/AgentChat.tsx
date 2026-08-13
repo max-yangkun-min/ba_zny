@@ -2,10 +2,11 @@ import type {
   AgentSession,
   BladeClient,
   CreateSessionRequest,
+  ResultFeedback,
 } from "@blade-hq/agent-client"
 import { BladeApiError, latestPostChatFollowup } from "@blade-hq/agent-client"
 import { LockKeyhole } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
@@ -13,8 +14,11 @@ import { ReplayBar } from "./ReplayBar"
 import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { cn } from "../lib/utils"
 import { ChatSurface, themeAttr, type ChatPresentationProps } from "./ChatSurface"
+import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
 
 export interface AgentChatProps extends ChatPresentationProps {
+  /** follow-up、成果和评分交互；SDK 不绑定任何分析厂商。 */
+  onFollowupInteraction?: (event: FollowupInteractionEvent) => void
   /** 连接既有会话；不传则按 createOptions 自动新建。 */
   sessionId?: string
   createOptions?: CreateSessionRequest
@@ -111,8 +115,10 @@ function ChatSessionView({
   slots,
   placeholder,
   theme,
+  onFollowupInteraction,
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
+  const client = useBladeClient()
   const { session, state, error } = useAgentSession(sessionId, {
     createOptions,
     onSessionCreated,
@@ -122,6 +128,44 @@ function ChatSessionView({
   const replay = useReplay(session)
   const [stopRequested, setStopRequested] = useState(false)
   const [inputText, setInputText] = useState("")
+  const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
+  const resolvedSessionId = session?.sessionId
+  const isViewer = state?.viewerRole === "viewer"
+
+  useEffect(() => {
+    setResultFeedback([])
+    if (!resolvedSessionId || isViewer) return
+    let cancelled = false
+    void client.sessions.listResultFeedback(resolvedSessionId).then(
+      (items) => {
+        if (cancelled) return
+        setResultFeedback((current) => {
+          const merged = new Map(items.map((item) => [item.assistant_entry_id, item]))
+          for (const item of current) {
+            const fetched = merged.get(item.assistant_entry_id)
+            if (!fetched || fetched.updated_at < item.updated_at) {
+              merged.set(item.assistant_entry_id, item)
+            }
+          }
+          return [...merged.values()]
+        })
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [client, isViewer, resolvedSessionId])
+  const resultFeedbackByEntry = useMemo(
+    () => new Map(resultFeedback.map((item) => [item.assistant_entry_id, item])),
+    [resultFeedback],
+  )
+  const handleResultFeedbackSaved = useCallback((saved: ResultFeedback) => {
+    setResultFeedback((current) => [
+      ...current.filter((item) => item.assistant_entry_id !== saved.assistant_entry_id),
+      saved,
+    ])
+  }, [])
 
   // 会话就绪后交还实例
   useEffect(() => {
@@ -186,6 +230,7 @@ function ChatSessionView({
   return (
     <ChatSurface
       theme={theme}
+      onFollowupInteraction={onFollowupInteraction}
       classNames={classNames}
       renderers={renderers}
       slots={slots}
@@ -206,6 +251,8 @@ function ChatSessionView({
       errorMessage={errorMessage}
       messages={state?.messages ?? []}
       postChatFollowup={latestPostChatFollowup(state?.turns ?? [])}
+      resultFeedbackByEntry={resultFeedbackByEntry}
+      onResultFeedbackSaved={handleResultFeedbackSaved}
       isStreaming={isStreaming}
       isStopping={isStopping}
       inputText={inputText}
@@ -223,7 +270,8 @@ function ChatSessionView({
       }}
       // 用 session 自己持有的 id，不是 sessionId prop——后者是可选的，
       // 自动建会话时一直是 undefined，文件卡片会永远不可用。
-      sessionId={session?.sessionId}
+      sessionId={resolvedSessionId}
+      isViewer={isViewer}
     />
   )
 }

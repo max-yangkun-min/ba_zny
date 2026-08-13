@@ -11,6 +11,8 @@ import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
 import type { ToolCallRenderer } from "./ToolCallBlock"
+import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
+import type { ResultFeedback } from "@blade-hq/agent-client"
 
 export interface ChatViewClassNames {
   root?: string
@@ -49,6 +51,8 @@ export function themeAttr(theme: ChatPresentationProps["theme"]): "dark" | undef
 }
 
 interface ChatSurfaceProps extends ChatPresentationProps {
+  /** follow-up、成果和评分交互；SDK 不绑定任何分析厂商。 */
+  onFollowupInteraction?: (event: FollowupInteractionEvent) => void
   connection: ConnectionStatus
   errorMessage: string | null
   messages: ChatMessage[]
@@ -64,6 +68,9 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionId?: string
+  isViewer?: boolean
+  resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
+  onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
   beforeInput?: ReactNode
   /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
@@ -97,6 +104,10 @@ export function ChatSurface({
   askAnswers,
   onAnswer,
   sessionId,
+  isViewer,
+  resultFeedbackByEntry,
+  onResultFeedbackSaved,
+  onFollowupInteraction,
   beforeInput,
   banner,
 }: ChatSurfaceProps) {
@@ -131,6 +142,10 @@ export function ChatSurface({
         emptyState={slots?.emptyState}
         className={classNames?.messageList}
         sessionId={sessionId}
+        isViewer={isViewer}
+        resultFeedbackByEntry={resultFeedbackByEntry}
+        onResultFeedbackSaved={onResultFeedbackSaved}
+        onFollowupInteraction={onFollowupInteraction}
       />
       {beforeInput}
       <ChatInput

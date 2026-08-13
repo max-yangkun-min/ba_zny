@@ -57,6 +57,8 @@ export interface PostChatFollowup {
   recaption?: string
   suggestions: string[]
   final_artifacts?: FinalArtifact[]
+  feedback_eligible: boolean
+  feedback_scope: "latest_result"
 }
 
 export interface TurnProjection {

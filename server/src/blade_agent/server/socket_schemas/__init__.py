@@ -105,6 +105,7 @@ class ChatEnd(_AllowExtraModel):
 
 class ChatStart(_AllowExtraModel):
     session_id: str | None = None
+    chat_run_id: str | None = None
 
 
 class SessionUpdated(_AllowExtraModel):

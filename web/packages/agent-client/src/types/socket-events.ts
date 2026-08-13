@@ -182,9 +182,11 @@ export type AgentBoardProjectUnsubscribePayload = AgentBoardProjectUnsubscribePa
 
 export namespace ChatStartPayloadSchema {
   export type SessionId = (string | null)
+  export type ChatRunId = (string | null)
 
   export interface ChatStartPayload {
   session_id?: SessionId
+  chat_run_id?: ChatRunId
   [k: string]: unknown
   }
 }

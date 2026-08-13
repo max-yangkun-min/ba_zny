@@ -1,5 +1,6 @@
 import { CircleAlert, Eye } from "lucide-react"
-import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import type { ResultFeedback } from "@blade-hq/agent-client"
 import { useChat } from "../../hooks/use-chat"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
@@ -19,6 +20,7 @@ import {
   type RenderMode,
   useRenderModeStore,
 } from "../../../stores/render-mode-store"
+import { useBladeClient } from "../../provider"
 
 // 轻量模式不加载完整消息树，避免初始化 Markdown、工具步骤、计划和复杂滚动逻辑。
 const FullMessageList = lazy(async () => {
@@ -66,6 +68,7 @@ export function ChatView({
   components,
   renderers,
 }: ChatViewProps) {
+  const client = useBladeClient()
   const globalRenderMode = useRenderModeStore((state) => state.renderMode)
   const renderMode = requestedRenderMode ?? globalRenderMode
   const lite = renderMode === "lite"
@@ -95,6 +98,41 @@ export function ChatView({
   const postChatFollowup = useChatStore((state) =>
     latestPostChatFollowup(state.turns[sessionId] ?? []),
   )
+  const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
+  useEffect(() => {
+    setResultFeedback([])
+    if (isViewer) return
+    let cancelled = false
+    void client.sessions.listResultFeedback(sessionId).then(
+      (items) => {
+        if (cancelled) return
+        setResultFeedback((current) => {
+          const merged = new Map(items.map((item) => [item.assistant_entry_id, item]))
+          for (const item of current) {
+            const fetched = merged.get(item.assistant_entry_id)
+            if (!fetched || fetched.updated_at < item.updated_at) {
+              merged.set(item.assistant_entry_id, item)
+            }
+          }
+          return [...merged.values()]
+        })
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [client, isViewer, sessionId])
+  const resultFeedbackByEntry = useMemo(
+    () => new Map(resultFeedback.map((item) => [item.assistant_entry_id, item])),
+    [resultFeedback],
+  )
+  const handleResultFeedbackSaved = useCallback((saved: ResultFeedback) => {
+    setResultFeedback((current) => [
+      ...current.filter((item) => item.assistant_entry_id !== saved.assistant_entry_id),
+      saved,
+    ])
+  }, [])
   const onConfirmPlan = useCallback(
     (action: "execute" | "revise", text?: string) => {
       if (action === "execute") {
@@ -165,6 +203,8 @@ export function ChatView({
           isViewer={isViewer}
           isLoadingHistory={isLoadingHistory}
           sessionStatus={sessionStatus}
+          resultFeedbackByEntry={resultFeedbackByEntry}
+          onResultFeedbackSaved={handleResultFeedbackSaved}
           onAnswer={
             isViewer
               ? undefined
@@ -197,6 +237,8 @@ export function ChatView({
             scrollToEntryKey={scrollToEntryKey}
             newUserMessageKey={newUserMessageKey}
             postChatFollowup={postChatFollowup}
+            resultFeedbackByEntry={resultFeedbackByEntry}
+            onResultFeedbackSaved={handleResultFeedbackSaved}
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
           />

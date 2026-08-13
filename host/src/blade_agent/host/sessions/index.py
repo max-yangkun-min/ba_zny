@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from .. import db
-from ..db_models import LlmCallMetric, LlmPayload
+from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
 from ..solutions.constants import BUILTIN_SOLUTION_IDS, GENERAL_CHAT_SOLUTION_ID
@@ -36,6 +36,7 @@ from ._index_migrations import (
     migrate_session_solution_identities,
 )
 from ._index_models import (
+    ResultFeedback,
     SessionExtraInfo,
     SessionInfo,
     SessionShareInfo,
@@ -381,7 +382,11 @@ class SessionIndex:
         values: dict[str, Any] = {"status": status.value, "updated_at": now_str}
         if plan_summary is not None:
             values["plan_summary"] = plan_summary
+        if status != SessionStatus.COMPLETED:
+            values["feedback_eligible_entry_id"] = None
         with self._lock, self._sessionmaker() as s:
+            if status != SessionStatus.COMPLETED:
+                db.lock_session_transaction(s, session_id)
             s.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.id == session_id)
@@ -1021,6 +1026,145 @@ class SessionIndex:
             raise KeyError(f"Session '{session_id}' not found")
         return int(row[0])
 
+    def list_result_feedback(
+        self,
+        session_id: str,
+        user_id: str,
+    ) -> list[ResultFeedback]:
+        with self._lock, self._sessionmaker() as s:
+            rows = (
+                s.execute(
+                    sa.select(ResultFeedbackRow)
+                    .where(
+                        ResultFeedbackRow.session_id == session_id,
+                        ResultFeedbackRow.user_id == user_id,
+                    )
+                    .order_by(ResultFeedbackRow.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+        return [
+            ResultFeedback(
+                user_id=str(row.user_id),
+                session_id=str(row.session_id),
+                assistant_entry_id=str(row.assistant_entry_id),
+                surface=str(row.surface),
+                project_id=(
+                    str(row.project_id) if row.project_id is not None else None
+                ),
+                helpful=bool(row.helpful),
+                reason=(str(row.reason) if row.reason is not None else None),
+                created_at=datetime.fromisoformat(str(row.created_at)),
+                updated_at=datetime.fromisoformat(str(row.updated_at)),
+            )
+            for row in rows
+        ]
+
+    def set_result_feedback_eligibility(
+        self,
+        session_id: str,
+        assistant_entry_id: str | None,
+    ) -> bool:
+        """Publish the current eligible result only while the session is completed."""
+        with self._lock, self._sessionmaker() as s:
+            db.lock_session_transaction(s, session_id)
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(
+                    SessionRow.id == session_id,
+                    SessionRow.status == SessionStatus.COMPLETED.value,
+                )
+                .values(feedback_eligible_entry_id=assistant_entry_id)
+            )
+            s.commit()
+        return db.rowcount(result) == 1
+
+    def upsert_result_feedback(
+        self,
+        *,
+        user_id: str,
+        session_id: str,
+        assistant_entry_id: str,
+        surface: str,
+        project_id: str | None,
+        helpful: bool,
+        reason: str | None,
+    ) -> ResultFeedback | None:
+        now = _now()
+        now_str = now.isoformat()
+        with self._lock, self._sessionmaker() as s:
+            try:
+                db.lock_session_transaction(s, session_id)
+                eligible_values = sa.select(
+                    sa.literal(user_id),
+                    sa.literal(session_id),
+                    sa.literal(assistant_entry_id),
+                    sa.literal(surface),
+                    sa.literal(project_id),
+                    sa.literal(helpful),
+                    sa.literal(reason),
+                    sa.literal(now_str),
+                    sa.literal(now_str),
+                ).where(
+                    SessionRow.id == session_id,
+                    SessionRow.status == SessionStatus.COMPLETED.value,
+                    SessionRow.feedback_eligible_entry_id == assistant_entry_id,
+                )
+                stmt = db.dialect_insert(s)(ResultFeedbackRow).from_select(
+                    [
+                        "user_id",
+                        "session_id",
+                        "assistant_entry_id",
+                        "surface",
+                        "project_id",
+                        "helpful",
+                        "reason",
+                        "created_at",
+                        "updated_at",
+                    ],
+                    eligible_values,
+                )
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["user_id", "session_id", "assistant_entry_id"],
+                    set_={
+                        "surface": stmt.excluded.surface,
+                        "project_id": stmt.excluded.project_id,
+                        "helpful": stmt.excluded.helpful,
+                        "reason": stmt.excluded.reason,
+                        "updated_at": stmt.excluded.updated_at,
+                    },
+                )
+                result = s.execute(stmt)
+                if db.rowcount(result) != 1:
+                    s.rollback()
+                    return None
+                row = s.execute(
+                    sa.select(ResultFeedbackRow).where(
+                        ResultFeedbackRow.user_id == user_id,
+                        ResultFeedbackRow.session_id == session_id,
+                        ResultFeedbackRow.assistant_entry_id == assistant_entry_id,
+                    )
+                ).scalar_one()
+                feedback = ResultFeedback(
+                    user_id=str(row.user_id),
+                    session_id=str(row.session_id),
+                    assistant_entry_id=str(row.assistant_entry_id),
+                    surface=str(row.surface),
+                    project_id=(
+                        str(row.project_id) if row.project_id is not None else None
+                    ),
+                    helpful=bool(row.helpful),
+                    reason=(str(row.reason) if row.reason is not None else None),
+                    created_at=datetime.fromisoformat(str(row.created_at)),
+                    updated_at=datetime.fromisoformat(str(row.updated_at)),
+                )
+                s.commit()
+            except Exception:
+                s.rollback()
+                raise
+        return feedback
+
     def delete(self, session_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
@@ -1028,6 +1172,11 @@ class SessionIndex:
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
             s.execute(
                 sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)
+            )
+            s.execute(
+                sa.delete(ResultFeedbackRow).where(
+                    ResultFeedbackRow.session_id == session_id
+                )
             )
             result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))
             s.execute(

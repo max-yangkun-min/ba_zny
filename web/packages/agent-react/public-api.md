@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 167 个公开声明。
+共 170 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -42,6 +42,7 @@ AgentChat: (props: AgentChatProps) => JSX.Element
 classNames: ChatViewClassNames | undefined
 commands: Record<string, (data: unknown) => void> | undefined
 createOptions: CreateSessionRequest | undefined
+onFollowupInteraction: ((event: FollowupInteractionEvent) => void) | undefined
 onSessionCreated: ((sessionId: string) => void) | undefined
 onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
@@ -340,6 +341,7 @@ commands: Record<string, (data: unknown) => void> | undefined
 createOptions: CreateSessionRequest | undefined
 llm: (LlmChatOptions & { advanced?: boolean | LlmAdvancedSettings; onOverrideChange?: (override: LlmOverride) => void; }) | undefined
 mode: "agent" | "llm" | undefined
+onFollowupInteraction: ((event: FollowupInteractionEvent) => void) | undefined
 onLlmReady: ((handle: LlmChatHandle) => void) | undefined
 onSessionCreated: ((sessionId: string) => void) | undefined
 onSessionReady: ((session: AgentSession) => void) | undefined
@@ -551,6 +553,51 @@ tags: string[] | undefined
 kind: "link" | "file"
 label: string
 target: string
+```
+
+## `FollowupInteractionEvent` (type)
+
+```ts
+export type FollowupInteractionEvent =
+  | {
+      type: "suggestions_shown"
+      sessionId?: string
+      assistantEntryId: string
+      count: number
+    }
+  | {
+      type: "suggestion_adopted"
+      sessionId?: string
+      assistantEntryId: string
+      suggestionIndex: number
+    }
+  | {
+      type: "artifact_shown"
+      sessionId?: string
+      assistantEntryId: string
+      artifactIndex: number
+      artifactKind: FinalArtifact["kind"]
+    }
+  | {
+      type: "artifact_opened"
+      sessionId?: string
+      assistantEntryId: string
+      artifactIndex: number
+      artifactKind: FinalArtifact["kind"]
+    }
+  | {
+      type: "artifact_download_started"
+      sessionId?: string
+      assistantEntryId: string
+      artifactIndex: number
+      artifactKind: "file"
+    }
+  | {
+      type: "artifact_download_succeeded"
+      sessionId?: string
+      assistantEntryId: string
+      artifactIndex: number
+      artifactKind: "file"
 ```
 
 ## `getFileParts` (function)
@@ -902,6 +949,8 @@ turn_id: string
 
 ```ts
 assistant_entry_id: string
+feedback_eligible: boolean
+feedback_scope: "latest_result"
 final_artifacts: FinalArtifact[] | undefined
 recaption: string | undefined
 suggestions: string[]
@@ -1038,6 +1087,31 @@ next_source_entry_id: string | null | undefined
 source_session_id: string | undefined
 speed: ReplaySpeed | undefined
 status: "replay" | "autonomous" | undefined
+```
+
+## `ResultFeedback` (interface)
+
+```ts
+assistant_entry_id: string
+created_at: string
+helpful: boolean
+project_id: string | null
+reason: ResultFeedbackReason | null
+session_id: string
+surface: "unknown" | "chat" | "software_factory"
+updated_at: string
+```
+
+## `ResultFeedbackReason` (type)
+
+```ts
+export type ResultFeedbackReason =
+  | "not_solved"
+  | "inaccurate"
+  | "incomplete"
+  | "needs_major_changes"
+  | "too_slow"
+  | "other"
 ```
 
 ## `RunOptions` (interface)
@@ -1287,12 +1361,14 @@ getSharedSession: (token: string) => Promise<TurnProjection[]>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
 listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
+listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
 listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
 previewImport: (file: File) => Promise<ImportPreview>
 probeSessionUrl: (sessionId: string, url: string) => Promise<{ reachable: boolean; requires_proxy: boolean; }>
+putResultFeedback: (sessionId: string, assistantEntryId: string, feedback: { helpful: boolean; reason?: ResultFeedbackReason | null; }) => Promise<ResultFeedback>
 renameFile: (sessionId: string, filePath: string, newName: string) => Promise<{ path: string; }>
 revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }>
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>

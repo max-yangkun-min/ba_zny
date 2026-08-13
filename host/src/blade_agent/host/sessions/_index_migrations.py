@@ -56,6 +56,7 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("workspace_id", "TEXT"),
         ("workspace_path", "TEXT"),
         ("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("feedback_eligible_entry_id", "TEXT"),
     ):
         if name not in columns:
             conn.exec_driver_sql(

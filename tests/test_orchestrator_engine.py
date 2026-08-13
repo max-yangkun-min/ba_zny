@@ -592,6 +592,8 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
             "final_artifacts": [
                 {"kind": "file", "target": "报告.md", "label": "分析报告"}
             ],
+            "feedback_eligible": True,
+            "feedback_scope": "latest_result",
         }
 
     monkeypatch.setattr(
@@ -628,6 +630,7 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
     await engine.chat(session_id, "hello")
     pending_title = engine.take_pending_session_title(session_id)
     assert pending_title is not None
+    pending_title["plan_statuses"] = ["done", "pending"]
     assert pending_title["conversation"][-2:] == [
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "assistant-output"},
@@ -647,6 +650,10 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
     await engine.finalize_pending_session_title(session_id, pending_title)
     assert engine.get_session(session_id).intent == "生成标题"
     assert captured["followup_llm_config"] is pending_title["llm_config"]
+    assert captured["conversation"][-1]["content"] == (
+        "<plan-status>当前计划步骤状态仅用于结果资格判断："
+        "pending=1, done=1</plan-status>"
+    )
     projected_history = engine.get_messages(session_id)
     assert projected_history[-1]["kind"] == "post_chat_followup"
     assert projected_history[-1]["data"]["recaption"] == "本轮工作已经完成"
@@ -654,6 +661,8 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
         {"kind": "file", "target": "报告.md", "label": "分析报告"}
     ]
     assert projected_history[-1]["data"]["auto_title_generated"] is True
+    assert projected_history[-1]["data"]["feedback_eligible"] is True
+    assert projected_history[-1]["data"]["feedback_scope"] == "latest_result"
 
     await engine.chat(session_id, "second")
     pending_refresh = engine.take_pending_session_title(session_id)

@@ -643,6 +643,8 @@ export function normalizePostChatFollowup(
   recaption: string
   suggestions: string[]
   final_artifacts: FinalArtifact[]
+  feedback_eligible: boolean
+  feedback_scope: "latest_result"
 } | null {
   const raw = data.suggestions
   const suggestions: string[] = []
@@ -655,12 +657,16 @@ export function normalizePostChatFollowup(
   }
   const recaption = String(data.recaption ?? "")
   const finalArtifacts = normalizeFinalArtifacts(data.final_artifacts)
-  if (suggestions.length === 0 && !recaption && finalArtifacts.length === 0) return null
+  const feedbackEligible = data.feedback_eligible === true
+  if (suggestions.length === 0 && !recaption && finalArtifacts.length === 0 && !feedbackEligible)
+    return null
   return {
     assistant_entry_id: assistantEntryId,
     recaption,
     suggestions: suggestions.slice(0, 3),
     final_artifacts: finalArtifacts,
+    feedback_eligible: feedbackEligible,
+    feedback_scope: "latest_result",
   }
 }
 

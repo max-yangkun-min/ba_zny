@@ -473,8 +473,26 @@ async def generate_conversation_followup(
                 "additionalProperties": False,
             },
         },
+        "feedback_eligible": {
+            "type": "boolean",
+            "description": (
+                "截至当前是否已经形成用户足以判断好坏的整体工作结果；"
+                "中间步骤、等待确认或仍有明确未完成工作时为 false"
+            ),
+        },
+        "feedback_scope": {
+            "type": "string",
+            "enum": ["latest_result"],
+            "description": "评分评价截至当前的整体结果",
+        },
     }
-    required = ["recaption", "suggestions"]
+    required = [
+        "recaption",
+        "suggestions",
+        "final_artifacts",
+        "feedback_eligible",
+        "feedback_scope",
+    ]
     if needs_title:
         properties["title"] = {
             "type": "string",
@@ -523,6 +541,13 @@ async def generate_conversation_followup(
             "label 用 5 词以内说明它是什么。最多二十项，最重要的排最前。"
             "只是回答问题、查资料、读代码、改了几行实现，或者东西还没做完时，传空数组。"
             "不要列中间过程文件、日志、临时脚本、调试产物，也不要把同一个东西列两遍。"
+            "feedback_eligible 只判断截至当前的整体工作结果是否已经足以让用户评价好坏，"
+            "不是判断本轮有没有停止，也不是判断有没有文件。完整任务或用户明确要求的"
+            "阶段性交付已经完成时可以为 true；只做完中间步骤、正在等待用户确认或补充、"
+            "明确还有后续工作、运行失败或暂停时必须为 false。存在计划状态提示且仍有"
+            " pending 或 running 步骤时倾向 false，但用户明确只要求当前阶段结果且该阶段"
+            "已经交付时仍可为 true。宁可少邀请一次，也不要每轮结束都打扰用户。"
+            "feedback_scope 必须传 latest_result。"
             "完成状态、数字、结论、文件位置和地址必须有以上对话依据。"
             f"{title_instruction}"
         ),
@@ -627,6 +652,8 @@ async def generate_conversation_followup(
     artifacts = normalize_final_artifacts(submitted.get("final_artifacts"))
     if artifacts:
         result["final_artifacts"] = artifacts
+    result["feedback_eligible"] = submitted.get("feedback_eligible") is True
+    result["feedback_scope"] = "latest_result"
     return result
 
 
@@ -843,6 +870,25 @@ class EngineHelperMixin(CheckpointHelperMixin):
             )
             session = self.get_session(session_id)
             if user_entry_id and assistant_entry_id and session is not None:
+                plan_statuses: list[str] = []
+                plan_path = (
+                    self._session_manager.sandbox_workspace_for_session(session_id)
+                    / "PLAN.yaml"
+                )
+                if plan_path.is_file():
+                    try:
+                        plan_yaml = await asyncio.to_thread(
+                            plan_path.read_text, encoding="utf-8"
+                        )
+                        plan_statuses = [
+                            str(task.get("status") or "pending")
+                            for task in load_tasks_from_plan_yaml(plan_yaml)
+                        ]
+                    except OSError:
+                        logger.debug(
+                            "failed to read PLAN.yaml for follow-up eligibility",
+                            exc_info=True,
+                        )
                 self._pending_session_titles[session_id] = {
                     "conversation": self._session_manager.context_builder(
                         session_id
@@ -854,6 +900,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
                     "event_handler": event_handler,
                     "trace_context": dict(trace_context or {}),
                     "llm_config": llm_config,
+                    "plan_statuses": plan_statuses,
                 }
 
         if self._memory_store is None:

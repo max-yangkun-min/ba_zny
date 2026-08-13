@@ -28,6 +28,7 @@ import { solutionRouteSegment } from "@/lib/solution-route"
 import {
   apiFetchResponse,
   getSocket,
+  trackEventOnce,
   sessionsApi,
   useAuthStore,
   useChatStore,
@@ -412,6 +413,15 @@ export function AgentBoardProjectPage() {
 
   const project = projectQuery.data
   const projectHasRepo = Boolean(project)
+
+  useEffect(() => {
+    if (!projectId || !project) return
+    trackEventOnce(`factory-project-opened:${projectId}`, "factory_project_opened", {
+      surface: "software_factory",
+      project_id: projectId,
+      source: "deep_link",
+    })
+  }, [project, projectId])
 
   useEffect(() => {
     return getSocket().onSessionUpdated((data) => {
@@ -1929,6 +1939,8 @@ function SessionPreview({
         ) : (
           <CenterPanel
             sessionId={sessionId}
+            analyticsSurface="software_factory"
+            analyticsProjectId={project?.id}
             onBeforeSend={isWorkerSession ? undefined : onBeforeSend}
             scrollToStartKey={scrollToStartKey}
             scrollToEntryKey={scrollToEntryKey}

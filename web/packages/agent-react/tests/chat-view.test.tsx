@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { AgentSession } from "@blade-hq/agent-client"
+import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client"
 import { ChatView } from "../src/components/ChatView"
 import { ToolCallBlock } from "../src/components/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
@@ -59,6 +59,8 @@ describe("ChatView", () => {
           assistant_entry_id: assistantId,
           recaption: "已整理季度数据并生成报告。",
           suggestions: ["继续生成演示稿"],
+          feedback_eligible: false,
+          feedback_scope: "latest_result",
           final_artifacts: [
             { kind: "file", target: "reports/季度经营分析报告.xlsx", label: "季度经营分析报告" },
             { kind: "link", target: "https://example.com/dashboard", label: "经营看板" },
@@ -70,12 +72,18 @@ describe("ChatView", () => {
     renderWithClient(<ChatView sessionId="s1" />, client)
 
     await waitFor(() => expect(screen.getByText("已整理季度数据并生成报告。")).toBeTruthy())
-    fireEvent.click(screen.getByRole("button", { name: "下载 季度经营分析报告" }))
-    expect(downloadFile).toHaveBeenCalledWith(
-      "s1",
-      "reports/季度经营分析报告.xlsx",
-      "季度经营分析报告.xlsx",
-    )
+    const downloadButton = screen.getByRole("button", {
+      name: "下载 季度经营分析报告",
+    })
+    fireEvent.click(downloadButton)
+    await waitFor(() => {
+      expect(downloadFile).toHaveBeenCalledWith(
+        "s1",
+        "reports/季度经营分析报告.xlsx",
+        "季度经营分析报告.xlsx",
+      )
+      expect(downloadButton.hasAttribute("disabled")).toBe(false)
+    })
     expect(screen.getByRole("link", { name: /经营看板/ }).getAttribute("href")).toBe(
       "https://example.com/dashboard",
     )
@@ -95,16 +103,178 @@ describe("ChatView", () => {
         post_chat_followup: {
           assistant_entry_id: assistantId,
           recaption: "不应继续显示的小结",
-          suggestions: [],
-          final_artifacts: [],
+          suggestions: ["不应恢复的旧建议"],
+          final_artifacts: [
+            {
+              kind: "link",
+              target: "https://example.com/old",
+              label: "不应恢复的旧成果",
+            },
+          ],
+          feedback_eligible: false,
+          feedback_scope: "latest_result",
         },
       }),
       makeTurn({ role: "user", blocks: [{ type: "text", content: "开始下一轮" }] }),
     ]
-    renderWithClient(<ChatView sessionId="s1" />, makeFakeClient({ turns }))
+    renderWithClient(
+      <ChatView sessionId="s1" />,
+      makeFakeClient({
+        turns,
+        listResultFeedback: async () => [
+          {
+            session_id: "s1",
+            assistant_entry_id: assistantId,
+            surface: "chat",
+            project_id: null,
+            helpful: false,
+            reason: "incomplete",
+            created_at: "2026-08-12T00:00:00Z",
+            updated_at: "2026-08-12T00:01:00Z",
+          },
+        ],
+      }),
+    )
 
     await waitFor(() => expect(screen.getByText("开始下一轮")).toBeTruthy())
     expect(screen.queryByText("不应继续显示的小结")).toBeNull()
+    expect(screen.queryByText("不应恢复的旧建议")).toBeNull()
+    expect(screen.queryByText("不应恢复的旧成果")).toBeNull()
+    await waitFor(() => expect(screen.getByText(/你对此轮结果的评价：没帮助/)).toBeTruthy())
+    expect(screen.getByText(/内容不完整/)).toBeTruthy()
+    expect(screen.queryByText("目前的整体结果有帮助吗？")).toBeNull()
+  })
+
+  it("只对最新 eligible 结果展示评分并通过厂商无关回调报告交互", async () => {
+    const assistantId = "assistant-eligible"
+    const onFollowupInteraction = vi.fn()
+    const putResultFeedback = vi.fn(
+      async (
+        sessionId: string,
+        entryId: string,
+        body: { helpful: boolean; reason?: ResultFeedbackReason | null },
+      ) => ({
+        session_id: sessionId,
+        assistant_entry_id: entryId,
+        surface: "chat" as const,
+        project_id: null,
+        helpful: body.helpful,
+        reason: body.reason ?? null,
+        created_at: "2026-08-12T00:00:00Z",
+        updated_at: "2026-08-12T00:00:00Z",
+      }),
+    )
+    const turns = [
+      makeTurn({
+        role: "user",
+        blocks: [{ type: "text", content: "完成分析" }],
+      }),
+      makeTurn({
+        id: assistantId,
+        turn_id: assistantId,
+        role: "assistant",
+        blocks: [{ type: "text", content: "分析完成" }],
+        post_chat_followup: {
+          assistant_entry_id: assistantId,
+          recaption: "整体结果已完成",
+          suggestions: ["继续优化"],
+          final_artifacts: [],
+          feedback_eligible: true,
+          feedback_scope: "latest_result",
+        },
+      }),
+    ]
+    renderWithClient(
+      <ChatView sessionId="s1" onFollowupInteraction={onFollowupInteraction} />,
+      makeFakeClient({ turns, putResultFeedback }),
+    )
+
+    await waitFor(() => expect(screen.getByText("目前的整体结果有帮助吗？")).toBeTruthy())
+    const suggestion = screen.getByRole("button", { name: /继续优化/ })
+    fireEvent.click(suggestion)
+    fireEvent.click(suggestion)
+    expect(
+      onFollowupInteraction.mock.calls.filter(([event]) => event.type === "suggestion_adopted"),
+    ).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "有帮助" }))
+    await waitFor(() =>
+      expect(putResultFeedback).toHaveBeenCalledWith("s1", assistantId, {
+        helpful: true,
+        reason: null,
+      }),
+    )
+    expect(
+      onFollowupInteraction.mock.calls.some(
+        ([event]) => event.type === "result_feedback_submitted" && event.helpful === true,
+      ),
+    ).toBe(true)
+
+    fireEvent.click(screen.getByRole("button", { name: "没帮助" }))
+    await waitFor(() =>
+      expect(putResultFeedback).toHaveBeenLastCalledWith("s1", assistantId, {
+        helpful: false,
+        reason: null,
+      }),
+    )
+    const submitted = onFollowupInteraction.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.type === "result_feedback_submitted")
+    expect(submitted).toHaveLength(2)
+    expect(submitted.map((event) => event.helpful)).toEqual([true, false])
+    expect(submitted.every((event) => event.updatedAt === "2026-08-12T00:00:00Z")).toBe(true)
+  })
+
+  it("只报告真实可见的唯一成果并在展开后补齐", async () => {
+    const assistantId = "assistant-artifacts"
+    const onFollowupInteraction = vi.fn()
+    const turns = [
+      makeTurn({
+        id: assistantId,
+        turn_id: assistantId,
+        role: "assistant",
+        blocks: [{ type: "text", content: "成果完成" }],
+        post_chat_followup: {
+          assistant_entry_id: assistantId,
+          recaption: "成果完成",
+          suggestions: [],
+          feedback_eligible: false,
+          feedback_scope: "latest_result",
+          final_artifacts: [
+            { kind: "link", target: "https://example.com/0", label: "成果 0" },
+            { kind: "link", target: "https://example.com/1", label: "成果 1" },
+            { kind: "link", target: "https://example.com/2", label: "成果 2" },
+            { kind: "link", target: "https://example.com/3", label: "成果 3" },
+          ],
+        },
+      }),
+    ]
+    renderWithClient(
+      <ChatView sessionId="s1" onFollowupInteraction={onFollowupInteraction} />,
+      makeFakeClient({ turns }),
+    )
+
+    await waitFor(() => {
+      const shown = onFollowupInteraction.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "artifact_shown")
+      expect(shown.map((event) => event.artifactIndex)).toEqual([0, 1, 2])
+    })
+    fireEvent.click(screen.getByRole("button", { name: /展开 1 个/ }))
+    await waitFor(() => {
+      const shown = onFollowupInteraction.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "artifact_shown")
+      expect(shown.map((event) => event.artifactIndex)).toEqual([0, 1, 2, 3])
+    })
+    const link = screen.getByRole("link", { name: /成果 0/ })
+    fireEvent.click(link)
+    fireEvent.click(link)
+    const opened = onFollowupInteraction.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.type === "artifact_opened")
+    expect(opened).toHaveLength(1)
+    expect(opened[0]).toMatchObject({ artifactIndex: 0, artifactKind: "link" })
   })
 })
 

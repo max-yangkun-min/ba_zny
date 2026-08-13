@@ -14,6 +14,7 @@ import type { ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
+import type { ResultFeedback } from "@blade-hq/agent-client"
 import type { ChatViewCustomization } from "./customization"
 
 vi.hoisted(() => {
@@ -339,6 +340,28 @@ afterEach(() => {
 })
 
 describe("MessageList hybrid rendering", () => {
+  it("旧轮次只读回显已保存评分", () => {
+    const feedback: ResultFeedback = {
+      session_id: "message-list-test",
+      assistant_entry_id: "assistant-old",
+      surface: "chat",
+      project_id: null,
+      helpful: false,
+      reason: "incomplete",
+      created_at: "2026-08-12T00:00:00Z",
+      updated_at: "2026-08-12T00:01:00Z",
+    }
+    const { container, root } = renderMessageList(
+      [message("assistant", "assistant-old"), message("user", "user-new")],
+      { resultFeedbackByEntry: new Map([["assistant-old", feedback]]) },
+    )
+    mountedRoots.push({ root, container })
+
+    expect(container.textContent).toContain("你对此轮结果的评价：没帮助")
+    expect(container.textContent).toContain("内容不完整")
+    expect(container.textContent).not.toContain("目前的整体结果有帮助吗？")
+  })
+
   it("只挂载虚拟器返回的稳定前缀，并永久挂载常驻尾部", () => {
     virtualState.indexes = [0]
     const view = renderMessageList(completeTurns(10))

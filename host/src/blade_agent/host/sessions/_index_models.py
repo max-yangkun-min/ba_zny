@@ -76,6 +76,19 @@ class SessionShareInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class ResultFeedback:
+    user_id: str
+    session_id: str
+    assistant_entry_id: str
+    surface: str
+    project_id: str | None
+    helpful: bool
+    reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class SessionExtraInfo:
     session_id: str
     extra: dict[str, Any]

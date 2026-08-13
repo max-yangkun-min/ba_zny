@@ -55,6 +55,7 @@ class SessionRow(Base):
     workspace_id = sa.Column(sa.Text, nullable=True)
     workspace_path = sa.Column(sa.Text, nullable=True)
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")
+    feedback_eligible_entry_id = sa.Column(sa.Text, nullable=True)
 
 
 class SessionSearchDocumentRow(Base):
@@ -128,6 +129,34 @@ class SessionShare(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     expires_at = sa.Column(sa.Text, nullable=True)
     revoked = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+
+
+class ResultFeedbackRow(Base):
+    __tablename__ = "result_feedback"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "user_id",
+            "session_id",
+            "assistant_entry_id",
+            name="uq_result_feedback_user_session_entry",
+        ),
+        sa.Index("idx_result_feedback_session_user", "session_id", "user_id"),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    session_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    assistant_entry_id = sa.Column(sa.Text, nullable=False)
+    surface = sa.Column(sa.Text, nullable=False)
+    project_id = sa.Column(sa.Text, nullable=True)
+    helpful = sa.Column(sa.Boolean, nullable=False)
+    reason = sa.Column(sa.Text, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
 
 
 class SessionExtraInfo(Base):

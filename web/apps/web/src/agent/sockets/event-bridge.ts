@@ -1,7 +1,7 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { contentPreview, getTextContent } from "../lib/chat"
-import { trackEvent } from "../lib/analytics"
+import { trackSessionEvent, trackSessionEventOnce } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
@@ -441,6 +441,60 @@ function sessionStatusFromChatEnd(
   return "completed"
 }
 
+function durationBucket(durationMs: unknown): string | undefined {
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
+    return undefined
+  }
+  if (durationMs < 10_000) return "under_10s"
+  if (durationMs < 60_000) return "10s_to_1m"
+  if (durationMs < 300_000) return "1m_to_5m"
+  if (durationMs < 1_800_000) return "5m_to_30m"
+  return "30m_or_more"
+}
+
+function trackPersistedMessages(sessionId: string, events: RawEvent[]) {
+  for (const event of events) {
+    if (event.type !== "user:message") continue
+    const entryId = String(event.payload?.entry_id ?? "").trim()
+    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
+    if (!entryId) continue
+    trackSessionEventOnce(
+      `message-persisted:${sessionId}:${entryId}`,
+      "message_persisted",
+      sessionId,
+      {
+        entry_id: entryId,
+        ...(chatRunId ? { chat_run_id: chatRunId } : {}),
+        source: "ui",
+      },
+    )
+  }
+}
+
+function trackStartedRuns(sessionId: string, events: RawEvent[]) {
+  for (const event of events) {
+    if (event.type !== "chat:start") continue
+    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
+    if (!chatRunId) continue
+    trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
+      chat_run_id: chatRunId,
+    })
+  }
+}
+
+function trackTerminalRuns(sessionId: string, events: RawEvent[]) {
+  for (const event of events) {
+    if (event.type !== "chat:end") continue
+    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
+    if (!chatRunId) continue
+    trackSessionEventOnce(`chat-run-completed:${chatRunId}`, "chat_run_completed", sessionId, {
+      chat_run_id: chatRunId,
+      status: String(event.payload?.status ?? "completed"),
+      duration_bucket: durationBucket(event.payload?.duration_ms),
+    })
+  }
+}
+
 function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]
@@ -675,6 +729,9 @@ export class AgentSocket {
     s.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
+      trackStartedRuns(sessionId, data.events)
+      trackPersistedMessages(sessionId, data.events)
+      trackTerminalRuns(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
       if (
         !terminalChatEndStatus &&
@@ -729,9 +786,15 @@ export class AgentSocket {
       }
     })
 
-    s.on("chat:start", (data?: { session_id?: string }) => {
+    s.on("chat:start", (data?: { session_id?: string; chat_run_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
+      const chatRunId = String(data?.chat_run_id ?? "").trim()
+      if (chatRunId) {
+        trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
+          chat_run_id: chatRunId,
+        })
+      }
       useSessionStore.getState().updateSessionStatus(sessionId, "running")
       useSessionStore.getState().clearErrorMessage(sessionId)
       useChatStore.getState().setStreaming(sessionId, true)
@@ -742,6 +805,8 @@ export class AgentSocket {
       session_id?: string
       queued?: boolean
       cancelled_client_request_ids?: string[]
+      chat_run_id?: string
+      duration_ms?: number
     }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
@@ -770,6 +835,19 @@ export class AgentSocket {
         this.pendingChatRequestIds.delete(sessionId)
         this._flushPendingTurnPatches(sessionId)
         const status = data?.status ?? "completed"
+        const chatRunId = String(data?.chat_run_id ?? "").trim()
+        if (chatRunId) {
+          trackSessionEventOnce(
+            `chat-run-completed:${chatRunId}`,
+            "chat_run_completed",
+            sessionId,
+            {
+              chat_run_id: chatRunId,
+              status,
+              duration_bucket: durationBucket(data?.duration_ms),
+            },
+          )
+        }
         useSessionStore
           .getState()
           .updateSessionStatus(sessionId, sessionStatusFromChatEnd(status))
@@ -1741,13 +1819,11 @@ export class AgentSocket {
       return false
     }
     const skillId = extractSkillIdForAnalytics(message)
-    trackEvent("message_sent", {
-      session_id: sessionId,
+    trackSessionEvent("message_sent", sessionId, {
       ...(skillId ? { skill_id: skillId } : {}),
     })
     if (skillId) {
-      trackEvent("skill_invoked", {
-        session_id: sessionId,
+      trackSessionEvent("skill_invoked", sessionId, {
         skill_id: skillId,
       })
     }

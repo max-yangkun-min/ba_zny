@@ -152,6 +152,25 @@ export interface SessionContextStats {
   compaction_ratio: number
 }
 
+export type ResultFeedbackReason =
+  | "not_solved"
+  | "inaccurate"
+  | "incomplete"
+  | "needs_major_changes"
+  | "too_slow"
+  | "other"
+
+export interface ResultFeedback {
+  session_id: string
+  assistant_entry_id: string
+  surface: "chat" | "software_factory" | "unknown"
+  project_id: string | null
+  helpful: boolean
+  reason: ResultFeedbackReason | null
+  created_at: string
+  updated_at: string
+}
+
 export interface FileEntry {
   name: string
   path: string
@@ -525,6 +544,22 @@ export class SessionsResource {
       `/api/sessions/${sessionId}/messages`,
     )
     return projectHistory(entries)
+  }
+
+  listResultFeedback(sessionId: string): Promise<ResultFeedback[]> {
+    return this.client.json("GET", `/api/sessions/${encodeURIComponent(sessionId)}/feedback`)
+  }
+
+  putResultFeedback(
+    sessionId: string,
+    assistantEntryId: string,
+    feedback: { helpful: boolean; reason?: ResultFeedbackReason | null },
+  ): Promise<ResultFeedback> {
+    return this.client.json(
+      "PUT",
+      `/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(assistantEntryId)}/feedback`,
+      feedback,
+    )
   }
 
   getSessionContextStats(sessionId: string, init?: RequestInit): Promise<SessionContextStats> {
