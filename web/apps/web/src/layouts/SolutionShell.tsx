@@ -1,7 +1,7 @@
 import { apiFetch, sessionsApi, trackEvent, trackEventOnce, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, useParams } from "wouter"
 import { AppDevDraftLayout } from "./AppDevDraftLayout"
 import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
@@ -136,6 +136,24 @@ function AppDevProjectRedirect({
   })
   const showedDraft = useRef(false)
   const linkedProjectId = projectQuery.data?.id ?? null
+  const [projectRouteReady, setProjectRouteReady] = useState(false)
+
+  useEffect(() => {
+    if (!projectQuery.data) return
+    let cancelled = false
+    void import("../pages/AgentBoardProjectPage")
+      .then(() => {
+        if (!cancelled) setProjectRouteReady(true)
+      })
+      .catch(() => {
+        // Let the normal route loader handle chunk failures (including stale
+        // deployments) instead of keeping the draft page mounted forever.
+        if (!cancelled) setProjectRouteReady(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectQuery.data])
 
   useEffect(() => {
     if (linkedProjectId === null || !showedDraft.current) return
@@ -179,8 +197,8 @@ function AppDevProjectRedirect({
     )
   }
 
-  if (!projectQuery.data) {
-    showedDraft.current = true
+  if (!projectQuery.data || !projectRouteReady) {
+    if (!projectQuery.data) showedDraft.current = true
     return fallback
   }
 

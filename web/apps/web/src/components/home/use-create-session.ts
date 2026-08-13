@@ -90,6 +90,14 @@ export function useCreateSession() {
       reasoningLevel,
       onUploadProgress,
     }: CreateSessionParams) => {
+      // Prepare the destination route while the session and attachments are being
+      // created. Otherwise the first navigation loads a lazy route under the
+      // app-wide Suspense boundary and briefly replaces the home screen.
+      const destinationRouteReady = (
+        isAppDevMode
+          ? import("../../layouts/SolutionShell")
+          : import("../layout/ChatRouteBridge")
+      ).catch(() => undefined)
       const rawIntent = text.trim() || "新会话"
       const intent = Array.from(rawIntent).slice(0, 20).join("")
       const mode = isPlanningMode ? "planning" : "executing"
@@ -194,6 +202,7 @@ export function useCreateSession() {
         )
         updateSessionIntent(sessionId, intent)
         setMode(sessionId, mode)
+        await destinationRouteReady
         navigate(sessionPath)
         getSocket().send(sessionId, message, mode, undefined, {
           model: model || undefined,
