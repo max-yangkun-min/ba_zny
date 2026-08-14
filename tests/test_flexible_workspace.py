@@ -248,10 +248,7 @@ async def test_daemon_route_command_prepares_execution(
 
 def test_porcelain_z_paths_keep_unicode_and_project_prefix() -> None:
     output = (
-        " M app/中文 文档.txt\0"
-        "?? app/未跟踪.txt\0"
-        "R  app/新名称.txt\0"
-        "app/旧名称.txt\0"
+        " M app/中文 文档.txt\0?? app/未跟踪.txt\0R  app/新名称.txt\0app/旧名称.txt\0"
     )
 
     assert agent_board_routes._parse_porcelain_status(
@@ -457,8 +454,7 @@ async def test_cd_copies_all_files_and_persists_workspace_change(
     assert (target / "main.txt").read_text(encoding="utf-8") == "hello"
     assert (target / ".env.example").exists()
     assert any(
-        command.startswith("bash -o pipefail -c ")
-        for command in runner.commands
+        command.startswith("bash -o pipefail -c ") for command in runner.commands
     )
     change = json.loads(result.output)
     assert change["changed"] is True
@@ -936,11 +932,19 @@ async def test_clean_git_task_uses_temporary_worktree_and_keeps_branch(
     assert "/.blade/worktrees/7/" in workspace.workspace_path
 
     (worktree / "a.txt").write_text("two", encoding="utf-8")
-    assert "未提交" in (await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) or "")
+    assert "未提交" in (
+        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+        or ""
+    )
     _git(worktree, "add", "a.txt")
     _git(worktree, "commit", "-m", "task")
-    assert await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) is None
-    handoff = await enrich_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+    assert (
+        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+        is None
+    )
+    handoff = await enrich_task_handoff(
+        workspace, git=LocalGitRunner(), user_home=tmp_path
+    )
     assert handoff.head_sha and handoff.head_sha != handoff.base_sha
     assert handoff.target_branch == _git(
         project, "symbolic-ref", "--quiet", "--short", "HEAD"
@@ -1011,7 +1015,9 @@ async def test_sandbox_git_runner_speaks_container_paths(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_task_worktree_cleanup_removes_metadata_without_git(tmp_path: Path) -> None:
+async def test_task_worktree_cleanup_removes_metadata_without_git(
+    tmp_path: Path,
+) -> None:
     """清理只删文件，并且认得沙盒视角写下的 /root 指针。
 
     孤儿清理在服务启动时遍历所有用户，那时没有沙盒可借，所以清理不能依赖
@@ -1079,7 +1085,9 @@ async def test_task_handoff_rejects_commits_on_another_branch(tmp_path: Path) ->
     _git(worktree, "add", "a.txt")
     _git(worktree, "commit", "-m", "task")
 
-    error = await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+    error = await validate_task_handoff(
+        workspace, git=LocalGitRunner(), user_home=tmp_path
+    )
 
     assert error is not None
     assert workspace.branch in error
@@ -1111,8 +1119,13 @@ async def test_task_handoff_records_target_movement_with_unchanged_task_branch(
     _git(project, "add", "a.txt")
     _git(project, "commit", "-m", "unexpected target commit")
 
-    assert await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path) is None
-    handoff = await enrich_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+    assert (
+        await validate_task_handoff(workspace, git=LocalGitRunner(), user_home=tmp_path)
+        is None
+    )
+    handoff = await enrich_task_handoff(
+        workspace, git=LocalGitRunner(), user_home=tmp_path
+    )
 
     assert handoff.head_sha == handoff.base_sha
     assert handoff.commit_count == 0
@@ -1155,7 +1168,6 @@ def test_headless_task_message_keeps_agent_in_prepared_workspace() -> None:
     assert project.workspace_path not in message
     assert "默认工作目录" in message
     assert "相对路径" in message
-
 
 
 def test_task_notification_gives_parent_agent_complete_git_handoff(
@@ -1406,13 +1418,9 @@ def test_agent_created_project_copies_files_and_switches_same_session(
     (source / ".PB").mkdir()
     (source / ".PB" / "superuser.json").write_text("secret", encoding="utf-8")
     (source / "PB_DATA").mkdir()
-    (source / "PB_DATA" / "data.db").write_text(
-        "private records", encoding="utf-8"
-    )
+    (source / "PB_DATA" / "data.db").write_text("private records", encoding="utf-8")
     (source / "pb_migrations").mkdir()
-    (source / "pb_migrations" / "schema.js").write_text(
-        "// schema", encoding="utf-8"
-    )
+    (source / "pb_migrations" / "schema.js").write_text("// schema", encoding="utf-8")
     engine.session_manager.index.create(
         session_id="s1",
         intent="",
@@ -2639,6 +2647,20 @@ async def test_project_subdirectory_refuses_branch_checkout(
         agent_board_git_routes,
         "_resolve_project_root",
         lambda *_args: (project, tmp_path, project_root),
+    )
+    # checkout 先过「有没有智能体在跑」守卫；这里桩掉两个信号源，
+    # 不依赖同文件其他测试碰巧初始化过的全局 store（分片单跑时没有）
+    monkeypatch.setattr(
+        agent_board_git_routes,
+        "get_agent_board_store",
+        lambda: SimpleNamespace(
+            list_tasks=lambda _pid: [], list_sessions=lambda _pid: []
+        ),
+    )
+    monkeypatch.setattr(
+        agent_board_git_routes,
+        "get_engine",
+        lambda: SimpleNamespace(chat_orchestrator=SimpleNamespace(running_tasks={})),
     )
 
     with pytest.raises(HTTPException) as excinfo:

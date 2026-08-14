@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
+import os
 import re
 import shlex
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -14,7 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from ..deps import get_agent_board_store, get_current_user_id, get_engine
+from blade_agent.host.sandbox._docker_agent_home import (
+    build_anonymous_git_email,
+    normalize_git_user_name,
+)
+
+from ..deps import get_agent_board_store, get_current_user_id, get_engine, get_user_db
 from .agent_board import (
     _get_project_or_404,
     _is_git_worktree,
@@ -33,6 +40,8 @@ from ._agent_board_runtime_binding import (
 )
 from ._git_url import display_git_url
 from ._session_daemon_files import read_daemon_file
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
@@ -133,6 +142,89 @@ def _daemon_project(project_id: int, user_id: str):
     project = _get_project_or_404(project_id, user_id)
     runtime = project_runtime(project_id, user_id)
     return project, runtime
+
+
+def _commit_identity(user_id: str) -> tuple[str, str]:
+    """面板提交的兜底 Git 身份 (name, email)。
+
+    沙盒运行时的面板提交在服务进程里执行 git，daemon 运行时在用户机器上执行，
+    两边都吃不到沙盒容器里配置的全局身份（见 _docker_agent_home），身份缺失时
+    git 会报 "Author identity unknown"。这里按用户逐次显式补上，与沙盒内配置
+    同源：显示名 + 匿名邮箱。
+    """
+    display_name: str | None = None
+    try:
+        user = get_user_db().get_by_id(user_id)
+        if user is not None:
+            # 只用认证方的显示名：username 可能是飞书 open_id 等内部标识，
+            # 不能写进永久 Git 历史（同 260729-sandbox-git-identity 设计约束）
+            display_name = user.display_name
+    except Exception:
+        # 用户库不可用时退回默认名，不能因此挡住提交
+        logger.warning("读取用户显示名失败，Git 身份使用默认名", exc_info=True)
+    return normalize_git_user_name(display_name), build_anonymous_git_email(user_id)
+
+
+# git 解析作者/提交者身份认这六个键：author.*/committer.* 优先，缺省落回 user.*
+_IDENTITY_CONFIG_KEYS = frozenset(
+    {
+        "user.name",
+        "user.email",
+        "author.name",
+        "author.email",
+        "committer.name",
+        "committer.email",
+    }
+)
+
+
+def _parse_identity_config(lines: str) -> dict[str, str]:
+    """从 git config --list 输出提取身份键；同键后出现的覆盖先出现的（同 git 优先级）。
+
+    行解析对含换行的配置值不精确，但这里的结果只用于「身份是否配齐」的判断
+    （daemon 路径），值本身不会被注入，误差无害；服务端注入用的是下面的 -z 解析。
+    """
+    config: dict[str, str] = {}
+    for line in lines.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in _IDENTITY_CONFIG_KEYS:
+            config[key] = value.strip()
+    return config
+
+
+def _parse_identity_config_z(output: str) -> dict[str, str]:
+    """解析 git config --show-scope --list -z 输出：scope 与 key\\n value 交替、
+    均以 NUL 结尾，值里的换行不会与下一条记录混淆。只认 local/worktree 作用域——
+    global/system 属于服务进程自己，不算仓库身份。"""
+    config: dict[str, str] = {}
+    tokens = output.split("\x00")
+    for scope, record in zip(tokens[::2], tokens[1::2]):
+        if scope not in ("local", "worktree"):
+            continue
+        key, sep, value = record.partition("\n")
+        if sep and key in _IDENTITY_CONFIG_KEYS:
+            config[key] = value
+    return config
+
+
+def _resolve_identity_env(config: dict[str, str]) -> dict[str, str]:
+    """按 git 自己的解析顺序（author.*/committer.* 优先、缺省落回 user.*）
+    把配置解析成四项身份环境变量；任一项为空即身份不完整。"""
+
+    def resolve(specific: str, fallback: str) -> str:
+        return config.get(specific) or config.get(fallback) or ""
+
+    return {
+        "GIT_AUTHOR_NAME": resolve("author.name", "user.name"),
+        "GIT_AUTHOR_EMAIL": resolve("author.email", "user.email"),
+        "GIT_COMMITTER_NAME": resolve("committer.name", "user.name"),
+        "GIT_COMMITTER_EMAIL": resolve("committer.email", "user.email"),
+    }
+
+
+def _has_full_identity(config: dict[str, str]) -> bool:
+    """author 与 committer 两组 name/email 都能解析出来才算身份完整。"""
+    return all(_resolve_identity_env(config).values())
 
 
 # ── 提交历史（只读） ──────────────────────────────────────────────────────────
@@ -236,9 +328,7 @@ def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
     _, _, project_root = _resolve_project_root(project_id, user_id)
 
     async def run_local(*args: str, timeout: float = 10, check: bool = True):
-        code, output = await _run_git_bounded(
-            project_root, *args, timeout=timeout
-        )
+        code, output = await _run_git_bounded(project_root, *args, timeout=timeout)
         if check and code != 0:
             raise HTTPException(400, f"Git 命令失败: {code}")
         return code, output
@@ -376,9 +466,16 @@ def _parse_numstat(output: str) -> tuple[list[dict], int]:
 
 # 未提交变更的增删行数：与提交详情的文件清单显示同一套 +x -y。
 _STATUS_NUMSTAT_ARGS = (
-    "diff", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
+    "diff",
+    *_DIFF_SAFETY_ARGS,
+    "--numstat",
+    "-z",
+    "--no-renames",
     # --relative 让路径与 status 剥掉 prefix 后的相对路径对齐
-    "--relative", "HEAD", "--", ".",
+    "--relative",
+    "HEAD",
+    "--",
+    ".",
 )
 
 
@@ -484,12 +581,8 @@ async def get_project_git_commit(
     run = _project_git_runner(project_id, user_id)
     # 先看提交对象尺寸（含完整提交说明）再决定展开哪些字段：
     # 恶意仓库可以塞进超大提交说明，%s/%b 都会让完整内容先被收集进内存
-    include_text = (
-        0 < await _blob_size(run, sha) <= _COMMIT_OBJECT_MAX_BYTES
-    )
-    meta_format = (
-        _COMMIT_META_FORMAT if include_text else _COMMIT_META_MINIMAL_FORMAT
-    )
+    include_text = 0 < await _blob_size(run, sha) <= _COMMIT_OBJECT_MAX_BYTES
+    meta_format = _COMMIT_META_FORMAT if include_text else _COMMIT_META_MINIMAL_FORMAT
     code, meta_output = await run(
         "show", "-s", f"--format={meta_format}", sha, "--", check=False
     )
@@ -512,13 +605,29 @@ async def get_project_git_commit(
     if len(parents) > 1:
         # merge commit：numstat 对比第一父，即“这次合并带来了什么”
         numstat_args = (
-            "diff", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
-            "--relative", f"{sha}^1", sha, "--", ".",
+            "diff",
+            *_DIFF_SAFETY_ARGS,
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--relative",
+            f"{sha}^1",
+            sha,
+            "--",
+            ".",
         )
     else:
         numstat_args = (
-            "show", *_DIFF_SAFETY_ARGS, "--numstat", "-z", "--no-renames",
-            "--format=", "--relative", sha, "--", ".",
+            "show",
+            *_DIFF_SAFETY_ARGS,
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--format=",
+            "--relative",
+            sha,
+            "--",
+            ".",
         )
     _, numstat_output = await run(
         "-c", "core.quotepath=false", *numstat_args, check=False, timeout=15
@@ -580,25 +689,50 @@ async def get_project_git_commit_diff(
     # --no-renames 与文件清单保持一致：重命名按删除+新增处理，路径可直接作为 pathspec
     if is_merge:
         numstat_args = (
-            "diff", *_DIFF_SAFETY_ARGS, "--numstat", "--no-renames",
-            "--relative", f"{sha}^1", sha,
+            "diff",
+            *_DIFF_SAFETY_ARGS,
+            "--numstat",
+            "--no-renames",
+            "--relative",
+            f"{sha}^1",
+            sha,
         )
         diff_args = (
-            "diff", *_DIFF_SAFETY_ARGS, "--no-renames", "--relative", f"{sha}^1", sha,
+            "diff",
+            *_DIFF_SAFETY_ARGS,
+            "--no-renames",
+            "--relative",
+            f"{sha}^1",
+            sha,
         )
     else:
         numstat_args = (
-            "show", *_DIFF_SAFETY_ARGS, "--numstat", "--no-renames",
-            "--format=", "--relative", sha,
+            "show",
+            *_DIFF_SAFETY_ARGS,
+            "--numstat",
+            "--no-renames",
+            "--format=",
+            "--relative",
+            sha,
         )
         diff_args = (
-            "show", *_DIFF_SAFETY_ARGS, "--no-renames", "--format=", "--relative", sha,
+            "show",
+            *_DIFF_SAFETY_ARGS,
+            "--no-renames",
+            "--format=",
+            "--relative",
+            sha,
         )
     # numstat 预检：服务端自行拦下二进制与超大改动，不依赖前端调用顺序。
     # ponytail: 行数预算挡不住单行超长文件（如 minified JS），残余部分由截断闸兜底
     _, numstat_output = await run(
-        "-c", "core.quotepath=false", *numstat_args, "--", _literal_pathspec(path),
-        check=False, timeout=15,
+        "-c",
+        "core.quotepath=false",
+        *numstat_args,
+        "--",
+        _literal_pathspec(path),
+        check=False,
+        timeout=15,
     )
     for line in numstat_output.splitlines():
         parts = line.split("\t", 2)
@@ -614,8 +748,13 @@ async def get_project_git_commit_diff(
                 "truncated": True,
             }
     code, output = await run(
-        "-c", "core.quotepath=false", *diff_args, "--", _literal_pathspec(path),
-        check=False, timeout=15,
+        "-c",
+        "core.quotepath=false",
+        *diff_args,
+        "--",
+        _literal_pathspec(path),
+        check=False,
+        timeout=15,
     )
     if code != 0:
         raise HTTPException(400, "读取这个版本的改动失败")
@@ -657,9 +796,7 @@ async def list_project_dir(
             for item in items
             if isinstance(item, dict) and str(item.get("name") or "") != ".git"
         ]
-    _, user_home, resolved = _resolve_project_file_path(
-        project_id, dir_path, user_id
-    )
+    _, user_home, resolved = _resolve_project_file_path(project_id, dir_path, user_id)
     if not resolved.is_dir():
         return []
     try:
@@ -1172,7 +1309,9 @@ async def checkout_project_branch(
             project_root, "rev-parse", "--show-prefix", timeout=5
         )
         _reject_subdirectory_checkout(prefix)
-        _, local_output, _ = await _run_git(project_root, *_BRANCH_LIST_ARGS, timeout=10)
+        _, local_output, _ = await _run_git(
+            project_root, *_BRANCH_LIST_ARGS, timeout=10
+        )
         _, remote_output, _ = await _run_git(
             project_root, *_BRANCH_LIST_REMOTE_ARGS, timeout=10
         )
@@ -1238,9 +1377,7 @@ async def get_project_git_diff(
             "rev-parse", "--show-prefix", check=False, timeout=5
         )
         daemon_repo_path = f"{daemon_prefix.strip()}{path}"
-        daemon_head_type = await _object_type(
-            run_daemon, f"HEAD:{daemon_repo_path}"
-        )
+        daemon_head_type = await _object_type(run_daemon, f"HEAD:{daemon_repo_path}")
         if daemon_head_type == "tree":
             raise HTTPException(422, "只能查看单个文件的改动")
         # 尺寸探测失败必须拒绝而不是当 0：HEAD/暂存区都小、工作区被换成超大
@@ -1365,10 +1502,9 @@ async def get_project_git_diff(
     repo_path = f"{prefix.strip()}{path}"
     # 符号链接在 git 里是单个 blob（内容为目标路径），即使指向目录也允许查看；
     # is_dir() 会跟随符号链接，必须排除
-    if (
-        (file_path.is_dir() and not file_path.is_symlink())
-        or await _object_type(run_local, f"HEAD:{repo_path}") == "tree"
-    ):
+    if (file_path.is_dir() and not file_path.is_symlink()) or await _object_type(
+        run_local, f"HEAD:{repo_path}"
+    ) == "tree":
         raise HTTPException(422, "只能查看单个文件的改动")
     largest = max(
         await _blob_size(run_local, f"HEAD:{repo_path}"),
@@ -1461,8 +1597,41 @@ async def commit_and_push_project(
                     409,
                     "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
                 )
+            # daemon 是用户自己的机器：name/email 都配齐才算有身份、予以尊重；
+            # 半配置（只有其一）时 git 会拿系统账号猜另一半或直接报错，
+            # 一律整对注入，保证作者身份完整且确定
+            _config_code, config_output = await _daemon_git(
+                runtime,
+                project.workspace_path,
+                "config",
+                "--list",
+                check=False,
+                timeout=5,
+            )
+            identity: tuple[str, ...] = ()
+            if not _has_full_identity(_parse_identity_config(config_output)):
+                # 注入四个角色键而不是 user.*：机器上残留的半套 author.*/
+                # committer.* 比 user.* 更具体、会压过它，只有角色键能保证
+                # 兜底身份整对生效
+                name, email = _commit_identity(user_id)
+                identity = (
+                    "-c",
+                    f"author.name={name}",
+                    "-c",
+                    f"author.email={email}",
+                    "-c",
+                    f"committer.name={name}",
+                    "-c",
+                    f"committer.email={email}",
+                )
             await _daemon_git(
-                runtime, project.workspace_path, "commit", "-m", message, timeout=30
+                runtime,
+                project.workspace_path,
+                *identity,
+                "commit",
+                "-m",
+                message,
+                timeout=30,
             )
             _, branch = await _daemon_git(
                 runtime,
@@ -1503,7 +1672,42 @@ async def commit_and_push_project(
                 "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
             )
 
-        await _run_git(project_root, "commit", "-m", message, timeout=30)
+        # 沙盒运行时的提交在服务进程里执行：服务进程的 HOME 不是这个用户的，
+        # 全局 gitconfig 和进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 都属于服务
+        # 自己，绝不能拿来给用户签名。仓库自己的身份（local/worktree 作用域，
+        # 含 include 引入，user.* 或 author.*/committer.*）配齐就用它，否则用
+        # 该用户的兜底身份；两种来源都解析成四项环境变量显式注入——服务全局
+        # 若配有更具体的 author.*/committer.* 会压过仓库级 user.*，只有环境
+        # 变量能保证提交身份完全由这里决定。
+        commit_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
+        }
+        _config_code, config_output, _err = await _run_git(
+            project_root,
+            "config",
+            "--includes",
+            "--show-scope",
+            "--list",
+            "-z",
+            check=False,
+            timeout=5,
+        )
+        repo_config = _parse_identity_config_z(config_output)
+        if _has_full_identity(repo_config):
+            commit_env.update(_resolve_identity_env(repo_config))
+        else:
+            name, email = _commit_identity(user_id)
+            commit_env.update(
+                GIT_AUTHOR_NAME=name,
+                GIT_AUTHOR_EMAIL=email,
+                GIT_COMMITTER_NAME=name,
+                GIT_COMMITTER_EMAIL=email,
+            )
+        await _run_git(
+            project_root, "commit", "-m", message, env=commit_env, timeout=30
+        )
         _, branch, _ = await _run_git(
             project_root, "branch", "--show-current", check=False, timeout=5
         )
