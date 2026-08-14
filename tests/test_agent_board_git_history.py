@@ -1030,3 +1030,29 @@ async def test_daemon_commit_injects_identity_when_missing(
 
     assert "user.name=张三" in commit_cmd
     assert f"user.email={build_anonymous_git_email('u1')}" in commit_cmd
+
+
+@pytest.mark.asyncio
+async def test_commit_keeps_identity_from_local_include(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仓库级配置通过 [include] 引入的身份同样算已配置，不被注入覆盖。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "--unset", "user.email")
+    _git(repo, "config", "--unset", "user.name")
+    identity_file = tmp_path / "identity.gitconfig"
+    identity_file.write_text(
+        "[user]\n\tname = Includer\n\temail = includer@example.com\n",
+        encoding="utf-8",
+    )
+    _git(repo, "config", "include.path", str(identity_file))
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    author = _git(repo, "log", "-1", "--format=%an <%ae>")
+    assert author == "Includer <includer@example.com>"
