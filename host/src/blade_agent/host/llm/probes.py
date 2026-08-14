@@ -191,6 +191,8 @@ class ModelProbeRunner(ThinkingProbeMixin):
         extra_headers: dict[str, str] | None = None,
         timeout: float = 15.0,
         max_tokens: int = 64,
+        max_output_tokens: int | None = None,
+        retry_backoff: float = 1.0,
         dialect_hint: str = "",
         on_progress: ProbeProgressCallback | None = None,
     ) -> None:
@@ -200,6 +202,8 @@ class ModelProbeRunner(ThinkingProbeMixin):
         self._headers = dict(extra_headers or {})
         self._timeout = timeout
         self._max_tokens = max_tokens
+        self._max_output_tokens = max_output_tokens
+        self._retry_backoff = retry_backoff
         # 回复上限字段名会被探测更新；一经确认，后续所有探针共用，
         # 避免在只认 max_completion_tokens 的后端上产生连环误判。
         self._max_tokens_field = "max_tokens"

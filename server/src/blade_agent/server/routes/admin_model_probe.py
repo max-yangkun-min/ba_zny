@@ -229,6 +229,7 @@ async def create_probe_run(
         api_key=api_key,
         model=wire_model,
         extra_headers=headers,
+        max_output_tokens=override.max_tokens if override else None,
         dialect_hint=(override.dialect if override and override.dialect else ""),
         on_progress=on_progress,
     )
@@ -268,6 +269,7 @@ async def run_probe_suite(
         api_key=api_key,
         model=wire_model,
         extra_headers=headers,
+        max_output_tokens=override.max_tokens if override else None,
         dialect_hint=(override.dialect if override and override.dialect else ""),
     )
     report = await runner.run()

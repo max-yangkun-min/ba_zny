@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from blade_agent.host.llm._probe_support import ProbeCall
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.llm.model_capabilities import ExtractedModels
 from blade_agent.host.llm.probes import ModelProbeRunner
@@ -531,6 +533,7 @@ async def _run_probes(
     service: _FakeService,
     dialect_hint: str = "",
     on_progress: Any = None,
+    max_output_tokens: int | None = None,
 ) -> Any:
     transport = httpx.MockTransport(service.handler)
     original = httpx.AsyncClient
@@ -543,6 +546,8 @@ async def _run_probes(
         base_url=GATEWAY,
         api_key="sk-test",
         model="house-model",
+        max_output_tokens=max_output_tokens,
+        retry_backoff=0,
         dialect_hint=dialect_hint,
         on_progress=on_progress,
     )
@@ -553,6 +558,127 @@ async def _run_probes(
         return await runner.run()
     finally:
         probes_module.httpx.AsyncClient = original  # type: ignore[assignment]
+
+
+@pytest.mark.asyncio
+async def test_thinking_format_candidates_use_bounded_concurrency() -> None:
+    runner = ModelProbeRunner(
+        base_url=GATEWAY,
+        api_key="sk-test",
+        model="house-model",
+        retry_backoff=0,
+        dialect_hint="default",
+    )
+    active = 0
+    max_active = 0
+    prompts: list[str] = []
+
+    async def fake_post(_client: Any, body: dict[str, Any]) -> ProbeCall:
+        nonlocal active, max_active
+        prompts.append(body["messages"][0]["content"])
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return ProbeCall(status_code=200, body={}, stream_valid=True)
+
+    runner._post = fake_post  # type: ignore[method-assign]
+    result = await runner._probe_thinking_format(None)  # type: ignore[arg-type]
+
+    assert result.status == "warn"
+    assert max_active == 3
+    assert prompts
+    assert all("MUST reason before answering" in prompt for prompt in prompts)
+
+
+@pytest.mark.asyncio
+async def test_thinking_format_retries_throttled_concurrent_candidate() -> None:
+    runner = ModelProbeRunner(
+        base_url=GATEWAY,
+        api_key="sk-test",
+        model="house-model",
+        retry_backoff=0,
+        dialect_hint="default",
+    )
+    active = 0
+    throttled_openrouter = False
+
+    async def fake_post(_client: Any, body: dict[str, Any]) -> ProbeCall:
+        nonlocal active, throttled_openrouter
+        effort = body.get("reasoning", {}).get("effort")
+        active += 1
+        if active > 1:
+            active -= 1
+            if effort not in {None, "none"}:
+                throttled_openrouter = True
+            return ProbeCall(status_code=429, body={"error": {"message": "busy"}})
+        try:
+            await asyncio.sleep(0)
+            delta: dict[str, Any] = {"content": "ok"}
+            if effort not in {None, "none"}:
+                delta["reasoning_content"] = "thinking"
+            return ProbeCall(
+                status_code=200,
+                body={
+                    "stream_events": [
+                        {"choices": [{"delta": delta, "finish_reason": "stop"}]}
+                    ]
+                },
+                stream_valid=True,
+            )
+        finally:
+            active -= 1
+
+    runner._post = fake_post  # type: ignore[method-assign]
+    result = await runner._probe_thinking_format(None)  # type: ignore[arg-type]
+
+    assert throttled_openrouter is True
+    assert result.status == "pass"
+    assert result.suggests["thinking_request_format"] == "openrouter_reasoning"
+    assert all(
+        value is not None
+        for value in result.suggests["reasoning_effort_map"].values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_thinking_format_waits_before_retrying_rate_limit() -> None:
+    runner = ModelProbeRunner(
+        base_url=GATEWAY,
+        api_key="sk-test",
+        model="house-model",
+        retry_backoff=0.01,
+        dialect_hint="default",
+    )
+    throttle_until: float | None = None
+
+    async def fake_post(_client: Any, body: dict[str, Any]) -> ProbeCall:
+        nonlocal throttle_until
+        effort = body.get("reasoning", {}).get("effort")
+        now = asyncio.get_running_loop().time()
+        if effort not in {None, "none"} and throttle_until is None:
+            throttle_until = now + 0.005
+            return ProbeCall(status_code=429, body={"error": {"message": "slow down"}})
+        if throttle_until is not None and now < throttle_until:
+            return ProbeCall(status_code=429, body={"error": {"message": "slow down"}})
+        delta: dict[str, Any] = {"content": "ok"}
+        if effort not in {None, "none"}:
+            delta["reasoning_content"] = "thinking"
+        return ProbeCall(
+            status_code=200,
+            body={
+                "stream_events": [
+                    {"choices": [{"delta": delta, "finish_reason": "stop"}]}
+                ]
+            },
+            stream_valid=True,
+        )
+
+    runner._post = fake_post  # type: ignore[method-assign]
+    result = await runner._probe_thinking_format(None)  # type: ignore[arg-type]
+
+    assert result.status == "pass"
+    assert result.suggests["thinking_request_format"] == "openrouter_reasoning"
 
 
 @pytest.mark.asyncio
@@ -795,6 +921,17 @@ async def test_probe_builds_map_from_individually_verified_reasoning_levels() ->
         "low",
         "high",
     ]
+    thinking_requests = next(
+        item for item in report.results if item.id == "thinking_format"
+    ).request["http"]
+    high_request = next(
+        request
+        for request in thinking_requests
+        if request["body"].get("reasoning", {}).get("effort") == "high"
+    )
+    prompt = high_request["body"]["messages"][0]["content"]
+    assert "requested reasoning effort is high" in prompt
+    assert "depth and length match that effort" in prompt
 
 
 @pytest.mark.asyncio
@@ -846,6 +983,61 @@ async def test_probe_keeps_accepted_levels_when_adaptive_model_does_not_reason()
     assert minimal["reasoning_returned"] is False
     assert "自适应思考" in minimal["reason"]
     assert maximum["reasoning_returned"] is True
+
+
+@pytest.mark.asyncio
+async def test_probe_discovers_high_only_format_and_retries_with_effort_budget() -> None:
+    class _DeepReasoningUsesShortLimit(_FakeService):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                return super().handler(request)
+            body = json.loads(request.content)
+            limit = body.get("max_tokens") or body.get("max_completion_tokens")
+            thinking_enabled = body.get("thinking", {}).get("type") == "enabled"
+            if body.get("stream") is True and thinking_enabled and limit == 256:
+                self.requests.append(body)
+                event = {
+                    "choices": [
+                        {
+                            "delta": {"reasoning_content": "仍在深入思考"},
+                            "finish_reason": "length",
+                        }
+                    ]
+                }
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n",
+                )
+            return super().handler(request)
+
+    service = _DeepReasoningUsesShortLimit(
+        strict=False, thinking_format="deepseek_thinking"
+    )
+    report = await _run_probes(
+        service,
+        dialect_hint="deepseek-official",
+        max_output_tokens=4096,
+    )
+
+    thinking = next(item for item in report.results if item.id == "thinking_format")
+    assert thinking.suggests["thinking_request_format"] == "deepseek_thinking"
+    assert thinking.suggests["reasoning_effort_map"]["high"] == "high"
+    assert thinking.suggests["reasoning_effort_map"]["max"] == "max"
+    high_requests = [
+        body for body in service.requests if body.get("reasoning_effort") == "high"
+    ]
+    max_requests = [
+        body for body in service.requests if body.get("reasoning_effort") == "max"
+    ]
+    assert [
+        body.get("max_tokens") or body.get("max_completion_tokens")
+        for body in high_requests
+    ] == [256, 256, 256, 2048]
+    assert [
+        body.get("max_tokens") or body.get("max_completion_tokens")
+        for body in max_requests
+    ] == [256, 4096]
 
 
 @pytest.mark.asyncio

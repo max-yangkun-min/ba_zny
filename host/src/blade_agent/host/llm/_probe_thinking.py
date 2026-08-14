@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from typing import Any
 
 import httpx
@@ -19,6 +20,25 @@ from ._probe_support import (
 )
 from .compat import OpenAICompat, REASONING_LEVELS, ReasoningLevel
 
+_THINKING_PROBE_CONCURRENCY = 3
+_REASONING_LEVEL_RETRY_TOKENS: dict[ReasoningLevel, int] = {
+    "off": 512,
+    "minimal": 512,
+    "low": 512,
+    "medium": 1024,
+    "high": 2048,
+    "xhigh": 4096,
+    "max": 8192,
+}
+
+
+def _transient_retry_needs_backoff(call: ProbeCall) -> bool:
+    return bool(
+        call.status_code is None
+        or call.status_code in {408, 409, 425, 429}
+        or call.status_code >= 500
+    )
+
 
 class ThinkingProbeMixin:
     """Probe methods mixed into ``ModelProbeRunner``."""
@@ -27,18 +47,17 @@ class ThinkingProbeMixin:
         """Find the request format that actually controls this model's thinking."""
         attempts: list[dict[str, Any]] = []
         producers: list[tuple[str, str, ProbeCall]] = []
+        off_calls: dict[str, ProbeCall] = {}
 
-        for name, dialect_id, compat in thinking_candidates(self._dialect_hint):
-            if dialect_id == self._dialect_hint:
-                call, on_level = await self._probe_thinking_on_for_format(
-                    client, compat
-                )
-            else:
-                extra_body, kwargs = compat.build_thinking_params(True)
-                call = await self._post(
-                    client, self._thinking_body(extra_body, kwargs)
-                )
-                on_level = None
+        candidates = thinking_candidates(self._dialect_hint)
+        hinted = next(
+            (candidate for candidate in candidates if candidate[1] == self._dialect_hint),
+            None,
+        )
+
+        if hinted is not None:
+            name, dialect_id, compat = hinted
+            call, on_level = await self._probe_thinking_on_for_format(client, compat)
             produced = bool(call.ok and stream_has_reasoning(call.body))
             attempts.append(
                 {
@@ -56,6 +75,12 @@ class ThinkingProbeMixin:
                     off_call = await self._post(
                         client, self._thinking_body(off_extra, off_kwargs)
                     )
+                    if reasoning_level_call_is_retryable(off_call):
+                        await self._backoff_before_retry((off_call,))
+                        off_call = await self._post(
+                            client, self._thinking_body(off_extra, off_kwargs)
+                        )
+                    off_calls[name] = off_call
                     controls = bool(
                         off_call.ok
                         and off_call.stream_valid is True
@@ -112,10 +137,77 @@ class ThinkingProbeMixin:
                             thinking_off_supported=False,
                         )
 
-        for name, dialect_id, call in producers:
+        remaining = [candidate for candidate in candidates if candidate is not hinted]
+        semaphore = asyncio.Semaphore(_THINKING_PROBE_CONCURRENCY)
+
+        async def probe_candidate(
+            candidate: tuple[str, str, OpenAICompat],
+        ) -> tuple[str, str, ProbeCall]:
+            name, dialect_id, compat = candidate
+            extra_body, kwargs = compat.build_thinking_params(True)
+            async with semaphore:
+                call = await self._post(
+                    client, self._thinking_body(extra_body, kwargs)
+                )
+            return name, dialect_id, call
+
+        candidate_results = list(
+            await asyncio.gather(
+                *(probe_candidate(candidate) for candidate in remaining)
+            )
+        )
+        # Wait for the concurrent batch to drain, then retry throttled/transient
+        # candidates one by one so limited gateways are not throttled again.
+        await self._backoff_before_retry(result[2] for result in candidate_results)
+        for index, result in enumerate(candidate_results):
+            if reasoning_level_call_is_retryable(result[2]):
+                candidate_results[index] = await probe_candidate(remaining[index])
+
+        for name, dialect_id, call in candidate_results:
+            produced = bool(call.ok and stream_has_reasoning(call.body))
+            attempts.append(
+                {
+                    "format": name,
+                    "dialect": dialect_id,
+                    "on_level": None,
+                    "status_code": call.status_code,
+                    "reasoning_returned": produced,
+                }
+            )
+            if produced:
+                producers.append((name, dialect_id, call))
+
+        async def probe_off(
+            producer: tuple[str, str, ProbeCall],
+        ) -> tuple[str, ProbeCall]:
+            name, _dialect_id, _call = producer
             compat = compat_for_format(name)
             extra_body, kwargs = compat.build_thinking_params(False)
-            off_call = await self._post(client, self._thinking_body(extra_body, kwargs))
+            async with semaphore:
+                off_call = await self._post(
+                    client, self._thinking_body(extra_body, kwargs)
+                )
+            return name, off_call
+
+        pending_off_producers = [
+            producer for producer in producers if producer[0] not in off_calls
+        ]
+        pending_off_results = list(
+            await asyncio.gather(
+                *(probe_off(producer) for producer in pending_off_producers)
+            )
+        )
+        await self._backoff_before_retry(result[1] for result in pending_off_results)
+        for index, result in enumerate(pending_off_results):
+            if reasoning_level_call_is_retryable(result[1]):
+                pending_off_results[index] = await probe_off(
+                    pending_off_producers[index]
+                )
+        off_calls.update(pending_off_results)
+
+        for name, dialect_id, call in producers:
+            compat = compat_for_format(name)
+            off_call = off_calls[name]
             controls = bool(
                 off_call.ok
                 and off_call.stream_valid is True
@@ -219,14 +311,37 @@ class ThinkingProbeMixin:
         self,
         extra_body: dict[str, Any],
         kwargs: dict[str, Any],
+        reasoning_level: ReasoningLevel | None = None,
     ) -> dict[str, Any]:
+        requested_level = reasoning_level or "the configured level"
+        prompt = (
+            "Your reasoning capability and effort level are being tested. "
+            "If you have reasoning capability, you MUST reason before answering. "
+            f"The requested reasoning effort is {requested_level}. "
+            "Use reasoning whose depth and length match that effort, and identify "
+            "the requested effort level in the reasoning process. "
+            "Always leave enough response budget for the final answer. "
+            "After reasoning, reply with the single word ok."
+        )
         return {
-            **self._base_body("Think briefly, then reply with the word ok."),
+            **self._base_body(prompt),
             **self._limit(256),
             "stream": True,
             **extra_body,
             **kwargs,
         }
+
+    async def _backoff_before_retry(self, calls: Iterable[ProbeCall]) -> None:
+        if self._retry_backoff <= 0:
+            return
+        if any(_transient_retry_needs_backoff(call) for call in calls):
+            await asyncio.sleep(self._retry_backoff)
+
+    def _reasoning_retry_token_limit(self, level: ReasoningLevel) -> int:
+        retry_limit = _REASONING_LEVEL_RETRY_TOKENS[level]
+        if self._max_output_tokens is not None:
+            retry_limit = min(retry_limit, self._max_output_tokens)
+        return retry_limit
 
     async def _probe_thinking_on_for_format(
         self,
@@ -259,8 +374,13 @@ class ThinkingProbeMixin:
                 True, level, provider_value
             )
             last_call = await self._post(
-                client, self._thinking_body(extra_body, kwargs)
+                client, self._thinking_body(extra_body, kwargs, level)
             )
+            if reasoning_level_call_is_retryable(last_call):
+                await self._backoff_before_retry((last_call,))
+                last_call = await self._post(
+                    client, self._thinking_body(extra_body, kwargs, level)
+                )
             last_level = level
             if last_call.ok and stream_has_reasoning(last_call.body):
                 return last_call, level
@@ -279,18 +399,19 @@ class ThinkingProbeMixin:
         provider_values = dict(compat.thinking_levels)
         if not provider_values:
             provider_values["medium"] = "medium"
-        semaphore = asyncio.Semaphore(3)
+        semaphore = asyncio.Semaphore(_THINKING_PROBE_CONCURRENCY)
 
         async def probe_level(
             level: ReasoningLevel,
-        ) -> tuple[ReasoningLevel, str | None, dict[str, Any]]:
+            token_limit: int = 256,
+        ) -> tuple[ReasoningLevel, str | None, dict[str, Any], ProbeCall | None]:
             if level == "off":
                 if not off_supported:
                     return level, None, {
                         "level": level,
                         "status": "unsupported",
                         "reason": "模型拒绝关闭思考",
-                    }
+                    }, None
                 provider_value = "none"
                 extra_body, kwargs = compat.build_thinking_params(False)
             else:
@@ -300,20 +421,17 @@ class ThinkingProbeMixin:
                         "level": level,
                         "status": "unsupported",
                         "reason": "当前请求格式没有该档位",
-                    }
+                    }, None
                 extra_body, kwargs = compat.build_thinking_params(
                     True, level, provider_value
                 )
             body = {
-                **self._thinking_body(extra_body, kwargs),
+                **self._thinking_body(extra_body, kwargs, level),
+                **self._limit(token_limit),
                 "stream": True,
             }
             async with semaphore:
                 call = await self._post(client, body)
-                attempt_count = 1
-                if reasoning_level_call_is_retryable(call):
-                    call = await self._post(client, body)
-                    attempt_count += 1
             reasoning_returned = stream_has_reasoning(call.body)
             request_completed = bool(call.ok and call.stream_valid)
             supported = bool(
@@ -344,18 +462,36 @@ class ThinkingProbeMixin:
                 "level": level,
                 "provider_value": provider_value,
                 "status": status,
-                "attempt_count": attempt_count,
+                "attempt_count": 1,
                 "request_completed": request_completed,
                 "reasoning_returned": reasoning_returned,
                 "reason": reason,
                 "response": call.summary(),
-            }
+            }, call
 
-        results = await asyncio.gather(
-            *(probe_level(level) for level in REASONING_LEVELS)
+        results = list(
+            await asyncio.gather(*(probe_level(level) for level in REASONING_LEVELS))
         )
-        level_map = {level: value for level, value, _attempt in results}
-        attempts = [attempt for _level, _value, attempt in results]
+        # Retry transient failures only after the concurrent first pass has drained;
+        # otherwise a low-capacity gateway can throttle the immediate retry too.
+        await self._backoff_before_retry(
+            call for _level, _value, _attempt, call in results if call is not None
+        )
+        for index, (level, _value, _attempt, call) in enumerate(results):
+            if call is not None and reasoning_level_call_is_retryable(call):
+                retry_limit = 256
+                if (
+                    call.ok
+                    and call.stream_valid is False
+                    and stream_has_reasoning(call.body)
+                    and self._stream_ended_by_length(call)
+                ):
+                    retry_limit = self._reasoning_retry_token_limit(level)
+                retried = await probe_level(level, retry_limit)
+                retried[2]["attempt_count"] = 2
+                results[index] = retried
+        level_map = {level: value for level, value, _attempt, _call in results}
+        attempts = [attempt for _level, _value, attempt, _call in results]
         return level_map, attempts
 
     @staticmethod
