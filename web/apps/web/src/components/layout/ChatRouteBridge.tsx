@@ -163,7 +163,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   }, [activeSessionId, isReady, sessionId])
 
   useEffect(() => {
-    if (renderMode === "lite") return
     if (!isReady || activeSessionId !== sessionId) {
       return
     }
@@ -199,7 +198,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, renderMode, isReady, sessionId])
+  }, [activeSessionId, isReady, sessionId])
 
   if (!isReady || sessionId !== activeSessionId) {
     return (

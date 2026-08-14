@@ -801,12 +801,12 @@ function AdvancedPanel({
             {
               value: "lite" as const,
               title: "轻量模式",
-              description: "只显示会话、消息文字、最终成果和推荐内容，更省电流畅。",
+              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
             },
             {
               value: "full" as const,
               title: "完整模式",
-              description: "显示工具步骤、思考过程、计划、文件区等完整能力。",
+              description: "显示工具步骤、思考过程、计划和完整对话细节。",
             },
           ]).map((option) => (
             <button

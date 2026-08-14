@@ -23,8 +23,17 @@ vi.mock("@/stores/config-store", () => ({
     selector({ browserUrl: "" }),
 }))
 
+const renderModeState = vi.hoisted(() => ({
+  renderMode: "full",
+}))
+
 vi.mock("@/hooks/use-media-query", () => ({
   useMediaQuery: () => false,
+}))
+
+vi.mock("@/stores/render-mode-store", () => ({
+  useRenderModeStore: (selector: (state: { renderMode: string }) => unknown) =>
+    selector(renderModeState),
 }))
 
 vi.mock("../src/components/layout/use-session-layout-controller", () => ({
@@ -48,7 +57,7 @@ vi.mock("../src/components/layout/SessionTitleBar", () => ({
 }))
 
 vi.mock("../src/components/layout/UnifiedHeader", () => ({
-  UnifiedHeader: () => <div />,
+  UnifiedHeader: () => <div data-testid="unified-header" />,
 }))
 
 vi.mock("../src/components/layout/UnifiedShell", () => ({
@@ -87,5 +96,16 @@ describe("AppShell right panel", () => {
     expect(html).toContain('data-disabled="false"')
     expect(html).toContain('tabindex="0"')
     uiState.rightPanelCollapsed = true
+  })
+
+  it("keeps the file panel toggle in lite mode", () => {
+    // 轻量模式只精简对话内容；如果以后又拆出独立布局，也必须保留顶栏开关和右侧面板槽。
+    renderModeState.renderMode = "lite"
+
+    const html = renderToStaticMarkup(<AppShell />)
+
+    expect(html).toContain('data-testid="unified-header"')
+    expect(html).toContain('data-panel-id="chat-route-right"')
+    renderModeState.renderMode = "full"
   })
 })

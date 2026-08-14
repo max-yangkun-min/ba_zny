@@ -10,7 +10,6 @@ import { useRenderModeStore } from "@/stores/render-mode-store"
 
 export function MobileChatPage() {
   const renderMode = useRenderModeStore((state) => state.renderMode)
-  const lite = renderMode === "lite"
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const title = useSessionStore(
     (state) => state.sessions.find((session) => session.id === state.activeSessionId)?.intent,
@@ -42,7 +41,6 @@ export function MobileChatPage() {
     <MobileShell
       title={title?.trim() || "新会话"}
       actions={
-        lite ? null :
         <button
           type="button"
           aria-label="查看文件"
@@ -69,22 +67,18 @@ export function MobileChatPage() {
           chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
         }}
       />
-      {!lite ? (
-        <>
-          <MobileFileDrawer
-            open={fileDrawerOpen}
-            onOpenChange={setFileDrawerOpen}
-            sessionId={activeSessionId}
-            onOpenFile={handleOpenFile}
-          />
-          <MobileFilePreview
-            onClose={() => {
-              setMobilePreviewOpen(false)
-              setFileDrawerOpen(true)
-            }}
-          />
-        </>
-      ) : null}
+      <MobileFileDrawer
+        open={fileDrawerOpen}
+        onOpenChange={setFileDrawerOpen}
+        sessionId={activeSessionId}
+        onOpenFile={handleOpenFile}
+      />
+      <MobileFilePreview
+        onClose={() => {
+          setMobilePreviewOpen(false)
+          setFileDrawerOpen(true)
+        }}
+      />
     </MobileShell>
   )
 }
