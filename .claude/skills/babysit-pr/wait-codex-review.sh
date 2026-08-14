@@ -53,9 +53,57 @@ done
 OWNER="${REPO%/*}"
 NAME="${REPO#*/}"
 
+# A PR can retain reactions from earlier Codex runs. Scope all reaction
+# signals to the current head commit so an old 👍 cannot approve a new head and
+# an old 👀 cannot keep a completed run blocked.
+HEAD_SHA=""
+HEAD_COMMITTED_AT=""
+INVOCATION_STARTED_AT=""
+REACTION_STARTED_AT=""
+OBSERVED_HEAD_SHA=""
+HEAD_CHANGE_AT=""
+CODEX_BOT="chatgpt-codex-connector"
+resolve_head() {
+    local head_sha head_committed_at
+    head_sha=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null) || return 1
+    head_committed_at=$(gh api "repos/${REPO}/commits/${head_sha}" --jq '.commit.committer.date // .commit.author.date' 2>/dev/null) || return 1
+    [ -n "$head_sha" ] && [ -n "$head_committed_at" ] || return 1
+    if [ -n "$OBSERVED_HEAD_SHA" ] && [ "$OBSERVED_HEAD_SHA" != "$head_sha" ]; then
+        # Commit metadata is not a reliable head-update timestamp (for example
+        # after a force-push to an older commit). Reset reaction evidence at the
+        # moment this watcher observes the new head instead.
+        HEAD_CHANGE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    elif [ -z "$HEAD_CHANGE_AT" ]; then
+        HEAD_CHANGE_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
+    OBSERVED_HEAD_SHA="$head_sha"
+    HEAD_SHA="$head_sha"
+    HEAD_COMMITTED_AT="$head_committed_at"
+}
+resolve_invocation_boundary() {
+    local latest_trigger_at
+    latest_trigger_at=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate --slurp 2>/dev/null \
+        | jq -r --arg bot "$CODEX_BOT" '
+            [.[][] | select((.user.login // "") != $bot and ((.body // "") | contains("@codex"))) | .created_at] | max // ""') || return 1
+    INVOCATION_STARTED_AT="$HEAD_COMMITTED_AT"
+    if [ -n "$latest_trigger_at" ] && [[ "$latest_trigger_at" > "$INVOCATION_STARTED_AT" ]]; then
+        INVOCATION_STARTED_AT="$latest_trigger_at"
+    fi
+    # Keep the invocation boundary across watcher restarts so a current
+    # reaction emitted before a restart remains valid. A head change observed
+    # by this process is the only additional boundary needed for REST targets
+    # that do not carry a commit SHA.
+    REACTION_STARTED_AT="$INVOCATION_STARTED_AT"
+    if [ -n "$HEAD_CHANGE_AT" ] && [[ "$HEAD_CHANGE_AT" > "$REACTION_STARTED_AT" ]]; then
+        REACTION_STARTED_AT="$HEAD_CHANGE_AT"
+    fi
+}
+if ! resolve_head || ! resolve_invocation_boundary; then
+    echo "[babysit] WARNING: Failed to resolve current PR review boundary; waiting for a successful lookup." >&2
+fi
+
 POLL_INTERVAL=60    # seconds between polls
 MAX_POLLS=60        # max polls (~60 min)
-CODEX_BOT="chatgpt-codex-connector"
 
 responder_login=$(gh api user --jq '.login' 2>&1) || {
     echo "[babysit] WARNING: Failed to resolve authenticated GitHub user: $responder_login" >&2
@@ -82,14 +130,22 @@ fetch_review_state() {
                     }
                   }
                 }
+                reviews(last: 100) {
+                  nodes {
+                    author { login }
+                    commit { oid }
+                    submittedAt
+                  }
+                }
               }
             }
           }' \
         -f owner="$OWNER" -f repo="$NAME" -F pr="$PR" \
-        | jq --arg bot "$CODEX_BOT" '
-            .data.repository.pullRequest.reviewThreads.nodes as $threads
+        | jq --arg bot "$CODEX_BOT" --arg head "$HEAD_SHA" --arg after "$INVOCATION_STARTED_AT" '
+            .data.repository.pullRequest as $pr
+            | $pr.reviewThreads.nodes as $threads
             | {
-                has_codex_review: ([$threads[] | select(.comments.nodes[0].author.login == $bot)] | length > 0),
+                has_current_codex_review: ([$pr.reviews.nodes[] | select(.author.login == $bot and .commit.oid == $head and (.submittedAt // "") >= $after)] | length > 0),
                 codex: [ $threads[] | select(.isResolved == false and .comments.nodes[0].author.login == $bot) | .comments.nodes[0].databaseId ],
                 others: [ $threads[] | select(.isResolved == false and .comments.nodes[0].author.login != $bot) | .comments.nodes[0].databaseId ]
               }'
@@ -97,6 +153,14 @@ fetch_review_state() {
 
 while (( poll_count < MAX_POLLS )); do
     (( poll_count++ ))
+
+    # Refresh the head and latest @codex invocation each poll so a push or
+    # retrigger starts a fresh reaction scope instead of reusing old signals.
+    if ! resolve_head || ! resolve_invocation_boundary; then
+        echo "[babysit] (${poll_count}/${MAX_POLLS}) Current PR review boundary is unavailable, retrying..."
+        sleep "$POLL_INTERVAL"
+        continue
+    fi
 
     # --- Check 1: CI Actions status ---
     checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state 2>&1)
@@ -141,10 +205,10 @@ while (( poll_count < MAX_POLLS )); do
     # --- Check 3: Unresolved review threads + codex history (single GraphQL call) ---
     state=$(fetch_review_state 2>&1) || {
         echo "[babysit] WARNING: Failed to fetch review threads: $state" >&2
-        state='{"has_codex_review":false,"codex":[],"others":[]}'
+        state='{"has_current_codex_review":false,"codex":[],"others":[]}'
     }
 
-    has_codex_review=$(echo "$state" | jq -r '.has_codex_review // false')
+    has_current_codex_review=$(echo "$state" | jq -r '.has_current_codex_review // false')
     codex_unresolved=$(echo "$state" | jq -c '.codex // []')
     others_unresolved=$(echo "$state" | jq -c '.others // []')
 
@@ -160,20 +224,92 @@ while (( poll_count < MAX_POLLS )); do
         exit 5
     fi
 
-    # --- Check 4: Codex reactions on PR body (👀 reviewing, 👍 approved) ---
-    # Reactions take precedence over issue-level comments: Codex posts a final
-    # "no major issues" issue comment together with 👍, and that is a pass signal,
-    # not a comment that requires a reply.
-    reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
-        --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\") | .content]" 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch reactions: $reactions" >&2
+    # --- Check 4: Codex reactions (👀 reviewing, 👍 approved) ---
+    # Codex may attach the reaction to the PR itself, the @codex trigger
+    # comment, an inline review comment, or the review object. Looking only at
+    # /issues/{pr}/reactions misses the latter three and can make babysit stop
+    # while Codex is still working.
+    fetch_codex_reactions() {
+        local pr_reactions='[]'
+        local issue_comment_reactions='[]'
+        local review_comment_reactions='[]'
+        local review_reactions='[]'
+        local comment_id
+        local reactions
+
+        pr_reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" --paginate --slurp 2>/dev/null \
+            | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
+              '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || pr_reactions='[]'
+
+        # Conversation comments and inline review comments have separate REST
+        # reaction endpoints. Only inspect Codex trigger/review comments instead
+        # of making one reaction request for every comment on a large PR.
+        while IFS= read -r comment_id; do
+            [ -n "$comment_id" ] || continue
+            reactions=$(gh api "repos/${REPO}/issues/comments/${comment_id}/reactions" --paginate --slurp 2>/dev/null \
+                | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
+                  '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || reactions='[]'
+            issue_comment_reactions=$(jq -cn --argjson left "$issue_comment_reactions" --argjson right "$reactions" '$left + $right')
+        done < <(gh api "repos/${REPO}/issues/${PR}/comments" --paginate 2>/dev/null \
+            | jq -r '.[] | select((.body // "") | contains("@codex")) | .id')
+
+        while IFS= read -r comment_id; do
+            [ -n "$comment_id" ] || continue
+            reactions=$(gh api "repos/${REPO}/pulls/comments/${comment_id}/reactions" --paginate --slurp 2>/dev/null \
+                | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
+                  '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || reactions='[]'
+            review_comment_reactions=$(jq -cn --argjson left "$review_comment_reactions" --argjson right "$reactions" '$left + $right')
+        done < <(gh api "repos/${REPO}/pulls/${PR}/comments" --paginate 2>/dev/null \
+            | jq -r --arg bot "${CODEX_BOT}[bot]" \
+              '.[] | select((.user.login // "") == $bot or ((.body // "") | contains("@codex"))) | .id')
+
+        # Pull-request review reactions are exposed through GraphQL, unlike
+        # review-comment reactions. Keep this query narrow to avoid traversing
+        # every thread/comment reaction and exceeding GitHub's node limit.
+        review_reactions=$(gh api graphql \
+            -f query='
+              query($owner: String!, $repo: String!, $pr: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    # Review objects are returned in chronological order; the
+                    # last page contains the newest reviews, including the
+                    # current-head invocation, without traversing old history.
+                    reviews(last: 100) {
+                      nodes {
+                        commit { oid }
+                        reactions(first: 100) {
+                          nodes { content user { login } createdAt }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' \
+            -f owner="$OWNER" -f repo="$NAME" -F pr="$PR" 2>/dev/null \
+            | jq --arg bot "$CODEX_BOT" --arg head "$HEAD_SHA" --arg after "$REACTION_STARTED_AT" \
+              '[.data.repository.pullRequest.reviews.nodes[] | select((.commit.oid // "") == $head) | .reactions.nodes[] | select((.user.login // "") == $bot and (.createdAt // "") >= $after) | {content: (.content | if . == "EYES" then "eyes" elif . == "THUMBS_UP" then "+1" else . end), created_at: .createdAt}]' 2>/dev/null) || review_reactions='[]'
+
+        jq -cn --argjson pr "$pr_reactions" \
+            --argjson issue "$issue_comment_reactions" \
+            --argjson inline "$review_comment_reactions" \
+            --argjson review "$review_reactions" \
+            '($pr + $issue + $inline + $review) | unique_by([.content, .created_at])'
+    }
+
+    reactions=$(fetch_codex_reactions 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch Codex reactions: $reactions" >&2
         reactions="[]"
     }
 
-    has_eyes=$(echo "$reactions" | jq 'contains(["eyes"])')
-    has_thumbsup=$(echo "$reactions" | jq 'contains(["+1"])')
+    has_eyes=$(echo "$reactions" | jq 'any(.[]; .content == "eyes")')
+    has_thumbsup=$(echo "$reactions" | jq 'any(.[]; .content == "+1")')
+    latest_eyes_at=$(echo "$reactions" | jq -r '[.[] | select(.content == "eyes") | .created_at] | max // ""')
+    latest_thumbsup_at=$(echo "$reactions" | jq -r '[.[] | select(.content == "+1") | .created_at] | max // ""')
 
-    if [ "$has_eyes" = "true" ]; then
+    # A terminal 👍 from the current invocation supersedes an earlier 👀 from
+    # that same invocation. Codex leaves the earlier reaction in place, so
+    # treating any historical 👀 as active would block completion forever.
+    if [ "$has_eyes" = "true" ] && { [ "$has_thumbsup" != "true" ] || [[ "$latest_thumbsup_at" < "$latest_eyes_at" ]]; }; then
         echo "[babysit] (${poll_count}/${MAX_POLLS}) Codex is reviewing (👀)..."
         sleep "$POLL_INTERVAL"
         continue
@@ -219,13 +355,19 @@ while (( poll_count < MAX_POLLS )); do
     has_codex_issue_comment=$(jq --arg bot "${CODEX_BOT}[bot]" \
         '[.[] | select(.user.login == $bot)] | length > 0' \
         <<<"$issue_comments" 2>/dev/null) || has_codex_issue_comment="false"
-    codex_has_any_comment="false"
-    if [ "$has_codex_review" = "true" ] || [ "$has_codex_issue_comment" = "true" ]; then
-        codex_has_any_comment="true"
+    has_current_codex_issue_comment=$(jq --arg bot "${CODEX_BOT}[bot]" --arg after "$INVOCATION_STARTED_AT" \
+        '[.[] | select(.user.login == $bot and (.created_at // "") >= $after)] | length > 0' \
+        <<<"$issue_comments" 2>/dev/null) || has_current_codex_issue_comment="false"
+    # A historical thread/comment is not proof that the latest invocation
+    # completed. The current run must leave a current-head review, a current
+    # invocation issue comment, or a terminal reaction before stop condition B.
+    codex_has_current_evidence="false"
+    if [ "$has_current_codex_review" = "true" ] || [ "$has_current_codex_issue_comment" = "true" ] || [ "$has_thumbsup" = "true" ]; then
+        codex_has_current_evidence="true"
     fi
 
-    # --- Stop condition B: Codex has reviewed + all resolved/replied + no 👀 ---
-    if [ "$codex_has_any_comment" = "true" ]; then
+    # --- Stop condition B: current Codex invocation reviewed + all resolved/replied + no 👀 ---
+    if [ "$codex_has_current_evidence" = "true" ]; then
         if [ "$ci_pending" = true ]; then
             echo "[babysit] (${poll_count}/${MAX_POLLS}) All Codex threads resolved but CI pending, waiting..."
             sleep "$POLL_INTERVAL"

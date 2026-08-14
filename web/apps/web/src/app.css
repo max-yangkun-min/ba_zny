@@ -852,6 +852,28 @@ select:not(:disabled) {
   animation: shimmer-slide 2s linear infinite;
 }
 
+/* Mobile chat uses the visual viewport as its single flex boundary. This avoids
+   iOS Safari's dynamic toolbar making the header, history and composer add up to
+   more than the visible screen. Desktop layouts do not use this class. */
+.mobile-shell {
+  height: 100vh;
+  height: 100svh;
+  height: 100dvh;
+  height: var(--mobile-viewport-height, 100dvh);
+  min-height: 0;
+  padding-top: env(safe-area-inset-top);
+}
+.mobile-shell > header {
+  padding-top: 0 !important;
+}
+.mobile-shell > main {
+  min-height: 0;
+}
+.mobile-shell .ProseMirror {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* --- 移动端聊天详情：整体字号收紧 -------------------------------
    用户/助手正文都渲染在 .chat-prose 里；prose 标题用 em 相对单位，
    因此只需给容器压一个基准字号即可整体缩放。规则未分层，特异性高于
@@ -875,7 +897,9 @@ select:not(:disabled) {
    - 按钮里的图标（lucide svg）尺寸调小（CSS 覆盖 svg 的 width/height 属性）
    规则未分层，特异性高于组件里的 text-[15px] 等 utility。 */
 .mobile-input-compact .ProseMirror {
-  font-size: 13px;
+  /* iOS Safari zooms focused editable controls below 16px. Keep the mobile
+     composer at the platform threshold while compacting spacing around it. */
+  font-size: 16px;
   line-height: 1.5;
 }
 .mobile-input-compact button svg {

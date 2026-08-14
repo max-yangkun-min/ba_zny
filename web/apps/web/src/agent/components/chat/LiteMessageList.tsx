@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ArrowRight, Download, ExternalLink, FileText } from "lucide-react"
+import { ArrowRight, Download, ExternalLink, FileText, Loader2 } from "lucide-react"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
@@ -23,6 +23,7 @@ import {
 import { buildMessageListBlocks } from "./message-list-blocks"
 import { getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 
 // 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
 const QuestionBlock = lazy(async () => {
@@ -65,6 +66,8 @@ type ToolDescriptionRow = {
 }
 
 type LiteRow = TextRow | FollowupRow | HistoricalFeedbackRow | QuestionRow | ToolDescriptionRow
+
+const LITE_LOADING_INDICATOR_HEIGHT = 38
 
 function messageText(message: ChatMessage) {
   return getTextContent(normalizeMessageContent(message.content)).trim()
@@ -201,6 +204,7 @@ export function LiteMessageList({
   isViewer,
   isLoadingHistory,
   sessionStatus,
+  isStreaming = false,
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
   onAnswer,
@@ -211,6 +215,7 @@ export function LiteMessageList({
   isViewer: boolean
   isLoadingHistory: boolean
   sessionStatus?: string
+  isStreaming?: boolean
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -231,6 +236,14 @@ export function LiteMessageList({
       }),
     [agentLoops, followup, messages, resultFeedbackByEntry],
   )
+  const scrollToLatest = useCallback(() => {
+    if (scrollFrameRef.current != null) cancelAnimationFrame(scrollFrameRef.current)
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null
+      const element = scrollRef.current
+      if (element) element.scrollTop = element.scrollHeight
+    })
+  }, [])
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -246,7 +259,13 @@ export function LiteMessageList({
               : 96,
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 4,
+    onChange: (_instance, sync) => {
+      // TanStack Virtual reports async measurement changes with sync=false.
+      // Do not steal the scroll position while the user is actively scrolling.
+      if (!sync && stickToBottomRef.current) scrollToLatest()
+    },
   })
+  const totalSize = virtualizer.getTotalSize()
   const latestSignature = rows
     .map((row) =>
       row.type === "text"
@@ -261,18 +280,14 @@ export function LiteMessageList({
     )
     .join("|")
 
-  const scrollToLatest = useCallback(() => {
-    if (rows.length === 0) return
-    if (scrollFrameRef.current != null) cancelAnimationFrame(scrollFrameRef.current)
-    scrollFrameRef.current = requestAnimationFrame(() => {
-      scrollFrameRef.current = null
-      virtualizer.scrollToIndex(rows.length - 1, { align: "end" })
-    })
-  }, [rows.length, virtualizer])
-
   useEffect(() => {
     if (!isLoadingHistory && latestSignature && stickToBottomRef.current) scrollToLatest()
   }, [isLoadingHistory, latestSignature, scrollToLatest])
+
+  useEffect(() => {
+    if (!isStreaming || !stickToBottomRef.current) return
+    scrollToLatest()
+  }, [isStreaming, scrollToLatest])
 
   useEffect(
     () => () => {
@@ -298,7 +313,10 @@ export function LiteMessageList({
       ) : (
         <div
           className="relative mx-auto w-full max-w-3xl"
-          style={{ height: virtualizer.getTotalSize() }}
+          style={{
+            height:
+              totalSize + (isStreaming ? LITE_LOADING_INDICATOR_HEIGHT : 0),
+          }}
         >
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index]
@@ -312,7 +330,7 @@ export function LiteMessageList({
                 style={{ transform: `translateY(${virtualRow.start}px)` }}
               >
                 {row.type === "text" ? (
-                  <PlainTextMessage row={row} />
+                  <PlainTextMessage row={row} sessionId={sessionId} />
                 ) : row.type === "question" ? (
                   <Suspense fallback={<QuestionLoading />}>
                     <QuestionBlock
@@ -345,8 +363,17 @@ export function LiteMessageList({
               </div>
             )
           })}
+          {isStreaming ? (
+            <div
+              className="absolute left-0 top-0 w-full"
+              style={{ transform: `translateY(${totalSize}px)` }}
+            >
+              <LiteLoadingIndicator />
+            </div>
+          ) : null}
         </div>
       )}
+      {rows.length === 0 && isStreaming ? <LiteLoadingIndicator /> : null}
     </div>
   )
 }
@@ -370,12 +397,28 @@ function QuestionLoading() {
   )
 }
 
-function PlainTextMessage({ row }: { row: TextRow }) {
+function PlainTextMessage({
+  row,
+  sessionId,
+}: {
+  row: TextRow
+  sessionId: string
+}) {
+  const markdown = (
+    <MarkdownContent
+      sessionId={sessionId}
+      className="lite-chat-markdown [&_p]:whitespace-pre-wrap"
+      controls={{ code: true }}
+    >
+      {row.text}
+    </MarkdownContent>
+  )
+
   if (row.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[82%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-3 text-sm leading-6 text-[hsl(var(--user-msg-fg))]">
-          {row.text}
+        <div className="max-w-[82%] rounded-[18px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-3 text-sm leading-6 text-[hsl(var(--user-msg-fg))]">
+          {markdown}
         </div>
       </div>
     )
@@ -383,14 +426,23 @@ function PlainTextMessage({ row }: { row: TextRow }) {
 
   return (
     <div
-      className={`whitespace-pre-wrap break-words text-sm leading-6 ${
+      className={`break-words text-sm leading-6 ${
         row.role === "error"
           ? "text-[hsl(var(--destructive))]"
           : "text-[hsl(var(--foreground))]"
       }`}
     >
-      {row.text}
+      {markdown}
     </div>
+  )
+}
+
+function LiteLoadingIndicator() {
+  return (
+    <output className="flex h-[38px] items-center gap-2 px-1 text-xs text-[hsl(var(--muted-foreground))]" aria-live="polite">
+      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+      <span>正在生成中…</span>
+    </output>
   )
 }
 

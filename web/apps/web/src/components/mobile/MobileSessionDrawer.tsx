@@ -108,7 +108,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           <button
             type="button"
             onClick={() => go("/")}
-            className="mx-3 mt-3 flex min-h-10 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+            className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
           >
             <MessageSquarePlus size={14} />
             新建对话
@@ -118,7 +118,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             <button
               type="button"
               onClick={() => go("/projects")}
-              className="mx-3 mt-2 flex min-h-10 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+              className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
             >
               <Code2 size={14} />
               软件工厂
@@ -158,7 +158,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                     key={session.id}
                     type="button"
                     onClick={() => go(getSessionRoute(session))}
-                    className="flex min-h-9 w-full items-center rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]"
+                    className="flex min-h-11 w-full items-center rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]"
                   >
                     <span className="truncate">{session.intent?.trim() || "新会话"}</span>
                   </button>

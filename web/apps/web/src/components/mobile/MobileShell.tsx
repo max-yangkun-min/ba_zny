@@ -1,6 +1,7 @@
 import { PanelLeft } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { MobileSessionDrawer } from "./MobileSessionDrawer"
+import { useMobileViewportHeight } from "./use-mobile-viewport-height"
 
 interface MobileShellProps {
   title?: ReactNode
@@ -10,10 +11,13 @@ interface MobileShellProps {
 
 export function MobileShell({ title, actions, children }: MobileShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const shellRef = useMobileViewportHeight<HTMLDivElement>()
 
   return (
-    // 双声明：不支持 dvh 的浏览器（Chrome < 108）回落到 vh。
-    <div className="flex h-[100vh] h-[100dvh] flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div
+      ref={shellRef}
+      className="mobile-shell flex min-h-0 flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+    >
       <header
         className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-1"
         style={{ paddingTop: "env(safe-area-inset-top)" }}

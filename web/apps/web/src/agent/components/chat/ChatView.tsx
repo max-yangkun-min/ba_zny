@@ -202,6 +202,7 @@ export function ChatView({
           followup={postChatFollowup}
           isViewer={isViewer}
           isLoadingHistory={isLoadingHistory}
+          isStreaming={isStreaming}
           sessionStatus={sessionStatus}
           resultFeedbackByEntry={resultFeedbackByEntry}
           onResultFeedbackSaved={handleResultFeedbackSaved}
