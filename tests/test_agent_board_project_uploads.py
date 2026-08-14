@@ -378,7 +378,9 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
+        agent_board_routes,
+        "validate_model_selection",
+        lambda model, user_id=None: model,
     )
     bootstrap_options: list[tuple[str | None, bool | None]] = []
 
@@ -418,9 +420,13 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
+        agent_board_routes,
+        "validate_model_selection",
+        lambda model, user_id=None: model,
     )
-    monkeypatch.setattr(agent_board_routes, "_new_project_workspace_name", lambda: "p-1")
+    monkeypatch.setattr(
+        agent_board_routes, "_new_project_workspace_name", lambda: "p-1"
+    )
 
     def fail_bootstrap(*_args, **_kwargs) -> str:
         raise RuntimeError("session creation failed")
@@ -450,7 +456,9 @@ def test_create_project_route_rolls_back_when_project_insert_fails(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
+        agent_board_routes,
+        "validate_model_selection",
+        lambda model, user_id=None: model,
     )
     monkeypatch.setattr(
         agent_board_routes,
@@ -495,7 +503,9 @@ def test_create_project_route_does_not_apply_legacy_model_allowlist(
 ) -> None:
     client = _make_client(tmp_path)
     monkeypatch.setattr(
-        agent_board_routes, "validate_model_selection", lambda model, user_id=None: model
+        agent_board_routes,
+        "validate_model_selection",
+        lambda model, user_id=None: model,
     )
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "allowed-model")
     seen_models: list[str | None] = []
@@ -551,7 +561,10 @@ def test_create_project_route_rejects_too_many_uploaded_files(
     )
 
     assert response.status_code == 413
-    assert response.json()["detail"] == "上传文件过多：最多 1000 个，当前 1001 个"
+    assert response.json()["detail"] == (
+        f"上传文件过多：最多 {MAX_PROJECT_UPLOAD_FILES} 个，"
+        f"当前 {MAX_PROJECT_UPLOAD_FILES + 1} 个"
+    )
 
 
 def test_create_project_route_rejects_oversized_uploaded_file(

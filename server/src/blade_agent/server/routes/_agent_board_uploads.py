@@ -16,9 +16,11 @@ from ._session_file_helpers import (
 )
 
 PROJECT_UPLOAD_SESSION_DIR = Path("项目资料")
-MAX_PROJECT_UPLOAD_FILES = 1000
+MAX_PROJECT_UPLOAD_FILES = 10_000
 MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
-PROJECT_UPLOAD_FORM_MAX_FILES = 10_000
+# 表单解析上限要高于业务上限，留给同一请求里的其他字段，
+# 否则超限时会被 Starlette 直接拒掉，拿不到我们自己的中文提示。
+PROJECT_UPLOAD_FORM_MAX_FILES = MAX_PROJECT_UPLOAD_FILES + 1000
 RESERVED_PROJECT_ROOTS = {".agents", ".git", "项目资料"}
 
 

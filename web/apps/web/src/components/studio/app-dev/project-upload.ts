@@ -1,4 +1,4 @@
-export const MAX_PROJECT_UPLOAD_FILES = 1000
+export const MAX_PROJECT_UPLOAD_FILES = 10_000
 export const MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
 
 const RESERVED_PROJECT_ROOTS = new Set([".agents", ".git", "项目资料"])
