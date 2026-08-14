@@ -1136,3 +1136,24 @@ async def test_commit_shields_service_global_author_config(
 
     ident = _git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>")
     assert ident == "Tester <test@example.com>|Tester <test@example.com>"
+
+
+@pytest.mark.asyncio
+async def test_commit_parses_multiline_identity_value(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仓库身份值含换行时按 NUL 解析，不把值截成第一行注入。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "user.name", "Line1\nLine2")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    author = _git(repo, "log", "-1", "--format=%an")
+    # git 会自行净化换行；关键是不能被行解析截成只剩 "Line1"
+    assert author != "Line1"
+    assert "Line2" in author

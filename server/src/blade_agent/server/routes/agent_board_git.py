@@ -178,21 +178,32 @@ _IDENTITY_CONFIG_KEYS = frozenset(
 )
 
 
-def _parse_identity_config(lines: str, *, repo_scopes_only: bool) -> dict[str, str]:
+def _parse_identity_config(lines: str) -> dict[str, str]:
     """从 git config --list 输出提取身份键；同键后出现的覆盖先出现的（同 git 优先级）。
 
-    repo_scopes_only 时按 --show-scope 前缀过滤，只认 local/worktree 作用域——
-    global/system 属于服务进程自己，不算仓库身份。
+    行解析对含换行的配置值不精确，但这里的结果只用于「身份是否配齐」的判断
+    （daemon 路径），值本身不会被注入，误差无害；服务端注入用的是下面的 -z 解析。
     """
     config: dict[str, str] = {}
     for line in lines.splitlines():
-        if repo_scopes_only:
-            scope, tab, line = line.partition("\t")
-            if not tab or scope not in ("local", "worktree"):
-                continue
         key, sep, value = line.partition("=")
         if sep and key in _IDENTITY_CONFIG_KEYS:
             config[key] = value.strip()
+    return config
+
+
+def _parse_identity_config_z(output: str) -> dict[str, str]:
+    """解析 git config --show-scope --list -z 输出：scope 与 key\\n value 交替、
+    均以 NUL 结尾，值里的换行不会与下一条记录混淆。只认 local/worktree 作用域——
+    global/system 属于服务进程自己，不算仓库身份。"""
+    config: dict[str, str] = {}
+    tokens = output.split("\x00")
+    for scope, record in zip(tokens[::2], tokens[1::2]):
+        if scope not in ("local", "worktree"):
+            continue
+        key, sep, value = record.partition("\n")
+        if sep and key in _IDENTITY_CONFIG_KEYS:
+            config[key] = value
     return config
 
 
@@ -1598,9 +1609,7 @@ async def commit_and_push_project(
                 timeout=5,
             )
             identity: tuple[str, ...] = ()
-            if not _has_full_identity(
-                _parse_identity_config(config_output, repo_scopes_only=False)
-            ):
+            if not _has_full_identity(_parse_identity_config(config_output)):
                 # 注入四个角色键而不是 user.*：机器上残留的半套 author.*/
                 # committer.* 比 user.* 更具体、会压过它，只有角色键能保证
                 # 兜底身份整对生效
@@ -1681,10 +1690,11 @@ async def commit_and_push_project(
             "--includes",
             "--show-scope",
             "--list",
+            "-z",
             check=False,
             timeout=5,
         )
-        repo_config = _parse_identity_config(config_output, repo_scopes_only=True)
+        repo_config = _parse_identity_config_z(config_output)
         if _has_full_identity(repo_config):
             commit_env.update(_resolve_identity_env(repo_config))
         else:
