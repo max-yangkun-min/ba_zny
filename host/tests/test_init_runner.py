@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -95,3 +96,20 @@ async def test_run_raises_on_nonzero_exit_with_output_tail(tmp_path: Path) -> No
 
     assert exc_info.value.exit_code == 2
     assert exc_info.value.stdout_tail == "x" * 2000
+
+
+def test_solution_init_failed_survives_context_manager_propagation() -> None:
+    @contextlib.contextmanager
+    def active_session():
+        yield
+
+    with pytest.raises(SolutionInitFailed) as exc_info:
+        with active_session():
+            raise SolutionInitFailed(
+                exit_code=1,
+                stdout_tail="install: cannot stat '/solution/bin/tool'",
+                stderr_tail="",
+            )
+
+    assert exc_info.value.exit_code == 1
+    assert "请联系方案作者" in exc_info.value.user_message

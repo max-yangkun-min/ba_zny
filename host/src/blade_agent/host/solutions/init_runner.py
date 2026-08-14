@@ -10,7 +10,7 @@ from pathlib import Path
 from blade_agent.core.protocols.execution import CommandRunner
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class SolutionInitFailed(RuntimeError):
     exit_code: int | None
     stdout_tail: str
@@ -22,6 +22,13 @@ class SolutionInitFailed(RuntimeError):
         return (
             f"solution init failed ({status}); "
             f"stdout_tail={self.stdout_tail!r}; stderr_tail={self.stderr_tail!r}"
+        )
+
+    @property
+    def user_message(self) -> str:
+        return (
+            "方案的启动准备未完成，暂时不能使用。"
+            "请联系方案作者检查初始化配置后重新发布。"
         )
 
 

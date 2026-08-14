@@ -14,6 +14,7 @@ from blade_agent.host.solutions import (
     CreateWithSolutionPackage,
     HubSolutionRef,
     SessionSolutionIdentity,
+    SolutionInitFailed,
     SolutionNotFound,
     solution_ref_manifest_id,
 )
@@ -254,6 +255,83 @@ def test_create_daemon_session_persists_native_workspace(
     ]
 
 
+def test_create_daemon_session_preserves_solution_init_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _FakeEngine()
+    daemon_instance = SimpleNamespace(user_id="user-1", label="桌面", os="windows")
+    cleanup_calls: list[tuple[str, dict[str, str]]] = []
+
+    class _DaemonRegistry:
+        @staticmethod
+        def is_online(_daemon_id: str) -> bool:
+            return True
+
+        @staticmethod
+        async def send_request(
+            _daemon_id: str,
+            method: str,
+            params: dict[str, str],
+            timeout: int,
+        ) -> dict[str, object]:
+            if method == "init_session":
+                return {
+                    "ok": True,
+                    "result": {"workspace_path": r"C:\Users\alice\Blade\session-1"},
+                }
+            cleanup_calls.append((method, params))
+            return {"ok": True}
+
+    async def _delete_session(_session_id: str) -> None:
+        return None
+
+    async def _raise_init_failure(*_args, **_kwargs) -> None:
+        raise SolutionInitFailed(
+            exit_code=1,
+            stdout_tail="install: cannot stat 'C:\\server\\solution\\bin\\tool'",
+            stderr_tail="",
+        )
+
+    engine.delete_session_async = _delete_session
+    monkeypatch.setattr(
+        sessions,
+        "get_daemon_store",
+        lambda: SimpleNamespace(get_instance=lambda _daemon_id: daemon_instance),
+    )
+    monkeypatch.setattr(sessions, "get_daemon_registry", _DaemonRegistry)
+    monkeypatch.setattr(
+        sessions,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(bind=lambda **_kwargs: None),
+    )
+    monkeypatch.setattr(sessions, "short_session_id", lambda: "session-1")
+    monkeypatch.setattr(
+        sessions,
+        "materialize_daemon_session_assets",
+        _raise_init_failure,
+    )
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={
+                "solution_id": "blade/remote-demo",
+                "runtime_type": "daemon",
+                "daemon_id": "desktop-a",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "请联系方案作者检查初始化配置后重新发布" in response.json()["detail"]
+    assert "cannot stat" not in response.json()["detail"]
+    assert cleanup_calls == [
+        (
+            "remove_directory",
+            {"path": r"C:\Users\alice\Blade\session-1"},
+        )
+    ]
+
+
 def test_create_session_ensures_user_port_block(monkeypatch) -> None:
     engine = _FakeEngine()
     port_pool = _FakeSandboxPortPool()
@@ -445,6 +523,29 @@ def test_create_session_reports_invalid_remote_update_as_content_error(
     assert response.status_code == 422
     assert "请联系方案作者更新后重新发布" in response.json()["detail"]
     assert engine.calls == []
+
+
+def test_create_session_reports_solution_init_failure_as_content_error(
+    monkeypatch,
+) -> None:
+    engine = _FakeEngine()
+
+    def _raise(*_args, **_kwargs):
+        raise SolutionInitFailed(
+            exit_code=1,
+            stdout_tail="install: cannot stat '/solution/bin/tool'",
+            stderr_tail="",
+        )
+
+    engine.create_session = _raise
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions", json={"solution_id": "blade/remote-demo"}
+        )
+
+    assert response.status_code == 422
+    assert "请联系方案作者检查初始化配置后重新发布" in response.json()["detail"]
+    assert "cannot stat" not in response.json()["detail"]
 
 
 def test_create_session_does_not_use_stale_solution_when_hub_is_unavailable(

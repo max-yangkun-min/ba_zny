@@ -51,6 +51,7 @@ from blade_agent.host.solutions import (
     SessionSolutionIdentity,
     SessionSolutionInput,
     Solution,
+    SolutionInitFailed,
     SolutionManifestIdFilter,
     SolutionNotFound,
     SolutionRef,
@@ -1023,7 +1024,7 @@ async def create_session(
                         "failed to clean daemon workspace after session creation error",
                         exc_info=True,
                     )
-                if isinstance(exc, HTTPException):
+                if isinstance(exc, (HTTPException, SolutionInitFailed)):
                     raise
                 raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
         else:
@@ -1043,6 +1044,9 @@ async def create_session(
         raise HTTPException(422, exc.user_message) from exc
     except RemoteSolutionError as exc:
         raise HTTPException(502, str(exc)) from exc
+    except SolutionInitFailed as exc:
+        log.warning("solution init failed while creating session: %s", exc)
+        raise HTTPException(422, exc.user_message) from exc
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
     except CorruptedSessionError as exc:
