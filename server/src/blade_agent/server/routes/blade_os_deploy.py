@@ -18,7 +18,14 @@ from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START, 
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_publish_service
-from blade_agent.services.app_publish import PublishError, PublishService
+from blade_agent.services.app_publish import (
+    BladeOsDeployNotFoundError,
+    BladeOsUnreachableError,
+    BladeOsUpstreamError,
+    PublishError,
+    PublishProjectRequiredError,
+    PublishService,
+)
 
 router = APIRouter(prefix="/api/deploy-to-os", tags=["deploy-to-os"])
 logger = logging.getLogger(__name__)
@@ -28,7 +35,10 @@ _ACTIONS = {"stop", "start", "retry"}
 
 class DeployToOSRequest(BaseModel):
     session_id: str
-    app_name: str
+    # 可选:不传就由服务端取当前软件工厂项目的名字兜底(见
+    # PublishService.deploy_to_blade_os)——应用身份判定只认 project_id,
+    # app_name 只影响展示名字/访问统计,不需要 agent 现场想一个名字。
+    app_name: str | None = None
     app_dir: str | None = None
     working_dir: str | None = None
     title: str | None = None
@@ -44,6 +54,16 @@ class ChangeIconRequest(BaseModel):
 
 
 def _http_error(exc: PublishError) -> HTTPException:
+    # 三态区分放在字符串匹配之前:网络抖动/blade-os 自身问题不该跟"真的没有
+    # 部署记录"用同一个 404,那会诱导 agent 把连不上误判成部署失败去重新 up。
+    if isinstance(exc, BladeOsUnreachableError):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, BladeOsUpstreamError):
+        return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, PublishProjectRequiredError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, BladeOsDeployNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
     message = str(exc)
     status_code = 403 if "无权" in message else 400
     if "不存在" in message or "尚未部署" in message or "未找到" in message:
@@ -130,14 +150,11 @@ async def get_sandbox_image(
 @router.get("/{session_id}")
 async def get_deploy_to_os(
     session_id: str,
-    app_name: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.get_blade_os_deploy(
-            session_id=session_id, user_id=auth.user_id, app_name=app_name,
-        )
+        return await service.get_blade_os_deploy(session_id=session_id, user_id=auth.user_id)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
@@ -147,14 +164,13 @@ async def get_deploy_to_os(
 @router.get("/{session_id}/logs")
 async def get_deploy_to_os_logs(
     session_id: str,
-    app_name: str,
     tail: int = 200,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
         return await service.get_blade_os_deploy_logs(
-            session_id=session_id, user_id=auth.user_id, app_name=app_name, tail=tail,
+            session_id=session_id, user_id=auth.user_id, tail=tail,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc
@@ -166,7 +182,6 @@ async def get_deploy_to_os_logs(
 async def deploy_to_os_action(
     session_id: str,
     action: str,
-    app_name: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
@@ -174,7 +189,7 @@ async def deploy_to_os_action(
         raise HTTPException(status_code=404, detail="unsupported action")
     try:
         return await service.blade_os_deploy_action(
-            session_id=session_id, user_id=auth.user_id, app_name=app_name, action=action,
+            session_id=session_id, user_id=auth.user_id, action=action,
             username=auth.username,
         )
     except PublishError as exc:
@@ -186,7 +201,6 @@ async def deploy_to_os_action(
 @router.patch("/{session_id}/icon")
 async def change_deploy_to_os_icon(
     session_id: str,
-    app_name: str,
     body: ChangeIconRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
@@ -199,7 +213,6 @@ async def change_deploy_to_os_icon(
         return await service.change_blade_os_icon(
             session_id=session_id,
             user_id=auth.user_id,
-            app_name=app_name,
             icon_name=body.icon_name,
             icon_background=body.icon_background,
         )
@@ -212,13 +225,12 @@ async def change_deploy_to_os_icon(
 @router.delete("/{session_id}")
 async def delete_deploy_to_os(
     session_id: str,
-    app_name: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
         return await service.blade_os_deploy_action(
-            session_id=session_id, user_id=auth.user_id, app_name=app_name, action="delete",
+            session_id=session_id, user_id=auth.user_id, action="delete",
             username=auth.username,
         )
     except PublishError as exc:
