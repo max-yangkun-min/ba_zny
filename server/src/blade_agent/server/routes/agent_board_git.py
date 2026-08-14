@@ -196,18 +196,24 @@ def _parse_identity_config(lines: str, *, repo_scopes_only: bool) -> dict[str, s
     return config
 
 
-def _has_full_identity(config: dict[str, str]) -> bool:
-    """author 与 committer 两组 name/email 都能解析出来才算身份完整。"""
+def _resolve_identity_env(config: dict[str, str]) -> dict[str, str]:
+    """按 git 自己的解析顺序（author.*/committer.* 优先、缺省落回 user.*）
+    把配置解析成四项身份环境变量；任一项为空即身份不完整。"""
 
     def resolve(specific: str, fallback: str) -> str:
         return config.get(specific) or config.get(fallback) or ""
 
-    return bool(
-        resolve("author.name", "user.name")
-        and resolve("author.email", "user.email")
-        and resolve("committer.name", "user.name")
-        and resolve("committer.email", "user.email")
-    )
+    return {
+        "GIT_AUTHOR_NAME": resolve("author.name", "user.name"),
+        "GIT_AUTHOR_EMAIL": resolve("author.email", "user.email"),
+        "GIT_COMMITTER_NAME": resolve("committer.name", "user.name"),
+        "GIT_COMMITTER_EMAIL": resolve("committer.email", "user.email"),
+    }
+
+
+def _has_full_identity(config: dict[str, str]) -> bool:
+    """author 与 committer 两组 name/email 都能解析出来才算身份完整。"""
+    return all(_resolve_identity_env(config).values())
 
 
 # ── 提交历史（只读） ──────────────────────────────────────────────────────────
@@ -1595,8 +1601,20 @@ async def commit_and_push_project(
             if not _has_full_identity(
                 _parse_identity_config(config_output, repo_scopes_only=False)
             ):
+                # 注入四个角色键而不是 user.*：机器上残留的半套 author.*/
+                # committer.* 比 user.* 更具体、会压过它，只有角色键能保证
+                # 兜底身份整对生效
                 name, email = _commit_identity(user_id)
-                identity = ("-c", f"user.name={name}", "-c", f"user.email={email}")
+                identity = (
+                    "-c",
+                    f"author.name={name}",
+                    "-c",
+                    f"author.email={email}",
+                    "-c",
+                    f"committer.name={name}",
+                    "-c",
+                    f"committer.email={email}",
+                )
             await _daemon_git(
                 runtime,
                 project.workspace_path,
@@ -1647,10 +1665,11 @@ async def commit_and_push_project(
 
         # 沙盒运行时的提交在服务进程里执行：服务进程的 HOME 不是这个用户的，
         # 全局 gitconfig 和进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 都属于服务
-        # 自己，绝不能拿来给用户签名。只尊重仓库自己的身份（local/worktree
-        # 作用域，含 include 引入，user.* 或 author.*/committer.*），配齐才算数；
-        # 其余一律整对注入该用户的身份（环境变量优先级最高，恰好也压过服务的
-        # 全局配置）。
+        # 自己，绝不能拿来给用户签名。仓库自己的身份（local/worktree 作用域，
+        # 含 include 引入，user.* 或 author.*/committer.*）配齐就用它，否则用
+        # 该用户的兜底身份；两种来源都解析成四项环境变量显式注入——服务全局
+        # 若配有更具体的 author.*/committer.* 会压过仓库级 user.*，只有环境
+        # 变量能保证提交身份完全由这里决定。
         commit_env = {
             k: v
             for k, v in os.environ.items()
@@ -1665,9 +1684,10 @@ async def commit_and_push_project(
             check=False,
             timeout=5,
         )
-        if not _has_full_identity(
-            _parse_identity_config(config_output, repo_scopes_only=True)
-        ):
+        repo_config = _parse_identity_config(config_output, repo_scopes_only=True)
+        if _has_full_identity(repo_config):
+            commit_env.update(_resolve_identity_env(repo_config))
+        else:
             name, email = _commit_identity(user_id)
             commit_env.update(
                 GIT_AUTHOR_NAME=name,

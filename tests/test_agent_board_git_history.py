@@ -995,13 +995,14 @@ async def test_commit_strips_service_git_env(
 async def test_daemon_commit_injects_identity_when_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """daemon 机器没配身份：面板提交用 -c 整对注入，而不是报 identity unknown。"""
+    """daemon 机器身份不完整（只残留半个 author.*）：面板提交注入四个角色键，
+    保证兜底身份整对生效，不与残留配置混出半套身份。"""
     commands: list[str] = []
 
     async def fake_exec(_runtime, command, cwd, timeout):
         commands.append(command)
         if "config --list" in command:
-            return {"exit_code": 0, "output": "core.bare=false"}
+            return {"exit_code": 0, "output": "core.bare=false\nauthor.name=Partial"}
         if "diff --cached --name-only" in command:
             return {"exit_code": 0, "output": "a.txt"}
         if "branch --show-current" in command:
@@ -1028,8 +1029,11 @@ async def test_daemon_commit_injects_identity_when_missing(
     commit_cmd = next(c for c in commands if " commit " in c)
     from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
 
-    assert "user.name=张三" in commit_cmd
-    assert f"user.email={build_anonymous_git_email('u1')}" in commit_cmd
+    anon_email = build_anonymous_git_email("u1")
+    assert "author.name=张三" in commit_cmd
+    assert f"author.email={anon_email}" in commit_cmd
+    assert "committer.name=张三" in commit_cmd
+    assert f"committer.email={anon_email}" in commit_cmd
 
 
 @pytest.mark.asyncio
@@ -1106,3 +1110,29 @@ async def test_commit_keeps_author_committer_identity(
         ident
         == "Author Only <author@example.com>|Committer Only <committer@example.com>"
     )
+
+
+@pytest.mark.asyncio
+async def test_commit_shields_service_global_author_config(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """服务进程全局配了更具体的 author.*/committer.*：仓库身份完整时也要显式
+    注入解析出的仓库身份，不能让服务全局键压过仓库级 user.*。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    service_global = tmp_path / "service-global.gitconfig"
+    service_global.write_text(
+        "[author]\n\tname = Service Author\n\temail = svc@example.com\n"
+        "[committer]\n\tname = Service Committer\n\temail = svc@example.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(service_global))
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    ident = _git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>")
+    assert ident == "Tester <test@example.com>|Tester <test@example.com>"
