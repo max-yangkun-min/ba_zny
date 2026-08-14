@@ -165,7 +165,7 @@ export function buildMessageListBlocks({
     blocks.push({
       type: "message",
       message,
-      key: persistentId ?? `${message.role}-${blocks.length}`,
+      key: message.render_id ?? persistentId ?? `${message.role}-${blocks.length}`,
       persistentId,
       anchorId: persistentId ? `chat-entry-${persistentId}` : null,
       isStreaming: message.status === "streaming",

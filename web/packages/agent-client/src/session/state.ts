@@ -442,6 +442,36 @@ function orderTurns(turns: TurnProjection[]) {
   return turns
 }
 
+export function reconcileOptimisticUserTurns(
+  currentTurns: TurnProjection[],
+  incomingTurns: TurnProjection[],
+): TurnProjection[] {
+  const currentById = new Map(currentTurns.map((turn) => [turn.turn_id, turn]))
+  const optimisticUserTurn = currentTurns.find(
+    (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
+  )
+  let optimisticUserMatched = false
+  return incomingTurns.map((turn) => {
+    const current = currentById.get(turn.turn_id)
+    if (current) {
+      const currentRenderId = current.client_render_id
+      return turn.client_render_id || !currentRenderId
+        ? turn
+        : { ...turn, client_render_id: currentRenderId }
+    }
+    if (
+      !optimisticUserMatched &&
+      optimisticUserTurn &&
+      turn.role === "user" &&
+      !turn.turn_id.startsWith("local-user-")
+    ) {
+      optimisticUserMatched = true
+      return { ...turn, client_render_id: optimisticUserTurn.turn_id }
+    }
+    return turn
+  })
+}
+
 function areAgentLoopsEqual(
   left: Record<string, AgentLoopInfo> | undefined,
   right: Record<string, AgentLoopInfo>,
@@ -468,7 +498,7 @@ function areAgentLoopsEqual(
  * turn 推进（新消息 / rewind / 重连）时旧错误自动消失。
  */
 export function withTurns(state: SessionState, turns: TurnProjection[]): SessionState {
-  const orderedTurns = orderTurns(turns)
+  const orderedTurns = orderTurns(reconcileOptimisticUserTurns(state.turns, turns))
   const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
   const isWaitingForInput = orderedTurns.some((turn) =>
     turn.tool_calls.some((toolCall) => toolCall.status === "awaiting_answer"),
@@ -485,7 +515,16 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
           m.entry_id.startsWith(`${ERROR_ANCHOR_PREFIX}${lastTurnId}:`),
       )
     : []
-  const mergedMessages = preservedErrors.length > 0 ? [...messages, ...preservedErrors] : messages
+  const turnById = new Map(orderedTurns.map((turn) => [turn.turn_id, turn]))
+  const messagesWithRenderIds = messages.map((message) => {
+    if (!message.entry_id) return message
+    const renderId = turnById.get(message.entry_id)?.client_render_id
+    return renderId ? { ...message, render_id: renderId } : message
+  })
+  const mergedMessages =
+    preservedErrors.length > 0
+      ? [...messagesWithRenderIds, ...preservedErrors]
+      : messagesWithRenderIds
   const latestMode = [...orderedTurns]
     .reverse()
     .map((turn) => extractModeFromBlocks(turn.blocks))
@@ -526,14 +565,17 @@ export function addUserMessage(state: SessionState, content: MessageContent): Se
 
 export function upsertTurn(state: SessionState, turn: TurnProjection): SessionState {
   let existing = [...state.turns]
-  if (turn.role === "user" && !turn.turn_id.startsWith("local-user-")) {
-    existing = existing.filter((t) => !t.turn_id.startsWith("local-user-"))
+  const [nextTurn] = reconcileOptimisticUserTurns(existing, [turn])
+  if (nextTurn.client_render_id && turn.role === "user") {
+    existing = existing.filter(
+      (item) => !(item.role === "user" && item.turn_id.startsWith("local-user-")),
+    )
   }
-  const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+  const index = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
   if (index >= 0) {
-    existing[index] = turn
+    existing[index] = nextTurn
   } else {
-    existing.push(turn)
+    existing.push(nextTurn)
   }
   return withTurns(state, existing)
 }

@@ -119,7 +119,7 @@ export function buildLiteRows({
         if (text) {
           row = {
             type: "text",
-            key: block.key,
+            key: block.message.render_id ?? block.key,
             role,
             text,
             entryIds: block.message.entry_id ? [block.message.entry_id] : [],

@@ -967,6 +967,44 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
+  it("服务端确认用户消息时保留乐观消息的渲染 ID", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    await session.send("你好")
+    const optimisticRenderId = session.getState().messages.at(-1)?.entry_id
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "user:message",
+          payload: { entry_id: "server-user-1", display_content: "你好" },
+        },
+      ],
+    })
+
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "user",
+      entry_id: "server-user-1",
+      render_id: optimisticRenderId,
+      status: "completed",
+    })
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "loop:turn",
+          payload: { loop_name: "root", turn_id: "assistant-1" },
+        },
+      ],
+    })
+    expect(session.getState().messages[0]).toMatchObject({
+      entry_id: "server-user-1",
+      render_id: optimisticRenderId,
+    })
+  })
+
   it("服务端未接受发送时回滚乐观用户消息", async () => {
     const socket = new FakeSocket()
     socket.ackResponses["chat:send"] = {

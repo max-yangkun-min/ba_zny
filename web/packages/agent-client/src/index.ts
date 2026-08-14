@@ -21,7 +21,11 @@ export type {
   TextFile,
   SolutionDefinition,
 } from "./session/definition"
-export { createInitialSessionState, toReplaySnapshot } from "./session/state"
+export {
+  createInitialSessionState,
+  reconcileOptimisticUserTurns,
+  toReplaySnapshot,
+} from "./session/state"
 export type {
   AskUserAnswerData,
   AgentLoopInfo,

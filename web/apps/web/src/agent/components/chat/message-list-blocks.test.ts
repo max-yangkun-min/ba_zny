@@ -43,6 +43,19 @@ function blocks(messages: ChatMessage[], sessionIsStreaming = false) {
 }
 
 describe("message list block planning", () => {
+  it("用户消息使用乐观阶段保留下来的稳定渲染 key", () => {
+    const renderBlocks = blocks([
+      message("user", "server-user-1", "你好", { render_id: "local-user-request-1" }),
+    ])
+
+    expect(renderBlocks[0]).toMatchObject({
+      type: "message",
+      key: "local-user-request-1",
+      persistentId: "server-user-1",
+      anchorId: "chat-entry-server-user-1",
+    })
+  })
+
   it("只把最近八个完整 turn 留在常驻尾部", () => {
     const renderBlocks = blocks(completeTurns(10))
 

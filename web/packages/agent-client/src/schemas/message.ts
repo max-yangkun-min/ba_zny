@@ -101,6 +101,8 @@ export interface ChatMessage {
   duration_ms?: number
   timestamp?: string
   entry_id?: string
+  /** Stable React key retained when an optimistic user message is confirmed. */
+  render_id?: string
   parent_id?: string | null
   loop_name?: string
   /** Entry kind from backend -- present for non-message entries like mode changes. */

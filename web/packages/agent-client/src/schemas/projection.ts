@@ -76,6 +76,8 @@ export interface TurnProjection {
   context_window?: number
   memory_refs?: MemoryRef[] | null
   parent_fork_tool_call_id?: string | null
+  /** Client-only stable identity for reconciling an optimistic user turn. */
+  client_render_id?: string | null
   compaction_id?: string | null
   summary_preview?: string | null
   summary_full?: string | null

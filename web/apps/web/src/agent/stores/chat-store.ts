@@ -1,5 +1,8 @@
 import { create } from "zustand"
-import { latestPostChatFollowup } from "@blade-hq/agent-client"
+import {
+  latestPostChatFollowup,
+  reconcileOptimisticUserTurns,
+} from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
 import { normalizeMessageContent } from "../lib/chat"
@@ -452,7 +455,16 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
           m.entry_id.startsWith(`${ERROR_ANCHOR_PREFIX}${lastTurnId}:`),
       )
     : []
-  const mergedMessages = preservedErrors.length > 0 ? [...messages, ...preservedErrors] : messages
+  const turnById = new Map(orderedTurns.map((turn) => [turn.turn_id, turn]))
+  const messagesWithRenderIds = messages.map((message) => {
+    if (!message.entry_id) return message
+    const renderId = turnById.get(message.entry_id)?.client_render_id
+    return renderId ? { ...message, render_id: renderId } : message
+  })
+  const mergedMessages =
+    preservedErrors.length > 0
+      ? [...messagesWithRenderIds, ...preservedErrors]
+      : messagesWithRenderIds
   return {
     turns: { ...state.turns, [sessionId]: orderedTurns },
     messages: { ...state.messages, [sessionId]: mergedMessages },
@@ -461,12 +473,19 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
   }
 }
 
-function preserveMemoryRefs(
+function preserveLocalTurnMetadata(
   next: TurnProjection,
   previous: TurnProjection | undefined,
 ): TurnProjection {
-  if (next.memory_refs?.length || !previous?.memory_refs?.length) return next
-  return { ...next, memory_refs: previous.memory_refs }
+  if (!previous) return next
+  const memoryRefs = next.memory_refs?.length ? next.memory_refs : previous.memory_refs
+  const clientRenderId = next.client_render_id ?? previous.client_render_id
+  if (memoryRefs === next.memory_refs && clientRenderId === next.client_render_id) return next
+  return {
+    ...next,
+    ...(memoryRefs?.length ? { memory_refs: memoryRefs } : {}),
+    ...(clientRenderId ? { client_render_id: clientRenderId } : {}),
+  }
 }
 
 export const useChatStore = create<ChatState>()((set) => ({
@@ -519,11 +538,11 @@ export const useChatStore = create<ChatState>()((set) => ({
 
   setTurns: (sessionId, turns) => {
     set((state) => {
-      const previousById = new Map(
-        (state.turns[sessionId] ?? []).map((turn) => [turn.turn_id, turn]),
-      )
-      const mergedTurns = turns.map((turn) =>
-        preserveMemoryRefs(turn, previousById.get(turn.turn_id)),
+      const previousTurns = state.turns[sessionId] ?? []
+      const reconciledTurns = reconcileOptimisticUserTurns(previousTurns, turns)
+      const previousById = new Map(previousTurns.map((turn) => [turn.turn_id, turn]))
+      const mergedTurns = reconciledTurns.map((turn) =>
+        preserveLocalTurnMetadata(turn, previousById.get(turn.turn_id)),
       )
       return updateSessionState(state, sessionId, mergedTurns)
     })
@@ -532,18 +551,19 @@ export const useChatStore = create<ChatState>()((set) => ({
   upsertTurn: (sessionId, turn) => {
     set((state) => {
       let existing = [...(state.turns[sessionId] ?? [])]
-      if (turn.role === "user" && !turn.turn_id.startsWith("local-user-")) {
-        existing = existing.filter((t) => !t.turn_id.startsWith("local-user-"))
+      const [nextTurn] = reconcileOptimisticUserTurns(existing, [turn])
+      if (nextTurn.client_render_id && turn.role === "user") {
+        existing = existing.filter(
+          (item) => !(item.role === "user" && item.turn_id.startsWith("local-user-")),
+        )
       }
-      const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+      const index = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
       if (index >= 0) {
-        existing[index] = preserveMemoryRefs(turn, existing[index])
+        existing[index] = preserveLocalTurnMetadata(nextTurn, existing[index])
       } else {
-        existing.push(turn)
+        existing.push(nextTurn)
       }
-      return {
-        ...updateSessionState(state, sessionId, existing),
-      }
+      return updateSessionState(state, sessionId, existing)
     })
   },
 
@@ -564,7 +584,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         sequence: patch.sequence,
       }
       if (index >= 0) {
-        existing[index] = preserveMemoryRefs(nextTurn, existing[index])
+        existing[index] = preserveLocalTurnMetadata(nextTurn, existing[index])
       } else {
         existing.push(nextTurn)
       }

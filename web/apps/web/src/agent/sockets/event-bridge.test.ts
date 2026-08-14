@@ -418,6 +418,70 @@ describe("AgentSocket running state recovery", () => {
     expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
   })
 
+  it("服务端确认用户消息时保留乐观消息的渲染 ID", async () => {
+    const sessionId = "session-user-message-reconcile"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+
+    await expect(agentSocket.send(sessionId, "你好")).resolves.toBe(true)
+    const optimistic = useChatStore.getState().turns[sessionId]?.at(-1)
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "user:message",
+          payload: { entry_id: "server-user-1", display_content: "你好" },
+        },
+      ],
+    })
+
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "user",
+      entry_id: "server-user-1",
+      render_id: optimistic?.turn_id,
+      status: "completed",
+    })
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "loop:turn",
+          payload: { loop_name: "root", turn_id: "assistant-1" },
+        },
+      ],
+    })
+    expect(useChatStore.getState().messages[sessionId]?.[0]).toMatchObject({
+      entry_id: "server-user-1",
+      render_id: optimistic?.turn_id,
+    })
+  })
+
+  it("历史首次确认用户消息时保留乐观渲染 ID", async () => {
+    const sessionId = "session-history-user-reconcile"
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false))
+
+    await expect(agentSocket.send(sessionId, "你好")).resolves.toBe(true)
+    const optimisticTurnId = useChatStore.getState().turns[sessionId]?.at(-1)?.turn_id
+    useChatStore.getState().setTurns(sessionId, [
+      {
+        id: "server-user-1",
+        sequence: 1,
+        turn_id: "server-user-1",
+        loop_id: "root",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: "你好" }],
+        tool_calls: [],
+      },
+    ])
+
+    expect(useChatStore.getState().messages[sessionId]?.[0]).toMatchObject({
+      entry_id: "server-user-1",
+      render_id: optimisticTurnId,
+    })
+  })
+
   it("服务端未接受发送时回滚乐观消息并返回失败", async () => {
     const sessionId = "session-server-rejected"
     const client = fakeClient(

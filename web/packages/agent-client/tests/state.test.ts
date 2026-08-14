@@ -26,8 +26,9 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     expect(state.messages[0]).toMatchObject({ role: "user", content: "你好" })
   })
 
-  it("服务端 user turn 到达时清理所有 local-user 乐观 turn", () => {
+  it("服务端 user turn 到达时保留乐观消息的渲染 ID", () => {
     let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
     const serverUserTurn = makeTurn({
       turn_id: "u1",
       role: "user",
@@ -36,9 +37,104 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     })
     state = upsertTurn(state, serverUserTurn)
     expect(state.turns).toHaveLength(1)
-    expect(state.turns[0].turn_id).toBe("u1")
+    expect(state.turns[0]).toMatchObject({
+      turn_id: "u1",
+      status: "completed",
+      sequence: 10,
+    })
     expect(state.messages).toHaveLength(1)
-    expect(state.messages[0]).toMatchObject({ role: "user", content: "你好", entry_id: "u1" })
+    expect(state.messages[0]).toMatchObject({
+      role: "user",
+      content: "你好",
+      entry_id: "u1",
+      render_id: optimisticTurnId,
+      status: "completed",
+    })
+  })
+
+  it("后续 turn 更新会保留服务端用户消息的渲染 ID", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+    state = upsertTurn(
+      state,
+      makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("你好")] }),
+    )
+
+    state = upsertTurn(
+      state,
+      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [] }),
+    )
+
+    expect(state.messages[0]).toMatchObject({
+      entry_id: "u1",
+      render_id: optimisticTurnId,
+    })
+  })
+
+  it("历史刷新会保留服务端用户消息的渲染 ID", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+    const serverUserTurn = makeTurn({
+      turn_id: "u1",
+      role: "user",
+      sequence: 1,
+      blocks: [textBlock("你好")],
+    })
+    state = upsertTurn(state, serverUserTurn)
+
+    state = withTurns(state, [serverUserTurn])
+
+    expect(state.messages[0]).toMatchObject({
+      entry_id: "u1",
+      render_id: optimisticTurnId,
+    })
+  })
+
+  it("历史首次确认用户消息时保留乐观渲染 ID", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+
+    state = withTurns(state, [
+      makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("你好")] }),
+    ])
+
+    expect(state.turns[0]).toMatchObject({
+      turn_id: "u1",
+      client_render_id: optimisticTurnId,
+    })
+    expect(state.messages[0]).toMatchObject({
+      entry_id: "u1",
+      render_id: optimisticTurnId,
+    })
+  })
+
+  it("历史首次确认只把乐观渲染 ID 分配给新增用户消息", () => {
+    const oldUserTurn = makeTurn({
+      turn_id: "u-old",
+      role: "user",
+      sequence: 1,
+      blocks: [textBlock("旧消息")],
+    })
+    let state = stateWith([oldUserTurn])
+    state = addUserMessage(state, "新消息")
+    const optimisticTurnId = state.turns.at(-1)?.turn_id
+
+    state = withTurns(state, [
+      oldUserTurn,
+      makeTurn({
+        turn_id: "u-new",
+        role: "user",
+        sequence: 2,
+        blocks: [textBlock("新消息")],
+      }),
+    ])
+
+    expect(state.messages[0]).toMatchObject({ entry_id: "u-old" })
+    expect(state.messages[0].render_id).toBeUndefined()
+    expect(state.messages[1]).toMatchObject({
+      entry_id: "u-new",
+      render_id: optimisticTurnId,
+    })
   })
 
   it("服务端 assistant turn 不清理乐观 user turn", () => {

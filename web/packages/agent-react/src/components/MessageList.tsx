@@ -161,7 +161,7 @@ export function MessageList({
       blocks.push({
         type: "message",
         message,
-        key: message.entry_id ?? `${message.role}-${blocks.length}`,
+        key: message.render_id ?? message.entry_id ?? `${message.role}-${blocks.length}`,
       })
     }
 

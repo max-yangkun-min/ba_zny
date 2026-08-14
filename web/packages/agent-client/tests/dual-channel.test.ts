@@ -355,7 +355,10 @@ describe("双通道等价性", () => {
     // 6. mode_change turn
     stream = upsertTurn(stream, clone(m1))
 
-    expect(stream.messages).toEqual(restState.messages)
+    // render_id 只属于当前客户端的乐观合流身份，不是服务端历史语义的一部分。
+    expect(stream.messages.map(({ render_id: _renderId, ...message }) => message)).toEqual(
+      restState.messages,
+    )
     expect(stream.mode).toBe(restState.mode)
     expect(stream.activeCompaction).toEqual(restState.activeCompaction)
     expect(stream.agentLoops).toEqual(restState.agentLoops)
