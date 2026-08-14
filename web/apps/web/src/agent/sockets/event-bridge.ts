@@ -6,7 +6,7 @@ import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
 import { buildToolPreviewKey } from "../lib/tool-preview"
-import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
+import { isAppDevApplicationPreview, isEliteDesignPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   ClientProjectionBuilder,
@@ -1285,6 +1285,22 @@ export class AgentSocket {
           uiStore.markRightPanelTabUnread("vibe-preview")
         }
         invalidateAppDevPreview(sessionId)
+        continue
+      }
+      // blade elite-design show 推来的原型预览：路由到右侧专属「专业设计」页签，
+      // 而不是落进与文件预览共用的通用「预览」列表（对齐 vibe-preview 的做法）。
+      if (isEliteDesignPreview(ui)) {
+        const uiStore = useUiStore.getState()
+        // 按会话持久化：这条会话从此拥有「专业设计」页签，跨刷新保留。
+        uiStore.setEliteDesignPreviewUri(sessionId, previewContent)
+        uiStore.setActiveEliteDesignPreviewUri(sessionId, previewContent)
+        if (uiStore.rightPanelAutoJump) {
+          uiStore.clearRightPanelTabUnread("elite-design")
+          uiStore.setActiveRightTab("elite-design")
+          if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+        } else {
+          uiStore.markRightPanelTabUnread("elite-design")
+        }
         continue
       }
       useUiStore.getState().pushArtifact({

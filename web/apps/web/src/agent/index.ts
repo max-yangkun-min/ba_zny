@@ -397,6 +397,7 @@ export {
   readStoredRightTab,
   rememberRightTab,
   resolveEffectiveTheme,
+  sanitizeEliteDesignPreviewUri,
   type ActiveRightTab,
   type PreviewTarget,
   useUiStore,

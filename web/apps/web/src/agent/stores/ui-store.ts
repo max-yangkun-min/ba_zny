@@ -76,6 +76,7 @@ export type ActiveRightTab =
   | "vibe-preview"
   | "solution-editor"
   | "vibe-board"
+  | "elite-design"
 
 const RIGHT_TAB_STORAGE_KEY = "blade-right-tab"
 
@@ -102,6 +103,53 @@ export function rememberRightTab(tab: string) {
   localStorage.setItem(RIGHT_TAB_STORAGE_KEY, tab)
 }
 
+// 「专业设计」原型面板 URL 按会话持久化：一旦某会话（项目）有过 elite-design show，
+// 就记进 localStorage，跨刷新保留，让专属页签持续存在（对齐 git 那种「有过就一直在」）。
+const ELITE_DESIGN_URIS_STORAGE_KEY = "blade-elite-design-uris"
+const ELITE_DESIGN_TRANSIENT_PARAMS = new Set(["mode", "tab", "play", "stories", "mods", "chat", "controls", "progress"])
+
+export function sanitizeEliteDesignPreviewUri(uri: string): string {
+  const trimmed = uri.trim()
+  if (!trimmed) return trimmed
+  try {
+    const base = isBrowser ? window.location.origin : "http://blade.local"
+    const url = new URL(trimmed, base)
+    ELITE_DESIGN_TRANSIENT_PARAMS.forEach((key) => url.searchParams.delete(key))
+    const query = url.searchParams.toString()
+    const path = `${url.pathname}${query ? `?${query}` : ""}${url.hash}`
+    return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? url.toString() : path
+  } catch {
+    return trimmed
+  }
+}
+
+function readStoredEliteDesignUris(): Record<string, string> {
+  if (!isBrowser) return {}
+  try {
+    const raw = localStorage.getItem(ELITE_DESIGN_URIS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? Object.fromEntries(
+          Object.entries(parsed as Record<string, string>)
+            .filter(([, value]) => typeof value === "string" && value.trim())
+            .map(([key, value]) => [key, sanitizeEliteDesignPreviewUri(value)]),
+        )
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function persistEliteDesignUris(uris: Record<string, string>) {
+  if (!isBrowser) return
+  try {
+    localStorage.setItem(ELITE_DESIGN_URIS_STORAGE_KEY, JSON.stringify(uris))
+  } catch {
+    /* ignore */
+  }
+}
+
 /** 与 CollabEditorMode 的 preview/source 对齐（wysiwyg 仍由编辑器内部管理）。 */
 export type FilePreviewMode = "preview" | "source"
 
@@ -119,6 +167,14 @@ interface UiState extends ClientAwareState {
   rightTabActivationId: number
   rightPanelAutoJump: boolean
   rightPanelUnreadTabs: string[]
+  /**
+   * sessionId → 该会话最近一次 blade elite-design show 的原型页面 URL。
+   * 按会话持久化（localStorage）：一旦某会话有过，就一直保留，右侧专属「专业设计」
+   * 页签持续存在、跨刷新不丢（对齐 git 那种「有过就一直在」）。
+   */
+  eliteDesignPreviewUris: Record<string, string>
+  /** sessionId → 当前一次性播放 URL；不持久化，避免 play=1 污染普通进入。 */
+  activeEliteDesignPreviewUris: Record<string, string>
   /** All open artifact tabs */
   artifacts: PreviewTarget[]
   /** Index of the active tab (-1 if none) */
@@ -161,6 +217,10 @@ interface UiState extends ClientAwareState {
   /** Legacy single-target setter for backwards compat */
   setPreviewTarget: (target: PreviewTarget | null) => void
   setTheme: (theme: ThemeValue) => void
+  /** 记录某会话最近一次 show 的原型 URL（持久化）；该会话的「专业设计」页签随即持续存在。 */
+  setEliteDesignPreviewUri: (sessionId: string, uri: string) => void
+  /** 设置当前一次性播放 URL；仅当前 app 生命周期有效。 */
+  setActiveEliteDesignPreviewUri: (sessionId: string, uri: string | null) => void
 }
 
 function removeArtifactAtIndex(state: UiState, index: number) {
@@ -268,6 +328,8 @@ export const useUiStore = create<UiState>()((set) => ({
   rightTabActivationId: 0,
   rightPanelAutoJump: true,
   rightPanelUnreadTabs: [],
+  eliteDesignPreviewUris: readStoredEliteDesignUris(),
+  activeEliteDesignPreviewUris: {},
   artifacts: [],
   activeArtifactIndex: -1,
   previewUnreadArtifactKeys: [],
@@ -384,4 +446,26 @@ export const useUiStore = create<UiState>()((set) => ({
     applyTheme(theme)
     set({ theme })
   },
+
+  setEliteDesignPreviewUri: (sessionId, uri) =>
+    set((state) => {
+      const sanitized = sanitizeEliteDesignPreviewUri(uri)
+      if (!sessionId || !sanitized || state.eliteDesignPreviewUris[sessionId] === sanitized) return {}
+      const next = { ...state.eliteDesignPreviewUris, [sessionId]: sanitized }
+      persistEliteDesignUris(next)
+      return { eliteDesignPreviewUris: next }
+    }),
+
+  setActiveEliteDesignPreviewUri: (sessionId, uri) =>
+    set((state) => {
+      if (!sessionId) return {}
+      if (!uri) {
+        if (!state.activeEliteDesignPreviewUris[sessionId]) return {}
+        const next = { ...state.activeEliteDesignPreviewUris }
+        delete next[sessionId]
+        return { activeEliteDesignPreviewUris: next }
+      }
+      if (state.activeEliteDesignPreviewUris[sessionId] === uri) return {}
+      return { activeEliteDesignPreviewUris: { ...state.activeEliteDesignPreviewUris, [sessionId]: uri } }
+    }),
 }))

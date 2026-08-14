@@ -2,7 +2,7 @@ import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } fr
 import { useEffect, useMemo, useState } from "react"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { buildToolPreviewKey } from "../../lib/tool-preview"
-import { isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
+import { isAppDevApplicationPreview, isEliteDesignPreview, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
@@ -293,6 +293,13 @@ export function ToolCallBlock({
               }
               const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
               const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
+              if (resolvedSessionId && isEliteDesignPreview(uiMeta)) {
+                const uiStore = useUiStore.getState()
+                uiStore.setEliteDesignPreviewUri(resolvedSessionId, content)
+                uiStore.clearRightPanelTabUnread("elite-design")
+                uiStore.setActiveRightTab("elite-design")
+                return
+              }
               pushArtifact({
                 type,
                 content,

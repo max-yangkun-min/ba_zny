@@ -4,6 +4,7 @@ GENERAL_CHAT_SOLUTION_ID = "general_chat"
 BUILTIN_SOLUTION_IDS = frozenset(
     {
         "app-dev",
+        "elite-design",
         GENERAL_CHAT_SOLUTION_ID,
         "multica",
         "night_build",

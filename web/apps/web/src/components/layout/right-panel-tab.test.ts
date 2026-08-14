@@ -23,7 +23,13 @@ vi.stubGlobal("localStorage", {
 })
 
 const { readStoredRightTab, rememberRightTab } = await import("@/agent")
-const { resolveEffectiveTab } = await import("./RightPanel")
+const {
+  buildPlainFileAreaTabs,
+  extractEliteDesignSessionId,
+  findLatestEliteDesignPreviewUri,
+  resolveActivePlainFileAreaTab,
+  resolveEffectiveTab,
+} = await import("./RightPanel")
 
 const FACTORY_TABS_WITH_BROWSER = ["vibe-preview", "browser", "files"]
 const FACTORY_TABS_WITHOUT_BROWSER = ["vibe-preview", "files"]
@@ -54,6 +60,84 @@ describe("右侧页签落位优先级", () => {
 
   it("一个页签都没有时给出兜底值", () => {
     expect(resolveEffectiveTab("files", [], "vibe-preview")).toBe("preview")
+  })
+})
+
+describe("普通聊天文件区页签", () => {
+  it("当前会话有专业设计原型时显示并激活专业设计页签", () => {
+    expect(
+      buildPlainFileAreaTabs({
+        hasPlan: false,
+        hasBrowserMirror: false,
+        hasEliteDesignPreview: true,
+      }),
+    ).toEqual(["preview", "code", "elite-design"])
+
+    expect(
+      resolveActivePlainFileAreaTab({
+        storeTab: "elite-design",
+        hasBrowserMirror: false,
+        hasPlan: false,
+        planTabActive: false,
+        filePreviewMode: "preview",
+        hasEliteDesignPreview: true,
+      }),
+    ).toBe("elite-design")
+  })
+
+  it("能从历史 tool_ui block 恢复专业设计原型 URL", () => {
+    expect(
+      findLatestEliteDesignPreviewUri([
+        {
+          id: "turn-1",
+          sequence: 1,
+          turn_id: "turn-1",
+          loop_id: "root",
+          role: "assistant",
+          status: "completed",
+          blocks: [
+            {
+              type: "tool_ui",
+              tool_call_id: "call-1",
+              content: {
+                target: "preview",
+                height: 240,
+                title: "专业设计原型",
+                resourceUri: "/elite-design/2026-0814-0931-y8u22xz8",
+              },
+            },
+          ],
+          tool_calls: [],
+        },
+      ]),
+    ).toBe("/elite-design/2026-0814-0931-y8u22xz8")
+  })
+
+  it("能从专业设计 URL 解析设计会话 id", () => {
+    expect(extractEliteDesignSessionId("/elite-design/sid-1?chat=0")).toBe("sid-1")
+    expect(extractEliteDesignSessionId("/sol/elite-design/sess/sid-2")).toBe("sid-2")
+    expect(extractEliteDesignSessionId("http://localhost:5927/elite-design/sid-3")).toBe("sid-3")
+  })
+
+  it("没有专业设计原型 URL 时不保留无效的专业设计选择", () => {
+    expect(
+      buildPlainFileAreaTabs({
+        hasPlan: false,
+        hasBrowserMirror: false,
+        hasEliteDesignPreview: false,
+      }),
+    ).toEqual(["preview", "code"])
+
+    expect(
+      resolveActivePlainFileAreaTab({
+        storeTab: "elite-design",
+        hasBrowserMirror: false,
+        hasPlan: false,
+        planTabActive: false,
+        filePreviewMode: "preview",
+        hasEliteDesignPreview: false,
+      }),
+    ).toBe("preview")
   })
 })
 

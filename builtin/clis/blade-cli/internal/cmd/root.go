@@ -45,6 +45,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newDeployCmd())
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newChatCmd())
+	root.AddCommand(newEliteDesignCmd())
 	root.AddCommand(newPbCmd())
 	root.AddCommand(newSessionCmd())
 	root.AddCommand(newProjectCmd())

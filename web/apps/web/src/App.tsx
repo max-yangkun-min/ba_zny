@@ -39,6 +39,7 @@ const ChatRouteBridge = lazyNamed(
   "ChatRouteBridge",
 )
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
+const EliteDesignStudioPage = lazy(() => import("./pages/EliteDesignStudioPage"))
 const DebugLogPage = lazyNamed(() => import("./pages/DebugLogPage"), "DebugLogPage")
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
@@ -165,6 +166,8 @@ export function App() {
             <Route path="/share/:token" component={ShareRoute} />
             <Route path="/plan-dev" component={PlanDevPage} />
             <Route path="/chat-dev" component={ChatDevPage} />
+            <Route path="/elite-design/:sessionId" component={EliteDesignStudioPage} />
+            <Route path="/sol/elite-design/sess/:sessionId" component={EliteDesignStudioPage} />
             <Route>{() => <MainApp />}</Route>
           </Switch>
         </Suspense>

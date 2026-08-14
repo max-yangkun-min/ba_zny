@@ -1,6 +1,6 @@
 id: default
 name: 应用开发助手
-version: 0.3.0
+version: 0.4.0
 description: 帮助用户开发、启动和调试 Web 应用
 layout_type: default
 initial_mode: executing
@@ -9,6 +9,7 @@ local_skills:
   - project-management
   - agent_board
   - product-design
+  - elite-design
   - functional-test
   - intelligent-app
   - deploy

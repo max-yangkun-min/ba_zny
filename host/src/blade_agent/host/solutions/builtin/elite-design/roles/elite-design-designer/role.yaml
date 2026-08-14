@@ -1,0 +1,9 @@
+id: elite-design-designer
+name: 产品设计师
+version: 0.1.0
+description: 把产品需求变成可演示、可独立打开的原型
+layout_type: default
+initial_mode: executing
+local_skills:
+  - spec-builder
+imported_skills: []
