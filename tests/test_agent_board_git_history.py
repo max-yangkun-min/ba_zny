@@ -368,9 +368,7 @@ async def test_commit_files_with_special_chars_roundtrip(repo: Path) -> None:
     sha = _commit(repo, name, "content\n", "特殊文件名")
     detail = await git_routes.get_project_git_commit(1, sha, user_id="u1")
     assert [f["path"] for f in detail["files"]] == [name]
-    diff = await git_routes.get_project_git_commit_diff(
-        1, sha, path=name, user_id="u1"
-    )
+    diff = await git_routes.get_project_git_commit_diff(1, sha, path=name, user_id="u1")
     assert diff["type"] == "diff"
     assert "content" in diff["content"]
 
@@ -425,9 +423,7 @@ async def test_diff_keeps_leading_and_trailing_space_in_path(repo: Path) -> None
     # 首尾空格是合法文件名字符，校验不得 strip
     name = " padded.txt "
     sha = _commit(repo, name, "content\n", "空白文件名")
-    diff = await git_routes.get_project_git_commit_diff(
-        1, sha, path=name, user_id="u1"
-    )
+    diff = await git_routes.get_project_git_commit_diff(1, sha, path=name, user_id="u1")
     assert diff["type"] == "diff"
     assert "content" in diff["content"]
 
@@ -436,9 +432,7 @@ async def test_diff_keeps_leading_and_trailing_space_in_path(repo: Path) -> None
 async def test_log_record_separator_survives_forged_subject(repo: Path) -> None:
     # subject 里塞入 \x01/\x02 不能伪造出"另一条提交"：记录分隔符是 NUL
     real = _commit(repo, "a.txt", "one\n", "正常提交")
-    forged_subject = (
-        "标题\x02" + "f" * 40 + "\x01\x01evil\x011700000000\x01\x01伪造行"
-    )
+    forged_subject = "标题\x02" + "f" * 40 + "\x01\x01evil\x011700000000\x01\x01伪造行"
     top = _commit(repo, "b.txt", "two\n", forged_subject)
 
     log = await git_routes.get_project_git_log(1, cursor=0, limit=50, user_id="u1")
@@ -471,8 +465,16 @@ async def test_log_fields_survive_control_chars_in_author(repo: Path) -> None:
     _git(repo, "add", ".")
     subprocess.run(
         [
-            "git", "-C", str(repo), "-c", "user.name=评\x01审\x01者",
-            "-c", "user.email=x@y", "commit", "-m", "带\x01控制符的标题",
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=评\x01审\x01者",
+            "-c",
+            "user.email=x@y",
+            "commit",
+            "-m",
+            "带\x01控制符的标题",
         ],
         check=True,
         capture_output=True,
@@ -522,8 +524,16 @@ async def test_author_name_is_truncated(repo: Path) -> None:
     _git(repo, "add", ".")
     subprocess.run(
         [
-            "git", "-C", str(repo), "-c", f"user.name={'n' * 5000}",
-            "-c", "user.email=x@y", "commit", "-m", "超长作者",
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            f"user.name={'n' * 5000}",
+            "-c",
+            "user.email=x@y",
+            "commit",
+            "-m",
+            "超长作者",
         ],
         check=True,
         capture_output=True,
@@ -586,7 +596,9 @@ async def test_branches_lists_local_and_dedupes_remote(repo: Path) -> None:
     # 造一个假 origin：release 没有本地同名分支，feature 有
     _git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
-    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")
+    _git(
+        repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release"
+    )
 
     result = await git_routes.list_project_git_branches(1, user_id="u1")
 
@@ -884,3 +896,137 @@ async def test_git_writes_serialize_per_project(
 
     # 锁生效时 checkout 只能排在 commit 之后
     assert order == ["commit", "checkout"]
+
+
+# ── 面板提交的 Git 身份兜底 ──────────────────────────────────────────────────
+
+
+def _stub_user_db(monkeypatch, display_name="张三"):
+    user = SimpleNamespace(display_name=display_name, username="zhangsan")
+    monkeypatch.setattr(
+        git_routes, "get_user_db", lambda: SimpleNamespace(get_by_id=lambda _uid: user)
+    )
+
+
+@pytest.mark.asyncio
+async def test_commit_injects_identity_when_repo_has_none(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """服务进程里代提交：仓库没配身份时按用户注入，而不是报 identity unknown。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "--unset", "user.email")
+    _git(repo, "config", "--unset", "user.name")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    result = await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    assert result["ok"] is True
+    author = _git(repo, "log", "-1", "--format=%an <%ae>")
+    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
+
+    assert author == f"张三 <{build_anonymous_git_email('u1')}>"
+
+
+@pytest.mark.asyncio
+async def test_commit_keeps_repo_local_identity(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仓库自己配了身份（如智能体配置的）就尊重，不被注入身份覆盖。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Tester <test@example.com>"
+
+
+@pytest.mark.asyncio
+async def test_commit_injects_full_identity_on_half_config(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仓库只配了 email 没配 name：不算有身份，整对注入，不让 git 拿系统账号猜。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "--unset", "user.name")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
+
+    author = _git(repo, "log", "-1", "--format=%an <%ae>")
+    assert author == f"张三 <{build_anonymous_git_email('u1')}>"
+
+
+@pytest.mark.asyncio
+async def test_commit_strips_service_git_env(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """服务进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 是服务身份，不能签进用户提交。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Service Process")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "svc@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Service Process")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "svc@example.com")
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    # 仓库级身份完整：既不被服务环境变量覆盖，也不被注入身份覆盖
+    assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Tester <test@example.com>"
+
+
+@pytest.mark.asyncio
+async def test_daemon_commit_injects_identity_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """daemon 机器没配身份：面板提交用 -c 整对注入，而不是报 identity unknown。"""
+    commands: list[str] = []
+
+    async def fake_exec(_runtime, command, cwd, timeout):
+        commands.append(command)
+        if "config --get user.name" in command or "config --get user.email" in command:
+            return {"exit_code": 1, "output": ""}
+        if "diff --cached --name-only" in command:
+            return {"exit_code": 0, "output": "a.txt"}
+        if "branch --show-current" in command:
+            return {"exit_code": 0, "output": "main"}
+        if "rev-parse HEAD" in command:
+            return {"exit_code": 0, "output": "deadbeef"}
+        return {"exit_code": 0, "output": ""}
+
+    monkeypatch.setattr(git_routes, "daemon_execute_command", fake_exec)
+    runtime = ProjectRuntime(
+        runtime_type="daemon", home_path="/home/u", daemon_id="dmi_1"
+    )
+    project = SimpleNamespace(workspace_path="/home/u/proj")
+    monkeypatch.setattr(
+        git_routes, "_daemon_project", lambda *_args: (project, runtime)
+    )
+    _stub_user_db(monkeypatch)
+
+    result = await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    assert result["ok"] is True
+    commit_cmd = next(c for c in commands if " commit " in c)
+    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
+
+    assert "user.name=张三" in commit_cmd
+    assert f"user.email={build_anonymous_git_email('u1')}" in commit_cmd
