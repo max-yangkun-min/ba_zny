@@ -1000,8 +1000,8 @@ async def test_daemon_commit_injects_identity_when_missing(
 
     async def fake_exec(_runtime, command, cwd, timeout):
         commands.append(command)
-        if "config --get user.name" in command or "config --get user.email" in command:
-            return {"exit_code": 1, "output": ""}
+        if "config --list" in command:
+            return {"exit_code": 0, "output": "core.bare=false"}
         if "diff --cached --name-only" in command:
             return {"exit_code": 0, "output": "a.txt"}
         if "branch --show-current" in command:
@@ -1079,3 +1079,30 @@ async def test_commit_keeps_worktree_scoped_identity(
 
     author = _git(repo, "log", "-1", "--format=%an <%ae>")
     assert author == "Worktree User <worktree@example.com>"
+
+
+@pytest.mark.asyncio
+async def test_commit_keeps_author_committer_identity(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仓库只配了 author.*/committer.*（没有 user.*）同样算身份完整，不注入覆盖。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "--unset", "user.email")
+    _git(repo, "config", "--unset", "user.name")
+    _git(repo, "config", "author.name", "Author Only")
+    _git(repo, "config", "author.email", "author@example.com")
+    _git(repo, "config", "committer.name", "Committer Only")
+    _git(repo, "config", "committer.email", "committer@example.com")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    ident = _git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>")
+    assert (
+        ident
+        == "Author Only <author@example.com>|Committer Only <committer@example.com>"
+    )

@@ -165,6 +165,51 @@ def _commit_identity(user_id: str) -> tuple[str, str]:
     return normalize_git_user_name(display_name), build_anonymous_git_email(user_id)
 
 
+# git 解析作者/提交者身份认这六个键：author.*/committer.* 优先，缺省落回 user.*
+_IDENTITY_CONFIG_KEYS = frozenset(
+    {
+        "user.name",
+        "user.email",
+        "author.name",
+        "author.email",
+        "committer.name",
+        "committer.email",
+    }
+)
+
+
+def _parse_identity_config(lines: str, *, repo_scopes_only: bool) -> dict[str, str]:
+    """从 git config --list 输出提取身份键；同键后出现的覆盖先出现的（同 git 优先级）。
+
+    repo_scopes_only 时按 --show-scope 前缀过滤，只认 local/worktree 作用域——
+    global/system 属于服务进程自己，不算仓库身份。
+    """
+    config: dict[str, str] = {}
+    for line in lines.splitlines():
+        if repo_scopes_only:
+            scope, tab, line = line.partition("\t")
+            if not tab or scope not in ("local", "worktree"):
+                continue
+        key, sep, value = line.partition("=")
+        if sep and key in _IDENTITY_CONFIG_KEYS:
+            config[key] = value.strip()
+    return config
+
+
+def _has_full_identity(config: dict[str, str]) -> bool:
+    """author 与 committer 两组 name/email 都能解析出来才算身份完整。"""
+
+    def resolve(specific: str, fallback: str) -> str:
+        return config.get(specific) or config.get(fallback) or ""
+
+    return bool(
+        resolve("author.name", "user.name")
+        and resolve("author.email", "user.email")
+        and resolve("committer.name", "user.name")
+        and resolve("committer.email", "user.email")
+    )
+
+
 # ── 提交历史（只读） ──────────────────────────────────────────────────────────
 
 # 单文件 diff 的截断闸：二进制早退 + 字符/行数上限，防止大文件拖崩前端。
@@ -1538,30 +1583,17 @@ async def commit_and_push_project(
             # daemon 是用户自己的机器：name/email 都配齐才算有身份、予以尊重；
             # 半配置（只有其一）时 git 会拿系统账号猜另一半或直接报错，
             # 一律整对注入，保证作者身份完整且确定
-            name_code, ident_name = await _daemon_git(
+            _config_code, config_output = await _daemon_git(
                 runtime,
                 project.workspace_path,
                 "config",
-                "--get",
-                "user.name",
-                check=False,
-                timeout=5,
-            )
-            email_code, ident_email = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "config",
-                "--get",
-                "user.email",
+                "--list",
                 check=False,
                 timeout=5,
             )
             identity: tuple[str, ...] = ()
-            if not (
-                name_code == 0
-                and ident_name.strip()
-                and email_code == 0
-                and ident_email.strip()
+            if not _has_full_identity(
+                _parse_identity_config(config_output, repo_scopes_only=False)
             ):
                 name, email = _commit_identity(user_id)
                 identity = ("-c", f"user.name={name}", "-c", f"user.email={email}")
@@ -1616,35 +1648,25 @@ async def commit_and_push_project(
         # 沙盒运行时的提交在服务进程里执行：服务进程的 HOME 不是这个用户的，
         # 全局 gitconfig 和进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 都属于服务
         # 自己，绝不能拿来给用户签名。只尊重仓库自己的身份（local/worktree
-        # 作用域，含 include 引入），且 name/email 都配齐才算数；其余一律整对
-        # 注入该用户的身份（环境变量优先级最高，恰好也压过服务的全局配置）。
+        # 作用域，含 include 引入，user.* 或 author.*/committer.*），配齐才算数；
+        # 其余一律整对注入该用户的身份（环境变量优先级最高，恰好也压过服务的
+        # 全局配置）。
         commit_env = {
             k: v
             for k, v in os.environ.items()
             if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
         }
-
-        async def repo_scoped_config(key: str) -> str:
-            # --show-scope 取生效值及其来源作用域：worktree/local 算仓库身份，
-            # global/system 是服务进程的配置，视同未配置
-            code, out, _err = await _run_git(
-                project_root,
-                "config",
-                "--includes",
-                "--show-scope",
-                "--get",
-                key,
-                check=False,
-                timeout=5,
-            )
-            if code != 0:
-                return ""
-            scope, _tab, value = out.partition("\t")
-            return value.strip() if scope in ("local", "worktree") else ""
-
-        if not (
-            await repo_scoped_config("user.name")
-            and await repo_scoped_config("user.email")
+        _config_code, config_output, _err = await _run_git(
+            project_root,
+            "config",
+            "--includes",
+            "--show-scope",
+            "--list",
+            check=False,
+            timeout=5,
+        )
+        if not _has_full_identity(
+            _parse_identity_config(config_output, repo_scopes_only=True)
         ):
             name, email = _commit_identity(user_id)
             commit_env.update(
