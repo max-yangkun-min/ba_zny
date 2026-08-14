@@ -1056,3 +1056,26 @@ async def test_commit_keeps_identity_from_local_include(
 
     author = _git(repo, "log", "-1", "--format=%an <%ae>")
     assert author == "Includer <includer@example.com>"
+
+
+@pytest.mark.asyncio
+async def test_commit_keeps_worktree_scoped_identity(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """extensions.worktreeConfig 下配在 worktree 作用域的身份同样被尊重。"""
+    _commit(repo, "a.txt", "one\n", "基线")
+    _git(repo, "config", "--unset", "user.email")
+    _git(repo, "config", "--unset", "user.name")
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(repo, "config", "--worktree", "user.name", "Worktree User")
+    _git(repo, "config", "--worktree", "user.email", "worktree@example.com")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _stub_user_db(monkeypatch)
+
+    await git_routes.commit_and_push_project(
+        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
+    )
+
+    author = _git(repo, "log", "-1", "--format=%an <%ae>")
+    assert author == "Worktree User <worktree@example.com>"

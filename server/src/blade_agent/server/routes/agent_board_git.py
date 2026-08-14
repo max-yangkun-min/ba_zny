@@ -1615,39 +1615,36 @@ async def commit_and_push_project(
 
         # 沙盒运行时的提交在服务进程里执行：服务进程的 HOME 不是这个用户的，
         # 全局 gitconfig 和进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 都属于服务
-        # 自己，绝不能拿来给用户签名。只尊重仓库级(--local)身份，且 name/email
-        # 都配齐才算数；其余一律整对注入该用户的身份（环境变量优先级最高，
-        # 恰好也压过服务的全局配置）。
+        # 自己，绝不能拿来给用户签名。只尊重仓库自己的身份（local/worktree
+        # 作用域，含 include 引入），且 name/email 都配齐才算数；其余一律整对
+        # 注入该用户的身份（环境变量优先级最高，恰好也压过服务的全局配置）。
         commit_env = {
             k: v
             for k, v in os.environ.items()
             if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
         }
-        name_code, local_name, _ = await _run_git(
-            project_root,
-            "config",
-            "--local",
-            "--includes",
-            "--get",
-            "user.name",
-            check=False,
-            timeout=5,
-        )
-        email_code, local_email, _ = await _run_git(
-            project_root,
-            "config",
-            "--local",
-            "--includes",
-            "--get",
-            "user.email",
-            check=False,
-            timeout=5,
-        )
+
+        async def repo_scoped_config(key: str) -> str:
+            # --show-scope 取生效值及其来源作用域：worktree/local 算仓库身份，
+            # global/system 是服务进程的配置，视同未配置
+            code, out, _err = await _run_git(
+                project_root,
+                "config",
+                "--includes",
+                "--show-scope",
+                "--get",
+                key,
+                check=False,
+                timeout=5,
+            )
+            if code != 0:
+                return ""
+            scope, _tab, value = out.partition("\t")
+            return value.strip() if scope in ("local", "worktree") else ""
+
         if not (
-            name_code == 0
-            and local_name.strip()
-            and email_code == 0
-            and local_email.strip()
+            await repo_scoped_config("user.name")
+            and await repo_scoped_config("user.email")
         ):
             name, email = _commit_identity(user_id)
             commit_env.update(
