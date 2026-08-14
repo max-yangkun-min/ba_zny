@@ -25,6 +25,7 @@ import {
   History,
   Globe,
   Monitor,
+  Palette,
   PanelRightOpen,
   Upload,
   UserCheck,
@@ -142,6 +143,7 @@ function TabBar({
 
 const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   files: FileText,
+  "elite-design": Palette,
   "vibe-preview": Monitor,
   board: Clock3,
   "my-tasks": UserCheck,
