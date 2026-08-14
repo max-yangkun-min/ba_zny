@@ -6,6 +6,12 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
+import {
+  BROWSER_POLL_FAIL_LIMIT,
+  isBrowserDormantError,
+  isBrowserUnavailableError,
+  nextBrowserPollDelayMs,
+} from "@/components/browser/browser-probe"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ArrowRight, Bot, ChevronDown, Hand, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -18,10 +24,6 @@ interface TabInfo {
 }
 
 type ApiResult<T> = { data?: T; error?: { message?: string } }
-
-function isBrowserDormantError(error: unknown): boolean {
-  return (error as { status?: number })?.status === 410
-}
 
 // 会话级 REST：走 apiFetch（正确注入 Authorization/cookie，AGENTS.md 要求；
 // getAuthedUrl 的 ?token= 只对 WS 有意义）。路径带 sessionId 前缀。
@@ -173,6 +175,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [healthMsg, setHealthMsg] = useState("")
   const [browserDormant, setBrowserDormant] = useState(false)
   const browserDormantRef = useRef(false)
+  const [pollStopped, setPollStopped] = useState(false)
+  const pollStoppedRef = useRef(false)
+  const pollFailuresRef = useRef(0)
   const [url, setUrl] = useState("")
   const addrFocused = useRef(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
@@ -273,16 +278,30 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
 
   const markBrowserDormant = () => {
     browserDormantRef.current = true
+    pollStoppedRef.current = true
     setBrowserDormant(true)
+    setPollStopped(true)
     setConnected(false)
     setHealthMsg("")
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
   }
 
+  const markBrowserUnavailable = (message: string) => {
+    // 只停 /tabs 轮询。WS 启动重连有自己的 8 次退避，browserd 晚几秒起来
+    // 时还要靠那条路径连上；这里清 reconnectTimer 会把还在起的镜像掐死。
+    pollStoppedRef.current = true
+    setPollStopped(true)
+    setHealthMsg(message || "浏览器暂时连不上")
+  }
+
   const reconnectBrowser = () => {
     browserDormantRef.current = false
+    pollStoppedRef.current = false
+    pollFailuresRef.current = 0
     reconnectAttemptsRef.current = 0
     setBrowserDormant(false)
+    setPollStopped(false)
+    setHealthMsg("")
     setReconnectGen((generation) => generation + 1)
   }
 
@@ -314,25 +333,51 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     return () => ro.disconnect()
   }, [])
 
-  const loadTabs = async () => {
+  const loadTabs = async (): Promise<boolean> => {
     try {
       const r = await browserApi<TabInfo[]>(sessionId, "GET", "/tabs")
       const list = r?.data || []
       setTabs((prev) => mergeTabs(prev, list))
       // 当前观看的标签还在就不动；没了（被关/被回收）则回退到 MRU 里上一个操作过的。
       setTarget((t) => (list.some((x) => x.id === t) ? t : pickFallbackTarget(list)))
+      pollFailuresRef.current = 0
+      return true
     } catch (error) {
-      if (isBrowserDormantError(error)) markBrowserDormant()
-      // 静默：轮询失败不打扰用户，靠 /health 覆盖层提示
+      if (isBrowserDormantError(error)) {
+        markBrowserDormant()
+        return false
+      }
+      if (isBrowserUnavailableError(error)) {
+        pollFailuresRef.current += 1
+        if (pollFailuresRef.current >= BROWSER_POLL_FAIL_LIMIT) {
+          markBrowserUnavailable((error as Error).message || "浏览器暂时连不上")
+        }
+        return false
+      }
+      // 其它瞬时失败不打扰用户，靠 /health 覆盖层提示
+      return false
     }
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅按 sessionId 重建轮询；loadTabs 闭包读最新 state
   useEffect(() => {
-    if (browserDormant) return
-    loadTabs()
-    const t = setInterval(loadTabs, 3000)
-    return () => clearInterval(t)
-  }, [sessionId, browserDormant])
+    if (browserDormant || pollStopped) return
+    let cancelled = false
+    let timer = 0 as ReturnType<typeof setTimeout> | 0
+    const tick = async () => {
+      const ok = await loadTabs()
+      if (cancelled || pollStoppedRef.current || browserDormantRef.current) return
+      const delay = nextBrowserPollDelayMs(ok ? 0 : pollFailuresRef.current)
+      if (delay == null) return
+      timer = setTimeout(() => {
+        void tick()
+      }, delay)
+    }
+    void tick()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [sessionId, browserDormant, pollStopped])
 
   const newTab = async () => {
     // 跟 act()/closeTab() 同理：新建标签也是主动操作浏览器，Agent 模式下不能放行。
@@ -514,6 +559,14 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
     lastEmuRef.current = ""
+    const markUpstreamReachable = () => {
+      if (wsRef.current !== ws) return
+      pollFailuresRef.current = 0
+      if (pollStoppedRef.current) {
+        pollStoppedRef.current = false
+        setPollStopped(false)
+      }
+    }
     ws.onopen = () => {
       if (wsRef.current !== ws) return // 目标已切换，这条连接已经过期
       reconnectAttemptsRef.current = 0
@@ -536,12 +589,20 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           if (!r?.data?.alive) setHealthMsg(r?.data?.error || "")
         })
         .catch((error) => {
-          if (isBrowserDormantError(error)) markBrowserDormant()
+          if (isBrowserDormantError(error)) {
+            markBrowserDormant()
+            return
+          }
+          if (isBrowserUnavailableError(error)) {
+            setHealthMsg((error as Error).message || "浏览器暂时连不上")
+          }
         })
       // 指数退避重连（1s/2s/4s/8s/封顶10s），最多试 8 次——面板允许在 browserd
       // 还没就绪时就挂载（RightPanel 对 503 也放行显示标签），第一次连接常常直接
       // 失败；browserd 起来通常在数秒内，不重连的话面板会一直卡在断开状态，
       // 用户得自己切走再切回来才能重新触发 effect。
+      // /tabs 轮询有自己的失败计数，这里不要共用：启动期 /health 和 /tabs
+      // 各打一枪就会把限额打满，把还在起的 browserd 误判成永久失败。
       if (!browserDormantRef.current && reconnectAttemptsRef.current < 8) {
         const attempt = reconnectAttemptsRef.current
         reconnectAttemptsRef.current += 1
@@ -550,6 +611,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       }
     }
     ws.onmessage = (e) => {
+      markUpstreamReachable()
       if (typeof e.data !== "string") {
         if (!imgRef.current) return
         const buf = e.data as ArrayBuffer
@@ -1190,7 +1252,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         />
         {/* 这个面板实例还没收到过任何一帧时才显示——收到第一帧之后哪怕重连也保持
             冻结上一帧，不会再露出这个加载态 */}
-        {!hasFrame && !browserDormant ? (
+        {!hasFrame && !browserDormant && !pollStopped ? (
           <div
             style={{
               position: "absolute",
@@ -1290,7 +1352,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
               alignItems: "center",
               justifyContent: "center",
               padding: 24,
-              pointerEvents: "none",
             }}
           >
             <div
@@ -1309,6 +1370,17 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
               浏览器启动失败
               <br />
               {healthMsg}
+              {pollStopped ? (
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    onClick={reconnectBrowser}
+                    style={{ ...toolBtn, borderColor: "#6e7681", color: "#f0f3f6" }}
+                  >
+                    重新连接
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
         )}

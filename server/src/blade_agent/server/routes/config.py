@@ -36,12 +36,14 @@ from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
     startup_model_auth_mode,
 )
+from blade_agent.server.sentry_filter import sentry_environment
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 
 class RuntimeConfig(BaseModel):
     sentryDsn: str = ""
+    sentryEnvironment: str = ""
     posthogKey: str = ""
     posthogHost: str = ""
     asrEnabled: bool = False
@@ -76,6 +78,7 @@ def get_runtime_config() -> RuntimeConfig:
     provider = resolve_asr_provider()
     return RuntimeConfig(
         sentryDsn=os.environ.get("SENTRY_DSN", ""),
+        sentryEnvironment=sentry_environment(),
         posthogKey=os.environ.get("POSTHOG_KEY", ""),
         posthogHost=os.environ.get("POSTHOG_HOST", ""),
         asrEnabled=is_asr_enabled(provider),

@@ -33,6 +33,7 @@ from urllib.parse import parse_qsl, quote, urlencode
 import httpx
 import websockets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 from blade_agent.host.sandbox._docker_browserd import (
     is_browserd_dormant,
@@ -49,6 +50,22 @@ router = APIRouter(tags=["session-browser"])
 
 _TIMEOUT = httpx.Timeout(10.0)
 _ALLOWED_TAB_OPS = frozenset({"activate", "reload", "back", "forward", "navigate"})
+
+
+class BrowserProbeError(Exception):
+    """探测类失败：前端靠状态码判断标签/面板，不是未处理崩溃。
+
+    必须用 JSONResponse 直接返回，不能 raise HTTPException(5xx)——
+    Sentry 的 Starlette integration 会把后者收成 error。
+    """
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+    def to_response(self) -> JSONResponse:
+        return JSONResponse(status_code=self.status_code, content={"detail": self.detail})
 
 
 def _session_q(session_id: str) -> str:
@@ -85,21 +102,24 @@ _PROXY_HOST = os.environ.get("BLADE_BROWSERD_PROXY_HOST", "127.0.0.1")
 
 
 def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
-    """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。失败抛 HTTPException。"""
-    # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建 → 一直 503。
-    # 前端只有对 404 才隐藏「浏览器」标签，503 会被当"未就绪但可用"而一直显示一个永远
-    # 断开的标签。这里对 daemon 会话直接返回 404，让面板对这类会话不显示浏览器标签。
+    """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
+
+    会话权限失败仍走 HTTPException（真正的 4xx）。
+    探测类状态（未就绪 / 已休眠）走 BrowserProbeError，避免进 Sentry。
+    """
+    # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建。
+    # 前端只把 200/503 当可用，404 会藏标签；daemon 会话直接 404，避免挂一个永远断的标签。
     # runtime index 未初始化（嵌入/测试场景）时拿不到就按非 daemon 继续，不阻断。
     if _is_daemon_session(session_id):
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
     if user_id and is_browserd_dormant(user_id):
-        raise HTTPException(410, "浏览器已休眠")
+        raise BrowserProbeError(410, "浏览器已休眠")
     # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
     # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
     host_port = read_browserd_host_port(session_id, user_id)
     if host_port is None:
-        raise HTTPException(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
+        raise BrowserProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     token = read_browserd_token(session_id, user_id)
     headers = {"X-Browserd-Token": token} if token else {}
     return f"http://{_PROXY_HOST}:{host_port}", headers
@@ -113,9 +133,23 @@ async def _passthrough(
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, content=body, headers=headers)
     except httpx.HTTPError as exc:
-        raise HTTPException(502, f"browserd 不可达: {exc}") from exc
+        return BrowserProbeError(502, f"browserd 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
     return Response(content=resp.content, status_code=resp.status_code, media_type=media)
+
+
+async def _proxy_browser(
+    session_id: str,
+    user_id: str,
+    method: str,
+    path: str,
+    request: Request | None = None,
+) -> Response:
+    try:
+        base, headers = _browserd_base(get_engine(), session_id, user_id)
+    except BrowserProbeError as exc:
+        return exc.to_response()
+    return await _passthrough(method, f"{base}{path}", request, headers)
 
 
 @router.get("/api/sessions/{session_id}/browser/health")
@@ -125,30 +159,30 @@ async def browser_health(session_id: str, user_id: str = Depends(get_current_use
     # ensure=1 会连带把 Chrome 唤醒，等于把"点了浏览器才启动"变成"打开会话就启动"。
     # 真正该唤醒 Chrome 的时机是面板实际打开后：/tabs 轮询、/stream 镜像流
     # 两个 browserd 端点本身就无条件 ensureChrome，天然只在用户点开面板时触发。
-    base, headers = _browserd_base(get_engine(), session_id, user_id)
-    return await _passthrough("GET", f"{base}/health", None, headers)
+    return await _proxy_browser(session_id, user_id, "GET", "/health")
 
 
 @router.get("/api/sessions/{session_id}/browser/tabs")
 async def list_tabs(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
-    base, headers = _browserd_base(get_engine(), session_id, user_id)
-    return await _passthrough("GET", f"{base}/tabs?{_session_q(session_id)}", None, headers)
+    return await _proxy_browser(session_id, user_id, "GET", f"/tabs?{_session_q(session_id)}")
 
 
 @router.post("/api/sessions/{session_id}/browser/tabs")
 async def new_tab(
     session_id: str, request: Request, user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    base, headers = _browserd_base(get_engine(), session_id, user_id)
-    return await _passthrough("POST", f"{base}/tabs?{_session_q(session_id)}", request, headers)
+    return await _proxy_browser(
+        session_id, user_id, "POST", f"/tabs?{_session_q(session_id)}", request
+    )
 
 
 @router.delete("/api/sessions/{session_id}/browser/tabs/{tab_id}")
 async def close_tab(
     session_id: str, tab_id: str, user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    base, headers = _browserd_base(get_engine(), session_id, user_id)
-    return await _passthrough("DELETE", f"{base}/tabs/{tab_id}?{_session_q(session_id)}", None, headers)
+    return await _proxy_browser(
+        session_id, user_id, "DELETE", f"/tabs/{tab_id}?{_session_q(session_id)}"
+    )
 
 
 @router.post("/api/sessions/{session_id}/browser/tabs/{tab_id}/{op}")
@@ -158,8 +192,9 @@ async def tab_op(
 ) -> Response:
     if op not in _ALLOWED_TAB_OPS:
         raise HTTPException(404, "未知标签页操作")
-    base, headers = _browserd_base(get_engine(), session_id, user_id)
-    return await _passthrough("POST", f"{base}/tabs/{tab_id}/{op}?{_session_q(session_id)}", request, headers)
+    return await _proxy_browser(
+        session_id, user_id, "POST", f"/tabs/{tab_id}/{op}?{_session_q(session_id)}", request
+    )
 
 
 @router.websocket("/api/sessions/{session_id}/browser/stream")
@@ -171,6 +206,9 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
         base, headers = _browserd_base(engine, session_id, auth.user_id)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
+        return
+    except BrowserProbeError as exc:
+        await websocket.close(code=1008, reason=exc.detail)
         return
     query = _strip_session_param(websocket.url.query or "")
     ws_url = (

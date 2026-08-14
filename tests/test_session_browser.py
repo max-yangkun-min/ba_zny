@@ -45,10 +45,8 @@ def test_read_browserd_host_port_rejects_garbage() -> None:
 
 
 def test_browserd_base_not_ready_returns_503() -> None:
-    """browserd 端口未落盘（沙盒未就绪）时抛 503。"""
-    from fastapi import HTTPException
-
-    from blade_agent.server.routes.session_browser import _browserd_base
+    """browserd 端口未落盘（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
+    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
 
     class _Engine:
         pass
@@ -63,10 +61,10 @@ def test_browserd_base_not_ready_returns_503() -> None:
     mod._get_owned_session = lambda engine, sid, uid: object()
     try:
         _browserd_base(_Engine(), sid, "user-1")
-    except HTTPException as exc:
+    except BrowserProbeError as exc:
         assert exc.status_code == 503
     else:
-        raise AssertionError("browserd 未就绪时应抛 503")
+        raise AssertionError("browserd 未就绪时应抛 BrowserProbeError")
     finally:
         mod._get_owned_session = original
 
@@ -76,10 +74,8 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
     monkeypatch,
 ) -> None:
     """空闲回收是明确状态，不能继续代理到旧端口制造 502。"""
-    from fastapi import HTTPException
-
     import blade_agent.host.sandbox._docker_browserd as browserd_module
-    from blade_agent.server.routes.session_browser import _browserd_base
+    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
 
     monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
 
@@ -104,7 +100,7 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
         assert is_browserd_dormant(uid)
         assert not port_file.exists()
         assert not token_file.exists()
-        with pytest.raises(HTTPException) as caught:
+        with pytest.raises(BrowserProbeError) as caught:
             _browserd_base(_Engine(), sid, uid)
         assert caught.value.status_code == 410
         assert caught.value.detail == "浏览器已休眠"
@@ -243,3 +239,29 @@ def test_browserd_base_attaches_token_header() -> None:
         sb._get_owned_session = orig
         pf.unlink(missing_ok=True)
         tf.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_passthrough_returns_502_without_http_exception(monkeypatch) -> None:
+    """连不上 browserd 时直接回 502 JSON，不 raise HTTPException。"""
+    import httpx
+
+    from blade_agent.server.routes.session_browser import _passthrough
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def request(self, *args, **kwargs):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(
+        "blade_agent.server.routes.session_browser.httpx.AsyncClient",
+        lambda timeout: _Client(),
+    )
+    response = await _passthrough("GET", "http://127.0.0.1:9/health", None, {})
+    assert response.status_code == 502
+    assert "browserd 不可达" in response.body.decode()

@@ -24,6 +24,7 @@ import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
+import { APP_VERSION } from "./lib/app-version"
 import { checkForAppUpdate, setupNativeShell } from "./lib/native-shell"
 import { useRenderModeStore } from "./stores/render-mode-store"
 
@@ -122,6 +123,7 @@ async function loadRuntimeConfig(
   try {
     const {
       sentryDsn,
+      sentryEnvironment,
       posthogKey,
       posthogHost,
       asrEnabled,
@@ -131,6 +133,7 @@ async function loadRuntimeConfig(
       checkpointsEnabled,
     } = await client.json<{
       sentryDsn?: string
+      sentryEnvironment?: string
       posthogKey?: string
       posthogHost?: string
       asrEnabled?: boolean
@@ -143,6 +146,8 @@ async function loadRuntimeConfig(
     if (sentryDsn) {
       Sentry.init({
         dsn: sentryDsn,
+        release: APP_VERSION,
+        environment: sentryEnvironment || (import.meta.env.DEV ? "development" : "production"),
         integrations: [Sentry.browserTracingIntegration()],
         tracesSampleRate: 0.1,
       })

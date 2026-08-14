@@ -12,6 +12,12 @@ import {
   useUiStore,
 } from "@/agent"
 import { isAgentBrowserToolCall } from "@/agent/lib/agent-browser-command"
+import {
+  BROWSER_HEALTH_RETRY_LIMIT,
+  browserHealthRetryable,
+  browserHealthShowsTab,
+  statusOf,
+} from "@/components/browser/browser-probe"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
 import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
@@ -318,23 +324,28 @@ export function RightPanel({
     staleTime: 60_000,
   })
 
-  // 浏览器镜像是否对本会话可用：探测 /browser/health。功能开关关闭时后端返回 404 → 不显示「浏览器」标签。
+  // 浏览器镜像是否对本会话可用：探测 /browser/health。
+  // 200 = 可用；503 = 沙盒还在起；410 = 已休眠，仍挂标签好让用户点重连。
+  // 404 才是本会话没有浏览器。502 常见于端口已落盘、进程还没起来，先重试再判定。
   const { data: hasBrowserMirror = false } = useQuery({
     queryKey: ["browser-mirror-available", activeSessionId],
     queryFn: async () => {
-      const resp = await apiFetch<unknown>(`/api/sessions/${activeSessionId}/browser/health`, {
-        method: "GET",
-      }).then(
-        () => true,
-        (err: unknown) => {
-          // 404 = 功能关闭；其它错误（如 503 未就绪）仍视为可用
-          const status = (err as { status?: number })?.status
-          return status !== undefined && status !== 404
-        },
-      )
-      return resp
+      try {
+        await apiFetch<unknown>(`/api/sessions/${activeSessionId}/browser/health`, {
+          method: "GET",
+        })
+        return true
+      } catch (err: unknown) {
+        if (browserHealthShowsTab(false, statusOf(err))) return true
+        if (browserHealthRetryable(statusOf(err))) throw err
+        return false
+      }
     },
     enabled: Boolean(activeSessionId),
+    retry: (failureCount, error) => (
+      browserHealthRetryable(statusOf(error)) && failureCount < BROWSER_HEALTH_RETRY_LIMIT
+    ),
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 4000),
     staleTime: 60_000,
   })
 

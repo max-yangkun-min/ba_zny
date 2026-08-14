@@ -124,15 +124,9 @@ from .session_route_proxy import SessionRouteProxy
 logger = logging.getLogger(__name__)
 
 if _sentry_dsn := os.environ.get("SENTRY_DSN"):
-    import sentry_sdk
-    from sentry_sdk.integrations.fastapi import FastApiIntegration
-    from sentry_sdk.integrations.starlette import StarletteIntegration
+    from .sentry_filter import init_sentry
 
-    sentry_sdk.init(
-        dsn=_sentry_dsn,
-        integrations=[StarletteIntegration(), FastApiIntegration()],
-        traces_sample_rate=0.1,
-    )
+    init_sentry(_sentry_dsn)
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-cache"
