@@ -36,6 +36,7 @@ from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
     startup_model_auth_mode,
 )
+from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
 
 router = APIRouter(prefix="/api/config", tags=["config"])
@@ -73,12 +74,23 @@ def _clear_model_capability_overrides_for_tests() -> None:
     clear_model_capability_overrides()
 
 
+def _public_sentry_settings() -> SentrySettings:
+    try:
+        return deps.get_sentry_store().load()
+    except AssertionError:
+        return SentrySettings(
+            dsn=os.environ.get("SENTRY_DSN", "").strip(),
+            environment=sentry_environment(),
+        )
+
+
 @router.get("")
 def get_runtime_config() -> RuntimeConfig:
     provider = resolve_asr_provider()
+    sentry = _public_sentry_settings()
     return RuntimeConfig(
-        sentryDsn=os.environ.get("SENTRY_DSN", ""),
-        sentryEnvironment=sentry_environment(),
+        sentryDsn=sentry.dsn,
+        sentryEnvironment=sentry.resolved_environment(),
         posthogKey=os.environ.get("POSTHOG_KEY", ""),
         posthogHost=os.environ.get("POSTHOG_HOST", ""),
         asrEnabled=is_asr_enabled(provider),

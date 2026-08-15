@@ -62,6 +62,7 @@ from .runtime_model_config import (
 )
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
+from .sentry_config import SentrySettingsStore
 from .web_access_config import WebAccessSettingsStore
 
 if TYPE_CHECKING:
@@ -101,6 +102,7 @@ _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
+_sentry_store: SentrySettingsStore | None = None
 _search_index_runtime: "SearchIndexRuntime | None" = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
@@ -259,7 +261,7 @@ def init_deps(
     global _agent_platform_service
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
-    global _runtime_sandbox_limits_store, _web_access_store, _search_index_runtime
+    global _runtime_sandbox_limits_store, _web_access_store, _sentry_store, _search_index_runtime
     _pat_synced_at.clear()
     _pat_synced_tokens.clear()
     init_start = time.perf_counter()
@@ -276,6 +278,11 @@ def init_deps(
         last_stage = now
 
     user_db = UserDB(workspace / ".sessions.db")
+    _sentry_store = SentrySettingsStore(user_db)
+    # 管理员保存过的 DSN 覆盖环境变量；没保存过就继续用环境变量。
+    # 必须在引擎构造前装好：启动早期的异常也要按当前配置上报或关闭。
+    # 坏配置不能挡启动，否则设置页也进不去。
+    _sentry_store.apply(_sentry_store.load(), fail_open=True)
     # Profile writes can land on a different server process from the session
     # owner. Until invalidation is shared across processes, a positive local TTL
     # would violate the "next LLM turn sees the save/clear" contract.
@@ -524,6 +531,11 @@ def get_runtime_sandbox_limits_store() -> RuntimeSandboxLimitsStore:
 def get_web_access_store() -> WebAccessSettingsStore:
     assert _web_access_store is not None, "WebAccessSettingsStore not initialized"
     return _web_access_store
+
+
+def get_sentry_store() -> SentrySettingsStore:
+    assert _sentry_store is not None, "SentrySettingsStore not initialized"
+    return _sentry_store
 
 
 def get_runtime_model_config_store() -> RuntimeModelSettingsStore:

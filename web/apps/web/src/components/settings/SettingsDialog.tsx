@@ -32,6 +32,7 @@ import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
+import { SentryCard } from "./SentryCard"
 import { WebAccessCard } from "./WebAccessCard"
 
 export type SettingsTab =
@@ -861,6 +862,7 @@ function AdvancedPanel({
           </div>
         ) : null}
         {isAdmin ? <WebAccessCard /> : null}
+        {isAdmin ? <SentryCard /> : null}
         <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">LLM 观测面板</div>

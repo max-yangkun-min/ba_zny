@@ -67,8 +67,12 @@ class _HourlyCap:
 _cap = _HourlyCap()
 
 
-def reset_sentry_caps_for_tests() -> None:
+def reset_sentry_caps() -> None:
     _cap.reset()
+
+
+def reset_sentry_caps_for_tests() -> None:
+    reset_sentry_caps()
 
 
 def _now() -> float:
@@ -130,26 +134,55 @@ def sentry_release() -> str:
     return (os.environ.get("BLADE_AGENT_VERSION") or "").strip() or server_version()
 
 
-def sentry_environment(release: str | None = None) -> str:
-    configured = (os.environ.get("SENTRY_ENVIRONMENT") or "").strip()
-    if configured:
-        return configured
+def sentry_environment(release: str | None = None, configured: str | None = None) -> str:
+    chosen = (configured if configured is not None else os.environ.get("SENTRY_ENVIRONMENT") or "").strip()
+    if chosen:
+        return chosen
     current = release if release is not None else sentry_release()
     return "development" if current in {"development", "DEV"} else "production"
 
 
-def init_sentry(dsn: str) -> None:
+def validate_sentry_dsn(dsn: str) -> str:
+    """空值表示关闭；非空必须是 Sentry 能解析的 DSN。"""
+    cleaned = dsn.strip()
+    if not cleaned:
+        return ""
+    from sentry_sdk.utils import BadDsn, Dsn
+
+    try:
+        Dsn(cleaned)
+    except BadDsn as exc:
+        raise ValueError("Sentry DSN 无效") from exc
+    return cleaned
+
+
+def apply_sentry_settings(dsn: str, environment: str = "") -> None:
+    """按当前配置重配进程内 SDK。空 DSN 关闭上报，不用重启。"""
     import sentry_sdk
+
+    cleaned = validate_sentry_dsn(dsn)
+    client = sentry_sdk.get_client()
+    if client.is_active():
+        client.close(timeout=2.0)
+        sentry_sdk.get_global_scope().set_client(None)
+    reset_sentry_caps()
+    if not cleaned:
+        return
+
     from sentry_sdk.integrations.fastapi import FastApiIntegration
     from sentry_sdk.integrations.starlette import StarletteIntegration
 
     release = sentry_release()
     sentry_sdk.init(
-        dsn=dsn,
+        dsn=cleaned,
         release=release,
-        environment=sentry_environment(release),
+        environment=sentry_environment(release, configured=environment),
         integrations=[StarletteIntegration(), FastApiIntegration()],
         traces_sample_rate=0.1,
         before_send=before_send,
     )
     sentry_sdk.set_tag("blade.version", release)
+
+
+def init_sentry(dsn: str) -> None:
+    apply_sentry_settings(dsn, os.environ.get("SENTRY_ENVIRONMENT") or "")

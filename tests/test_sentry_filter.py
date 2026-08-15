@@ -130,14 +130,13 @@ def test_fingerprint_keeps_http_exception_details_apart() -> None:
 def _stub_sentry(monkeypatch) -> dict[str, object]:
     captured: dict[str, object] = {}
 
-    class _Sdk:
-        @staticmethod
-        def init(**kwargs):
-            captured.update(kwargs)
+    class _IdleClient:
+        def is_active(self) -> bool:
+            return False
 
-        @staticmethod
-        def set_tag(key, value):
-            captured[f"tag:{key}"] = value
+    class _Scope:
+        def set_client(self, client):
+            captured["client"] = client
 
     class _Starlette:
         def __init__(self, **kwargs):
@@ -147,7 +146,10 @@ def _stub_sentry(monkeypatch) -> dict[str, object]:
         def __init__(self, **kwargs):
             captured["fastapi_kwargs"] = kwargs
 
-    monkeypatch.setitem(__import__("sys").modules, "sentry_sdk", _Sdk)
+    monkeypatch.setattr("sentry_sdk.init", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr("sentry_sdk.set_tag", lambda key, value: captured.__setitem__(f"tag:{key}", value))
+    monkeypatch.setattr("sentry_sdk.get_client", lambda: _IdleClient())
+    monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: _Scope())
     monkeypatch.setitem(
         __import__("sys").modules,
         "sentry_sdk.integrations.fastapi",
@@ -168,7 +170,7 @@ def test_init_sentry_sets_release_from_env_version(monkeypatch) -> None:
 
     from blade_agent.server.sentry_filter import init_sentry
 
-    init_sentry("https://example.invalid/1")
+    init_sentry("https://key@example.invalid/1")
     assert captured["release"] == "v1.2.3"
     assert captured["environment"] == "production"
     assert captured["tag:blade.version"] == "v1.2.3"
@@ -186,6 +188,20 @@ def test_sentry_environment_prefers_configured_value(monkeypatch) -> None:
     monkeypatch.setenv("SENTRY_ENVIRONMENT", "")
     assert sentry_environment("development") == "development"
     assert sentry_environment("v1.2.3") == "production"
+    assert sentry_environment("v1.2.3", configured="preview") == "preview"
+
+
+def test_validate_sentry_dsn_rejects_garbage() -> None:
+    from blade_agent.server.sentry_filter import validate_sentry_dsn
+
+    assert validate_sentry_dsn("") == ""
+    assert validate_sentry_dsn("https://abc@example.invalid/1") == "https://abc@example.invalid/1"
+    try:
+        validate_sentry_dsn("not-a-dsn")
+    except ValueError as exc:
+        assert "DSN" in str(exc)
+    else:
+        raise AssertionError("invalid DSN should fail")
 
 
 def test_init_sentry_falls_back_when_version_env_is_blank(monkeypatch) -> None:
@@ -196,6 +212,85 @@ def test_init_sentry_falls_back_when_version_env_is_blank(monkeypatch) -> None:
 
     from blade_agent.server.sentry_filter import init_sentry
 
-    init_sentry("https://example.invalid/1")
+    init_sentry("https://key@example.invalid/1")
     assert captured["release"] == "development"
     assert captured["environment"] == "development"
+
+
+def test_apply_sentry_settings_closes_client_when_dsn_cleared(monkeypatch) -> None:
+    closed: list[float] = []
+
+    class _Client:
+        def is_active(self) -> bool:
+            return True
+
+        def close(self, timeout: float) -> None:
+            closed.append(timeout)
+
+    class _Scope:
+        def set_client(self, client):
+            captured["client"] = client
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr("sentry_sdk.get_client", lambda: _Client())
+    monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: _Scope())
+    from blade_agent.server.sentry_filter import apply_sentry_settings
+
+    apply_sentry_settings("", "prod")
+    assert closed == [2.0]
+    assert captured["client"] is None
+
+
+def test_apply_sentry_settings_closes_old_client_before_reinit(monkeypatch) -> None:
+    closed: list[float] = []
+    captured: dict[str, object] = {}
+
+    class _OldClient:
+        def is_active(self) -> bool:
+            return True
+
+        def close(self, timeout: float) -> None:
+            closed.append(timeout)
+
+    class _Scope:
+        def set_client(self, client):
+            captured["client"] = client
+
+    monkeypatch.setattr("sentry_sdk.get_client", lambda: _OldClient())
+    monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: _Scope())
+    monkeypatch.setattr("sentry_sdk.init", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr("sentry_sdk.set_tag", lambda key, value: captured.__setitem__(f"tag:{key}", value))
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "sentry_sdk.integrations.fastapi",
+        SimpleNamespace(FastApiIntegration=lambda: None),
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "sentry_sdk.integrations.starlette",
+        SimpleNamespace(StarletteIntegration=lambda: None),
+    )
+    from blade_agent.server.sentry_filter import apply_sentry_settings
+
+    apply_sentry_settings("https://key@example.invalid/1", "prod")
+    assert closed == [2.0]
+    assert captured["dsn"] == "https://key@example.invalid/1"
+    assert captured["environment"] == "prod"
+
+
+def test_apply_sentry_settings_resets_caps(monkeypatch) -> None:
+    from blade_agent.server.sentry_filter import HOURLY_CAP, apply_sentry_settings, before_send
+
+    for _ in range(HOURLY_CAP):
+        event, hint = _event(RuntimeError("alpha 失败"))
+        assert before_send(event, hint) is event
+    event, hint = _event(RuntimeError("alpha 失败"))
+    assert before_send(event, hint) is None
+
+    monkeypatch.setattr("sentry_sdk.get_client", lambda: SimpleNamespace(is_active=lambda: False))
+    monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: SimpleNamespace(set_client=lambda _c: None))
+    monkeypatch.setattr("sentry_sdk.init", lambda **kwargs: None)
+    monkeypatch.setattr("sentry_sdk.set_tag", lambda *_args, **_kwargs: None)
+    apply_sentry_settings("https://key@example.invalid/1", "prod")
+    event, hint = _event(RuntimeError("alpha 失败"))
+    assert before_send(event, hint) is event

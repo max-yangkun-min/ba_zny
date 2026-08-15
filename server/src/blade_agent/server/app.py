@@ -62,6 +62,7 @@ from .routes import (
     admin_env,
     admin_sandbox_limits,
     admin_web_access,
+    admin_sentry,
     app_analytics,
     api_keys,
     blade_os_deploy,
@@ -123,10 +124,6 @@ from .session_route_proxy import SessionRouteProxy
 
 logger = logging.getLogger(__name__)
 
-if _sentry_dsn := os.environ.get("SENTRY_DSN"):
-    from .sentry_filter import init_sentry
-
-    init_sentry(_sentry_dsn)
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-cache"
@@ -872,6 +869,7 @@ def create_app(
     app.include_router(admin_model_config.router)
     app.include_router(admin_sandbox_limits.router)
     app.include_router(admin_web_access.router)
+    app.include_router(admin_sentry.router)
     app.include_router(admin_model_probe.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
