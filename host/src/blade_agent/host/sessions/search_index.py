@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import logging
 from pathlib import Path
 from typing import Literal
@@ -92,6 +93,41 @@ def _visible_message_body(entries: Iterable[dict[str, object]]) -> str:
 
 def _session_search_columns() -> tuple[sa.ColumnElement[object], ...]:
     return SessionIndex._SELECT_COLUMNS  # type: ignore[return-value]
+
+
+def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
+    try:
+        current_signature = history_stat_signature(path)
+    except (OSError, PermissionError):
+        # Preserve best-effort reconciliation when a history source is temporarily
+        # inaccessible; the next successful scan can evaluate it again.
+        return True
+    if indexed_signature == current_signature:
+        return True
+
+    try:
+        indexed_size = int(indexed_signature.split(":", 1)[0])
+        current_size = path.stat().st_size
+    except (OSError, PermissionError, ValueError):
+        return False
+    if current_size <= indexed_size:
+        return False
+
+    try:
+        with path.open("rb") as history_file:
+            history_file.seek(indexed_size)
+            appended = history_file.read()
+        for line in appended.splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            # Follow-up annotations are detached UI metadata and do not change
+            # the searchable conversation body.
+            if not isinstance(entry, dict) or entry.get("kind") != "post_chat_followup":
+                return False
+    except (OSError, PermissionError, UnicodeError, json.JSONDecodeError):
+        return False
+    return True
 
 
 class SessionSearchIndex:
@@ -319,11 +355,9 @@ class SessionSearchIndex:
             session_id = str(session_id_value)
             if not self.session_allowed(session_id):
                 continue
-            try:
-                current_signature = history_stat_signature(self._history_path(session_id))
-            except (OSError, PermissionError):
-                continue
-            if indexed_signature is None or str(indexed_signature) != current_signature:
+            if indexed_signature is None or not _history_signature_matches(
+                self._history_path(session_id), str(indexed_signature)
+            ):
                 stale.append(session_id)
         return stale
 

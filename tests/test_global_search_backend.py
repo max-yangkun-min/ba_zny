@@ -96,6 +96,50 @@ def test_history_signature_detects_append_after_reserved_sequence(
     assert search_index.search(user_id="u1", q="漏掉").items
 
 
+def test_history_signature_ignores_detached_post_chat_followup(
+    tmp_path: Path,
+) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    store = _history(workspace, "s1")
+    store.append(
+        {"kind": "message", "message": {"role": "user", "content": "正文"}}
+    )
+    search_index.rebuild_conversation("s1")
+
+    store.append_annotation(
+        {
+            "kind": "post_chat_followup",
+            "loop_name": "root",
+            "data": {"recaption": "整理后的标题", "suggestions": ["继续"]},
+        }
+    )
+
+    assert search_index.stale_session_ids() == []
+    assert search_index.has_stale_session_for_user("u1") is False
+
+
+def test_history_signature_stays_stale_when_message_follows_post_chat_followup(
+    tmp_path: Path,
+) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    store = _history(workspace, "s1")
+    store.append(
+        {"kind": "message", "message": {"role": "user", "content": "第一版"}}
+    )
+    search_index.rebuild_conversation("s1")
+
+    store.append_annotation(
+        {"kind": "post_chat_followup", "loop_name": "root", "data": {}}
+    )
+    store.append(
+        {"kind": "message", "message": {"role": "assistant", "content": "新增正文"}}
+    )
+
+    assert search_index.stale_session_ids() == ["s1"]
+
+
 def test_history_signature_detects_rewind_after_restart(tmp_path: Path) -> None:
     workspace, session_index, search_index = _search_index(tmp_path)
     session_index.create("s1", "标题", user_id="u1")
