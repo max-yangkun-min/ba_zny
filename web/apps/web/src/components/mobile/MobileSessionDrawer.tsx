@@ -92,13 +92,13 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                   onOpenChange(false)
                   setSettingsOpen(true)
                 }}
-                className="grid h-10 w-10 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+                className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
               >
                 <Settings size={16} />
               </button>
               <DialogPrimitive.Close
                 aria-label="关闭"
-                className="grid h-10 w-10 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+                className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
               >
                 <X size={16} />
               </DialogPrimitive.Close>

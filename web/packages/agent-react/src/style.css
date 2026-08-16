@@ -265,6 +265,20 @@
   outline: none;
 }
 
+/* Keep embedded ChatView usable on iOS without forcing every host app to know
+   Safari's 16px focus-zoom threshold. Desktop sizing remains unchanged. */
+@media (hover: none) and (pointer: coarse) {
+  .blade-chat-textarea,
+  .blade-chat-ask-card input {
+    font-size: 1rem;
+  }
+
+  .blade-chat-input-inner button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .blade-chat-input-inner button {
   cursor: pointer;
   border: 0;
