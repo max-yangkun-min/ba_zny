@@ -542,16 +542,13 @@ class DockerSandboxProvider(
                     self, container, sandbox_type, SandboxCreateError
                 ):
                     old_id = container.id or container.short_id or name
-                    if container.status == "running":
-                        raise SandboxCreateError(
-                            "持久沙盒容器正在运行，但挂载属于其他会话或旧工作区，"
-                            f"拒绝强制移除正在使用的容器: {old_id}"
-                        )
                     logger.warning(
-                        "持久沙盒容器 %s 的挂载已过期，移除后重建 (user=%s, type=%s)",
+                        "持久沙盒容器 %s 的挂载已过期，自动移除后重建 "
+                        "(user=%s, type=%s, status=%s)",
                         old_id,
                         self._user_id,
                         sandbox_type,
+                        container.status,
                     )
                     await self._remove_stale_persistent_container(
                         container, sandbox_type, old_id

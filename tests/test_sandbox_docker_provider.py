@@ -1669,7 +1669,7 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
 
 
 @pytest.mark.asyncio
-async def test_ensure_persistent_container_does_not_remove_running_mismatched_container(
+async def test_ensure_persistent_container_recreates_running_mismatched_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-new" / "workspace"
@@ -1704,13 +1704,16 @@ async def test_ensure_persistent_container_does_not_remove_running_mismatched_co
     )
     provider._docker_client = fake_client
 
-    with pytest.raises(
-        docker_module.SandboxCreateError, match="拒绝强制移除正在使用的容器"
-    ):
-        await provider._ensure_persistent_container("default")
+    async def _noop_heartbeat(_container: _FakeContainer) -> None:
+        return None
 
-    assert running_container.removed is False
-    assert fake_client.containers.created == []
+    monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    recreated = await provider._ensure_persistent_container("default")
+
+    assert running_container.removed is True
+    assert recreated is fake_client.containers.created[0]
+    assert len(fake_client.containers.created) == 1
 
 
 def test_resolve_container_user_is_root() -> None:
