@@ -54,4 +54,12 @@ describe("elite-design 面板 URL 按会话持久化", () => {
       sanitizeEliteDesignPreviewUri("/elite-design/design-5?mode=demo&tab=story&play=1&chat=0&controls=0"),
     ).toBe("/elite-design/design-5")
   })
+
+  it("当前播放 URL 不持久化也不净化，供 play-modules 立即打开演示", () => {
+    const playUri = "/elite-design/design-6?mode=demo&tab=module&play=1&chat=0&controls=0"
+    useUiStore.getState().setActiveEliteDesignPreviewUri("s6", playUri)
+
+    expect(useUiStore.getState().activeEliteDesignPreviewUris.s6).toBe(playUri)
+    expect(memory.get("blade-elite-design-uris")).not.toContain("design-6")
+  })
 })

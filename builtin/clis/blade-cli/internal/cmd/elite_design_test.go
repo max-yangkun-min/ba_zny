@@ -105,6 +105,30 @@ func TestEliteDesignCreateUsesBuiltinSolution(t *testing.T) {
 	}
 }
 
+func TestEliteDesignSendIsRegisteredAndUsesSession(t *testing.T) {
+	var requestedPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPath = r.URL.Path
+		if r.Method == http.MethodGet && r.URL.Path == "/api/sessions/design-sid" {
+			writeJSON(t, w, map[string]any{"id": "design-sid", "status": "running"})
+			return
+		}
+		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	_, err := runRootForTest(t, server.URL, "elite-design", "send", "design-sid", "把首页改成企业采购")
+	if err == nil {
+		t.Fatal("send should stop when the target design session is already running")
+	}
+	if !strings.Contains(err.Error(), "already has a running chat") {
+		t.Fatalf("error = %v, want running-session guard", err)
+	}
+	if requestedPath != "/api/sessions/design-sid" {
+		t.Fatalf("requested path = %q", requestedPath)
+	}
+}
+
 func TestEliteDesignExportDownloadsPrototypeZip(t *testing.T) {
 	payload := []byte("PK\x03\x04 fake-prototype-zip")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

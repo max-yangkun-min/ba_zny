@@ -296,6 +296,7 @@ export function ToolCallBlock({
               if (resolvedSessionId && isEliteDesignPreview(uiMeta)) {
                 const uiStore = useUiStore.getState()
                 uiStore.setEliteDesignPreviewUri(resolvedSessionId, content)
+                uiStore.setActiveEliteDesignPreviewUri(resolvedSessionId, content)
                 uiStore.clearRightPanelTabUnread("elite-design")
                 uiStore.setActiveRightTab("elite-design")
                 return

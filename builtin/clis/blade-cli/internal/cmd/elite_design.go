@@ -32,6 +32,7 @@ func newEliteDesignCmd() *cobra.Command {
 		Short: "专业设计：把需求变成可演示、可独立打开的产品原型",
 	}
 	command.AddCommand(newEliteDesignCreateCmd())
+	command.AddCommand(newEliteDesignSendCmd())
 	command.AddCommand(newEliteDesignShowCmd())
 	command.AddCommand(newEliteDesignStatusCmd())
 	command.AddCommand(newEliteDesignPlayModulesCmd())
@@ -104,6 +105,38 @@ blade elite-design create              # 只建会话，返回 session_id`,
 	command.Flags().StringVar(&options.model, "model", "", "本轮使用的模型")
 	command.Flags().StringVar(&options.mode, "mode", "", "本轮模式：planning 或 executing")
 	command.Flags().DurationVar(&options.timeout, "timeout", 30*time.Minute, "确认生成开始的最长等待时间")
+	return command
+}
+
+func newEliteDesignSendCmd() *cobra.Command {
+	var options chatSendOptions
+	command := &cobra.Command{
+		Use:   "send <session_id> <content>",
+		Short: "向已有专业设计会话补充内容并等待本轮完成",
+		Example: `blade elite-design send SESSION_ID "把首页改成面向企业采购"
+blade elite-design send SESSION_ID "补充这个参考图" --file ./ref.png=refs/ref.png`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(command *cobra.Command, args []string) error {
+			sessionID := strings.TrimSpace(args[0])
+			content := strings.TrimSpace(args[1])
+			if sessionID == "" || content == "" {
+				return client.NewInputError("session-id and content must not be empty")
+			}
+			if err := validateChatMode(options.mode); err != nil {
+				return err
+			}
+			api, err := newClient()
+			if err != nil {
+				return err
+			}
+			return runChatSend(command.Context(), api, sessionID, content, options)
+		},
+	}
+	command.Flags().StringArrayVar(&options.files, "file", nil, "上传 workspace 文件 LOCAL[=WORKSPACE_PATH]（可重复）")
+	command.Flags().StringVar(&options.model, "model", "", "本轮使用的模型")
+	command.Flags().StringVar(&options.mode, "mode", "", "本轮模式：planning 或 executing")
+	command.Flags().BoolVarP(&options.detach, "detach", "d", false, "确认运行开始后退出")
+	command.Flags().DurationVar(&options.timeout, "timeout", 30*time.Minute, "最长等待时间")
 	return command
 }
 
