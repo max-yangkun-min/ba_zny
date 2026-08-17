@@ -72,17 +72,21 @@ describe("ChatView", () => {
     renderWithClient(<ChatView sessionId="s1" />, client)
 
     await waitFor(() => expect(screen.getByText("已整理季度数据并生成报告。")).toBeTruthy())
-    const downloadButton = screen.getByRole("button", {
-      name: "下载 季度经营分析报告",
+    const downloadLink = screen.getByRole("link", {
+      name: "下载文件：季度经营分析报告.xlsx",
     })
-    fireEvent.click(downloadButton)
+    expect(downloadLink.textContent).toBe("季度经营分析报告.xlsx")
+    expect(downloadLink.getAttribute("href")).toBe(
+      `https://blade.example.com/api/sessions/s1/files/${encodeURIComponent("reports/季度经营分析报告.xlsx")}?token=test-token`,
+    )
+    fireEvent.click(downloadLink)
     await waitFor(() => {
       expect(downloadFile).toHaveBeenCalledWith(
         "s1",
         "reports/季度经营分析报告.xlsx",
         "季度经营分析报告.xlsx",
       )
-      expect(downloadButton.hasAttribute("disabled")).toBe(false)
+      expect(downloadLink.getAttribute("aria-busy")).toBeNull()
     })
     expect(screen.getByRole("link", { name: /经营看板/ }).getAttribute("href")).toBe(
       "https://example.com/dashboard",

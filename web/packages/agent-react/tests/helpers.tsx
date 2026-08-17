@@ -29,6 +29,7 @@ interface FakeClientOptions {
   hasToken?: boolean
   turns?: TurnProjection[]
   login?: () => Promise<unknown>
+  buildAuthedUrl?: (path: string) => string
   downloadFile?: (sessionId: string, path: string, name?: string) => Promise<void>
   listResultFeedback?: (sessionId: string) => Promise<ResultFeedback[]>
   putResultFeedback?: BladeClient["sessions"]["putResultFeedback"]
@@ -39,10 +40,21 @@ interface FakeClientOptions {
  * 的静态会话，绕过网络与 Socket.IO。
  */
 export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
-  const { hasToken = true, turns = [], login, downloadFile, listResultFeedback, putResultFeedback } = options
+  const {
+    hasToken = true,
+    turns = [],
+    login,
+    buildAuthedUrl,
+    downloadFile,
+    listResultFeedback,
+    putResultFeedback,
+  } = options
   const fake = {
     hasToken: () => hasToken,
     login: login ?? (async () => ({ token: "test-token" })),
+    buildAuthedUrl:
+      buildAuthedUrl ??
+      ((path: string) => `https://blade.example.com${path}?token=test-token`),
     sessions: {
       create: async () => AgentSession.fromTurns("created-session", turns),
       // ChatView 自带回放处理，会查这个会话能不能当回放来源
