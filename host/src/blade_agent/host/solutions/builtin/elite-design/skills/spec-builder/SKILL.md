@@ -97,20 +97,21 @@ ProductSpec {
 </body></html>
 ```
 
-## 地图片段（用 Leaflet，联网例外）
-需要地图时用这段起手，别手绘 SVG。要点：容器给固定高度；标注/路线/围栏一律用**矢量层**（`circleMarker`/`divIcon`/`polyline`/`polygon`），别用默认 marker——它靠脚本路径猜图标、在 iframe 里常 404。
+## 地图片段（离线优先）
+需要地图时默认做**离线可用的业务地图示意**：用本地 HTML/CSS/SVG/DOM 表达区域、路线、围栏、热区和标注，必须在断网环境也完整可看可点。不要引用 CDN、公网瓦片或外部字体图标；不要写 `https://unpkg.com/...`、`tile.openstreetmap.org` 这类外部 URL。只有用户明确提供了本地地图库资源时，才可用 `../assets/...` 相对路径引用，并同时保留下面这种 DOM fallback。
 ```html
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<div id="map" data-anchor="map" style="height:360px;border-radius:12px;overflow:hidden"></div>
-<script>
-  var map = L.map('map').setView([31.23, 121.47], 12);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
-  // 标注/路线/围栏走矢量层，避开默认 marker 图标的 404
-  L.circleMarker([31.23,121.47], {radius:8,color:'#3f7d5b',fillColor:'#3f7d5b',fillOpacity:.9}).addTo(map).bindPopup('仓库 A');
-  L.polyline([[31.23,121.47],[31.20,121.50]], {color:'#3f7d5b',weight:4}).addTo(map);
-  L.polygon([[31.25,121.44],[31.25,121.50],[31.21,121.50],[31.21,121.44]], {color:'#c2410c',fillOpacity:.12}).addTo(map);
-</script>
+<section class="ops-map" data-anchor="map">
+  <svg viewBox="0 0 720 360" role="img" aria-label="配送区域与路线图">
+    <rect width="720" height="360" rx="18" fill="#eef2f7"/>
+    <path d="M80 96h560M80 178h560M80 260h560M160 54v260M326 54v260M520 54v260" stroke="#d4dbe7" stroke-width="3"/>
+    <path d="M118 248C214 154 286 210 374 132s142-32 226-72" fill="none" stroke="#2563eb" stroke-width="8" stroke-linecap="round"/>
+    <path d="M430 96l140 24 22 104-118 44-92-68z" fill="rgba(220,38,38,.12)" stroke="#dc2626" stroke-width="3"/>
+    <g class="pin" transform="translate(118 248)"><circle r="12"/><text y="-18">仓库 A</text></g>
+    <g class="pin" transform="translate(374 132)"><circle r="12"/><text y="-18">中转站</text></g>
+    <g class="pin" transform="translate(600 60)"><circle r="12"/><text y="-18">客户区</text></g>
+  </svg>
+  <div class="map-tooltip">点击路线可查看预计时效：42 分钟</div>
+</section>
 ```
 
 ## 算法要专业（重要）
