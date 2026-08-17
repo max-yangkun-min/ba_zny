@@ -55,6 +55,26 @@ def test_app_identity_is_stable_by_service_key(tmp_path: Path) -> None:
     assert first.startswith("app_")
 
 
+def test_ensure_app_keeps_latest_app_name(tmp_path: Path) -> None:
+    """app_name 跟着最新一次调用刷新(Codex review #1729 指出的真问题)：
+    app_name 现在恒等于软件工厂项目自己的 name，不再是智能体自选值——项目
+    改名后 blade-os 那边的 title 会跟着刷新，这里如果还锁死第一次的值，
+    list_apps() 渲染已发布应用列表用的正是这个字段，会导致改名之后卡片
+    永远显示旧名字。空字符串不应该把已有值覆盖掉（调用方没传就不该清空）。"""
+    _client(tmp_path)
+    store = get_analytics_store()
+    store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", app_name="旧名字")
+    store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", app_name="新名字")
+    row = store.get_by_service_key("app/blade-app-demo", "owner")
+    assert row is not None
+    assert row.app_name == "新名字"
+
+    store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", app_name="")
+    row = store.get_by_service_key("app/blade-app-demo", "owner")
+    assert row is not None
+    assert row.app_name == "新名字"  # 没传新值时不清空已有的
+
+
 def test_static_analytics_list_route_is_not_shadowed(tmp_path: Path) -> None:
     client = _client(tmp_path)
     get_analytics_store().register_app(app_id="app_list", owner_id="owner", name="Demo")

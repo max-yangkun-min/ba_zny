@@ -17,7 +17,14 @@ from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_publish_service
-from blade_agent.services.app_publish import PublishError, PublishService
+from blade_agent.services.app_publish import (
+    BladeOsDeployNotFoundError,
+    BladeOsUnreachableError,
+    BladeOsUpstreamError,
+    PublishError,
+    PublishProjectRequiredError,
+    PublishService,
+)
 
 router = APIRouter(prefix="/api/market-publish", tags=["market-publish"])
 logger = logging.getLogger(__name__)
@@ -31,7 +38,6 @@ _SCREENSHOT_ALLOWED_MIME = {"image/png", "image/jpeg", "image/webp"}
 
 class MarketPublishRequest(BaseModel):
     session_id: str
-    app_name: str
     summary: str = Field(..., min_length=1, max_length=200)
     description: str = Field(..., min_length=1, max_length=20000)
     category: str = Field(..., min_length=1, max_length=32)
@@ -40,6 +46,16 @@ class MarketPublishRequest(BaseModel):
 
 
 def _http_error(exc: PublishError) -> HTTPException:
+    # 三态区分放在字符串匹配之前:网络抖动/blade-os 自身问题不该跟"真的没有
+    # 部署记录"用同一个 404,那会诱导 agent 把连不上误判成部署失败去重新 up。
+    if isinstance(exc, BladeOsUnreachableError):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, BladeOsUpstreamError):
+        return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, PublishProjectRequiredError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, BladeOsDeployNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
     message = str(exc)
     status_code = 403 if "无权" in message else 400
     if "不存在" in message or "尚未部署" in message or "未找到" in message or "尚未发布" in message:
@@ -78,7 +94,6 @@ async def publish_to_market(
         return await service.publish_to_market(
             session_id=body.session_id,
             user_id=auth.user_id,
-            app_name=body.app_name,
             summary=body.summary,
             description=body.description,
             category=body.category,
@@ -95,14 +110,11 @@ async def publish_to_market(
 @router.get("/{session_id}")
 async def get_market_status(
     session_id: str,
-    app_name: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.get_market_status(
-            session_id=session_id, user_id=auth.user_id, app_name=app_name,
-        )
+        return await service.get_market_status(session_id=session_id, user_id=auth.user_id)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
@@ -112,7 +124,6 @@ async def get_market_status(
 @router.delete("/{session_id}")
 async def unpublish_from_market(
     session_id: str,
-    app_name: str,
     reason: str | None = None,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
@@ -121,7 +132,6 @@ async def unpublish_from_market(
         return await service.unpublish_from_market(
             session_id=session_id,
             user_id=auth.user_id,
-            app_name=app_name,
             username=auth.username,
             reason=reason,
         )
@@ -134,7 +144,6 @@ async def unpublish_from_market(
 @router.post("/{session_id}/screenshots")
 async def upload_market_screenshot(
     session_id: str,
-    app_name: str,
     file: UploadFile = File(...),
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
@@ -151,7 +160,6 @@ async def upload_market_screenshot(
         return await service.upload_market_screenshot(
             session_id=session_id,
             user_id=auth.user_id,
-            app_name=app_name,
             image=image,
             filename=file.filename or "screenshot.png",
             mime=mime,

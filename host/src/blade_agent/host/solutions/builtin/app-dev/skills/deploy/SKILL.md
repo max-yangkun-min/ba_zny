@@ -153,7 +153,7 @@ bash .agents/skills/deploy/scripts/deploy.sh pick-port
 拿到之后直接写进 `deploy/docker-compose.yaml` 的 `ports` 字段。**不要自己随手挑一个数字**
 （比如 8080/8888/9090 这类常见端口大概率已经被别的服务占用，实测报过冲突）。
 
-同一个 `--app-name` 重新部署时继续复用同一份 compose 里已经写的端口（保持访问地址
+同一个项目重新部署时继续复用同一份 compose 里已经写的端口（保持访问地址
 不变），不用重新 `pick-port`；只有第一次部署或者明确要换端口时才需要重新要一个。
 
 ### 3. 生成 deploy/docker-compose.yaml
@@ -218,9 +218,8 @@ Blade OS 会按应用名自动生成一个兜底图标（不报错，只是不�
 
 事后想换一个更贴切的图标，**不需要重新走 `deploy.sh up`**（那样等于为了换个图标
 白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
-矛盾）——用 `deploy.sh change-icon --app-name "<应用名>" --icon-name "<图标名>"
---icon-background "<背景色>"` 单独换，不影响服务运行状态，立即生效，桌面和应用
-市场同步更新。
+矛盾）——用 `deploy.sh change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
+单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
 
 从下面的图标库里，根据应用的实际用途选一个语义上最贴切的 `<图标名>`，再配一个
 `<背景色>`（纯装饰，不影响识别，随便挑一个看着协调的即可）：
@@ -245,12 +244,18 @@ Blade OS 会按应用名自动生成一个兜底图标（不报错，只是不�
 ### 6. 触发部署
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title "<展示名>" \
+bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
   --icon-name "<图标名>" --icon-background "<背景色>"
 ```
 
-- `--app-name` 是这次部署的身份标识：字符串，同一个应用重新部署时必须用同一个值（保留
-  访问地址和数据），换了新值会被当成一个全新的独立应用。
+- 应用身份跟着当前软件工厂项目走，没有 `--app-name` 这个参数（不是可选，是压根
+  不存在）：同一个项目重新执行 `up` 永远是「重新部署」（保留访问地址和数据）——
+  一个项目只对应一个应用，想部署新的独立应用要开新的项目/会话，不是在同一个
+  会话里换个名字。展示名字服务端一律用当前软件工厂项目自己的名字，不需要传。
+- 展示名字（Blade OS 服务管理页面看到的名字）默认就是项目名，不需要额外处理。只有
+  用户明确要求"这次上线用一个不一样的展示名字"时才传 `--title "<展示名>"`；用户要求
+  的是"重命名这个项目"本身，走 project-management 的重命名能力，不要传 `--title`——
+  重命名之后下次执行 `up` 会自动带出新的项目名，不需要在这里手动同步。
 - 默认在当前工作目录（`deploy/` 所在的项目根）下操作；如果 `deploy/` 不在当前目录，加
   `--app-dir <绝对路径>` 指定。
 - 这个脚本内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
@@ -272,7 +277,7 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
 
 如果确实想在当前沙盒里确认一下能不能连通（不是必须步骤），**用
-`deploy.sh verify --app-name "<应用名>"`，不要自己拿响应里的 `service_url` 手动
+`deploy.sh verify`，不要自己拿响应里的 `service_url` 手动
 `curl`**：`service_url`（比如 `http://127.0.0.1:<port>/`）是给宿主机浏览器用的，
 当前沙盒是另一个独立容器，`127.0.0.1` 在它自己的网络命名空间里指的是它自己，不是
 宿主机，自己拿这个地址 curl 必然 connection refused，跟部署是否成功毫无关系
@@ -301,17 +306,25 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
 `retry`/`stop`+`up`/`down`+`up`，白白重新构建了
 好几次镜像，用户看到的是"一直在重新上线、重新启动"）。
 
+**查询/操作请求本身失败（网络超时、Blade OS 返回 5xx）跟"应用没有部署"是两回事**：
+前者是 `deploy.sh` 报错退出（能看到具体的 HTTP 状态码和错误信息），后者才是"应用
+尚未部署到 Blade OS"这句明确的文案。只有看到后者才可能需要重新 `up`；看到前者
+（连不上/服务端错误）只应该重试这次查询本身，不要因此判断部署失败去
+`retry`/`down`+`up`。
+
+**接口返回"此会话还没有关联软件工厂项目"**：说明当前会话不在任何项目下，先读取
+`project-management` 建好项目再重新执行部署——不要重试、也不要换个名字硬部署。
+
 ## 后续管理
 
 用户在对话里提出下列诉求时，直接调用脚本对应子命令，不需要重新走一遍生成流程：
 
-- "现在什么状态" → `bash .agents/skills/deploy/scripts/deploy.sh status --app-name "<应用名>"`
-- "看下日志" → `bash .agents/skills/deploy/scripts/deploy.sh logs --app-name "<应用名>" --tail 200`
-- "停用" → `deploy.sh stop --app-name "<应用名>"`（保留容器和数据，停止运行）
-- "重新上线/重启" → `deploy.sh start --app-name "<应用名>"`；如果之前状态是异常/失败，
-  用 `deploy.sh retry --app-name "<应用名>"`
-- "下线/删掉" → `deploy.sh down --app-name "<应用名>"`（彻底删除容器、卷、访问地址）
-- "换个图标"/"图标不太贴切，换一个" → `deploy.sh change-icon --app-name "<应用名>"
+- "现在什么状态" → `bash .agents/skills/deploy/scripts/deploy.sh status`
+- "看下日志" → `bash .agents/skills/deploy/scripts/deploy.sh logs --tail 200`
+- "停用" → `deploy.sh stop`（保留容器和数据，停止运行）
+- "重新上线/重启" → `deploy.sh start`；如果之前状态是异常/失败，用 `deploy.sh retry`
+- "下线/删掉" → `deploy.sh down`（彻底删除容器、卷、访问地址）
+- "换个图标"/"图标不太贴切，换一个" → `deploy.sh change-icon
   --icon-name "<图标名>" --icon-background "<背景色>"`（见上面第 5 步的图标目录挑；
   不需要重新 `up`，不影响服务运行状态）
 
@@ -329,8 +342,8 @@ bash .agents/skills/deploy/scripts/deploy.sh up --app-name "<应用名>" --title
   Blade Agent 会话沙盒里执行，不要尝试手动设置这些变量绕过检查。
 - **`deploy.sh status` 已经是 `running`，但自己在沙盒里拿 `service_url` 手动 `curl`
   一直 connection refused**：不是部署失败，是自己挑错了字段去连——不要自己从响应
-  里挑 `service_url` 还是 `verify_url`，直接用 `deploy.sh verify --app-name "<应用
-  名>"`，它内部已经用对的那个字段连了，见上面「回执用户」那节。`status` 已经是
+  里挑 `service_url` 还是 `verify_url`，直接用 `deploy.sh verify`，它内部已经用
+  对的那个字段连了，见上面「回执用户」那节。`status` 已经是
   `running` 就是成功，`deploy.sh verify` 返回 `reachable: false` 也不是失败信号，
   不要因为这个去 `retry`/`stop`+`up`/`down`+`up`。
 - **`deploy.sh change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报

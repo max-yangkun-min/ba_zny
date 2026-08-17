@@ -89,7 +89,15 @@ class AnalyticsStore:
         status: str = "",
         enabled: bool = True,
     ) -> str:
-        """Create once by immutable managed-service identity, then update in place."""
+        """Create once by immutable managed-service identity, then update in place.
+
+        ``app_name`` 跟着每次调用刷新,不再写死不可覆盖(Codex review #1729
+        指出的真问题:曾经因为 app_name 是智能体自选、要防止漂移而做成写一次
+        不可改,但这次改动之后 app_name 恒等于软件工厂项目自己的 name,不再是
+        智能体自选值——项目改名后 blade-os 那边的 title 会跟着刷新，这里如果
+        还是写死第一次的值,`list_apps()` 渲染已发布应用列表时用的正是这个
+        字段(`analytics.app_name or analytics.name`),会导致改名之后列表卡片
+        永远显示旧名字，跟其它地方都已经改过来的新名字对不上)。"""
         service_key = self._validate_service_key(service_key)
         owner_id = str(owner_id)
         now = _iso(_now())
@@ -176,7 +184,7 @@ class AnalyticsStore:
                     raise PermissionError("应用统计归属不匹配")
                 values: dict[str, object] = {
                     "name": name[:200] or str(row.name),
-                    "app_name": app_name[:200] or str(row.app_name),
+                    "app_name": str(row.app_name) or app_name[:200],
                     "session_id": session_id or row.session_id,
                     "deployment_id": deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
                     "service_url": service_url or row.service_url,

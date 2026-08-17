@@ -20,7 +20,11 @@ from blade_agent.server.app_analytics_store import AnalyticsStore
 from blade_agent.server.routes.market_publish import upload_market_screenshot
 from blade_agent.services.app_publish import (
     AppManifest,
+    BladeOsDeployNotFoundError,
+    BladeOsUnreachableError,
+    BladeOsUpstreamError,
     PublishError,
+    PublishProjectRequiredError,
     PublishService,
     _build_blade_os_archive,
     _MAX_ARCHIVE_DEPTH,
@@ -407,15 +411,44 @@ async def test_blade_os_client_maps_auth_unreachable_and_filters_registry(
     assert captured_params == ["kind=deployment&owner=tester"]
 
 
-class _FakeAgentBoardStore:
-    """只实现 PublishService._resolve_project_id 用到的这一个方法。"""
+@pytest.mark.asyncio
+async def test_find_deployments_by_project_maps_upstream_404_to_server_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Codex review #1729 指出的真问题：find_deployments_by_project 是列表查询
+    接口，查不到匹配行时 blade-os 应该返回 200 + 空列表；一旦真的收到 HTTP 404，
+    只可能是路由/鉴权这类查询本身没问对(_request() 的通用 404 映射)，跟"确认
+    查到了、结果是空"是两个完全不同的信号，不能都映射成 not_found——否则
+    deploy_to_blade_os 的先查后建、delete 重试自愈都会把"这次查询失败了"误判
+    成"确认没有部署"，继续往下创建/标记删除，复现的正是这次改动要修的生产
+    bug 本身。"""
+    client = BladeOsClient(
+        base_url="http://blade-os.test",
+        service_token="token",
+        transport=httpx.MockTransport(lambda request: httpx.Response(404, text="route not found")),
+    )
+    with caplog.at_level("WARNING"):
+        result = await client.find_deployments_by_project(1)
+    assert result.ok is False
+    assert result.state == "server_error"
 
-    def __init__(self, *, session_to_project: dict[str, int] | None = None) -> None:
-        self.session_to_project = session_to_project or {}
+
+class _FakeAgentBoardStore:
+    """``AgentBoardStore.get_by_session`` 的假实现——session_id → project(用到
+    ``.id``/``.name``,``SimpleNamespace`` 就够,不需要真的 ``AgentBoardProject``)。
+    ``.name`` 缺省按 project_id 拼一个,足够断言"没传 app_name 时用项目名兜底"。"""
+
+    def __init__(self, mapping: dict[str, int] | None = None) -> None:
+        self._mapping = dict(mapping or {})
 
     def get_by_session(self, session_id: str):
-        project_id = self.session_to_project.get(session_id)
-        return SimpleNamespace(id=project_id) if project_id is not None else None
+        project_id = self._mapping.get(session_id)
+        if project_id is None:
+            return None
+        return SimpleNamespace(id=project_id, name=f"项目{project_id}")
+
+
+_DEFAULT_PROJECT_STORE = _FakeAgentBoardStore({"s1": 1})
 
 
 class _FakeBladeOsClient:
@@ -436,6 +469,7 @@ class _FakeBladeOsClient:
         self.list_deployments_calls: list[str | None] = []  # list_deployments() 收到的 owner 参数
         self.list_deployments_ok = True
         self.find_deployment_state: str | None = None
+        self.find_by_project_state: str | None = None  # 非 None 时 find_deployments_by_project 直接返回该失败态
         self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
         self.action_usernames: list[str | None] = []  # stop/delete 各自收到的 username,跟 deployment_actions 顺序对齐
         self.icon_changes: list[tuple[str, str, str]] = []  # (id, icon_name, icon_background)
@@ -511,6 +545,12 @@ class _FakeBladeOsClient:
         if not self.list_deployments_ok:
             return BladeOsResult(ok=False, reason="不可达", state="unreachable")
         return BladeOsResult(ok=True, data=list(self.deployments.values()))
+
+    async def find_deployments_by_project(self, project_id: int):
+        if self.find_by_project_state is not None:
+            return BladeOsResult(ok=False, reason="模拟失败", state=self.find_by_project_state)
+        rows = [row for row in self.deployments.values() if row.get("project_id") == str(project_id)]
+        return BladeOsResult(ok=True, data=rows)
 
     async def get_deployment_logs(self, deployment_id: str, *, tail: int = 200):
         del tail
@@ -1120,6 +1160,46 @@ def test_snapshot_workspace_still_keeps_node_modules(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_deploy_to_blade_os_rename_does_not_orphan_previous_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """项目改名后重新部署，落盘的归档副本必须还是同一个文件，不能因为落盘路径
+    按 app_name/title 算而在改名前后各留一份——deploy/ 目录不该随着改名次数
+    线性堆积孤儿 zip（实测发现的真问题：路径改成按 name 算之前，这里会变成
+    两个文件）。"""
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+
+    class _RenamableProjectStore:
+        def __init__(self) -> None:
+            self.name = "旧名字"
+
+        def get_by_session(self, session_id: str):
+            del session_id
+            return SimpleNamespace(id=1, name=self.name)
+
+    project_store = _RenamableProjectStore()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=project_store,  # type: ignore[arg-type]
+    )
+
+    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    project_store.name = "新名字"
+    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+
+    assert first.archive_path == second.archive_path
+    deploy_dir = workspace / "deploy"
+    zips = [p for p in deploy_dir.iterdir() if p.suffix == ".zip"]
+    assert len(zips) == 1, f"改名重新部署后 deploy/ 下不该有多份归档: {zips}"
+
+
+@pytest.mark.asyncio
 async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1132,13 +1212,16 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
+    # app_name 传了个跟项目名不一样的值,验证它被忽略——title 兜底用的是项目
+    # 自己的名字("项目1",见 _FakeAgentBoardStore),不是这里传的"我的应用"。
     result = await service.deploy_to_blade_os(
         session_id="s1", user_id="u1", app_name="我的应用", username="tester",
     )
 
-    expected_name = f"app/{generate_os_app_id('s1', '我的应用')}"
+    expected_name = f"app/{generate_os_app_id('project-1')}"
     assert result.name == expected_name
     assert result.id == f"svc-{expected_name}"
     # 刚上传时 blade-os 还在异步构建,service_url 本来就是 None,verify_url 也该是 None
@@ -1147,7 +1230,7 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     assert len(blade_os.uploaded) == 1
     archive, name, title, username = blade_os.uploaded[0]
     assert name == expected_name
-    assert title == "我的应用"
+    assert title == "项目1"
     assert username == "tester"
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = set(zf.namelist())
@@ -1164,8 +1247,10 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     assert "managed_service_name" not in (workspace / "deploy/meta.yaml").read_text(encoding="utf-8")
 
     # 同一份归档也落了一份在项目自己的 deploy/ 目录下，供用户在"项目文件"里下载；
-    # 项目本身被删除时这份文件自然一起消失，不需要额外清理。
-    expected_rel = f"deploy/{_safe_app_key('我的应用')}.zip"
+    # 项目本身被删除时这份文件自然一起消失，不需要额外清理。落盘路径按 name
+    # (blade-os 身份键)算，不按 app_name/title——项目改名后 name 不变，不会
+    # 每改一次名字就在 deploy/ 下多出一份指向旧名字的孤儿 zip。
+    expected_rel = f"deploy/{_safe_app_key(expected_name)}.zip"
     assert result.archive_path == expected_rel
     persisted = workspace / expected_rel
     assert persisted.is_file()
@@ -1187,13 +1272,14 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     await service.deploy_to_blade_os(
         session_id="s1", user_id="u1", app_name="我的应用", username="tester",
     )
     first = analytics.get_by_service_key(
-        f"app/{generate_os_app_id('s1', '我的应用')}", "u1",
+        f"app/{generate_os_app_id('project-1')}", "u1",
     )
     assert first is not None
     with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
@@ -1205,7 +1291,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
         session_id="s1", user_id="u1", app_name="我的应用", title="新展示名称", username="tester",
     )
     second = analytics.get_by_service_key(
-        f"app/{generate_os_app_id('s1', '我的应用')}", "u1",
+        f"app/{generate_os_app_id('project-1')}", "u1",
     )
     assert second is not None
     assert second.app_id == first.app_id
@@ -1405,7 +1491,7 @@ async def test_deploy_to_blade_os_disables_existing_analytics_without_public_api
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    service_key = f"app/{generate_os_app_id('project-1')}"
     analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
     monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
@@ -1413,6 +1499,7 @@ async def test_deploy_to_blade_os_disables_existing_analytics_without_public_api
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
@@ -1432,7 +1519,7 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    service_key = f"app/{generate_os_app_id('project-1')}"
     analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.upload_ok = False
@@ -1442,6 +1529,7 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="上传失败"):
@@ -1467,11 +1555,12 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
 
-    row = analytics.get_by_service_key(f"app/{generate_os_app_id('s1', 'x')}", "u1")
+    row = analytics.get_by_service_key(f"app/{generate_os_app_id('project-1')}", "u1")
     assert row is not None
     assert row.enabled is False
     items = await service.list_apps(user_id="u1")
@@ -1496,6 +1585,7 @@ async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.deploy_to_blade_os(
@@ -1519,6 +1609,7 @@ async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     def _boom(self, *args, **kwargs):
@@ -1540,6 +1631,7 @@ async def test_deploy_to_blade_os_requires_deploy_dir(tmp_path: Path) -> None:
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="deploy/docker-compose.yaml"):
@@ -1632,7 +1724,7 @@ async def test_deploy_to_blade_os_resolves_project_id_from_agent_board_store(
     _write_deploy_dir(workspace)
     blade_os = _FakeBladeOsClient(configured=True)
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
-    store = _FakeAgentBoardStore(session_to_project={"s1": 42})
+    store = _FakeAgentBoardStore({"s1": 42})
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -1643,28 +1735,6 @@ async def test_deploy_to_blade_os_resolves_project_id_from_agent_board_store(
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用")
 
     assert blade_os.upload_project_ids == ["42"]
-
-
-@pytest.mark.asyncio
-async def test_deploy_to_blade_os_omits_project_id_without_agent_board_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """没接 agent_board_store（比如老测试/老配置）时不该因为拿不到 project_id
-    就报错——部署本身照常成功，只是拿不到"按项目分组在线状态"这个能力。"""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    _write_deploy_dir(workspace)
-    blade_os = _FakeBladeOsClient(configured=True)
-    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-    )
-
-    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用")
-
-    assert blade_os.upload_project_ids == [None]
 
 
 @pytest.mark.asyncio
@@ -1691,23 +1761,25 @@ async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> No
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="尚未部署"):
-        await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1")
 
-    name = f"app/{generate_os_app_id('s1', 'x')}"
+    name = f"app/{generate_os_app_id('project-1')}"
     blade_os.deployments[name] = {
         "id": "svc-1", "status": "running", "service_url": "http://127.0.0.1:26054/", "name": name,
+        "project_id": "1",
     }
-    row = await service.get_blade_os_deploy(session_id="s1", user_id="u1", app_name="x")
+    row = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     assert row["status"] == "running"
     # service_url 是给宿主机浏览器用的，沙盒自己 curl 验证得用换算过的 verify_url，
     # 不然 127.0.0.1 在沙盒自己的网络命名空间里连不到宿主机（实测踩过：被误判成部署
     # 失败反复重新部署/重启，见 SKILL.md 的说明）。
     assert row["verify_url"] == "http://host.docker.internal:26054/"
 
-    logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1", app_name="x")
+    logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1")
     assert logs["id"] == "svc-1"
 
 
@@ -1732,18 +1804,19 @@ async def test_blade_os_deploy_action_dispatches_to_client(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     for action in ("stop", "start", "retry", "delete"):
         result = await service.blade_os_deploy_action(
-            session_id="s1", user_id="u1", app_name="x", action=action,
+            session_id="s1", user_id="u1", action=action,
         )
         assert result["id"] == "svc-1"
     assert blade_os.deployment_actions == [
@@ -1757,21 +1830,22 @@ async def test_blade_os_delete_does_not_mask_lookup_failure(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    name = f"app/{generate_os_app_id('s1', 'x')}"
+    name = f"app/{generate_os_app_id('project-1')}"
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     blade_os = _FakeBladeOsClient(configured=True)
-    blade_os.find_deployment_state = "unreachable"
+    blade_os.find_by_project_state = "unreachable"
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    with pytest.raises(PublishError, match="查询 Blade OS 部署失败"):
+    with pytest.raises(BladeOsUnreachableError):
         await service.blade_os_deploy_action(
-            session_id="s1", user_id="u1", app_name="x", action="delete",
+            session_id="s1", user_id="u1", action="delete",
         )
 
     row = analytics.get_by_service_key(name, "u1")
@@ -1785,7 +1859,7 @@ async def test_blade_os_delete_retry_repairs_analytics_after_remote_removal(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    name = f"app/{generate_os_app_id('s1', 'x')}"
+    name = f"app/{generate_os_app_id('project-1')}"
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
@@ -1793,10 +1867,11 @@ async def test_blade_os_delete_retry_repairs_analytics_after_remote_removal(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.blade_os_deploy_action(
-        session_id="s1", user_id="u1", app_name="x", action="delete",
+        session_id="s1", user_id="u1", action="delete",
     )
 
     assert result == {"ok": True}
@@ -1812,8 +1887,8 @@ async def test_blade_os_delete_disables_analytics(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
@@ -1821,10 +1896,11 @@ async def test_blade_os_delete_disables_analytics(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.blade_os_deploy_action(
-        session_id="s1", user_id="u1", app_name="x", action="delete",
+        session_id="s1", user_id="u1", action="delete",
     )
 
     assert result["ok"] is True
@@ -1845,18 +1921,19 @@ async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     for action in ("stop", "start", "retry", "delete"):
         await service.blade_os_deploy_action(
-            session_id="s1", user_id="u1", app_name="x", action=action, username="tester",
+            session_id="s1", user_id="u1", action=action, username="tester",
         )
     assert blade_os.action_usernames == ["tester", "tester"]  # 只有 stop/delete 记录了 username
 
@@ -1869,16 +1946,17 @@ async def test_change_blade_os_icon_dispatches_to_client(tmp_path: Path) -> None
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.change_blade_os_icon(
-        session_id="s1", user_id="u1", app_name="x",
+        session_id="s1", user_id="u1",
         icon_name="radar", icon_background="crimson",
     )
     assert result["icon"]["name"] == "radar"
@@ -1888,7 +1966,7 @@ async def test_change_blade_os_icon_dispatches_to_client(tmp_path: Path) -> None
     blade_os.change_icon_ok = False
     with pytest.raises(PublishError):
         await service.change_blade_os_icon(
-            session_id="s1", user_id="u1", app_name="x",
+            session_id="s1", user_id="u1",
             icon_name="ship", icon_background="ocean",
         )
 
@@ -1905,7 +1983,7 @@ async def test_change_blade_os_icon_rejects_other_users_session(tmp_path: Path) 
     )
     with pytest.raises(PublishError):
         await service.change_blade_os_icon(
-            session_id="s1", user_id="intruder", app_name="x",
+            session_id="s1", user_id="intruder",
             icon_name="radar", icon_background="crimson",
         )
     assert blade_os.icon_changes == []
@@ -1956,16 +2034,17 @@ async def test_publish_to_market_dispatches_using_deployed_service_id(tmp_path: 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.publish_to_market(
-        session_id="s1", user_id="u1", app_name="x",
+        session_id="s1", user_id="u1",
         summary="卡片介绍", description="详细介绍", category="业务系统",
         tags=["办公"], username="tester",
     )
@@ -1978,6 +2057,36 @@ async def test_publish_to_market_dispatches_using_deployed_service_id(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_publish_to_market_ignores_caller_name_uses_service_title(tmp_path: Path) -> None:
+    """市场条目展示名恒等于服务本身的 title,不采信调用方传的 name——服务
+    管理页面和应用市场页面看到的必须是同一个名字,不然应用一多根本对不上
+    是同一个东西(实测踩过:市场条目被单独改了个名字,服务管理页面还是旧
+    名字,两边看着像是两个不相关的应用)。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "title": "服务的真实标题",
+        "project_id": "1",
+    }
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.publish_to_market(
+        session_id="s1", user_id="u1",
+        summary="卡片介绍", description="详细介绍", category="业务系统",
+        name="调用方随口起的另一个名字",  # 应该被忽略
+    )
+
+    assert blade_os.market_publishes[0]["name"] == "服务的真实标题"
+
+
+@pytest.mark.asyncio
 async def test_publish_to_market_requires_existing_deployment(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -1985,11 +2094,12 @@ async def test_publish_to_market_requires_existing_deployment(tmp_path: Path) ->
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="尚未部署"):
         await service.publish_to_market(
-            session_id="s1", user_id="u1", app_name="x",
+            session_id="s1", user_id="u1",
             summary="s", description="d", category="业务系统",
         )
 
@@ -2009,7 +2119,7 @@ async def test_publish_to_market_rejects_other_users_session(tmp_path: Path) -> 
 
     with pytest.raises(PublishError, match="无权"):
         await service.publish_to_market(
-            session_id="s1", user_id="intruder", app_name="x",
+            session_id="s1", user_id="intruder",
             summary="s", description="d", category="业务系统",
         )
     assert blade_os.market_publishes == []
@@ -2020,18 +2130,19 @@ async def test_publish_to_market_raises_on_failure(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     blade_os.market_publish_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="发布到应用市场失败"):
         await service.publish_to_market(
-            session_id="s1", user_id="u1", app_name="x",
+            session_id="s1", user_id="u1",
             summary="s", description="d", category="业务系统",
         )
 
@@ -2043,9 +2154,9 @@ async def test_get_market_status_projects_fields_from_deploy_record(tmp_path: Pa
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
+    name = f"app/{generate_os_app_id('project-1')}"
     blade_os.deployments[name] = {
-        "id": "svc-1", "status": "running", "name": name,
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1",
         "listing_id": "listing-1", "market_status": "published",
         "market_installs": 3, "market_removed_reason": None,
     }
@@ -2053,9 +2164,10 @@ async def test_get_market_status_projects_fields_from_deploy_record(tmp_path: Pa
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    result = await service.get_market_status(session_id="s1", user_id="u1", app_name="x")
+    result = await service.get_market_status(session_id="s1", user_id="u1")
 
     assert result == {
         "listing_id": "listing-1", "market_status": "published",
@@ -2068,16 +2180,19 @@ async def test_unpublish_from_market_dispatches_using_listing_id(tmp_path: Path)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1", "listing_id": "listing-1",
+    }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.unpublish_from_market(
-        session_id="s1", user_id="u1", app_name="x", username="tester", reason="不再维护",
+        session_id="s1", user_id="u1", username="tester", reason="不再维护",
     )
 
     assert result["status"] == "unpublished"
@@ -2090,16 +2205,19 @@ async def test_unpublish_from_market_requires_prior_publish(tmp_path: Path) -> N
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": None}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1", "listing_id": None,
+    }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="尚未发布到应用市场"):
-        await service.unpublish_from_market(session_id="s1", user_id="u1", app_name="x")
+        await service.unpublish_from_market(session_id="s1", user_id="u1")
     assert blade_os.market_unpublishes == []
 
 
@@ -2117,7 +2235,7 @@ async def test_unpublish_from_market_rejects_other_users_session(tmp_path: Path)
     )
 
     with pytest.raises(PublishError, match="无权"):
-        await service.unpublish_from_market(session_id="s1", user_id="intruder", app_name="x")
+        await service.unpublish_from_market(session_id="s1", user_id="intruder")
     assert blade_os.market_unpublishes == []
 
 
@@ -2126,16 +2244,19 @@ async def test_upload_market_screenshot_dispatches_using_listing_id(tmp_path: Pa
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1", "listing_id": "listing-1",
+    }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     result = await service.upload_market_screenshot(
-        session_id="s1", user_id="u1", app_name="x",
+        session_id="s1", user_id="u1",
         image=b"fake-png-bytes", filename="shot.png", mime="image/png", username="tester",
     )
 
@@ -2152,17 +2273,20 @@ async def test_upload_market_screenshot_requires_prior_publish(tmp_path: Path) -
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": None}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1", "listing_id": None,
+    }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="尚未发布到应用市场"):
         await service.upload_market_screenshot(
-            session_id="s1", user_id="u1", app_name="x",
+            session_id="s1", user_id="u1",
             image=b"fake-png-bytes", filename="shot.png", mime="image/png",
         )
     assert blade_os.market_screenshots == []
@@ -2183,7 +2307,7 @@ async def test_upload_market_screenshot_rejects_other_users_session(tmp_path: Pa
 
     with pytest.raises(PublishError, match="无权"):
         await service.upload_market_screenshot(
-            session_id="s1", user_id="intruder", app_name="x",
+            session_id="s1", user_id="intruder",
             image=b"fake-png-bytes", filename="shot.png", mime="image/png",
         )
     assert blade_os.market_screenshots == []
@@ -2211,7 +2335,6 @@ async def test_market_screenshot_route_rejects_over_5mb_before_service() -> None
     with pytest.raises(HTTPException) as exc_info:
         await upload_market_screenshot(
             session_id="s1",
-            app_name="x",
             file=file,
             auth=SimpleNamespace(user_id="u1", username="tester"),
             service=service,  # type: ignore[arg-type]
@@ -2226,18 +2349,21 @@ async def test_upload_market_screenshot_raises_on_failure(tmp_path: Path) -> Non
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     blade_os = _FakeBladeOsClient(configured=True)
-    name = f"app/{generate_os_app_id('s1', 'x')}"
-    blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
+    name = f"app/{generate_os_app_id('project-1')}"
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "running", "name": name, "project_id": "1", "listing_id": "listing-1",
+    }
     blade_os.market_screenshot_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="上传截图失败"):
         await service.upload_market_screenshot(
-            session_id="s1", user_id="u1", app_name="x",
+            session_id="s1", user_id="u1",
             image=b"fake-png-bytes", filename="shot.png", mime="image/png",
         )
 
@@ -2362,3 +2488,244 @@ async def test_blade_os_client_market_publish_lifecycle_http() -> None:
     assert screenshot_req.method == "POST"
     assert b"fake-png-bytes" in screenshot_req.content  # multipart body 里带上了图片字节
     assert b"tester" in screenshot_req.content  # 表单字段里带上了 username
+
+
+# ---------------------------------------------------------------------------
+# 上线判定改为 project_id——核心回归用例
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """返工/新开会话继续同一个项目时 session_id 会变,但 project_id 不变——
+    重新部署必须落到 blade-os 已有的那一行,不能因为算出来的 name 不一样就
+    创建第二份(这是生产环境 project 376 被重复部署 3 次的直接根因)。"""
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    project_store = _FakeAgentBoardStore({"s1": 1, "s2": 1})
+    blade_os = _FakeBladeOsClient(configured=True)
+
+    workspace1 = tmp_path / "workspace1"
+    workspace1.mkdir()
+    _write_deploy_dir(workspace1)
+    service1 = PublishService(
+        engine=_FakeEngine(tmp_path, workspace1, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=project_store,  # type: ignore[arg-type]
+    )
+    first = await service1.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    assert len(blade_os.uploaded) == 1
+
+    workspace2 = tmp_path / "workspace2"
+    workspace2.mkdir()
+    _write_deploy_dir(workspace2)
+    service2 = PublishService(
+        engine=_FakeEngine(tmp_path, workspace2, _Session(id="s2", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=project_store,  # type: ignore[arg-type]
+    )
+    second = await service2.deploy_to_blade_os(session_id="s2", user_id="u1", app_name="x")
+
+    assert second.name == first.name  # 落到 blade-os 同一个 name,没有产生新的一行
+    assert len(blade_os.uploaded) == 2  # 上传了两次(内容更新),但都是同一个 name
+    assert len(blade_os.deployments) == 1  # 只有一行部署记录,不是两行
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_reuses_legacy_named_row_found_by_project_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """存量数据:回填脚本/自愈逻辑已经给一行旧命名(按老版 session_id/app_name
+    拼出来,不是这次改动后按 project_id 算出的确定性 name)的记录补上了
+    project_id,按 project_id 能查到这一行。重新部署必须复用这一行**现有的
+    name** 上传,不能改用新算出来的 name——blade-os 自己的幂等只认
+    (kind, name),name 一变就等于凭空创建了第二行,复现的正是这次要修的
+    生产 bug 本身(Codex review 在 #1729 抓到的真问题)。"""
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    project_store = _FakeAgentBoardStore({"s1": 1})
+    blade_os = _FakeBladeOsClient(configured=True)
+    legacy_name = "app/legacy-session-based-name"
+    blade_os.deployments[legacy_name] = {
+        "id": "svc-legacy",
+        "status": "running",
+        "name": legacy_name,
+        "project_id": "1",
+    }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=project_store,  # type: ignore[arg-type]
+    )
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    assert result.name == legacy_name  # 复用旧行的 name,不是新算出来的确定性 name
+    assert blade_os.uploaded[-1][1] == legacy_name  # 上传调用本身也是用旧 name
+    assert len(blade_os.deployments) == 1  # 没有凭空多出一行
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_ignores_app_name_for_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """一个软件工厂项目在产品设计上只对应一个应用(新应用必须开新会话/新
+    项目)——app_name 是 agent 部署那一刻现场起的展示性字符串，换会话/换措辞
+    都可能不一致，不参与身份判定。同一个 project_id 不管这次调用传的 app_name
+    是什么，都必须落到同一行，不能因为 agent 这次和上次叫法不一样就被判定成
+    两个不同的应用（这正是之前"project 376 被重复部署 3 次"那类问题的另一种
+    触发方式：不是 session_id 变了，是 app_name 这个模型选的词变了）。"""
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    project_store = _FakeAgentBoardStore({"s1": 1})
+    blade_os = _FakeBladeOsClient(configured=True)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=project_store,  # type: ignore[arg-type]
+    )
+
+    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="inspection-ticket")
+    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="巡检工单管理")
+
+    assert first.name == second.name  # 同一个项目,不管这次叫什么名字都是同一行
+    assert len(blade_os.deployments) == 1  # 没有因为改了叫法就多建一行
+
+    # get_blade_os_deploy 不接受 app_name 这个参数(Codex review #1729 指出的
+    # 真问题：deploy.sh 的 up 已经不再需要 --app-name,后续 status/logs/stop/down
+    # 这些命令却还卡着必须传——直接把这个参数从接口上砍掉,不留一个没人用还
+    # 得传的死参数,查询只看 project_id)。
+    row = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+    assert row["id"] == first.id
+
+
+@pytest.mark.asyncio
+async def test_get_blade_os_deploy_picks_running_row_among_duplicates(tmp_path: Path) -> None:
+    """project_id 查到历史遗留的多行(生产环境真实出现过的重复部署)时,确定性
+    地挑 running 里 updated_at 最新的一行,不是随便挑第一个或最后一个。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments["app/old-1"] = {
+        "id": "svc-old", "status": "error", "name": "app/old-1", "project_id": "1",
+        "updated_at": "2026-08-01T00:00:00",
+    }
+    blade_os.deployments["app/old-2"] = {
+        "id": "svc-stale-running", "status": "running", "name": "app/old-2", "project_id": "1",
+        "updated_at": "2026-08-05T00:00:00",
+    }
+    blade_os.deployments["app/new"] = {
+        "id": "svc-fresh", "status": "running", "name": "app/new", "project_id": "1",
+        "updated_at": "2026-08-10T00:00:00",
+    }
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    row = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+    assert row["id"] == "svc-fresh"
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_fails_fast_when_project_lookup_unreachable(tmp_path: Path) -> None:
+    """按 project_id 查询本身失败(网络/blade-os 出问题)时必须直接中止,不能
+    静默当成"没有部署过"去创建——那样会在一次网络抖动里凭空多出一份重复
+    部署,复现的正是这次要修的生产 bug。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.find_by_project_state = "unreachable"
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(BladeOsUnreachableError):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    assert blade_os.uploaded == []  # 没有创建任何记录
+
+
+@pytest.mark.asyncio
+async def test_get_blade_os_deploy_raises_typed_errors_for_unreachable_and_server_error(
+    tmp_path: Path,
+) -> None:
+    """查询请求本身失败要抛出能区分的具体异常类型,而不是统一变成"应用尚未
+    部署到 Blade OS"——这三种情况对 agent 来说该采取的下一步完全不同。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    blade_os.find_by_project_state = "unreachable"
+    with pytest.raises(BladeOsUnreachableError):
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+    blade_os.find_by_project_state = "server_error"
+    with pytest.raises(BladeOsUpstreamError):
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+    blade_os.find_by_project_state = None  # 恢复正常查询——这次是真的没有部署过
+    with pytest.raises(BladeOsDeployNotFoundError):
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_requires_project_and_makes_no_blade_os_call(tmp_path: Path) -> None:
+    """会话没有关联任何软件工厂项目时直接拒绝,不静默退回按 session_id 部署——
+    两条路径能并存就会在某个时序下打架(老版 blade deploy 与 deploy.sh 并存时
+    踩过的同一类问题),这次直接消灭掉那条路径,不产生任何 blade-os 请求。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_FakeAgentBoardStore(),  # type: ignore[arg-type]  # 空映射:s1 没有项目
+    )
+
+    with pytest.raises(PublishProjectRequiredError):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    assert blade_os.uploaded == []
+
+
+@pytest.mark.asyncio
+async def test_get_blade_os_deploy_requires_project_without_agent_board_store(tmp_path: Path) -> None:
+    """PublishService 完全没注入 agent_board_store(未接线场景)时同样按"没有
+    项目"处理,不悄悄退化成按 session_id 查询。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishProjectRequiredError):
+        await service.get_blade_os_deploy(session_id="s1", user_id="u1")
