@@ -1,0 +1,10 @@
+id: elite-design
+name: 专业设计
+manifest_version: 3
+version: 0.1.0
+description: 把产品需求变成可演示、可独立打开的原型
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - elite-design-designer

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -34,7 +35,9 @@ func TestRootHelpMarksDaemonAsPlatformInternal(t *testing.T) {
 	if !strings.Contains(help, "不能用于启动 Blade Agent 后端") {
 		t.Fatalf("root help missing backend boundary: %q", help)
 	}
-	if !strings.Contains(help, "daemon      平台内部运行时（不供智能体调用）") {
+	// 命令列的对齐宽度随最长命令名变化（新增子命令会改变空格数），
+	// 这里只校验 daemon 命令带上了「平台内部」的描述，不锁死对齐空格。
+	if !regexp.MustCompile(`daemon\s+平台内部运行时（不供智能体调用）`).MatchString(help) {
 		t.Fatalf("daemon command is still ambiguous: %q", help)
 	}
 }

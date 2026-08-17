@@ -8,6 +8,7 @@ import {
   Package,
   PieChart,
   Settings,
+  WandSparkles,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
@@ -16,6 +17,7 @@ export type FileAreaTab =
   | "preview"
   | "code"
   | "browser"
+  | "elite-design"
   | "dashboard"
   | "database"
   | "storage"
@@ -26,6 +28,7 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "代码", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
+  "elite-design": { label: "专业设计", icon: WandSparkles },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },
   storage: { label: "文件存储", icon: Package },
@@ -40,6 +43,7 @@ export function FileAreaTabBar({
   activeTab,
   onSelect,
   unreadTabs,
+  runningTabs,
   actions,
 }: {
   tabs: FileAreaTab[]
@@ -47,6 +51,8 @@ export function FileAreaTabBar({
   onSelect: (tab: FileAreaTab) => void
   /** 有未读内容的页签（如面板折叠期间产生的新文件），显示提示圆点。 */
   unreadTabs?: FileAreaTab[]
+  /** 正在后台运行的页签，显示右上角运行点。 */
+  runningTabs?: FileAreaTab[]
   actions?: React.ReactNode
 }) {
   return (
@@ -56,6 +62,7 @@ export function FileAreaTabBar({
           const { label, icon: Icon } = TAB_META[tab]
           const active = tab === activeTab
           const unread = !active && Boolean(unreadTabs?.includes(tab))
+          const running = Boolean(runningTabs?.includes(tab))
 
           return (
             <button
@@ -74,7 +81,14 @@ export function FileAreaTabBar({
             >
               <Icon size={16} aria-hidden="true" />
               {active ? <span>{label}</span> : null}
-              {unread ? (
+              {running ? (
+                <span
+                  className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
+                  aria-label="运行中"
+                >
+                  <span className="absolute inset-0 rounded-full bg-emerald-500 opacity-70 animate-ping" />
+                </span>
+              ) : unread ? (
                 <span
                   className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[hsl(var(--primary))]"
                   aria-hidden="true"

@@ -45,11 +45,8 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   useEffect(() => {
     upsertSession(session)
     if (activeSessionId !== sessionId) setActiveSession(sessionId)
-  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
-
-  useEffect(() => {
     setMobileSessionLoading(false)
-  }, [sessionId])
+  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
 
   useEffect(() => {
     if (isCompactScreen || isMobile) {
