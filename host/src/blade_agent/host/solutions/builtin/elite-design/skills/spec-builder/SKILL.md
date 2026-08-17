@@ -19,12 +19,12 @@ product-spec/
 ```
 
 ## 生成顺序（硬规则）
-1. 先规划 `screenId`、文件名与关键 `anchorId`，但不要先写 `spec.json`。
-2. 先写或更新 `product-spec/assets/app.css`、可选的 `app.js` 与本地图形资源，再写完或改完全部 `product-spec/screens/*.html`：页面、假数据、`data-anchor`、`data-goto` 与可见交互都要真实落地。
-3. 再根据已经写出的 HTML 编写或更新 `product-spec/spec.json`。`screens[].file`、`anchors`、`modules[].screens`、`moduleTour`、`userStories.steps` 只能引用真实存在的 HTML 文件、`screenId` 与 `data-anchor`。
+1. 先规划 `screenId`、文件名与关键 `anchorId`，但不要先写空壳 `spec.json`。
+2. 先写或更新 `product-spec/assets/app.css`、可选的 `app.js` 与本地图形资源，再写第一个核心屏 HTML：页面、假数据、`data-anchor`、`data-goto` 与可见交互都要真实落地。
+3. 根据已经写出的 HTML 编写或更新 `product-spec/spec.json`；后续每完成一个新屏 HTML，就同步把它加入 `spec.json`。`screens[].file`、`anchors`、`modules[].screens`、`moduleTour`、`userStories.steps` 只能引用真实存在的 HTML 文件、`screenId` 与 `data-anchor`。
 4. 最后运行校验脚本；如果报错，回到对应 HTML 或 `spec.json` 修正后再跑。
 
-增量修改也按这个顺序：先改受影响的公共资源和 HTML，再同步更新 `spec.json`，最后校验。
+增量修改也按这个顺序：先改受影响的公共资源和 HTML，再同步更新 `spec.json`，每一轮都保持 `spec.json` 只引用已落地内容，最后校验。
 
 ## 渐进式预览
 为了让右侧原型尽快出现，不要等所有屏幕都写完才第一次写 `spec.json`：
