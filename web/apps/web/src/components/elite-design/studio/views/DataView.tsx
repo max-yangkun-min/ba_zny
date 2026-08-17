@@ -10,7 +10,7 @@ const H = 380
 const NODE_W = 132
 const NODE_H = 46
 
-export function DataView({ spec }: Props) {
+export function DataFlowView({ spec }: Props) {
   const { entities = [], relations = [] } = spec.dataModel ?? {}
   const [algoId, setAlgoId] = useState(spec.algorithms[0]?.id)
   const activeAlgo = spec.algorithms.find((a) => a.id === algoId)
@@ -24,10 +24,10 @@ export function DataView({ spec }: Props) {
     const cy = H / 2
     const rx = W / 2 - NODE_W / 2 - 12
     const ry = H / 2 - NODE_H / 2 - 12
-    entities.forEach((e, i) => {
+    for (const [i, e] of entities.entries()) {
       const ang = (i / Math.max(1, n)) * Math.PI * 2 - Math.PI / 2
       map[e.id] = { x: cx + rx * Math.cos(ang), y: cy + ry * Math.sin(ang) }
-    })
+    }
     return map
   }, [entities])
 
@@ -82,7 +82,7 @@ export function DataView({ spec }: Props) {
         <div className="panel-title">算法</div>
         <div className="algo-tabs">
           {spec.algorithms.map((a) => (
-            <button key={a.id} className={`chip${a.id === algoId ? ' chip-active' : ''}`} onClick={() => setAlgoId(a.id)}>
+            <button type="button" key={a.id} className={`chip${a.id === algoId ? ' chip-active' : ''}`} onClick={() => setAlgoId(a.id)}>
               {a.name}
             </button>
           ))}

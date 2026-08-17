@@ -15,9 +15,9 @@ const TAG = /\{\{\s*([#/]?)\s*([^}]*?)\s*\}\}/g
 function tokenize(src: string): Array<{ t: 'text' | 'tag'; v: string; kind?: string; expr?: string }> {
   const out: Array<{ t: 'text' | 'tag'; v: string; kind?: string; expr?: string }> = []
   let last = 0
-  let m: RegExpExecArray | null
   TAG.lastIndex = 0
-  while ((m = TAG.exec(src))) {
+  let m = TAG.exec(src)
+  while (m) {
     if (m.index > last) out.push({ t: 'text', v: src.slice(last, m.index) })
     const sigil = m[1]
     const inner = m[2]
@@ -32,6 +32,7 @@ function tokenize(src: string): Array<{ t: 'text' | 'tag'; v: string; kind?: str
       out.push({ t: 'tag', v: inner, kind: 'var', expr: inner })
     }
     last = m.index + m[0].length
+    m = TAG.exec(src)
   }
   if (last < src.length) out.push({ t: 'text', v: src.slice(last) })
   return out
@@ -74,11 +75,11 @@ function parse(tokens: ReturnType<typeof tokenize>, start = 0, stop?: string): {
 }
 
 export function lookup(ctx: Ctx, path: string): unknown {
-  if (path === 'this') return ctx['this'] ?? ctx
+  if (path === 'this') return ctx.this ?? ctx
   let cur: unknown = ctx
   for (const key of path.split('.')) {
     if (key === 'this') {
-      cur = (ctx['this'] ?? ctx)
+      cur = (ctx.this ?? ctx)
       continue
     }
     if (cur == null) return undefined

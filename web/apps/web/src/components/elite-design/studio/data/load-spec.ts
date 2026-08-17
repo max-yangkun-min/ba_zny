@@ -118,7 +118,7 @@ export async function loadSpecFromSession(sessionId: string): Promise<ProductSpe
         const r = await apiFetchResponse(`/api/sessions/${sid}/files/${SPEC_DIR}/${s.file}`, {
           expectOk: false,
         }).catch(() => null)
-        if (r && r.ok) s.html = await hydrateHtmlAssets(sid, await r.text(), assetCache)
+        if (r?.ok) s.html = await hydrateHtmlAssets(sid, await r.text(), assetCache)
       }),
     )
     return spec

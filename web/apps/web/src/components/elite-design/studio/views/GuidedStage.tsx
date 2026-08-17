@@ -90,10 +90,10 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
                     {mode === 'module' ? '模块导览' : '故事演示'} · 共 {demo.keyframes.length} 步
                   </div>
                   <div className="curtain-actions">
-                    <button className="curtain-replay" onClick={demo.replay}>↻ 重播</button>
-                    {onNextView && <button className="curtain-ghost" onClick={onNextView}>下一个视角 →</button>}
+                    <button type="button" className="curtain-replay" onClick={demo.replay}>↻ 重播</button>
+                    {onNextView && <button type="button" className="curtain-ghost" onClick={onNextView}>下一个视角 →</button>}
                     {onExport && (
-                      <button className="curtain-ghost" onClick={onExport}>
+                      <button type="button" className="curtain-ghost" onClick={onExport}>
                         <Icon name="download" size={14} /> 导出
                       </button>
                     )}
@@ -148,6 +148,7 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
           <PlayerControls demo={demo} />
           {onToggleBottom && (
             <button
+              type="button"
               className="edge-tab edge-tab-h edge-tab-bottom-open"
               title="收起进度条"
               onClick={onToggleBottom}
@@ -159,14 +160,14 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
       )}
 
       {picked && (
-        <div className="assume-pop" onClick={() => setPicked(null)}>
-          <div className="assume-pop-body" onClick={(e) => e.stopPropagation()}>
+        <div className="assume-pop" onMouseDown={() => setPicked(null)}>
+          <div className="assume-pop-body" onMouseDown={(e) => e.stopPropagation()}>
             <div className="assume-pop-title">这是一条假设</div>
             <p className="assume-pop-text">{picked.statement}</p>
             <p className="assume-pop-hint">
               不满意？在左侧对话里说一声即可，例如「{picked.statement.slice(0, 6)}… 改成 ___」，智能体会重排原型。
             </p>
-            <button className="pbtn" onClick={() => setPicked(null)}>知道了</button>
+            <button type="button" className="pbtn" onClick={() => setPicked(null)}>知道了</button>
           </div>
         </div>
       )}

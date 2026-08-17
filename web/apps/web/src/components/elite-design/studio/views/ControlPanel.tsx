@@ -54,8 +54,8 @@ export function ControlPanel({ spec, appMode, setAppMode, tab, setTab, cfg, setC
       {/* 顶级模式切换 */}
       <div className="ctrl-section">
         <div className="seg seg-full">
-          <button className={appMode === 'demo' ? 'on' : ''} onClick={() => setAppMode('demo')}>演示模式</button>
-          <button className={appMode === 'free' ? 'on' : ''} onClick={() => setAppMode('free')}>自由游览</button>
+          <button type="button" className={appMode === 'demo' ? 'on' : ''} onClick={() => setAppMode('demo')}>演示模式</button>
+          <button type="button" className={appMode === 'free' ? 'on' : ''} onClick={() => setAppMode('free')}>自由游览</button>
         </div>
       </div>
 
@@ -65,7 +65,7 @@ export function ControlPanel({ spec, appMode, setAppMode, tab, setTab, cfg, setC
             <div className="ctrl-label">视角</div>
             <div className="tabs-v">
               {TABS.map((t) => (
-                <button key={t.id} className={`vtab${t.id === tab ? ' vtab-active' : ''}`} onClick={() => setTab(t.id)}>
+                <button type="button" key={t.id} className={`vtab${t.id === tab ? ' vtab-active' : ''}`} onClick={() => setTab(t.id)}>
                   <span className="vtab-label">{t.label}</span>
                   <span className="vtab-hint">{t.hint}</span>
                 </button>
@@ -79,7 +79,7 @@ export function ControlPanel({ spec, appMode, setAppMode, tab, setTab, cfg, setC
               <div className="ctrl-sublabel">播放速度</div>
               <div className="seg seg-full">
                 {(['fast', 'normal', 'slow'] as const).map((s) => (
-                  <button key={s} className={cfg.speed === s ? 'on' : ''} onClick={() => setCfg({ ...cfg, speed: s })}>
+                  <button type="button" key={s} className={cfg.speed === s ? 'on' : ''} onClick={() => setCfg({ ...cfg, speed: s })}>
                     {s === 'fast' ? '快' : s === 'normal' ? '中' : '慢'}
                   </button>
                 ))}
@@ -90,6 +90,7 @@ export function ControlPanel({ spec, appMode, setAppMode, tab, setTab, cfg, setC
                   <div className="seg seg-full">
                     {(['small', 'medium', 'large'] as const).map((s) => (
                       <button
+                        type="button"
                         key={s}
                         className={cfg.subtitleSize === s ? 'on' : ''}
                         onClick={() => setCfg({ ...cfg, subtitleSize: s })}

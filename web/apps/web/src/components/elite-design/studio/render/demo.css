@@ -298,7 +298,6 @@
 .edge-label { fill: var(--soft); font-size: 10px; }
 .arrow-head { fill: var(--line); }
 .edge-on line { stroke: var(--accent2); stroke-width: 2.2; }
-.edge-on .arrow-head, .edge-on + text { }
 .edge-on .edge-label { fill: var(--accent2); }
 .node rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
 .node-name { fill: var(--ink); font-size: 12px; font-weight: 600; }

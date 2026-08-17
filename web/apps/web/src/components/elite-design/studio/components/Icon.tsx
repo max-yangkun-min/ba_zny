@@ -29,7 +29,7 @@ export function Icon({ name, size = 15 }: { name: keyof typeof PATHS; size?: num
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-hidden
+      aria-hidden="true"
       style={{ flexShrink: 0 }}
     >
       {PATHS[name]}

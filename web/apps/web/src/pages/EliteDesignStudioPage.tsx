@@ -13,7 +13,7 @@ import {
   type DemoConfig,
   type Tab,
 } from "@/components/elite-design/studio/views/ControlPanel"
-import { DataView } from "@/components/elite-design/studio/views/DataView"
+import { DataFlowView } from "@/components/elite-design/studio/views/DataView"
 import { FreeStage } from "@/components/elite-design/studio/views/FreeStage"
 import { GuidedStage } from "@/components/elite-design/studio/views/GuidedStage"
 import "@/components/elite-design/studio/render/demo.css"
@@ -292,7 +292,7 @@ export default function EliteDesignStudioPage() {
         ) : appMode === "free" ? (
           <FreeStage spec={spec} />
         ) : tab === "data" ? (
-          <DataView spec={spec} />
+          <DataFlowView spec={spec} />
         ) : (
           <GuidedStage
             spec={spec}

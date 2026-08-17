@@ -16,7 +16,7 @@ export function Chevron({ dir, size = 14 }: { dir: 'left' | 'right' | 'up' | 'do
       strokeWidth="2.4"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-hidden
+      aria-hidden="true"
     >
       <polyline points={points} />
     </svg>

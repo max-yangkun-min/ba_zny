@@ -20,7 +20,10 @@ export function FreeStage({ spec }: { spec: ProductSpec }) {
     setStates(Object.fromEntries(spec.screens.map((s) => [s.id, clone(s.mockState ?? {})])))
     setScreenId(firstScreen)
   }
-  useEffect(reset, [spec]) // 换 spec 时重置
+  useEffect(() => {
+    setStates(Object.fromEntries(spec.screens.map((s) => [s.id, clone(s.mockState ?? {})])))
+    setScreenId(firstScreen)
+  }, [firstScreen, spec.screens]) // 换 spec 时重置
 
   const onAnchorClick = (anchorId: string) => {
     const it = map[screenId]?.[anchorId]
@@ -44,6 +47,7 @@ export function FreeStage({ spec }: { spec: ProductSpec }) {
         <span className="mini-label">自由游览 · 点原型体验，页面：</span>
         {spec.screens.map((s) => (
           <button
+            type="button"
             key={s.id}
             className={`chip${s.id === screenId ? ' chip-active' : ''}`}
             onClick={() => setScreenId(s.id)}
@@ -52,7 +56,7 @@ export function FreeStage({ spec }: { spec: ProductSpec }) {
           </button>
         ))}
         <span className="toolbar-spacer" />
-        <button className="ghost-btn" onClick={reset}>重置数据</button>
+        <button type="button" className="ghost-btn" onClick={reset}>重置数据</button>
       </div>
       <div className="demo-frame">
         {screen ? (

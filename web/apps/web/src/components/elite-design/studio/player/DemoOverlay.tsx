@@ -45,6 +45,9 @@ export function DemoOverlay({
   const isType = mode === 'story' && actionType === 'input' && !!actionValue
   const [typed, setTyped] = useState('') // 逐字输入已敲出的部分
   const calloutRef = useRef<HTMLDivElement>(null)
+  const measureRevisionRef = useRef(revision)
+  const tapRevisionRef = useRef(revision)
+  const typeRevisionRef = useRef(revision)
   const reduced = prefersReducedMotion()
 
   // 在 iframe 的 contentDocument 里测锚点，换算到 frame 坐标（iframe 基本铺满 frame，offset≈0）
@@ -71,8 +74,10 @@ export function DemoOverlay({
       return
     }
     let done = false
+    measureRevisionRef.current = revision
+    const effectRevision = revision
     const run = () => {
-      if (done) return
+      if (done || measureRevisionRef.current !== effectRevision) return
       const r = measure()
       if (r) setRect(r)
       const found: Array<{ a: Assumption; rect: Rect }> = []
@@ -86,8 +91,12 @@ export function DemoOverlay({
     }
     // iframe srcdoc 异步加载，重试若干次直到锚点出现
     const timers = [0, 100, 250, 500, 900].map((d) => window.setTimeout(run, d))
-    return () => timers.forEach((t) => window.clearTimeout(t))
-  }, [measure, rectOf, revision, assumptions])
+    return () => {
+      for (const t of timers) {
+        window.clearTimeout(t)
+      }
+    }
+  }, [measure, rectOf, revision, assumptions, anchorId])
 
   useEffect(() => {
     const onResize = () => setRect(measure())
@@ -101,9 +110,12 @@ export function DemoOverlay({
   // 落位时【真的】点一下原型里的目标元素，触发它自己的交互（弹窗/切 tab/加购物车…），
   // 这样自包含原型在演示里也会有反应，而不只是一个飘过的光标。
   useEffect(() => {
+    tapRevisionRef.current = revision
+    const effectRevision = revision
     setTapped(false)
     if (mode === 'story' && isTap && !reduced) {
       const t = window.setTimeout(() => {
+        if (tapRevisionRef.current !== effectRevision) return
         setTapped(true)
         try {
           const el = stageRef.current?.contentDocument?.querySelector<HTMLElement>(
@@ -122,6 +134,8 @@ export function DemoOverlay({
   // 输入框（<input>/<textarea>/contenteditable），派发 input 事件触发其自身 oninput，
   // 让自包含原型的搜索框/表单在演示里像被人一个字一个字敲进去。
   useEffect(() => {
+    typeRevisionRef.current = revision
+    const effectRevision = revision
     setTyped('')
     if (!isType || !actionValue) return
     const full = actionValue
@@ -153,6 +167,7 @@ export function DemoOverlay({
     let i = 0
     const timers: number[] = []
     const start = window.setTimeout(function tick() {
+      if (typeRevisionRef.current !== effectRevision) return
       i += 1
       const slice = full.slice(0, i)
       setTyped(slice)
@@ -160,7 +175,11 @@ export function DemoOverlay({
       if (i < full.length) timers.push(window.setTimeout(tick, per))
     }, 540) // 与鼠标落位（~520ms）对齐，落定即开敲
     timers.push(start)
-    return () => timers.forEach((t) => window.clearTimeout(t))
+    return () => {
+      for (const t of timers) {
+        window.clearTimeout(t)
+      }
+    }
   }, [revision, isType, actionValue, typeSpeedMs, anchorId, stageRef, reduced])
 
   const pad = 6
@@ -190,7 +209,7 @@ export function DemoOverlay({
     left = Math.max(8, left)
     el.style.top = `${top}px`
     el.style.left = `${left}px`
-  }, [box, mode, revision, text, frameRef])
+  })
 
   return (
     <div className="demo-overlay" aria-hidden>
@@ -214,6 +233,7 @@ export function DemoOverlay({
       {mode === 'module' &&
         markers.map(({ a, rect: r }) => (
           <button
+            type="button"
             key={a.id}
             className={`assume-marker${a.id === activeAssumptionId ? ' assume-marker-active' : ''}`}
             style={{ top: r.top - 8, left: r.left + r.width - 8 }}
@@ -236,7 +256,7 @@ export function DemoOverlay({
           className={`sim-cursor${isTap && !reduced && tapped ? ' sim-cursor-tap' : ''}`}
           style={{ top: cursorY, left: cursorX, transition: reduced ? 'none' : undefined }}
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" className="cursor-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" className="cursor-icon" aria-hidden="true">
             <path d="M4 2l7 18 2.5-7L20 10z" fill="#111" stroke="#fff" strokeWidth="1.4" />
           </svg>
           {isType ? (

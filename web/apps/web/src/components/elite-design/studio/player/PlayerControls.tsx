@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { type DemoController } from './useDemo'
+import type { DemoController } from './useDemo'
 
 export function PlayerControls({ demo }: { demo: DemoController }) {
   const { index, keyframes, playing, stepMs } = demo
@@ -21,18 +21,19 @@ export function PlayerControls({ demo }: { demo: DemoController }) {
 
   return (
     <div className="player">
-      <button className="pbtn pbtn-play" onClick={demo.toggle} title={`${playing ? '暂停' : '播放'}（空格）`}>
+      <button type="button" className="pbtn pbtn-play" onClick={demo.toggle} title={`${playing ? '暂停' : '播放'}（空格）`}>
         {playing ? '⏸' : '▶'}
       </button>
-      <button className="pbtn" onClick={demo.prev} disabled={index === 0} title="上一步（←）">◀</button>
-      <button className="pbtn" onClick={demo.next} disabled={index >= count - 1} title="下一步（→）">▶</button>
+      <button type="button" className="pbtn" onClick={demo.prev} disabled={index === 0} title="上一步（←）">◀</button>
+      <button type="button" className="pbtn" onClick={demo.next} disabled={index >= count - 1} title="下一步（→）">▶</button>
 
-      <div className="timeline" role="group" aria-label="关键帧进度">
+      <fieldset className="timeline" aria-label="关键帧进度">
         <div className="tl-track" />
         <div className="tl-fill" style={{ width: `${fill}%`, transition: `width ${trans}` }} />
         <div className="tl-head" style={{ left: `${fill}%`, transition: `left ${trans}` }} />
         {keyframes.map((kf, i) => (
           <button
+            type="button"
             key={i}
             className={`keynode${i === index ? ' keynode-active' : ''}${i < index ? ' keynode-done' : ''}`}
             style={{ left: `${(i / denom) * 100}%` }}
@@ -42,10 +43,10 @@ export function PlayerControls({ demo }: { demo: DemoController }) {
             <span className="keynode-dot" />
           </button>
         ))}
-      </div>
+      </fieldset>
 
       <span className="player-count">{index + 1} / {count}</span>
-      <button className="pbtn" onClick={demo.restart} title="回到开头">⏮</button>
+      <button type="button" className="pbtn" onClick={demo.restart} title="回到开头">⏮</button>
     </div>
   )
 }

@@ -581,7 +581,6 @@ function ChatPanel({
   const currentUserId = useAuthStore((s) => s.user?.id)
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const activeRightTab = useUiStore((s) => s.activeRightTab)
-  const rightTabActivationId = useUiStore((s) => s.rightTabActivationId)
   const eliteDesignPreviewUris = useUiStore((s) => s.eliteDesignPreviewUris)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   // 点标题旁看板任务号 → 弹出该任务详情浮层（复用 AgentBoardPanel 的外部弹层）。
@@ -776,7 +775,6 @@ function ChatPanel({
     activeRightTab,
     activeEliteDesignPreviewUri,
     navigate,
-    rightTabActivationId,
     setRightPanelOpen,
   ])
   useRightPanelReveal(

@@ -69,7 +69,7 @@ export function PrototypeStage({ screen, state, style, css, stageRef, onAnchorCl
       iframe.removeEventListener('load', attach)
       detach()
     }
-  }, [doc, onKey])
+  }, [onKey])
 
   // 把点击 iframe 内 data-goto（跨页导航）/ data-anchor 委托回宿主（自由模式用）
   useEffect(() => {
@@ -93,7 +93,7 @@ export function PrototypeStage({ screen, state, style, css, stageRef, onAnchorCl
     iframe.addEventListener('load', attach)
     attach()
     return () => iframe.removeEventListener('load', attach)
-  }, [doc, onAnchorClick, onGoto])
+  }, [onAnchorClick, onGoto])
 
   return (
     <iframe

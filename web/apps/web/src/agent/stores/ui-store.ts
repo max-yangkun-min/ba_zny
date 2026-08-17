@@ -114,7 +114,9 @@ export function sanitizeEliteDesignPreviewUri(uri: string): string {
   try {
     const base = isBrowser ? window.location.origin : "http://blade.local"
     const url = new URL(trimmed, base)
-    ELITE_DESIGN_TRANSIENT_PARAMS.forEach((key) => url.searchParams.delete(key))
+    for (const key of ELITE_DESIGN_TRANSIENT_PARAMS) {
+      url.searchParams.delete(key)
+    }
     const query = url.searchParams.toString()
     const path = `${url.pathname}${query ? `?${query}` : ""}${url.hash}`
     return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? url.toString() : path

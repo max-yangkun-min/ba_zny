@@ -97,7 +97,7 @@ export function useDemo(
   const keyframes = useMemo<Keyframe[]>(() => {
     let base: Keyframe[]
     if (mode === 'module') {
-      const sel = moduleIds && moduleIds.length ? new Set(moduleIds) : null
+      const sel = moduleIds?.length ? new Set(moduleIds) : null
       base = spec.moduleTour
         .filter((t) => !sel || sel.has(screenById(spec, t.screenId)?.moduleId ?? ''))
         .map((t) => ({
@@ -110,7 +110,7 @@ export function useDemo(
       // 故事模式：把选中的故事按顺序拼起来连续演示。
       // 每条故事前插入一张独立的"现在开始演示 X"标题卡（单独一步），再接该故事的各步骤，
       // 使开场字幕与第一步的步骤字幕分开、不合并。
-      const sel = storyIds && storyIds.length ? new Set(storyIds) : null
+      const sel = storyIds?.length ? new Set(storyIds) : null
       const stories = spec.userStories.filter((s) => !sel || sel.has(s.id))
       base = stories.flatMap((story) => {
         const first = story.steps[0]
@@ -166,6 +166,12 @@ export function useDemo(
   const [finished, setFinished] = useState(false) // 全部演示完 → 谢幕
   const timer = useRef<number | null>(null)
   const didAuto = useRef(false)
+  const clear = useCallback(() => {
+    if (timer.current != null) {
+      window.clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [])
 
   // 进入/切换视角/故事/模块/案例时回到第 0 步。URL play=1 是一次性自动播放意图；
   // spec 加载后会对齐模块/故事选择，不能把已经触发的自动播放重置成暂停。
@@ -173,7 +179,7 @@ export function useDemo(
     setIndex(0)
     setPlaying(autoPlay && didAuto.current && keyframes.length > 0)
     setFinished(false)
-  }, [mode, storyIds, moduleIds, spec, autoPlay, keyframes.length])
+  }, [autoPlay, keyframes])
 
   // 自动播放（URL play=1 固化）：关键帧就绪后自动开播一次
   useEffect(() => {
@@ -184,13 +190,6 @@ export function useDemo(
       setPlaying(true)
     }
   }, [autoPlay, keyframes.length])
-
-  const clear = () => {
-    if (timer.current != null) {
-      window.clearTimeout(timer.current)
-      timer.current = null
-    }
-  }
 
   // 自动播放：像放视频，逐帧推进；到最后一步停留一会儿后谢幕
   useEffect(() => {
@@ -205,7 +204,7 @@ export function useDemo(
     }
     timer.current = window.setTimeout(() => setIndex((i) => Math.min(i + 1, keyframes.length - 1)), stepMs)
     return clear
-  }, [playing, index, keyframes.length, stepMs])
+  }, [playing, index, keyframes.length, stepMs, clear])
 
   const play = useCallback(() => {
     setFinished(false)
