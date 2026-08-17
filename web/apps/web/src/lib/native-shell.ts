@@ -73,6 +73,7 @@ export function setupNativeShell(): void {
     }
     const since = backgroundedAt
     backgroundedAt = null
+    window.dispatchEvent(new Event("blade:app-active"))
     if (since !== null && Date.now() - since > RELOAD_AFTER_BACKGROUND_MS) {
       window.location.reload()
     }
