@@ -32,7 +32,9 @@ from ._engine_helpers import (
     _title_generation_locked,
     directory_content_fingerprint,
     EngineHelperMixin,
+    extract_message_text,
     generate_conversation_followup,
+    generate_session_title_from_message,
     prepare_builtin_skill_mount,
     prepare_sandbox_skill_mount,
 )
@@ -1014,6 +1016,53 @@ class Engine(
 
     def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:
         return self._pending_session_titles.pop(session_id, None)
+
+    async def generate_early_session_title(
+        self,
+        session_id: str,
+        message: Any,
+        *,
+        trace_context: dict[str, str] | None = None,
+    ) -> str | None:
+        """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。
+
+        整轮结束后的 finalize_pending_session_title 仍会照常判断 needs_title，
+        但那时 session.intent 已经非空，天然不会再重复生成。
+        """
+        session = self.get_session(session_id)
+        if session is None or (session.intent or "").strip():
+            return None
+        user_text = extract_message_text(message)
+        if not user_text:
+            return None
+        history_store = await asyncio.to_thread(
+            self._session_manager.history_store, session_id
+        )
+        if _title_generation_locked(history_store.all_entries()):
+            return None
+        llm_config = LLMRequestConfig(
+            model=self._session_manager.get_session_config(session_id).model
+        )
+        title = await generate_session_title_from_message(
+            self._get_session_llm(session_id, llm_config.model),
+            user_text,
+            llm_config=llm_config,
+            trace_context=trace_context,
+        )
+        if not title:
+            return None
+        if self.get_session(session_id) is None:
+            return None
+        if not self._session_manager.index.set_intent_if_empty(session_id, title):
+            return None
+        history_store.append_annotation(
+            {
+                "kind": "post_chat_followup",
+                "loop_name": "root",
+                "data": {"auto_title_generated": True},
+            }
+        )
+        return title
 
     async def finalize_pending_session_title(
         self,

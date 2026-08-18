@@ -1,6 +1,14 @@
 import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@/agent"
-import { Loader2, MessagesSquare, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
+import {
+  Loader2,
+  MessageCircleMore,
+  MessagesSquare,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+} from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import {
   Popover,
@@ -66,6 +74,11 @@ export function HomeSessionItem({
   const statusMeta = getStatusMeta(session.status)
   const relativeTime = formatRelativeTime(getSessionTimestamp(session))
   const isPinned = Boolean(session.is_pinned)
+  const isRunning = session.status === "running"
+  const isWaitingForInput = session.status === "waiting_for_input"
+  // running/waiting_for_input 已经有图标传达状态了，悬浮提示只需要一句话，
+  // 不用把 label · status · 时间 全部拼起来。
+  const hoverTitle = isWaitingForInput ? "等待输入" : isRunning ? "工作中" : null
 
   async function handleTogglePin(event: ReactMouseEvent) {
     event.stopPropagation()
@@ -126,7 +139,11 @@ export function HomeSessionItem({
           "cursor-pointer text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
       )}
-      title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
+      title={
+        isEditing
+          ? undefined
+          : (hoverTitle ?? `${label} · ${statusMeta.label} · ${relativeTime}`)
+      }
     >
       {isEditing ? (
         <div className="flex min-w-0 flex-col gap-2 pl-5">
@@ -158,6 +175,19 @@ export function HomeSessionItem({
               <Pin
                 size={14}
                 className="shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
+                aria-hidden="true"
+              />
+            ) : isWaitingForInput ? (
+              <MessageCircleMore
+                size={15}
+                strokeWidth={1.7}
+                className="shrink-0 animate-pulse text-[hsl(var(--swf-warning))]"
+                aria-hidden="true"
+              />
+            ) : isRunning ? (
+              <Loader2
+                size={16}
+                className="shrink-0 animate-spin text-[hsl(var(--swf-success))]"
                 aria-hidden="true"
               />
             ) : (

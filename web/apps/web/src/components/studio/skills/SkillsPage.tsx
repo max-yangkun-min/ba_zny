@@ -1,4 +1,10 @@
-import { apiFetch, skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@/agent"
+import {
+  apiFetch,
+  skillDisplayName,
+  type SessionInfo,
+  sessionsApi,
+  useSessionStore,
+} from "@/agent"
 import { SceneBrand } from "@/components/layout/SceneBrand"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
 import { useQuery, useQueryClient } from "@tanstack/react-query"

@@ -657,6 +657,117 @@ async def generate_conversation_followup(
     return result
 
 
+_SESSION_TITLE_TOOL_NAME = "submit_session_title"
+
+
+async def generate_session_title_from_message(
+    llm: LLMClientProtocol,
+    user_text: str,
+    *,
+    llm_config: LLMRequestConfig,
+    trace_context: dict[str, str] | None = None,
+) -> str | None:
+    """只凭用户刚发的这条消息生成一个简短标题，不必等这一轮回复跑完。
+
+    与 generate_conversation_followup 分开：那个函数的 prompt 假定整轮对话
+    已经结束（要求模型总结"刚刚完成的这一轮"），这里只有用户这一条消息，
+    没有助手回复可总结。
+    """
+    text = user_text.strip()
+    if not text:
+        return None
+    tool = {
+        "type": "function",
+        "function": {
+            "name": _SESSION_TITLE_TOOL_NAME,
+            "description": "提交这次会话的简短标题",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "概括用户主要意图的简短会话标题，不超过 10 个词",
+                        "minLength": 1,
+                    }
+                },
+                "required": ["title"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    conversation = [
+        {"role": "user", "content": text},
+        {
+            "role": "user",
+            "content": (
+                "根据上面这条消息，生成一个概括其主要意图的简短会话标题，"
+                f"并调用 {_SESSION_TITLE_TOOL_NAME} 工具提交。不要复述原文，不要加标点收尾。"
+            ),
+        },
+    ]
+
+    trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
+    headers = (
+        build_trace_headers(
+            trace_session_id,
+            chat_run_id,
+            "meta:title",
+            source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
+        )
+        if trace_session_id and chat_run_id
+        else None
+    )
+    from .eval_headers import ROOT_AGENT_ID, merge_eval_headers
+
+    config = llm_config.with_extra_headers(
+        merge_eval_headers(
+            headers,
+            trace_session_id,
+            agent_id=ROOT_AGENT_ID,
+            agent_kind="main",
+            call_role="meta:title",
+        )
+    )
+
+    try:
+        response = await llm.complete(conversation, tools=[tool], config=config)
+    except Exception:
+        logger.warning(
+            "early title generation request failed (session_id=%s, model=%s)",
+            trace_session_id or "unknown",
+            config.model or "unknown",
+            exc_info=True,
+        )
+        return None
+
+    raw_tool_calls = response.get("tool_calls")
+    functions = [
+        tool_call["function"]
+        for tool_call in (raw_tool_calls if isinstance(raw_tool_calls, list) else [])
+        if isinstance(tool_call, dict) and isinstance(tool_call.get("function"), dict)
+    ]
+    arguments: Any = None
+    for function in functions:
+        if function.get("name") == _SESSION_TITLE_TOOL_NAME:
+            arguments = function.get("arguments")
+            break
+    if arguments is None and len(functions) == 1:
+        arguments = functions[0].get("arguments")
+    if arguments is None:
+        arguments = extract_message_text(response.get("content") or "")
+    submitted = parse_tool_arguments(arguments, tool_name=_SESSION_TITLE_TOOL_NAME)
+    if not submitted:
+        return None
+    raw_title = submitted.get("title")
+    if not isinstance(raw_title, str):
+        return None
+    # 按词截断，不按字符数——maxLength 这种字符上限对英文标题不公平：一个
+    # 只有几个单词的合理短语可能因为字符数超限被截断得很难看。中文没有空格
+    # 分词，split() 不会拆开一句连续汉字，交给模型自己遵守"简短"的描述。
+    title = " ".join(raw_title.split()[:10]).strip()
+    return title or None
+
+
 class EngineHelperMixin(CheckpointHelperMixin):
     def get_session_sandbox(self, session_id: str) -> Path:
         return self._session_manager.sandbox_workspace_for_session(session_id)

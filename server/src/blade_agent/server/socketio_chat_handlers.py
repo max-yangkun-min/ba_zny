@@ -85,6 +85,43 @@ def _escape_app_context_for_prompt(serialized: str) -> str:
     return serialized.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+async def _broadcast_session_intent_updated(
+    sio: socketio.AsyncServer,
+    engine: Any,
+    session_id: str,
+    new_intent: str,
+) -> None:
+    intent_payload: dict[str, object] = {
+        "session_id": session_id,
+        "intent": new_intent,
+    }
+    store = get_agent_board_store_optional()
+    if store is not None:
+        project = store.get_by_session(session_id)
+        if project is not None:
+            renamed_project = rename_unnamed_project(store, project, new_intent)
+            if renamed_project is not None:
+                intent_payload.update(
+                    {
+                        "project_id": project.id,
+                        "project_name": renamed_project.name,
+                    }
+                )
+    await sio.emit("session:updated", intent_payload, room=session_id)
+    await sio.emit(
+        "session:updated",
+        intent_payload,
+        room=status_room(session_id),
+    )
+    current = engine.get_session(session_id)
+    if current is not None and current.shared:
+        await sio.emit(
+            "session:updated",
+            intent_payload,
+            room=shared_viewer_room(session_id),
+        )
+
+
 async def _finalize_post_chat_followup(
     sio: socketio.AsyncServer,
     engine: Any,
@@ -95,37 +132,29 @@ async def _finalize_post_chat_followup(
         new_intent = await engine.finalize_pending_session_title(session_id, pending)
         if not isinstance(new_intent, str) or not new_intent.strip():
             return
-        intent_payload: dict[str, object] = {
-            "session_id": session_id,
-            "intent": new_intent,
-        }
-        store = get_agent_board_store_optional()
-        if store is not None:
-            project = store.get_by_session(session_id)
-            if project is not None:
-                renamed_project = rename_unnamed_project(store, project, new_intent)
-                if renamed_project is not None:
-                    intent_payload.update(
-                        {
-                            "project_id": project.id,
-                            "project_name": renamed_project.name,
-                        }
-                    )
-        await sio.emit("session:updated", intent_payload, room=session_id)
-        await sio.emit(
-            "session:updated",
-            intent_payload,
-            room=status_room(session_id),
-        )
-        current = engine.get_session(session_id)
-        if current is not None and current.shared:
-            await sio.emit(
-                "session:updated",
-                intent_payload,
-                room=shared_viewer_room(session_id),
-            )
+        await _broadcast_session_intent_updated(sio, engine, session_id, new_intent)
     except Exception:
         log.exception("session follow-up generation failed for session %s", session_id)
+
+
+async def _finalize_early_session_title(
+    sio: socketio.AsyncServer,
+    engine: Any,
+    session_id: str,
+    message: Any,
+    *,
+    trace_context: dict[str, str] | None = None,
+) -> None:
+    """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。"""
+    try:
+        new_intent = await engine.generate_early_session_title(
+            session_id, message, trace_context=trace_context
+        )
+        if not isinstance(new_intent, str) or not new_intent.strip():
+            return
+        await _broadcast_session_intent_updated(sio, engine, session_id, new_intent)
+    except Exception:
+        log.exception("early title generation failed for session %s", session_id)
 
 
 def _track_pending_chat_send(session_id: str) -> asyncio.Task[Any] | None:
@@ -579,6 +608,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             pending_memory: dict[str, Any] | None = None
             nonlocal message
             display_message = message
+            if not has_resume_payload:
+                asyncio.create_task(
+                    _finalize_early_session_title(sio, engine, session_id, display_message),
+                    name=f"early-title:{session_id}",
+                )
             whatif_tx = None
             run_prestep_timing: dict[str, float] = {}
             run_started = time.monotonic()
