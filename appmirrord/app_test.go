@@ -417,6 +417,61 @@ func TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T)
 	t.Fatal("launcher 退出后，它 fork 出来的子进程应该被一并杀掉，但标记文件一直在更新")
 }
 
+// TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace 上一个测试的另一半
+// 场景（Codex review 指出）：启动器不是在宽限期内就退出，而是扛过宽限期（被
+// 判定为启动成功、current 落地）之后才 fork 出真正的 GUI 子进程再退出——这时
+// 走的是"目标自然退出"的清理路径（不是宽限期内失败那条），早期实现这条路径
+// 只清 current、关 Xvnc/websockify，完全没杀进程组，子进程会一直留在这块虚拟
+// 屏幕上跑，但已经查不到、杀不掉。验证启动器扛过宽限期之后才退出时，它 fork
+// 出来的子进程也会被一并杀掉。
+func TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "launcher.sh")
+	markerFile := filepath.Join(root, "child.marker")
+	// launcher 先 fork 一个长期存活的子进程，然后自己等到超过 launchGrace（测试
+	// 环境里是 50ms）才退出，确保先被判定为启动成功、current 落地，之后才触发
+	// 自然退出的清理路径。子进程同样要显式重定向 stdin/stdout/stderr，理由见
+	// TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace 顶部注释。
+	writeExecutable(t, app, "#!/bin/sh\n"+
+		"(while true; do date +%s > '"+markerFile+"'; sleep 0.05; done) </dev/null >/dev/null 2>&1 &\n"+
+		"sleep 0.2\n"+
+		"exit 0\n")
+
+	tg, err := launchTarget(app, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("launcher 扛过宽限期，launchTarget 应该成功: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		targetMu.Lock()
+		stillCurrent := current == tg
+		targetMu.Unlock()
+		if !stillCurrent {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 等子进程真正被杀掉：标记文件应该在合理时间内停止更新。
+	deadline = time.Now().Add(2 * time.Second)
+	var lastMtime time.Time
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		info, statErr := os.Stat(markerFile)
+		if statErr == nil {
+			if !info.ModTime().Equal(lastMtime) {
+				lastMtime = info.ModTime()
+				stableSince = time.Now()
+			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
+				return // 标记文件已经停止更新超过 300ms，子进程确实被杀掉了
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("launcher 扛过宽限期后才 fork 子进程再退出，子进程应该被一并杀掉，但标记文件一直在更新")
+}
+
 func TestProcessAlive(t *testing.T) {
 	if processAlive(0) {
 		t.Fatal("pid 0 不应该判定为存活")

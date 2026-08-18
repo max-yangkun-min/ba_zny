@@ -265,6 +265,17 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		// 整个沙盒容器被销毁。teardownTargetIfCurrent 内部只在这次退出的目标
 		// 确实还是 current（没有被新一次 launch 顶替）时才动手，避免误杀一个
 		// 刚顶上来、正共用这块显示器的新目标。
+		//
+		// 杀进程组这一步不能省（Codex review 指出）：上面 launchGrace 那段注释
+		// 已经写明"不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出"，早期
+		// 实现只在启动器宽限期内就退出（判定为失败）那条分支杀了整个进程组，
+		// 这里——启动器扛过宽限期（判定为成功）之后才 fork 子进程再退出——完全
+		// 没杀，子进程会继续留在这块虚拟屏幕上跑，但 current 已经被清空，
+		// status/shutdown 都够不着它，每次重新 launch 都可能再堆一个这样的孤儿。
+		// 跟 shutdownTarget、launchTarget 早退分支同样的手法：直接用 t.pid 当
+		// pgid（Setpgid: true 建组时保证的等式），不查 Getpgid；即使这个进程组
+		// 早已经被 shutdownTarget 杀过一次，再杀一次只是拿到 ESRCH，无副作用。
+		_ = syscall.Kill(-t.pid, syscall.SIGKILL)
 		teardownTargetIfCurrent(t)
 	}()
 
