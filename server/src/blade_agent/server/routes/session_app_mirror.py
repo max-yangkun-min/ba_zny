@@ -1,0 +1,190 @@
+"""沙盒通用应用镜像的后端代理（appmirrord 接入 WP3）。
+
+把前端「电脑镜像」查看器 ↔ 沙盒内 appmirrord(:9224) 桥起来，全程复用会话鉴权。
+寻址方式照抄 session_browser.py：appmirrord 的 9224 由 docker 映射到一个宿主端口，
+provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <proxy_host>:<host_port>。
+
+**只代理 GET /health 与 GET /stream 两个公开端点**——appmirrord 的 /internal/*
+（launch/status）只服务同容器内的 computer CLI，不整体透传给任何调用方，
+边界见 docs/specs/260721-generic-gui-app-mirror/design.md 第 3-4 节与
+design-wp2-wp3.md 第 3.3 节。appmirrord 无条件注入（不像 browserd 有
+sandbox_browser_mirror_enabled 总开关），本模块因此没有"功能关闭返回 404"
+这一层——判定完全落在"appmirrord 端口有没有发布/就绪"。
+
+/health 响应额外附加一个 running 字段（内部查一次 /internal/status 取出
+这一个布尔值，不透传 exec/args/display 等其余内容）——供前端判断要不要展示
+「电脑镜像」标签页。之所以要在后端补这一层，是因为 agent 触发 computer launch
+的方式不止"直接在 bash 里敲命令"这一种：Solution 的工具函数也可能内部
+subprocess 调用它，前端从 bash 命令文本里正则匹配不到这种间接调用，且这个
+探测器是通用平台代码，不能为了识别某个具体 Solution 的工具函数名而写专属
+分支。用运行时状态取代"猜 agent 怎么调用的"，才不依赖任何具体调用路径。
+
+路由：
+
+    GET  /api/sessions/{sid}/app-mirror/health
+    WS   /api/sessions/{sid}/app-mirror/stream
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from urllib.parse import parse_qsl, urlencode
+
+import httpx
+import websockets
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+
+from blade_agent.host.sandbox._docker_appmirrord import (
+    read_appmirrord_host_port,
+    read_appmirrord_token,
+)
+from blade_agent.server.auth_setup import authenticate_request
+from blade_agent.server.deps import (
+    get_current_user_id,
+    get_engine,
+    get_session_runtime_index,
+)
+from blade_agent.server.routes._session_ws_proxy import (
+    pump_bidirectional,
+    safe_close_websocket,
+)
+from blade_agent.server.routes.sessions_helpers import _get_owned_session
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["session-app-mirror"])
+
+_TIMEOUT = httpx.Timeout(10.0)
+
+#: appmirrord 宿主端口的可达地址，约定与 _PROXY_HOST（browserd）一致，见其头注释
+#: 的部署拓扑说明；bridge 部署时用该环境变量改指宿主。
+_PROXY_HOST = os.environ.get("BLADE_APPMIRRORD_PROXY_HOST", "127.0.0.1")
+
+
+def _is_daemon_session(session_id: str) -> bool:
+    """会话是否走 daemon 运行时（无 Docker 沙盒/appmirrord）。判定逻辑复用
+    session_browser.py 同名函数的理由：runtime index 未初始化（嵌入/测试场景）
+    或查不到时按非 daemon 处理，不阻断。"""
+    try:
+        binding = get_session_runtime_index().get(session_id)
+    except Exception:
+        return False
+    return binding is not None and getattr(binding, "runtime_type", "") == "daemon"
+
+
+def _strip_extra_params(raw_query: str) -> str:
+    """appmirrord 的 /stream 不认识 session 维度参数（跟 browserd 不同，appmirrord
+    没有标签页/会话分组概念，见 design.md 第 8 节），丢弃客户端可能带的这类参数，
+    只透传其余查询参数（目前没有已知用途，留出扩展位）。"""
+    kept = [(k, v) for k, v in parse_qsl(raw_query) if k != "session"]
+    return urlencode(kept)
+
+
+def _appmirrord_base(
+    engine, session_id: str, user_id: str
+) -> tuple[str, dict[str, str]]:
+    """校验会话归属，返回该会话 appmirrord 的 (基址, 鉴权头)。失败抛 HTTPException。
+
+    没有 browser_mirror_enabled 那种总开关判断——appmirrord 无条件注入，
+    "功能关闭"这个状态本身不存在（需求 2.1）。
+    """
+    if _is_daemon_session(session_id):
+        raise HTTPException(404, "通用应用镜像不适用于 daemon 运行时会话")
+    _get_owned_session(engine, session_id, user_id)
+    host_port = read_appmirrord_host_port(session_id, user_id)
+    if host_port is None:
+        raise HTTPException(
+            503, "通用应用镜像尚未就绪（沙盒未创建或 appmirrord 未启动）"
+        )
+    token = read_appmirrord_token(session_id, user_id)
+    headers = {"X-Appmirrord-Token": token} if token else {}
+    return f"http://{_PROXY_HOST}:{host_port}", headers
+
+
+async def _passthrough(
+    method: str, url: str, request: Request | None, headers: dict[str, str]
+) -> Response:
+    body = await request.body() if request is not None else None
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.request(method, url, content=body, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"appmirrord 不可达: {exc}") from exc
+    media = resp.headers.get("content-type", "application/json")
+    return Response(
+        content=resp.content, status_code=resp.status_code, media_type=media
+    )
+
+
+async def _appmirrord_target_running(base: str, headers: dict[str, str]) -> bool:
+    """查一次 /internal/status，只取出 running 这一个布尔值——不透传
+    exec/args/display 等其余字段，保持 /internal/* 仍然"不整体暴露给外部调用方"
+    这条边界。查询失败（超时、appmirrord 恰好在自愈重启中）时按"没有运行"处理，
+    不阻塞 /health 本身返回。"""
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.get(f"{base}/internal/status", headers=headers)
+    except httpx.HTTPError:
+        return False
+    if resp.status_code != 200:
+        return False
+    try:
+        return bool(resp.json().get("data", {}).get("running", False))
+    except (ValueError, AttributeError):
+        return False
+
+
+@router.get("/api/sessions/{session_id}/app-mirror/health")
+async def app_mirror_health(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+) -> Response:
+    base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+    health_resp = await _passthrough("GET", f"{base}/health", None, headers)
+    if health_resp.status_code != 200:
+        return health_resp
+    running = await _appmirrord_target_running(base, headers)
+    try:
+        payload = json.loads(health_resp.body)
+    except (ValueError, TypeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = {}
+    data["running"] = running
+    payload["data"] = data
+    return Response(
+        content=json.dumps(payload).encode("utf-8"),
+        status_code=200,
+        media_type="application/json",
+    )
+
+
+@router.websocket("/api/sessions/{session_id}/app-mirror/stream")
+async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
+    engine = get_engine()
+    try:
+        auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
+        base, headers = _appmirrord_base(engine, session_id, auth.user_id)
+    except HTTPException as exc:
+        await websocket.close(code=1008, reason=str(exc.detail))
+        return
+    query = _strip_extra_params(websocket.url.query or "")
+    ws_url = (
+        base.replace("http://", "ws://") + "/stream" + (f"?{query}" if query else "")
+    )
+
+    await websocket.accept()
+    try:
+        async with websockets.connect(
+            ws_url, max_size=None, open_timeout=10, additional_headers=headers
+        ) as upstream:
+            await pump_bidirectional(websocket, upstream)
+    except (OSError, websockets.WebSocketException) as exc:
+        logger.warning(
+            "app-mirror stream 连接 appmirrord 失败 session=%s: %s", session_id, exc
+        )
+        await safe_close_websocket(websocket, 1011, "appmirrord 连接失败")

@@ -18,6 +18,7 @@
     "@dagrejs/dagre": "^3.0.0",
     "@jvmr/pptx-to-html": "^1.0.1",
     "@monaco-editor/react": "^4.7.0",
+    "@novnc/novnc": "^1.7.0",
     "@radix-ui/react-alert-dialog": "^1.1.14",
     "@radix-ui/react-collapsible": "^1.1.0",
     "@radix-ui/react-slot": "^1.1.0",

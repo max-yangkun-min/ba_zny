@@ -1,0 +1,58 @@
+"""WebSocket 双向字节转发的通用小工具，供各 session_* 代理路由共用。
+
+原本各在 session_browser.py 里私有实现；session_app_mirror.py 需要完全相同的
+转发逻辑（纯字节管道，不解析协议），抽成共享模块而不是互相 import 对方的
+下划线私有函数（那样等于把内部实现细节当成模块间契约）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import websockets
+from fastapi import WebSocket, WebSocketDisconnect
+
+
+async def pump_bidirectional(client: WebSocket, upstream) -> None:
+    """双向纯字节转发：任一端关闭即结束。"""
+
+    async def client_to_upstream() -> None:
+        try:
+            while True:
+                msg = await client.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                if (data := msg.get("bytes")) is not None:
+                    await upstream.send(data)
+                elif (text := msg.get("text")) is not None:
+                    await upstream.send(text)
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+    async def upstream_to_client() -> None:
+        try:
+            async for message in upstream:
+                if isinstance(message, bytes):
+                    await client.send_bytes(message)
+                else:
+                    await client.send_text(message)
+        except websockets.WebSocketException:
+            return
+
+    done, pending = await asyncio.wait(
+        {
+            asyncio.create_task(client_to_upstream()),
+            asyncio.create_task(upstream_to_client()),
+        },
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    del done
+    for task in pending:
+        task.cancel()
+
+
+async def safe_close_websocket(websocket: WebSocket, code: int, reason: str) -> None:
+    try:
+        await websocket.close(code=code, reason=reason)
+    except RuntimeError:
+        pass

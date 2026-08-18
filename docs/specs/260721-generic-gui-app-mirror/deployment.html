@@ -1,0 +1,112 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>部署配置总览 — appmirrord / computer CLI / GUI 软件接入</title><style>:root{--ink:#18212f;--muted:#637083;--line:#dce3ec;--bg:#f5f7fa;--card:#fff;--blue:#2563eb;--red:#b42318;--green:#067647}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:44px 24px 72px}.hero{padding:34px 38px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#14213d,#2563eb)}h1{margin:0 0 10px;font-size:29px;line-height:1.3}.hero p{margin:0;opacity:.86;font-size:16px}section{margin-top:24px;padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:0 2px 7px #22304d08}h2{margin:0 0 14px;font-size:21px}h3{margin:18px 0 8px;font-size:16px}p{margin:10px 0}ul,ol{padding-left:22px}li+li{margin-top:4px}table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}th,td{padding:10px 12px;vertical-align:top;text-align:left;border:1px solid var(--line)}th{background:#f0f5ff}code{padding:1px 5px;border-radius:4px;background:#eef2f7;font:12px ui-monospace,monospace;word-break:break-word}pre{margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:#eef2f7;overflow-x:auto;font:13px/1.6 ui-monospace,monospace;color:var(--ink)}pre code{padding:0;background:none}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.tile{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}.tile strong{display:block;margin-bottom:5px;color:var(--blue)}.note{padding:14px 16px;border-left:4px solid var(--blue);border-radius:7px;background:#eff6ff}.warning{border-color:#e5a321;background:#fff8e8}.danger{border-color:#e05b52;background:#fff3f2}.done{border-color:#12b76a;background:#f0fdf4}.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}.tag.ok{background:#dcfce7;color:var(--green)}.tag.todo{background:#fef0c7;color:#93540b}.tag.danger{background:#fee4e2;color:var(--red)}.tag.gone{background:#eef2f7;color:var(--muted);text-decoration:line-through}footer{margin-top:22px;text-align:center;color:var(--muted);font-size:13px}details{margin:14px 0;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;background:#fbfcfe}summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:14px;list-style:revert}details[open] summary{margin-bottom:12px}@media(max-width:640px){main{padding:24px 12px 48px}.hero,section{padding:22px 18px}h1{font-size:24px}table{font-size:13px}th,td{padding:8px}}.pipe-figure{margin:22px 0 6px}.pipe-figure svg{width:100%;height:auto;display:block;overflow:visible}.arch-box-title{font-size:15px;font-weight:700;letter-spacing:-.01em}.arch-box-sub{font-size:11.5px;color:var(--muted);margin:2px 0 10px}.arch-item{font-size:12.5px;color:#334155;line-height:1.5;padding:6px 0;border-top:1px solid var(--line)}.arch-item:first-of-type{border-top:0;padding-top:0}.arch-item code{font-size:.95em}</style></head><body><main>
+
+<header class="hero"><h1>部署配置总览<br><span style="font-size:17px;font-weight:400;opacity:.9">appmirrord / computer CLI / GUI 软件接入 · 2026-08-17</span></h1><p>回答一个问题：要在一次部署里让某个 GUI 软件（示例：AFSIM Warlock）能被 agent 镜像操作，需要配置什么、配在哪、由谁负责。<code>appmirrord</code>/<code>computer</code> CLI 本身的接口/环境变量已经在 <code>appmirrord/README.md</code> 里写全了，这份文档不重复，只补两块那份文档没覆盖、但同样要配置对才能跑起来的东西——<strong>GPU 直通</strong>和<strong>通用应用挂载</strong>，再加一张"整条链路配置项都在哪"的速查表。</p></header>
+
+<section><h2>0. 边界声明</h2><p>跟 <code>requirements-wp2-wp3.md</code> 需求 6 的立场一致：本文档描述的是<strong>框架层</strong>配置——不论挂的是 AFSIM、Office 还是任何别的软件，机制都一样。文档里出现的 AFSIM 路径/命令纯粹是"举一个真实验证过的例子"，不代表 AFSIM 已经作为产品能力接入；具体某个软件自己的运行依赖问题（第 4 节会讲到）也不属于 blade-agent 要解决的范围。</p></section>
+
+<section><h2>1. 整条链路一览</h2>
+<figure class="pipe-figure">
+<svg viewBox="0 0 1100 430" role="img" aria-labelledby="pipe-title" aria-describedby="pipe-desc">
+<title id="pipe-title">部署配置链路图</title>
+<desc id="pipe-desc">沙盒创建时无条件注入二进制、按需直通 GPU、按配置挂载应用目录；会话运行时 agent 调用 computer launch，appmirrord 懒启动虚拟屏幕并拉起目标进程，后端代理画面到前端电脑镜像面板。</desc>
+<defs>
+<marker id="pipe-arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--blue)"></path></marker>
+</defs>
+
+<rect x="20" y="20" width="1060" height="180" rx="14" fill="rgba(37,99,235,.05)" stroke="var(--blue)" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="34" width="1020" height="156">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--blue)">沙盒创建时（无条件执行，不需要任何开关）</div>
+<div class="arch-box-sub">三件事并行发生，互不依赖</div>
+<div class="grid" style="margin-top:6px">
+<div class="tile" style="padding:10px 12px"><strong style="font-size:12.5px">① 注入二进制</strong><span style="font-size:12px">appmirrord + computer 无条件 put_archive 进容器 <code>/usr/local/bin</code> — 见第 2 节</span></div>
+<div class="tile" style="padding:10px 12px"><strong style="font-size:12.5px">② GPU render node 直通</strong><span style="font-size:12px">探测到 <code>/dev/dri/renderD*</code> 就用，探测不到静默跳过 — 见第 3 节</span></div>
+<div class="tile" style="padding:10px 12px"><strong style="font-size:12.5px">③ 通用应用挂载</strong><span style="font-size:12px"><code>extra_app_mounts</code>，默认空，部署方按需配置 — 见第 4 节</span></div>
+</div>
+</div>
+</foreignObject>
+
+<line x1="550" y1="200" x2="550" y2="240" stroke="var(--blue)" stroke-width="2" marker-end="url(#pipe-arrow-blue)"></line>
+<text x="565" y="224" font-size="12" fill="var(--muted)">容器就绪后进入会话运行时</text>
+
+<rect x="20" y="240" width="1060" height="170" rx="14" fill="rgba(6,118,71,.06)" stroke="var(--green)" stroke-opacity=".5"></rect>
+<foreignObject x="40" y="254" width="1020" height="146">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--green)">会话运行时</div>
+<div class="arch-box-sub">agent 在沙盒 bash 里发出的一条命令，串起整条链路</div>
+<div class="arch-item"><code>agent</code> 执行 <code>computer launch --exec &lt;挂载进来的可执行文件路径&gt;</code></div>
+<div class="arch-item">→ <code>appmirrord</code> 懒启动虚拟屏幕（吃到 GPU 就硬件渲染，没吃到就软件光栅化）+ 幂等拉起目标进程</div>
+<div class="arch-item">→ 后端 <code>session_app_mirror.py</code> 把画面代理到前端「电脑镜像」面板</div>
+</div>
+</foreignObject>
+</svg>
+</figure>
+</section>
+
+<section><h2>2. appmirrord / computer CLI 本身</h2>
+<p><strong>完整环境变量表、REST 接口、安全边界见 <code>appmirrord/README.md</code></strong>，这里只说"在哪构建、在哪注入"：</p>
+<ul>
+<li>源码：<code>appmirrord/</code>（Go module）。<code>make build-all</code> 产出 <code>appmirrord/dist/blade-appmirrord</code> 与 <code>appmirrord/dist/computer</code>，跟 <code>cli/dist/blade</code>、<code>browserd/dist/blade-browserd</code> 同一套机制——产物随后端一起分发，沙盒创建时由后端 <code>put_archive</code> 注入容器 <code>/usr/local/bin/</code>。</li>
+<li>注入代码：<code>host/src/blade_agent/host/sandbox/_docker_appmirrord.py</code>（<code>DockerAppmirrordMixin</code>），在 <code>docker_container_create.py</code> 的容器创建流程里紧跟 <code>_ensure_browserd</code> 之后无条件调用，<strong>不受任何配置开关控制</strong>——升级到带这个能力的版本就直接生效。</li>
+<li>自愈：持久容器复用时会做一次存活探测（<code>_ensure_appmirrord_alive</code>，TTL 60 秒），掉线就重新注入+启动，不需要人工介入；二进制本身如果过期需要重建，重建失败时会退回已有的旧二进制，不会让 appmirrord 从沙盒里彻底消失（<code>_docker_helpers.py</code> 的 <code>default_appmirrord_binary_path</code>）。</li>
+</ul>
+</section>
+
+<section><h2>3. GPU 直通<span class="tag ok" style="margin-left:8px">自动，无需配置</span></h2>
+<p>appmirrord 跑 GUI 软件时如果只能软件光栅化（llvmpipe），CPU 占用比硬件渲染高一个数量级（实测同一场景 170~210% vs 10%），复杂场景会真的卡到跟不上实时。</p>
+<div class="grid">
+<div class="tile"><strong>代码位置</strong><code>host/src/blade_agent/host/sandbox/_docker_helpers.py</code> 的 <code>detect_dri_render_node()</code>，接入点在 <code>docker_container_create.py</code>（<code>_create_container</code> 里，紧跟端口发布之后）。</div>
+<div class="tile"><strong>行为</strong>探测宿主机 <code>/dev/dri/renderD*</code>，找到就以 <code>&lt;node&gt;:&lt;node&gt;:rwm</code> 的方式作为 Docker <code>devices</code> 直通进容器；探测不到（宿主机没 GPU）就静默跳过，不阻断沙盒创建。</div>
+<div class="tile"><strong>范围</strong>只直通 <strong>render node</strong>，不直通 <code>card</code> 控制节点——render node 只能提交渲染任务，拿不到显示模式设置这类更宽的控制能力，多个沙盒容器共享同一块物理 GPU 时暴露面更小。</div>
+<div class="tile"><strong>适用范围</strong>只对 <code>default</code> 类型沙盒生效（GPU 只有配合 appmirrord 做 GUI 渲染才用得上，跟 browserd/appmirrord 现有的 default-only 限定一致）。</div>
+</div>
+<div class="note" style="margin-top:14px"><strong>沙盒容器本身没有配置项</strong>——宿主机有 GPU 就用，没有就退化成软件光栅化，两种情况都能跑，只是后者更吃 CPU。想确认某次部署有没有吃到 GPU：宿主机 <code>ls /dev/dri/</code> 看有没有 <code>renderD*</code>，容器里 <code>ls /dev/dri/</code> 看是不是同一个设备号出现了。</div>
+<div class="note warning" style="margin-top:14px"><strong><code>blade-agent</code> 自身容器化部署时的额外前提，跟第 4 节 <code>extra_app_mounts</code> 同一类坑：</strong><code>detect_dri_render_node()</code> 是在 <strong><code>blade-agent</code> 自己的容器进程里</strong>探测 <code>/dev/dri</code> 的，不是探测宿主机。<code>blade-agent</code> 容器化部署时如果自己没挂 <code>/dev/dri</code>，即使宿主机真的有 GPU，探测也会得出"没有"的错误结论，进而给沙盒容器的 GPU 直通静默失效——不报错，只是退化成软件光栅化，容易被误判成"这台机器没 GPU"。落地方式：该服务的 <code>devices:</code> 清单加一条 <code>/dev/dri:/dev/dri</code>，跟 <code>volumes:</code> 一样，是 <code>blade-agent</code> 自己容器的配置项，不是沙盒容器的。</div>
+</section>
+
+<section><h2>4. 通用应用挂载（<code>extra_app_mounts</code>）<span class="tag todo" style="margin-left:8px">唯一手动配置点</span></h2>
+<p>这是<strong>唯一</strong>需要部署方手动配置的部分：把某个大体积/受许可限制、不方便打进公共沙盒镜像的 GUI 软件目录，只读挂进沙盒容器。</p>
+<p>配置方式：环境变量 <code>BLADE_APPMIRRORD_EXTRA_APP_MOUNT</code>，设在跑 <code>blade-agent</code> 后端（server 进程）的环境里。格式：</p>
+<pre><code>BLADE_APPMIRRORD_EXTRA_APP_MOUNT=&lt;宿主机路径1&gt;:&lt;容器内路径1&gt;,&lt;宿主机路径2&gt;:&lt;容器内路径2&gt;,...</code></pre>
+<p>多组挂载用逗号分隔，每组内部用冒号分隔宿主机路径和容器内路径。改这个变量需要<strong>重启后端进程</strong>才生效（读取时机见下）。</p>
+<ul>
+<li>读取代码：<code>host/src/blade_agent/host/_engine_runtime.py</code> 的 <code>_dev_extra_app_mounts()</code>，解析后作为 <code>extra_app_mounts</code> 参数传给 <code>DockerSandboxProvider</code>（<code>docker.py</code>）。</li>
+<li>落地代码：<code>docker_container_create.py</code> 的 <code>_create_container</code>，组装 Docker <code>volumes</code> 时把每一项按<strong>只读</strong>（<code>ro</code>）方式加进去；路径存在性校验复用 <code>safe_resolve_dir</code>（<code>docker_runtime.py</code>），拒绝符号链接挂载点、不存在的路径，任何一项非法就整体拒绝创建容器（不会出现"部分挂载成功"的容器）。</li>
+<li>不提供或为空时行为与现状完全一致，不产生任何新挂载——这是刻意的最小实现：<strong>这个机制本身不做"谁能挂什么"的授权/配置系统</strong>，谁能配这个环境变量、配了指向哪，是部署方自己的运维权限范围，不在 blade-agent 里做二次管控。</li>
+<li><strong>容器内路径约定</strong>：<code>computer launch --exec &lt;path&gt;</code> 要求 <code>path</code> 落在 appmirrord 的 <code>APPMIRRORD_APP_ROOT</code>（默认 <code>/opt/apps</code>）内（见 <code>appmirrord/README.md</code> 安全边界一节），所以挂载的容器内路径通常应该是 <code>/opt/apps/&lt;软件名&gt;</code> 这种形式，否则挂进去了也没法用 <code>computer launch</code> 启动。</li>
+</ul>
+<p style="font-size:12.5px;color:var(--muted)">例（AFSIM 作为示例场景，不代表已产品化接入）：</p>
+<pre><code>BLADE_APPMIRRORD_EXTRA_APP_MOUNT=/srv/afsim/runtime:/opt/apps/afsim,/srv/afsim/compat-libs:/opt/apps/afsim-compat-libs</code></pre>
+
+<div class="note warning"><strong>容器化部署（<code>blade-agent</code> 自己也跑在容器里）额外前提：软件目录必须<em>同时</em>以「宿主机路径 = 容器内路径」的方式挂进 <code>blade-agent</code> 自己的容器。</strong>这条不是风格选择，是功能性要求，漏了会直接报 <code>SandboxCreateError</code>（拒绝建沙盒）。原因：<code>blade-agent</code> 容器化部署（如 box）走 <code>network_mode: host</code> + 挂载 <code>/var/run/docker.sock</code> 操作宿主机 dockerd 创建沙盒容器（docker-outside-of-docker）；<code>extra_app_mounts</code> 的落地代码（<code>docker_container_create.py</code> 163-172 行）只在 <code>blade-agent</code> 自己的进程视角做一次 <code>safe_resolve_dir</code> 存在性校验，没有像 <code>workspace</code>/<code>skills_root</code> 那样走"容器内路径→宿主机路径"翻译（<code>_remap_to_host</code>）——它假设配的路径在 <code>blade-agent</code> 自己容器里也能直接看到。落地步骤（以 <code>blade-service-deployer</code> 的 <code>agent/blade-agent/docker-compose.yaml.template</code> 为例，字段名/路径按各自部署实际调整）：
+<ol>
+<li>该服务 <code>volumes:</code> 清单里，仿照已有的 <code>/opt/box/files:/opt/box/files:rshared</code> 一条（宿主机路径与容器内路径写成完全相同），加一条把软件目录挂进 <code>blade-agent</code> 自己的容器，例如 <code>/srv/afsim/runtime:/srv/afsim/runtime:ro</code>。</li>
+<li>该服务 <code>environment:</code> 清单里，仿照 <code>SANDBOX_PIP_INDEX_URL=${SANDBOX_PIP_INDEX_URL:-}</code> 的写法（用 <code>:-</code> 给空默认值，不是每次部署都必填）加一行 <code>BLADE_APPMIRRORD_EXTRA_APP_MOUNT=${BLADE_APPMIRRORD_EXTRA_APP_MOUNT:-}</code>。</li>
+<li>部署根目录的 <code>.env</code>（<code>deploy.sh</code> 用 <code>set -a; . ./.env</code> 读入、供 compose <code>${...}</code> 插值）里填实际值：<code>BLADE_APPMIRRORD_EXTRA_APP_MOUNT=/srv/afsim/runtime:/opt/apps/afsim</code>——注意冒号左边必须和第 1 步挂给 <code>blade-agent</code> 自己看的路径<strong>完全一致</strong>，冒号右边才是真正给沙盒容器用的路径，跟 <code>blade-agent</code> 自己容器内部路径无关。</li>
+</ol>
+改完重新执行该部署机制的渲染/发布流程（幂等，会重新渲染并重启对应服务）才生效。
+<p style="margin:12px 0 0;font-size:12.5px;color:var(--muted)">正式发布后的部署改这份进 git 的 compose 模板即可，跟其它服务变量一样随发版流程走。<strong>临时验证未发布/未提交的改动</strong>（比如某台机器上正在测试 darter 源码分支）不要动这份模板，用 <code>docker-compose.override.yaml</code>——放在同一 <code>project_dir</code> 下（如 <code>agent/blade-agent/docker-compose.override.yaml</code>），docker compose 会自动叠加它，改完 <code>docker compose up -d</code> 生效，不影响这份进 git 的模板；validate 完直接删掉这个文件即可清理，不留痕迹。</p>
+</div>
+</section>
+
+<section><h2>5. 软件自己的运行依赖<span class="tag danger" style="margin-left:8px">不是 blade-agent 的配置项</span></h2>
+<p><code>extra_app_mounts</code> 只负责"把目录挂进去"，<strong>挂进去的软件能不能正常运行（动态库版本、运行时环境）是这份软件自己的部署问题</strong>，不是 blade-agent 的配置面：</p>
+<ul>
+<li>如果软件自带的启动脚本已经处理好了依赖（比如设置好 <code>LD_LIBRARY_PATH</code>），挂载后直接能用。</li>
+<li>如果软件在目标沙盒镜像的系统库版本下有缺失/冲突（常见于用较旧发行版编译、又要跑在较新沙盒镜像里的软件），需要部署方自己解决——常见做法是把软件自带的兼容库目录也一起挂进来（多加一条 <code>extra_app_mounts</code>），再让软件自己的启动脚本/wrapper 引用它；或者在沙盒容器启动早期用 <code>ldconfig</code> 注册这个兼容库目录。这部分处理逻辑应该留在这份软件自己的部署资料里（比如该软件的启动脚本、或者调用它的 Solution 自己的 <code>init/run.sh</code>），<strong>不要写进 <code>appmirrord</code>/<code>docker_container_create.py</code> 这些通用代码</strong>——写进去就等于给这一个软件的问题开了专属分支，违反这层框架代码"不为任何具体软件写专属分支"的既定原则（<code>requirements-wp2-wp3.md</code> 需求 6）。</li>
+</ul>
+</section>
+
+<section><h2>6. 常见通用系统依赖<span class="tag ok" style="margin-left:8px">已在沙盒镜像里，无需额外配置</span></h2>
+<p><code>docker/sandbox-images/default/apt-packages.txt</code> 里已经包含了 appmirrord 本身、以及"一般 GUI 软件"渲染所需的通用依赖（不针对任何具体软件，都是在真实验证一个 GUI 目标过程中发现缺失、确认是通用依赖后补上的）：</p>
+<div class="grid">
+<div class="tile"><strong>X server / 推流 / 输入模拟</strong><code>tigervnc-standalone-server</code>、<code>websockify</code>、<code>xdotool</code>——appmirrord 运行本体需要的工具链。</div>
+<div class="tile"><strong>Qt/X11 客户端库</strong><code>libqxcb.so</code> 加载所需的一组 <code>libxcb-*</code>——Qt 应用在无实体显示器环境渲染的通用依赖。</div>
+<div class="tile"><strong>OpenGL/Mesa/EGL</strong>软件光栅化或直通 GPU 渲染都可能用到。</div>
+</div>
+<p style="margin-top:14px">如果新接入的软件报"缺少某个系统库"且看起来是通用图形库（不是这个软件自己专属的运行时），可以按同样的思路补进这份 apt 包清单；如果是这个软件自己专属/版本特定的依赖（比如第 5 节说的场景），走第 5 节的路径，不要加进这份通用清单。</p>
+</section>
+
+<footer>docs/specs/260721-generic-gui-app-mirror/deployment.html · 配合 appmirrord/README.md 阅读</footer>
+
+</main></body></html>

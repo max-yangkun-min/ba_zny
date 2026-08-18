@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AFSIM Warlock 通用 GUI 镜像性能评估报告</title>
+  <style>
+    :root {
+      --ink: #172033;
+      --muted: #64748b;
+      --line: #dbe4ef;
+      --bg: #f4f7fb;
+      --card: #fff;
+      --blue: #2563eb;
+      --blue-soft: #eff6ff;
+      --green: #087a55;
+      --green-soft: #ecfdf3;
+      --amber: #9a5b08;
+      --amber-soft: #fff8e8;
+      --red: #b42318;
+      --red-soft: #fff2f0;
+      --purple: #6941c6;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font: 15px/1.72 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 1160px; margin: 0 auto; padding: 42px 24px 72px; }
+    .hero {
+      padding: 35px 38px;
+      border-radius: 20px;
+      color: #fff;
+      background:
+        radial-gradient(circle at 90% 20%, #5eead466, transparent 25%),
+        linear-gradient(135deg, #111c35 0%, #1e40af 58%, #0f766e 100%);
+      box-shadow: 0 18px 55px #1d4ed828;
+    }
+    .eyebrow { margin: 0 0 7px; opacity: .74; font-size: 13px; letter-spacing: .08em; }
+    h1 { margin: 0; font-size: 30px; line-height: 1.3; }
+    .hero p { max-width: 880px; margin: 12px 0 0; opacity: .88; font-size: 16px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border: 1px solid #ffffff2e;
+      border-radius: 999px;
+      background: #ffffff1d;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    section {
+      margin-top: 24px;
+      padding: 27px 30px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--card);
+      box-shadow: 0 3px 12px #1720330a;
+    }
+    h2 { margin: 0 0 14px; font-size: 22px; line-height: 1.35; }
+    h3 { margin: 23px 0 8px; font-size: 17px; }
+    p { margin: 10px 0; }
+    ul, ol { padding-left: 22px; }
+    li + li { margin-top: 5px; }
+    code {
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: #23304a;
+      background: #edf2f7;
+      font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      margin: 15px 0;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      color: #dbeafe;
+      background: #111827;
+      overflow-x: auto;
+      font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    pre code { padding: 0; color: inherit; background: transparent; }
+    table { width: 100%; margin: 15px 0; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 10px 12px; vertical-align: top; text-align: left; border: 1px solid var(--line); }
+    th { color: #1e3a5f; background: #f0f6ff; }
+    tbody tr:nth-child(even) { background: #fbfcfe; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 13px; }
+    .grid.three { grid-template-columns: repeat(3, 1fr); }
+    .card { padding: 17px; border: 1px solid var(--line); border-radius: 12px; background: #fbfdff; }
+    .card strong { display: block; margin-bottom: 5px; color: var(--blue); font-size: 15px; }
+    .number { margin: 2px 0 6px; font-size: 27px; line-height: 1.2; font-weight: 800; }
+    .muted { color: var(--muted); }
+    .note {
+      margin: 15px 0;
+      padding: 14px 17px;
+      border-left: 4px solid var(--blue);
+      border-radius: 8px;
+      background: var(--blue-soft);
+    }
+    .note.ok { border-color: #12b76a; background: var(--green-soft); }
+    .note.warn { border-color: #e5a321; background: var(--amber-soft); }
+    .note.danger { border-color: #e05b52; background: var(--red-soft); }
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .tag.ok { color: var(--green); background: #d9fbe8; }
+    .tag.warn { color: var(--amber); background: #fff0c2; }
+    .tag.risk { color: var(--red); background: #fee4e2; }
+    .tag.info { color: var(--purple); background: #f0e9ff; }
+    .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0; }
+    .node { padding: 8px 12px; border-radius: 999px; color: #1e40af; background: #eaf1ff; font-weight: 700; }
+    .arrow { color: var(--muted); }
+    .bar-wrap { min-width: 150px; height: 8px; overflow: hidden; border-radius: 999px; background: #e8edf4; }
+    .bar { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3b82f6, #14b8a6); }
+    .decision { font-size: 17px; }
+    footer { margin-top: 24px; text-align: center; color: var(--muted); font-size: 13px; }
+    @media (max-width: 900px) {
+      .grid, .grid.three { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 640px) {
+      main { padding: 22px 12px 48px; }
+      .hero, section { padding: 22px 18px; }
+      h1 { font-size: 25px; }
+      .grid, .grid.three { grid-template-columns: 1fr; }
+      table { display: block; overflow-x: auto; font-size: 13px; }
+      th, td { min-width: 130px; padding: 8px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <p class="eyebrow">APP MIRROR · PERFORMANCE EVALUATION</p>
+    <h1>AFSIM Warlock 通用 GUI 镜像性能评估报告</h1>
+    <p>基于 2026-07-30 的 Xvnc、websockify、noVNC 与 Warlock heatmap 场景测试，并结合 2026-07-31 对目标服务器的只读资源补采，评估单实例开销、现有沙盒配额及初始并发能力。</p>
+    <div class="meta">
+      <span class="pill">功能验证：通过</span>
+      <span class="pill">性能结论：有条件通过</span>
+      <span class="pill">主要瓶颈：CPU</span>
+      <span class="pill">建议初始上限：8 实例</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>执行摘要</h2>
+    <div class="grid">
+      <div class="card"><strong>镜像通道 RSS</strong><div class="number">97～112 MB</div><span class="muted">Xvnc + websockify，CPU 基本可忽略</span></div>
+      <div class="card"><strong>Warlock RSS</strong><div class="number">692～870 MB</div><span class="muted">heatmap 场景，尚未正式运行想定</span></div>
+      <div class="card"><strong>Warlock CPU</strong><div class="number">1.7～2.6 核</div><span class="muted">Mesa llvmpipe 软件渲染</span></div>
+      <div class="card"><strong>推荐初始并发</strong><div class="number">8 实例</div><span class="muted">每实例最多 4 CPU，先压测后扩容</span></div>
+    </div>
+    <div class="note ok decision"><strong>结论：</strong>Xvnc → websockify → noVNC 链路本身较轻，Warlock 才是资源大头。目标服务器的内存足以承载多实例试运行，但当前沙盒只有 CPU shares、没有 CPU 硬上限，不适合直接开放无约束并发。完成 4 CPU 硬限制和全局并发控制后，可先按 8 个独立 Warlock 实例上线试运行。</div>
+    <div class="note warn"><strong>结论边界：</strong>本次 Warlock 数据来自“已加载 heatmap、尚未开始正式想定”的短时采样，不是复杂想定 30 分钟稳态数据，也没有完成多实例、带宽、帧率和 P95 延迟压测。因此报告给出的是首轮容量基线，不是最终生产容量承诺。</div>
+  </section>
+
+  <section>
+    <h2>测试对象与条件</h2>
+    <div class="flow">
+      <span class="node">Warlock / OpenGL 4.5</span><span class="arrow">→</span>
+      <span class="node">Mesa llvmpipe</span><span class="arrow">→</span>
+      <span class="node">Xvnc 1920×1080×24</span><span class="arrow">→</span>
+      <span class="node">websockify</span><span class="arrow">→</span>
+      <span class="node">noVNC 浏览器</span>
+    </div>
+    <table>
+      <thead><tr><th>项目</th><th>测试条件</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>图形显示</td><td>TigerVNC/Xvnc，1920×1080，24 位色</td><td>正常渲染，无黑屏、花屏或 OpenGL 错误</td></tr>
+        <tr><td>OpenGL</td><td>Mesa <code>llvmpipe</code>，纯 CPU 软件光栅化</td><td>OpenGL 4.5 可用，不依赖真实 GPU</td></tr>
+        <tr><td>画面链路</td><td>Xvnc → websockify → noVNC</td><td>页面、WebSocket、RFB 3.8 均通过</td></tr>
+        <tr><td>输入</td><td>真实 RFB 鼠标从 (10,10) 移动到 (1500,700)</td><td>X11 读取坐标一致</td></tr>
+        <tr><td>场景状态</td><td>Warlock heatmap 已加载，未开始正式运行想定</td><td>只能代表启动/空闲渲染阶段</td></tr>
+        <tr><td>采样方式</td><td>进程 RSS 与 CPU 多时点观察</td><td>得到范围值，尚无长期 P95/P99</td></tr>
+      </tbody>
+    </table>
+    <p>本地测试环境只暴露 6 个逻辑 CPU；目标服务器暴露 64 个逻辑 CPU。llvmpipe 会根据可见 CPU 数量创建工作线程，因此目标机如果不限制线程数，实际 CPU 峰值可能高于本地测试。</p>
+  </section>
+
+  <section>
+    <h2>单实例资源结果</h2>
+    <table>
+      <thead><tr><th>组件</th><th>RSS</th><th>CPU</th><th>评价</th></tr></thead>
+      <tbody>
+        <tr><td>Xvnc</td><td>61～76 MB</td><td>相对 Warlock 基本可忽略</td><td><span class="tag ok">轻量</span></td></tr>
+        <tr><td>websockify</td><td>35～36 MB</td><td>相对 Warlock 基本可忽略</td><td><span class="tag ok">轻量</span></td></tr>
+        <tr><td><strong>镜像通道合计</strong></td><td><strong>97～112 MB</strong></td><td>低</td><td>固定基础开销</td></tr>
+        <tr><td><strong>Warlock heatmap</strong></td><td><strong>692～870 MB</strong></td><td><strong>170～261%</strong>，约 1.7～2.6 核</td><td><span class="tag risk">重量级</span></td></tr>
+        <tr><td><strong>单实例估算合计</strong></td><td><strong>约 788～982 MB</strong></td><td><strong>约 1.7～2.6 核</strong></td><td>未含未来窗口管理器和 appmirrord 的少量开销</td></tr>
+      </tbody>
+    </table>
+    <h3>如何理解这些数字</h3>
+    <ul>
+      <li><strong>内存不算高：</strong>对 4 GiB 沙盒而言，当前约 0.8～1.0 GiB 的进程 RSS 留有明显余量。</li>
+      <li><strong>空闲 CPU 偏高：</strong>尚未运行正式想定就持续占用 1.7～2.6 核，说明 3D 地图和 heatmap 本身在持续软件渲染。</li>
+      <li><strong>Xvnc 不是资源瓶颈：</strong>正式路线选择 Xvnc 的依据是链路更短、画面更清晰、生命周期更简单，不是为了节省内存。</li>
+      <li><strong>RSS 不能精确等同于容器用量：</strong>共享页可能重复计入。生产容量应以 cgroup/Docker stats 的容器总内存为准。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>目标服务器资源基线</h2>
+    <p>2026-07-31 对 <code>192.168.130.22</code> 做了只读补采，没有部署软件、启动 Warlock 或修改配置。</p>
+    <div class="grid">
+      <div class="card"><strong>CPU</strong><div class="number">32C / 64T</div><span class="muted">双路 Xeon Silver 4314</span></div>
+      <div class="card"><strong>可用内存</strong><div class="number">105.6 GiB</div><span class="muted">总内存约 250.8 GiB，无 swap</span></div>
+      <div class="card"><strong>磁盘可用</strong><div class="number">241.1 GiB</div><span class="muted">根盘使用率 77%</span></div>
+      <div class="card"><strong>当前沙盒</strong><div class="number">2 / 8</div><span class="muted">2 个运行，8 个已创建</span></div>
+    </div>
+    <table>
+      <thead><tr><th>现场项</th><th>采样结果</th><th>影响</th></tr></thead>
+      <tbody>
+        <tr><td>主机 CPU</td><td>单次 <code>vmstat</code> 约 83% idle；load average 11.63 / 10.98 / 7.19</td><td>当前有余量，但不是空载专用机</td></tr>
+        <tr><td>主要 CPU 消费者</td><td>vLLM 容器约 586% CPU、15.4 GiB 内存</td><td>GUI 并发必须给既有模型服务保留余量</td></tr>
+        <tr><td>GPU</td><td>4 张 RTX 4090，利用率 98～100%</td><td>当前 Xvnc/Warlock 使用 llvmpipe，不占 GPU；也不能假设有 GPU 余量可加速</td></tr>
+        <tr><td>运行中用户沙盒</td><td>约 2.6 MiB 和 32.3 MiB，CPU 接近 0%</td><td>均不是 Warlock 负载，不能用它们代表 GUI 实例</td></tr>
+        <tr><td>Docker</td><td>cgroup v2，systemd driver，识别 64 CPU 和 250.8 GiB 内存</td><td>具备设置硬 CPU/内存配额的基础</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>现有沙盒配置适配性</h2>
+    <table>
+      <thead><tr><th>配置</th><th>当前值</th><th>评估</th><th>建议</th></tr></thead>
+      <tbody>
+        <tr><td>内存上限</td><td>4 GiB</td><td><span class="tag ok">启动测试足够</span> 当前约有 3 GiB 余量</td><td>首轮保留 4 GiB；真实场景 P95 超过 3.2 GiB 再提高到 6 GiB</td></tr>
+        <tr><td>memory swap</td><td>8 GiB</td><td><span class="tag warn">实际无效</span> 主机没有 swap</td><td>不要把 8 GiB 当作可用兜底；以 4 GiB OOM 边界规划</td></tr>
+        <tr><td>CPU shares</td><td>1024</td><td><span class="tag risk">不构成上限</span></td><td>增加每 GUI 沙盒最多 4 CPU 的硬 quota</td></tr>
+        <tr><td>CPU quota / cpuset</td><td>未设置</td><td><span class="tag risk">多实例风险</span> llvmpipe 可扩展到更多线程</td><td>设置 <code>cpus=4</code> 或等价 <code>NanoCpus=4_000_000_000</code></td></tr>
+        <tr><td>llvmpipe 线程</td><td>未限制</td><td><span class="tag warn">目标机可能放大 CPU</span></td><td>注入 <code>LP_NUM_THREADS=4</code></td></tr>
+        <tr><td>PID 上限</td><td>512</td><td><span class="tag ok">当前可保留</span></td><td>压测记录峰值，达到 400 前预警</td></tr>
+        <tr><td><code>/dev/shm</code></td><td>64 MiB</td><td><span class="tag warn">当前通过，通用 GUI 仍需观察</span></td><td>记录共享内存峰值；出现 Qt/浏览器共享内存问题再调整</td></tr>
+      </tbody>
+    </table>
+    <div class="note danger"><strong>关键缺口：</strong>现有 4 GiB 内存限制可以保护主机，但 CPU 没有同等级保护。仅设置 shares 时，单个 Warlock 或 llvmpipe 在主机空闲时可以使用更多 CPU，多实例同时启动会直接争抢模型服务和 Blade Agent 后端。</div>
+  </section>
+
+  <section>
+    <h2>并发容量估算</h2>
+    <p>下表按单实例 788～982 MB RSS、1.7～2.6 核线性外推。它只用于首轮排期，不包含正式想定可能带来的额外计算，也不包含多用户 VNC 网络编码峰值。</p>
+    <table>
+      <thead><tr><th>独立 Warlock 实例</th><th>估算进程 RSS 合计</th><th>估算持续 CPU</th><th>若每实例硬限 4 CPU</th><th>判断</th></tr></thead>
+      <tbody>
+        <tr><td>4</td><td>3.08～3.84 GiB</td><td>6.8～10.4 核</td><td>最多 16 核</td><td><span class="tag ok">低风险试运行</span></td></tr>
+        <tr><td><strong>8</strong></td><td><strong>6.16～7.67 GiB</strong></td><td><strong>13.6～20.8 核</strong></td><td><strong>最多 32 核</strong></td><td><span class="tag ok">推荐初始上限</span></td></tr>
+        <tr><td>12</td><td>9.23～11.51 GiB</td><td>20.4～31.2 核</td><td>最多 48 核</td><td><span class="tag warn">需正式场景压测后开放</span></td></tr>
+      </tbody>
+    </table>
+    <h3>为什么建议 8，而不是按内存推到几十个</h3>
+    <ul>
+      <li>8 个实例按当前观测约使用 6～8 GiB 进程 RSS，远低于 105.6 GiB 可用内存，内存不是限制项。</li>
+      <li>8 个实例已经可能持续消耗 13.6～20.8 个逻辑 CPU；再加现有 vLLM 和系统服务，CPU 压力会明显上升。</li>
+      <li>12 个实例的测试态估算仍可能运行，但在每实例 4 CPU quota 下理论峰值达到 48 核，留给既有服务的突发余量不足。</li>
+      <li>正式想定尚未测量，不能假设 CPU 仍停留在 2.6 核以内。</li>
+    </ul>
+    <div class="note"><strong>共享观看与独立实例不是同一种扩容：</strong>多人观看同一个 Xvnc 主要增加编码和网络负载，不会复制 Warlock；多个用户各自启动 Warlock 才会让 CPU、内存近似线性增加。本报告的 8 实例上限指 8 个独立 Warlock 进程。</div>
+  </section>
+
+  <section>
+    <h2>推荐生产基线</h2>
+    <table>
+      <thead><tr><th>策略</th><th>建议值</th><th>理由</th></tr></thead>
+      <tbody>
+        <tr><td>单沙盒 CPU 硬上限</td><td><strong>4 CPU</strong></td><td>覆盖当前 2.6 核并保留约 1.4 核余量，防止 llvmpipe 无界扩张</td></tr>
+        <tr><td>llvmpipe 线程</td><td><strong><code>LP_NUM_THREADS=4</code></strong></td><td>让本地测试与 64 线程目标机的并行度更可控</td></tr>
+        <tr><td>单沙盒内存</td><td><strong>4 GiB 起步</strong></td><td>当前启动阶段约 1 GiB；以 80% 即 3.2 GiB 作为扩容观察线</td></tr>
+        <tr><td>全局独立 Warlock 上限</td><td><strong>8</strong></td><td>控制最坏 CPU 峰值，并给 vLLM、Blade Agent 和系统服务留余量</td></tr>
+        <tr><td>单用户重型 GUI</td><td><strong>1 个</strong></td><td>避免同一持久沙盒内多个 Warlock 相互争抢且难以单独计费</td></tr>
+        <tr><td>资源观测</td><td>Blade OS“沙盒资源”应用</td><td>展示容器总量、进程 RSS/CPU、配额与最近活动时间</td></tr>
+      </tbody>
+    </table>
+    <p>如果目标是保证交互顺滑而不是单纯“进程不崩溃”，应把 CPU throttling、帧率和输入延迟纳入准入条件。4 CPU 是当前建议起点，不是已经验证的最优值。</p>
+  </section>
+
+  <section>
+    <h2>尚未覆盖的性能风险</h2>
+    <table>
+      <thead><tr><th>风险</th><th>当前证据</th><th>影响</th><th>优先级</th></tr></thead>
+      <tbody>
+        <tr><td>正式想定计算负载</td><td>尚未开始运行想定</td><td>Warlock/引擎 CPU 和内存可能继续上升</td><td><span class="tag risk">最高</span></td></tr>
+        <tr><td>长时间内存增长</td><td>只有短时范围采样</td><td>无法判断缓存增长或泄漏</td><td><span class="tag risk">高</span></td></tr>
+        <tr><td>多实例同时启动</td><td>未测试</td><td>镜像加载、动态库和 CPU 突发可能叠加</td><td><span class="tag risk">高</span></td></tr>
+        <tr><td>持续动画带宽与帧率</td><td>清晰度和输入已人工通过，未量化</td><td>弱网或多人观看可能卡顿</td><td><span class="tag warn">中高</span></td></tr>
+        <tr><td>4 CPU quota 下的体验</td><td>尚未在硬 quota 中运行</td><td>可能出现 CPU throttling 和帧率下降</td><td><span class="tag warn">中高</span></td></tr>
+        <tr><td>GPU 加速可用性</td><td>目标机 GPU 已 98～100% 使用；当前走 CPU</td><td>短期不能依赖 GPU 解决 CPU 压力</td><td><span class="tag info">明确不依赖</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>下一轮性能验证计划</h2>
+    <ol>
+      <li><strong>单实例正式想定：</strong>在 4 CPU、4 GiB 配额下运行代表性想定至少 30 分钟。</li>
+      <li><strong>采集口径：</strong>每 3 秒记录容器 CPU、内存、PID、CPU throttling、Xvnc 带宽、帧率和输入延迟，输出 P50/P95/峰值。</li>
+      <li><strong>阶梯并发：</strong>依次运行 1、2、4、8 个独立实例，每档稳定 15 分钟；不要直接跳到 8。</li>
+      <li><strong>启动风暴：</strong>验证 8 个实例同时启动与每 10 秒启动 1 个的差异，必要时限制并发启动数。</li>
+      <li><strong>多人观看：</strong>同一 Xvnc 分别接入 1、2、4 个 noVNC 客户端，测量额外 CPU 和出口带宽。</li>
+      <li><strong>异常验证：</strong>触发 CPU quota、接近内存上限、客户端断连重连，确认 Warlock 和 appmirrord 可恢复。</li>
+    </ol>
+    <h3>建议通过线</h3>
+    <table>
+      <thead><tr><th>指标</th><th>建议通过条件</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>单实例内存</td><td>P95 ≤ 3.2 GiB，峰值 &lt; 4 GiB</td><td>保留 20% 余量且不触发 OOM</td></tr>
+        <tr><td>单实例 CPU</td><td>P95 ≤ 350%，无持续严重 throttling</td><td>在 4 CPU quota 下留出调度余量</td></tr>
+        <tr><td>8 实例主机 CPU</td><td>P95 总利用率 ≤ 70%</td><td>给 vLLM 和系统突发保留约 30%</td></tr>
+        <tr><td>稳定性</td><td>30 分钟无崩溃、OOM、Xvnc 断连</td><td>复杂想定需延长到业务要求时长</td></tr>
+        <tr><td>交互</td><td>局域网输入延迟 P95 ≤ 200 ms</td><td>建议值，尚未实测</td></tr>
+        <tr><td>画面</td><td>业务确认可读，持续动画无明显停顿</td><td>同时记录实际 FPS，不只做主观判断</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>最终判断</h2>
+    <div class="note ok decision"><strong>可以进入受控试运行：</strong>Xvnc 镜像链路的性能开销可接受，4 GiB 内存对当前启动场景足够，目标服务器也具备运行多实例的内存和 CPU 基础。</div>
+    <div class="note danger decision"><strong>不能按当前无限 CPU 配置直接大规模开放：</strong>必须先加单沙盒 4 CPU 硬上限、llvmpipe 线程限制和全局 8 实例上限，再用真实想定完成 30 分钟与阶梯并发测试。只有通过这些测试，才考虑把上限提高到 10～12。</div>
+    <p>综合评级：<span class="tag ok">功能可用</span> <span class="tag warn">性能有条件通过</span> <span class="tag risk">生产容量待压测确认</span></p>
+  </section>
+
+  <footer>docs/specs/260721-generic-gui-app-mirror/performance-evaluation.html · 2026-07-31 · 基于 2026-07-30 测试与只读容量补采</footer>
+</main>
+</body>
+</html>

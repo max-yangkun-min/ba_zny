@@ -1,0 +1,161 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>appmirrord computer CLI 设计总览</title><style>:root{--ink:#18212f;--muted:#637083;--line:#dce3ec;--bg:#f5f7fa;--card:#fff;--blue:#2563eb;--red:#b42318;--green:#067647}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:44px 24px 72px}.hero{padding:34px 38px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#14213d,#2563eb)}h1{margin:0 0 10px;font-size:29px;line-height:1.3}.hero p{margin:0;opacity:.86;font-size:16px}section{margin-top:24px;padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:0 2px 7px #22304d08}h2{margin:0 0 14px;font-size:21px}h3{margin:18px 0 8px;font-size:16px}p{margin:10px 0}ul,ol{padding-left:22px}li+li{margin-top:4px}table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}th,td{padding:10px 12px;vertical-align:top;text-align:left;border:1px solid var(--line)}th{background:#f0f5ff}code{padding:1px 5px;border-radius:4px;background:#eef2f7;font:12px ui-monospace,monospace;word-break:break-word}pre{margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:#eef2f7;overflow-x:auto;font:13px/1.6 ui-monospace,monospace;color:var(--ink)}pre code{padding:0;background:none}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.tile{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}.tile strong{display:block;margin-bottom:5px;color:var(--blue)}.note{padding:14px 16px;border-left:4px solid var(--blue);border-radius:7px;background:#eff6ff}.warning{border-color:#e5a321;background:#fff8e8}.danger{border-color:#e05b52;background:#fff3f2}.done{border-color:#12b76a;background:#f0fdf4}.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}.tag.ok{background:#dcfce7;color:var(--green)}.tag.todo{background:#fef0c7;color:#93540b}.tag.danger{background:#fee4e2;color:var(--red)}.tag.gone{background:#eef2f7;color:var(--muted);text-decoration:line-through}footer{margin-top:22px;text-align:center;color:var(--muted);font-size:13px}details{margin:14px 0;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;background:#fbfcfe}summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:14px;list-style:revert}details[open] summary{margin-bottom:12px}@media(max-width:640px){main{padding:24px 12px 48px}.hero,section{padding:22px 18px}h1{font-size:24px}table{font-size:13px}th,td{padding:8px}}.arch-figure{margin:22px 0 6px}.arch-figure svg{width:100%;height:auto;display:block;overflow:visible}.arch-box-title{font-size:15px;font-weight:700;letter-spacing:-.01em}.arch-box-sub{font-size:11.5px;color:var(--muted);margin:2px 0 10px}.arch-item{font-size:12.5px;color:#334155;line-height:1.5;padding:6px 0;border-top:1px solid var(--line)}.arch-item:first-of-type{border-top:0;padding-top:0}.arch-item code{font-size:.95em}</style></head><body><main>
+
+<header class="hero"><h1>appmirrord computer CLI 设计总览<br><span style="font-size:17px;font-weight:400;opacity:.9">v0.1 · 2026-08-05 · 配合 requirements.md / design.md / tasks.md 阅读的可视化版本</span></h1><p>这一版只讲一件事：agent 怎么通过 <code>computer</code> 这个 CLI 操作被 appmirrord 镜像的任意桌面软件——它是 v1.5 方案（<code>analysis.html</code>）的增量，不改变、不替代 AFSIM 已规划的 WP5 无头 API 路径。</p></header>
+
+<section><h2>一句话结论</h2><p><code>computer</code> CLI 是 agent 在沙盒 bash 里直接调用的瘦客户端，跟项目里已经跑通的 <code>chrome-cli</code> 同一个思路：<strong>生命周期（唤醒/启动）交给常驻的 appmirrord daemon 处理，实际交互动作（点击/输入/截图）绕开 daemon、直接对着虚拟屏幕发</strong>。它是"没有专属 API 的软件"的兜底操作手段，寻址方式只能是纯像素坐标——原因见下面「要不要参考 blade browser 的 ref 寻址」一节。</p></section>
+
+<section><h2>架构图：谁调用谁，数据怎么流</h2>
+<figure class="arch-figure">
+<svg viewBox="0 0 1100 800" role="img" aria-labelledby="cc-title" aria-describedby="cc-desc">
+<title id="cc-title">computer CLI 架构图</title>
+<desc id="cc-desc">agent、Solution 定制工具函数、通用 Skill 三类调用方统一只调 computer CLI；CLI 的 launch/status 走 appmirrord 内部通信（非公开接口），交互动词直接对着 X11 虚拟屏幕发送，不经过 appmirrord 转发；人工通过 noVNC 也直接作用在同一块虚拟屏幕上，两路输入不加锁。</desc>
+<defs>
+<marker id="cc-arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--blue)"></path></marker>
+<marker id="cc-arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"></path></marker>
+<marker id="cc-arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--green)"></path></marker>
+</defs>
+
+<!-- Box A: 调用方（三类，统一入口） -->
+<rect x="20" y="20" width="1060" height="120" rx="14" fill="rgba(37,99,235,.05)" stroke="var(--blue)" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="34" width="1020" height="94">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--blue)">调用方：三条路径，统一只调 computer CLI，appmirrord 不对 CLI 之外开放</div>
+<div class="arch-box-sub">Solution 的"定制化"只是提前拼好参数再调 CLI，不是另一条协议</div>
+<div class="grid" style="margin-top:6px">
+<div class="tile" style="padding:8px 10px"><strong style="font-size:12px">agent 手动</strong><span style="font-size:11.5px">bash 里自己敲 <code>computer</code> 命令</span></div>
+<div class="tile" style="padding:8px 10px"><strong style="font-size:12px">Solution 工具函数</strong><span style="font-size:11.5px">如 AFSIM <code>launch_display()</code>，内部固定 exec/args 后 shell out 调 CLI</span></div>
+<div class="tile" style="padding:8px 10px"><strong style="font-size:12px">通用 Skill</strong><span style="font-size:11.5px">agent 自己传 exec/args，临时/跨场景镜像任意可执行文件</span></div>
+</div>
+</div>
+</foreignObject>
+
+<line x1="550" y1="140" x2="550" y2="180" stroke="var(--blue)" stroke-width="2" marker-end="url(#cc-arrow-blue)"></line>
+<text x="565" y="164" font-size="12" fill="var(--muted)">computer launch / screenshot / click / type / key / scroll / drag / wait</text>
+
+<!-- Box B: computer CLI -->
+<rect x="20" y="180" width="1060" height="140" rx="14" fill="rgba(8,145,178,.06)" stroke="#0891b2" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="194" width="1020" height="114">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:#0891b2">computer CLI（沙盒内注入，Go 二进制，跟 chrome-cli 同构）</div>
+<div class="arch-box-sub">agent-native：普通 Bash 工具调用，不绑定任何模型厂商的原生 computer-use 工具类型</div>
+<div class="arch-item"><code>launch</code> / <code>status</code>：问 appmirrord 要"懒启动 + 幂等 spawn"和"当前状态"——这是 CLI 内部实现细节，appmirrord 不为此单独发布公开接口</div>
+<div class="arch-item"><code>screenshot</code> / <code>click</code> / <code>type</code> / <code>key</code> / <code>scroll</code> / <code>drag</code> / <code>wait</code>：<strong>不经过 appmirrord</strong>，直接对虚拟屏幕（X11 display）操作</div>
+</div>
+</foreignObject>
+
+<line x1="300" y1="320" x2="300" y2="360" stroke="var(--blue)" stroke-width="2" marker-end="url(#cc-arrow-blue)"></line>
+<text x="20" y="345" font-size="11.5" fill="var(--muted)">launch / status（内部通信，非公开接口）</text>
+
+<line x1="780" y1="320" x2="780" y2="360" stroke="#b45309" stroke-width="2.4" marker-end="url(#cc-arrow-amber)"></line>
+<text x="640" y="345" font-size="11.5" fill="#b45309">交互动词：xdotool / import 直连，不经 appmirrord</text>
+
+<!-- Box C: appmirrord -->
+<rect x="20" y="360" width="500" height="150" rx="14" fill="rgba(180,83,9,.06)" stroke="#b45309" stroke-opacity=".55"></rect>
+<foreignObject x="36" y="374" width="468" height="124">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:#b45309">appmirrord（既有规划，Go daemon，v1.5 WP1 范围）</div>
+<div class="arch-box-sub">生命周期与人工围观的唯一负责方</div>
+<div class="arch-item"><code>ensureXvnc</code> 懒启动虚拟屏幕；幂等 spawn 目标应用</div>
+<div class="arch-item">窗口管理：resize 后把应用窗口重新撑满</div>
+<div class="arch-item">Xvnc → websockify → noVNC 人工围观链路；会话隔离与空闲回收</div>
+</div>
+</foreignObject>
+
+<!-- Box D: X11 虚拟屏幕 -->
+<rect x="560" y="360" width="520" height="150" rx="14" fill="rgba(6,118,71,.06)" stroke="var(--green)" stroke-opacity=".5"></rect>
+<foreignObject x="576" y="374" width="488" height="124">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--green)">共享虚拟屏幕（X11 display，如 :99）</div>
+<div class="arch-box-sub">agent 与人工的输入落在同一块屏幕，没有分区</div>
+<div class="arch-item">appmirrord 懒启动/管理这块屏幕本身</div>
+<div class="arch-item">computer CLI 的 xdotool/import 直接读写它</div>
+<div class="arch-item">noVNC 的人工输入（RFB）也直接作用在它上面</div>
+</div>
+</foreignObject>
+
+<line x1="270" y1="510" x2="270" y2="550" stroke="#b45309" stroke-width="2" marker-end="url(#cc-arrow-amber)"></line>
+<text x="285" y="536" font-size="11.5" fill="var(--muted)">ensureXvnc + spawn（appmirrord 管）</text>
+
+<line x1="820" y1="510" x2="820" y2="550" stroke="var(--green)" stroke-width="2" marker-end="url(#cc-arrow-green)"></line>
+<text x="835" y="536" font-size="11.5" fill="var(--muted)">RFB 双向输入（人工）</text>
+
+<!-- Sub box: 目标应用进程 -->
+<rect x="20" y="550" width="500" height="130" rx="12" fill="rgba(180,35,24,.05)" stroke="var(--red)" stroke-opacity=".45" stroke-dasharray="5 4"></rect>
+<foreignObject x="36" y="564" width="468" height="102">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--red);font-size:14px">目标应用进程（如 Warlock）</div>
+<div class="arch-item">软件专属，appmirrord 不写任何该软件的分支逻辑</div>
+<div class="arch-item">如果它已经有无头 API（如 AFSIM WP5），优先走那条路，computer CLI 只是兜底</div>
+</div>
+</foreignObject>
+
+<!-- Sub box: 人工 noVNC -->
+<rect x="560" y="550" width="520" height="130" rx="12" fill="rgba(37,99,235,.05)" stroke="var(--blue)" stroke-opacity=".4" stroke-dasharray="5 4"></rect>
+<foreignObject x="576" y="564" width="488" height="102">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--blue);font-size:14px">人工（noVNC 网页）</div>
+<div class="arch-item">和 agent 的输入是两路独立输入，系统不加锁</div>
+<div class="arch-item">appmirrord 没有 browserd 那样的"标签页分流"，同一窗口被同时操作确实可能抖动——已知限制，见下方专节</div>
+</div>
+</foreignObject>
+
+<rect x="20" y="700" width="1060" height="76" rx="12" fill="#fbfcfe" stroke="var(--line)"></rect>
+<foreignObject x="40" y="714" width="1020" height="50">
+<div xmlns="http://www.w3.org/1999/xhtml" style="font-size:12px;color:var(--muted)">关键设计取舍：computer CLI 只在"要不要启动"这件事上找 appmirrord，实际每一次点击/输入/截图都不绕远路——这跟 chrome-cli 只找 browserd 要"预热"、实际点击直连 CDP 是同一个理由：daemon 管生命周期和共享资源，CLI 直连协议做高频操作，减少一跳延迟，也让 appmirrord 不用为每个动作维护状态。</div>
+</foreignObject>
+</svg>
+</figure>
+</section>
+
+<section><h2>组件职责边界</h2>
+<table><thead><tr><th>组件</th><th>负责</th><th>不负责</th></tr></thead><tbody>
+<tr><td><strong>appmirrord</strong><br><small style="color:var(--muted)">既有规划，Go daemon</small></td><td>懒启动虚拟屏幕、幂等 spawn 应用、窗口管理、人工围观链路（Xvnc→websockify→noVNC）、会话隔离与空闲回收</td><td>不代理逐条点击/输入/截图；不对 CLI 之外的调用方开放（没有对外文档化的 REST 接口）</td></tr>
+<tr><td><strong>computer CLI</strong><br><small style="color:var(--muted)">本次新增，沙盒内注入</small></td><td>agent / Solution 工具函数 / 通用 Skill 唯一入口；把交互动词转成对 X11 display 的直接操作；按会话缓存"当前目标"</td><td>不做画面推流、不做人工输入通道；不实现任何软件专属逻辑</td></tr>
+</tbody></table>
+</section>
+
+<section><h2>命令与动作词表</h2>
+<p>命名参考 Anthropic <code>computer_20251124</code> 工具的动作词汇，降低模型猜参数的成本；不是为了接入 Anthropic 的原生工具类型（那样会绑定单一模型厂商，破坏项目多 LLM 后端抽象），纯粹是"这些词模型已经很熟"这个认知成本上的借鉴。</p>
+<table><thead><tr><th>CLI 子命令</th><th>对应 Anthropic 动作</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>computer launch --exec &lt;path&gt; --args &lt;...&gt;</code></td><td>—</td><td>显式启动，幂等</td></tr>
+<tr><td><code>computer status</code></td><td>—</td><td>查看当前会话的目标/分辨率，调试用</td></tr>
+<tr><td><code>computer screenshot [-o path]</code></td><td><code>screenshot</code></td><td>落盘 PNG，输出分辨率信息</td></tr>
+<tr><td><code>computer click --x --y [--button] [--double]</code></td><td><code>left_click</code> 等</td><td>越界坐标本地校验拒绝</td></tr>
+<tr><td><code>computer type --text</code></td><td><code>type</code></td><td>输入到当前焦点控件</td></tr>
+<tr><td><code>computer key &lt;key&gt;</code></td><td><code>key</code></td><td>单键或组合键，如 <code>ctrl+s</code></td></tr>
+<tr><td><code>computer scroll --dx --dy</code></td><td><code>scroll</code></td><td>当前光标位置滚动</td></tr>
+<tr><td><code>computer drag --from-x --from-y --to-x --to-y</code></td><td><code>left_click_drag</code></td><td>按住拖动</td></tr>
+<tr><td><code>computer wait &lt;秒数&gt;</code></td><td><code>wait</code></td><td>本地等待，上限 30 秒</td></tr>
+</tbody></table>
+<p style="font-size:12.5px;color:var(--muted)">未纳入首版：<code>zoom</code>、<code>hold_key</code>——等真实使用中出现需要再加，不预先实现用不到的动作。</p>
+</section>
+
+<section><h2>要不要参考 blade browser 的 ref 寻址？<span class="tag danger" style="margin-left:8px">结论：不参考</span></h2>
+<p>项目里 <code>blade browser</code>（控制用户本机浏览器插件那套）用的是 <strong>accessibility 树 ref</strong>（<code>read</code> 先给一份带 <code>ref_xxx</code> 的快照，<code>click --ref</code> 引用）+ 坐标兜底，体验比纯坐标好很多——不用换算、不怕分辨率变化、agent 也不用先截图再数像素。听起来很诱人，但对 appmirrord 不成立，原因分三层：</p>
+<div class="grid">
+<div class="tile"><strong>网页天然有 DOM，桌面软件没有</strong>blade browser 的 ref 本质是读浏览器的 DOM/accessibility 树——这是网页与生俱来的语义结构。Linux 桌面理论上有 AT-SPI2 无障碍框架能扮演类似角色，但不是所有 GUI 程序都好好实现了它。</div>
+<div class="tile"><strong>旗舰验证案例本身就不适用</strong>appmirrord 第一个真实场景是 AFSIM Warlock——Qt + OSG 渲染的 3D 地图视图，核心操作区域是画布渲染，AT-SPI 树里根本没有对应节点可引用，跟网页里的 <code>&lt;canvas&gt;</code> 场景一样，ref 寻址在这类场景必然要退回坐标。花力气实现 ref 寻址，对第一个真实用户反而没有收益。</div>
+<div class="tile"><strong>违反"不写软件专属逻辑"的既定原则</strong>AT-SPI 覆盖率因程序而异，要做到"读出来的 ref 真的可靠"往往需要针对具体 GUI 工具包（Qt/GTK/自绘）调试，这跟 v1.5 反复强调的"appmirrord 不写任何应用专属分支"直接冲突。</div>
+</div>
+<div class="note" style="margin-top:14px">这跟 Manus 的 <code>browser_click</code> 为什么用 DOM index 是同一个逻辑倒过来：index/ref 寻址只在"普遍存在语义结构"的场景（网页）里划算，appmirrord 面对的是任意桌面软件，坐标是唯一通用的最大公约数。如果未来出现"某个具体目标软件恰好高质量支持 AT-SPI，且真的需要"的场景，再按需评估要不要加——不预先设计用不上的能力（YAGNI）。</div>
+</section>
+
+<section><h2>与人工 noVNC 共存：如实说清楚"不加锁"意味着什么</h2>
+<p>先看项目里已经跑在生产的 <code>browserd</code>/<code>BrowserMirror.tsx</code> 是怎么做的，而不是理想化描述：人工接管（CDP <code>Input.dispatchMouseEvent</code>）和 agent 操作（Playwright）两路输入本来就是<strong>无条件并发注入</strong>，没有锁也没有排队；前端"Agent 模式/人工模式"切换只是"面板跟哪个标签页走"的视觉开关，不是输入仲裁。browserd 实际很少"打架"，靠的是<strong>标签页天然分流</strong>——人和 agent 通常在看不同 tab。</p>
+<div class="note warning"><strong>appmirrord 没有这层天然隔离</strong>：只有一块共享虚拟屏幕，人工与 agent 同时操作同一个窗口/控件时确实可能产生可见抖动（比如同时点同一个控件、互相打断拖拽）。这是已知且当前版本<strong>接受</strong>的限制，唯一的应对手段是每个动作后提示 agent 重新 <code>screenshot</code> 确认结果（对齐 <code>blade browser</code>"已点击，用 read/screenshot 确认"的惯例）——这是应对状态漂移的手段，不是靠架构预防碰撞本身。更精细的"输入意图仲裁"（互斥锁、忙时提示、动作排队）不在本次范围内，留给 WP1 落地后根据真实碰撞频率再评估。</div>
+</section>
+
+<section><h2>appmirrord ↔ CLI 内部通信：为什么不写成公开接口</h2>
+<p>CLI 需要问 appmirrord 两件事——"帮我懒启动 + 幂等 spawn 这个 exec/args"和"这个目标现在还活着吗、分辨率多少"。这层通信<strong>只是 CLI 二进制内部的实现细节</strong>，具体走本地 HTTP 还是 unix socket 属于 WP1 实现阶段的内部选型，不写成给 Solution 代码或任何 Python 层直接调用的公开契约——对外（agent、Solution 工具函数、通用 Skill）看到的唯一入口永远是 <code>computer</code> 命令本身。这样 Solution 的"定制化"就只体现在参数怎么拼、怎么编排（毕竟 Solution 说到底就是一堆 Skill + 代码的组合），不会有人绕开 CLI 另开一条直连 appmirrord 的路。</p>
+</section>
+
+<section><h2>与 v1.5 工作计划的关系</h2>
+<table><thead><tr><th>工作包</th><th>范围变化</th></tr></thead><tbody>
+<tr><td class="mono"><code>WP1</code></td><td>扩展为同时交付"懒启动 + 幂等 spawn + 状态查询"内部能力与 <code>computer</code> CLI 二进制；不新增独立工作包</td></tr>
+<tr><td class="mono"><code>WP5</code>（AFSIM 无头控制通道）</td><td><span class="tag ok">不受影响</span>，继续独立推进；AFSIM 已具备无头 API 时优先用 WP5，不强制接入 computer CLI</td></tr>
+</tbody></table>
+</section>
+
+<footer>docs/specs/260721-generic-gui-app-mirror/computer-cli-design.html · 配合 requirements.md / design.md / tasks.md 阅读</footer>
+
+</main></body></html>

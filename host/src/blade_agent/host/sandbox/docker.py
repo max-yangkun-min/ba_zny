@@ -47,6 +47,7 @@ from ._docker_provider_utils import (
 )
 from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
+from ._docker_appmirrord import APPMIRRORD_PORT, DockerAppmirrordMixin
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
@@ -233,6 +234,7 @@ class DockerSandboxProvider(
     DockerBackgroundMixin,
     DockerContainerCreateMixin,
     DockerBrowserdMixin,
+    DockerAppmirrordMixin,
     DockerDepsMixin,
     DockerExecMixin,
 ):
@@ -258,6 +260,7 @@ class DockerSandboxProvider(
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
         user_home_host_path: Path | None = None,
         browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
+        extra_app_mounts: Sequence[tuple[str, str]] | None = None,
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
@@ -268,7 +271,13 @@ class DockerSandboxProvider(
             self._bg_logs_root = (
                 bg_logs_dir.resolve()
                 if bg_logs_dir is not None
-                else (user_home_host_path / ".blade" / "runtime" / self._session_id / "bg_logs").resolve()
+                else (
+                    user_home_host_path
+                    / ".blade"
+                    / "runtime"
+                    / self._session_id
+                    / "bg_logs"
+                ).resolve()
             )
         else:
             self._session_root = self._root.parent
@@ -278,6 +287,12 @@ class DockerSandboxProvider(
                 else (self._root / ".agent" / "bg_tasks").resolve()
             )
         self._skills_root = skills_root.resolve() if skills_root is not None else None
+        # 通用应用挂载（如未来某个用户的 AFSIM 目录）：由调用方显式传入，代码里不查表
+        # 决定"谁该挂什么"——见 docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md
+        # 需求 3。默认空，行为与现状完全一致。
+        self._extra_app_mounts: tuple[tuple[str, str], ...] = (
+            tuple(extra_app_mounts) if extra_app_mounts else ()
+        )
         self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
         self.event_handler = event_handler
@@ -528,6 +543,9 @@ class DockerSandboxProvider(
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
                 await self._ensure_browserd_alive(container, sandbox_type)
+                # appmirrord 无条件注入，同样需要缓存命中快路径的存活确认 + self-heal
+                # （见 _docker_appmirrord.py 的 _ensure_appmirrord_alive 头注释）。
+                await self._ensure_appmirrord_alive(container, sandbox_type)
                 return container
 
             client = self._get_client()
@@ -594,28 +612,50 @@ class DockerSandboxProvider(
                     sandbox_type, name
                 )
 
+            needs_browserd_rebuild = self._needs_browserd_port_rebuild(
+                container, sandbox_type
+            )
+            needs_appmirrord_rebuild = self._needs_appmirrord_port_rebuild(
+                container, sandbox_type
+            )
             if (
                 not created_and_initialized
                 and not container_was_running
-                and self._needs_browserd_port_rebuild(container, sandbox_type)
+                and (needs_browserd_rebuild or needs_appmirrord_rebuild)
             ):
-                # 这个复用的持久容器是本功能上线前建的、没有 9223 端口映射。端口映射
-                # 只能在创建时定，原地 self-heal 补不上（_ensure_browserd 的落盘步骤
-                # 会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的 /root
-                # 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
+                # 复用的持久容器是本功能（browserd 端口映射开关，或本次 appmirrord 无条件
+                # 注入）上线前建的、缺对应端口映射。端口映射只能在创建时定，原地 self-heal
+                # 补不上（落盘步骤会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的
+                # /root 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
                 # 只在容器「本来就没在跑」（container_was_running，start() 之前的快照，
                 # 不能用 start 后恒为 running 的 container.status）时才重建：如果它本来
                 # 就在运行，里面可能有用户正在跑的 dev server/后台进程，
                 # _remove_stale_persistent_container 是 force=True 强杀，为了补一个端口
-                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser 镜像（下次容器
-                # 自然重启/停止后再补），也不能强杀活跃容器。
+                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser/appmirrord 镜像
+                # （下次容器自然重启/停止后再补），也不能强杀活跃容器。
                 old_id = container.id or container.short_id or name
+                missing = [
+                    label
+                    for label, needed in (
+                        ("browserd 9223", needs_browserd_rebuild),
+                        ("appmirrord 9224", needs_appmirrord_rebuild),
+                    )
+                    if needed
+                ]
                 logger.warning(
-                    "持久容器 %s 缺 browserd 9223 端口映射（功能上线前所建），重建一次 (user=%s, type=%s)",
-                    old_id, self._user_id, sandbox_type,
+                    "持久容器 %s 缺 %s 端口映射（功能上线前所建），重建一次 (user=%s, type=%s)",
+                    old_id,
+                    "/".join(missing),
+                    self._user_id,
+                    sandbox_type,
                 )
-                await self._remove_stale_persistent_container(container, sandbox_type, old_id)
-                container, created_and_initialized = await self._create_persistent_container_with_retry(
+                await self._remove_stale_persistent_container(
+                    container, sandbox_type, old_id
+                )
+                (
+                    container,
+                    created_and_initialized,
+                ) = await self._create_persistent_container_with_retry(
                     sandbox_type, name
                 )
 
@@ -634,6 +674,8 @@ class DockerSandboxProvider(
                 # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
                 # 刚重建的），代理能连到。
                 await self._ensure_browserd(container, sandbox_type)
+                # 同上：appmirrord 无条件注入，持久沙盒复用时同样要 self-heal（幂等）。
+                await self._ensure_appmirrord(container, sandbox_type)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -786,10 +828,30 @@ class DockerSandboxProvider(
         if sandbox_type != "default":
             return False
         try:
-            bindings = (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
+            bindings = (container.attrs.get("HostConfig") or {}).get(
+                "PortBindings"
+            ) or {}
         except Exception:
             return False
         return f"{BROWSERD_PORT}/tcp" not in bindings
+
+    def _needs_appmirrord_port_rebuild(
+        self,
+        container: docker.models.containers.Container,
+        sandbox_type: str = "default",
+    ) -> bool:
+        """复用的 default 容器没有 appmirrord 9224 端口映射时返回 True（本次改动上线
+        前所建的存量容器需重建一次才能被后端代理连到）。跟 _needs_browserd_port_rebuild
+        的唯一区别：appmirrord 无条件注入，不判断任何配置开关。"""
+        if sandbox_type != "default":
+            return False
+        try:
+            bindings = (container.attrs.get("HostConfig") or {}).get(
+                "PortBindings"
+            ) or {}
+        except Exception:
+            return False
+        return f"{APPMIRRORD_PORT}/tcp" not in bindings
 
     async def _remove_stale_persistent_container(
         self,

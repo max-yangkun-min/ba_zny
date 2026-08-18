@@ -1,0 +1,357 @@
+"""沙盒通用应用镜像后端代理（WP3）的针对性测试。
+
+重点守：① appmirrord 宿主端口/token 的落盘/读取往返；② 无条件注入意味着没有
+功能开关 404 这一层，只有"未就绪"的 503；③ query 参数清洗不泄漏跨会话信息；
+④ daemon 运行时会话与非本人会话的真实（非打桩）拒绝路径；⑤ /health、/stream
+两个端点在真实 FastAPI app 里的行为。真实帧流/注入在真实沙盒镜像端到端验证，
+不在单测覆盖（同 test_session_browser.py 的既有边界）。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from auth_test_utils import get_current_auth_harness
+from blade_agent.host.sandbox._docker_appmirrord import (
+    appmirrord_port_file,
+    read_appmirrord_host_port,
+)
+from blade_agent.server.app import create_app
+from blade_agent.server.deps import get_session_runtime_index, get_user_db
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir(exist_ok=True)
+    skills.mkdir(exist_ok=True)
+    return TestClient(create_app(workspace=workspace, skills_path=skills))
+
+
+def _ensure_user(user_id: str) -> None:
+    user_db = get_user_db()
+    if user_db.get_by_id(user_id) is None:
+        user_db.ensure_casdoor_user(user_id, f"user-{user_id}")
+
+
+def _auth(user_id: str) -> dict[str, str]:
+    _ensure_user(user_id)
+    token = get_current_auth_harness().issue_token(
+        sub=user_id, preferred_username=f"user-{user_id}"
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _create_session(client: TestClient, user_id: str) -> str:
+    response = client.post(
+        "/api/sessions", headers=_auth(user_id), json={"intent": "app-mirror test"}
+    )
+    assert response.status_code == 200
+    return str(response.json()["session_id"])
+
+
+def test_read_appmirrord_host_port_roundtrip() -> None:
+    sid = "test-appmirror-roundtrip-2026-0809"
+    pf = appmirrord_port_file(sid)
+    pf.unlink(missing_ok=True)
+    assert read_appmirrord_host_port(sid) is None
+    pf.write_text("49160")
+    try:
+        assert read_appmirrord_host_port(sid) == 49160
+    finally:
+        pf.unlink(missing_ok=True)
+
+
+def test_read_appmirrord_host_port_rejects_garbage() -> None:
+    sid = "test-appmirror-garbage-2026-0809"
+    pf = appmirrord_port_file(sid)
+    try:
+        pf.write_text("not-a-port")
+        assert read_appmirrord_host_port(sid) is None
+        pf.write_text("0")
+        assert read_appmirrord_host_port(sid) is None
+    finally:
+        pf.unlink(missing_ok=True)
+
+
+def test_appmirrord_base_not_ready_returns_503() -> None:
+    """无条件注入，没有功能开关；appmirrord 端口未落盘（沙盒未就绪）时抛 503。"""
+    from fastapi import HTTPException
+
+    from blade_agent.server.routes.session_app_mirror import _appmirrord_base
+
+    sid = "test-appmirror-not-ready-2026-0809"
+    appmirrord_port_file(sid).unlink(missing_ok=True)
+
+    import blade_agent.server.routes.session_app_mirror as mod
+
+    original = mod._get_owned_session
+    mod._get_owned_session = lambda engine, sid, uid: object()
+    try:
+        _appmirrord_base(None, sid, "user-1")
+    except HTTPException as exc:
+        assert exc.status_code == 503
+    else:
+        raise AssertionError("appmirrord 未就绪时应抛 503")
+    finally:
+        mod._get_owned_session = original
+
+
+def test_strip_extra_params_drops_session_keeps_others() -> None:
+    from blade_agent.server.routes.session_app_mirror import _strip_extra_params
+
+    assert _strip_extra_params("session=other-session-id&q=80") == "q=80"
+    assert _strip_extra_params("q=80&auto=1") == "q=80&auto=1"
+    assert _strip_extra_params("") == ""
+
+
+def test_read_appmirrord_token_prefers_user_key() -> None:
+    """token 读取优先级与端口一致：用户键（持久沙盒权威份）优先于会话键。"""
+    from blade_agent.host.sandbox._docker_appmirrord import (
+        appmirrord_token_file,
+        read_appmirrord_token,
+    )
+    from blade_agent.host.sandbox._docker_browserd import user_port_key
+
+    sid = "test-appmirror-token-2026-0809"
+    uid = "tok-user-appmirror-2026-0809"
+    sf, uf = appmirrord_token_file(sid), appmirrord_token_file(user_port_key(uid))
+    try:
+        assert read_appmirrord_token(sid, uid) is None
+        sf.write_text("stale-session-token\n")
+        assert read_appmirrord_token(sid, uid) == "stale-session-token"
+        uf.write_text("fresh-user-token\n")
+        assert read_appmirrord_token(sid, uid) == "fresh-user-token"
+        assert read_appmirrord_token(sid) == "stale-session-token"
+    finally:
+        sf.unlink(missing_ok=True)
+        uf.unlink(missing_ok=True)
+
+
+def test_appmirrord_base_attaches_token_header() -> None:
+    """token 已落盘时 _appmirrord_base 返回 X-Appmirrord-Token 头；未落盘返回空头。"""
+    from blade_agent.host.sandbox._docker_appmirrord import (
+        appmirrord_port_file,
+        appmirrord_token_file,
+    )
+    from blade_agent.server.routes.session_app_mirror import _appmirrord_base
+
+    sid = "test-appmirror-base-token-2026-0809"
+    pf, tf = appmirrord_port_file(sid), appmirrord_token_file(sid)
+    import blade_agent.server.routes.session_app_mirror as mod
+
+    orig = mod._get_owned_session
+    mod._get_owned_session = lambda *a, **k: None
+    try:
+        pf.write_text("49161")
+        base, headers = _appmirrord_base(None, sid, None)
+        assert base.endswith(":49161")
+        assert headers == {}
+        tf.write_text("sekret\n")
+        _, headers = _appmirrord_base(None, sid, None)
+        assert headers == {"X-Appmirrord-Token": "sekret"}
+    finally:
+        mod._get_owned_session = orig
+        pf.unlink(missing_ok=True)
+        tf.unlink(missing_ok=True)
+
+
+def test_app_mirror_health_not_ready_returns_503_via_real_app(tmp_path: Path) -> None:
+    """走真实 create_app + 真实会话（不打桩 _get_owned_session），appmirrord
+    端口未落盘时应该 503——同时验证了本人会话的鉴权真实通过。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-1")
+    appmirrord_port_file(session_id).unlink(missing_ok=True)
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("owner-1")
+    )
+    assert resp.status_code == 503
+
+
+def test_app_mirror_health_rejects_non_owner_via_real_get_owned_session(
+    tmp_path: Path,
+) -> None:
+    """非本人会话应该被真实的 _get_owned_session 拒绝（不打桩），不是 503。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-2")
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("intruder-2")
+    )
+    assert resp.status_code == 403
+
+
+def test_app_mirror_health_unknown_session_returns_404(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    resp = client.get(
+        "/api/sessions/does-not-exist-2026-0816/app-mirror/health",
+        headers=_auth("someone-3"),
+    )
+    assert resp.status_code == 404
+
+
+def test_app_mirror_health_daemon_session_returns_404(tmp_path: Path) -> None:
+    """daemon 运行时会话（无 Docker 沙盒/appmirrord）应该 404，而不是走到
+    503（未就绪）——_is_daemon_session 分支需要在 404 之前短路。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-4")
+    runtime_index = get_session_runtime_index()
+    runtime_index.delete(session_id)
+    runtime_index.bind(session_id, "daemon")
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("owner-4")
+    )
+    assert resp.status_code == 404
+
+
+class _FakeAppmirrordResponse:
+    def __init__(self, status_code: int, payload: dict) -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.headers: dict[str, str] = {"content-type": "application/json"}
+
+    @property
+    def content(self) -> bytes:
+        import json
+
+        return json.dumps(self._payload).encode("utf-8")
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _FakeAppmirrordClient:
+    """按请求路径分流返回假响应：/health 与 /internal/status 各自独立可控，
+    模拟 app_mirror_health 端点内部依次发出的两次请求。"""
+
+    def __init__(self, responses: dict[str, _FakeAppmirrordResponse]) -> None:
+        self._responses = responses
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    async def request(self, method: str, url: str, **kwargs):
+        for suffix, resp in self._responses.items():
+            if url.endswith(suffix):
+                return resp
+        raise AssertionError(f"unexpected url in test: {url}")
+
+    async def get(self, url: str, **kwargs):
+        return await self.request("GET", url, **kwargs)
+
+
+def _patch_appmirrord_http(
+    monkeypatch: pytest.MonkeyPatch, responses: dict[str, _FakeAppmirrordResponse]
+) -> None:
+    monkeypatch.setattr(
+        "blade_agent.server.routes.session_app_mirror.httpx.AsyncClient",
+        lambda timeout: _FakeAppmirrordClient(responses),
+    )
+
+
+def test_app_mirror_health_reports_running_true_when_target_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """appmirrord 就绪且 /internal/status 报告有目标在跑时，/health 响应体要
+    带上 running=true——这是前端判断要不要展示「电脑镜像」标签页的依据，不再
+    依赖猜 agent 的 bash 命令文本（覆盖"通过 Solution 工具函数间接调用 computer
+    launch，前端历史消息扫描不到"这种场景）。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-6")
+    appmirrord_port_file(session_id).write_text("49170")
+    _patch_appmirrord_http(
+        monkeypatch,
+        {
+            "/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}}),
+            "/internal/status": _FakeAppmirrordResponse(
+                200, {"data": {"running": True, "exec": "/opt/apps/afsim/bin/warlock.sh"}}
+            ),
+        },
+    )
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("owner-6")
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["data"]["ok"] is True
+    assert body["data"]["running"] is True
+    # exec/args 这类 /internal/status 的其余字段不应该被带出来——running 是唯一
+    # 允许穿透到公开 /health 响应的信息。
+    assert "exec" not in body["data"]
+
+
+def test_app_mirror_health_reports_running_false_when_no_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-7")
+    appmirrord_port_file(session_id).write_text("49171")
+    _patch_appmirrord_http(
+        monkeypatch,
+        {
+            "/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}}),
+            "/internal/status": _FakeAppmirrordResponse(200, {"data": {"running": False}}),
+        },
+    )
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("owner-7")
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["running"] is False
+
+
+def test_app_mirror_health_running_defaults_false_when_status_query_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/internal/status 查询失败（比如 appmirrord 自愈重启中）不应该拖垮
+    /health 本身——保守按"没有运行"处理，200 照常返回。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-8")
+    appmirrord_port_file(session_id).write_text("49172")
+
+    class _FailingStatusClient(_FakeAppmirrordClient):
+        async def request(self, method: str, url: str, **kwargs):
+            if url.endswith("/internal/status"):
+                import httpx
+
+                raise httpx.ConnectError("connection refused")
+            return await super().request(method, url, **kwargs)
+
+    monkeypatch.setattr(
+        "blade_agent.server.routes.session_app_mirror.httpx.AsyncClient",
+        lambda timeout: _FailingStatusClient(
+            {"/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}})}
+        ),
+    )
+
+    resp = client.get(
+        f"/api/sessions/{session_id}/app-mirror/health", headers=_auth("owner-8")
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["running"] is False
+
+
+def test_app_mirror_stream_closes_when_not_ready(tmp_path: Path) -> None:
+    """appmirrord 未就绪时，/stream 应该在握手阶段就拒绝，而不是接受连接后
+    再挂起——同 _appmirrord_base 503 分支复用的鉴权判断。"""
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-5")
+    appmirrord_port_file(session_id).unlink(missing_ok=True)
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            f"/api/sessions/{session_id}/app-mirror/stream",
+            headers=_auth("owner-5"),
+        ):
+            pass

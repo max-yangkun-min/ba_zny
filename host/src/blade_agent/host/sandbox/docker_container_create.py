@@ -19,7 +19,9 @@ from ._docker_persistent import (
     _build_user_home_volume_name,
     resolve_newest_local_sandbox_image,
 )
+from ._docker_appmirrord import APPMIRRORD_PORT
 from ._docker_browserd import BROWSERD_PORT
+from ._docker_helpers import detect_dri_render_node
 from .container_spec import build_sandbox_container_spec
 from .docker_bg import (
     BACKGROUND_MOUNT_PATH,
@@ -158,6 +160,16 @@ class DockerContainerCreateMixin:
                 "bind": docker_module.SKILLS_MOUNT_PATH,
                 "mode": "ro",
             }
+        for host_path, container_path in self._extra_app_mounts:
+            # 通用应用挂载：调用方显式传入 (host_path, container_path)，这里只做路径
+            # 存在性校验 + 只读挂载，不判断"谁能挂什么"（需求 3.4，见 design-wp2-wp3.md）。
+            try:
+                extra_resolved = docker_module.safe_resolve_dir(
+                    Path(host_path), f"extra_app_mount:{container_path}"
+                )
+            except ValueError as exc:
+                raise SandboxCreateError(str(exc)) from exc
+            volumes[str(extra_resolved)] = {"bind": container_path, "mode": "ro"}
         if self._user_home_host_path is not None:
             try:
                 user_home_source = resolve_host_bind_path(
@@ -248,7 +260,34 @@ class DockerContainerCreateMixin:
         # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
         if sandbox_type == "default":
             publish_host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
-            run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (publish_host, None)
+            run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (
+                publish_host,
+                None,
+            )
+        # appmirrord 无条件发布端口（不判断任何配置开关，见 _docker_appmirrord.py 头注释）。
+        # 部署方式与 browserd 一致：默认只绑 127.0.0.1，bridge 网络部署时用
+        # BLADE_APPMIRRORD_PUBLISH_HOST 覆盖；appmirrord 自身有 token 鉴权（见
+        # appmirrord/auth.go），绑到可达地址不等于裸奔。
+        appmirrord_publish_host = os.environ.get(
+            "BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"
+        )
+        run_kwargs.setdefault("ports", {})[f"{APPMIRRORD_PORT}/tcp"] = (
+            appmirrord_publish_host,
+            None,
+        )
+        # GPU 直通（无条件尝试，不需要任何配置开关，跟 appmirrord 同一套哲学）：
+        # appmirrord 跑 GUI 软件时纯软渲染（llvmpipe）CPU 占用比硬件渲染高一个数量级
+        # （实测同一场景 170-210% vs 10%），复杂场景会真的卡到跟不上实时。宿主机探测
+        # 不到 GPU render node 时静默跳过，不阻断沙盒创建；只对 default 类型沙盒生效
+        # （GPU 只有配合 appmirrord 做 GUI 渲染才用得上，跟 browserd/appmirrord 现有的
+        # default-only 限定一致）。只直通 render node，不给 card 控制节点，见
+        # detect_dri_render_node 注释。
+        if sandbox_type == "default":
+            render_node = detect_dri_render_node()
+            if render_node:
+                run_kwargs.setdefault("devices", []).append(
+                    f"{render_node}:{render_node}:rwm"
+                )
         try:
             with docker_operation_source("containers.run", "sandbox_create"):
                 container = await _to_thread(
@@ -322,6 +361,7 @@ class DockerContainerCreateMixin:
         )
         await self._ensure_daemon_started(container)
         await self._ensure_browserd(container, sandbox_type)
+        await self._ensure_appmirrord(container, sandbox_type)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",

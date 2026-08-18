@@ -228,6 +228,11 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
         "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
         lambda *a, **kw: False,
     )
+    # FakeContainer 默认没有 PortBindings，不打这个补丁会被 _needs_appmirrord_port_rebuild
+    # 误判成"缺端口映射的存量容器"、触发跟本测试目的无关的重建路径。
+    monkeypatch.setattr(
+        DockerSandboxProvider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
+    )
     client = FakeDockerClient()
     existing = FakeContainer(name="blade-user-user-1-default", status="exited")
     existing.labels = {LABEL_PERSISTENT: "true"}
@@ -355,6 +360,9 @@ def test_persistent_conflict_retries_get(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        DockerSandboxProvider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
+    )
     client = FakeDockerClient()
     existing = FakeContainer(name="blade-user-user-1-default")
 
@@ -525,6 +533,9 @@ def test_persistent_deps_memo_is_shared_by_user_scope(
         "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
         lambda *a, **kw: False,
     )
+    monkeypatch.setattr(
+        DockerSandboxProvider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
+    )
     client = FakeDockerClient()
     first = provider(tmp_path / "first", client)
     second = provider(tmp_path / "second", client)
@@ -577,3 +588,20 @@ def test_reset_user_computer_stops_before_volume_when_container_remove_fails(
     assert result.success is False
     assert result.failed_container == "broken"
     volume.remove.assert_not_called()
+
+
+def test_needs_appmirrord_port_rebuild(tmp_path: Path) -> None:
+    p = provider(tmp_path, FakeDockerClient())
+
+    with_port = FakeContainer()  # 自带 9223/tcp（browserd），不带 9224/tcp（appmirrord）
+    assert p._needs_appmirrord_port_rebuild(with_port) is True
+
+    with_port.attrs["HostConfig"]["PortBindings"]["9224/tcp"] = [{"HostPort": "40001"}]
+    assert p._needs_appmirrord_port_rebuild(with_port) is False
+
+    # 非 default 沙盒本就不该发布 appmirrord 端口，不应该被判定为需要重建。
+    assert p._needs_appmirrord_port_rebuild(FakeContainer(), sandbox_type="skill") is False
+
+    no_host_config = FakeContainer()
+    no_host_config.attrs = {}
+    assert p._needs_appmirrord_port_rebuild(no_host_config) is True

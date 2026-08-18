@@ -1,0 +1,208 @@
+// xvnc.go：虚拟显示器（Xvnc）懒启动 + 目标应用窗口撑满，供 app.go 的
+// launchTarget 调用。Xvnc→websockify→noVNC 的人工围观链路是 WP1 既有范围，
+// 这里只管"懒启动、供 computer CLI 直连"这一半，不碰推流。
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	displayNum = envOr("APPMIRRORD_DISPLAY_NUM", "99")
+	display    = ":" + displayNum
+	xvncBin    = envOr("APPMIRRORD_XVNC_BIN", "Xtigervnc")
+	xdotoolBin = envOr("APPMIRRORD_XDOTOOL_BIN", "xdotool")
+	x11SockDir = envOr("APPMIRRORD_X11_SOCKET_DIR", "/tmp/.X11-unix") // 测试用桩 Xvnc 时可重定向，真实环境不覆盖
+
+	xvncMu  sync.Mutex
+	xvncCmd *exec.Cmd
+)
+
+// x11SocketPath 是虚拟显示器就绪的判据：X11 unix socket 文件出现。
+func x11SocketPath() string {
+	return filepath.Join(x11SockDir, "X"+displayNum)
+}
+
+func xvncAlive() bool {
+	if _, err := os.Stat(x11SocketPath()); err != nil {
+		return false
+	}
+	xvncMu.Lock()
+	defer xvncMu.Unlock()
+	return xvncCmd != nil && xvncCmd.Process != nil
+}
+
+// ensureXvnc 确保虚拟显示器可用；已运行则跳过（懒启动是幂等的，不重复拉起）。
+// width/height 只在首次启动时生效——运行期动态 resize 是 WP1 既有范围（前端面板
+// 联动 SetDesktopSize，见 analysis.html「验证结果」补充验证），这个增量不涉及。
+func ensureXvnc(width, height int) error {
+	if xvncAlive() {
+		return nil
+	}
+	xvncMu.Lock()
+	defer xvncMu.Unlock()
+	if xvncCmd != nil && xvncCmd.Process != nil {
+		return nil // 双检：等锁期间可能已被别的请求拉起
+	}
+
+	geometry := fmt.Sprintf("%dx%d", width, height)
+	// -SecurityTypes None：不叠加 VNC 密码认证。/stream 已经有 session 级鉴权
+	// （authenticate_request）+ appmirrord 自身的 token 鉴权兜底（见 auth.go），
+	// 跟 browserd 的 CDP 通道同一套安全边界；VNC 密码只会让 noVNC 客户端卡在
+	// credentialsrequired（前端未处理，也不该处理——没有密码可填）。
+	// -AlwaysShared：允许人工围观与 agent 同时连接同一块虚拟屏幕，不互相踢线
+	// （design.md「与人工 VNC 围观/接管共存」一节的既有设计意图）。
+	cmd := exec.Command(
+		xvncBin, display,
+		"-geometry", geometry,
+		"-depth", "24",
+		"-SecurityTypes", "None",
+		"-AlwaysShared",
+	)
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("拉起虚拟显示器失败(%s): %w", xvncBin, err)
+	}
+	xvncCmd = cmd
+	go func() {
+		_ = cmd.Wait() // 收尸，避免僵尸进程；异常退出由下次 ensureXvnc 的存活探测感知并重拉
+		xvncMu.Lock()
+		if xvncCmd == cmd {
+			xvncCmd = nil
+		}
+		xvncMu.Unlock()
+	}()
+
+	for i := 0; i < 50; i++ { // 最多等 5s
+		if _, err := os.Stat(x11SocketPath()); err == nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("虚拟显示器 %s 启动后 socket 未就绪", display)
+}
+
+func shutdownXvnc() {
+	xvncMu.Lock()
+	defer xvncMu.Unlock()
+	if xvncCmd == nil || xvncCmd.Process == nil {
+		return
+	}
+	_ = xvncCmd.Process.Kill()
+	xvncCmd = nil
+}
+
+// fitWindow 把目标应用的主窗口撑满虚拟屏幕（轻量窗口管理，不是完整窗口管理器）。
+// 应用窗口创建有延迟，重试几次；最佳努力，失败不影响 launch 本身成功——第一次
+// 真实验证时若发现这对某些 GUI 工具包不够用，再按需加窗口管理器，不预先设计
+// （见 analysis.html「窗口管理要求」）。
+//
+// 同一个 PID 下可能不止一个顶层窗口（加载提示/工具提示/对话框，真实验证时见过
+// 同一个目标同时有 2~3 个）。早期实现对 `search --pid` 匹配到的所有窗口发同一条
+// windowmove/windowsize 链式命令，真实复现过：一个 200x80 的小提示窗口也被撑成
+// 了目标分辨率，真正的主窗口反而没被处理成功（部分窗口拒绝 resize 导致链式命令
+// 整体失败，10 次重试全部落空，主窗口停留在应用自己创建时的默认小尺寸）。用
+// 「该 PID 下面积最大的窗口就是主窗口」这个通用启发式（不识别具体软件的窗口
+// 标题/类名，跟这层代码"不写任何应用专属分支"的既定原则一致）只精确处理这一个
+// 窗口，不动其余的。
+//
+// 两层真实竞态，早期版本（10 次 × 300ms ≈ 3s，resize 命令一返回 nil 就收工）
+// 都没扛住：① 有的应用创建/稳定主窗口比 3s 慢（真实复现过，同一个目标有时几秒
+// 内就绪、有时超过 3s），预算不够长，还没等到窗口出现就放弃了；② resize 命令
+// 本身成功不代表结果稳定——应用自己的初始化逻辑可能在这之后又把窗口尺寸改回
+// 它自己的默认值（真实复现过：手动 resize 到目标尺寸立刻生效，但 fitWindow
+// 在窗口刚出现的瞬间做同样的操作却不生效，就是因为那一刻应用还在自己调整）。
+// 现在的策略：预算拉长到 ~12s；且不是「resize 一次返回 nil 就走」，而是每轮都
+// 重新量一次当前尺寸，量到目标尺寸后还要连续多轮保持稳定（应用不再跟你打架）
+// 才收工，没达到目标就继续 resize，两者都覆盖到。
+//
+// bin 由调用方在起 goroutine 那一刻传入（而不是这里直接读全局 xdotoolBin），
+// 避免与「全局配置只在测试里会变」这件事产生数据竞争，见 app_test.go/e2e_test.go。
+const (
+	fitWindowMaxAttempts  = 40 // × fitWindowRetryDelay ≈ 12s 总预算
+	fitWindowRetryDelay   = 300 * time.Millisecond
+	fitWindowStableRounds = 3 // 连续这么多轮尺寸都对，才认为应用不会再自己改回去
+)
+
+func fitWindow(bin string, pid, width, height int) {
+	stable := 0
+	for i := 0; i < fitWindowMaxAttempts; i++ {
+		if !processAlive(pid) {
+			return // 目标已经退出，别再白等
+		}
+		id, ok := largestWindowForPID(bin, pid)
+		if !ok {
+			stable = 0
+			time.Sleep(fitWindowRetryDelay)
+			continue
+		}
+		if w, h, sizeOK := windowSize(bin, id); sizeOK && w == width && h == height {
+			stable++
+			if stable >= fitWindowStableRounds {
+				return
+			}
+			time.Sleep(fitWindowRetryDelay)
+			continue
+		}
+		stable = 0
+		env := append(os.Environ(), "DISPLAY="+display)
+		moveCmd := exec.Command(bin, "windowmove", id, "0", "0")
+		moveCmd.Env = env
+		sizeCmd := exec.Command(bin, "windowsize", id, fmt.Sprint(width), fmt.Sprint(height))
+		sizeCmd.Env = env
+		_ = moveCmd.Run()
+		_ = sizeCmd.Run()
+		time.Sleep(fitWindowRetryDelay)
+	}
+}
+
+// largestWindowForPID 返回 pid 名下面积最大的窗口 ID（xdotool 认的字符串形式）；
+// 一个窗口都找不到时返回 ok=false。
+func largestWindowForPID(bin string, pid int) (id string, ok bool) {
+	searchCmd := exec.Command(bin, "search", "--pid", fmt.Sprint(pid))
+	searchCmd.Env = append(os.Environ(), "DISPLAY="+display)
+	out, err := searchCmd.Output()
+	if err != nil {
+		return "", false
+	}
+	bestID, bestArea := "", -1
+	for _, candidate := range strings.Fields(string(out)) {
+		w, h, sizeOK := windowSize(bin, candidate)
+		if !sizeOK {
+			continue
+		}
+		if area := w * h; area > bestArea {
+			bestID, bestArea = candidate, area
+		}
+	}
+	return bestID, bestID != ""
+}
+
+// windowSize 用 `xdotool getwindowgeometry --shell` 拿 WIDTH/HEIGHT——shell 变量
+// 格式（WINDOW=/X=/Y=/WIDTH=/HEIGHT=/SCREEN=，每行一个）比解析人类可读的
+// "Geometry: WxH" 文本更不容易因为 xdotool 版本差异改措辞而碎掉。
+func windowSize(bin, id string) (width, height int, ok bool) {
+	cmd := exec.Command(bin, "getwindowgeometry", "--shell", id)
+	cmd.Env = append(os.Environ(), "DISPLAY="+display)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if v, found := strings.CutPrefix(line, "WIDTH="); found {
+			width, _ = strconv.Atoi(v)
+		} else if v, found := strings.CutPrefix(line, "HEIGHT="); found {
+			height, _ = strconv.Atoi(v)
+		}
+	}
+	return width, height, width > 0 && height > 0
+}

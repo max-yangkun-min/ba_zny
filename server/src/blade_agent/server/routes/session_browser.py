@@ -25,14 +25,13 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from urllib.parse import parse_qsl, quote, urlencode
 
 import httpx
 import websockets
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
 
 from blade_agent.host.sandbox._docker_browserd import (
@@ -41,7 +40,15 @@ from blade_agent.host.sandbox._docker_browserd import (
     read_browserd_token,
 )
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.deps import get_current_user_id, get_engine, get_session_runtime_index
+from blade_agent.server.deps import (
+    get_current_user_id,
+    get_engine,
+    get_session_runtime_index,
+)
+from blade_agent.server.routes._session_ws_proxy import (
+    pump_bidirectional,
+    safe_close_websocket,
+)
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 
 logger = logging.getLogger(__name__)
@@ -135,7 +142,9 @@ async def _passthrough(
     except httpx.HTTPError as exc:
         return BrowserProbeError(502, f"browserd 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
-    return Response(content=resp.content, status_code=resp.status_code, media_type=media)
+    return Response(
+        content=resp.content, status_code=resp.status_code, media_type=media
+    )
 
 
 async def _proxy_browser(
@@ -153,7 +162,9 @@ async def _proxy_browser(
 
 
 @router.get("/api/sessions/{session_id}/browser/health")
-async def browser_health(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+async def browser_health(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+) -> Response:
     # 不带 ensure=1：前端用这个探测「要不要显示浏览器标签」，只看 HTTP 状态码
     # （200/404/其它），不看 alive 字段——每次打开会话都会打这一枪，若带
     # ensure=1 会连带把 Chrome 唤醒，等于把"点了浏览器才启动"变成"打开会话就启动"。
@@ -187,7 +198,10 @@ async def close_tab(
 
 @router.post("/api/sessions/{session_id}/browser/tabs/{tab_id}/{op}")
 async def tab_op(
-    session_id: str, tab_id: str, op: str, request: Request,
+    session_id: str,
+    tab_id: str,
+    op: str,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
 ) -> Response:
     if op not in _ALLOWED_TAB_OPS:
@@ -223,48 +237,9 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
         async with websockets.connect(
             ws_url, max_size=None, open_timeout=10, additional_headers=headers
         ) as upstream:
-            await _pump(websocket, upstream)
+            await pump_bidirectional(websocket, upstream)
     except (OSError, websockets.WebSocketException) as exc:
-        logger.warning("browser stream 连接 browserd 失败 session=%s: %s", session_id, exc)
-        await _safe_close(websocket, 1011, "browserd 连接失败")
-
-
-async def _pump(client: WebSocket, upstream) -> None:
-    """双向纯字节转发：任一端关闭即结束。"""
-
-    async def client_to_upstream() -> None:
-        try:
-            while True:
-                msg = await client.receive()
-                if msg["type"] == "websocket.disconnect":
-                    return
-                if (data := msg.get("bytes")) is not None:
-                    await upstream.send(data)
-                elif (text := msg.get("text")) is not None:
-                    await upstream.send(text)
-        except (WebSocketDisconnect, RuntimeError):
-            return
-
-    async def upstream_to_client() -> None:
-        try:
-            async for message in upstream:
-                if isinstance(message, bytes):
-                    await client.send_bytes(message)
-                else:
-                    await client.send_text(message)
-        except websockets.WebSocketException:
-            return
-
-    done, pending = await asyncio.wait(
-        {asyncio.create_task(client_to_upstream()), asyncio.create_task(upstream_to_client())},
-        return_when=asyncio.FIRST_COMPLETED,
-    )
-    for task in pending:
-        task.cancel()
-
-
-async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
-    try:
-        await websocket.close(code=code, reason=reason)
-    except RuntimeError:
-        pass
+        logger.warning(
+            "browser stream 连接 browserd 失败 session=%s: %s", session_id, exc
+        )
+        await safe_close_websocket(websocket, 1011, "browserd 连接失败")

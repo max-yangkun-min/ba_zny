@@ -17,6 +17,7 @@ import {
 } from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
 import { useUiStore } from "../stores/ui-store"
+import { registerAppMirrorPopup } from "../../components/app-mirror/popup-registry"
 import { AgentSocket } from "./event-bridge"
 
 describe("App Dev preview routing", () => {
@@ -921,5 +922,74 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
       makeTurn('{"command":"chrome shutdown && chrome new http://localhost:3000"}'),
     )
     expect(useUiStore.getState().activeRightTab).toBe("browser")
+  })
+})
+
+describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
+  it("computer launch 命中时，已登记的独立窗口应阻止面板自动跳转到 app-mirror", () => {
+    // 独立窗口（AppMirrorViewer「新窗口打开」，见 popup-registry.ts）和面板标签
+    // 是两块完全独立的画面：用户已经在独立窗口里围观时，agent 再调用一次
+    // computer launch 不该把用户当前正看着的面板标签（这里用 "situation" 代表
+    // 任意非 app-mirror 标签）拽走。
+    const sessionId = "session-app-mirror-popup"
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+    registerAppMirrorPopup(sessionId, { closed: false } as unknown as Window)
+
+    const launchTurn: TurnProjection = {
+      id: "turn-computer-launch",
+      sequence: 1,
+      turn_id: "turn-computer-launch",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-computer-launch",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"computer launch --exec /opt/apps/afsim/bin/warlock.sh"}',
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects(sessionId, launchTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+  })
+
+  it("没有独立窗口时，computer launch 照常跳转到 app-mirror（对照组）", () => {
+    const sessionId = "session-app-mirror-no-popup"
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+
+    const launchTurn: TurnProjection = {
+      id: "turn-computer-launch-no-popup",
+      sequence: 1,
+      turn_id: "turn-computer-launch-no-popup",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-computer-launch-no-popup",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"computer launch --exec /opt/apps/afsim/bin/warlock.sh"}',
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects(sessionId, launchTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
   })
 })

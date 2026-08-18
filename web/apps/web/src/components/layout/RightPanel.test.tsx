@@ -1,0 +1,386 @@
+// @vitest-environment jsdom
+//
+// 覆盖 docs/specs/260721-generic-gui-app-mirror/design-wp2-wp3.md 第 7 节要求的用例：
+// 历史消息（非流式，即一次性通过 setTurns 灌入，模拟 REST 加载）里含 computer launch
+// 工具调用时，"电脑镜像"标签页应该出现——跟事件流式到达时走的是同一份判定
+// （isAgentComputerToolCall），覆盖"流式与历史必须产生相同结果"这条硬约束。
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { TurnProjection } from "@/agent/schemas/projection"
+import { registerAppMirrorPopup } from "@/components/app-mirror/popup-registry"
+
+// 这个 jsdom 版本给的 localStorage 只有壳、没有可用方法，ui-store 在模块顶层就要读它/
+// 订阅 matchMedia，所以先铺一个最小实现，再动态 import 被测/被 mock 的模块——静态
+// import 会被提升到打桩之前（同 right-panel-tab.test.ts 的既有做法）。
+const localStorageMemory = new Map<string, string>()
+vi.stubGlobal("matchMedia", () => ({
+  matches: false,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+}))
+vi.stubGlobal("localStorage", {
+  getItem: (key: string) => localStorageMemory.get(key) ?? null,
+  setItem: (key: string, value: string) => {
+    localStorageMemory.set(key, value)
+  },
+  removeItem: (key: string) => {
+    localStorageMemory.delete(key)
+  },
+  clear: () => {
+    localStorageMemory.clear()
+  },
+})
+
+vi.mock("@/agent", async () => {
+  const chatStore = await import("@/agent/stores/chat-store")
+  const sessionStore = await import("@/agent/stores/session-store")
+  const uiStore = await import("@/agent/stores/ui-store")
+  return {
+    useChatStore: chatStore.useChatStore,
+    useSessionStore: sessionStore.useSessionStore,
+    useUiStore: uiStore.useUiStore,
+    readStoredRightTab: uiStore.readStoredRightTab,
+    rememberRightTab: uiStore.rememberRightTab,
+    apiFetch: vi.fn().mockRejectedValue(new Error("not mocked in RightPanel.test.tsx")),
+    buildMessageContent: vi.fn((text: string) => text),
+    getSocket: vi.fn(() => ({
+      send: vi.fn(),
+      subscribeAgentBoardProject: vi.fn(),
+      unsubscribeAgentBoardProject: vi.fn(),
+      onAgentBoardTaskChanged: vi.fn(() => () => {}),
+      onAgentBoardFileOp: vi.fn(() => () => {}),
+    })),
+    useCheckSkillFile: vi.fn(() => ({ exists: false, refetch: vi.fn() })),
+    useSkills: vi.fn(() => ({ data: [] })),
+  }
+})
+
+// 自动跳转测试会真的把 activeRightTab 切到 "app-mirror"，触发 RightPanel 懒加载
+// 挂载真正的 AppMirrorViewer——它内部会去 new RFB(...) 尝试建 WebSocket 连接，
+// 这个测试文件只关心 RightPanel 自己的标签判定逻辑，不需要陪它一起跑连接流程，
+// 打个空组件桩即可。
+vi.mock("../app-mirror/AppMirrorViewer", () => ({
+  AppMirrorViewer: () => null,
+}))
+
+const { useChatStore } = await import("@/agent/stores/chat-store")
+const { useSessionStore } = await import("@/agent/stores/session-store")
+const { useUiStore } = await import("@/agent/stores/ui-store")
+const { apiFetch } = await import("@/agent")
+const { RightPanel, appMirrorRunningPollInterval } = await import("./RightPanel")
+
+const APP_MIRROR_LABEL = "电脑镜像"
+
+let container: HTMLDivElement
+let root: Root
+let queryClient: QueryClient
+
+function seedSession(sessionId: string | null) {
+  useSessionStore.setState({
+    activeSessionId: sessionId,
+    sessions: sessionId
+      ? [
+          {
+            id: sessionId,
+            title: "test session",
+            status: "idle",
+          } as never,
+        ]
+      : [],
+  })
+}
+
+function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
+  const turn: TurnProjection = {
+    id: "turn-1",
+    sequence: 1,
+    turn_id: "turn-1",
+    loop_id: "root",
+    role: "assistant",
+    status: "completed",
+    blocks: [],
+    tool_calls: commands.map((command, index) => ({
+      id: `call-${index}`,
+      tool_name: "Bash",
+      display_name: "运行命令",
+      arguments: JSON.stringify({ command }),
+      status: "done",
+    })),
+  }
+  useChatStore.getState().setTurns(sessionId, [turn])
+}
+
+async function renderPanel() {
+  const content = (
+    <QueryClientProvider client={queryClient}>
+      <RightPanel />
+    </QueryClientProvider>
+  )
+  await act(async () => {
+    root.render(content)
+    await Promise.resolve()
+  })
+  await settle()
+  await settle()
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+function appMirrorTabButton(): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll("button")).find(
+    (button) =>
+      button.getAttribute("aria-label") === APP_MIRROR_LABEL ||
+      button.textContent?.trim() === APP_MIRROR_LABEL,
+  )
+}
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  container = document.createElement("div")
+  document.body.appendChild(container)
+  root = createRoot(container)
+  useSessionStore.setState({ activeSessionId: null, sessions: [] })
+  useChatStore.setState({ messages: {}, isStreaming: {} })
+  useUiStore.setState({ activeRightTab: "preview", rightPanelUnreadTabs: [] })
+  vi.mocked(apiFetch).mockReset()
+  vi.mocked(apiFetch).mockRejectedValue(new Error("not mocked in RightPanel.test.tsx"))
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  queryClient.clear()
+  container.remove()
+})
+
+describe("RightPanel 电脑镜像标签页出现条件", () => {
+  it("历史消息（非流式）里含 computer launch 时，标签页应该出现", async () => {
+    const sessionId = "session-app-mirror-history"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, ["computer launch --exec /opt/apps/foo/bin/foo"])
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeTruthy()
+  })
+
+  it("只调用过 computer status/screenshot（没 launch 过）时，标签页不应该出现", async () => {
+    const sessionId = "session-app-mirror-readonly"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, ["computer status", "computer screenshot -o /tmp/a.png"])
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeFalsy()
+  })
+
+  it("没有 activeSessionId 时，即使消息里有 computer launch，标签页也不应该出现", async () => {
+    const sessionId = "session-app-mirror-no-active"
+    seedMessagesWithToolCommands(sessionId, ["computer launch --exec /opt/apps/foo/bin/foo"])
+    seedSession(null)
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeFalsy()
+  })
+
+  it("历史消息里没有 computer launch，但 /app-mirror/health 探测到 running:true 时，标签页也应该出现", async () => {
+    // agent 可能是通过 Solution 工具函数（比如 langchain2cli 调用某个内部会
+    // subprocess 跑 computer launch 的工具）间接触发的，Bash 命令文本里根本
+    // 不含 "computer launch" 这几个字，历史消息扫描识别不了——这条测试覆盖
+    // 运行时状态兜底这条路径，不依赖任何具体 Solution 的工具函数名。
+    const sessionId = "session-app-mirror-running-fallback"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, [
+      "langchain2cli /root/afsim-solution/skills/afsim-scenario/tools.py launch_display --args '{}'",
+    ])
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/app-mirror/health")) {
+        return { data: { ok: true, running: true } }
+      }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeTruthy()
+  })
+
+  it("运行时状态兜底命中 running:true 时，右侧面板应该自动跳转到「电脑镜像」标签，不能只让标签出现、留用户停在原地", async () => {
+    // 覆盖"标签存不存在"和"要不要自动跳转"这两处判定必须用同一个兜底信号堵上
+    // 的场景——event-bridge.ts 的实时事件流识别不了间接调用，不会触发跳转，
+    // RightPanel 这边收到运行时状态后要自己补上这一跳，否则用户停在原来的
+    // 标签（比如"浏览器"）看不到 Warlock 画面，跟本轮真实复现的现象一致。
+    const sessionId = "session-app-mirror-auto-jump"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, [
+      "langchain2cli /root/afsim-solution/skills/afsim-scenario/tools.py launch_display --args '{}'",
+    ])
+    useUiStore.setState({ activeRightTab: "browser", rightPanelAutoJump: true })
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/app-mirror/health")) {
+        return { data: { ok: true, running: true } }
+      }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+
+    await renderPanel()
+
+    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
+  })
+
+  it("用户已经把电脑镜像拿到独立窗口里看着时，运行时状态命中 running:true 不应该抢面板当前标签", async () => {
+    // 独立窗口（AppMirrorViewer「新窗口打开」）和面板标签是两块完全独立的画面，
+    // 真实反馈：agent 一操作镜像，面板还是会把用户手动切开的其它标签拽走，
+    // 但用户其实一直在独立窗口里围观，不需要面板这边跟着跳。
+    const sessionId = "session-app-mirror-popup-open"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, [
+      "langchain2cli /root/afsim-solution/skills/afsim-scenario/tools.py launch_display --args '{}'",
+    ])
+    useUiStore.setState({ activeRightTab: "browser", rightPanelAutoJump: true })
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/app-mirror/health")) {
+        return { data: { ok: true, running: true } }
+      }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+    registerAppMirrorPopup(sessionId, { closed: false } as unknown as Window)
+
+    await renderPanel()
+
+    expect(useUiStore.getState().activeRightTab).toBe("browser")
+  })
+
+  it("/app-mirror/health 探测到 running:false 且没有直接 computer launch 命令时，标签页不应该出现", async () => {
+    const sessionId = "session-app-mirror-running-false"
+    seedSession(sessionId)
+    seedMessagesWithToolCommands(sessionId, ["computer status"])
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/app-mirror/health")) {
+        return { data: { ok: true, running: false } }
+      }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeFalsy()
+  })
+
+  it("agent 跑了多步才触发 launch：首次探测 running:false，轮询命中 true 后标签页才出现", async () => {
+    // 这是真实复现过的场景（不是假设）：agent 要跑十几步才调用到
+    // launch_display，用户打开页面那一刻查到的是 false，react-query 默认不会
+    // 自己重新拉取——只查一次会让探测结果永远停在过时的 false 上。这条测试
+    // 覆盖"过一会儿状态变了，轮询要能追上"这条链路，不是纯函数单测能替代的
+    // （纯函数只验证决策对不对，这里验证决策真的驱动了重新请求）。
+    // shouldAdvanceTime：renderPanel 内部的 settle() 依赖真实的"等一下"语义
+    // 才能让 act() 冲刷掉挂起的 microtask/effect，纯 fake timers 会让它直接
+    // 挂起到测试超时——这个配置让 fake clock 在没有手动 advance 时仍按真实
+    // 速度前进，advanceTimersByTimeAsync 用来精确跳过那 3 秒轮询间隔。
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionId = "session-app-mirror-poll-catches-up"
+      seedSession(sessionId)
+      seedMessagesWithToolCommands(sessionId, ["ls"]) // 不含 computer launch，逼这条路径只能靠轮询
+      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      let running = false
+      vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+        if (typeof path === "string" && path.includes("/app-mirror/health")) {
+          return { data: { ok: true, running } }
+        }
+        throw new Error("not mocked in RightPanel.test.tsx")
+      })
+
+      await renderPanel()
+      expect(appMirrorTabButton()).toBeFalsy()
+
+      running = true
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+      await settle()
+
+      expect(appMirrorTabButton()).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("轮询因长时间空闲用完宽限次数停止后，新一轮 agent 操作开始（isStreaming 由 false 翻到 true）能重新唤醒轮询", async () => {
+    // 真实场景：用户打开页面时 agent 还没开始动作（isStreaming=false），轮询
+    // 按宽限次数跑几轮后自己停了；过一会儿用户真的发了消息、agent 开始运行，
+    // 如果没人主动重新唤醒，这个已经停掉的轮询循环不会自己恢复——即使
+    // isStreaming 后来变成了 true，dataUpdateCount 也不会重置，没有新的 fetch
+    // 就不会有新的 refetchInterval 求值时机。这条测试就是复现这个"刷新才能
+    // 看到"的真实反馈，覆盖 wasStreamingRef 那个边沿触发的 refetch。
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionId = "session-app-mirror-poll-revives-on-streaming"
+      seedSession(sessionId)
+      seedMessagesWithToolCommands(sessionId, ["ls"])
+      useChatStore.setState({ isStreaming: { [sessionId]: false } })
+      let running = false
+      let healthCallCount = 0
+      vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+        if (typeof path === "string" && path.includes("/app-mirror/health")) {
+          healthCallCount += 1
+          return { data: { ok: true, running } }
+        }
+        throw new Error("not mocked in RightPanel.test.tsx")
+      })
+
+      await renderPanel()
+      expect(appMirrorTabButton()).toBeFalsy()
+
+      // 宽限次数（5 次）+ 首次挂载那次，跑满耗尽轮询——之后不再有新请求。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6 * 3000)
+      })
+      const countAfterExhausted = healthCallCount
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(healthCallCount).toBe(countAfterExhausted) // 确认轮询真的停了，不是还在查
+
+      // 新一轮 agent 操作开始，同时这次真的启动了目标。
+      running = true
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      })
+      await settle()
+
+      expect(appMirrorTabButton()).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
+  it("已经查到 running:true 时停止轮询", () => {
+    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, true)).toBe(false)
+    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, false)).toBe(false)
+  })
+
+  it("agent 还在流式输出时持续轮询，不管已经查了多少次", () => {
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 999 }, true)).toBe(3000)
+  })
+
+  it("流式结束后宽限几次再停，不是立刻停手", () => {
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 0 }, false)).toBe(3000)
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 4 }, false)).toBe(3000)
+  })
+
+  it("流式已结束且宽限次数用完后停止轮询，不无限占资源", () => {
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 5 }, false)).toBe(false)
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 20 }, false)).toBe(false)
+  })
+})

@@ -1,0 +1,127 @@
+"""`extra_app_mounts`（通用应用挂载参数，需求见 docs/specs/260721-generic-gui-app-mirror/
+requirements-wp2-wp3.md 需求 3）的针对性测试。
+
+覆盖：未提供时行为不变、提供时正确落进 volumes（只读）、路径不存在时拒绝创建容器
+且不产生部分挂载。不断言完整 volumes 字典（那套断言在 test_docker_skills_mount_regression.py
+已经因为挂载布局变化而 skip 掉了，容易碎），只断言 extra_app_mounts 贡献的那部分。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import blade_agent.host.sandbox.docker as docker_module
+from blade_agent.host.sandbox.docker import (
+    DockerSandboxProvider,
+    SandboxConfig,
+    SandboxCreateError,
+)
+
+
+class _FakeImage:
+    attrs = {"RepoDigests": []}
+    id = "img-1"
+
+
+class _FakeContainer:
+    id = "cid-1"
+    short_id = "cid-1"
+    status = "running"
+    image = _FakeImage()
+
+    def reload(self) -> None:
+        return None
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        return True
+
+
+class _FakeContainers:
+    def __init__(self) -> None:
+        self.run_calls: list[dict] = []
+
+    def run(self, **kwargs):
+        self.run_calls.append(kwargs)
+        return _FakeContainer()
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.containers = _FakeContainers()
+        self.api = SimpleNamespace()
+
+
+def _make_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_app_mounts=None,
+) -> tuple[DockerSandboxProvider, _FakeClient]:
+    workspace = tmp_path / "workspace" / "session-extra-mounts" / "workspace"
+    workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-extra-mounts",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        extra_app_mounts=extra_app_mounts,
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    return provider, fake_client
+
+
+@pytest.mark.asyncio
+async def test_extra_app_mounts_empty_by_default_does_not_change_volumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, fake_client = _make_provider(tmp_path, monkeypatch, extra_app_mounts=None)
+    await provider._create_container("default")
+
+    volumes = fake_client.containers.run_calls[0]["volumes"]
+    assert not any(bind["bind"] == "/opt/apps/does-not-matter" for bind in volumes.values())
+
+
+@pytest.mark.asyncio
+async def test_extra_app_mounts_valid_path_mounted_readonly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = tmp_path / "some-gui-app"
+    app_dir.mkdir()
+
+    provider, fake_client = _make_provider(
+        tmp_path,
+        monkeypatch,
+        extra_app_mounts=[(str(app_dir), "/opt/apps/some-gui-app")],
+    )
+    await provider._create_container("default")
+
+    volumes = fake_client.containers.run_calls[0]["volumes"]
+    assert volumes[str(app_dir.resolve())] == {
+        "bind": "/opt/apps/some-gui-app",
+        "mode": "ro",
+    }
+
+
+@pytest.mark.asyncio
+async def test_extra_app_mounts_nonexistent_path_rejects_container_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "does-not-exist"
+
+    provider, fake_client = _make_provider(
+        tmp_path,
+        monkeypatch,
+        extra_app_mounts=[(str(missing), "/opt/apps/missing")],
+    )
+    with pytest.raises(SandboxCreateError):
+        await provider._create_container("default")
+
+    assert fake_client.containers.run_calls == []

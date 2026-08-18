@@ -12,6 +12,8 @@ import {
   useUiStore,
 } from "@/agent"
 import { isAgentBrowserToolCall } from "@/agent/lib/agent-browser-command"
+import { isAgentComputerToolCall } from "@/agent/lib/agent-computer-command"
+import { isAppMirrorPopupOpen } from "@/components/app-mirror/popup-registry"
 import {
   BROWSER_HEALTH_RETRY_LIMIT,
   browserHealthRetryable,
@@ -49,6 +51,26 @@ export interface ExtraTab {
 }
 
 const EMPTY_MESSAGES: never[] = []
+
+/** app-mirror-running 探测查询下一次轮询间隔（毫秒），false 表示停止轮询。
+ * 抽成纯函数单独导出，方便脱离组件渲染和真实定时器直接做单元测试——组件里
+ * 只是把 react-query 的 refetchInterval 回调接进来调用它，逻辑本身见下方
+ * 三个分支的注释。 */
+const APP_MIRROR_RUNNING_POLL_MS = 3000
+const APP_MIRROR_RUNNING_POLL_GRACE_TICKS = 5
+export function appMirrorRunningPollInterval(
+  state: { data?: boolean; dataUpdateCount: number },
+  isStreaming: boolean,
+): number | false {
+  if (state.data === true) return false // 已经确认在跑，不需要再查
+  // agent 还在流式输出时紧跟着查（它随时可能触发 launch）；流式一结束再宽限
+  // 几次（覆盖"消息刚说完，appmirrord 状态还没来得及同步"的短窗口），之后
+  // 停手——不用为一个已经说完话、且从没显示过要用这个能力的静态会话无限占用
+  // 资源轮询。
+  return isStreaming || state.dataUpdateCount < APP_MIRROR_RUNNING_POLL_GRACE_TICKS
+    ? APP_MIRROR_RUNNING_POLL_MS
+    : false
+}
 
 type AgentBoardFileOpEvent = {
   project_id: number
@@ -88,6 +110,10 @@ function lazyNamed<TName extends string>(
 const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 const BrowserMirror = lazyNamed(() => import("../browser/BrowserMirror"), "BrowserMirror")
+const AppMirrorViewer = lazyNamed(
+  () => import("../app-mirror/AppMirrorViewer"),
+  "AppMirrorViewer",
+)
 const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const AppDevPreviewPanel = lazyNamed(
@@ -148,6 +174,7 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   "my-tasks": UserCheck,
   git: History,
   browser: Globe,
+  "app-mirror": Monitor,
   members: Users,
 }
 
@@ -265,7 +292,7 @@ export function RightPanel({
   const tab = localTab ?? routedStoreTab
   const setTabState = useCallback(
     (next: string) => {
-      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "app-mirror", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab)
@@ -279,10 +306,10 @@ export function RightPanel({
     (next: string) => {
       const currentUnreadTabs = useUiStore.getState().rightPanelUnreadTabs
       const hasUnread = currentUnreadTabs.includes(next)
-      // 「浏览器」标签不改写自动跳转：这个开关同时承担浏览器镜像的标签跟随，
-      // 点开浏览器面板恰恰是想围观 agent 操作，不能把跟随悄悄关掉。
+      // 「浏览器」「电脑镜像」标签不改写自动跳转：这个开关同时承担镜像标签的跟随，
+      // 点开这两个面板恰恰是想围观 agent 操作，不能把跟随悄悄关掉。
       // 其余标签保持原语义：手动切换视为用户接管，只在有未读时保持开启。
-      if (next !== "browser") {
+      if (next !== "browser" && next !== "app-mirror") {
         setRightPanelAutoJump(hasUnread)
       }
       if (hasUnread) {
@@ -349,6 +376,59 @@ export function RightPanel({
     staleTime: 60_000,
   })
 
+  const appMirrorRunningRefetchInterval = useCallback(
+    (query: { state: { data?: boolean; dataUpdateCount: number } }): number | false =>
+      appMirrorRunningPollInterval(query.state, isStreaming),
+    [isStreaming],
+  )
+
+  // 「电脑镜像」是否真有目标在跑：探测 /app-mirror/health 的 running 字段。
+  // agent 触发 computer launch 不止「直接在 bash 里敲命令」一种路径——Solution
+  // 工具函数也可能内部 subprocess 调用它，下面 agentUsedComputerMirror 的历史
+  // 消息扫描识别不了这种间接调用（也不该为了识别它去硬编码某个 Solution 的
+  // 工具函数名，那是探测器不该管的具体业务）。用运行时状态兜底，跟历史消息
+  // 扫描取或，不依赖猜 agent 具体怎么调用的。
+  //
+  // 必须轮询，查一次不够：agent 可能要跑好几步才会真正调用 launch，用户打开
+  // 页面/切会话那一刻查到的 false 不代表"以后也不会变成 true"，react-query
+  // 默认不会自己重新拉取，只查一次会让这次探测永远停在过时的结果上（真实复现
+  // 过：agent 跑了 15 步才启动 Warlock，首次探测早就查完了，标签一直没出现）。
+  // 轮询策略见 appMirrorRunningPollInterval。
+  const { data: appMirrorRunning = false, refetch: refetchAppMirrorRunning } = useQuery({
+    queryKey: ["app-mirror-running", activeSessionId],
+    queryFn: async () => {
+      try {
+        const resp = await apiFetch<{ data?: { running?: boolean } }>(
+          `/api/sessions/${activeSessionId}/app-mirror/health`,
+          { method: "GET" },
+        )
+        return resp.data?.running === true
+      } catch {
+        return false
+      }
+    },
+    enabled: Boolean(activeSessionId),
+    staleTime: 0,
+    refetchInterval: appMirrorRunningRefetchInterval,
+    // 用户很自然地会在 agent 跑多步操作时切去做别的事——react-query 默认只在
+    // 浏览器标签页处于前台时才触发 refetchInterval，切走的这段时间轮询会被
+    // 暂停，切回来也不会自动补上，只有刷新页面（组件重新挂载）才会重新查。
+    refetchIntervalInBackground: true,
+  })
+  // 轮询一旦因为长时间空闲用完宽限次数而停止（见 appMirrorRunningPollInterval），
+  // 之后就算 agent 真的开始新一轮操作（isStreaming 重新变 true），也不会自动
+  // 恢复——没有任何机制会去"重新唤醒"一个已经停掉的轮询循环，dataUpdateCount
+  // 是整个 query 生命周期的累计值，不会因为 isStreaming 变化而重置。这里显式
+  // 监听 isStreaming 由 false 翻到 true 的边沿，主动 refetch 一次唤醒它；唤醒
+  // 之后 refetchInterval 会因为 isStreaming=true 继续正常轮询下去。
+  const wasStreamingRef = useRef(isStreaming)
+  useEffect(() => {
+    if (isStreaming && !wasStreamingRef.current) {
+      refetchAppMirrorRunning()
+    }
+    wasStreamingRef.current = isStreaming
+  }, [isStreaming, refetchAppMirrorRunning])
+
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
     (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
@@ -370,6 +450,51 @@ export function RightPanel({
     )
     if (used) setAgentUsedBrowser(true)
   }, [agentUsedBrowser, messages])
+  // 「电脑镜像」标签：同 agentUsedBrowser，只有智能体真的启动过 computer 目标
+  // 才出现。appmirrord 是无条件注入的（不像浏览器镜像有功能开关），所以不是
+  // 「功能开没开」这层 health 探测；上面 appMirrorRunning 是「运行时状态」这层
+  // 补充信号，两者取或——历史消息扫描到直接命令，或者查到 appmirrord 当前真有
+  // 目标在跑，任一为真就锁定展示，不会因为目标后来被闲置回收又把标签页撤掉。
+  const [agentUsedComputerMirror, setAgentUsedComputerMirror] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换会话即重置，activeSessionId 是触发源
+  useEffect(() => {
+    setAgentUsedComputerMirror(false)
+  }, [activeSessionId])
+  useEffect(() => {
+    if (agentUsedComputerMirror) return
+    const used =
+      appMirrorRunning ||
+      messages.some((message) =>
+        message.tool_calls?.some((toolCall) => isAgentComputerToolCall(toolCall.arguments)),
+      )
+    if (used) setAgentUsedComputerMirror(true)
+  }, [agentUsedComputerMirror, appMirrorRunning, messages])
+  // 「标签页存不存在」和「要不要自动跳转过去」是两处独立判定，event-bridge.ts
+  // 的 _maybeRevealComputerMirrorPanel 只处理实时事件流里能识别到的直接调用
+  // （跟这里的 isAgentComputerToolCall 历史消息扫描是同一个判据、同一个漏判
+  // 场景：Solution 工具函数间接调用识别不到）。跳转这一半不能只靠 event-bridge
+  // 补，运行时状态命中时这里也要补一次，否则标签虽然出现了，用户还是停在原地
+  // 看不到画面——这正是"改了一个入口漏了另一个"的典型情况，两处入口用同一个
+  // 兜底信号堵上，不是各自发明一套。effect 依赖数组只放 appMirrorRunning，
+  // 值从 false 变 true 时只会触发这一次，不会在用户后续手动切走标签后又抢跳。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 只在触发时读一次判断弹窗归属，不是这个 effect 的触发源
+  useEffect(() => {
+    if (!appMirrorRunning) return
+    const uiStore = useUiStore.getState()
+    if (uiStore.activeRightTab === "app-mirror") return
+    // 用户已经把「电脑镜像」拿到独立窗口里看着了（AppMirrorViewer 的「新窗口
+    // 打开」按钮），面板这边的标签页和独立窗口是两块完全独立的画面，不需要
+    // 再抢用户当前正看着的面板标签——真实反馈：agent 一操作镜像，面板就把
+    // 用户手动切开的其它标签拽走，但用户其实一直在独立窗口里围观。
+    if (activeSessionId && isAppMirrorPopupOpen(activeSessionId)) return
+    if (!uiStore.rightPanelAutoJump) {
+      uiStore.markRightPanelTabUnread("app-mirror")
+      return
+    }
+    uiStore.clearRightPanelTabUnread("app-mirror")
+    uiStore.setActiveRightTab("app-mirror")
+    if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+  }, [appMirrorRunning])
   const shouldHideEmptyPreview =
     !hasPlan &&
     !hasSkillTest &&
@@ -499,6 +624,10 @@ export function RightPanel({
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
+    // appmirrord 无条件注入，没有「功能开没开」这层要判断，标签出现只看用没用过。
+    if (activeSessionId && agentUsedComputerMirror) {
+      result.push(["app-mirror", "电脑镜像"])
+    }
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
@@ -512,10 +641,22 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "browser", "files", "board", "my-tasks", "git", "members"]
+    return ["vibe-preview", "browser", "app-mirror", "files", "board", "my-tasks", "git", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
-  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror, agentUsedBrowser, workspaceMode])
+  }, [
+    hasPlan,
+    hasSkillTest,
+    isAppDev,
+    showAppDevBoard,
+    extraTabs,
+    activeSessionId,
+    hasExtraTabs,
+    hasBrowserMirror,
+    agentUsedBrowser,
+    agentUsedComputerMirror,
+    workspaceMode,
+  ])
 
   const effectiveTab = useMemo(
     () => resolveEffectiveTab(tab, tabs.map(([id]) => id), workspaceDefaultTab),
@@ -554,32 +695,40 @@ export function RightPanel({
       "code",
       // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
       ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
+      // 电脑镜像：同浏览器，普通聊天会话也要能围观 agent 操作沙盒里的通用应用。
+      ...(agentUsedComputerMirror ? (["app-mirror"] as FileAreaTab[]) : []),
       // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
     ],
-    [hasPlan, hasBrowserMirror],
+    [hasPlan, hasBrowserMirror, agentUsedComputerMirror],
   )
-  // 「浏览器」页签选中态直接由 store 的 activeRightTab 驱动：event-bridge 检测到 agent
-  // 操作浏览器会 setActiveRightTab("browser") 触发自动跳转，普通聊天路径据此切过去
-  // （否则 store 信号到不了本地 plain tab 态，自动跳转对普通聊天会话失效）。
+  // 「浏览器」「电脑镜像」页签选中态直接由 store 的 activeRightTab 驱动：event-bridge
+  // 检测到 agent 操作浏览器/应用镜像会 setActiveRightTab 触发自动跳转，普通聊天路径
+  // 据此切过去（否则 store 信号到不了本地 plain tab 态，自动跳转对普通聊天会话失效）。
   const activePlainTab: FileAreaTab = storeTab === "browser" && hasBrowserMirror
     ? "browser"
-    : hasPlan && planTabActive
-      ? "plan"
-      : filePreviewMode === "source"
-        ? "code"
-        : "preview"
+    : storeTab === "app-mirror" && agentUsedComputerMirror
+      ? "app-mirror"
+      : hasPlan && planTabActive
+        ? "plan"
+        : filePreviewMode === "source"
+          ? "code"
+          : "preview"
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
       setPlanTabActive(next === "plan")
-      if (next === "browser") {
-        // 手动点浏览器 = 想围观，与 store 同步；清掉未读徽标。
-        clearRightPanelTabUnread("browser")
-        setStoreTab("browser")
-      } else if (useUiStore.getState().activeRightTab === "browser") {
-        // 离开浏览器页签：把 store tab 切走，否则 activePlainTab 仍由 storeTab==="browser" 拉回浏览器。
-        // 按目标页签映射：规划→situation，预览/代码→preview。不能一律切 preview——
-        // 否则下面 plainActivationRef 那个 effect 会因 activeRightTab==="preview" 清掉 planTabActive，
-        // 使「浏览器→规划」被弹回预览、点不中规划。
+      if (next === "browser" || next === "app-mirror") {
+        // 手动点浏览器/电脑镜像 = 想围观，与 store 同步；清掉未读徽标。
+        clearRightPanelTabUnread(next)
+        setStoreTab(next)
+      } else if (
+        useUiStore.getState().activeRightTab === "browser" ||
+        useUiStore.getState().activeRightTab === "app-mirror"
+      ) {
+        // 离开浏览器/电脑镜像页签：把 store tab 切走，否则 activePlainTab 仍由
+        // storeTab 拉回镜像页签。按目标页签映射：规划→situation，预览/代码→preview。
+        // 不能一律切 preview——否则下面 plainActivationRef 那个 effect 会因
+        // activeRightTab==="preview" 清掉 planTabActive，使「镜像→规划」被弹回
+        // 预览、点不中规划。
         setStoreTab(next === "plan" ? "situation" : "preview")
       }
       if (next === "preview" || next === "code") {
@@ -679,6 +828,7 @@ export function RightPanel({
           unreadTabs={[
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
+            ...(unreadTabs.includes("app-mirror") ? (["app-mirror"] as FileAreaTab[]) : []),
           ]}
           actions={actions}
         />
@@ -688,6 +838,10 @@ export function RightPanel({
           ) : activePlainTab === "browser" ? (
             <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
               <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+            </Suspense>
+          ) : activePlainTab === "app-mirror" ? (
+            <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
+              <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
             </Suspense>
           ) : (
             <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
@@ -753,6 +907,10 @@ export function RightPanel({
         ) : effectiveTab === "browser" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
             <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "app-mirror" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
+            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
           </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>

@@ -1,5 +1,7 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
+import { isAgentComputerToolCall } from "../lib/agent-computer-command"
+import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackSessionEvent, trackSessionEventOnce } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
@@ -541,6 +543,7 @@ export class AgentSocket {
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
+  private readonly computerMirrorRevealedToolCalls = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
   private readonly joinedSessions = new Map<string, boolean>()
   private readonly requestedJoins = new Set<string>()
@@ -1311,6 +1314,7 @@ export class AgentSocket {
         this._maybeOpenCaptureArtifact(sessionId, toolCall.result)
       }
       this._maybeRevealBrowserPanel(toolCall)
+      this._maybeRevealComputerMirrorPanel(toolCall, sessionId)
     }
   }
 
@@ -1383,6 +1387,29 @@ export class AgentSocket {
       if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
     } else {
       uiStore.markRightPanelTabUnread("browser")
+    }
+  }
+
+  /** 同 _maybeRevealBrowserPanel，只是判据换成 `computer launch`（启动通用应用
+   *  镜像）、目标标签换成「app-mirror」。两者并列、互不影响——一次对话里agent
+   *  可能既操作过浏览器又启动过应用镜像，谁最后发生谁占据面板。
+   *
+   *  用户已经把「电脑镜像」拿到独立窗口里看着时（AppMirrorViewer 的「新窗口
+   *  打开」按钮，见 popup-registry.ts）跳过：独立窗口和面板标签是两块完全
+   *  独立的画面，不该因为 agent 又调用了一次镜像工具就把用户当前正看着的
+   *  面板标签拽走。 */
+  private _maybeRevealComputerMirrorPanel(toolCall: { id: string; arguments?: string }, sessionId: string) {
+    if (this.computerMirrorRevealedToolCalls.has(toolCall.id)) return
+    if (!isAgentComputerToolCall(toolCall.arguments)) return
+    this.computerMirrorRevealedToolCalls.add(toolCall.id)
+    if (isAppMirrorPopupOpen(sessionId)) return
+    const uiStore = useUiStore.getState()
+    if (uiStore.rightPanelAutoJump) {
+      uiStore.clearRightPanelTabUnread("app-mirror")
+      uiStore.setActiveRightTab("app-mirror")
+      if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+    } else {
+      uiStore.markRightPanelTabUnread("app-mirror")
     }
   }
 

@@ -1,0 +1,143 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFSIM Solution:编写 → 验证 → 展示(工具设计原则已明确)</title><style>:root{--ink:#18212f;--muted:#637083;--line:#dce3ec;--bg:#f5f7fa;--card:#fff;--blue:#2563eb;--red:#b42318;--green:#067647}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:44px 24px 72px}.hero{padding:34px 38px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#14213d,#2563eb)}h1{margin:0 0 10px;font-size:29px;line-height:1.3}.hero p{margin:0;opacity:.86;font-size:16px}section{margin-top:24px;padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:0 2px 7px #22304d08}h2{margin:0 0 14px;font-size:21px}h3{margin:18px 0 8px;font-size:16px}p{margin:10px 0}ul,ol{padding-left:22px}li+li{margin-top:4px}table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}th,td{padding:10px 12px;vertical-align:top;text-align:left;border:1px solid var(--line)}th{background:#f0f5ff}code{padding:1px 5px;border-radius:4px;background:#eef2f7;font:12px ui-monospace,monospace;word-break:break-word}pre{margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:#eef2f7;overflow-x:auto;font:13px/1.6 ui-monospace,monospace;color:var(--ink)}pre code{padding:0;background:none}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.tile{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}.tile strong{display:block;margin-bottom:5px;color:var(--blue)}.note{padding:14px 16px;border-left:4px solid var(--blue);border-radius:7px;background:#eff6ff}.warning{border-color:#e5a321;background:#fff8e8}.danger{border-color:#e05b52;background:#fff3f2}.done{border-color:#12b76a;background:#f0fdf4}.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}.tag.ok{background:#dcfce7;color:var(--green)}.tag.todo{background:#fef0c7;color:#93540b}.tag.danger{background:#fee4e2;color:var(--red)}.tag.gone{background:#eef2f7;color:var(--muted);text-decoration:line-through}.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}.node{padding:8px 12px;border-radius:999px;color:#1e40af;background:#eaf1ff;font-weight:700}.arrow{color:var(--muted)}footer{margin-top:22px;text-align:center;color:var(--muted);font-size:13px}details{margin:14px 0;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;background:#fbfcfe}summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:14px;list-style:revert}details[open] summary{margin-bottom:12px}@media(max-width:640px){main{padding:24px 12px 48px}.hero,section{padding:22px 18px}h1{font-size:24px}table{font-size:13px}th,td{padding:8px}}</style></head><body><main>
+
+<header class="hero"><h1>AFSIM Solution:编写 → 验证 → 展示<br><span style="font-size:17px;font-weight:400;opacity:.9">v0.6 · 2026-07-31 · 验证做进展示工具内部,不再只靠提示词约定</span></h1><p>整合了 appmirrord GUI 镜像方案和性能评估的结论,聚焦到当前真正要交付的功能</p></header>
+
+<section><h2>结论速览</h2><p>现在要实现的闭环很明确:<strong>agent 通过一个新建的 AFSIM Solution 编写想定文本;想定不一定对(比如把船只错误定义成用了飞机的 mover,AFSIM 会直接报错拒绝),所以先用 <code>mission</code> 无头跑一遍做验证;验证通过之后,把这份想定原样交给 Warlock 启动,通过 appmirrord 镜像给人看</strong>——这一步直接复用 appmirrord 已有的 <code>/launch</code> 机制,不需要新写镜像通道。这个闭环全部在<strong>一个新建的 AFSIM Solution</strong> 里实现(Skill + <code>tools.py</code>),不动 blade-agent 核心代码,因为这是 AFSIM 专属定制。<strong>不需要做"人和 agent 同屏实时博弈"</strong>——此前验证过的 DIS/XIO 双进程联动、运行中动态注入指令等技术仍然真实可行,但不是这次要交付的范围,移到文档后半部分作为已验证的技术储备。资源上要留意:Warlock 本身较重(~700~900MB 内存、1.7~2.6 核 CPU),沙盒"盒子"不一定舒服地装得下,这个问题跟"编写-验证-展示"这个功能闭环能不能做无关,是后续单独要评估的容量问题,这里不展开。</p></section>
+
+<section><h2>核心工作流(当前实现范围)</h2>
+<div class="flow">
+<span class="node">1. agent 编写想定</span><span class="arrow">→</span>
+<span class="node">2. mission 无头验证</span><span class="arrow">→</span>
+<span class="node">验证通过?</span><span class="arrow">→</span>
+<span class="node" style="background:#fee4e2;color:var(--red)">否:改想定重试</span>
+</div>
+<div class="flow">
+<span class="node" style="background:#dcfce7;color:var(--green)">是</span><span class="arrow">→</span>
+<span class="node">3. appmirrord 启动 Warlock 展示推演</span>
+</div>
+<table><thead><tr><th>步骤</th><th>做什么</th><th>用什么机制</th><th>备注</th></tr></thead><tbody>
+<tr><td><strong>1. 编写想定</strong></td><td>agent 根据需求生成/编辑 WSF 格式的纯文本想定文件</td><td>Solution 的 Skill,agent 直接读写文本文件,不需要额外工具</td><td>想定语法(WSF Script)生成质量待专门评估,是 LLM 能力问题不是架构问题</td></tr>
+<tr><td><strong>2. 无头验证</strong></td><td>跑 <code>mission &lt;想定文件&gt;</code>,检查退出码和 <code>stderr</code>/事件日志里有没有 <code>ERROR</code> 级别输出——比如平台定义用错了 mover 类型(把船写成用飞机的 mover),AFSIM 会在加载阶段直接拒绝</td><td><code>tools.py</code> 里 <code>@tool</code> 包装一个 Python 函数,内部 <code>subprocess</code> 调 <code>mission</code>,解析输出回传给 agent</td><td>技术路径已经在 appmirrord 的验证过程里反复用过(<code>mission</code> 零 GUI 依赖,比 Warlock 轻很多,适合做快速试跑);具体"哪些报错算验证失败"需要定义一份规则,见「需要拍板的问题」</td></tr>
+<tr><td><strong>3. 展示推演</strong></td><td>用<strong>同一份</strong>想定文件启动 Warlock,通过 appmirrord 镜像到浏览器给人看——<strong>这个工具内部会自己先跑一遍第 2 步的验证</strong>,不通过就直接返回错误,不会真的启动 Warlock(见下方「先验证再展示」)</td><td>调用 appmirrord 的 <code>/launch</code>(见 <code>analysis.html</code>),<code>exec</code> 指向 Warlock、<code>args</code> 带上想定文件路径</td><td>依赖 appmirrord WP1(服务本体)完成;Warlock 资源较重,见下方「资源提示」</td></tr>
+</tbody></table>
+<div class="note done"><strong>这条闭环的价值</strong>:用轻量的 <code>mission</code> 做"能不能跑起来"的快速试错,只有跑通了才启动重量级的 Warlock 给人看——避免每次改想定都要等一个几百 MB、吃 1~2 个 CPU 核心的 GUI 进程起来才发现写错了。</div>
+</section>
+
+<section><h2>为什么是 Solution,不是 blade-agent 核心</h2>
+<p>查了 <code>host/src/blade_agent/host/solutions/</code> 和 <code>docs/specs/260506-solution-architecture/</code>——<strong>Solution 是一个自包含的"打包能力单元"</strong>,用户创建会话时选择哪个 Solution,就获得对应的系统提示词 + 一组 Skill + 初始化脚本,是取代旧版 <code>SessionTemplate</code> 的正式机制。</p>
+<table><thead><tr><th>组成部分</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>solution.yaml</code></td><td>声明 id、版本、布局类型、初始模式、角色(role)等元信息</td></tr>
+<tr><td><code>roles/&lt;role&gt;/AGENTS.md.j2</code></td><td>Jinja2 模板,渲染进系统提示词,定义这个 Solution 下 agent 的角色设定和工作方式</td></tr>
+<tr><td><code>skills/*/SKILL.md</code></td><td>这个 Solution 私有的技能,只有选了这个 Solution 的会话才有</td></tr>
+<tr><td><code>skills/*/tools.py</code></td><td><strong>关键:Skill 可以用 LangChain 的 <code>@tool</code> 装饰器定义真正可被 agent 调用的 Python 函数</strong>,不是靠文字说明,是真实的工具调用</td></tr>
+<tr><td><code>init/run.sh</code></td><td>会话创建时跑一次的初始化脚本</td></tr>
+</tbody></table>
+<div class="note done"><strong>结论:这条路走得通,而且必须走这条路</strong>——AFSIM 的想定语法、<code>mission</code>/Warlock 路径、平台类型这些全是 AFSIM 领域知识,不该进 blade-agent 核心(核心要保持通用,appmirrord 那份文档里反复强调"不为 AFSIM 单独定制"说的是<strong>镜像通道</strong>本身,不是说 AFSIM 的业务逻辑也要塞进核心)。正确做法是新建一个 AFSIM Solution,里面一个 Skill(比如叫 <code>afsim-scenario</code>),<code>tools.py</code> 里包三个工具函数,对应上面工作流的三步:写/改想定、<code>mission</code> 验证、调用 appmirrord 展示。代码库里已有先例(<code>smart_bid</code> 这个 Solution 的 <code>bid_generate</code> Skill 就是这么做的)。</div>
+<div class="note"><strong>appmirrord 建好之后,接入 AFSIM 就真的只是"写一个 Solution"</strong>——不需要再碰 blade-agent 核心。<code>appmirrord</code>(WP0.5+WP1)是唯一需要平台级工程投入的基础模块;AFSIM Solution 只是调用已有能力(Solution 机制本身已经是现成平台功能、<code>subprocess</code> 调 <code>mission</code>、appmirrord 的 <code>/launch</code>),没有新的平台依赖。</div>
+
+<h3>"先验证再展示"这个顺序谁来保证:验证做进展示工具本身,不指望 agent 记住</h3>
+<p><strong>只写进 <code>SKILL.md</code> 提示词不够可靠</strong>——写 Solution 的人、或者具体某一次会话的 agent,完全可能没注意到"要先验证"这条约定,直接调用展示工具把没检查过的想定甩给 Warlock,这个两步设计的价值就落空了。更稳妥的做法不是让 agent 负责"记住顺序",而是<strong>把验证做进展示工具自己的实现里</strong>:</p>
+<ul>
+<li><code>validate_scenario(scenario_path)</code>——独立工具,agent 想单纯检查想定语法、不想启动 Warlock 时可以单独调用;</li>
+<li><code>launch_display(scenario_path)</code>——<strong>内部第一步就调用跟 <code>validate_scenario</code> 完全一样的验证逻辑</strong>,验证不通过直接返回错误信息(不会真的去调 appmirrord 的 <code>/launch</code>),验证通过才真正启动 Warlock。</li>
+</ul>
+<p>这样"没验证过的想定不会被展示"这件事是<strong>工具自己的实现逻辑保证的</strong>,不依赖 agent 有没有先单独调用过验证工具、不依赖哪个人写的 <code>SKILL.md</code> 提示词、不依赖某一次会话记不记得住。</p>
+<div class="note done"><strong>这不是后端状态机,是工具自己"靠谱"</strong>:没有卡住 agent 能调用哪个工具、按什么顺序调用——agent 完全可以只调 <code>launch_display</code>,从不单独调用 <code>validate_scenario</code>,行为依然正确,因为验证已经是 <code>launch_display</code> 实现的一部分,不是需要 agent 主动编排的两个独立步骤。<code>SKILL.md</code> 仍然应该说明这个行为(比如"<code>launch_display</code> 会自动验证,失败会告诉你哪里错了"),但正确性不靠这段说明有没有被读到、被遵守。</div>
+</section>
+
+<section><h2>跟 appmirrord 的关系:复用,不重复造</h2>
+<p>「展示推演」这一步不需要新发明任何镜像机制,<code>docs/specs/260721-generic-gui-app-mirror/analysis.html</code> 里已经定好的东西直接拿来用:</p>
+<ul>
+<li><strong>AFSIM 程序文件走 volume 挂载,不进沙盒镜像</strong>(7.8GB + 37MB 老版本库,只读挂载到容器固定路径,比如 <code>/opt/apps/afsim</code>)——这条已经是 appmirrord 文档定稿的方案,AFSIM Solution 不需要关心具体怎么挂载的,只需要知道 Warlock 可执行文件在哪个固定路径;</li>
+<li><strong>启动 Warlock 就是调 appmirrord 的 <code>/launch</code> 接口</strong>,传一份启动描述:<pre><code>{ "app": "afsim-warlock", "exec": "/opt/apps/afsim/bin/warlock", "args": ["&lt;验证通过的想定文件路径&gt;"] }</code></pre></li>
+<li><strong>人工接管已经拍板需要支持</strong>(见 appmirrord 文档「需要拍板的问题」)——用户看 Warlock 展示推演时,能用鼠标进一步操作,这是 appmirrord 通道自带的能力,AFSIM Solution 不需要额外实现。</li>
+</ul>
+<p>这份文档不重复 appmirrord 的技术细节(挂载机制的代码依据、Xvnc 对照测试等),需要时直接看 <code>analysis.html</code>。</p></section>
+
+<section><h2>资源提示(简要,不展开容量规划)</h2>
+<p><code>docs/specs/260721-generic-gui-app-mirror/performance-evaluation.html</code> 测过 Warlock 单实例:RSS 约 692~870MB、CPU 持续 1.7~2.6 核,镜像通道(Xvnc+websockify)本身只占 97~112MB——<strong>重的是 Warlock 这个软件本身,不是镜像链路</strong>。</p>
+<div class="note warning"><strong>这里刻意不深入展开</strong>:performance-evaluation.html 那份报告是针对一台具体目标服务器(64 核、250GB 内存)做的容量规划,结论(比如"建议 8 实例上限")是<strong>那台机器</strong>的答案,不能直接套到"盒子"(标准沙盒容器,默认 4GiB 内存、无 CPU 硬上限)上——AFSIM/Warlock 相对于一个常规沙盒来说体积不小,展示推演这一步在真正大规模开放前,需要针对<strong>实际部署的沙盒规格</strong>单独做一次资源评估(至少确认单实例能不能稳定跑、要不要加 CPU quota),但这不是"编写-验证-展示"这条功能闭环本身要解决的问题,不阻塞当前开发。</div></section>
+
+<section><h2>已验证但不在当前范围内的技术能力(供未来参考)</h2>
+<p>如果未来真的需要"人和 agent 同屏实时博弈"(agent 驱动自己一方兵力、人通过 Warlock 同时看到双方、双方实时互动),下面这些已经<strong>实测验证过</strong>,不需要重新调研,直接是现成的技术储备:</p>
+<table><thead><tr><th>能力</th><th>验证结果</th></tr></thead><tbody>
+<tr><td>人的 Warlock 进程和 agent 的 <code>mission</code> 无头进程,能否通过 <code>dis_interface</code> 加入同一场推演</td><td><span class="tag ok">已验证通过</span> 纯文本 <code>dis_interface</code> 配置(<code>unicast</code>,不需要广播、不需要写代码),mission↔mission 和 mission↔warlock 两种组合都实测联通成功</td></tr>
+<tr><td>agent 能否在仿真<strong>运行过程中</strong>动态下达指令,而不是只能在开局前写死逻辑</td><td><span class="tag ok">已验证通过</span> <code>WSF_SCRIPT_PROCESSOR</code> 的 <code>update_interval</code>+<code>on_update</code> 配合 <code>FileIO</code> 脚本类轮询外部命令文件,容器外部写入后 1 秒内运行中的仿真就读到并处理,全程没有重启</td></tr>
+<tr><td>仿真节奏和 agent 决策延迟对不上怎么办</td><td><span class="tag todo">有候选方案,未实测</span> <code>WsfSimulation.SetClockRate(0)</code> 理论上能让时钟停止推进,等价于暂停,还没有像前两条一样实机验证</td></tr>
+</tbody></table>
+<details><summary>▸ 展开查看完整验证过程、配置和日志(2026-07-31 spike 记录)</summary>
+<h3>DIS 联通验证</h3>
+<p>仿照 AFSIM 官方 <code>demos/distributed_operations</code> 例子,两个进程各自"本地建模"一部分平台、把另一部分设成 <code>availability 0.0</code>,<code>dis_interface</code> 用 <code>unicast 127.0.0.1</code> + 各自独立的收发端口:</p>
+<pre><code># part1.txt(agent 侧,mission 无头)
+dis_interface
+   unicast 127.0.0.1
+   send_port 27323
+   receive_port 27322
+   application 11
+   site 22
+   autostart
+end_dis_interface
+platform_availability
+   name air-1 availability 1.0   # 本地建模
+   name air-2 availability 0.0   # 期望从外部进程收到
+   name air-3 availability 0.0
+end_platform_availability</code></pre>
+<p><strong>第一轮(mission ↔ mission)</strong>:两个纯无头进程互相在对方日志里看到了外部平台:</p>
+<pre><code>[part1.log] Adding platform for external entity.  T=1.05  Entity: 22:12:1
+[part1.log] Adding platform for external entity.  T=1.05  Entity: 22:12:2
+[part2.log] Adding platform for external entity.  T=4.95  Entity: 22:11:1</code></pre>
+<p><strong>第二轮(mission ↔ warlock)</strong>:part2 换成 <code>Xvfb</code> 下跑的真实 Warlock,part1 仍是无头 <code>mission</code>——part1 同样收到了来自 Warlock 进程的两个外部实体:</p>
+<pre><code>[part1.log] Activating DIS connection.  Unicast: 127.0.0.1  Sending Port: 27323  Receiving Port: 27322
+[part1.log] Adding platform for external entity.  T=4.97  Entity: 22:12:1
+[part1.log] Adding platform for external entity.  T=4.97  Entity: 22:12:2</code></pre>
+<h3>运行中动态下指令验证</h3>
+<p>用 <code>WSF_SCRIPT_PROCESSOR</code> 的 <code>update_interval</code>+<code>on_update</code> 配合 <code>FileIO</code> 脚本类,让平台每秒轮询一个"命令文件":</p>
+<pre><code>realtime
+platform_type poller_type WSF_PLATFORM
+   side blue
+   mover WSF_GROUND_MOVER
+   end_mover
+   processor watcher WSF_SCRIPT_PROCESSOR
+      update_interval 1 s
+      on_update
+         FileIO commandFile = FileIO();
+         bool ok = commandFile.Open("/scenarios/agent_commands.txt", "in");
+         if (ok)
+         {
+            while (!commandFile.Eof())
+            {
+               string line = commandFile.Readln();
+               if (line != "") { writeln("T=", TIME_NOW, " AGENT_COMMAND_SEEN: ", line); }
+            }
+            commandFile.Close();
+         }
+         else { writeln("T=", TIME_NOW, " (no command file yet)"); }
+      end_on_update
+   end_processor
+end_platform_type
+platform watcher_plat poller_type
+   position 0n 0e
+end_platform
+end_time 20 s</code></pre>
+<p>跑到 T=14 秒左右,从容器外部(模拟 agent)写入命令文件,没有重启、没有重新加载想定:</p>
+<pre><code>T=14 (no command file yet)
+  ↑ ---- 此时从容器外部写入 agent_commands.txt ---- ↓
+T=15 AGENT_COMMAND_SEEN: MOVE_TO lat=10.5 lon=20.3</code></pre>
+<p>T=15(写入后的下一个轮询周期)仿真立刻读到了外部写入的内容,证明"agent 无头进程在仿真运行过程中动态改变行为"是真实可行的机制。</p>
+<h3>AFSIM 程序化接口分层依据</h3>
+<p><code>mission.html</code>:"mission 是 WSF 应用的基础可执行文件……读取文本想定文件并执行仿真"、"作为分布式交互仿真(DIS)演习的一部分"是它四种执行模式之一。<code>xio_interface.html</code>:"eXternal IO Interface (XIO) 主要用于 WSF 应用之间……大多数情况下使用 XIO 需要编写源代码并针对 WSF 库编译,不过部分功能不需要写代码即可使用"。<code>distributed_operations.html</code>(官方 demo)证明"一个仿真拆成两部分、通过网络互相看到对方实体"纯文本配置就能做。Warlock 开发者菜单的「Ad-Hoc Script Browser」证明引擎支持向运行中仿真注入脚本,但那是 GUI 专属功能,上面验证的文件轮询是它的无头等价机制。</p>
+</details>
+<div class="note">这部分内容<strong>不需要现在实现</strong>,保留在这里只是为了避免以后真的要做"同屏博弈"时重新调研一遍——技术路径已经趟通,到时候直接看这一节即可。</div>
+</section>
+
+<section><h2>需要拍板/确认的问题</h2>
+<ol>
+<li><strong>验证失败的判定规则</strong>——"<code>mission</code> 跑出来算验证通过"具体怎么定义?是"退出码为 0"就够,还是要进一步检查 <code>stderr</code>/事件日志里有没有 <code>ERROR</code> 级别输出(即使退出码是 0)?需要一份具体规则,而不是笼统的"跑起来就行"。</li>
+<li><strong>WSF Script 生成质量</strong>——AFSIM 的想定逻辑(平台行为、触发条件)是用它自己的脚本语言写的,agent 生成的脚本语法/逻辑正确率需要专门评估,这是 LLM 代码生成能力问题,不是架构问题,但直接决定这个 Solution 好不好用。</li>
+<li><strong>依赖 appmirrord WP1 的完成时间</strong>——「展示推演」这一步依赖 appmirrord 服务本体(<code>/launch</code> 接口)落地,当前还是"待排期"状态,AFSIM Solution 的第 3 步在那之前没法真正跑通,前两步(编写、验证)可以先独立开发。</li>
+<li><strong>AFSIM 出口管制/重分发授权(继承自 appmirrord 文档)</strong>——依然适用,不重复展开。</li>
+</ol></section>
+
+<footer>docs/specs/260721-generic-gui-app-mirror/afsim-solution-takeover.html · v0.6 · 范围收敛为"编写→验证→展示"闭环;展示工具内部自动先验证,正确性不依赖提示词被遵守;DIS 实时联动技术已验证但移出当前实现范围,未评审。</footer>
+
+</main></body></html>

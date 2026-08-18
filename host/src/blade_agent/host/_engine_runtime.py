@@ -40,6 +40,26 @@ from .tool_host import (
 
 logger = logging.getLogger(__name__)
 
+
+def _dev_extra_app_mounts() -> list[tuple[str, str]] | None:
+    """通用应用挂载的部署级配置入口：读 BLADE_APPMIRRORD_EXTRA_APP_MOUNT
+    （格式 host_path1:container_path1,host_path2:container_path2,...，逗号分隔多组）
+    把宿主目录只读挂进沙盒，供部署方接入某个大体积/受许可限制、不便打进公共沙盒
+    镜像的 GUI 软件（配合 appmirrord/computer 使用）。"谁能挂什么"这层配置/授权
+    系统本次不做（docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md
+    需求 3.4），环境变量就是当前阶段刻意选择的最小实现，不是待删的临时代码。
+    未设置该环境变量时行为与现状完全一致。"""
+    raw = os.environ.get("BLADE_APPMIRRORD_EXTRA_APP_MOUNT", "")
+    if not raw:
+        return None
+    mounts: list[tuple[str, str]] = []
+    for pair in raw.split(","):
+        if ":" not in pair:
+            continue
+        host_path, container_path = pair.split(":", 1)
+        mounts.append((host_path, container_path))
+    return mounts or None
+
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
 _SANDBOX_WARMUP_CONCURRENCY = 8
 _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
@@ -214,6 +234,7 @@ class EngineRuntimeMixin:
             git_user_name=self._resolve_git_user_name(user_id),
             user_home_host_path=user_home,
             port_bindings=port_bindings,
+            extra_app_mounts=_dev_extra_app_mounts(),
         )
 
     @asynccontextmanager
@@ -515,6 +536,7 @@ class EngineRuntimeMixin:
             port_bindings=sandbox_ports,
             user_home_host_path=user_home_host_path,
             browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
+            extra_app_mounts=_dev_extra_app_mounts(),
         )
 
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:
