@@ -201,6 +201,64 @@ func TestEnsureXvncIgnoresStaleSocketFileFromPreviousProcess(t *testing.T) {
 	}
 }
 
+// TestXvncDeathTearsDownStuckTarget 真实存在的坑（Codex review 指出）：Xvnc
+// 如果崩溃、或者被系统 OOM killer 杀掉（不经过 shutdownXvnc/shutdownTarget
+// 这些"顺带清 current"的正常路径），依赖它的目标应用即使还活着，也已经没有
+// 显示器可用了。不清掉 current 的话：同一条 exec/args 的下一次 launch 直接
+// 复用这条"看起来在跑"的旧记录，根本不会重新拉起显示器；不同 exec/args 的
+// 请求会被"已有其他目标在运行"拒绝；/health 也会一直汇报 running:true——
+// 镜像永久卡死。验证 Xvnc 被意外杀掉之后，依赖它的目标会被一并收掉（current
+// 清空、目标进程本身也被杀），不会卡在这个坏状态里。
+func TestXvncDeathTearsDownStuckTarget(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	tg, err := launchTarget(app, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("launchTarget 应该成功: %v", err)
+	}
+
+	xvncMu.Lock()
+	xc := xvncCmd
+	xvncMu.Unlock()
+	if xc == nil || xc.Process == nil {
+		t.Fatal("Xvnc 应该已经在跑")
+	}
+	// 直接杀掉底层 Xvnc 进程本身，不经过 shutdownXvnc/shutdownTarget——模拟
+	// Xvnc 自己崩溃或者被系统 OOM killer 杀掉这种不受 appmirrord 控制的意外
+	// 退出。
+	if err := xc.Process.Kill(); err != nil {
+		t.Fatalf("杀 Xvnc 失败: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		targetMu.Lock()
+		stillCurrent := current == tg
+		targetMu.Unlock()
+		if !stillCurrent {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	targetMu.Lock()
+	stillCurrent := current == tg
+	targetMu.Unlock()
+	if stillCurrent {
+		t.Fatal("Xvnc 死了之后，还在依赖它的目标应该被一并收掉，不能继续记成 current")
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && processAlive(tg.pid) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(tg.pid) {
+		t.Fatal("Xvnc 死了之后，依赖它的目标进程也应该被一并杀掉，不能留着孤儿进程")
+	}
+}
+
 func TestLargestWindowForPIDPicksBiggerArea(t *testing.T) {
 	root := t.TempDir()
 	log := filepath.Join(root, "xdotool.log")

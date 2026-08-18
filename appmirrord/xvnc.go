@@ -98,12 +98,42 @@ func ensureXvnc(width, height int) error {
 	}
 	xvncCmd = cmd
 	go func() {
-		_ = cmd.Wait() // 收尸，避免僵尸进程；异常退出由下次 ensureXvnc 的存活探测感知并重拉
+		_ = cmd.Wait() // 收尸，避免僵尸进程
 		xvncMu.Lock()
-		if xvncCmd == cmd {
+		stillCurrent := xvncCmd == cmd
+		if stillCurrent {
 			xvncCmd = nil
 		}
 		xvncMu.Unlock()
+		if !stillCurrent {
+			// xvncCmd 已经被换成别的实例（比如这次就绪超时被清理、随后另一次
+			// ensureXvnc 又成功拉起了新的）——这次退出的不是当前真正在用的
+			// Xvnc，不需要跟着收拾 current，交给那个新实例自己的生命周期管。
+			return
+		}
+		// Xvnc 死了（不管是被 shutdownXvnc/就绪超时清理主动杀掉，还是自己崩溃、
+		// 被系统 OOM killer 杀掉），如果这时候还有一个目标应用记在 current 上、
+		// 认为自己在正常跑，它其实已经没有显示器可用了——不清掉的话：同一条
+		// exec/args 的下一次 launch 请求会直接复用这条"看起来在跑"的旧记录，
+		// 根本不会调用 ensureXvnc 去重新拉起显示器；不同 exec/args 的请求会被
+		// "已有其他目标在运行"拒绝；/health 也会继续汇报 running:true——镜像
+		// 永久卡死，只能等目标自己退出或者被空闲回收才能恢复；目标进程本身
+		// 也可能还活着，光清 current 不杀它会变成一个孤儿进程（Codex review
+		// 指出）。先在 targetMu 下读一次 current 当 guard，再交给
+		// killAndClearTargetIfCurrent 处理：guard 匹配才真的杀+清，避免这段
+		// 时间里 current 已经被换成一个依赖别的、健康的 Xvnc 实例的新目标
+		// （不能在这里直接嵌套持有 targetMu 再去杀进程/关 websockify，那是
+		// targetMu→（进程 kill/websockifyMu）的加锁顺序，跟这个 goroutine
+		// 已经放开 xvncMu 之后才走到这里的顺序一致，不会跟 shutdownTarget
+		// 等既有路径反向加锁死锁）。websockify 这时候还在空转、连着一块已经
+		// 死掉的 Xvnc，不管有没有目标依赖它，都顺手关掉。
+		targetMu.Lock()
+		guard := current
+		targetMu.Unlock()
+		if guard != nil {
+			killAndClearTargetIfCurrent(guard)
+		}
+		shutdownWebsockify()
 	}()
 
 	for i := 0; i < xvncReadyMaxAttempts; i++ {

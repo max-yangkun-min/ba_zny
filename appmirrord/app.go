@@ -191,6 +191,26 @@ func teardownTargetIfCurrent(guard *target) {
 	shutdownXvnc()
 }
 
+// killAndClearTargetIfCurrent 在 guard 仍然是 current 时，杀掉它的进程组并
+// 清空 current——不动 Xvnc/websockify，留给调用方决定要不要一并关（Xvnc 自己
+// 意外死亡这条路径见 xvnc.go 的 ensureXvnc 收尸 goroutine：这时 Xvnc 已经
+// 死了，不需要再调用 shutdownXvnc，只需要顺手关掉可能还在空转的 websockify）。
+// 从 teardownTargetIfCurrent 拆出来单独提供，是因为那条自然退出/主动关闭的
+// 收尾路径里目标进程要么已经自己退出、要么已经被显式杀过，不需要再杀一次；
+// 而 Xvnc 意外死亡这条路径里，依赖它的目标进程可能还活着、只是没有显示器可用
+// 了，必须显式杀掉，否则变成一个孤儿进程继续占资源。
+func killAndClearTargetIfCurrent(guard *target) {
+	targetMu.Lock()
+	defer targetMu.Unlock()
+	if current != guard {
+		return
+	}
+	current = nil
+	if guard.cmd != nil && guard.cmd.Process != nil {
+		_ = syscall.Kill(-guard.pid, syscall.SIGKILL)
+	}
+}
+
 // launchTarget 懒启动虚拟显示器 + 幂等 spawn 目标进程。
 //
 // 幂等策略（见 requirements.md 需求 2 验收标准 3、tasks.md 任务 1）：同一
