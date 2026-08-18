@@ -232,6 +232,68 @@ def _normalize_container_path(path: str) -> str:
     return path.rstrip("/")
 
 
+def _archived_workspace_dir_names(tf: tarfile.TarFile, ws_prefix: str) -> set[str]:
+    """归档 tar 里 workspace_files/ 下实际存在的顶层目录名。"""
+    return {
+        m.name[len(ws_prefix) :].split("/", 1)[0]
+        for m in tf.getmembers()
+        if m.name.startswith(ws_prefix)
+        and m.isfile()
+        and "/" in m.name[len(ws_prefix) :]
+    }
+
+
+def _resolve_archived_workspace_dirs(
+    manifest: dict[str, Any], archived_dir_names: set[str]
+) -> list[tuple[str, str, str]]:
+    """归档里每个实际存在的额外工作空间目录名，解析出它的原始路径（精确
+    映射或 basename 反猜，都没有就是空串）和默认落地路径，排除掉项目自己
+    的目录，按目录名升序返回 (dir_name, original_path, default_container_path)。
+
+    预览接口和真正导入必须用同一份逻辑判断"归档里有哪些额外工作空间目录、
+    默认落到哪个路径"。如果预览只看 manifest.workspace_paths 里登记过的
+    路径，导入却对 workspace_files/ 下所有实际存在的目录一视同仁（manifest
+    没登记过的孤儿目录照样导入，落到 /root/{dir_name}），用户在预览界面看到
+    的东西就会和实际导入结果对不上：孤儿目录会在用户毫不知情、也没法重新
+    指定目标路径的情况下悄悄落地。两处共用这一份函数，从根上保证不会分叉。
+    """
+    manifest_workspace_paths = [
+        _normalize_container_path(str(p))
+        for p in manifest.get("workspace_paths", [])
+        if isinstance(p, str)
+    ]
+    original_project_dir = _normalize_container_path(
+        str(manifest.get("project", {}).get("workspace_path", ""))
+    )
+    original_project_name = (
+        original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
+    )
+    archived_path_by_dir_name: dict[str, str] = {}
+    raw_dir_name_map = manifest.get("workspace_dir_names")
+    if isinstance(raw_dir_name_map, dict):
+        for path, name in raw_dir_name_map.items():
+            if isinstance(path, str) and isinstance(name, str):
+                archived_path_by_dir_name[name] = _normalize_container_path(path)
+
+    result: list[tuple[str, str, str]] = []
+    for dir_name in sorted(archived_dir_names):
+        original_ws_path = archived_path_by_dir_name.get(dir_name) or next(
+            (
+                p
+                for p in manifest_workspace_paths
+                if p.rsplit("/", 1)[-1] == dir_name
+            ),
+            "",
+        )
+        if original_ws_path == original_project_dir or (
+            not original_ws_path and dir_name == original_project_name
+        ):
+            continue
+        default_container_path = original_ws_path or f"/root/{dir_name}"
+        result.append((dir_name, original_ws_path, default_container_path))
+    return result
+
+
 def _merge_paths(paths: list[Path]) -> list[Path]:
     """去除有包含关系的路径，只保留最外层的祖先路径。"""
     resolved = sorted({p.resolve() for p in paths})
@@ -240,6 +302,39 @@ def _merge_paths(paths: list[Path]) -> list[Path]:
         if any(p != ancestor and p.is_relative_to(ancestor) for ancestor in result):
             continue
         result.append(p)
+    return result
+
+
+def _assign_workspace_dir_names(
+    paths: list[str], *, reserved: set[str] | None = None
+) -> dict[str, str]:
+    """给每个额外工作空间路径分配一个归档目录名（workspace_files/<name>/）。
+
+    直接用序号（0、1、2……），不从 basename 派生。这条路上先后踩过：basename
+    撞车、撞车生成的候选后缀又跟另一个路径的 basename 撞车、生成的候选名撞上
+    项目自己的 basename、项目路径带尾部斜杠导致预占落空——每修一个都在同一类
+    "从人类可读名字派生标识符"的根上继续长新的边界情况。序号天然跟任何路径、
+    项目名都不会撞，从根上消掉整个这一类问题：人类可读的原始路径只留在
+    manifest 的 workspace_dir_names 映射里给预览界面展示用，不参与任何"名字
+    是否相等"的判断。
+
+    `reserved`：跳过这些字符串形式的序号。导入预览页（ProjectImportExport.tsx
+    的 isProjectWorkspaceDir）目前还靠"归档目录名是否等于项目自身目录的
+    basename"这条兼容旧归档格式的启发式规则，判断某个 workspace_dirs 条目是不是
+    项目自己的目录。项目原始容器路径本身可能是纯数字 basename（比如
+    `/root/0`）——如果额外工作空间序号也从 0 开始分配，纯属巧合的字符串相等
+    会让这条启发式误判，把额外工作空间的条目当成项目自己的目录过滤掉，
+    用户没法在导入界面给它选新路径。传入项目自身 basename 到这里，序号分配
+    时直接跳过它，从根上避免这次巧合。
+    """
+    reserved = reserved or set()
+    result: dict[str, str] = {}
+    next_index = 0
+    for path in paths:
+        while str(next_index) in reserved:
+            next_index += 1
+        result[path] = str(next_index)
+        next_index += 1
     return result
 
 
@@ -301,12 +396,24 @@ def _export_in_thread(
                     if host_dir.resolve() in merged_set:
                         effective_ws.append((wp, host_dir))
 
+            # 每个实际要打包的工作空间路径分配到的归档目录名（workspace_files/<name>/，
+            # 用序号，见 _assign_workspace_dir_names 的说明）。这份映射写进
+            # manifest，导入时直接按它还原路径，不用再靠名字反猜。
+            # reserved 传项目自身目录的 basename：避免分配到的序号巧合等于它，
+            # 导致导入预览页那条兼容旧格式的 basename 启发式误判。
+            project_basename = project.workspace_path.rstrip("/").rsplit("/", 1)[-1]
+            workspace_dir_names = _assign_workspace_dir_names(
+                [wp for wp, _ in effective_ws],
+                reserved={project_basename},
+            )
+
             # manifest 记录用户选中的所有原始路径（导入时用于还原目录映射）
             manifest: dict[str, Any] = {
                 "version": _MANIFEST_VERSION,
                 "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "include_sessions": include_sessions,
                 "workspace_paths": workspace_paths,
+                "workspace_dir_names": workspace_dir_names,
                 "project": {
                     "name": project.name,
                     "description": project.description,
@@ -411,7 +518,7 @@ def _export_in_thread(
                 if effective_ws:
                     total_wp = len(effective_ws)
                     for i, (wp, host_dir) in enumerate(effective_ws, 1):
-                        dir_name = wp.rsplit("/", 1)[-1] if "/" in wp else wp
+                        dir_name = workspace_dir_names[wp]
                         queue.put(
                             _sse(
                                 "progress",
@@ -586,17 +693,19 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         sessions = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
         tasks = _read_tar_json(tf, f"{prefix}tasks.json") or []
         agent_configs = _read_tar_json(tf, f"{prefix}agent_configs.json") or []
-        # 提取 workspace_files/ 中的顶层目录名
+        # 提取 workspace_files/ 中实际存在的顶层目录名，跟 _import_from_tar
+        # 共用同一份解析逻辑（_resolve_archived_workspace_dirs）：归档里
+        # 实际有、但 manifest.workspace_paths 没登记过的孤儿目录，也会像
+        # 真正导入时一样出现在预览列表里（默认路径 /root/{dir_name}），
+        # 不会让用户在预览里看不到、导入却悄悄落地。
         ws_prefix = f"{prefix}workspace_files/"
-        workspace_dir_names: list[str] = sorted(
-            {
-                m.name[len(ws_prefix) :].split("/", 1)[0]
-                for m in tf.getmembers()
-                if m.name.startswith(ws_prefix)
-                and m.isfile()
-                and "/" in m.name[len(ws_prefix) :]
-            }
-        )
+        archived_dir_names = _archived_workspace_dir_names(tf, ws_prefix)
+        resolved_dirs = _resolve_archived_workspace_dirs(manifest, archived_dir_names)
+        workspace_dir_names = [dir_name for dir_name, _, _ in resolved_dirs]
+        workspace_paths = [
+            original_path or default_path
+            for _, original_path, default_path in resolved_dirs
+        ]
     finally:
         tf.close()
 
@@ -611,7 +720,7 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         if isinstance(agent_configs, list)
         else 0,
         "workspace_dirs": workspace_dir_names,
-        "workspace_paths": manifest.get("workspace_paths", []),
+        "workspace_paths": workspace_paths,
     }
 
 
@@ -903,39 +1012,29 @@ def _import_from_tar(
 
     # 8. Import workspace files (if present in archive)
     ws_prefix = f"{prefix}workspace_files/"
-    ws_members = [
-        m.name for m in tf.getmembers() if m.name.startswith(ws_prefix) and m.isfile()
-    ]
-    if ws_members:
-        # 提取归档中的顶层目录名
-        archived_ws_dirs: set[str] = set()
-        for name in ws_members:
-            rel = name[len(ws_prefix) :]
-            parts = rel.split("/", 1)
-            if parts:
-                archived_ws_dirs.add(parts[0])
-
+    archived_ws_dirs = _archived_workspace_dir_names(tf, ws_prefix)
+    if archived_ws_dirs:
         mapping = workspace_dir_mapping or {}
-        original_project_dir = _normalize_container_path(
-            str(project_meta.get("workspace_path", ""))
-        )
-        original_project_name = (
-            original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
-        )
-        workspace_paths = [
-            _normalize_container_path(str(p))
-            for p in manifest.get("workspace_paths", [])
-            if isinstance(p, str)
-        ]
-        for dir_name in sorted(archived_ws_dirs):
-            original_ws_path = next(
-                (p for p in workspace_paths if p.rsplit("/", 1)[-1] == dir_name), ""
-            )
-            if original_ws_path == original_project_dir or (
-                not original_ws_path and dir_name == original_project_name
-            ):
-                continue
-            target_container_path = mapping.get(dir_name, f"/root/{dir_name}")
+        # 跟 preview_project_import 共用同一份解析逻辑
+        # （_resolve_archived_workspace_dirs），保证预览界面展示的额外工作
+        # 空间目录跟真正导入时处理的完全一致，不会有预览没显示、导入却悄悄
+        # 落地的孤儿目录。
+        #
+        # 没传 workspace_dir_mapping（这个表单字段本来就是可选的，直接调
+        # API 导入时常常不传）时，新归档的 dir_name 现在是无意义的序号
+        # （"0"、"1"……），不能直接拼 /root/{dir_name} 当默认目标路径——
+        # 那样 /root/proj-a/shared 会被还原到 /root/0 这种不知所云的位置。
+        # 优先用已经精确还原出来的原始路径本身做默认值——直接落回原来的
+        # 位置最符合直觉，也不会有问题：只取 basename 的话，两个不同父目录
+        # 但 basename 相同的额外工作空间（/root/a/shared、/root/b/shared）
+        # 会被同时默认导到同一个 /root/shared，在宿主文件系统上真的撞车，
+        # 这正是当初把归档目录名从 basename 改成序号要解决的那类问题，
+        # 默认落地路径不能重蹈覆辙。一点线索都没有（老归档且反猜也没猜出来）
+        # 才退回 /root/{dir_name}。
+        for dir_name, _original_ws_path, default_container_path in (
+            _resolve_archived_workspace_dirs(manifest, archived_ws_dirs)
+        ):
+            target_container_path = mapping.get(dir_name, default_container_path)
             target_host_dir = _resolve_project_dir(target_container_path, user_home)
             target_host_dir.mkdir(parents=True, exist_ok=True)
             _extract_tar_dir(tf, f"{ws_prefix}{dir_name}/", target_host_dir)

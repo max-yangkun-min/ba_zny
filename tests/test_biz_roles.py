@@ -472,6 +472,11 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(
     class _Engine:
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                )
+            )
 
         def create_session(self, intent: str, **kwargs):
             self.create_kwargs = {"intent": intent, **kwargs}
@@ -529,6 +534,11 @@ def test_import_session_archive_drops_biz_role_for_other_hub_package(
     class _Engine:
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                )
+            )
 
         def create_session(self, intent: str, **kwargs):
             self.create_kwargs = {"intent": intent, **kwargs}
@@ -569,6 +579,11 @@ def test_import_session_archive_drops_snapshot_only_role_for_hub_override(
     class _Engine:
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                )
+            )
 
         def create_session(self, intent: str, **kwargs):
             self.create_kwargs = {"intent": intent, **kwargs}
@@ -609,6 +624,11 @@ def test_import_session_archive_can_use_existing_session_snapshot(
     class _Engine:
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                )
+            )
 
         def create_session(self, intent: str, **kwargs):
             self.create_kwargs = {"intent": intent, **kwargs}
@@ -655,6 +675,11 @@ def test_import_session_archive_restores_builtin_skill_snapshot(
             self.solution_registry = SimpleNamespace(
                 get=lambda solution_id: (
                     builtin_solution if solution_id == "general_chat" else None
+                )
+            )
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
                 )
             )
 
@@ -719,7 +744,10 @@ def test_import_session_archive_uses_archived_hub_solution_snapshot(
             self.session_manager = SimpleNamespace(
                 upgrade_legacy_solution_snapshot_manifest=(
                     SessionManager.upgrade_legacy_solution_snapshot_manifest
-                )
+                ),
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                ),
             )
 
         def load_solution_snapshot(
@@ -797,6 +825,11 @@ def test_import_session_archive_uses_archived_draft_solution_snapshot(
         def __init__(self) -> None:
             self.registry_id: str | None | object = object()
             self.create_kwargs: dict[str, object] | None = None
+            self.session_manager = SimpleNamespace(
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                )
+            )
 
         def load_solution_snapshot(
             self,
@@ -891,7 +924,10 @@ def test_import_session_archive_restores_skills_without_solution(
     class _Engine:
         def __init__(self) -> None:
             self.session_manager = SimpleNamespace(
-                sandbox_skill_root=lambda session_id: skill_root
+                sandbox_skill_root=lambda session_id: skill_root,
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                ),
             )
             self.skill_registry = SimpleNamespace(
                 invalidate_session_skills=invalidated.append
@@ -938,7 +974,10 @@ def test_import_session_archive_keeps_selected_solution_skills(
     class _Engine:
         def __init__(self) -> None:
             self.session_manager = SimpleNamespace(
-                sandbox_skill_root=lambda session_id: skill_root
+                sandbox_skill_root=lambda session_id: skill_root,
+                blade_meta_dir=lambda session_id: (
+                    tmp_path / "workspace" / session_id / ".blade"
+                ),
             )
             self.skill_registry = SimpleNamespace(
                 invalidate_session_skills=invalidated.append
@@ -988,3 +1027,100 @@ def test_preview_detects_skills_from_runtime_snapshot(tmp_path: Path) -> None:
 
     found = {item["name"]: item["path"] for item in result["skills"]}
     assert found == {"local/ping": "local/ping", "legacy/old": "legacy/old"}
+
+
+def test_preview_detects_scenario_from_new_and_legacy_export_layout(
+    tmp_path: Path,
+) -> None:
+    """新导出（带 archive_layout: "flat" 标记）把工作区内容直接放在
+    <root_name>/ 下，场景文件在根路径；没有这个标记的老包，场景文件仍在
+    workspace/ 前缀下——两种都要按各自实际所在的位置识别。"""
+    from blade_agent.server.routes._session_import_export import preview_session_import
+
+    archive_path = tmp_path / "preview-scenario.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"预览","archive_layout":"flat"}',
+        )
+        zf.writestr(
+            "session/.agent/scenario/config.json",
+            '{"goal":"新位置"}',
+        )
+
+    class _Upload:
+        filename = "preview-scenario.zip"
+
+        def __init__(self, path: Path) -> None:
+            self.file = path.open("rb")
+
+    result = preview_session_import(_Upload(archive_path))
+    assert result["scenario"] == {"goal": "新位置"}
+
+    legacy_archive_path = tmp_path / "preview-scenario-legacy.zip"
+    with zipfile.ZipFile(legacy_archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"预览"}')
+        zf.writestr(
+            "session/workspace/.agent/scenario/config.json",
+            '{"goal":"老位置"}',
+        )
+
+    legacy_result = preview_session_import(_Upload(legacy_archive_path))
+    assert legacy_result["scenario"] == {"goal": "老位置"}
+
+
+def test_preview_ignores_legacy_scenario_path_inside_real_flat_workspace_dir(
+    tmp_path: Path,
+) -> None:
+    """新版归档（archive_layout: "flat"）如果项目自己有个真实的 workspace/
+    子目录，且里面恰好也有一份 .agent/scenario/config.json，这只是普通项目
+    内容，不能被误判成会话本身的场景——新布局的场景文件只认根路径。
+    """
+    from blade_agent.server.routes._session_import_export import preview_session_import
+
+    archive_path = tmp_path / "preview-flat-with-real-workspace-dir.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr(
+            "session/session_metadata.json",
+            '{"intent":"预览","archive_layout":"flat"}',
+        )
+        zf.writestr(
+            "session/workspace/.agent/scenario/config.json",
+            '{"goal":"不相关的项目内容"}',
+        )
+
+    class _Upload:
+        filename = "preview-flat-with-real-workspace-dir.zip"
+
+        def __init__(self, path: Path) -> None:
+            self.file = path.open("rb")
+
+    result = preview_session_import(_Upload(archive_path))
+    assert result["scenario"] is None
+
+
+def test_preview_ignores_nested_scenario_config_not_at_workspace_root(
+    tmp_path: Path,
+) -> None:
+    """项目自己嵌套的依赖/fixture 目录如果也带一份 .agent/scenario/config.json，
+    不能被误认成会话本身的场景——只认工作区根目录（或旧版 workspace/ 根目录）
+    下的那一份。
+    """
+    from blade_agent.server.routes._session_import_export import preview_session_import
+
+    archive_path = tmp_path / "preview-nested-scenario.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/session_metadata.json", '{"intent":"预览"}')
+        zf.writestr(
+            "session/vendor/fixture/.agent/scenario/config.json",
+            '{"goal":"不相关的嵌套场景"}',
+        )
+
+    class _Upload:
+        filename = "preview-nested-scenario.zip"
+
+        def __init__(self, path: Path) -> None:
+            self.file = path.open("rb")
+
+    result = preview_session_import(_Upload(archive_path))
+    assert result["scenario"] is None

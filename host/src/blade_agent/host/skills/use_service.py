@@ -34,6 +34,7 @@ from .tools_ast import summarize_skill_tools, summarize_tools_entry
 logger = logging.getLogger(__name__)
 
 _RESULT_INLINE_LIMIT = 10 * 1024
+_SKILL_RESULTS_CACHE_REL = ".blade/skill_results"
 _REGISTRY_TOKEN_UNSET = object()
 
 # 容器技能读取 .py 时的文件分隔标记，几乎不会和真实源码冲突。
@@ -883,7 +884,7 @@ class SkillUseService:
         if len(encoded.encode("utf-8")) <= _RESULT_INLINE_LIMIT:
             return payload
 
-        result_dir = session_workspace / ".blade" / "skill_results"
+        result_dir = session_workspace / _SKILL_RESULTS_CACHE_REL
         result_dir.mkdir(parents=True, exist_ok=True)
         filename = (
             f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"

@@ -24,6 +24,7 @@ from blade_agent.host.solutions import (
     solution_ref_manifest_id,
 )
 from blade_agent.server.deps import (
+    get_agent_board_store_optional,
     get_current_user_id, get_current_user_id_with_query_token,
     get_engine,
 )
@@ -743,7 +744,13 @@ def export_session(
         raise HTTPException(409, "桌面工作区暂不支持直接导出会话")
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
-    return build_session_export_response(engine, session_id)
+    board_store = get_agent_board_store_optional()
+    is_project_session = (
+        board_store is not None and board_store.get_by_session(session_id) is not None
+    )
+    return build_session_export_response(
+        engine, session_id, is_project_session=is_project_session
+    )
 
 
 @router.post("/preview-import")
