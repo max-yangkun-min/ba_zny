@@ -374,7 +374,18 @@ class DockerAppmirrordMixin:
         # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
         # 新的，不能再指望旧进程自己会重启。
         if previous_digest != digest:
-            restart_prefix = f"pkill -9 -f {APPMIRRORD_CONTAINER_PATH} >/dev/null 2>&1; "
+            # 真实复现过的另一个坑：这整条 command 字符串是当 sh -lc 的参数传下去
+            # 的，意味着调用它的这个 sh 进程自己的完整命令行里也字面包含了
+            # APPMIRRORD_CONTAINER_PATH 这个路径（因为 pkill 的匹配参数本身就在
+            # 这条命令行里）。pkill -f 是拿模式去匹配"进程的完整命令行"，不加
+            # 锚定的话，这个 sh 自己也会被匹配上、在跑到后面的 nohup 之前就被
+            # 杀掉，appmirrord 直接停摆、要等下一次 self-heal 才会被发现。用 ^
+            # 锚定到命令行开头：真正的目标进程是 nohup 直接起的
+            # APPMIRRORD_CONTAINER_PATH 本身，它的命令行就是以这个路径开头，
+            # 而调用者 sh 的命令行开头是 sh/-lc，锚定后精确只打中前者。
+            restart_prefix = (
+                f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}" >/dev/null 2>&1; '
+            )
         else:
             restart_prefix = (
                 f"if curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health "

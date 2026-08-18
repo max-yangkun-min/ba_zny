@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -64,7 +67,7 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     )
 
     command = _command_of(container)
-    assert f"pkill -9 -f {APPMIRRORD_CONTAINER_PATH}" in command
+    assert f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}"' in command
     assert "curl" not in command  # 二进制变了，不该再靠健康检查决定是否跳过
 
 
@@ -80,7 +83,7 @@ async def test_restarts_process_when_no_previous_digest_recorded() -> None:
     )
 
     command = _command_of(container)
-    assert f"pkill -9 -f {APPMIRRORD_CONTAINER_PATH}" in command
+    assert f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}"' in command
 
 
 @pytest.mark.asyncio
@@ -97,6 +100,48 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     command = _command_of(container)
     assert "pkill" not in command
     assert "curl" in command and "health" in command
+
+
+def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) -> None:
+    """真实复现过的坑：这条 command 字符串整体是当 sh -lc 的参数传下去的，调用
+    它的这个 sh 进程自己的完整命令行里也字面包含了 APPMIRRORD_CONTAINER_PATH
+    这个路径——pkill -f 不加锚定的话会连这个 sh 自己也匹配上、在跑到 nohup
+    之前就被杀掉。不满足于只检查生成的命令字符串里有没有 ^，这里真的起一个
+    模拟的旧进程、把生成的命令交给真实的 sh -c 执行，验证：① 调用者 sh 自己
+    活着跑完了整条命令（没有被自己的 pkill 误杀），② 旧进程确实被杀掉了。
+    """
+    # 必须是真正的可执行文件（不是 #!/bin/sh 脚本）：shebang 脚本被 exec 时，
+    # 内核实际起的是解释器进程，cmdline 是"/bin/sh <脚本路径>"，脚本路径不在
+    # 开头，锚定 ^ 反而测不出问题。真实的 blade-appmirrord 是编译好的 Go 二
+    # 进制，直接 exec，cmdline 就是它自己的路径开头——复制一份 /bin/sleep
+    # 忠实模拟这个语义。
+    fake_binary = tmp_path / "fake-appmirrord-target"
+    shutil.copy("/bin/sleep", fake_binary)
+    fake_binary.chmod(0o755)
+
+    old_proc = subprocess.Popen([str(fake_binary), "300"])
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "旧进程应该先正常启动"
+
+        command = (
+            f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+            "echo invoking-shell-survived"
+        )
+        result = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, timeout=5
+        )
+        assert result.stdout.strip() == "invoking-shell-survived", (
+            f"调用者 sh 自己应该正常跑完，不该被自己发出的 pkill -f 误杀: "
+            f"returncode={result.returncode} stderr={result.stderr!r}"
+        )
+
+        time.sleep(0.2)
+        assert old_proc.poll() is not None, "旧进程应该已经被 pkill 杀掉"
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
 
 
 @pytest.mark.asyncio

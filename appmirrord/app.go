@@ -122,6 +122,27 @@ func targetRunning() bool {
 	return current != nil && processAlive(current.pid)
 }
 
+// teardownTargetIfCurrent 在 guard 仍然是 current 时，原子地清空 current 并
+// 关掉 Xvnc/websockify——真实复现过的竞态：这几个动作（判断+清 current+关闭
+// 显示器）如果不是同一个不可分割的临界区，一个几乎同时到达的新 launch 可能
+// 趁着中间的空隙看到 Xvnc 还活着直接复用，把新目标记成 current，这边才姗姗
+// 来迟地把这块共享显示器关掉，新目标记录着"在跑"却连不上任何画面（Codex
+// review 精确指出的竞态，先后在 launchTarget 的自然退出清理、shutdownTarget
+// 的主动关闭两条路径上都真实存在）。guard 传 nil 表示"清理时 current 原本
+// 就该是 nil"（launchTarget 里两条早期失败路径，launching 占住期间没有别的
+// 请求能把 current 改成别的值）；传具体 *target 表示"只在这次要关的仍然是它
+// 时才动手"，避免误杀一个刚顶上来、正共用这块显示器的新目标。
+func teardownTargetIfCurrent(guard *target) {
+	targetMu.Lock()
+	defer targetMu.Unlock()
+	if current != guard {
+		return
+	}
+	current = nil
+	shutdownWebsockify()
+	shutdownXvnc()
+}
+
 // launchTarget 懒启动虚拟显示器 + 幂等 spawn 目标进程。
 //
 // 幂等策略（见 requirements.md 需求 2 验收标准 3、tasks.md 任务 1）：同一
@@ -177,28 +198,6 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		}
 	}()
 
-	// cleanupDisplayHelpers 收尸 Xvnc/websockify——本次 launch 在拉起目标应用
-	// 之后失败、或者目标应用后来自己退出时都要用。guard 是"发起这次清理时
-	// current 应该等于的值"（早期失败路径永远是 nil，因为 launching 占住期间
-	// 别的请求进不来；目标退出路径是那个具体的 *target）：清空 current 和真正
-	// 调 shutdownWebsockify/shutdownXvnc 全程持有同一把 targetMu，中途不放锁——
-	// 早期实现在清空 current 和真正关闭之间有个放锁的窗口，这个
-	// 窗口里如果一个新 launch 恰好挤进来，会看到 Xvnc 还活着直接复用，新目标
-	// 记成 current 之后，旧目标这边才姗姗来迟地把这块共享显示器关掉，新目标
-	// 记录着"在跑"却连不上任何画面（真实复现过的竞态，Codex review 精确指出）。
-	// 全程持锁能保证"判断是否还需要清理"和"真正关闭"是一个不可分割的操作，
-	// 中间不会被新一轮 launch 插队。
-	cleanupDisplayHelpers := func(guard *target) {
-		targetMu.Lock()
-		defer targetMu.Unlock()
-		if current != guard {
-			return
-		}
-		current = nil
-		shutdownWebsockify()
-		shutdownXvnc()
-	}
-
 	if err := ensureXvnc(width, height); err != nil {
 		// ensureXvnc 自己的失败路径已经会清理它启动失败/卡住的那个进程（见
 		// xvnc.go），这里不需要额外收尸。
@@ -216,7 +215,7 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		// Xvnc 早期实现完全没管，会在持久沙盒里一直跑到容器销毁——current 从
 		// 未被置成非 nil，idleReaper 的 targetRunning() 检查永远是 false，
 		// 整轮直接跳过，这两个孤儿进程谁都不会去收。
-		cleanupDisplayHelpers(nil)
+		teardownTargetIfCurrent(nil)
 		return nil, fmt.Errorf("拉起目标应用失败(%s): %w", resolved, err)
 	}
 
@@ -243,7 +242,7 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		// 自己的 pid，这个等式关系在它退出之后依然成立、不需要也不能再现查——
 		// kill 的目标是"这个数值代表的进程组"，不要求 leader 本身还活着。
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		cleanupDisplayHelpers(nil)
+		teardownTargetIfCurrent(nil)
 		return nil, fmt.Errorf("目标应用启动后随即退出: %w\nstderr: %s", err, msg)
 	case <-time.After(launchGrace):
 		// 宽限期内没退出，视为启动成功；后续真正退出由下面的 goroutine 收尾清理状态。
@@ -263,25 +262,34 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		// 主动杀）时，早期实现只清了 current，Xvnc/websockify 留着继续跑——
 		// idleReaper 一看 targetRunning()==false 就整轮直接跳过，永远不会去
 		// 收这两个孤儿进程，已经打开的镜像面板会一直连着一块空桌面，直到
-		// 整个沙盒容器被销毁。cleanupDisplayHelpers 内部只在这次退出的目标
+		// 整个沙盒容器被销毁。teardownTargetIfCurrent 内部只在这次退出的目标
 		// 确实还是 current（没有被新一次 launch 顶替）时才动手，避免误杀一个
 		// 刚顶上来、正共用这块显示器的新目标。
-		cleanupDisplayHelpers(t)
+		teardownTargetIfCurrent(t)
 	}()
 
 	return t, nil
 }
 
+// shutdownTarget 主动关闭当前目标（idleReaper 空闲回收时调用）。真实复现过
+// 的坑：早期实现先在一次持锁里清空 current、放锁，再在锁外杀进程/关显示器——
+// 放锁之后到真正关闭之间有个窗口，这个窗口里如果一个新 launch 恰好挤进来，
+// 会看到 current 已经是 nil、Xvnc 还活着，直接复用把新目标记成 current，这边
+// 才姗姗来迟地把这块共享显示器关掉，新目标记录着"在跑"却连不上任何画面（跟
+// launchTarget 自然退出清理路径同一个竞态，见 teardownTargetIfCurrent 注释）。
+// 杀进程这一步也并进同一把锁、同一个临界区，不再分两段。
 func shutdownTarget() {
 	targetMu.Lock()
+	defer targetMu.Unlock()
 	t := current
-	current = nil
-	targetMu.Unlock()
-	if t != nil && t.cmd != nil && t.cmd.Process != nil {
-		if pgid, err := syscall.Getpgid(t.pid); err == nil {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		} else {
-			_ = t.cmd.Process.Kill()
+	if t != nil {
+		current = nil
+		if t.cmd != nil && t.cmd.Process != nil {
+			// 直接用 t.pid 当 pgid，不查 syscall.Getpgid：Setpgid: true 建组时
+			// 就保证了 pgid 等于这个直接子进程自己的 pid，这里进程通常还活着、
+			// 查得到，但没有必要为了"查一遍再确认"多一次系统调用和一条可能
+			// 失败的分支（同 launchTarget 里踩过的 ESRCH 坑，见那边注释）。
+			_ = syscall.Kill(-t.pid, syscall.SIGKILL)
 		}
 	}
 	shutdownWebsockify()

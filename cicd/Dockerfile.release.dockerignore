@@ -24,6 +24,11 @@ builtin/clis/blade-cli/dist/**
 browserd/dist/
 browserd/dist/**
 
+!appmirrord/
+!appmirrord/**
+appmirrord/dist/
+appmirrord/dist/**
+
 !builtin/clis/chrome-cli/
 !builtin/clis/chrome-cli/**
 

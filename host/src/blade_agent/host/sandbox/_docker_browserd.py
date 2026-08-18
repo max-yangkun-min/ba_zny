@@ -481,7 +481,17 @@ class DockerBrowserdMixin:
         # 一次镜像升级窗口期内的浏览器会话更重要；登录态持久化开启时 profile
         # 落在挂载卷上不受影响，重启后能接着用。
         if previous_digest != digest:
-            restart_prefix = f"pkill -9 -f {BROWSERD_CONTAINER_PATH} >/dev/null 2>&1; "
+            # 真实复现过的另一个坑（appmirrord 同款）：这整条 command 字符串是
+            # 当 sh -lc 的参数传下去的，调用它的这个 sh 进程自己的完整命令行里
+            # 也字面包含了 BROWSERD_CONTAINER_PATH 这个路径（pkill 的匹配参数
+            # 本身就在这条命令行里）。pkill -f 拿模式去匹配"进程的完整命令行"，
+            # 不加锚定的话这个 sh 自己也会被匹配上、在跑到后面的 nohup 之前就
+            # 被杀掉，browserd 直接停摆。用 ^ 锚定到命令行开头：真正的目标进程
+            # 命令行以 BROWSERD_CONTAINER_PATH 本身开头，调用者 sh 的命令行开头
+            # 是 sh/-lc，锚定后精确只打中前者。
+            restart_prefix = (
+                f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
+            )
         else:
             restart_prefix = (
                 f"if curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "

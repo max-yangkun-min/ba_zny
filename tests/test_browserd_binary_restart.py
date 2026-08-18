@@ -10,6 +10,9 @@ Codex review 在 PR #1780 发现，见 tests/test_appmirrord_ensure.py 的头注
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -64,7 +67,7 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     )
 
     command = _command_of(container)
-    assert f"pkill -9 -f {BROWSERD_CONTAINER_PATH}" in command
+    assert f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"' in command
     assert "curl" not in command
 
 
@@ -78,7 +81,7 @@ async def test_restarts_process_when_no_previous_digest_recorded() -> None:
     )
 
     command = _command_of(container)
-    assert f"pkill -9 -f {BROWSERD_CONTAINER_PATH}" in command
+    assert f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"' in command
 
 
 @pytest.mark.asyncio
@@ -95,6 +98,42 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     command = _command_of(container)
     assert "pkill" not in command
     assert "curl" in command and "health" in command
+
+
+def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) -> None:
+    """appmirrord 同款坑，见 tests/test_appmirrord_ensure.py 的同名测试头注释：
+    这条 command 字符串整体是当 sh -lc 的参数传下去的，调用者 sh 自己的完整
+    命令行里也字面包含了 BROWSERD_CONTAINER_PATH 这个路径，pkill -f 不加锚定
+    会连它自己也杀掉。真的起一个模拟旧进程、把生成的命令交给真实 sh -c 执行
+    验证：调用者活着跑完、旧进程被杀掉。
+    """
+    fake_binary = tmp_path / "fake-browserd-target"
+    shutil.copy("/bin/sleep", fake_binary)
+    fake_binary.chmod(0o755)
+
+    old_proc = subprocess.Popen([str(fake_binary), "300"])
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "旧进程应该先正常启动"
+
+        command = (
+            f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+            "echo invoking-shell-survived"
+        )
+        result = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, timeout=5
+        )
+        assert result.stdout.strip() == "invoking-shell-survived", (
+            f"调用者 sh 自己应该正常跑完，不该被自己发出的 pkill -f 误杀: "
+            f"returncode={result.returncode} stderr={result.stderr!r}"
+        )
+
+        time.sleep(0.2)
+        assert old_proc.poll() is not None, "旧进程应该已经被 pkill 杀掉"
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
 
 
 @pytest.mark.asyncio

@@ -281,6 +281,58 @@ func TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
 	}
 }
 
+// TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay 同一个竞态的另一条
+// 路径：shutdownTarget（idleReaper 空闲回收时调用）早期实现先清 current、放锁，
+// 再在锁外杀进程/关显示器——放锁之后到真正关闭之间的窗口里，一个几乎同时
+// 到达的新 launch 可能趁机看到 current 已经是 nil、Xvnc 还活着，直接复用把
+// 新目标记成 current，shutdownTarget 这边才姗姗来迟地把这块共享显示器关掉。
+// 验证紧贴着 shutdownTarget 调用之后立刻发起的新 launch，最终要么被正确拒绝
+// （旧目标还没真正清掉），要么拿到一块真正可用的新显示器，不会出现"记成
+// current 但连不上画面"的中间态。
+func TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
+	root := setupStubEnv(t)
+	oldApp := filepath.Join(root, "old.sh")
+	writeExecutable(t, oldApp, "#!/bin/sh\nsleep 300\n")
+	newApp := filepath.Join(root, "new.sh")
+	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := launchTarget(oldApp, nil, 800, 600); err != nil {
+		t.Fatalf("旧目标 launch 应该成功: %v", err)
+	}
+
+	go shutdownTarget()
+
+	// 紧贴着 shutdownTarget 的时间点重复尝试 relaunch 新目标——旧目标还没真正
+	// 被清掉时会被拒绝（正常预期，继续重试），最终应该成功。
+	deadline := time.Now().Add(3 * time.Second)
+	var newTarget *target
+	var err error
+	for time.Now().Before(deadline) {
+		newTarget, err = launchTarget(newApp, nil, 800, 600)
+		if err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("新目标最终应该 launch 成功: %v", err)
+	}
+
+	targetMu.Lock()
+	isCurrent := current == newTarget
+	targetMu.Unlock()
+	if !isCurrent {
+		t.Fatal("新目标应该是当前 current")
+	}
+
+	xvncMu.Lock()
+	hasXvnc := xvncCmd != nil
+	xvncMu.Unlock()
+	if !hasXvnc {
+		t.Fatal("新目标记成 current 之后，Xvnc 应该是活着、可用的，不能被 shutdownTarget 的收尾进程顺手带走")
+	}
+}
+
 func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	root := setupStubEnv(t)
 	app := filepath.Join(root, "boom.sh")
