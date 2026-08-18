@@ -87,7 +87,9 @@ class LangfuseTracingProvider:
             self._update_observation(span, metadata=metadata)
         self._end_observation(span)
 
-    def _ensure_turn_span(self, *, chat_run_id: str, loop_name: str) -> Any:
+    def _ensure_turn_span(
+        self, *, chat_run_id: str, loop_name: str, session_id: str | None = None
+    ) -> Any:
         turn_key = (chat_run_id, loop_name)
         existing = self._turn_spans.get(turn_key)
         if existing is not None:
@@ -104,12 +106,18 @@ class LangfuseTracingProvider:
                 as_type="span",
             )
         else:
+            # standalone 调用没有 on_chat_start，trace 不会被打上 session_id——
+            # 只有这里能补上，否则 Langfuse 按会话过滤时永远找不到这条 trace。
             span = self._client.start_observation(
                 trace_context={"trace_id": self._trace_id_for(chat_run_id)},
                 name=f"turn:{loop_name}",
                 metadata=metadata,
                 as_type="span",
             )
+            if session_id:
+                update_trace = getattr(span, "update_trace", None)
+                if callable(update_trace):
+                    update_trace(session_id=session_id)
         self._turn_spans[turn_key] = span
         return span
 
@@ -212,7 +220,6 @@ class LangfuseTracingProvider:
         llm_request_id: str = "",
     ) -> None:
         try:
-            del session_id
             self._end_turn_span(
                 chat_run_id=chat_run_id,
                 loop_name=loop_name,
@@ -221,6 +228,7 @@ class LangfuseTracingProvider:
             turn_span = self._ensure_turn_span(
                 chat_run_id=chat_run_id,
                 loop_name=loop_name,
+                session_id=session_id,
             )
             gen_key = (chat_run_id, loop_name)
             gen_index = self._gen_counters.get(gen_key, 0) + 1
@@ -252,6 +260,28 @@ class LangfuseTracingProvider:
             None,
         )
 
+    def _cleanup_standalone_call_state(self, chat_run_id: str, loop_name: str) -> None:
+        """脱离完整 chat 生命周期的独立 LLM 调用（调用方从未调用
+        on_chat_start，也永远不会调用 on_chat_end）成功或失败后都要在这里
+        清理——这几个字典平时只在 on_chat_end 里清理，独立调用永远不会
+        触发那条路径，每次调用都会用一个新的合成 chat_run_id 留下一条
+        再也不会被清除的记录，长期运行会无限增长。有 root_span 说明这次
+        调用寄生在正常的 chat 生命周期里，交给 on_chat_end 处理，这里不动。
+
+        chat_run_id 为空字符串时不清理：调用方没带 X-Trace-Chat-Run-Id 时
+        这里永远拿到空字符串，两个完全不相关的并发独立调用会共享同一个
+        ("", loop_name) key——清理其中一个会把另一个仍在飞的调用的计数器
+        提前清空，导致它的 _pop_generation 匹配失败、观测项永久悬空，比
+        单纯不清理更糟（见 PR #1773 review 意见）。这种情况退回成"不清理、
+        随进程生命周期留着"，和这个方法引入之前的行为一致，不是新增的泄漏。
+        """
+        if not chat_run_id or chat_run_id in self._root_spans:
+            return
+        self._trace_ids.pop(chat_run_id, None)
+        turn_key = (chat_run_id, loop_name)
+        self._turn_counts.pop(turn_key, None)
+        self._gen_counters.pop(turn_key, None)
+
     def on_llm_response(
         self,
         *,
@@ -279,6 +309,7 @@ class LangfuseTracingProvider:
                     loop_name=loop_name,
                     metadata={"status": "completed"},
                 )
+            self._cleanup_standalone_call_state(chat_run_id, loop_name)
         except Exception:
             logger.warning("Langfuse on_llm_response failed", exc_info=True)
 
@@ -309,6 +340,7 @@ class LangfuseTracingProvider:
                 loop_name=loop_name,
                 metadata={"status": "failed", "error": str(error)},
             )
+            self._cleanup_standalone_call_state(chat_run_id, loop_name)
         except Exception:
             logger.warning("Langfuse on_llm_error failed", exc_info=True)
 
@@ -323,10 +355,10 @@ class LangfuseTracingProvider:
         tool_call_id: str = "",
     ) -> None:
         try:
-            del session_id
             turn_span = self._ensure_turn_span(
                 chat_run_id=chat_run_id,
                 loop_name=loop_name,
+                session_id=session_id,
             )
             span = turn_span.start_observation(
                 name=f"tool:{tool_name}",

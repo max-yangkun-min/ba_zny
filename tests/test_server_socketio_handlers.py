@@ -161,7 +161,7 @@ async def test_early_session_title_broadcasts_session_updated() -> None:
 
     class Engine(_FakeEngine):
         async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None
+            self, session_id: str, message: object, *, trace_context=None, source="ui"
         ):
             assert session_id == "session01"
             assert message == "帮我写一份季度报告"
@@ -197,7 +197,7 @@ async def test_early_session_title_none_does_not_broadcast() -> None:
 
     class Engine(_FakeEngine):
         async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None
+            self, session_id: str, message: object, *, trace_context=None, source="ui"
         ):
             return None
 
@@ -219,12 +219,38 @@ async def test_early_session_title_none_does_not_broadcast() -> None:
 
 
 @pytest.mark.asyncio
+async def test_early_session_title_passes_source_through() -> None:
+    """headless SDK 聊天没有普通 trace_context，engine 会合成一个最小的
+    trace context——如果 source 没有正确透传，engine 会默认当成 "ui"，
+    导致每个 SDK 早期标题请求在按来源过滤的日志/评估里被错误分类
+    （见 PR #1772 review 意见）。"""
+    captured: dict[str, object] = {}
+
+    class Engine(_FakeEngine):
+        async def generate_early_session_title(
+            self, session_id: str, message: object, *, trace_context=None, source="ui"
+        ):
+            captured["source"] = source
+            return None
+
+    class Socket:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            pass
+
+    await socketio_chat_handlers._finalize_early_session_title(
+        Socket(), Engine(), "session01", "帮我写一份季度报告", source="sdk"
+    )
+
+    assert captured["source"] == "sdk"
+
+
+@pytest.mark.asyncio
 async def test_early_session_title_failure_is_isolated(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class Engine(_FakeEngine):
         async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None
+            self, session_id: str, message: object, *, trace_context=None, source="ui"
         ):
             raise RuntimeError("boom")
 

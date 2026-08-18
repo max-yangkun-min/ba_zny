@@ -761,10 +761,14 @@ async def generate_session_title_from_message(
     raw_title = submitted.get("title")
     if not isinstance(raw_title, str):
         return None
-    # 按词截断，不按字符数——maxLength 这种字符上限对英文标题不公平：一个
-    # 只有几个单词的合理短语可能因为字符数超限被截断得很难看。中文没有空格
-    # 分词，split() 不会拆开一句连续汉字，交给模型自己遵守"简短"的描述。
-    title = " ".join(raw_title.split()[:10]).strip()
+    # 先按词数截断（不按整体字符数——那会把英文短语拦腰截断成半个单词），
+    # 再对每个词单独做字符数兜底：正常单词远小于这个长度不受影响，只在某个
+    # "词"本身异常长时才生效（连续中文长句、异常 token，不管它是不是唯一
+    # 的词——畸形结果里正常词和超长 token 混在一起也要拦住，不能只看整个
+    # 标题只有一个词的情况）。10 词 × 60 字符是存储安全网，不是"好看"的
+    # 长度要求，所以给得比正常标题长得多。
+    words = raw_title.split()[:10]
+    title = " ".join(word[:60] for word in words).strip()
     return title or None
 
 

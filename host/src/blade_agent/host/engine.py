@@ -7,6 +7,7 @@ import hashlib
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,12 @@ from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.core.tracing import TracingLLMClient
+from blade_agent.core.tracing import (
+    TRACE_CHAT_RUN_ID_HEADER,
+    TRACE_SESSION_ID_HEADER,
+    TRACE_SOURCE_HEADER,
+    TracingLLMClient,
+)
 
 from ._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ._chat_service import ChatService as _ChatService
@@ -87,6 +93,11 @@ from .tracing import create_tracing_provider
 from .user_profile import UserProfileProvider
 
 logger = logging.getLogger(__name__)
+
+# finalize_pending_session_title 撞见早期标题调用仍在飞时，最多等它这么久
+# 再回落到自己发起标题生成——避免早期标题这次调用异常挂起（比如网络卡住、
+# LLM 没有超时保护）时把整轮结束后的收尾任务也一起拖死。
+_EARLY_TITLE_JOIN_TIMEOUT_SECONDS = 15.0
 
 
 class Engine(
@@ -313,6 +324,11 @@ class Engine(
             Callable[[str], Callable[[], list[str]]] | None
         ) = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
+        # 早期标题生成（消息一发出就异步跑）按 session 去重：第一轮任务在它
+        # 的标题请求完成前用户又发了第二条消息，两次请求会竞态，谁的 LLM
+        # 响应先回来谁就赢——可能永久用追问内容命名会话。同一个 session
+        # 同时只允许一个早期标题生成任务在飞。
+        self._pending_early_titles: dict[str, asyncio.Event] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._memory_review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._memory_review_sleep = asyncio.sleep
@@ -1023,6 +1039,7 @@ class Engine(
         message: Any,
         *,
         trace_context: dict[str, str] | None = None,
+        source: str = "ui",
     ) -> str | None:
         """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。
 
@@ -1035,20 +1052,46 @@ class Engine(
         user_text = extract_message_text(message)
         if not user_text:
             return None
-        history_store = await asyncio.to_thread(
-            self._session_manager.history_store, session_id
-        )
-        if _title_generation_locked(history_store.all_entries()):
+        if session_id in self._pending_early_titles:
+            # 已经有一个早期标题生成任务在飞——不要再发一次请求跟它竞态，
+            # 谁的 LLM 响应先回来谁就赢，可能永久用后一条追问命名会话。
             return None
-        llm_config = LLMRequestConfig(
-            model=self._session_manager.get_session_config(session_id).model
-        )
-        title = await generate_session_title_from_message(
-            self._get_session_llm(session_id, llm_config.model),
-            user_text,
-            llm_config=llm_config,
-            trace_context=trace_context,
-        )
+        # 占位必须在第一个 await 之前——检查和占位之间只要隔了一次 await，
+        # 两个几乎同时进来的任务就都能在对方占位前通过检查，这道锁形同虚设。
+        # 存 Event 而不是纯占位标记，是为了让 finalize_pending_session_title
+        # 能在这次调用还在飞的时候等它跑完，而不是直接放弃兜底（见下方）。
+        pending_event = asyncio.Event()
+        self._pending_early_titles[session_id] = pending_event
+        try:
+            history_store = await asyncio.to_thread(
+                self._session_manager.history_store, session_id
+            )
+            if _title_generation_locked(history_store.all_entries()):
+                return None
+            llm_config = LLMRequestConfig(
+                model=self._session_manager.get_session_config(session_id).model
+            )
+            if trace_context is None:
+                # 这个时间点还没有真正的 chat_run_id（整轮任务尚未开始），
+                # 但仍需要 session_id 才能让 PayloadLoggingLLMClient 抓到
+                # 这次请求，否则完全不出现在会话的调试日志里。source 要用
+                # 调用方传入的真实来源（sdk/ui），不能都算成 ui——否则每个
+                # headless SDK 请求的早期标题调用都会在按来源过滤的日志和
+                # 评估里被错误分类。
+                trace_context = {
+                    TRACE_SESSION_ID_HEADER: session_id,
+                    TRACE_CHAT_RUN_ID_HEADER: f"early-title-{uuid.uuid4().hex[:12]}",
+                    TRACE_SOURCE_HEADER: source,
+                }
+            title = await generate_session_title_from_message(
+                self._get_session_llm(session_id, llm_config.model),
+                user_text,
+                llm_config=llm_config,
+                trace_context=trace_context,
+            )
+        finally:
+            self._pending_early_titles.pop(session_id, None)
+            pending_event.set()
         if not title:
             return None
         if self.get_session(session_id) is None:
@@ -1101,10 +1144,33 @@ class Engine(
                     ),
                 }
             )
+        # needs_title 是整轮任务开始时算好存下来的快照；如果这轮任务跑得比
+        # 早期标题生成还快，此时 _pending_early_titles 里那次调用可能仍未
+        # 落地。之前的做法是看到还在飞就直接跳过——但早期标题一旦随后失败
+        # /超时/返回空，兜底已经被跳过、也没人重试，会话会永久没有标题
+        # （见 PR #1773 review 意见）。改成等它跑完（有超时兜底，避免早期
+        # 标题异常挂起时拖死这里）再看 session.intent 是否真的已经写入：
+        # 写入了就不用再生成，没写入（包括失败、超时）就照常兜底生成，
+        # 正确性优先于"少一次可能重复的 LLM 调用"。
+        pending_early_title = self._pending_early_titles.get(session_id)
+        if pending_early_title is not None:
+            try:
+                await asyncio.wait_for(
+                    pending_early_title.wait(),
+                    timeout=_EARLY_TITLE_JOIN_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                pass
+            session = self.get_session(session_id)
+            if session is None:
+                return None
+        needs_title = bool(pending.get("needs_title")) and not (
+            session.intent or ""
+        ).strip()
         result = await generate_conversation_followup(
             self._get_session_llm(session_id, llm_config.model),
             conversation,
-            needs_title=bool(pending.get("needs_title")),
+            needs_title=needs_title,
             llm_config=llm_config,
             trace_context=pending.get("trace_context"),
         )
@@ -1114,7 +1180,7 @@ class Engine(
         title_updated: str | None = None
         history_store = self._session_manager.history_store(session_id)
         if (
-            pending.get("needs_title")
+            needs_title
             and isinstance(generated_title, str)
             and generated_title
             and not _title_generation_locked(history_store.all_entries())

@@ -144,11 +144,12 @@ async def _finalize_early_session_title(
     message: Any,
     *,
     trace_context: dict[str, str] | None = None,
+    source: str = "ui",
 ) -> None:
     """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。"""
     try:
         new_intent = await engine.generate_early_session_title(
-            session_id, message, trace_context=trace_context
+            session_id, message, trace_context=trace_context, source=source
         )
         if not isinstance(new_intent, str) or not new_intent.strip():
             return
@@ -610,7 +611,13 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             display_message = message
             if not has_resume_payload:
                 asyncio.create_task(
-                    _finalize_early_session_title(sio, engine, session_id, display_message),
+                    _finalize_early_session_title(
+                        sio,
+                        engine,
+                        session_id,
+                        display_message,
+                        source="sdk" if headless else "ui",
+                    ),
                     name=f"early-title:{session_id}",
                 )
             whatif_tx = None

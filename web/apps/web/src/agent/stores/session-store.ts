@@ -483,11 +483,20 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   upsertSession: (session) => {
+    const alreadyKnown = get().sessions.some((item) => item.id === session.id)
     set((state) => ({
-      sessions: state.sessions.some((item) => item.id === session.id)
+      sessions: alreadyKnown
         ? state.sessions.map((item) => (item.id === session.id ? { ...item, ...session } : item))
         : [session, ...state.sessions],
     }))
+    // 只在本地第一次见到这个 session 时失效——像 SolutionShell 这类布局
+    // 会在每次拉到 session detail 时都调用 upsertSession（不只是新建时），
+    // 无条件失效会让侧栏在用户反复打开同一个已有会话时也频繁重新请求。
+    // 首次出现意味着这条会话之前不在任何本地状态里，等价于 registerCreatedSession
+    // 的 fresh=true 语义，同样需要让侧栏知道。
+    if (!alreadyKnown) {
+      invalidateHomeSidebarSessions()
+    }
   },
 
   isFreshSession: (sessionId) => get()._freshSessions.has(sessionId),
