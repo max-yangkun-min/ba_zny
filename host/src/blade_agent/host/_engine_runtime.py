@@ -58,6 +58,15 @@ def _dev_extra_app_mounts() -> list[tuple[str, str]] | None:
         if ":" not in pair:
             continue
         host_path, container_path = pair.split(":", 1)
+        # host_path 为空时，下游 docker_container_create.py 会拿 Path("") 去
+        # safe_resolve_dir 解析——Path("") 等价于 Path(".")，解析出来的是
+        # blade-agent 进程自己的当前工作目录，会被当成一条合法挂载只读绑进沙盒，
+        # 而不是像其它格式错误的配置那样被拒绝/跳过（比如
+        # BLADE_APPMIRRORD_EXTRA_APP_MOUNT=:/opt/apps/tool 这种漏写宿主路径的
+        # 笔误）。container_path 为空同理，会绑到容器内空路径，交给 Docker
+        # daemon 在挂载时报一个更难懂的错。两个字段都必须非空才收下这条配置。
+        if not host_path or not container_path:
+            continue
         mounts.append((host_path, container_path))
     return mounts or None
 
