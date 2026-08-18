@@ -6,6 +6,12 @@ docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md 需求 2：无�
 注入对齐 CLAUDE.md「避免新增环境变量，部分既有部署无法人工调整配置」的原则，也
 对齐 _install_sandbox_cli_assets/install_agent_home 这类无条件执行的既有注入步骤。
 
+「无条件」只是说没有环境变量开关，不是说对所有 sandbox_type 都跑——下面
+_ensure_appmirrord/_ensure_appmirrord_alive 仍然只对 default 类型沙盒生效
+（sandbox_type != "default" 直接跳过），跟 browserd 现有的 default-only 限定
+一致。docker_container_create.py 里给 APPMIRRORD_PORT 发布宿主端口那一步要
+同步守住这条限定，否则每个 skill 专用容器都会白占一个端口（真实复现过的坑）。
+
 appmirrord 监听容器内 :9224（不映射宿主、不占端口池以外的行为），由后端 WS 代理
 经容器 IP 访问，接入模式同 browserd。
 """

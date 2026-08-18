@@ -216,10 +216,22 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 	go func() {
 		<-done // 进程真正退出后回收；不影响上面已经返回给调用方的成功结果
 		targetMu.Lock()
-		if current == t {
+		stillCurrent := current == t
+		if stillCurrent {
 			current = nil
 		}
 		targetMu.Unlock()
+		if stillCurrent {
+			// 真实复现过的资源泄漏：目标应用自己退出（不是通过 shutdownTarget
+			// 主动杀）时，早期实现只清了 current，Xvnc/websockify 留着继续跑——
+			// idleReaper 一看 targetRunning()==false 就整轮直接跳过，永远不会去
+			// 收这两个孤儿进程，已经打开的镜像面板会一直连着一块空桌面，直到
+			// 整个沙盒容器被销毁。只在这次退出的目标确实还是 current（没有被
+			// 新一次 launch 顶替）时才顺手清理，避免误杀一个刚顶上来、正共用
+			// 这块显示器的新目标。
+			shutdownWebsockify()
+			shutdownXvnc()
+		}
 	}()
 
 	return t, nil

@@ -186,6 +186,49 @@ func TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
 	}
 }
 
+// TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn 真实复现过的资源泄漏：
+// 目标应用宽限期后正常退出（不是被 shutdownTarget 主动杀掉），早期实现只清了
+// current，Xvnc/websockify 留着继续跑——idleReaper 一看 targetRunning()==false
+// 就整轮直接跳过，永远不会去收这两个孤儿进程，已经打开的镜像面板会一直连着
+// 一块空桌面。验证目标自己退出之后 Xvnc 也被顺手关掉。
+func TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "app.sh")
+	// 比 launchGrace（测试环境里是 50ms）晚一点退出，确保先被判定为启动成功、
+	// current 落地，之后再触发自己退出的清理路径。
+	writeExecutable(t, app, "#!/bin/sh\nsleep 0.2\nexit 0\n")
+
+	tg, err := launchTarget(app, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("launchTarget 应该成功: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		targetMu.Lock()
+		stillCurrent := current == tg
+		targetMu.Unlock()
+		if !stillCurrent {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	targetMu.Lock()
+	stillCurrent := current == tg
+	targetMu.Unlock()
+	if stillCurrent {
+		t.Fatal("目标应该已经自己退出、current 应该被清空")
+	}
+
+	xvncMu.Lock()
+	stillHasXvnc := xvncCmd != nil
+	xvncMu.Unlock()
+	if stillHasXvnc {
+		t.Fatal("目标自己退出后，Xvnc 应该被一并关掉，不能继续孤儿运行")
+	}
+}
+
 func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	root := setupStubEnv(t)
 	app := filepath.Join(root, "boom.sh")

@@ -160,41 +160,6 @@ class DockerContainerCreateMixin:
                 "bind": docker_module.SKILLS_MOUNT_PATH,
                 "mode": "ro",
             }
-        for host_path, container_path in self._extra_app_mounts:
-            # 通用应用挂载：调用方显式传入 (host_path, container_path)，这里只做路径
-            # 存在性校验 + 只读挂载，不判断"谁能挂什么"（需求 3.4，见 design-wp2-wp3.md）。
-            try:
-                extra_resolved = docker_module.safe_resolve_dir(
-                    Path(host_path), f"extra_app_mount:{container_path}"
-                )
-            except ValueError as exc:
-                raise SandboxCreateError(str(exc)) from exc
-            extra_key = str(extra_resolved)
-            # volumes 按宿主源路径为键——如果这条 extra_app_mount 配置的宿主路径
-            # 跟 workspace/skills_root 等既有挂载的宿主源路径撞了（配置失误：比如
-            # 误把 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 指向了 workspace 所在目录），
-            # 直接赋值会静默覆盖前面那条记录，容器建出来后 workspace 反而没挂上、
-            # 那个路径被错误地绑到了应用目标位置——这种配置错误应该在建容器阶段
-            # 就报错拒绝，不能悄悄用一个坏的挂载布局把容器建出来。源、目的地两个
-            # 方向都要查：目的地冲突（两个不同宿主路径配成绑到同一个容器内路径）
-            # 虽然不会触发 dict 覆盖，但同样是配置错误，同样应该在这里就拒绝，
-            # 不要留给 Docker daemon 在实际挂载时给出一个更难懂的报错。
-            if extra_key in volumes:
-                raise SandboxCreateError(
-                    f"extra_app_mount 的宿主路径与既有挂载冲突，拒绝创建 sandbox: "
-                    f"{extra_key} 已经绑定到 {volumes[extra_key]['bind']}，"
-                    f"不能再绑到 {container_path}"
-                )
-            dest_conflict = next(
-                (src for src, spec in volumes.items() if spec["bind"] == container_path),
-                None,
-            )
-            if dest_conflict is not None:
-                raise SandboxCreateError(
-                    f"extra_app_mount 的容器内路径与既有挂载冲突，拒绝创建 sandbox: "
-                    f"{container_path} 已经被 {dest_conflict} 占用"
-                )
-            volumes[extra_key] = {"bind": container_path, "mode": "ro"}
         if self._user_home_host_path is not None:
             try:
                 user_home_source = resolve_host_bind_path(
@@ -219,6 +184,51 @@ class DockerContainerCreateMixin:
                 "bind": docker_module.CONTAINER_HOME,
                 "mode": "rw",
             }
+
+        for host_path, container_path in self._extra_app_mounts:
+            # 通用应用挂载：调用方显式传入 (host_path, container_path)，这里只做路径
+            # 存在性校验 + 只读挂载，不判断"谁能挂什么"（需求 3.4，见 design-wp2-wp3.md）。
+            # 特意放在其它所有挂载注册完之后（workspace/skills_root/supervisor/
+            # user_home 等）：下面的冲突检测要看到完整的 volumes 才可靠——早前
+            # 这段循环放在 user_home_host_path 那个 if/elif/else 之前，能查到
+            # workspace/skills_root 的冲突，却查不到 user_home 的冲突（那时候
+            # 还没注册），真实复现过：extra_app_mount 的宿主路径如果跟
+            # user_home_host_path 撞了，后面那行 volumes[user_home_source] = ...
+            # 照样会把这条 extra_app_mount 记录静默覆盖掉，容器建出来缺了配置的
+            # 应用目录。
+            try:
+                extra_resolved = docker_module.safe_resolve_dir(
+                    Path(host_path), f"extra_app_mount:{container_path}"
+                )
+            except ValueError as exc:
+                raise SandboxCreateError(str(exc)) from exc
+            extra_key = str(extra_resolved)
+            # volumes 按宿主源路径为键——如果这条 extra_app_mount 配置的宿主路径
+            # 跟既有挂载（workspace/skills_root/user_home 等）的宿主源路径撞了
+            # （配置失误：比如误把 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 指向了这些
+            # 目录之一），直接赋值会静默覆盖前面那条记录，容器建出来后那个更基础
+            # 的挂载反而没挂上、那个路径被错误地绑到了应用目标位置——这种配置
+            # 错误应该在建容器阶段就报错拒绝，不能悄悄用一个坏的挂载布局把容器
+            # 建出来。源、目的地两个方向都要查：目的地冲突（两个不同宿主路径配
+            # 成绑到同一个容器内路径）虽然不会触发 dict 覆盖，但同样是配置错误，
+            # 同样应该在这里就拒绝，不要留给 Docker daemon 在实际挂载时给出一个
+            # 更难懂的报错。
+            if extra_key in volumes:
+                raise SandboxCreateError(
+                    f"extra_app_mount 的宿主路径与既有挂载冲突，拒绝创建 sandbox: "
+                    f"{extra_key} 已经绑定到 {volumes[extra_key]['bind']}，"
+                    f"不能再绑到 {container_path}"
+                )
+            dest_conflict = next(
+                (src for src, spec in volumes.items() if spec["bind"] == container_path),
+                None,
+            )
+            if dest_conflict is not None:
+                raise SandboxCreateError(
+                    f"extra_app_mount 的容器内路径与既有挂载冲突，拒绝创建 sandbox: "
+                    f"{container_path} 已经被 {dest_conflict} 占用"
+                )
+            volumes[extra_key] = {"bind": container_path, "mode": "ro"}
 
         spec = build_sandbox_container_spec(
             self._config,
@@ -289,17 +299,23 @@ class DockerContainerCreateMixin:
                 publish_host,
                 None,
             )
-        # appmirrord 无条件发布端口（不判断任何配置开关，见 _docker_appmirrord.py 头注释）。
+        # appmirrord 无条件发布端口（不判断任何配置开关，见 _docker_appmirrord.py
+        # 头注释——但"无条件"指的是没有配置开关，不是没有 sandbox_type 判断）。
+        # 只对 default 沙盒发布，跟 browserd/GPU 同一条限定：_ensure_appmirrord
+        # 本身在非 default 沙盒里直接跳过（sandbox_type != "default"），发布了
+        # 也没有 appmirrord 监听，白占一个宿主端口和一条 Docker 代理/iptables 记录
+        # （真实复现过：每个 skill 专用容器都会多占一个端口，量一大就是浪费）。
         # 部署方式与 browserd 一致：默认只绑 127.0.0.1，bridge 网络部署时用
         # BLADE_APPMIRRORD_PUBLISH_HOST 覆盖；appmirrord 自身有 token 鉴权（见
         # appmirrord/auth.go），绑到可达地址不等于裸奔。
-        appmirrord_publish_host = os.environ.get(
-            "BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"
-        )
-        run_kwargs.setdefault("ports", {})[f"{APPMIRRORD_PORT}/tcp"] = (
-            appmirrord_publish_host,
-            None,
-        )
+        if sandbox_type == "default":
+            appmirrord_publish_host = os.environ.get(
+                "BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"
+            )
+            run_kwargs.setdefault("ports", {})[f"{APPMIRRORD_PORT}/tcp"] = (
+                appmirrord_publish_host,
+                None,
+            )
         # GPU 直通（无条件尝试，不需要任何配置开关，跟 appmirrord 同一套哲学）：
         # appmirrord 跑 GUI 软件时纯软渲染（llvmpipe）CPU 占用比硬件渲染高一个数量级
         # （实测同一场景 170-210% vs 10%），复杂场景会真的卡到跟不上实时。宿主机探测

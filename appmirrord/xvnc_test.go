@@ -91,6 +91,51 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
+// TestEnsureXvncClearsStaleHandleAfterReadyTimeout 真实复现过的坑：Xtigervnc
+// 进程拉起来了，但迟迟没建出 X11 socket（比如启动卡住/依赖缺失），第一次
+// ensureXvnc 等满预算后返回超时错误——早期实现这时候 xvncCmd 仍然指向这个
+// 卡住的进程。下一次 ensureXvnc 的双检（xvncCmd != nil && xvncCmd.Process !=
+// nil）只看"有没有进程 handle"，不看 socket 是否真的就绪，会误判"已经在跑"
+// 直接放行，导致目标应用被拉起去连一块从来没真正就绪过的显示器。验证：
+// 超时之后 xvncCmd 应该被清空，且换一个正常能建出 socket 的 xvncBin 后，
+// 下一次 ensureXvnc 应该真正重新尝试拉起并成功，而不是被卡住的旧状态挡住。
+func TestEnsureXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
+	setupStubEnv(t)
+	xvncReadyMaxAttempts = 3
+	xvncReadyPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		xvncReadyMaxAttempts = 50
+		xvncReadyPollDelay = 100 * time.Millisecond
+	})
+
+	root := t.TempDir()
+	stuckXvnc := filepath.Join(root, "stub-xvnc-stuck.sh")
+	// 拉起来但故意永远不建 socket，模拟启动卡住。
+	writeExecutable(t, stuckXvnc, "#!/bin/sh\nsleep 300\n")
+	xvncBin = stuckXvnc
+
+	if err := ensureXvnc(800, 600); err == nil {
+		t.Fatal("socket 一直不就绪时，ensureXvnc 应该返回超时错误")
+	}
+
+	xvncMu.Lock()
+	stale := xvncCmd
+	xvncMu.Unlock()
+	if stale != nil {
+		t.Fatal("超时之后 xvncCmd 应该被清空，不能留着一个卡住的旧进程 handle")
+	}
+
+	// 换一个正常的桩，验证下一次 ensureXvnc 真的会重新尝试拉起，而不是被
+	// 上面清理不干净的旧状态挡住、误判"已经在跑"直接放行。
+	workingXvnc := filepath.Join(root, "stub-xvnc-working.sh")
+	writeExecutable(t, workingXvnc, "#!/bin/sh\nmkdir -p \"$STUB_X11_DIR\"\ntouch \"$STUB_X11_DIR/X${1#:}\"\nsleep 300\n")
+	xvncBin = workingXvnc
+
+	if err := ensureXvnc(800, 600); err != nil {
+		t.Fatalf("换成正常的桩之后，ensureXvnc 应该能重新拉起成功: %v", err)
+	}
+}
+
 func TestLargestWindowForPIDPicksBiggerArea(t *testing.T) {
 	root := t.TempDir()
 	log := filepath.Join(root, "xdotool.log")

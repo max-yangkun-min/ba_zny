@@ -1028,10 +1028,11 @@ async def test_create_container_uses_root_by_default(
 async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """browserd/headless Chrome 只在 default 沙盒里跑（见 _ensure_browserd），
-    seccomp 放宽和 9223 端口发布只该对 default 生效——非 default（skill 专用
-    容器）拿不到 browserd，放宽 seccomp 只是白白扩大 syscall 过滤面，发布端口
-    只是白占一个宿主端口。"""
+    """browserd/headless Chrome 和 appmirrord 都只在 default 沙盒里跑（见
+    _ensure_browserd/_ensure_appmirrord），seccomp 放宽和端口发布只该对 default
+    生效——非 default（skill 专用容器）拿不到 browserd/appmirrord，放宽 seccomp
+    只是白白扩大 syscall 过滤面，发布端口只是白占一个宿主端口（appmirrord 那条
+    是真实复现过的坑：早期实现漏了这层判断，无条件发布了 9224 端口）。"""
     user_workspace = tmp_path / "workspace" / "session-f" / "workspace"
     user_workspace.mkdir(parents=True)
 
@@ -1062,8 +1063,10 @@ async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     non_default_call, default_call = fake_client.containers.run_calls
     assert "security_opt" not in non_default_call
     assert "9223/tcp" not in non_default_call.get("ports", {})
+    assert "9224/tcp" not in non_default_call.get("ports", {})
     assert default_call["security_opt"] == ["seccomp=unconfined"]
     assert "9223/tcp" in default_call["ports"]
+    assert "9224/tcp" in default_call["ports"]
 
 
 def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:

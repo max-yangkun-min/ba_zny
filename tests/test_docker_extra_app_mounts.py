@@ -201,6 +201,41 @@ async def test_extra_app_mounts_rejects_container_path_colliding_with_skills_mou
     assert fake_client.containers.run_calls == []
 
 
+@pytest.mark.asyncio
+async def test_extra_app_mounts_rejects_host_path_colliding_with_user_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实复现过的另一个方向：extra_app_mount 的宿主路径跟 user_home_host_path
+    撞了。user_home 那条挂载是在 extra_app_mounts 循环之后才注册的（HOME 目录），
+    如果冲突检测只看循环当下已经存在的 volumes，会漏掉这条——后面
+    volumes[user_home_source] = ... 照样会静默覆盖 extra_app_mount 那条记录。
+    冲突检测必须放在所有挂载（含 user_home）都注册完之后才可靠。"""
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    workspace = user_home / "projects" / "session-extra-mounts" / "workspace"
+    workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-extra-mounts",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        user_home_host_path=user_home,
+        extra_app_mounts=[(str(user_home), "/opt/apps/collides-with-home")],
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(SandboxCreateError, match="冲突"):
+        await provider._create_container("default")
+
+    assert fake_client.containers.run_calls == []
+
+
 def test_extra_app_mounts_participate_in_persistent_container_reuse_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,4 +276,40 @@ def test_extra_app_mounts_participate_in_persistent_container_reuse_check(
     fresh_container = SimpleNamespace(attrs={"Mounts": fresh_mounts})
     assert not persistent_container_mount_mismatch(
         provider, fresh_container, "default", SandboxCreateError
+    )
+
+
+def test_persistent_container_recreated_when_extra_app_mount_removed_from_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实复现过的另一半：BLADE_APPMIRRORD_EXTRA_APP_MOUNT 被清空/移除某一条时，
+    正向核对（expected 里的每一条是否都在容器上）看不出问题——expected 本来就
+    只剩下更少的条目，容器上多出来的那条旧挂载不会被查到。Docker 不会自动收回
+    一个已创建容器的挂载，只有重建才行；真实后果是licensed 软件从配置里撤下
+    之后，沙盒容器里其实还留着，直到有人手工删容器。"""
+    app_dir = tmp_path / "some-gui-app"
+    app_dir.mkdir()
+    # provider 这次不带任何 extra_app_mounts——模拟配置已经把这条撤下了。
+    provider, _ = _make_provider(tmp_path, monkeypatch, extra_app_mounts=None)
+
+    expected = expected_persistent_mount_sources(
+        provider, "default", SandboxCreateError
+    )
+    # 容器上的挂载 = 当前 expected 的核心挂载 + 一条已经从配置里撤下的旧
+    # extra_app_mount（app_dir 挂在 /opt/apps/some-gui-app，但当前 provider
+    # 配置里已经没有这一条了）。
+    stale_extra_mount = {
+        "Destination": "/opt/apps/some-gui-app",
+        "Source": str(app_dir.resolve()),
+        "RW": True,
+    }
+    mounts = [
+        {"Destination": dest, "Source": source, "RW": dest != GLOBAL_SKILLS_DIR}
+        for dest, source in expected.items()
+    ]
+    mounts.append(stale_extra_mount)
+    stale_container = SimpleNamespace(attrs={"Mounts": mounts})
+
+    assert persistent_container_mount_mismatch(
+        provider, stale_container, "default", SandboxCreateError
     )

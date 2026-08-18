@@ -23,6 +23,11 @@ var (
 
 	xvncMu  sync.Mutex
 	xvncCmd *exec.Cmd
+
+	// socket 就绪等待预算：默认 50×100ms=5s，测试用桩 Xvnc（永远不建 socket，
+	// 模拟启动卡住）时调小，不必真等 5s，见 xvnc_test.go。
+	xvncReadyMaxAttempts = 50
+	xvncReadyPollDelay   = 100 * time.Millisecond
 )
 
 // x11SocketPath 是虚拟显示器就绪的判据：X11 unix socket 文件出现。
@@ -81,11 +86,25 @@ func ensureXvnc(width, height int) error {
 		xvncMu.Unlock()
 	}()
 
-	for i := 0; i < 50; i++ { // 最多等 5s
+	for i := 0; i < xvncReadyMaxAttempts; i++ {
 		if _, err := os.Stat(x11SocketPath()); err == nil {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(xvncReadyPollDelay)
+	}
+	// 真实复现过的坑：如果只返回错误、不清理，xvncCmd 仍然指向这个卡住（或者
+	// 慢到预算内没建出 socket）的进程——下一次 ensureXvnc 的双检
+	// （xvncCmd != nil && xvncCmd.Process != nil）只看"有没有进程 handle"，不看
+	// socket 是否真的就绪，会误判"已经在跑"直接放行，导致目标应用被拉起去连
+	// 一块从来没真正就绪过的显示器。杀掉这个卡住的进程、清空 xvncCmd，让下一次
+	// 调用能从头重新尝试拉起 Xvnc，而不是永远卡在这个坏状态上。
+	//
+	// 不需要再 Lock：函数顶部的 xvncMu.Lock() + defer Unlock() 覆盖了整个函数体
+	// （含上面这段等待），这里已经持有锁，再 Lock 一次会自锁死——这是最初实现
+	// 这段修复时真实踩过的坑，写下来提醒后面别重蹈覆辙。
+	if xvncCmd == cmd {
+		_ = cmd.Process.Kill()
+		xvncCmd = nil
 	}
 	return fmt.Errorf("虚拟显示器 %s 启动后 socket 未就绪", display)
 }
