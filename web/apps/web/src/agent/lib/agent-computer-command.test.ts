@@ -121,4 +121,36 @@ describe("classifyAgentComputerLaunchOutcome（computer launch 是不是真的�
       classifyAgentComputerLaunchOutcome({ status: "done", result: { output: "ok" } }),
     ).toBe("succeeded")
   })
+
+  it("复合命令 `computer launch ... && computer screenshot`，launch 成功但后续命令失败时仍判成功", () => {
+    // 真实存在的坑（Codex review 指出，紧接着上一轮修复的漏网场景）：agent
+    // 常见写法是 `computer launch --exec ... && computer screenshot` 确认
+    // 画面——如果 launch 自己成功、但后面的 screenshot 因为别的原因失败，
+    // 整条 Bash 命令的最终退出码是非零的，只看 exit_code 会把这次明明成功
+    // 的 launch 误判成失败。launch 自己成功时会打印一行专属文本（"已启动 "，
+    // 见 launch.go），这行文本不受后半段命令成不成功影响——优先认它。
+    expect(
+      classifyAgentComputerLaunchOutcome({
+        status: "done",
+        result: JSON.stringify({
+          exit_code: 1, // 整条复合命令的最终退出码——screenshot 失败导致非零
+          output: "已启动 /opt/apps/foo/bin/foo（display=:99, 1920x1080）。用 screenshot 确认画面。\ncomputer: 截图失败: ...",
+        }),
+      }),
+    ).toBe("succeeded")
+  })
+
+  it("单独一条 `computer launch` 真的失败时（没有复合命令），仍然正确判失败", () => {
+    // 标记不存在时退回看 exit_code，覆盖最常见的"单独一条 launch，没有
+    // 复合结构"场景——不能因为加了标记优先，就丢了这条最基本的失败判定。
+    expect(
+      classifyAgentComputerLaunchOutcome({
+        status: "done",
+        result: JSON.stringify({
+          exit_code: 1,
+          output: "computer: 拉起目标应用失败(/opt/apps/missing/bin/foo): exec: no such file or directory",
+        }),
+      }),
+    ).toBe("failed")
+  })
 })

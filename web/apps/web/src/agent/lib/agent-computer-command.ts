@@ -45,37 +45,80 @@ export function isAgentComputerToolCall(argumentsJson: string | null | undefined
 
 export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed"
 
+// computer launch 自己成功时唯一打印的这行文本（见 appmirrord/cmd/computer/
+// launch.go 的 cmdLaunch），不会被任何其它 computer 子命令打印。判定"launch
+// 是不是真的成功了"首选看这个标记有没有出现在输出里，而不是看整条 Bash
+// 命令的最终退出码——同一次 Bash 调用可能是 `computer launch ... && computer
+// screenshot` 这种复合命令，launch 自己成功、后面的 screenshot 失败时，整条
+// 命令的退出码是非零，但 launch 明明是成功的（Codex review 指出，"fresh
+// evidence" 那条：早期版本只看整条命令的 exit_code，会把这种情况误判成
+// launch 失败）。这个标记不受复合命令后半段成不成功的影响，直接对应 launch
+// 自己有没有跑到成功打印那一步。
+const LAUNCH_SUCCESS_MARKER = "已启动 "
+
+function resultContainsLaunchSuccessMarker(result: unknown, depth = 0): boolean {
+  if (depth > 2) return false // 防止极端嵌套结构把这段扫描拖成性能问题，正常数据不会嵌这么深
+  if (typeof result === "string") {
+    if (result.includes(LAUNCH_SUCCESS_MARKER)) return true
+    try {
+      return resultContainsLaunchSuccessMarker(JSON.parse(result), depth + 1)
+    } catch {
+      return false
+    }
+  }
+  if (typeof result === "object" && result !== null) {
+    for (const value of Object.values(result as Record<string, unknown>)) {
+      if (typeof value === "string" && value.includes(LAUNCH_SUCCESS_MARKER)) return true
+    }
+  }
+  return false
+}
+
+function extractExitCode(result: unknown): number | null {
+  let parsed: unknown = result
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed)
+    } catch {
+      return null
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null) return null
+  const exitCode = (parsed as { exit_code?: unknown }).exit_code
+  return typeof exitCode === "number" ? exitCode : null
+}
+
 /** `computer launch` 这条 Bash 工具调用最终是不是真的启动成功了——不能只看
  * `isAgentComputerToolCall` 命中参数就当作成功：可执行文件缺失/不可执行、
  * 启动后随即退出这些 appmirrord 侧的失败，Bash 工具调用本身仍然会走完
  * `status: "done"`（Bash 工具的职责是"跑完这条命令"，命令自己返回非零退出码
- * 不算工具调用失败），真实的成败信息在 `result.exit_code` 里——跟
- * BashRenderer.tsx 判断 hasFailure 用的是同一个字段、同一套语义，这里不重新
- * 发明一套，只是换了个使用场景（决定"要不要展示/跳转电脑镜像面板"而不是
- * "要不要在气泡里标红"）。
+ * 不算工具调用失败）。
+ *
+ * 优先看输出里有没有 `LAUNCH_SUCCESS_MARKER`（launch 自己成功时的专属打印，
+ * 不受复合命令 `&&`/`||` 后半段成不成功影响，见上面注释）；标记不存在时才
+ * 退回看 `result.exit_code`（跟 BashRenderer.tsx 判断 hasFailure 用的是同一
+ * 个字段、同一套语义）——这个退回分支处理的是"命令本身就是单独一条
+ * `computer launch ...`，没有复合结构"这种最常见的情况，exit_code 此时就是
+ * launch 自己的退出码，可信。仍然有一种更刁钻的复合命令骗不过去：
+ * `computer launch ... || echo failed`（launch 真的失败了，但 `||` 分支让
+ * 整条命令退出码变成 0）——这种情况下标记缺失、exit_code 又读不出真实失败，
+ * 会被误判成功；这是已知的残留局限，不是没考虑到，只是修起来需要真正解析
+ * shell 复合命令结构、按分段对应各自的退出码，收益跟复杂度不成比例，而且
+ * 这不是 agent 实际会写的常见写法（对照组：`&&` 链式确认反而是 agent 常见的
+ * 用法，这个才是本次要修的真实场景）。
  *
  * "pending"：还没跑完（status 既不是终态失败也不是 done），调用方不该现在
  * 就下结论，也不该把这次调用标记成"已处理"——等下一次状态更新再重新判断。
- * "done" 状态下 `result.exit_code` 缺失或不是数字时，按"没有相反证据"处理，
- * 判成功——保持跟改动前"参数命中就算数"这个宽松基线一致，只堵住"明确失败还
- * 被当成功"这一种真实场景（Codex review 指出），不额外收紧其它模糊情况。 */
+ * 标记和 exit_code 都拿不到确定信息时，按"没有相反证据"处理，判成功——保持
+ * 跟改动前"参数命中就算数"这个宽松基线一致，只堵住"明确失败还被当成功"这种
+ * 真实场景，不额外收紧其它模糊情况。 */
 export function classifyAgentComputerLaunchOutcome(toolCall: {
   status?: string
   result?: unknown
 }): AgentComputerLaunchOutcome {
   if (toolCall.status === "error" || toolCall.status === "cancelled") return "failed"
   if (toolCall.status !== "done") return "pending"
-  let parsed: unknown = toolCall.result
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed)
-    } catch {
-      parsed = null
-    }
-  }
-  const exitCode =
-    typeof parsed === "object" && parsed !== null && typeof (parsed as { exit_code?: unknown }).exit_code === "number"
-      ? ((parsed as { exit_code: number }).exit_code)
-      : null
+  if (resultContainsLaunchSuccessMarker(toolCall.result)) return "succeeded"
+  const exitCode = extractExitCode(toolCall.result)
   return exitCode !== null && exitCode !== 0 ? "failed" : "succeeded"
 }
