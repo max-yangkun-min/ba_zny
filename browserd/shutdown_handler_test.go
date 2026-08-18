@@ -61,6 +61,48 @@ func TestShutdownHandlerRejectsViewersEvenWithConfirm(t *testing.T) {
 	}
 }
 
+// TestShutdownHandlerRejectsTakeoverEvenWithConfirm 覆盖 Codex review 抓到的
+// 真实 bug：chrome shutdown 走 main() 里的直接分发，不经过 daemon/execute_verb，
+// 压根碰不到会话级接管检查（那道检查只挡了普通动词），而 viewers 只在镜像 WS
+// 连上时才 >0——接管刚开始、WS 还没连上或正在断线重连的这几秒窗口里 viewers
+// 恰好是 0，光靠 viewers 检查会放过这次 shutdown，把用户正在接管的 Chrome 进程
+// 直接杀掉。跟 viewers>0 一样是不留例外的边界，不接受 confirm 绕过。
+func TestShutdownHandlerRejectsTakeoverEvenWithConfirm(t *testing.T) {
+	resetManualControl(t)
+	viewers.Store(0) // 复现"WS 还没连上"这个真实场景：接管中但 viewers 恰好是 0
+	manualControl.start("sess-shutdown-takeover", "ctrl-1")
+
+	req := httptest.NewRequest(http.MethodPost, "/shutdown?session=sess-shutdown-takeover&confirm=1", nil)
+	rec := httptest.NewRecorder()
+
+	ShutdownHandler(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("接管中即使带 confirm=1 也该被拒绝，got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestShutdownHandlerRejectsTakeoverFromAnotherSession 覆盖 Codex review 二轮
+// 抓到的真实 bug：持久沙盒下同一用户可能同时开着多个并发会话，共用同一个
+// browserd/Chrome 进程。这次 shutdown 请求带的 session（B）自己没在接管，
+// 但另一个会话（A）正在接管——Chrome 是所有会话共用的唯一资源，不能因为
+// "发起请求的这个会话没在接管"就放过，必须查任意会话（manualControl.anyActive，
+// 不是按 session 查的 active）。
+func TestShutdownHandlerRejectsTakeoverFromAnotherSession(t *testing.T) {
+	resetManualControl(t)
+	viewers.Store(0)
+	manualControl.start("sess-A-takeover", "ctrl-1")
+
+	req := httptest.NewRequest(http.MethodPost, "/shutdown?session=sess-B-unrelated&confirm=1", nil)
+	rec := httptest.NewRecorder()
+
+	ShutdownHandler(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("会话 A 正在接管时，会话 B 发起的 shutdown 也该被拒绝，got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestShutdownHandlerAllowsWhenNoViewers(t *testing.T) {
 	isolateShutdownHandlerState(t)
 	viewers.Store(0)
@@ -232,5 +274,49 @@ func TestTabCreationLeaseSerializesWithShutdown(t *testing.T) {
 	<-done
 	if rec.Code != http.StatusOK {
 		t.Fatalf("锁放开后应该正常登记成功，got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestManualControlStartSerializesWithShutdown 覆盖 Codex review 抓到的真实
+// 竞态：ShutdownHandler 在 shutdownGuardMu 内复查过一次接管状态、确认没有才
+// 真正调用 Shutdown()（走 CDP 优雅关闭，可能有几秒真实网络往返）——如果这次
+// start 恰好插在"复查通过"和"Chrome 真正关掉"之间，接管会标记成功，但共享
+// Chrome 已经在被摧毁的路上，出现"接管生效了、浏览器却没了"的瞬间不一致。
+// 跟 TestTabCreationLeaseSerializesWithShutdown 同一个模式：外部先占住锁模拟
+// "shutdown 检查/执行正在进行"，并发的 ManualControlStart 应该老实等锁，不能
+// 抢在它前面登记。
+func TestManualControlStartSerializesWithShutdown(t *testing.T) {
+	resetManualControl(t)
+	shutdownGuardMu.Lock()
+	unlocked := make(chan struct{})
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		close(unlocked)
+		shutdownGuardMu.Unlock()
+	}()
+
+	req := httptest.NewRequest(http.MethodPost, "/manual-control/start?session=sess-A&controller=ctrl-1", nil)
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		ManualControlStart(rec, req)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("ManualControlStart 不该在 shutdownGuardMu 被占用期间就跑完——说明它没有真的等这把锁")
+	case <-time.After(20 * time.Millisecond):
+		// 符合预期：这时候锁还没放，ManualControlStart 应该还在等。
+	}
+
+	<-unlocked
+	<-done
+	if rec.Code != http.StatusOK {
+		t.Fatalf("锁放开后应该正常登记成功，got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !manualControl.active("sess-A") {
+		t.Fatal("锁放开后应该正常标记会话为接管中")
 	}
 }

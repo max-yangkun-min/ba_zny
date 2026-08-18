@@ -47,6 +47,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"log"
@@ -540,8 +541,17 @@ func (r *recorder) sleep(d time.Duration) bool {
 	}
 }
 
-// overLimit 检查兜底上限：录太久、或太久没收到帧。任一命中就封盘，产出一个完整
-// 可播放的文件——智能体忘了 stop 也不会一直录下去。
+// overLimit 检查兜底上限：录太久、太久没收到帧、或者这个会话被接管了。任一
+// 命中就封盘，产出一个完整可播放的文件——智能体忘了 stop 也不会一直录下去。
+//
+// 接管这一条是刻意跟另外两条放在一起复用同一套机制，而不是让 ManualControlStart
+// 主动推一个停止信号过来：之前是接管请求自己去调用停止逻辑，得额外加一把跨
+// handler 的锁去防"录制刚好在检查和登记之间插进来"这类竞态（Codex review
+// 两轮都栽在这上面），复杂度不小。这里改成主循环自己每秒（见 streamFrom 里
+// 的 watcher ticker）顺手问一句"这个会话现在是不是被接管了"——用的是跟另外
+// 两个上限完全一样的"定期轮询、命中就走 finalize 那条唯一收尾路径"模式，
+// 天然自愈：不管 RecordStart 的检查和 manualControl.start() 谁先谁后，最多
+// 一秒内录制自己就会发现并停下来，不需要额外的锁去保证严格的时序。
 func (r *recorder) overLimit() (string, bool) {
 	if recordMaxDuration > 0 && time.Since(r.started) >= recordMaxDuration {
 		return fmt.Sprintf("达到单次录制上限 %s", recordMaxDuration), true
@@ -551,6 +561,9 @@ func (r *recorder) overLimit() (string, bool) {
 	r.mu.Unlock()
 	if recordIdleTimeout > 0 && time.Since(last) >= recordIdleTimeout {
 		return fmt.Sprintf("连续 %s 无画面变化", recordIdleTimeout), true
+	}
+	if manualControl.active(r.session) {
+		return "用户接管浏览器", true
 	}
 	return "", false
 }
@@ -746,6 +759,14 @@ func (r *recorder) finalize() {
 
 	if err != nil {
 		log.Printf("录屏封盘失败 session=%s: %v", r.session, err)
+		// 记下来供 recordingStatus()（chrome record status / 镜像 WS 心跳每秒
+		// 一次 pong）投递——不管这次封盘是被接管、超限、还是主动 stop 触发的，
+		// 只要失败了，agent 和用户都该知道，而不是只留在 browserd 自己的日志里
+		// 没人看。finalize() 是所有停止路径唯一汇聚的出口（见函数顶部注释），
+		// 在这里统一记，不用每个触发停止的入口各自记一遍。
+		recordingFinalizeErrMu.Lock()
+		recordingFinalizeErrors[r.session] = err.Error()
+		recordingFinalizeErrMu.Unlock()
 		return
 	}
 	log.Printf("录屏完成 session=%s path=%s 帧=%d 大小=%dKB 原因=%s",
@@ -831,26 +852,72 @@ func (r *recorder) isCapturing() bool {
 
 // recordingStatus 是 REST 状态接口和镜像 WS 心跳的唯一录屏状态投影，确保主动停止、
 // 自动超时和异常封盘在两个前端入口得到同样结果。
+//
+// 顺带带上"上一次异步封盘失败"的信号（见 withFinalizeError）：接管开始时体面
+// 收尾录制是异步做的（human_control.go 的 ManualControlStart），失败原因原来
+// 只存起来等下一次接管请求捎带上报，但用户如果已经退出接管，退出会停掉前端
+// 心跳，再也没有请求能取这个错误了（Codex review 抓到的真实 bug）。这个函数
+// 是镜像 WS 心跳（每秒一次 pong）和 chrome record status 共用的出口，不依赖
+// 接管状态、不依赖任何特定心跳，可靠得多。
 func recordingStatus(session string) map[string]any {
 	recMu.Lock()
 	rec := recActive[recordSessionKey(session)]
 	recMu.Unlock()
 	if rec == nil {
-		return map[string]any{"recording": false}
+		return withFinalizeError(session, map[string]any{"recording": false})
 	}
 	rec.mu.Lock()
 	capturing := rec.capturing
 	frames := rec.frameCount
 	rec.mu.Unlock()
 	if !capturing {
-		return map[string]any{"recording": false}
+		return withFinalizeError(session, map[string]any{"recording": false})
 	}
-	return map[string]any{
+	// withFinalizeError：新录制可能是在上一段录制封盘失败、但还没人查过状态
+	// 之前就开始的（比如镜像面板一直没戳一次 status/pong），那次失败会被
+	// 一直攒着，等到这段新录制自己结束后才投递出来，看起来像是这段的、或者
+	// 被这段新的错误覆盖掉（Codex review 抓到的真实 bug）。有录制在跑的分支
+	// 也一起投递，不用等"没有录制在跑"才有机会报。
+	return withFinalizeError(session, map[string]any{
 		"recording":  true,
 		"path":       rec.path,
 		"elapsed_ms": time.Since(rec.started).Milliseconds(),
 		"frames":     frames,
+	})
+}
+
+// withFinalizeError 把这个会话上一次封盘失败的错误（如果有，不管是被接管、
+// 超限还是主动 stop 触发的）带进状态里——只读不删。删除挪到 clearFinalizeError，
+// 由调用方在确认真的投递成功之后再调：镜像 WS 心跳如果恰好在断线/重连期间
+// 算出这个状态，writeJSON 可能失败，如果在这里就顺手删掉，这条错误会在没有
+// 任何人真正看到的情况下永久消失，以后不管是重连回来的镜像还是 chrome
+// record status 都再也报不出来了（Codex review 抓到的真实 bug）。
+func withFinalizeError(session string, status map[string]any) map[string]any {
+	recordingFinalizeErrMu.Lock()
+	if errMsg, ok := recordingFinalizeErrors[session]; ok {
+		status["finalize_error"] = errMsg
 	}
+	recordingFinalizeErrMu.Unlock()
+	return status
+}
+
+// clearFinalizeError 在调用方确认 withFinalizeError 带出的错误已经成功投递
+// 给客户端之后调用——报过一次就清掉，不重复骚扰；投递失败就不清，留给下一次
+// （WS 心跳每秒一次，或者一次 chrome record status）重新尝试。
+//
+// delivered 必须是这次真正投递成功的那条错误文案（withFinalizeError 当时读到
+// 的值），只有内存里当前这条还跟它一致才真的删——不能无条件删除：finalize()
+// 会先把 recorder 从 recActive 摘掉再写错误，这个窗口足够让一段新录制立刻
+// 开始又立刻失败，把 recordingFinalizeErrors[session] 覆盖成一条谁都还没
+// 投递过的新错误；这时候上一次查询还在用旧错误走"确认投递成功"的收尾流程，
+// 无条件删除会把这条更新的、还没人见过的错误一并吞掉（Codex review 抓到的
+// 真实 bug）。
+func clearFinalizeError(session, delivered string) {
+	recordingFinalizeErrMu.Lock()
+	if recordingFinalizeErrors[session] == delivered {
+		delete(recordingFinalizeErrors, session)
+	}
+	recordingFinalizeErrMu.Unlock()
 }
 
 // stopAllRecordings 在 browserd 退出时封盘全部录制，不留半截无法播放的文件。
@@ -875,6 +942,24 @@ func stopAllRecordings(reason string) {
 // 最后才失败。
 func RecordStart(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
+	session := r.URL.Query().Get("session")
+	// 接管期间拒绝开始录制，且排在最前面：chrome-cli 的 record 动词走独立分发
+	// 路径，不经过 require_no_human_control（见 chrome-cli 的 main() 对
+	// verb=="record" 的特判），所以这里必须补一道独立校验；不然新录制会全程
+	// 带着用户接管期间产生的画面，activateTab 还会把用户正在看的标签顶掉、
+	// 抢到 agent 要录的那个标签上，比"录进无关内容"更糟。排在 ffmpeg 检查
+	// 之前：都要因为接管而拒绝了，不用先花一次 exec.LookPath 的开销去查一个
+	// 反正用不上的前置条件。
+	//
+	// 这里只查一次、不加锁：check 和登记之间那道"ManualControlStart 恰好插进来"
+	// 的竞态曾经靠一把跨 handler 的锁解决（Codex review 两轮都栽在这上面），
+	// 现在改成录制主循环自己每秒问一次"这个会话是不是被接管了"（见 overLimit）——
+	// 就算这次检查真的输给了竞态、录制被登记上了，最多一秒内它自己就会发现并
+	// 收尾，不需要额外的锁去保证严格的先后顺序，见 overLimit 的注释。
+	if manualControl.active(session) {
+		writeErr(w, http.StatusConflict, "用户正在接管浏览器，暂不能开始录制，请等接管结束后重试")
+		return
+	}
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		writeErr(w, http.StatusPreconditionFailed, "沙盒内没有 ffmpeg，无法录屏")
 		return
@@ -893,7 +978,6 @@ func RecordStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	session := r.URL.Query().Get("session")
 	key := recordSessionKey(session)
 
 	if err := ensureChrome(); err != nil {
@@ -962,29 +1046,60 @@ func RecordStart(w http.ResponseWriter, r *http.Request) {
 // RecordStop 结束录制并返回产出统计。
 func RecordStop(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
-	key := recordSessionKey(r.URL.Query().Get("session"))
-	recMu.Lock()
-	rec := recActive[key]
-	recMu.Unlock()
-	if rec == nil {
-		// 录屏可能已经自己结束了（无画面超时、到时长上限、浏览器服务重启）。
-		// 不为此维护一份"上次结果"缓存：文件就在智能体自己指定的那个路径上，让它去
-		// 看就行；缓存反而要处理"报告过没有""被新录制取代了没有"这些状态。
-		writeErr(w, http.StatusNotFound,
-			"当前没有进行中的录制。录屏可能已经自动结束（超过时长上限、长时间没有画面变化），"+
-				"去你 start 时指定的路径上看有没有文件")
-		return
-	}
-	res, err := rec.Stop("智能体主动停止")
+	session := r.URL.Query().Get("session")
+	res, err := stopRecordingForSession(session, "智能体主动停止")
 	if err != nil {
+		if err == errNoActiveRecording {
+			// 录屏可能已经自己结束了（无画面超时、到时长上限、浏览器服务重启）。
+			// 不为此维护一份"上次结果"缓存：文件就在智能体自己指定的那个路径上，让它去
+			// 看就行；缓存反而要处理"报告过没有""被新录制取代了没有"这些状态。
+			writeErr(w, http.StatusNotFound,
+				"当前没有进行中的录制。录屏可能已经自动结束（超过时长上限、长时间没有画面变化），"+
+					"去你 start 时指定的路径上看有没有文件")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeData(w, res)
 }
 
+// errNoActiveRecording：stopRecordingForSession 在该会话没有进行中的录制时返回，
+// 调用方（HTTP 路径）据此跟真正的停止失败区分开，映射成不同的响应。
+var errNoActiveRecording = errors.New("没有进行中的录制")
+
+// stopRecordingForSession 是 RecordStop 的核心逻辑抽出来的内部版本（不写 HTTP
+// 响应），供 human_control.go 的 ManualControlStart 在接管开始时体面收尾录制用——
+// 接管开始不是一次 REST 意义上的"停止录制"请求，只是顺带触发同一个效果。
+// 该会话没有进行中的录制时不算错误，直接返回 errNoActiveRecording 让调用方
+// 决定要不要在意（ManualControlStart 不在意：没有录屏就什么也不做）。
+func stopRecordingForSession(session, reason string) (recordResult, error) {
+	key := recordSessionKey(session)
+	recMu.Lock()
+	rec := recActive[key]
+	recMu.Unlock()
+	if rec == nil {
+		return recordResult{}, errNoActiveRecording
+	}
+	return rec.Stop(reason)
+}
+
 // RecordStatus 报告本会话是否在录、录了多久。
 func RecordStatus(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
-	writeData(w, recordingStatus(r.URL.Query().Get("session")))
+	session := r.URL.Query().Get("session")
+	status := recordingStatus(session)
+	deliveredErr, _ := status["finalize_error"].(string)
+	// 不能像上一版那样先清后写：请求方在响应体写出去之前断开连接（关标签页/
+	// curl 被杀/网络掉线）时，json.Encoder.Encode 会返回错误，但外层惯用的
+	// writeData 把这个错误直接丢了——那种情况下这条错误其实没送到任何地方，
+	// 却已经从内存里删掉了，跟 screencast.go 那次 WS 写失败是同一类问题
+	// （Codex review 抓到的真实 bug：HTTP 响应一样存在"写失败但调用方无感知"
+	// 的中间态，不是只有长连接才有）。这里不用 writeData，自己写一遍才能
+	// 拿到 Encode 的真实返回值，确认写成功才清。
+	w.Header().Set("Content-Type", "application/json")
+	err := json.NewEncoder(w).Encode(map[string]any{"data": status})
+	if err == nil && deliveredErr != "" {
+		clearFinalizeError(session, deliveredErr)
+	}
 }

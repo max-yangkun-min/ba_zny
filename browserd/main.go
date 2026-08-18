@@ -27,6 +27,9 @@
 //	POST   /record/start?session=   开始录屏 {"path": "<绝对路径>", "target": "<id>"}（见 record.go）
 //	POST   /record/stop?session=    结束录屏，返回文件路径与大小
 //	GET    /record?session=         录屏状态
+//	POST   /manual-control/start?session=&controller=  标记会话进入人工驾驶状态（前端接管按钮点击时调用，见 human_control.go）
+//	POST   /manual-control/stop?session=&controller=   标记会话结束人工驾驶状态（退出接管 / 用户发新消息时调用）
+//	GET    /manual-control/status?session= 查询会话是否处于人工驾驶（chrome-cli 无标签可查时用，如 chrome new）
 //	/cdp/*                          Chrome DevTools(F12) 反向代理
 package main
 
@@ -145,6 +148,9 @@ func main() {
 	mux.HandleFunc("POST /record/start", RecordStart)
 	mux.HandleFunc("POST /record/stop", RecordStop)
 	mux.HandleFunc("GET /record", RecordStatus)
+	mux.HandleFunc("POST /manual-control/start", ManualControlStart)
+	mux.HandleFunc("POST /manual-control/stop", ManualControlStop)
+	mux.HandleFunc("GET /manual-control/status", ManualControlStatus)
 	mux.HandleFunc("POST /shutdown", ShutdownHandler)
 	mux.HandleFunc("/cdp/", DevToolsProxy)
 

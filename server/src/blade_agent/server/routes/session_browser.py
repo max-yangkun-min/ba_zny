@@ -20,6 +20,7 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
     POST /api/sessions/{sid}/browser/tabs
     POST /api/sessions/{sid}/browser/tabs/{tab_id}/{op}   (op: activate|reload|back|forward|navigate)
     DELETE /api/sessions/{sid}/browser/tabs/{tab_id}
+    POST /api/sessions/{sid}/browser/manual-control/{op}  (op: start|stop，见 docs/specs/260815-browser-takeover)
     WS   /api/sessions/{sid}/browser/stream
 """
 
@@ -50,6 +51,7 @@ router = APIRouter(tags=["session-browser"])
 
 _TIMEOUT = httpx.Timeout(10.0)
 _ALLOWED_TAB_OPS = frozenset({"activate", "reload", "back", "forward", "navigate"})
+_ALLOWED_MANUAL_CONTROL_OPS = frozenset({"start", "stop"})
 
 
 class BrowserProbeError(Exception):
@@ -194,6 +196,31 @@ async def tab_op(
         raise HTTPException(404, "未知标签页操作")
     return await _proxy_browser(
         session_id, user_id, "POST", f"/tabs/{tab_id}/{op}?{_session_q(session_id)}", request
+    )
+
+
+@router.post("/api/sessions/{session_id}/browser/manual-control/{op}")
+async def manual_control_op(
+    session_id: str, op: str, controller: str = "", user_id: str = Depends(get_current_user_id),
+) -> Response:
+    """接管开始/结束的显式信号（op: start|stop），见 docs/specs/260815-browser-takeover。
+
+    前端接管悬浮球点击、以及 agent 开始新一轮时的自动退出接管，都经这个端点
+    通知 browserd 会话级的"人工驾驶"状态——不再靠 browserd 被动推断输入事件
+    时间戳。请求体不需要，browserd 侧的 ManualControlStart/Stop 都不读 body。
+
+    controller 必须原样透传给 browserd：browserd 按 controller 存接管集合而
+    不是布尔值/计数（同一会话可能同时开着两个浏览器窗口都点了接管），这里如果
+    漏转发，所有请求在 browserd 侧都会退化成同一个匿名 controller，等价于又
+    退回布尔值语义——一个窗口退出接管会把另一个窗口也顶掉（Codex review 抓到
+    的真实 bug：新加的 controller-set 实现本身没问题，是这层代理漏转发了）。
+    """
+    if op not in _ALLOWED_MANUAL_CONTROL_OPS:
+        raise HTTPException(404, "未知接管操作")
+    controller_q = f"&controller={quote(controller, safe='')}" if controller else ""
+    return await _proxy_browser(
+        session_id, user_id, "POST",
+        f"/manual-control/{op}?{_session_q(session_id)}{controller_q}",
     )
 
 

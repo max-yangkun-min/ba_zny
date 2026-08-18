@@ -730,8 +730,27 @@ func killChromeGroup(pid int) {
 //
 // 录制中始终拒绝，不受 confirm 影响：直接杀会让 ffmpeg 收不到收尾信号，
 // 录屏文件要么损坏要么丢失，必须先 chrome record stop。
+//
+// 接管中同样始终拒绝，不受 confirm 影响：跟"镜像面板有观看端"是同一类不留
+// 例外的边界，而且判断更可靠——viewers 只在 WS 连上时才 >0，接管开始后 WS
+// 还没连上、或者正在断线重连的这几秒窗口里 viewers 恰好是 0，会漏过 viewers
+// 检查（Codex review 抓到的真实 bug：chrome shutdown 走 main() 里的直接分发，
+// 不经过 daemon/execute_verb，压根碰不到那道会话级接管检查，本来就是另开的
+// 一个入口，跟 record start 已经在这里单独补的检查是同一个道理）。
+//
+// 查 manualControl.anyActive()（任意会话），不是 manualControl.active(session)
+// （只查发起这次请求的会话）：Chrome 进程是所有会话共用的唯一资源，持久沙盒
+// 下同一用户的另一个并发会话正在接管时，这次请求带的 session 自己没在接管，
+// 按会话粒度查会直接放过，把用户正盯着的浏览器进程从另一个会话里关掉（Codex
+// review 二轮又抓到的真实 bug，跟 otherSessionOwnsTabs 检查"是不是别的会话
+// 拥有标签页"是同一个道理——shutdown 影响全部会话，判断范围也必须是全部会话）。
 func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
+	session := r.URL.Query().Get("session")
+	if manualControl.anyActive() {
+		writeErr(w, http.StatusConflict, "用户正在接管浏览器，不能关闭（不接受 confirm 强制）。等接管结束后再试")
+		return
+	}
 	if hasActiveRecording() {
 		writeErr(w, http.StatusConflict, "有录制正在进行，请先 chrome record stop 再关闭浏览器")
 		return
@@ -747,7 +766,6 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 	shutdownGuardMu.Lock()
 	defer shutdownGuardMu.Unlock()
 	if r.URL.Query().Get("confirm") != "1" {
-		session := r.URL.Query().Get("session")
 		if otherSessionOwnsTabs(session) {
 			writeErr(w, http.StatusConflict,
 				"有别的会话正在使用这个共享 Chrome（有它的标签页打开），拒绝关闭。"+
@@ -755,18 +773,25 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 真正杀之前在锁内再查一次 viewers 和录制：Shutdown() 现在优先走 CDP 优雅
-	// 关闭，期间会有真实的网络往返（至多 browserCloseBudget），比之前纯信号
-	// 量级的硬杀多出一个可观的窗口——镜像面板/chrome record start 在这段时间
-	// 内新连上来的观看端、新开始的录制，最上面那两次锁外检查是看不到的
+	// 真正杀之前在锁内再查一次 viewers、录制和接管：Shutdown() 现在优先走 CDP
+	// 优雅关闭，期间会有真实的网络往返（至多 browserCloseBudget），比之前纯
+	// 信号量级的硬杀多出一个可观的窗口——镜像面板/chrome record start 在这段
+	// 时间内新连上来的观看端、新开始的录制，最上面那几次锁外检查是看不到的
 	// （StreamHandler 的 viewers.Add、RecordStart 的 recActive 登记都不经过
 	// shutdownGuardMu），这里加锁重查就够收窄到几乎无害的量级——RecordStart
 	// 真正登记进 recActive 之前还有 ensureChrome/activateTab/建目录这几步网络
 	// 和文件系统调用垫着，不可能挤进"这次复查"到"下面调用 Shutdown()"之间那
 	// 几条语句的窗口，不需要反过来让 StreamHandler/RecordStart 也去抢这把锁。
+	// ManualControlStart 是例外：它本身就抢 shutdownGuardMu（见 human_control.go
+	// 的注释），跟这次 shutdown 的临界区天然互斥，不存在"锁外新发生、这里复查
+	// 看不到"的问题——接管检查排在锁内复查的第一条就是为它准备的。
 	// wasRunning 取 Shutdown() 自己的返回值，不能用 ownedChromeRunning() 预判——
 	// 后者只认"这个进程实例自己拉起的"，browserd 中途被重启过（self-heal/手动
 	// 重启）时会误判为 false，谎称"本来就没在运行"，其实孤儿 Chrome 还在占 CPU。
+	if manualControl.anyActive() {
+		writeErr(w, http.StatusConflict, "用户正在接管浏览器，不能关闭（不接受 confirm 强制）。等接管结束后再试")
+		return
+	}
 	if hasActiveRecording() {
 		writeErr(w, http.StatusConflict, "有录制正在进行，请先 chrome record stop 再关闭浏览器")
 		return

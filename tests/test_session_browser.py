@@ -112,6 +112,60 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
 
 
 @pytest.mark.asyncio
+async def test_manual_control_op_forwards_controller_to_browserd() -> None:
+    """复现 Codex review 抓到的真实 bug：browserd 的接管状态按 controller 存
+    集合而不是布尔值（同一会话可能同时开着两个浏览器窗口都点了接管），这层
+    代理如果漏转发 controller 查询参数，所有请求在 browserd 侧都会退化成
+    同一个匿名 controller，等价于又退回布尔值语义——一个窗口退出接管会把
+    另一个窗口也顶掉。"""
+    import blade_agent.server.routes.session_browser as mod
+
+    captured: dict[str, object] = {}
+
+    async def fake_proxy_browser(session_id, user_id, method, path, request=None):
+        del user_id, request
+        captured["session_id"] = session_id
+        captured["method"] = method
+        captured["path"] = path
+        return object()
+
+    original = mod._proxy_browser
+    mod._proxy_browser = fake_proxy_browser
+    try:
+        await mod.manual_control_op(
+            "sess-a", "start", controller="ctrl-window-1", user_id="user-1",
+        )
+    finally:
+        mod._proxy_browser = original
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/manual-control/start?session=sess-a&controller=ctrl-window-1"
+
+
+@pytest.mark.asyncio
+async def test_manual_control_op_omits_controller_param_when_absent() -> None:
+    """没传 controller 时不该拼出一个空的 &controller= 尾巴，browserd 那边
+    自己会把空字符串归到匿名桶，不需要代理层特意拼一个空参数。"""
+    import blade_agent.server.routes.session_browser as mod
+
+    captured: dict[str, object] = {}
+
+    async def fake_proxy_browser(session_id, user_id, method, path, request=None):
+        del session_id, user_id, method, request
+        captured["path"] = path
+        return object()
+
+    original = mod._proxy_browser
+    mod._proxy_browser = fake_proxy_browser
+    try:
+        await mod.manual_control_op("sess-a", "stop", controller="", user_id="user-1")
+    finally:
+        mod._proxy_browser = original
+
+    assert captured["path"] == "/manual-control/stop?session=sess-a"
+
+
+@pytest.mark.asyncio
 async def test_reaper_marks_default_persistent_browser_as_dormant(
     tmp_path,
     monkeypatch,

@@ -13,7 +13,8 @@ import {
   nextBrowserPollDelayMs,
 } from "@/components/browser/browser-probe"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { ArrowRight, Bot, ChevronDown, Hand, Loader2 } from "lucide-react"
+import * as AlertDialog from "@radix-ui/react-alert-dialog"
+import { ArrowRight, ChevronDown, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -54,6 +55,12 @@ const QUALITY_OPTS: { label: string; value: Quality }[] = [
 
 const DESKTOP_VIEWPORT = { w: 1280, h: 800 }
 
+// 接管心跳间隔：必须明显小于 browserd 那边的租约 TTL（human_control.go 的
+// manualControlLeaseTTL=90s），留够容忍一到两次心跳因网络抖动没送到的余量，
+// TTL 本身还要再兜住浏览器后台标签页节流把这个间隔拖成约 60s 一次的最坏情况
+// （见 human_control.go 的注释）。
+const MANUAL_CONTROL_HEARTBEAT_MS = 8000
+
 function fmtRecordingTime(elapsedMs: number) {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000))
   const minutes = Math.floor(totalSeconds / 60)
@@ -93,6 +100,40 @@ function ConnStats({ latency, bw, fps }: { latency: number | null; bw: number; f
       <span>{fps}fps</span>
     </span>
   )
+}
+
+function buildControllerId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `browser-mirror-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+// 接管期间把 controller id 存进 sessionStorage 的 key——只在这个标签页内、
+// 刷新前有效（跟 sessionStorage 本身的生命周期一致）。见 controllerIdRef 的
+// 注释：这是为了让刷新页面后的重新挂载能认出"这可能是上一个实例留下的、
+// 没来得及释放的租约"。
+function controllerStorageKey(sessionId: string) {
+  return `blade-browser-mirror-controller:${sessionId}`
+}
+
+// 判断这次页面加载是不是真的"刷新"（F5/Ctrl+R/地址栏回车重载），不是"复制
+// 标签页"或者带 opener 打开的同源新标签——后两种浏览器同样会把 sessionStorage
+// 整份复制给新标签，如果不加这层区分，controllerIdRef 的复用逻辑会把复制出来
+// 的新标签也当成"上一个实例被刷新打断"，误读到原标签正在用的 controller id，
+// 挂载时补发的 stop 会把原标签正在生效的接管撤销掉，两个标签还会从此共用
+// 同一个 id、互相影响退出（Codex review 抓到的真实 bug）。Navigation Timing
+// API 能区分这两种加载方式：真刷新的 entry.type 是 "reload"，复制/新开标签
+// 是 "navigate"。查不到时保守当作"不是刷新"，退化成旧行为的安全版本（生成
+// 全新 id，不复用，顶多刷新页面时接管卡到租约过期，不会误撤别的标签）。
+function isPageReload(): boolean {
+  try {
+    const entries = performance.getEntriesByType("navigation")
+    const entry = entries[0] as PerformanceNavigationTiming | undefined
+    return entry?.type === "reload"
+  } catch {
+    return false
+  }
 }
 
 // browserd 自带导航主页的 URL 形如 http://127.0.0.1:<port>/home；地址栏显示为空。
@@ -195,12 +236,118 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [followPaused, setFollowPaused] = useState(false)
   const followPausedRef = useRef(false)
   const agentActiveRef = useRef("")
+  // 标识"是我这个组件实例在接管"——同一会话可能同时开着两个浏览器标签/窗口
+  // 都点了接管（比如手滑复制了标签、多端打开同一账号），browserd 按 controller
+  // 集合而不是布尔值判断接管状态，任一实例退出只影响自己这一份登记，不会误
+  // 解除另一个还在接管的实例（Codex review 抓到的真实 bug，见 PR #1755）。
+  // 挂载时生成一次，贯穿整个实例生命周期不变（懒初始化：只在 ref 还没值时生成，
+  // 不能用 useRef(buildControllerId()) ——那样每次渲染都会调用一次，只是结果被
+  // 扔掉，但组件卸载重挂载之外没有意义地跑生成逻辑）。
+  //
+  // **刷新页面(不是卸载重挂载、是浏览器原生 reload)是这条规则的一个例外**：
+  // 刷新丢的是整个 JS 上下文，卸载兜底 effect 来不及发出 stop（page unload
+  // 期间网络请求不保证发得出去），新的组件实例又会生成一个全新的 controller
+  // id——旧 id 在 browserd 那边挂着的租约没有任何东西能再释放它，agent 的
+  // 写操作会被卡到租约过期（最长 manualControlLeaseTTL）才恢复，用户却看着
+  // 一个显示"没在接管"的正常界面，毫无察觉（Codex review 抓到的真实 bug）。
+  // 用 sessionStorage（生命周期正好是"这个标签页，刷新也保留，关闭标签页
+  // 才清空"）在真正开始接管（pauseFollow）时把 id 记下来；下次挂载如果读到
+  // 这个记录、且 isPageReload() 确认这次加载真的是刷新（不是复制标签页/带
+  // opener 打开的同源新标签——它们同样会继承一份 sessionStorage 复制，但那
+  // 是另一个独立标签，不该复用同一个 id，见 isPageReload 的注释），说明很
+  // 可能是刚被刷新打断的上一个实例，用同一个 id 重新挂载（这样后续任何 stop
+  // 都能命中同一份租约），并在下面的 effect 里主动补发一次 stop 清理它——
+  // 不管当时是不是真的还有残留租约，stop 本身对不存在的租约是幂等空操作，
+  // 补发这一次不会有副作用。
+  const controllerIdRef = useRef<string>(undefined)
+  const reusedControllerRef = useRef(false)
+  if (controllerIdRef.current === undefined) {
+    let stored: string | null = null
+    if (isPageReload()) {
+      try {
+        stored = sessionStorage.getItem(controllerStorageKey(sessionId))
+      } catch {
+        stored = null // 隐私模式/存储被禁用时静默退化，跟旧行为一致
+      }
+    }
+    if (stored) {
+      controllerIdRef.current = stored
+      reusedControllerRef.current = true
+      try {
+        sessionStorage.removeItem(controllerStorageKey(sessionId))
+      } catch {
+        // 清不掉也无妨：下次挂载重复读到、重复补发一次幂等的 stop，无副作用
+      }
+    } else {
+      controllerIdRef.current = buildControllerId()
+    }
+  }
+  useEffect(() => {
+    if (reusedControllerRef.current) notifyManualControl("stop")
+  }, [])
   useEffect(() => {
     followPausedRef.current = followPaused
   }, [followPaused])
+  // 接管开始/结束都要显式通知 browserd（不再靠它被动推断输入事件时间戳）——
+  // 会话级"人工驾驶"状态由这两个信号驱动，require_no_human_control 据此判断
+  // agent 能不能继续操作浏览器（不分标签），见 docs/specs/260815-browser-takeover。
+  // 本地 followPausedRef 始终是"画面要不要转发输入"的权威判断，不因通知失败
+  // 回滚——通知失败不代表用户没有在物理上接管，只是 browserd 那道第二层防线
+  // 暂时没跟上。但"最佳努力"不等于"彻底沉默"：失败重试几次，仍失败要明确告诉
+  // 用户，不然用户以为已经接管/已经交还，agent 却可能在这个真空窗口里继续操作
+  // 同一个标签（Codex review 抓到的真实并发风险，见 PR #1755）。
+  //
+  // manualControlGenRef 挡的是一条跟幂等无关的竞态（controller 幂等只保证"同一个
+  // op 重复发不会被重复计数"，挡不住"顺序颠倒"）：start 还没落定（无论是第一次
+  // 尝试还是重试延迟期间），用户退出接管或面板被卸载，紧跟着的 stop 请求如果
+  // 并发发出、先一步落地成功，之后姗姗来迟的 start 成功会把这个 controller
+  // 重新加回 browserd 的接管集合，跟本地早就已经交还的状态对不上，agent 会被
+  // 这个幽灵状态永久卡住。
+  //
+  // 只挡"重试前判断是否过期"不够——第一次尝试本身也可能是在网络上正常飞着、
+  // 还没收到响应，这时候发生的 stop 一样会跟它并发。所以用 manualControlQueueRef
+  // 把每次调用串成一条队列：新调用必须等上一条调用完全落定（不管成功失败）
+  // 才会真正发出网络请求，配合每次都先查 gen 是否仍是自己，过期的调用轮到
+  // 自己时直接跳过、不再发请求——两条调用在网络层面不可能并发在途，也就不
+  // 存在"谁先落地"这个问题了。多数情况下（没有失败重试）这个排队感知不到，
+  // 只在真的失败重试时才会让后一个调用等一小会儿，用这点延迟换正确性是值得的。
+  const manualControlGenRef = useRef(0)
+  const manualControlQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const notifyManualControl = (op: "start" | "stop") => {
+    const gen = ++manualControlGenRef.current
+    const run = async () => {
+      if (manualControlGenRef.current !== gen) return
+      const attempts = 3
+      for (let i = 0; i < attempts; i++) {
+        if (manualControlGenRef.current !== gen) return
+        try {
+          // 录制封盘失败不再挂在这个响应上：录制现在是自己每秒轮询发现接管、
+          // 自行收尾（见 browserd 的 overLimit），跟这次 start/stop 调用没有
+          // 时序关系，错误改由 WS pong 消息统一投递（见下面 finalize_error 的
+          // 处理），不管用户当时是不是还在接管、有没有再调这个端点都能看到。
+          await browserApi(
+            sessionId,
+            "POST",
+            `/manual-control/${op}?controller=${encodeURIComponent(controllerIdRef.current ?? "")}`,
+          )
+          return
+        } catch {
+          if (i < attempts - 1) await new Promise((r) => setTimeout(r, 400 * (i + 1)))
+        }
+      }
+      if (manualControlGenRef.current !== gen) return
+      toast.error(
+        op === "start"
+          ? "接管状态未能同步到服务端，agent 可能仍在操作浏览器，请重试"
+          : "退出接管未能同步到服务端，agent 的操作可能仍被暂停，请重试",
+      )
+    }
+    manualControlQueueRef.current = manualControlQueueRef.current.then(run)
+  }
   const resumeFollow = () => {
     followPausedRef.current = false
     setFollowPaused(false)
+    notifyManualControl("stop")
     const a = agentActiveRef.current
     // 无条件切回 agent 活跃标签：不能比较闭包里的 target——旧版本这里曾用定时器
     // 触发，闭包里的 target 可能已过期；现在是按钮直接调用，同理保留"无条件切"更稳。
@@ -211,30 +358,110 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     if (!followPausedRef.current) {
       followPausedRef.current = true
       setFollowPaused(true)
+      notifyManualControl("start")
+      // 记下这次接管用的 controller id，供刷新页面后的重新挂载识别、补发
+      // 释放（见 controllerIdRef 的注释）。不在这里等 notifyManualControl 的
+      // 结果——不管这次 start 请求最终成不成功，只要真进入了接管态就该记，
+      // 反正 stop 对不存在的租约是幂等空操作，多记一次没有副作用。
+      try {
+        sessionStorage.setItem(controllerStorageKey(sessionId), controllerIdRef.current ?? "")
+      } catch {
+        // 存储不可用时静默跳过，退化成旧行为（刷新后无法识别残留租约）
+      }
     }
   }
-  // agent 开始新一轮执行时，如果面板还停在手动模式（人之前接管、后来没手动切回），
-  // 自动切回 Agent 模式——不能让"人之前随手留下的手动模式"卡住 agent 接下来的操作。
-  // 只在 false→true 的上升沿触发一次，不在持续 streaming 期间反复调用。
+  // 面板关闭＝接管失去意义（人已经不在盯着这块画面了），必须主动交还控制权：
+  // 本组件按 sessionId 整体 mount/unmount（RightPanel 用 key={activeSessionId}，
+  // 切到面板里别的标签也可能直接把它卸载），卸载之后没有任何东西能再发 stop——
+  // followPaused 状态下次挂载又从 false 起步，UI 看起来"没接管"，但 browserd
+  // 那边其实还锁着，agent 的所有改写操作会被永久拒绝，用户却毫无察觉（Codex
+  // review 抓到的真实死锁，见 PR #1755）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在卸载时跑一次；notifyManualControl 闭包读的 sessionId 在本实例生命周期内不会变（key={activeSessionId} 换会话是整个重挂载，不是同实例改 sessionId）
+  useEffect(() => {
+    return () => {
+      if (followPausedRef.current) notifyManualControl("stop")
+    }
+  }, [])
+  // 上面那条卸载兜底不够可靠：用户关标签页/刷新页面时 React 的 unmount 清理
+  // 不保证跑，就算跑了，页面卸载期间一个普通 fetch 也不保证发得出去/发得
+  // 完——这是最日常的"用完关标签页"就会踩到的场景，不是罕见的崩溃（Codex
+  // review 抓到的真实 bug）。browserd 那边把接管状态做成了带 TTL 的租约
+  // （见 human_control.go 的 manualControlLeaseTTL=90s），这里定期重发一次
+  // start 当续约心跳——start 本来就是幂等的（同一个 controller 重复 start
+  // 只是刷新时间戳），复用现成端点，不用新开一个心跳接口。心跳间隔明显小于
+  // TTL，容忍一到两次心跳因为网络抖动没送到。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 心跳只依赖 followPaused 本身；notifyManualControl 闭包读的 sessionId 在本实例生命周期内不会变，写进依赖数组只会让 effect 在等价值上空转
+  useEffect(() => {
+    if (!followPaused) return
+    const id = setInterval(() => notifyManualControl("start"), MANUAL_CONTROL_HEARTBEAT_MS)
+    return () => clearInterval(id)
+  }, [followPaused])
+  // 接管前的确认：agent 这一轮还在跑（isStreaming）时才问，因为这时候接管一定会
+  // 打断它正在做的事；agent 已经空闲，接管不影响任何人正在进行的操作，直接生效，
+  // 不用多问一句——用户明确要求过这个区分，不是所有接管都要弹窗。
+  const [confirmTakeoverOpen, setConfirmTakeoverOpen] = useState(false)
+  const requestTakeover = () => {
+    if (isStreaming) {
+      setConfirmTakeoverOpen(true)
+      return
+    }
+    pauseFollow()
+  }
+  // 接管期间，agent 开始新一轮、或用户往正在跑的这一轮追加了新消息，都算"人已经
+  // 放手"的信号，要自动交还控制权——不能让"人之前随手留下的接管状态"卡住 agent
+  // 接下来的操作。手动模式下鼠标键正按着（拖拽/框选中途）时如果直接切到 Agent
+  // 模式，sendControl 会因为模式已经切过去而吞掉随后真实发生的 mouseup——远端
+  // 页面收到过 mousePressed 却永远等不到配对的 mouseReleased，滑块/拖拽/框选类
+  // 组件会卡在"按住"状态，直到下一次输入才可能被间接重置。切模式之前，趁还在
+  // 手动模式（sendControl 还放行）先把这次按下补一个释放。
+  const releaseTakeoverForNewInstruction = () => {
+    const d = dragRef.current
+    if (d.active) {
+      sendControl({ type: "mouse", sub: "up", x: d.x, y: d.y, button: "left", buttons: 0, modifiers: 0 })
+      d.active = false
+    }
+    resumeFollow()
+  }
+  // 信号一：isStreaming 的 false→true 跳变（开新一轮）。只在上升沿触发一次，
+  // 不在持续 streaming 期间反复调用。
   const wasStreamingRef = useRef(false)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: resumeFollow 闭包读最新 ref，仅按 isStreaming 触发
+  // biome-ignore lint/correctness/useExhaustiveDependencies: releaseTakeoverForNewInstruction 闭包读最新 ref，仅按 isStreaming 触发
   useEffect(() => {
     if (isStreaming && !wasStreamingRef.current && followPausedRef.current) {
-      // 手动模式下鼠标键正按着（拖拽/框选中途）时如果直接切到 Agent 模式，
-      // sendControl 会因为模式已经切过去而吞掉随后真实发生的 mouseup——远端页面
-      // 收到过 mousePressed 却永远等不到配对的 mouseReleased，滑块/拖拽/框选类
-      // 组件会卡在"按住"状态，直到下一次输入才可能被间接重置。切模式之前，趁
-      // 还在手动模式（sendControl 还放行）先把这次按下补一个释放。
-      const d = dragRef.current
-      if (d.active) {
-        sendControl({ type: "mouse", sub: "up", x: d.x, y: d.y, button: "left", buttons: 0, modifiers: 0 })
-        d.active = false
-      }
-      resumeFollow()
+      releaseTakeoverForNewInstruction()
     }
     wasStreamingRef.current = isStreaming
   }, [isStreaming])
+  // 信号二：用户往这个会话追加了一条新消息（不管是不是开新一轮）。用户在 agent
+  // 还在跑的时候接管（确认弹窗本来就支持这个场景），再往这一轮里追加消息时走的
+  // 是 ChatView 的 append 路径，不是 send——isStreaming 全程保持 true 不会跳变，
+  // 信号一完全感知不到（Codex review 抓到的真实 bug）。addUserMessage 不管走
+  // send 还是 append，都会往 turns 里加一条 role==="user"、turn_id 形如
+  // local-user-* 的乐观占位记录，等服务端确认后再被换成真实 turn_id——这个
+  // 前缀是本地这次发送/追加动作独有的标记，只在"这个用户 turn 数量有没有增加"
+  // 上判断不够精确：REST 历史加载（applySessionHistory）或断线重连补齐漏收的
+  // 事件（_syncSessionTurnsFromHistory）用 setTurns 整体灌入 turns，同样会让
+  // 用户 turn 数量增加，但那不是用户刚发的新指令，是把本来就存在只是本地还没
+  // 加载到的历史数据补齐——用户接管发生在历史加载完成之前时会被这种灌入误判成
+  // "用户发新消息了"，接管被平白无故解除（Codex review 二轮又抓到的真实
+  // bug）。改成只数 local-user- 前缀的乐观占位记录：这个前缀只有本地这次
+  // send/append 调用会产生，历史/重连补齐灌入的都是服务端已确认的真实
+  // turn_id，不会被计入。
+  const optimisticUserTurnCount = useChatStore((state) =>
+    (state.turns[sessionId] ?? []).reduce(
+      (n, t) => (t.role === "user" && t.turn_id.startsWith("local-user-") ? n + 1 : n),
+      0,
+    ),
+  )
+  const userTurnCountRef = useRef(optimisticUserTurnCount)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: releaseTakeoverForNewInstruction 闭包读最新 ref，仅按 optimisticUserTurnCount 触发
+  useEffect(() => {
+    if (optimisticUserTurnCount > userTurnCountRef.current && followPausedRef.current) {
+      releaseTakeoverForNewInstruction()
+    }
+    userTurnCountRef.current = optimisticUserTurnCount
+  }, [optimisticUserTurnCount])
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
     if (s == null || s === "auto") return "auto"
@@ -382,7 +609,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const newTab = async () => {
     // 跟 act()/closeTab() 同理：新建标签也是主动操作浏览器，Agent 模式下不能放行。
     if (!followPausedRef.current) {
-      toast.info("当前是 Agent 模式，请先点\"手动模式\"再操作浏览器")
+      toast.info("当前浏览器由 agent 操作，请先点\"接管\"再操作浏览器")
       return
     }
     try {
@@ -410,7 +637,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     // 跟 act() 同理：关标签页也是 REST 调用，browserd 会把它标记成"人在操作"，
     // Agent 模式下不能放行，否则关闭按钮就是"空气墙"上的一个洞。
     if (!followPausedRef.current) {
-      toast.info("当前是 Agent 模式，请先点\"手动模式\"再关闭标签页")
+      toast.info("当前浏览器由 agent 操作，请先点\"接管\"再关闭标签页")
       return
     }
     // 关掉的是正在观看的标签时，先把 target 切到 MRU 里上一个操作过的标签：让镜像流
@@ -498,7 +725,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const act = async (suffix: string, body?: unknown) => {
     if (!target) return
     if (!followPausedRef.current) {
-      toast.info("当前是 Agent 模式，请先点\"手动模式\"再操作浏览器")
+      toast.info("当前浏览器由 agent 操作，请先点\"接管\"再操作浏览器")
       return
     }
     try {
@@ -573,6 +800,14 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       setConnected(true)
       setHealthMsg("")
       sendEmulate(true)
+      // browserd 自愈重启（OOM/容器侧故障）会清空它内存里的接管登记，但本地
+      // followPaused 不知道——WS 连接跟着断线重连，这条连接重新 open 正是唯一
+      // 能感知到"browserd 可能已经换了一个全新进程"的信号。若本地仍处于接管
+      // 状态就重发一次 start：browserd 那边是 controller 集合、幂等，已经登记
+      // 过时重发不会有副作用；真的丢了登记（重启后）就补上，不然 chrome-cli
+      // 会看到 humanActive=false 继续操作，跟用户还在转发的输入打架（Codex
+      // review 抓到的真实 bug，见 PR #1755）。
+      if (followPausedRef.current) notifyManualControl("start")
     }
     ws.onclose = () => {
       // close() 触发的是异步关闭握手：切换 target 时旧连接的 onclose 可能在
@@ -638,6 +873,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         setLatency(Math.round(performance.now() - msg.t))
         setRecording(Boolean(msg.recording))
         setRecordingElapsedMs(msg.recording ? Number(msg.elapsed_ms) || 0 : 0)
+        // browserd 报过一次就会清掉（见 record.go 的 withFinalizeError），这里
+        // 不用去重；只会在真出问题（磁盘满/ffmpeg 出错等）的那一次心跳里出现。
+        if (msg.finalize_error) toast.error(`录屏未能正常保存：${msg.finalize_error}`)
         return
       }
       if (msg.type === "level") {
@@ -953,40 +1191,6 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             +
           </button>
         </div>
-        {/* 长期存在的模式切换按钮：Agent 模式(agent 正操作，面板跟着走) / 手动模式
-            (用户已接管，面板不再被 agent 拽走)。两个模式都常驻显示，不是只在暂停时
-            才冒出来——用户需要随时看清当前是谁在开、想切回 agent 时随时能点。 */}
-        <button
-          type="button"
-          onClick={() => (followPaused ? resumeFollow() : pauseFollow())}
-          title={
-            followPaused
-              ? "手动模式：你正在接管，面板不会被 agent 的标签切换拽走。点此切回 Agent 模式。"
-              : "Agent 模式：画面只读，点击/打字不会作用到页面上，agent 操作不会被打断。点此切到手动模式才能接管操作。"
-          }
-          style={{
-            ...toolBtn,
-            flex: "0 0 auto",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 5,
-            whiteSpace: "nowrap",
-            height: 26,
-            padding: "0 10px",
-            fontWeight: 500,
-            border: "1px solid hsl(var(--border))",
-            ...(followPaused
-              ? {}
-              : {
-                  background: "hsl(var(--muted))",
-                  color: "hsl(var(--foreground))",
-                  border: "1px solid hsl(var(--swf-border-strong))",
-                }),
-          }}
-        >
-          {followPaused ? <Hand size={13} /> : <Bot size={13} />}
-          {followPaused ? "手动模式" : "Agent 模式"}
-        </button>
       </div>
       {/* 地址栏：连接状态 + 画质档位合并成一个常驻触发器，点开弹出面板才展示四档
           选项和统计数字——四档横排本身不再挤在这条行里，容器被拖窄也不会再把
@@ -1208,6 +1412,46 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
            hover 态改用 !important，和 app.css 里 .factory-mobile-panel 的覆盖手法一致。
            没有这个，「前往」这类图标按钮鼠标移上去毫无反应，看不出是能点的。 */
         .browser-mirror-tool-btn:hover{background:hsl(var(--muted)) !important;color:hsl(var(--foreground)) !important;}
+        /* 接管悬浮球：参考 Manus，默认收起成一个圆点，悬停展开出文字。
+           设计过程见 docs/specs/260815-browser-takeover/takeover-button-mockup.html——
+           这里的每一处数值/写法都是从那份反复测出来的，改动前先看那份文档。
+
+           几条不直观、踩过坑的点：
+           - 不用原生 <button>，用 div + role="button"：原生控件的渲染链路（appearance、
+             聚焦框、平台差异）跟自定义的 overflow:hidden + 圆角裁切一直在打架，
+             appearance:none 都压不住。
+           - .bv-fab 本体 padding:0，横向内边距挪到 .bv-fab-inner 上：overflow:hidden
+             只裁切「超出 padding 之外」的内容，padding 本身是可见区域，本体留 padding
+             会让收起态图标旁边露出一点点相邻内容。
+           - .bv-fab-label 常态是 opacity:0 **加** width:0/min-width:0，不是只有
+             opacity:0——不可见不等于不占布局空间，隐形文字照样占着 flex 排列宽度，
+             会把居中计算带偏、把图标挤歪。opacity 和 width 都不写 transition，
+             是跟随 hover 状态瞬间切换的开关，不是独立于外壳宽度的动画曲线，
+             不然会变成「外壳一条节奏、文字另一条节奏」互相打架，观感会很赶。
+           - 展开动效曲线 cubic-bezier(.16,1,.3,1)（俗称 easeOutExpo）是把 Manus
+             真实产品里那颗接管按钮的展开过程逐帧测出来拟合的，不是拍的。 */
+        .bv-fab{position:absolute;right:16px;bottom:16px;height:40px;width:40px;overflow:hidden;
+          border-radius:999px;cursor:pointer;text-align:left;background:#fff;color:#14161a;
+          box-shadow:0 6px 18px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.25);
+          transition:width .5s cubic-bezier(.16,1,.3,1),background-color .5s cubic-bezier(.16,1,.3,1),
+            color .5s cubic-bezier(.16,1,.3,1);}
+        .bv-fab:hover,.bv-fab:focus-visible{width:74px;background:#2f6feb;color:#fff;}
+        .bv-fab:focus-visible{outline:2px solid #6ea8ff;outline-offset:3px;}
+        .bv-fab:active{background:#2a5fd1;}
+        /* 接管中：底色仍是白色，图标变蓝 + 一圈细描边表达"现在是我在开"——不用
+           整块纯色去抢画面，力度刚好够一眼看清，又不会在深色画面上显得突兀。 */
+        .bv-fab.is-active{width:40px;background:#fff;color:#2f6feb;
+          box-shadow:0 6px 18px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.25),inset 0 0 0 1.5px #2f6feb;}
+        .bv-fab.is-active:hover,.bv-fab.is-active:focus-visible{width:74px;background:#2a5fd1;color:#fff;
+          box-shadow:0 6px 18px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.25);}
+        .bv-fab-inner{display:flex;width:100%;justify-content:center;align-items:center;height:100%;
+          padding:0 10px;}
+        .bv-fab-icon{flex:0 0 20px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;}
+        .bv-fab-icon svg{width:18px;height:18px;display:block;}
+        .bv-fab-label{white-space:nowrap;font-size:13.5px;font-weight:500;opacity:0;width:0;
+          min-width:0;overflow:hidden;padding-left:0;}
+        .bv-fab:hover .bv-fab-label,.bv-fab:focus-visible .bv-fab-label{opacity:1;width:auto;padding-left:3px;}
+        @media (prefers-reduced-motion: reduce){.bv-fab{transition:none;}}
       `}</style>
       <div
         ref={stageRef}
@@ -1384,6 +1628,82 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             </div>
           </div>
         )}
+        {/* 接管悬浮球：常驻显示在画面右下角，不是只在暂停时才冒出来——用户需要
+            随时看清当前是谁在开、想接管/交还给 agent 时随时能点。内部状态仍是
+            followPaused 这一个全局开关，语义见上面的注释。放在 stageRef 最后
+            （画面本体内），不是标签行工具条，这样才贴着画面、常驻可见。
+            键盘事件要 stopPropagation：这颗按钮是 stageRef 的子元素，stageRef
+            自己也在监听 onKeyDown 把按键转发给远端浏览器（onKey），不拦住的话，
+            接管中用 Tab 聚焦到这颗按钮再按 Enter/Space 切换，这次按键会同时被
+            当成一次真实按键转发出去。 */}
+        <div
+          className={`bv-fab${followPaused ? " is-active" : ""}`}
+          // biome-ignore lint/a11y/useSemanticElements: 故意不用原生 <button>——原生控件的渲染链路
+          // （appearance、聚焦框、平台差异）跟自定义的 overflow:hidden + 圆角裁切一直在打架，
+          // appearance:none 都压不住，实测切成 div + role="button" 才彻底解决。键盘可达性靠
+          // tabIndex/onKeyDown 手动补齐，不是漏掉了。
+          role="button"
+          tabIndex={0}
+          aria-label={followPaused ? "退出接管" : "接管浏览器"}
+          title={
+            followPaused
+              ? "你正在接管浏览器，面板不会被 agent 的标签切换拽走。点此退出接管，交还给 agent。"
+              : "画面只读，点击/打字不会作用到页面上，agent 操作不会被打断。点此接管才能操作浏览器。"
+          }
+          onClick={() => (followPaused ? resumeFollow() : requestTakeover())}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              followPaused ? resumeFollow() : requestTakeover()
+            }
+          }}
+        >
+          <span className="bv-fab-inner">
+            <span className="bv-fab-icon">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 4.1 12 6" />
+                <path d="m5.1 8-2.9-.8" />
+                <path d="m6 12-1.9 2" />
+                <path d="M7.2 2.2 8 5.2" />
+                <path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z" />
+              </svg>
+            </span>
+            <span className="bv-fab-label">{followPaused ? "退出" : "接管"}</span>
+          </span>
+        </div>
+        <AlertDialog.Root open={confirmTakeoverOpen} onOpenChange={setConfirmTakeoverOpen}>
+          <AlertDialog.Portal>
+            <AlertDialog.Overlay className="fixed inset-0 z-[80] bg-black/35 backdrop-blur-[1px]" />
+            <AlertDialog.Content className="fixed left-1/2 top-1/2 z-[81] w-[calc(100%_-_2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none">
+              <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
+                Blade AI 正在操作浏览器
+              </AlertDialog.Title>
+              <AlertDialog.Description className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                现在接管不会打断它正在执行的这一步，但会挡住它接下来的操作。确定要接管浏览器吗？
+              </AlertDialog.Description>
+              <div className="mt-6 flex justify-end gap-2">
+                <AlertDialog.Cancel asChild>
+                  <button
+                    type="button"
+                    className="inline-flex h-9 items-center rounded-[8px] border border-[hsl(var(--border))] px-4 text-sm font-semibold hover:bg-[hsl(var(--accent))]"
+                  >
+                    取消
+                  </button>
+                </AlertDialog.Cancel>
+                <AlertDialog.Action asChild>
+                  <button
+                    type="button"
+                    onClick={pauseFollow}
+                    className="inline-flex h-9 items-center rounded-[8px] bg-[hsl(var(--primary))] px-4 text-sm font-semibold text-[hsl(var(--primary-foreground))]"
+                  >
+                    确定接管
+                  </button>
+                </AlertDialog.Action>
+              </div>
+            </AlertDialog.Content>
+          </AlertDialog.Portal>
+        </AlertDialog.Root>
       </div>
     </div>
   )

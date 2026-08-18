@@ -135,66 +135,6 @@ func isolateTabOwnersForTest(t *testing.T) {
 	})
 }
 
-// TestStreamMouseMoveDoesNotMarkHumanActive 复现了实测踩到的真实 bug：鼠标移动
-// （不按键，只是划过镜像面板或者停在上面）之前会被当成"人在操作"记一次
-// humanActivity，导致 agent 在这个标签上的操作被 require_no_human_control
-// 频繁拒绝——用户只要把鼠标放在面板上、哪怕什么都没点，agent 的命令就会接连
-// 被挡。鼠标移动只用来画虚拟光标，不代表用户真的在跟页面交互，不该计入。
-// 真正的点击（down/up）必须仍然计入，否则会反过来让点击接管失效。
-func TestStreamMouseMoveDoesNotMarkHumanActive(t *testing.T) {
-	oldBase, oldOwnersFile := CDPBase, ownersFile
-	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
-	ownersFile = filepath.Join(t.TempDir(), "owners.json")
-	isolateTabOwnersForTest(t)
-
-	humanActivity.mu.Lock()
-	humanActivity.lastSeen = map[string]time.Time{}
-	humanActivity.mu.Unlock()
-
-	newFakeCDPPage(t, "T1")
-
-	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
-	defer stream.Close()
-
-	front, _, err := websocket.DefaultDialer.Dial(
-		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?control=1&target=T1", nil)
-	if err != nil {
-		t.Fatalf("连接 /stream 失败: %v", err)
-	}
-	defer front.Close()
-
-	_ = front.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, _, err := front.ReadMessage(); err != nil {
-		t.Fatalf("未收到首条下行消息: %v", err)
-	}
-
-	send := func(v map[string]any) {
-		if err := front.WriteJSON(v); err != nil {
-			t.Fatalf("写入控制消息失败: %v", err)
-		}
-	}
-	waitUntil := func(want bool, msg string) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if humanActivity.active("T1") == want {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		t.Fatal(msg)
-	}
-
-	send(map[string]any{"type": "mouse", "sub": "move", "x": 1, "y": 1})
-	time.Sleep(200 * time.Millisecond) // 给 server 端一点处理时间，确认真的没有被标记
-	if humanActivity.active("T1") {
-		t.Fatal("鼠标移动（不按键）不该被当成人工活跃")
-	}
-
-	send(map[string]any{"type": "mouse", "sub": "down", "x": 1, "y": 1, "button": "left"})
-	waitUntil(true, "真正的点击（mousedown）应该被标记为人工活跃")
-}
-
 // TestStreamManualClickRefreshesTabUsage 复现了 Codex review 抓到的真实 bug：
 // 镜像面板连接期间 markWatched 让 isWatched(id) 一直豁免冻结，但那只是"正在看
 // 不冻"，不代表 tabOwners.used（冻结节流吃的时间戳）跟着刷新。手动模式下人
