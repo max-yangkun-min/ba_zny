@@ -71,6 +71,18 @@ func ensureXvnc(width, height int) error {
 	// 隔离是平台强制安全边界之一，见 AGENTS.md「设计不变量」）。加上这个参数后
 	// RFB 端口只接受同一容器网络命名空间内的回环连接，websockify 再转发给外部
 	// （websockify.go 本身已经只绑 127.0.0.1，这里补齐上游 Xvnc 这一层）。
+	// SIGKILL（shutdownXvnc、下面就绪超时那段清理、或者进程自己被系统 OOM
+	// killer 杀掉）都不会给旧的 Xtigervnc 机会清理自己创建的 X11 unix socket
+	// 文件——socket 路径名在进程被强杀之后依然留在文件系统上。下面的就绪判据
+	// 只看这个路径存不存在，不区分"是这次刚拉起的进程自己建的"还是"上一个
+	// 已经死掉的进程留下的陈旧路径"，会把陈旧路径误判成"已经就绪"，判据在
+	// 第一次循环就直接命中返回，而实际上新进程可能还没真正绑定好——目标应用
+	// 紧接着连上去发现根本没有进程在监听（ECONNREFUSED），启动随即失败
+	// （Codex review 指出）。在真正拉起新进程之前主动清掉任何残留路径，保证
+	// 接下来的就绪判据只会被这次真正新起的 Xvnc 自己创建的 socket 触发——不
+	// 关心路径原本存不存在，不存在时 os.Remove 报错直接忽略即可。
+	_ = os.Remove(x11SocketPath())
+
 	cmd := exec.Command(
 		xvncBin, display,
 		"-geometry", geometry,

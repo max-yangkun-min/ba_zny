@@ -169,6 +169,38 @@ sleep 300
 	}
 }
 
+// TestEnsureXvncIgnoresStaleSocketFileFromPreviousProcess 真实存在的坑（Codex
+// review 指出）：SIGKILL（不管是 shutdownXvnc 主动杀、还是上面就绪超时那段
+// 清理、或者进程自己被系统 OOM killer 杀掉）都不会给旧的 Xtigervnc 机会清理
+// 自己创建的 X11 unix socket 文件——路径名在进程被强杀之后依然留在文件系统
+// 上。就绪判据如果只看这个路径存不存在，会把上一个已经死掉的进程留下的陈旧
+// 路径误判成"这次新起的进程已经就绪"，直接放行——目标应用连上去发现根本
+// 没有进程在监听（ECONNREFUSED），紧接着启动失败。不依赖真的先拉起再杀一个
+// 进程，直接手工摆出"陈旧 socket 文件已经存在"这个残留状态更直接：新桩故意
+// 永远不创建自己的 socket，模拟"新进程卡住"；如果就绪判据被陈旧路径骗过去，
+// 会在第一次循环就直接返回成功，验证修复之后应该正确超时报错。
+func TestEnsureXvncIgnoresStaleSocketFileFromPreviousProcess(t *testing.T) {
+	root := setupStubEnv(t)
+	xvncReadyMaxAttempts = 3
+	xvncReadyPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		xvncReadyMaxAttempts = 50
+		xvncReadyPollDelay = 100 * time.Millisecond
+	})
+
+	if err := os.WriteFile(x11SocketPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stuckXvnc := filepath.Join(root, "stub-xvnc-stuck.sh")
+	writeExecutable(t, stuckXvnc, "#!/bin/sh\nsleep 300\n")
+	xvncBin = stuckXvnc
+
+	if err := ensureXvnc(800, 600); err == nil {
+		t.Fatal("陈旧 socket 文件不应该被当成新进程已经就绪的证据——新进程从来没建过自己的 socket，应该超时报错")
+	}
+}
+
 func TestLargestWindowForPIDPicksBiggerArea(t *testing.T) {
 	root := t.TempDir()
 	log := filepath.Join(root, "xdotool.log")
