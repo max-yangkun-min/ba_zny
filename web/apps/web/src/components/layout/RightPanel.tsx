@@ -14,7 +14,10 @@ import {
   useUiStore,
 } from "@/agent"
 import { isAgentBrowserToolCall } from "@/agent/lib/agent-browser-command"
-import { isAgentComputerToolCall } from "@/agent/lib/agent-computer-command"
+import {
+  classifyAgentComputerLaunchOutcome,
+  isAgentComputerToolCall,
+} from "@/agent/lib/agent-computer-command"
 import { isAppMirrorPopupOpen } from "@/components/app-mirror/popup-registry"
 import {
   BROWSER_HEALTH_RETRY_LIMIT,
@@ -639,10 +642,21 @@ export function RightPanel({
   }, [activeSessionId])
   useEffect(() => {
     if (agentUsedComputerMirror) return
+    // 只认参数命中 `computer launch` 还不够——必须是真的跑成功的那一次
+    // （event-bridge.ts 的 _maybeRevealComputerMirrorPanel 是同一个判据，见
+    // 那边头注释）：可执行文件缺失、不可执行、启动后随即退出这些 appmirrord
+    // 侧的失败，Bash 工具调用本身仍然是 status:"done"，真实成败信息在
+    // result.exit_code 里，不看这个字段会把"启动失败过一次"也当成"标签页
+    // 应该永远出现"的理由，历史加载出一个从来没真正连上过画面的空标签页
+    // （Codex review 指出）。
     const used =
       appMirrorRunning ||
       messages.some((message) =>
-        message.tool_calls?.some((toolCall) => isAgentComputerToolCall(toolCall.arguments)),
+        message.tool_calls?.some(
+          (toolCall) =>
+            isAgentComputerToolCall(toolCall.arguments) &&
+            classifyAgentComputerLaunchOutcome(toolCall) === "succeeded",
+        ),
       )
     if (used) setAgentUsedComputerMirror(true)
   }, [agentUsedComputerMirror, appMirrorRunning, messages])

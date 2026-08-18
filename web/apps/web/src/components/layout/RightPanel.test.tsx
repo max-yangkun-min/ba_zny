@@ -171,6 +171,40 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
     expect(appMirrorTabButton()).toBeTruthy()
   })
 
+  it("历史消息里 computer launch 已经失败（result.exit_code 非零）时，标签页不应该出现", async () => {
+    // 真实存在的坑（Codex review 指出，跟 event-bridge.test.ts 同款场景）：
+    // 可执行文件缺失、不可执行、启动后随即退出这些 appmirrord 侧的失败，
+    // Bash 工具调用本身仍然是 status:"done"，真实成败信息在 result.exit_code
+    // 里——只看参数命中 `computer launch` 就让标签页永久出现，会展示一个
+    // 从来没真正连上过画面的空标签页。
+    const sessionId = "session-app-mirror-launch-failed"
+    seedSession(sessionId)
+    const turn: TurnProjection = {
+      id: "turn-1",
+      sequence: 1,
+      turn_id: "turn-1",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-0",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: JSON.stringify({ command: "computer launch --exec /opt/apps/missing/bin/foo" }),
+          status: "done",
+          result: JSON.stringify({ exit_code: 1, output: "拉起目标应用失败" }),
+        },
+      ],
+    }
+    useChatStore.getState().setTurns(sessionId, [turn])
+
+    await renderPanel()
+
+    expect(appMirrorTabButton()).toBeFalsy()
+  })
+
   it("只调用过 computer status/screenshot（没 launch 过）时，标签页不应该出现", async () => {
     const sessionId = "session-app-mirror-readonly"
     seedSession(sessionId)

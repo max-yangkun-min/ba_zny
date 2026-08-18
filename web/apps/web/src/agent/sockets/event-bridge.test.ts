@@ -993,3 +993,94 @@ describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
     expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
   })
 })
+
+describe("computer launch 只有真的启动成功才展示/跳转电脑镜像面板", () => {
+  // 真实存在的坑（Codex review 指出）：可执行文件缺失、不可执行、启动后
+  // 随即退出这些 appmirrord 侧的失败，Bash 工具调用本身仍然是 status:"done"
+  // （工具的职责是"跑完这条命令"，命令自己返回非零退出码不算工具调用失败），
+  // 早期实现只看参数命中 `computer launch` 就展示/跳转，不看这条调用最终
+  // 是不是真的成功——会把用户带到一个连不上任何画面的空面板。
+
+  it("Bash 调用还在跑（status 非终态）时不展示，不占用去重集合", () => {
+    const sessionId = "session-app-mirror-pending"
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+    useUiStore.setState({ rightPanelUnreadTabs: [] })
+
+    const pendingTurn: TurnProjection = {
+      id: "turn-computer-launch-pending",
+      sequence: 1,
+      turn_id: "turn-computer-launch-pending",
+      loop_id: "root",
+      role: "assistant",
+      status: "streaming",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-computer-launch-pending",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"computer launch --exec /opt/apps/afsim/bin/warlock.sh"}',
+          status: "pending",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects(sessionId, pendingTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
+
+    // 状态更新为成功之后（同一个 tool_call.id），应该正常展示/跳转——验证
+    // 还在跑的那一次调用没有被误标成"已处理"，挡住后续真正成功时的展示。
+    const succeededTurn: TurnProjection = {
+      ...pendingTurn,
+      status: "completed",
+      tool_calls: [
+        {
+          ...pendingTurn.tool_calls[0],
+          status: "done",
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects(sessionId, succeededTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
+  })
+
+  it("exec 不存在/不可执行/启动后随即退出（result.exit_code 非零）时不展示面板", () => {
+    const sessionId = "session-app-mirror-failed"
+    const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
+      _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
+    }
+    useUiStore.getState().setRightPanelAutoJump(true)
+    useUiStore.getState().setActiveRightTab("situation")
+    useUiStore.setState({ rightPanelUnreadTabs: [] })
+
+    const failedTurn: TurnProjection = {
+      id: "turn-computer-launch-failed",
+      sequence: 1,
+      turn_id: "turn-computer-launch-failed",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-computer-launch-failed",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: '{"command":"computer launch --exec /opt/apps/missing/bin/foo"}',
+          status: "done",
+          result: JSON.stringify({ exit_code: 1, output: "拉起目标应用失败" }),
+        },
+      ],
+    }
+    agentSocket._applyProjectionSideEffects(sessionId, failedTurn)
+
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
+  })
+})
