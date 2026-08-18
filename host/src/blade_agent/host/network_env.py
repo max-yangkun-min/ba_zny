@@ -11,8 +11,6 @@ from typing import Callable
 
 import httpx
 
-from .service_endpoints import optional_service_url
-
 logger = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 3.0
@@ -36,8 +34,6 @@ class ServiceInfo:
 
 
 _SERVICE_DEFS: list[tuple[str, Callable[[], str], str, str]] = [
-    ("Blade OS", lambda: optional_service_url("os") or "", "/api/health", "桌面系统，应用上线走 deploy 技能（生成 Dockerfile/docker-compose 后提交 Blade OS 托管）"),
-    ("Blade Hub", lambda: optional_service_url("hub") or "", "/api/skills/search?text=test&size=1", "技能注册中心，可搜索和下载远程技能"),
     ("Mock Center", lambda: os.environ.get("MOCK_CENTER_URL", "").strip().rstrip("/"), "/health", "演示数据中心，包含各类业务场景的示例数据，可用于引导用户体验系统功能。直接访问该服务的根路由即可获取数据使用指南"),
 ]
 
