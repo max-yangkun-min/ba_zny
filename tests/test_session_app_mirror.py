@@ -78,6 +78,23 @@ def test_read_appmirrord_host_port_rejects_garbage() -> None:
         pf.unlink(missing_ok=True)
 
 
+def test_appmirrord_port_file_does_not_collide_across_similar_keys() -> None:
+    """真实的跨用户越权访问缺口（Codex review 指出）：旧实现把非法字符统一替换
+    成 `_` 再截断到 128 字符——不是单射，`alice/example` 和 `alice_example` 替换
+    后会变成同一个字符串，端口/token 文件互相覆盖，后一个用户读到前一个用户的
+    鉴权 token 和端口，暴露对方正在被镜像的实时桌面画面。验证改用哈希摘要之后，
+    两个不同的原始 key 得到不同的落盘路径。"""
+    key_a = "alice/example"
+    key_b = "alice_example"  # 旧的字符替换规则下会跟 key_a 撞成同一个文件名
+    assert appmirrord_port_file(key_a) != appmirrord_port_file(key_b)
+
+    # 超长 key（模拟真实 OAuth subject）前 128 字符相同、只在更后面不同——旧的
+    # 截断规则同样会让它们撞成同一个文件。
+    long_a = "a" * 200 + "-user-a"
+    long_b = "a" * 200 + "-user-b"
+    assert appmirrord_port_file(long_a) != appmirrord_port_file(long_b)
+
+
 def test_appmirrord_base_not_ready_returns_503() -> None:
     """无条件注入，没有功能开关；appmirrord 端口未落盘（沙盒未就绪）时抛 503。"""
     from fastapi import HTTPException

@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
-import re
 import tarfile
 import tempfile
 from pathlib import Path
@@ -31,6 +30,7 @@ from ._docker_browserd import user_port_key
 from ._docker_provider_utils import (
     resolve_appmirrord_binary,
     resolve_computer_cli_binary,
+    safe_endpoint_file_key,
 )
 from ._docker_stats import docker_operation_source
 
@@ -58,7 +58,7 @@ def appmirrord_port_file(session_id: str) -> Path:
 
     约定与 browserd_port_file 一致，只是换了个子目录，避免两套端口文件互相覆盖。
     """
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "anon")[:128]
+    safe = safe_endpoint_file_key(session_id)
     base = Path(tempfile.gettempdir()) / "blade-appmirrord-ports"
     base.mkdir(parents=True, exist_ok=True)
     return base / f"{safe}.port"

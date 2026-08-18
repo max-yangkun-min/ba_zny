@@ -10,14 +10,17 @@ import hashlib
 import io
 import json
 import logging
-import re
 import tarfile
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._docker_provider_utils import resolve_browserd_binary, resolve_chrome_cli_script
+from ._docker_provider_utils import (
+    resolve_browserd_binary,
+    resolve_chrome_cli_script,
+    safe_endpoint_file_key,
+)
 from ._docker_stats import docker_operation_source
 
 if TYPE_CHECKING:
@@ -52,7 +55,7 @@ def browserd_port_file(session_id: str) -> Path:
     安全：不能存到会话 workspace（那目录 RW 挂进沙盒，沙盒内代码可改，把后端代理
     骗到别的端口/会话）。provider 写、后端代理读，两者同进程共享宿主文件系统。
     """
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "anon")[:128]
+    safe = safe_endpoint_file_key(session_id)
     base = Path(tempfile.gettempdir()) / "blade-browserd-ports"
     base.mkdir(parents=True, exist_ok=True)
     return base / f"{safe}.port"

@@ -44,6 +44,19 @@ def test_read_browserd_host_port_rejects_garbage() -> None:
         pf.unlink(missing_ok=True)
 
 
+def test_browserd_port_file_does_not_collide_across_similar_keys() -> None:
+    """跟 test_session_app_mirror.py 同款回归：旧的"非法字符替换成 `_` 再截断到
+    128 字符"编码不是单射，会让不同用户的端口/token 文件互相覆盖，见 appmirrord
+    那边的同款测试注释。browserd_port_file 用的是同一套编码方案，同样要验证。"""
+    key_a = "alice/example"
+    key_b = "alice_example"
+    assert browserd_port_file(key_a) != browserd_port_file(key_b)
+
+    long_a = "a" * 200 + "-user-a"
+    long_b = "a" * 200 + "-user-b"
+    assert browserd_port_file(long_a) != browserd_port_file(long_b)
+
+
 def test_browserd_base_not_ready_returns_503() -> None:
     """browserd 端口未落盘（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
     from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
