@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -11,7 +10,6 @@ from blade_agent.host.knowledge_base import (
     KnowledgeBaseError,
     KnowledgeHit,
     build_turn_note,
-    list_knowledge_bases,
     search_knowledge_bases,
 )
 
@@ -42,18 +40,11 @@ async def build_knowledge_turn_note(
     """用户 @ 了知识库：先用原话搜一把，把结果和使用说明整理成前置在消息前的说明。
 
     检索失败不阻断对话——说明里如实交代失败原因，让智能体自己再调 kb_search。
-    库名单独拉一次 `GET /api/kb`（和检索并发），只为说明里能写出库名。
     """
     query = extract_message_text(message)
-    hits: list[KnowledgeHit] | None = None
+    hits: list[KnowledgeHit] | None = []
     error: str | None = None
-    kb_names: dict[int, str] = {}
-
-    async def _search() -> None:
-        nonlocal hits, error
-        if not query:
-            hits = []
-            return
+    if query:
         try:
             result = await search_knowledge_bases(
                 query,
@@ -63,22 +54,8 @@ async def build_knowledge_turn_note(
             )
         except KnowledgeBaseError as exc:
             error = str(exc)
+            hits = None
             log.warning("knowledge base pre-search failed: %s", exc)
-            return
-        hits = result.hits
-
-    async def _names() -> None:
-        try:
-            for item in await list_knowledge_bases(registry_token=registry_token):
-                kb_names[item.id] = item.name
-        except KnowledgeBaseError as exc:
-            log.info("knowledge base list unavailable for turn note: %s", exc)
-
-    await asyncio.gather(_search(), _names())
-    return build_turn_note(
-        kb_ids=kb_ids,
-        kb_names=kb_names,
-        query=query,
-        hits=hits,
-        error=error,
-    )
+        else:
+            hits = result.hits
+    return build_turn_note(kb_ids=kb_ids, query=query, hits=hits, error=error)

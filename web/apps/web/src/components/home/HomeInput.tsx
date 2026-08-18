@@ -6,6 +6,7 @@ import {
   KbMention,
   isKbSuggestionItem,
   toKbSuggestionItems,
+  fetchKnowledgeBases,
   useKnowledgeBases,
   collectKbMentions,
   ModelSelector,
@@ -64,6 +65,7 @@ import {
 } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
+import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
 import { useSearch } from "wouter"
@@ -215,8 +217,15 @@ export function HomeInput({
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
-  const { data: knowledgeBases, loading: knowledgeBasesLoading } = useKnowledgeBases()
-  const getKbSuggestionItems = useEffectEvent(() => toKbSuggestionItems(knowledgeBases))
+  const queryClient = useQueryClient()
+  // 菜单打开时才拉知识库列表（缓存一分钟）；Hub 没接或失败就只剩文件分组。
+  const getKbSuggestionItems = useEffectEvent(async () => {
+    try {
+      return toKbSuggestionItems(await fetchKnowledgeBases(queryClient))
+    } catch {
+      return []
+    }
+  })
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
@@ -298,10 +307,13 @@ export function HomeInput({
           pluginKey: fileMentionSuggestionKey,
           // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
           // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组。
-          items: async ({ query }) => [
-            ...getKbSuggestionItems(),
-            ...(await getUserHomeSuggestionItems(query)),
-          ],
+          items: async ({ query }) => {
+            const [kbs, files] = await Promise.all([
+              getKbSuggestionItems(),
+              getUserHomeSuggestionItems(query).catch(() => []),
+            ])
+            return [...kbs, ...files]
+          },
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
             suggestionEditor
@@ -533,35 +545,6 @@ export function HomeInput({
     },
   })
 
-  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框
-  // 开门就摆好「@库名」药丸。只在拿到列表、找到这个库时插一次；找不到就算了。
-  const search = useSearch()
-  const kbPrefillDoneRef = useRef(false)
-  useEffect(() => {
-    if (!editor || kbPrefillDoneRef.current) return
-    const rawKbId = new URLSearchParams(search).get("kb")
-    if (!rawKbId) return
-    const kbId = Number(rawKbId)
-    if (!Number.isInteger(kbId) || kbId <= 0) {
-      kbPrefillDoneRef.current = true
-      return
-    }
-    const kb = knowledgeBases.find((item) => item.id === kbId)
-    if (!kb) {
-      if (!knowledgeBasesLoading) kbPrefillDoneRef.current = true
-      return
-    }
-    kbPrefillDoneRef.current = true
-    editor
-      .chain()
-      .insertContentAt(0, [
-        { type: "kbMention", attrs: { kbId: kb.id, name: kb.name } },
-        { type: "text", text: " " },
-      ])
-      .focus("end")
-      .run()
-  }, [editor, knowledgeBases, knowledgeBasesLoading, search])
-
   useEffect(() => {
     placeholderRef.current = isPlanningMode ? PLANNING_PLACEHOLDER : BASE_PLACEHOLDER
     // 触发一次空事务，让 Placeholder 装饰按新文案重新渲染。
@@ -585,6 +568,53 @@ export function HomeInput({
       editor.commands.insertContent(nextValue)
     }
   }, [editor, isControlled, value])
+
+  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框开门就
+  // 摆好「@库名」药丸。只有带参数时才拉列表；列表里没有就强制刷新一次（可能是刚
+  // 建/刚分享的库还在一分钟缓存外），再没有就放弃。按参数值记账，参数变了会重来。
+  // 必须放在上面「受控 value 同步」effect 之后：同一轮 commit 里先插药丸再跑同步，
+  // 同步看到的还是旧的空 value，会把刚插的药丸清掉。
+  const search = useSearch()
+  const kbParam = new URLSearchParams(search).get("kb")
+  const {
+    data: knowledgeBases,
+    loading: knowledgeBasesLoading,
+    refetch: refetchKnowledgeBases,
+  } = useKnowledgeBases({ enabled: Boolean(kbParam) })
+  const kbPrefillStateRef = useRef<{ param: string; refetched: boolean; done: boolean } | null>(null)
+  useEffect(() => {
+    if (!editor || !kbParam) return
+    if (kbPrefillStateRef.current?.param !== kbParam) {
+      kbPrefillStateRef.current = { param: kbParam, refetched: false, done: false }
+    }
+    const state = kbPrefillStateRef.current
+    if (state.done) return
+    const kbId = Number(kbParam)
+    if (!Number.isInteger(kbId) || kbId <= 0) {
+      state.done = true
+      return
+    }
+    if (knowledgeBasesLoading) return
+    const kb = knowledgeBases.find((item) => item.id === kbId)
+    if (!kb) {
+      if (!state.refetched) {
+        state.refetched = true
+        void refetchKnowledgeBases()
+      } else {
+        state.done = true
+      }
+      return
+    }
+    state.done = true
+    editor
+      .chain()
+      .insertContentAt(0, [
+        { type: "kbMention", attrs: { kbId: kb.id, name: kb.name } },
+        { type: "text", text: " " },
+      ])
+      .focus("end")
+      .run()
+  }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
   useEffect(() => {
     const closeActionMenu = (event: PointerEvent) => {

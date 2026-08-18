@@ -50,7 +50,8 @@ export type ResourceApi<T extends Record<string, unknown>> = {
   delete(id: string, init?: RequestInit): Promise<void>
 }
 
-type KnowledgeBaseListResponse = { items?: KnowledgeBase[] }
+// bh 现在直接返回数组；契约文档写的是 {items}。两种都收，免得联调时因包装差异整个 @ 菜单静默为空。
+type KnowledgeBaseListResponse = KnowledgeBase[] | { items?: KnowledgeBase[] }
 
 /** 知识库不走 resources 表，只读 blade_hub `/api/kb`；ba 侧没有增删改。 */
 export type KnowledgeBaseApi = {
@@ -82,7 +83,11 @@ export class RegistryResource {
       list: (init?: RequestInit) =>
         this.client
           .jsonFromInit<KnowledgeBaseListResponse>(`${REGISTRY_PREFIX}/kb`, init)
-          .then((response) => (response.items ?? []).filter((item) => typeof item?.id === "number")),
+          .then((response) =>
+            (Array.isArray(response) ? response : (response?.items ?? [])).filter(
+              (item) => typeof item?.id === "number",
+            ),
+          ),
     }
     this.agentApi = this.createResourceApi<AgentResource>("agent")
   }

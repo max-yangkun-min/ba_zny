@@ -10,7 +10,6 @@ import {
   useAgents,
   useChatStore,
   useDataSources,
-  useKnowledgeBases,
   useRuntimeFeaturesStore,
   useSessionStore,
   useToolProviders,
@@ -23,7 +22,7 @@ import {
   useCoEditStore,
 } from "@agent/collab-editor"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, Minus, X, Upload, FlaskConical, Hammer } from "lucide-react"
+import { ChevronDown, ChevronRight, Search, Database, Wrench, Bot, Check, Plus, Minus, X, Upload, FlaskConical, Hammer } from "lucide-react"
 import {
   useCallback,
   useEffect,
@@ -542,10 +541,6 @@ function SkillCreatorLeftPanel({
     error: dataSourcesError,
   } = useDataSources()
   const {
-    data: knowledgeBases = [],
-    error: knowledgeError,
-  } = useKnowledgeBases()
-  const {
     data: agents = [],
     error: agentsError,
   } = useAgents()
@@ -600,25 +595,6 @@ function SkillCreatorLeftPanel({
         apiType: "datasource",
       },
       {
-        key: "knowledge" as const,
-        icon: <BookOpen size={14} />,
-        label: "知识库",
-        colorClass: "text-[hsl(var(--swf-success))]",
-        items: filterItems(
-          sortItems(
-            knowledgeBases.map((kb) =>
-              toResourceItem({
-                id: String(kb.id),
-                name: kb.name,
-                description: kb.description ?? "",
-                tags: [],
-              }),
-            ),
-          ),
-        ),
-        apiType: "knowledge",
-      },
-      {
         key: "agent" as const,
         icon: <Bot size={14} />,
         label: "智能体",
@@ -627,11 +603,11 @@ function SkillCreatorLeftPanel({
         apiType: "agent",
       },
     ]
-  }, [toolProviders, dataSources, knowledgeBases, agents, query])
+  }, [toolProviders, dataSources, agents, query])
 
-  const hasError = Boolean(toolsError || dataSourcesError || knowledgeError || agentsError)
+  const hasError = Boolean(toolsError || dataSourcesError || agentsError)
   const hasAvailableResources =
-    toolProviders.length > 0 || dataSources.length > 0 || knowledgeBases.length > 0 || agents.length > 0
+    toolProviders.length > 0 || dataSources.length > 0 || agents.length > 0
 
   // 点「可用资源」里某项的加号:不再硬触发写 resource/*.json + SKILL.md「可用资源」段,
   // 而是直接把这个资源以一句话交给右侧智能体。关键设计:智能体只用 `blade resource get`

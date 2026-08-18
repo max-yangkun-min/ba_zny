@@ -59,7 +59,7 @@ import {
   type EditorJSON,
 } from "../../lib/composer-content"
 import { toKbSuggestionItems } from "../../lib/kb-suggestions"
-import { useKnowledgeBases } from "../../hooks/use-registry"
+import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
   usePreferredModel,
@@ -1087,8 +1087,14 @@ export function ChatInput({
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
   // 知识库候选（blade_hub /api/kb）：和首页输入框同一份数据、同一套过滤，进 `@` 菜单单独一组。
-  const { data: knowledgeBases } = useKnowledgeBases()
-  const getKbSuggestionItems = useEffectEvent(() => toKbSuggestionItems(knowledgeBases))
+  // 菜单打开时才拉（React Query 缓存一分钟），Hub 没接或请求失败就只剩文件分组。
+  const getKbSuggestionItems = useEffectEvent(async () => {
+    try {
+      return toKbSuggestionItems(await fetchKnowledgeBases(queryClient))
+    } catch {
+      return []
+    }
+  })
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
@@ -1220,10 +1226,14 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          items: async ({ query }) => [
-            ...getKbSuggestionItems(),
-            ...(await getFileSuggestionItems(getSessionId(), query)),
-          ],
+          // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单。
+          items: async ({ query }) => {
+            const [kbs, files] = await Promise.all([
+              getKbSuggestionItems(),
+              getFileSuggestionItems(getSessionId(), query).catch(() => []),
+            ])
+            return [...kbs, ...files]
+          },
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
             suggestionEditor

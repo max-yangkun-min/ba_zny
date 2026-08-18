@@ -877,10 +877,12 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         store.set(session_id, cleaned_runtime_env)
                     else:
                         store.clear(session_id)
+                # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），
+                # 续跑（AskUser 作答）沿用上一条消息的范围。
                 scoped_kb = getattr(engine, "scoped_knowledge_bases", None)
                 kb_scope = (
-                    scoped_kb(session_id, kb_ids)
-                    if kb_ids and callable(scoped_kb)
+                    scoped_kb(session_id, kb_ids, resume=has_resume_payload)
+                    if callable(scoped_kb)
                     else contextlib.nullcontext()
                 )
                 try:

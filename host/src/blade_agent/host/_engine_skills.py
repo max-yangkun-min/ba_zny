@@ -30,6 +30,7 @@ class EngineSkillMixin:
 
     _active_registry_tokens: dict[str, str]
     _active_kb_scopes: dict[str, list[int]]
+    _last_kb_scopes: dict[str, list[int]]
 
     def run_session_skill_mutation(
         self,
@@ -91,12 +92,24 @@ class EngineSkillMixin:
         self,
         session_id: str,
         kb_ids: list[int] | None,
+        *,
+        resume: bool = False,
     ) -> Iterator[None]:
         """这一轮用户 @ 了哪些知识库：kb_search 不传 kb_ids 时默认限定在这些库里。
 
         与 `_scoped_registry_token` 同一套生命周期——只在这轮对话运行期间有效，
         退出时按身份归还，避免并发的两轮互相清掉对方的范围。
+
+        `resume=True`（回答 AskUserQuestion 之类的续跑）不算新的一轮：前端不会
+        重发 kb_ids，沿用这个会话上一条用户消息 @ 的库；一条不带 kb_ids 的新消息
+        才把范围清掉。
         """
+        if resume:
+            kb_ids = list(kb_ids or self._last_kb_scopes.get(session_id) or [])
+        elif kb_ids:
+            self._last_kb_scopes[session_id] = list(kb_ids)
+        else:
+            self._last_kb_scopes.pop(session_id, None)
         if not kb_ids:
             yield
             return

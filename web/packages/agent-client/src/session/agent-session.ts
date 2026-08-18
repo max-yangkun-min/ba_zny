@@ -80,6 +80,8 @@ export interface SendOptions {
     deprecate_entry_ids: string[]
   }
   replayDecision?: "keep_replay" | "continue_replay"
+  /** 用户 @ 的知识库 id：后端先用原话在这些库里预检索，本轮 kb_search 也默认限定在这些库。 */
+  kbIds?: number[]
 }
 
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
@@ -412,6 +414,7 @@ export class AgentSession {
       whatif: options.whatif,
       replay_decision: options.replayDecision,
       app_context: appContext,
+      kb_ids: options.kbIds && options.kbIds.length > 0 ? options.kbIds : undefined,
     }
     try {
       await this.ensureJoined()

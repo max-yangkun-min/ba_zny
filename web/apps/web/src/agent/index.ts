@@ -145,7 +145,13 @@ export type { VoiceInputError } from "./asr/voice-input-support"
 export { useTiptapVoiceInput } from "./asr/use-tiptap-voice-input"
 export type { UseTiptapVoiceInputOptions, UseTiptapVoiceInputResult } from "./asr/use-tiptap-voice-input"
 export { VoiceWaveform } from "./asr/VoiceWaveform"
-export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
+export {
+  fetchKnowledgeBases,
+  useAgents,
+  useDataSources,
+  useKnowledgeBases,
+  useToolProviders,
+} from "./hooks/use-registry"
 // Utilities
 export { cn, copyToClipboard } from "./lib/utils"
 export {
