@@ -383,8 +383,20 @@ class DockerAppmirrordMixin:
             # 锚定到命令行开头：真正的目标进程是 nohup 直接起的
             # APPMIRRORD_CONTAINER_PATH 本身，它的命令行就是以这个路径开头，
             # 而调用者 sh 的命令行开头是 sh/-lc，锚定后精确只打中前者。
+            # pkill 只负责发一次信号，不等目标进程真正退出、让出它占用的端口——
+            # SIGKILL 投递和内核真正回收该进程（含它的监听 socket）之间有一段
+            # 短暂窗口，紧跟着起的新进程可能在旧进程还没真正让出端口时就抢着
+            # bind，直接 EADDRINUSE 退出；这条 exec_run 本身走的是 nohup 后台
+            # 起、不等新进程结果就返回，Python 侧看到的 exit_code 只反映"这条
+            # shell 命令本身跑没跑成功"，看不出新进程是不是刚起来就死了，
+            # appmirrord 会一直不可用，要等到下一次 _ensure_appmirrord_alive
+            # 的存活探测周期（最长 60s）才会被发现、重新拉起（Codex review
+            # 指出）。这里等旧进程真的从进程表里消失再往下走，预算给到 1 秒
+            # （10×100ms），足够覆盖正常的内核回收延迟。
             restart_prefix = (
                 f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 10); do pgrep -f "^{APPMIRRORD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.1; done; "
             )
         else:
             restart_prefix = (
@@ -394,6 +406,16 @@ class DockerAppmirrordMixin:
         command = restart_prefix + "(nohup {bin} >{log} 2>&1 </dev/null &)".format(
             bin=APPMIRRORD_CONTAINER_PATH,
             log=APPMIRRORD_LOG_PATH,
+        )
+        # 上面等旧进程死透只是缩小竞态窗口，不是消除——新进程起来之后，用一段
+        # 短轮询把这条 shell 命令的退出码变成"新进程到底起没起来"的真实信号，
+        # 不管走的是幂等分支还是刚重启，只要最终没能探通健康检查就报非零，
+        # 让调用方（_ensure_appmirrord）的告警日志真实反映失败，而不是永远
+        # 显示"命令执行成功"却查不出新进程其实没起来。
+        command += (
+            "; for i in $(seq 1 20); do "
+            f"curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health "
+            ">/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
         )
         with docker_operation_source("containers.exec_run", "start_appmirrord"):
             result = await to_thread(

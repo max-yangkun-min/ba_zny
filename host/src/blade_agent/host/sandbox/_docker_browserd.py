@@ -492,8 +492,16 @@ class DockerBrowserdMixin:
             # 被杀掉，browserd 直接停摆。用 ^ 锚定到命令行开头：真正的目标进程
             # 命令行以 BROWSERD_CONTAINER_PATH 本身开头，调用者 sh 的命令行开头
             # 是 sh/-lc，锚定后精确只打中前者。
+            # pkill 只负责发一次信号，不等目标进程真正退出、让出它占用的端口——
+            # SIGKILL 投递和内核真正回收该进程（含它的监听 socket）之间有一段
+            # 短暂窗口，紧跟着起的新进程可能在旧进程还没真正让出端口时就抢着
+            # bind，直接 EADDRINUSE 退出（appmirrord 同款，见 _docker_appmirrord.py，
+            # Codex review 指出）。这里等旧进程真的从进程表里消失再往下走，预算
+            # 给到 1 秒（10×100ms），足够覆盖正常的内核回收延迟。
             restart_prefix = (
                 f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 10); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.1; done; "
             )
         else:
             restart_prefix = (
@@ -503,6 +511,14 @@ class DockerBrowserdMixin:
         command = restart_prefix + "(nohup {bin} >{log} 2>&1 </dev/null &)".format(
             bin=BROWSERD_CONTAINER_PATH,
             log=BROWSERD_LOG_PATH,
+        )
+        # 上面等旧进程死透只是缩小竞态窗口，不是消除——新进程起来之后，用一段
+        # 短轮询把这条 shell 命令的退出码变成"新进程到底起没起来"的真实信号
+        # （appmirrord 同款）。
+        command += (
+            "; for i in $(seq 1 20); do "
+            f"curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "
+            ">/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
         )
         with docker_operation_source("containers.exec_run", "start_browserd"):
             result = await to_thread(

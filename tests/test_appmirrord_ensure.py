@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import time
@@ -68,7 +69,12 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
 
     command = _command_of(container)
     assert f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}"' in command
-    assert "curl" not in command  # 二进制变了，不该再靠健康检查决定是否跳过
+    # 二进制变了，不该再靠健康检查决定是否跳过重启——nohup 之前不能出现
+    # "探测健康就提前 exit 0"这种把重启决策交给 curl 的写法。nohup 之后允许
+    # 出现 curl：那是重启完再验证新进程是否真的起来了，跟"要不要重启"这个
+    # 决策本身无关（见 test_verifies_new_process_health_after_restart）。
+    before_nohup = command.split("nohup", 1)[0]
+    assert "curl" not in before_nohup
 
 
 @pytest.mark.asyncio
@@ -142,6 +148,87 @@ def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) ->
         if old_proc.poll() is None:
             old_proc.kill()
             old_proc.wait(timeout=5)
+
+
+def test_restart_command_reports_failure_when_new_process_never_becomes_healthy(
+    tmp_path: Path,
+) -> None:
+    """真实验证新增的健康校验逻辑（Codex review 指出）：pkill 只负责发信号，不
+    等旧进程真正退出、让出端口，紧跟着起的新进程可能撞上 EADDRINUSE 秒退——
+    旧实现的 nohup 后台起是"发射后不管"，即使新进程根本没起来，这条 shell
+    命令依然报告成功。不满足于字符串里有没有健康检查，真的用假的 curl/目标
+    二进制跑一遍真实 sh -c，验证新进程起来后一直探测不健康时，这条命令最终
+    应该以非零退出码结束。"""
+    fake_curl = tmp_path / "curl"
+    fake_curl.write_text("#!/bin/sh\nexit 1\n")  # 永远探测失败
+    fake_curl.chmod(0o755)
+
+    fake_bin = tmp_path / "fake-appmirrord"
+    fake_bin.write_text("#!/bin/sh\nexit 1\n")  # 起来立刻退出，模拟启动失败
+    fake_bin.chmod(0o755)
+
+    command = (
+        f'pkill -9 -f "^{fake_bin}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 3); do pgrep -f "^{fake_bin}" >/dev/null 2>&1 || break; sleep 0.02; done; '
+        f"(nohup {fake_bin} >/dev/null 2>&1 </dev/null &); "
+        "for i in $(seq 1 3); do curl -sf -m 1 http://127.0.0.1:9224/health "
+        ">/dev/null 2>&1 && exit 0; sleep 0.02; done; exit 1"
+    )
+    result = subprocess.run(
+        ["sh", "-c", command],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    )
+    assert result.returncode == 1, (
+        f"新进程一直探测不健康时，这条命令应该报告失败，实际 returncode="
+        f"{result.returncode} stderr={result.stderr!r}"
+    )
+
+
+def test_restart_command_reports_success_once_new_process_becomes_healthy(
+    tmp_path: Path,
+) -> None:
+    """跟上一条测试对称：新进程需要几次轮询才探通健康检查（模拟启动有短暂
+    延迟，不是立刻就绪）时，最终应该报告成功，不能因为第一次没探通就放弃。"""
+    call_count_file = tmp_path / "curl-call-count"
+    fake_curl = tmp_path / "curl"
+    fake_curl.write_text(
+        f"""#!/bin/sh
+n=$(cat "{call_count_file}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "{call_count_file}"
+if [ "$n" -ge 2 ]; then exit 0; else exit 1; fi
+"""
+    )
+    fake_curl.chmod(0o755)
+
+    fake_bin = tmp_path / "fake-appmirrord"
+    fake_bin.write_text("#!/bin/sh\nsleep 300\n")
+    fake_bin.chmod(0o755)
+
+    command = (
+        f'pkill -9 -f "^{fake_bin}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 3); do pgrep -f "^{fake_bin}" >/dev/null 2>&1 || break; sleep 0.02; done; '
+        f"(nohup {fake_bin} >/dev/null 2>&1 </dev/null &); "
+        "for i in $(seq 1 5); do curl -sf -m 1 http://127.0.0.1:9224/health "
+        ">/dev/null 2>&1 && exit 0; sleep 0.02; done; exit 1"
+    )
+    try:
+        result = subprocess.run(
+            ["sh", "-c", command],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        )
+        assert result.returncode == 0, (
+            f"新进程最终探通健康检查后，这条命令应该报告成功，实际 returncode="
+            f"{result.returncode} stderr={result.stderr!r}"
+        )
+    finally:
+        subprocess.run(["pkill", "-9", "-f", str(fake_bin)], check=False)
 
 
 @pytest.mark.asyncio
