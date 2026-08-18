@@ -14,6 +14,7 @@ import yaml
 from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 
+import blade_agent.host.service_endpoints as service_endpoints_module
 from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
 from blade_agent.server.app_analytics_store import AnalyticsStore
@@ -42,6 +43,20 @@ from blade_agent.services.blade_os_client import BladeOsClient, BladeOsResult
 class _Session:
     id: str
     user_id: str
+
+
+def _configure_public_agent_endpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str = "https://blade.example.com",
+) -> None:
+    path = tmp_path / "public-endpoints.json"
+    path.write_text(json.dumps({"services": {"agent": url}}), encoding="utf-8")
+    monkeypatch.setattr(
+        service_endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        path,
+    )
 
 
 class _FakeSessionManager:
@@ -1266,7 +1281,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     _write_deploy_dir(workspace)
     blade_os = _FakeBladeOsClient(configured=True)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    _configure_public_agent_endpoint(tmp_path, monkeypatch)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -1493,7 +1508,13 @@ async def test_deploy_to_blade_os_disables_existing_analytics_without_public_api
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     service_key = f"app/{generate_os_app_id('project-1')}"
     analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
-    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
+    monkeypatch.setattr(
+        service_endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        tmp_path / "missing-endpoints.json",
+    )
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -1523,7 +1544,7 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
     analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=True)
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.upload_ok = False
-    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    _configure_public_agent_endpoint(tmp_path, monkeypatch)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -1549,7 +1570,7 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
     _write_deploy_dir(workspace)
     (workspace / "index.html").write_bytes("中文".encode("gbk"))
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com")
+    _configure_public_agent_endpoint(tmp_path, monkeypatch)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),

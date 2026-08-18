@@ -11,6 +11,8 @@ from typing import Callable
 
 import httpx
 
+from .service_endpoints import optional_service_url
+
 logger = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 3.0
@@ -33,11 +35,10 @@ class ServiceInfo:
     description: str
 
 
-_SERVICE_DEFS: list[tuple[str, str, str, str]] = [
-    # (name, env_var, health_path, description)
-    ("Blade OS", "BLADE_OS_BASE_URL", "/api/health", "桌面系统，应用上线走 deploy 技能（生成 Dockerfile/docker-compose 后提交 Blade OS 托管）"),
-    ("Blade Hub", "BLADE_HUB_URL,SKILL_REGISTRY_URL", "/api/skills/search?text=test&size=1", "技能注册中心，可搜索和下载远程技能"),
-    ("Mock Center", "MOCK_CENTER_URL", "/health", "演示数据中心，包含各类业务场景的示例数据，可用于引导用户体验系统功能。直接访问该服务的根路由即可获取数据使用指南"),
+_SERVICE_DEFS: list[tuple[str, Callable[[], str], str, str]] = [
+    ("Blade OS", lambda: optional_service_url("os") or "", "/api/health", "桌面系统，应用上线走 deploy 技能（生成 Dockerfile/docker-compose 后提交 Blade OS 托管）"),
+    ("Blade Hub", lambda: optional_service_url("hub") or "", "/api/skills/search?text=test&size=1", "技能注册中心，可搜索和下载远程技能"),
+    ("Mock Center", lambda: os.environ.get("MOCK_CENTER_URL", "").strip().rstrip("/"), "/health", "演示数据中心，包含各类业务场景的示例数据，可用于引导用户体验系统功能。直接访问该服务的根路由即可获取数据使用指南"),
 ]
 
 
@@ -45,13 +46,8 @@ async def probe_services() -> list[ServiceInfo]:
     """Probe surrounding services based on environment variables."""
     results: list[ServiceInfo] = []
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
-        for name, env_vars, health_path, description in _SERVICE_DEFS:
-            # env_vars 逗号分隔,取第一个有值的(blade-hub 改名后新旧 env 名兼容)。
-            base_url = ""
-            for ev in env_vars.split(","):
-                base_url = os.environ.get(ev.strip(), "").strip().rstrip("/")
-                if base_url:
-                    break
+        for name, resolve_url, health_path, description in _SERVICE_DEFS:
+            base_url = resolve_url()
             if not base_url:
                 continue
             online = await _probe(client, f"{base_url}{health_path}")

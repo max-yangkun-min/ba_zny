@@ -41,11 +41,11 @@ docker ps --format 'table {{.Names}}\t{{.Status}}' | grep -E "blade-os|skill-reg
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.mock.yaml
 
 # Blade OS 集成（发布应用到桌面）
-BLADE_OS_BASE_URL=http://localhost:80
+BLADE_SERVICE_OS_URL=http://localhost:80
 BLADE_OS_SERVICE_TOKEN=local-test-token   # 从 blade-os 容器的 env 获取
 
-# Skill Registry
-SKILL_REGISTRY_URL=http://127.0.0.1:8010
+# Blade Hub
+BLADE_SERVICE_HUB_URL=http://127.0.0.1:8010
 ```
 
 ## 第三步：启动 blade-agent
@@ -85,7 +85,7 @@ Mock 模式下首次登录会自动创建一个名为"系统自动创建（Mock 
 
 ### 4. 发布到 Blade OS 桌面图标不出现
 
-需要同时配置 `BLADE_OS_BASE_URL` 和 `BLADE_OS_SERVICE_TOKEN`。Service token 从 blade-os 容器获取：
+需要同时配置 `BLADE_SERVICE_OS_URL` 和 `BLADE_OS_SERVICE_TOKEN`。Service token 从 blade-os 容器获取：
 ```bash
 docker exec blade-os env | grep BLADE_OS_SERVICE_TOKEN
 ```

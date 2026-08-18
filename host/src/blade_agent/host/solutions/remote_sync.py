@@ -182,7 +182,7 @@ def download_and_unpack(
     canonical_id = solution_ref_manifest_id(ref)
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
-        raise RemoteSolutionError("BLADE_HUB_URL 未配置,无法下载 solution")
+        raise RemoteSolutionError("Blade Hub 服务地址未配置,无法下载 solution")
     token = service_token if service_token is not None else _service_token()
     data = fetch_solution_archive(url, org, name, service_token=token)
 

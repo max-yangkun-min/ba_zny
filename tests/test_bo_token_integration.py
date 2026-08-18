@@ -1,7 +1,7 @@
 """确认：从 blade-oauth(bo) 拿到的令牌，能直接走 blade-agent 的 SDK。
 
-用 blade-agent 自己的非 mock 配置（configs/oauth_config.v2.yaml：provider=blade-oauth、
-internal_endpoint 指向 bo），从 bo client_credentials 现签一个 service token，再走
+用 blade-agent 自己的非 mock 配置（configs/oauth_config.v2.yaml +
+BLADE_SERVICE_OAUTH_URL），从 bo client_credentials 现签一个 service token，再走
 blade-agent 业务实际调用的 `BladeAuth.verify()`（= api_key_middleware / socketio
 里的 get_auth().verify()）做验签。bo 不可达时自动 skip。
 
@@ -16,7 +16,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from blade_auth_client import AuthConfig, BladeAuth
+from blade_auth_client import BladeAuth
+from blade_agent.server.auth_setup import load_auth_config
 
 pytestmark = pytest.mark.e2e
 
@@ -44,7 +45,9 @@ def _bo_up() -> bool:
 
 
 @pytest.mark.asyncio
-async def test_bo_token_is_accepted_by_blade_agent_sdk() -> None:
+async def test_bo_token_is_accepted_by_blade_agent_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     if not _bo_up():
         pytest.skip(f"bo 未运行({BO_URL})，跳过 token 互通集成测试")
 
@@ -64,7 +67,9 @@ async def test_bo_token_is_accepted_by_blade_agent_sdk() -> None:
     assert token
 
     # 2) 用 blade-agent 自己的非 mock 配置构造 SDK 门面
-    config = AuthConfig.from_yaml(CONFIG)
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(CONFIG))
+    monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", BO_URL)
+    config = load_auth_config()
     assert config.oauth.mock is False
     auth = BladeAuth(config, provisioner=_DummyProvisioner())
 

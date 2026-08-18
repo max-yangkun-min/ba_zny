@@ -10,6 +10,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from blade_agent.host.service_endpoints import optional_service_url
+
 logger = logging.getLogger(__name__)
 
 BLADE_APP_ID_PREFIX = "blade-app-"
@@ -35,7 +37,9 @@ class BladeOsClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._base_url = (base_url if base_url is not None else os.environ.get("BLADE_OS_BASE_URL", "")).strip()
+        self._base_url = (
+            base_url if base_url is not None else optional_service_url("os") or ""
+        ).strip()
         self._service_token = (
             service_token if service_token is not None else os.environ.get("BLADE_OS_SERVICE_TOKEN", "")
         ).strip()

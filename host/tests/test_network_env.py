@@ -10,6 +10,7 @@ from blade_agent.host.network_env import (
     NetworkEnv,
     NetworkEnvMonitor,
     probe_network,
+    probe_services,
     resolve_registry,
 )
 
@@ -40,6 +41,22 @@ async def test_probe_both_fail_returns_offline() -> None:
     with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
         mock.side_effect = [False, False]
         assert await probe_network() == NetworkEnv.OFFLINE
+
+
+@pytest.mark.asyncio
+async def test_probe_services_uses_unified_service_endpoints(monkeypatch) -> None:
+    monkeypatch.delenv("MOCK_CENTER_URL", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos:80/")
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "http://bh:8010/")
+
+    with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
+        mock.return_value = True
+        services = await probe_services()
+
+    assert [(item.name, item.url) for item in services] == [
+        ("Blade OS", "http://bos:80"),
+        ("Blade Hub", "http://bh:8010"),
+    ]
 
 
 # ---------- resolve_registry ----------

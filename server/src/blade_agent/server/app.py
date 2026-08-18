@@ -31,6 +31,7 @@ from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
+from blade_agent.host.service_endpoints import validate_public_endpoints_at_startup
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
@@ -69,6 +70,7 @@ from .routes import (
     config,
     daemon,
     env,
+    endpoints,
     extension_auth,
     extension_chat,
     frontend_config,
@@ -126,7 +128,7 @@ logger = logging.getLogger(__name__)
 
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
-_FRONTEND_HTML_CACHE_CONTROL = "no-cache"
+_FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 # 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验
 _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
@@ -483,6 +485,7 @@ def create_app(
 
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
+    validate_public_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
     # Initialize shared deps
     init_deps(workspace, skill_config, memory_client=memory_client)
@@ -846,6 +849,7 @@ def create_app(
 
     # REST routes
     app.include_router(config.router)
+    app.include_router(endpoints.router)
     app.include_router(health.router)
     app.include_router(mobile.router)
     app.include_router(auth.router, prefix="/api/auth")

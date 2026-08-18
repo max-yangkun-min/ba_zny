@@ -25,6 +25,7 @@ import yaml
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployManager, DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
+from blade_agent.host.service_endpoints import public_service_url
 
 from .blade_os_client import BladeOsClient, BladeOsResult
 
@@ -834,7 +835,7 @@ class PublishService:
         analytics_was_enabled = False
         existing_analytics: Any | None = None
         analytics_store: Any | None = None
-        public_api_url = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+        public_api_url = public_service_url("agent") or ""
         try:
             from blade_agent.server.app_runtime import (
                 archive_has_analytics,

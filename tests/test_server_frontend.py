@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+import blade_agent.host.service_endpoints as endpoints_module
 import blade_agent.server.app as app_module
 from blade_agent.server.auth import UserDB
 from blade_agent.server.auth_setup import init_auth
@@ -154,7 +156,7 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     index = client.get("/")
     assert index.status_code == 200
     assert "app" in index.text
-    assert index.headers["cache-control"] == "no-cache"
+    assert index.headers["cache-control"] == "no-store"
 
     asset = client.get("/assets/app.js")
     assert asset.status_code == 200
@@ -167,12 +169,12 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
 
     direct_html = client.get("/index.html")
     assert direct_html.status_code == 200
-    assert direct_html.headers["cache-control"] == "no-cache"
+    assert direct_html.headers["cache-control"] == "no-store"
 
     spa = client.get("/chat")
     assert spa.status_code == 200
     assert "app" in spa.text
-    assert spa.headers["cache-control"] == "no-cache"
+    assert spa.headers["cache-control"] == "no-store"
 
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
@@ -196,8 +198,69 @@ def test_frontend_dist_conditional_requests_return_304(
 
     revalidated = client.get("/", headers={"If-None-Match": etag})
     assert revalidated.status_code == 304
-    assert revalidated.headers["cache-control"] == "no-cache"
+    assert revalidated.headers["cache-control"] == "no-store"
     assert not revalidated.content
+
+
+def test_public_endpoints_are_served_from_explicit_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    endpoints_path = tmp_path / "endpoints.json"
+    endpoints_path.write_text(
+        json.dumps(
+            {
+                "services": {
+                    "os": "http://192.168.130.22",
+                    "hub": "https://example.com/hub/",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints_path)
+
+    client = _make_app(tmp_path, monkeypatch)
+    response = client.get("/config.json")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "services": {
+            "os": "http://192.168.130.22",
+            "hub": "https://example.com/hub",
+        }
+    }
+
+    endpoints_path.write_text('{"services":{"hub":"file:///tmp"}}', encoding="utf-8")
+    invalid = client.get("/config.json")
+    assert invalid.status_code == 500
+    assert invalid.headers["cache-control"] == "no-store"
+    assert "公开端点配置无效" in invalid.json()["detail"]
+
+
+def test_invalid_public_endpoints_fail_during_startup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    endpoints_path = tmp_path / "endpoints.json"
+    endpoints_path.write_text('{"services":{"hub":"file:///tmp"}}', encoding="utf-8")
+    monkeypatch.setattr(endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints_path)
+
+    with pytest.raises(RuntimeError, match="完整的 HTTP"):
+        _make_app(tmp_path, monkeypatch)
+
+
+def test_production_startup_requires_public_endpoints_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BLADE_ENV", "production")
+    monkeypatch.setattr(
+        endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        tmp_path / "missing-endpoints.json",
+    )
+
+    with pytest.raises(RuntimeError, match="生产环境缺少公开端点配置文件"):
+        _make_app(tmp_path, monkeypatch)
 
 
 def test_large_responses_are_gzip_compressed(tmp_path: Path, monkeypatch) -> None:

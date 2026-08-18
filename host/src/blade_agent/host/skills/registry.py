@@ -64,9 +64,6 @@ from .registry_update import update_session_skill_impl
 
 logger = logging.getLogger(__name__)
 
-SKILL_REGISTRY_URL = normalized_registry_url()
-
-
 @dataclass(slots=True)
 class SkillMeta:
     skill_id: str = ""

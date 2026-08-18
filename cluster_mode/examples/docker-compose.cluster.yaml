@@ -22,6 +22,7 @@ services:
     environment:
       BLADE_AGENT_GATEWAY_DB: /app/data/gateway.db
       BLADE_AGENT_UPSTREAMS_CONFIG: /app/configs/upstreams.json
+      BLADE_SERVICE_OAUTH_URL: ${BLADE_SERVICE_OAUTH_URL:?required}
       OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
     volumes:
       - ./gateway-data:/app/data
@@ -42,6 +43,8 @@ services:
         exec nginx -c /app/cluster_mode/nginx/ba-nginx.conf -g 'daemon off;'
     ports:
       - "8020:80"
+    volumes:
+      - ./configs.rendered/endpoints.json:/etc/blade/endpoints.json:ro
 
   ba-a:
     image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:cluster-dev
@@ -49,8 +52,10 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8022"]
     environment:
+      BLADE_SERVICE_OAUTH_URL: ${BLADE_SERVICE_OAUTH_URL:?required}
       OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
       BLADE_AGENT_PORT: "8022"
     volumes:
+      - ./configs.rendered/endpoints.json:/etc/blade/endpoints.json:ro
       - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
       - ./workspace-a:/app/workspace

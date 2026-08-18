@@ -1,4 +1,5 @@
 import { apiFetchResponse } from "@/agent"
+import { platformServiceUrl } from "@/lib/platform-endpoints"
 
 export interface OnlineServicesSummary {
   configured: boolean
@@ -37,10 +38,12 @@ export async function fetchOnlineServicesSummary(): Promise<OnlineServicesSummar
   }
 }
 
-// blade-os 与软件工厂同机部署、共用宿主地址（桌面固定监听默认 80/443 端口），
-// 不需要额外配置就能从当前页面地址推出桌面地址；blade-os 已支持
-// `#open-app?id=<appId>` 深链（未登录会先过登录再回跳），直接拼给它。
-export function openBladeOsServiceManager() {
-  const osUrl = `${window.location.protocol}//${window.location.hostname}/#open-app?id=service-manager`
-  window.open(osUrl, "_blank", "noopener,noreferrer")
+export function bladeOsServiceManagerUrl(): string | null {
+  return platformServiceUrl("os", "/#open-app?id=service-manager")
+}
+
+export function openBladeOsServiceManager(url = bladeOsServiceManagerUrl()): boolean {
+  if (!url) return false
+  window.open(url, "_blank", "noopener,noreferrer")
+  return true
 }

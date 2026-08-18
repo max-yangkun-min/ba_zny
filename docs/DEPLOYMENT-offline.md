@@ -33,8 +33,8 @@ API_KEY=sk-your-key
 BASE_URL=https://openrouter.ai/api/v1
 MODEL_ID=minimax/minimax-m2.5
 
-# Skill Registry（留空即完全离线，不发起任何远程 HTTP 请求）
-SKILL_REGISTRY_URL=
+# Blade Hub（留空即不启用远程技能中心）
+BLADE_SERVICE_HUB_URL=
 
 # 本地技能源目录，多个路径按操作系统分隔：
 # macOS / Linux 用冒号 :
@@ -48,17 +48,19 @@ BLADE_SKILL_DOWNLOAD_CACHE=/path/to/skill-cache
 # Server Auth
 # blade-auth-client 0.4+ 走 yaml 配置；拷贝模板后改 4 个字段：
 #   cp configs/oauth_config.example.yaml configs/oauth_config.yaml
-# 非默认路径通过环境变量指向绝对路径：
+# 非默认 OAuth YAML 路径可通过环境变量指向绝对路径：
 # OAUTH_CONFIG_YAML_PATH=/srv/blade-agent/configs/oauth_config.yaml
+BLADE_SERVICE_OAUTH_URL=http://127.0.0.1:19000
 BLADE_AUTH_SESSION_SECRET=please-change-this-to-a-random-secret
 ```
 
 说明：
 
-- `SKILL_REGISTRY_URL` 留空后，系统不会再访问任何 Skill Registry HTTP 接口。
+- `BLADE_SERVICE_HUB_URL` 留空后，系统不会访问 Blade Hub HTTP 接口，相关入口明确显示未配置。
 - `BLADE_SKILL_PATHS` 是离线模式下的核心配置。新建 Session 时，系统会把这里注册成功的技能快照到该 Session 的 `skill_root`。
 - `BLADE_SKILL_DOWNLOAD_CACHE` 是可选项。只有在需要给“远程下载技能”预留缓存目录时才需要设置；纯离线部署通常可以不填。
 - `configs/oauth_config.yaml` 是必填项；离线部署也需要本地可达的 Casdoor 服务，不再支持本地用户名/密码登录。生产通过 bind-mount 把 yaml 挂到 `OAUTH_CONFIG_YAML_PATH` 指向的绝对路径。
+- 生产还必须把公开端点表挂载到 `/etc/blade/endpoints.json`；即使没有公开服务也要提供 `{"services": {}}`，缺失时 BA 拒绝启动。
 
 ## 启动步骤
 

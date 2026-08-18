@@ -34,7 +34,7 @@ def _build_client() -> TestClient:
 
 
 def test_registry_and_skill_data_routes_return_503_when_registry_disabled(monkeypatch) -> None:
-    monkeypatch.setenv("SKILL_REGISTRY_URL", "")
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "")
 
     with _build_client() as client:
         registry_response = client.get("/api/registry/resources")

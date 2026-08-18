@@ -12,7 +12,7 @@ import blade_agent.host._engine_runtime as rt
 
 
 def test_failure_is_negatively_cached(monkeypatch):
-    monkeypatch.setenv("BLADE_OS_BASE_URL", "http://blade-os")
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
     rt._user_home_fail_cache.clear()
     calls: list[str] = []
 
@@ -30,7 +30,7 @@ def test_failure_is_negatively_cached(monkeypatch):
 
 def test_success_is_not_negatively_cached(monkeypatch, tmp_path):
     """成功不进本模块缓存（正结果归 SessionManager），且清掉遗留的失败标记。"""
-    monkeypatch.setenv("BLADE_OS_BASE_URL", "http://blade-os")
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
     rt._user_home_fail_cache.clear()
     rt._user_home_fail_cache["u2"] = 0.0  # 预置一个已过期的失败标记（monotonic 恒 > 0）
 
@@ -42,7 +42,8 @@ def test_success_is_not_negatively_cached(monkeypatch, tmp_path):
 
 
 def test_no_base_url_returns_none_without_resolving(monkeypatch):
-    monkeypatch.delenv("BLADE_OS_BASE_URL", raising=False)
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
     rt._user_home_fail_cache.clear()
     called = False
 
