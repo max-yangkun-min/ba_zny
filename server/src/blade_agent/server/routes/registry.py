@@ -118,6 +118,15 @@ async def get_resource(
     )
 
 
+@router.get("/api-registry/kb")
+@router.get("/api/registry/kb")
+async def list_knowledge_bases(
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """当前用户可见的知识库（含分享/公共），给输入框的 @ 联想用。"""
+    return await _proxy("kb", registry_token=await _registry_token(auth))
+
+
 @router.get("/api-registry/skills/orgs")
 @router.get("/api/registry/skills/orgs")
 async def list_skill_orgs(

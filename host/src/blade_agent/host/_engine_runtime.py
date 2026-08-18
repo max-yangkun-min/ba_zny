@@ -26,6 +26,7 @@ from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
+from .skills.registry_url import normalized_registry_url, registry_enabled
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host import (
     BashToolProvider,
@@ -33,6 +34,7 @@ from .tool_host import (
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
+    KnowledgeToolProvider,
     SearchToolProvider,
     SkillReadToolProvider,
     WebAccessConfig,
@@ -486,6 +488,16 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
+        # 知识库在 blade_hub 里，没接 Hub 的环境不注册：与其给一个必失败的工具，
+        # 不如让智能体从工具列表就知道这里没有知识库。
+        if registry_enabled():
+            self._tool_registry.register(
+                KnowledgeToolProvider(
+                    registry_token_resolver=self._resolve_session_registry_token,
+                    kb_scope_resolver=self._resolve_session_kb_scope,
+                    registry_url_provider=normalized_registry_url,
+                )
+            )
         # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:

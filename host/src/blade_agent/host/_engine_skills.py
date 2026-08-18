@@ -29,6 +29,7 @@ class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
     _active_registry_tokens: dict[str, str]
+    _active_kb_scopes: dict[str, list[int]]
 
     def run_session_skill_mutation(
         self,
@@ -81,6 +82,35 @@ class EngineSkillMixin:
                     self._active_registry_tokens.pop(session_id, None)
                 else:
                     self._active_registry_tokens[session_id] = previous
+
+    def _resolve_session_kb_scope(self, session_id: str) -> list[int] | None:
+        return self._active_kb_scopes.get(session_id)
+
+    @contextlib.contextmanager
+    def scoped_knowledge_bases(
+        self,
+        session_id: str,
+        kb_ids: list[int] | None,
+    ) -> Iterator[None]:
+        """这一轮用户 @ 了哪些知识库：kb_search 不传 kb_ids 时默认限定在这些库里。
+
+        与 `_scoped_registry_token` 同一套生命周期——只在这轮对话运行期间有效，
+        退出时按身份归还，避免并发的两轮互相清掉对方的范围。
+        """
+        if not kb_ids:
+            yield
+            return
+        scope = list(kb_ids)
+        previous = self._active_kb_scopes.get(session_id)
+        self._active_kb_scopes[session_id] = scope
+        try:
+            yield
+        finally:
+            if self._active_kb_scopes.get(session_id) is scope:
+                if previous is None:
+                    self._active_kb_scopes.pop(session_id, None)
+                else:
+                    self._active_kb_scopes[session_id] = previous
 
     def search_skills(
         self,

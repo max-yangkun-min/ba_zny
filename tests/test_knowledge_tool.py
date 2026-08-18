@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.knowledge_base import (
+    KnowledgeBaseError,
+    KnowledgeHit,
+    build_search_tool_output,
+    build_turn_note,
+    coerce_kb_ids,
+    coerce_top_k,
+    format_hits_for_model,
+    list_knowledge_bases,
+    parse_search_response,
+    search_knowledge_bases,
+)
+from blade_agent.host.tool_host import KnowledgeToolProvider
+from blade_agent.host.tool_host.registry import ToolRegistry, llm_visible_tool_name
+from blade_agent.server.knowledge_context import (
+    build_knowledge_turn_note,
+    extract_message_text,
+)
+
+_HUB = "http://hub.test"
+
+_HIT_PAYLOAD = {
+    "took_ms": 42,
+    "hits": [
+        {
+            "chunk_id": 9182,
+            "kb_id": 3,
+            "kb_name": "季度报告库",
+            "doc_id": 77,
+            "title": "Q2 经营分析.pdf",
+            "path": "文档/报告/Q2 经营分析.pdf",
+            "score": 0.83,
+            "text": "毛利率环比下降 2.3 个百分点，主因原材料涨价。",
+            "meta": {"page": 12, "heading": "3.2 成本结构"},
+            "preview_url": "http://bos/#/file-preview?path=x&page=12",
+        },
+        {
+            "chunk_id": 9183,
+            "kb_id": 5,
+            "kb_name": "制度库",
+            "doc_id": 78,
+            "title": "费用报销制度.docx",
+            "path": "制度/费用报销制度.docx",
+            "score": 0.61,
+            "text": "差旅费按实际发生报销。",
+            "meta": {},
+        },
+    ],
+}
+
+
+def _context(tmp_path: Path) -> ToolCallContext:
+    return ToolCallContext(session_id="s1", loop_name="root", cwd=str(tmp_path))
+
+
+def _provider(
+    *, token: str | None = "pat-1", scope: list[int] | None = None
+) -> KnowledgeToolProvider:
+    return KnowledgeToolProvider(
+        registry_token_resolver=lambda _sid: token,
+        kb_scope_resolver=lambda _sid: scope,
+        registry_url_provider=lambda: _HUB,
+    )
+
+
+def test_kb_search_is_exposed_without_provider_prefix() -> None:
+    registry = ToolRegistry()
+    registry.register(_provider())
+    names = [spec.name for spec in registry.list_tools()]
+    assert names == ["knowledge:kb_search"]
+    assert llm_visible_tool_name("knowledge:kb_search") == "kb_search"
+
+
+@pytest.mark.asyncio
+async def test_kb_search_posts_hub_contract_and_formats_hits(tmp_path: Path) -> None:
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json=_HIT_PAYLOAD)
+        )
+        result = await _provider().call_tool(
+            "knowledge:kb_search",
+            {"query": "Q2 毛利率为什么下降", "kb_ids": [3, "5", 3], "top_k": 5},
+            context=_context(tmp_path),
+        )
+
+    request = route.calls.last.request
+    assert request.headers["Authorization"] == "Bearer pat-1"
+    assert json.loads(request.content) == {
+        "q": "Q2 毛利率为什么下降",
+        "top_k": 5,
+        "mode": "hybrid",
+        "rerank": True,
+        "kb_ids": [3, 5],
+    }
+
+    assert not result.is_error
+    payload = json.loads(result.output)
+    assert payload["kb_ids"] == [3, 5]
+    assert payload["took_ms"] == 42
+    assert "《季度报告库》" in payload["summary"] and "《制度库》" in payload["summary"]
+    assert "2 条" in payload["summary"]
+    first, second = payload["hits"]
+    assert first["n"] == 1
+    assert first["kb_name"] == "季度报告库"
+    assert first["title"] == "Q2 经营分析.pdf"
+    assert first["page"] == 12
+    assert first["heading"] == "3.2 成本结构"
+    assert first["preview_url"].startswith("http://bos/")
+    assert second["n"] == 2
+    assert "page" not in second and "preview_url" not in second
+
+
+@pytest.mark.asyncio
+async def test_kb_search_falls_back_to_turn_scope_when_model_omits_kb_ids(
+    tmp_path: Path,
+) -> None:
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json={"took_ms": 1, "hits": []})
+        )
+        result = await _provider(scope=[7]).call_tool(
+            "knowledge:kb_search", {"query": "报销流程"}, context=_context(tmp_path)
+        )
+    body = json.loads(route.calls.last.request.content)
+    assert body["kb_ids"] == [7]
+    assert body["top_k"] == 8
+    payload = json.loads(result.output)
+    assert payload["hits"] == []
+    assert "没有检索到" in payload["summary"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_searches_all_visible_when_no_scope(tmp_path: Path) -> None:
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json={"hits": []})
+        )
+        await _provider(scope=None).call_tool(
+            "knowledge:kb_search", {"query": "报销流程"}, context=_context(tmp_path)
+        )
+    assert "kb_ids" not in json.loads(route.calls.last.request.content)
+
+
+@pytest.mark.asyncio
+async def test_kb_search_rejects_bad_arguments(tmp_path: Path) -> None:
+    provider = _provider()
+    empty = await provider.call_tool(
+        "kb_search", {"query": "  "}, context=_context(tmp_path)
+    )
+    assert empty.is_error and "query" in json.loads(empty.output)["error"]
+    bad_ids = await provider.call_tool(
+        "kb_search", {"query": "x", "kb_ids": ["abc"]}, context=_context(tmp_path)
+    )
+    assert bad_ids.is_error and "kb_ids" in json.loads(bad_ids.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_reports_missing_token_without_calling_hub(
+    tmp_path: Path,
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(f"{_HUB}/api/kb/search")
+        result = await _provider(token=None).call_tool(
+            "kb_search", {"query": "报销流程"}, context=_context(tmp_path)
+        )
+    assert not route.called
+    assert result.is_error
+    assert "凭证" in json.loads(result.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_reports_hub_errors(tmp_path: Path) -> None:
+    with respx.mock() as mock:
+        mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(403, json={"detail": "forbidden"})
+        )
+        result = await _provider().call_tool(
+            "kb_search", {"query": "报销流程"}, context=_context(tmp_path)
+        )
+    assert result.is_error
+    assert "权限" in json.loads(result.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_search_requires_hub_configured() -> None:
+    with pytest.raises(KnowledgeBaseError):
+        await search_knowledge_bases("x", registry_token="t", registry_url="")
+
+
+def test_coercers() -> None:
+    assert coerce_kb_ids(None) == []
+    assert coerce_kb_ids("3") == [3]
+    assert coerce_kb_ids([1, 1, "2"]) == [1, 2]
+    with pytest.raises(ValueError):
+        coerce_kb_ids({"a": 1})
+    assert coerce_top_k(None) == 8
+    assert coerce_top_k(100) == 20
+    assert coerce_top_k(0) == 1
+
+
+def test_format_hits_for_model_numbered_lines() -> None:
+    hits = parse_search_response(_HIT_PAYLOAD).hits
+    lines = format_hits_for_model(hits).splitlines()
+    assert (
+        lines[0]
+        == "[1] 《季度报告库》Q2 经营分析.pdf (p.12)：毛利率环比下降 2.3 个百分点，主因原材料涨价。"
+    )
+    assert lines[1] == "[2] 《制度库》费用报销制度.docx：差旅费按实际发生报销。"
+
+
+def test_search_tool_output_is_json_shared_by_model_and_ui() -> None:
+    hits = parse_search_response(_HIT_PAYLOAD).hits
+    payload = json.loads(build_search_tool_output(hits, query="q", kb_ids=[3, 5]))
+    assert [hit["n"] for hit in payload["hits"]] == [1, 2]
+    assert payload["query"] == "q"
+
+
+def test_turn_note_lists_selected_kbs_and_escaped_hits() -> None:
+    hits = [
+        KnowledgeHit(
+            chunk_id=1,
+            kb_id=3,
+            kb_name="季度报告库",
+            doc_id=1,
+            title="a.pdf",
+            path="a.pdf",
+            score=1.0,
+            text="<b>加粗</b> 内容",
+            page=2,
+        )
+    ]
+    note = build_turn_note(
+        kb_ids=[3, 9],
+        kb_names={3: "季度报告库"},
+        query="毛利率",
+        hits=hits,
+    )
+    assert note.startswith("<knowledge_base_context>")
+    assert "《季度报告库》(id=3)" in note
+    assert "《知识库 #9》(id=9)" in note
+    assert "[1] 《季度报告库》a.pdf (p.2)：&lt;b&gt;加粗&lt;/b&gt; 内容" in note
+    assert "kb_search" in note and "[n]" in note
+
+    failed = build_turn_note(
+        kb_ids=[3], kb_names={}, query="毛利率", hits=None, error="超时"
+    )
+    assert "失败" in failed and "超时" in failed
+    empty = build_turn_note(kb_ids=[3], kb_names={}, query="毛利率", hits=[])
+    assert "没有命中" in empty
+
+
+@pytest.mark.asyncio
+async def test_list_knowledge_bases_parses_items() -> None:
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get(f"{_HUB}/api/kb").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": 3,
+                            "name": "季度报告库",
+                            "description": "d",
+                            "visibility": "private",
+                        },
+                        {"id": "x", "name": "bad"},
+                    ]
+                },
+            )
+        )
+        items = await list_knowledge_bases(registry_token="pat", registry_url=_HUB)
+    assert route.calls.last.request.headers["Authorization"] == "Bearer pat"
+    assert [(item.id, item.name) for item in items] == [(3, "季度报告库")]
+
+
+def test_extract_message_text_handles_parts() -> None:
+    assert extract_message_text("  hi ") == "hi"
+    assert (
+        extract_message_text(
+            [
+                {"type": "text", "text": "a"},
+                {"type": "image_url"},
+                {"type": "text", "text": "b"},
+            ]
+        )
+        == "a\nb"
+    )
+    assert extract_message_text(None) == ""
+
+
+@pytest.mark.asyncio
+async def test_build_knowledge_turn_note_presearches_with_user_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
+    with respx.mock(assert_all_called=True) as mock:
+        search = mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json=_HIT_PAYLOAD)
+        )
+        mock.get(f"{_HUB}/api/kb").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"id": 3, "name": "季度报告库"},
+                        {"id": 5, "name": "制度库"},
+                    ]
+                },
+            )
+        )
+        note = await build_knowledge_turn_note(
+            kb_ids=[3, 5],
+            message=[{"type": "text", "text": "@季度报告库 Q2 毛利率为什么下降"}],
+            registry_token="pat",
+        )
+    body = json.loads(search.calls.last.request.content)
+    assert body["q"] == "@季度报告库 Q2 毛利率为什么下降"
+    assert body["kb_ids"] == [3, 5]
+    assert body["top_k"] == 8
+    assert "《季度报告库》(id=3)" in note and "《制度库》(id=5)" in note
+    assert "命中 2 条" in note
+
+
+@pytest.mark.asyncio
+async def test_build_knowledge_turn_note_survives_hub_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
+    with respx.mock() as mock:
+        mock.post(f"{_HUB}/api/kb/search").mock(return_value=httpx.Response(500))
+        mock.get(f"{_HUB}/api/kb").mock(return_value=httpx.Response(500))
+        note = await build_knowledge_turn_note(
+            kb_ids=[3], message="毛利率", registry_token="pat"
+        )
+    assert "失败" in note and "kb_search" in note
