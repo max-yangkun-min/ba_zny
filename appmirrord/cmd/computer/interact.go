@@ -17,6 +17,20 @@ const (
 	maxWaitSeconds   = 30
 )
 
+// 唤醒撞上另一个正在进行中的 launch 请求时的重试预算——appmirrord 那边
+// launching 占位标记会挡住并发的第二个 /internal/launch，返回 409（见 app.go
+// "已有一个 launch 请求正在处理中，请稍后重试"）。requirements.md 需求 1 验收
+// 标准 4 明确写的是"CLI 应该等待唤醒完成后再执行"——这是 CLI 侧的职责，
+// appmirrord 服务端只负责挡住重复启动、不负责挂起 HTTP 响应等对方完成（Codex
+// review 指出，早期实现只字面意义上处理了"挡住重复启动"，命中这条 409 时
+// 直接把错误透传给用户，动词命令直接失败退出，不是"等待"）。预算给到 10 秒，
+// 覆盖 ensureXvnc 就绪等待（默认 5s）+ launchGrace（2s）这条慢路径的现实耗时，
+// 留出余量。定义成 var 而不是 const，是为了单测能调小，不必真等 10s。
+var (
+	launchInFlightMaxWait   = 10 * time.Second
+	launchInFlightPollDelay = 200 * time.Millisecond
+)
+
 // ensureAlive 保证本会话缓存的目标当前在 appmirrord 侧存活。本会话从未 launch
 // 过任何目标时直接报错引导（不凭空发明 exec/args，见 design.md 第 3 节）；
 // 已经 launch 过但 appmirrord 侧不在运行（如被空闲回收）时，用缓存的 exec/args
@@ -29,9 +43,21 @@ func ensureAlive() (*cachedTarget, error) {
 	if cached == nil {
 		return nil, fmt.Errorf("本会话还没有 launch 过任何目标，先调用 computer launch --exec <path> [-- ARG...]")
 	}
-	resp, err := callLaunch(launchRequest{Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height})
-	if err != nil {
-		return nil, fmt.Errorf("唤醒目标失败: %w", err)
+	req := launchRequest{Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height}
+	deadline := time.Now().Add(launchInFlightMaxWait)
+	var resp *launchResponse
+	for {
+		resp, err = callLaunch(req)
+		if err == nil {
+			break
+		}
+		// 只重试"正在处理中"这一种——它是唯一保证会自己收敛（第一个请求跑完
+		// 就会释放 launching 标记）的情况；"已有其他目标在运行"这类真实业务
+		// 冲突不会随时间自愈，重试只是在浪费这份预算，应该立刻如实报错。
+		if !strings.Contains(err.Error(), "正在处理中") || time.Now().After(deadline) {
+			return nil, fmt.Errorf("唤醒目标失败: %w", err)
+		}
+		time.Sleep(launchInFlightPollDelay)
 	}
 	if resp.Display != cached.Display || resp.Width != cached.Width || resp.Height != cached.Height {
 		cached.Display, cached.Width, cached.Height = resp.Display, resp.Width, resp.Height
