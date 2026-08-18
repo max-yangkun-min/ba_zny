@@ -2,7 +2,7 @@ import type { QuickScenario } from "@/agent"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
-import { HomeInput, type HomeAttachment } from "./HomeInput"
+import { HomeInput, type HomeAttachment, type HomeSendExtras } from "./HomeInput"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
@@ -18,6 +18,7 @@ interface HomeContentProps {
     thinkingEnabled: boolean | undefined,
     reasoningLevel: string | undefined,
     onUploadProgress?: (progress: number) => void,
+    extras?: HomeSendExtras,
   ) => Promise<void> | void
 }
 

@@ -256,7 +256,11 @@ export {
 export type {
   FileCompletionMenuProps,
   FileCompletionMenuRef,
+  MentionSuggestionItem,
 } from "./components/chat/FileCompletionMenu"
+export { KbMention, isKbSuggestionItem } from "./components/chat/extensions/kb-mention"
+export type { KbMentionAttrs, KbSuggestionItem } from "./components/chat/extensions/kb-mention"
+export { filterKbSuggestions, toKbSuggestionItems } from "./lib/kb-suggestions"
 export {
   SkillMention,
   skillMentionSuggestionKey,
@@ -265,10 +269,11 @@ export type { SkillSuggestionItem } from "./components/chat/extensions/skill-men
 export { getSkillSuggestions } from "./lib/skill-suggestions"
 export type { SkillMentionAvailability } from "./lib/chat"
 export {
+  collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
 } from "./lib/composer-content"
-export type { EditorJSON } from "./lib/composer-content"
+export type { EditorJSON, KbMentionRef } from "./lib/composer-content"
 export {
   FileMention,
   fileMentionSuggestionKey,
@@ -313,7 +318,7 @@ export type { BizRole, Solution, SolutionAppUiConfig, SolutionAppField, Solution
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"
-export * from "./schemas/studio/knowledge"
+export * from "./schemas/knowledge-base"
 export * from "./schemas/studio/agent"
 export * from "./schemas/studio/scene"
 export * from "./schemas/studio/env"

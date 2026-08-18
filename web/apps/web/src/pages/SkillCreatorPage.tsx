@@ -604,7 +604,18 @@ function SkillCreatorLeftPanel({
         icon: <BookOpen size={14} />,
         label: "知识库",
         colorClass: "text-[hsl(var(--swf-success))]",
-        items: filterItems(sortItems(knowledgeBases.map(toResourceItem))),
+        items: filterItems(
+          sortItems(
+            knowledgeBases.map((kb) =>
+              toResourceItem({
+                id: String(kb.id),
+                name: kb.name,
+                description: kb.description ?? "",
+                tags: [],
+              }),
+            ),
+          ),
+        ),
         apiType: "knowledge",
       },
       {

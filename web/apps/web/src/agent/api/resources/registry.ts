@@ -1,6 +1,6 @@
 import type { AgentResource } from "../../schemas/studio/agent"
 import type { DatabaseResource } from "../../schemas/studio/database"
-import type { KnowledgeResource } from "../../schemas/studio/knowledge"
+import type { KnowledgeBase } from "../../schemas/knowledge-base"
 import type { ToolResource } from "../../schemas/studio/tool"
 import type { BladeClient } from "@blade-hq/agent-client"
 
@@ -9,7 +9,6 @@ export const REGISTRY_PREFIX = "/api-registry"
 const API_TO_FRONTEND_TYPE: Record<string, string> = {
   tool: "tools",
   datasource: "data",
-  knowledgebase: "knowledge",
   agent: "agent",
 }
 
@@ -51,6 +50,13 @@ export type ResourceApi<T extends Record<string, unknown>> = {
   delete(id: string, init?: RequestInit): Promise<void>
 }
 
+type KnowledgeBaseListResponse = { items?: KnowledgeBase[] }
+
+/** 知识库不走 resources 表，只读 blade_hub `/api/kb`；ba 侧没有增删改。 */
+export type KnowledgeBaseApi = {
+  list(init?: RequestInit): Promise<KnowledgeBase[]>
+}
+
 export type SkillOrgOption = {
   id: string
   display_name: string
@@ -66,13 +72,18 @@ export type SkillOrgListResponse = {
 export class RegistryResource {
   readonly databaseApi: ResourceApi<DatabaseResource>
   readonly toolApi: ResourceApi<ToolResource>
-  readonly knowledgeApi: ResourceApi<KnowledgeResource>
+  readonly knowledgeApi: KnowledgeBaseApi
   readonly agentApi: ResourceApi<AgentResource>
 
   constructor(private client: BladeClient) {
     this.databaseApi = this.createResourceApi<DatabaseResource>("datasource")
     this.toolApi = this.createResourceApi<ToolResource>("tool")
-    this.knowledgeApi = this.createResourceApi<KnowledgeResource>("knowledgebase")
+    this.knowledgeApi = {
+      list: (init?: RequestInit) =>
+        this.client
+          .jsonFromInit<KnowledgeBaseListResponse>(`${REGISTRY_PREFIX}/kb`, init)
+          .then((response) => (response.items ?? []).filter((item) => typeof item?.id === "number")),
+    }
     this.agentApi = this.createResourceApi<AgentResource>("agent")
   }
 

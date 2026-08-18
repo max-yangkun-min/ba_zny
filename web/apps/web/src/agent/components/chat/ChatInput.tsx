@@ -53,10 +53,13 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { getSkillSuggestions } from "../../lib/skill-suggestions"
 import {
+  collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
   type EditorJSON,
 } from "../../lib/composer-content"
+import { toKbSuggestionItems } from "../../lib/kb-suggestions"
+import { useKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
   usePreferredModel,
@@ -84,6 +87,7 @@ import {
   FileCompletionMenu,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
+  type MentionSuggestionItem,
   getFileSuggestionItems,
 } from "./FileCompletionMenu"
 import {
@@ -96,9 +100,9 @@ import { SkillStatusBar } from "./SkillStatusBar"
 import type { SkillStatusBarComponentProps } from "./customization"
 import {
   FileMention,
-  type FileSuggestionItem,
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
+import { KbMention, isKbSuggestionItem } from "./extensions/kb-mention"
 import {
   COMMANDS,
   SkillMention,
@@ -124,6 +128,8 @@ export interface ChatSendOptions {
   model?: string | null
   thinkingOverride?: boolean
   reasoningLevel?: string
+  /** 正文里 @ 的知识库 id（按出现顺序去重）。 */
+  kbIds?: number[]
 }
 
 export interface EnsureSessionResult {
@@ -1080,6 +1086,9 @@ export function ChatInput({
   const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
+  // 知识库候选（blade_hub /api/kb）：和首页输入框同一份数据、同一套过滤，进 `@` 菜单单独一组。
+  const { data: knowledgeBases } = useKnowledgeBases()
+  const getKbSuggestionItems = useEffectEvent(() => toKbSuggestionItems(knowledgeBases))
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
@@ -1211,20 +1220,19 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          items: async ({ query }) => getFileSuggestionItems(getSessionId(), query),
+          items: async ({ query }) => [
+            ...getKbSuggestionItems(),
+            ...(await getFileSuggestionItems(getSessionId(), query)),
+          ],
           command: ({ editor: suggestionEditor, props, range }) => {
-            const item = props as unknown as FileSuggestionItem
+            const item = props as unknown as MentionSuggestionItem
             suggestionEditor
               .chain()
               .focus()
               .insertContentAt(range, [
-                {
-                  type: "fileMention",
-                  attrs: {
-                    name: item.name,
-                    path: item.path,
-                  },
-                },
+                isKbSuggestionItem(item)
+                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
+                  : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
                   text: " ",
@@ -1289,6 +1297,7 @@ export function ChatInput({
           },
         },
       }),
+      KbMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -1386,7 +1395,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -1682,6 +1691,7 @@ export function ChatInput({
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
       const skill = findLeadingSkillMention(json)
+      const kbIds = collectKbMentions(json).map((item) => item.kbId)
       const text = skill
         ? transformSlashCommand(skill.skillId, rawText, {
             local: skill.local,
@@ -1823,6 +1833,7 @@ export function ChatInput({
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
+          kbIds: kbIds.length > 0 ? kbIds : undefined,
         })
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")

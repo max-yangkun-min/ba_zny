@@ -1830,6 +1830,8 @@ export class AgentSocket {
         deprecate_entry_ids: string[]
       }
       replay_decision?: "keep_replay" | "continue_replay"
+      /** 用户 @ 的知识库；后端据此预检索并限定本轮 kb_search 的默认范围。 */
+      kbIds?: number[]
     },
   ): Promise<boolean> {
     this._ensureConnected()
@@ -1885,6 +1887,7 @@ export class AgentSocket {
       reasoning_level: extras?.reasoningLevel,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
+      kb_ids: extras?.kbIds && extras.kbIds.length > 0 ? extras.kbIds : undefined,
     }
     try {
       if (this._shouldWaitForJoinBeforeSend(sessionId)) {

@@ -36,6 +36,7 @@ export function HomePage() {
             thinkingEnabled,
             reasoningLevel,
             onUploadProgress,
+            extras,
           ) =>
             createSession({
               text,
@@ -47,6 +48,7 @@ export function HomePage() {
               thinkingEnabled,
               reasoningLevel,
               onUploadProgress,
+              kbIds: extras?.kbIds,
             })
           }
         />

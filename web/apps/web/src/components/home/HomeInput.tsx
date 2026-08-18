@@ -3,6 +3,11 @@ import {
   FileCompletionMenu,
   FileMention,
   FileSizeLimitDialog,
+  KbMention,
+  isKbSuggestionItem,
+  toKbSuggestionItems,
+  useKnowledgeBases,
+  collectKbMentions,
   ModelSelector,
   ReasoningModeSelect,
   PlanningToggle,
@@ -17,7 +22,7 @@ import {
   splitFilesBySize,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
-  type FileSuggestionItem,
+  type MentionSuggestionItem,
   type OversizedFileInfo,
   transformSlashCommand,
   useRuntimeFeaturesStore,
@@ -61,6 +66,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
+import { useSearch } from "wouter"
 
 interface HomeInputProps {
   onSend: (
@@ -73,6 +79,7 @@ interface HomeInputProps {
     thinkingEnabled?: boolean,
     reasoningLevel?: string,
     onUploadProgress?: (progress: number) => void,
+    extras?: HomeSendExtras,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
@@ -160,7 +167,12 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件，/调用技能"
+/** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
+export interface HomeSendExtras {
+  kbIds?: number[]
+}
+
+const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件或知识库，/调用技能"
 const PLANNING_PLACEHOLDER = "规划模式：先描述你的目标，我会先帮你梳理计划再执行"
 
 export function HomeInput({
@@ -203,6 +215,8 @@ export function HomeInput({
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
+  const { data: knowledgeBases, loading: knowledgeBasesLoading } = useKnowledgeBases()
+  const getKbSuggestionItems = useEffectEvent(() => toKbSuggestionItems(knowledgeBases))
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
@@ -282,21 +296,21 @@ export function HomeInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件。
-          items: async ({ query }) => getUserHomeSuggestionItems(query),
+          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
+          // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组。
+          items: async ({ query }) => [
+            ...getKbSuggestionItems(),
+            ...(await getUserHomeSuggestionItems(query)),
+          ],
           command: ({ editor: suggestionEditor, props, range }) => {
-            const item = props as unknown as FileSuggestionItem
+            const item = props as unknown as MentionSuggestionItem
             suggestionEditor
               .chain()
               .focus()
               .insertContentAt(range, [
-                {
-                  type: "fileMention",
-                  attrs: {
-                    name: item.name,
-                    path: item.path,
-                  },
-                },
+                isKbSuggestionItem(item)
+                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
+                  : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
                   text: " ",
@@ -361,6 +375,7 @@ export function HomeInput({
           },
         },
       }),
+      KbMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -458,7 +473,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -517,6 +532,35 @@ export function HomeInput({
       },
     },
   })
+
+  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框
+  // 开门就摆好「@库名」药丸。只在拿到列表、找到这个库时插一次；找不到就算了。
+  const search = useSearch()
+  const kbPrefillDoneRef = useRef(false)
+  useEffect(() => {
+    if (!editor || kbPrefillDoneRef.current) return
+    const rawKbId = new URLSearchParams(search).get("kb")
+    if (!rawKbId) return
+    const kbId = Number(rawKbId)
+    if (!Number.isInteger(kbId) || kbId <= 0) {
+      kbPrefillDoneRef.current = true
+      return
+    }
+    const kb = knowledgeBases.find((item) => item.id === kbId)
+    if (!kb) {
+      if (!knowledgeBasesLoading) kbPrefillDoneRef.current = true
+      return
+    }
+    kbPrefillDoneRef.current = true
+    editor
+      .chain()
+      .insertContentAt(0, [
+        { type: "kbMention", attrs: { kbId: kb.id, name: kb.name } },
+        { type: "text", text: " " },
+      ])
+      .focus("end")
+      .run()
+  }, [editor, knowledgeBases, knowledgeBasesLoading, search])
 
   useEffect(() => {
     placeholderRef.current = isPlanningMode ? PLANNING_PLACEHOLDER : BASE_PLACEHOLDER
@@ -589,6 +633,7 @@ export function HomeInput({
     const json = editorRef.current?.getJSON() as EditorJSON | undefined
     const rawText = json ? serializeEditorContent(json) : draft
     const skill = findLeadingSkillMention(json)
+    const kbIds = collectKbMentions(json).map((item) => item.kbId)
     const text = (
       skill
         ? transformSlashCommand(skill.skillId, rawText, {
@@ -619,6 +664,7 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
+        kbIds.length > 0 ? { kbIds } : undefined,
       )
       if (text) {
         inputHistory.addEntry(text)

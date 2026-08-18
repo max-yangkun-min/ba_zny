@@ -300,7 +300,8 @@ function MainApp() {
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePageRoute} />
       <Route path="/">
-        <Redirect to="/chat" />
+        {/* 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。 */}
+        <Redirect to={`/chat${window.location.search}`} />
       </Route>
       <Route component={NotFoundPage} />
     </Switch>
