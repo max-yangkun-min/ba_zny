@@ -339,6 +339,68 @@ sleep 300
 	}
 }
 
+// TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod 真实存在的坑（Codex
+// review 指出，紧接着上一轮"Xvnc 死了要收掉依赖它的 current"那个修复的漏网
+// 窗口）：那个修复只处理"Xvnc 死的时候 current 已经指向一个目标"这种情况；
+// 宽限期这两秒里，目标应用还没被记成 current（要等宽限期结束才赋值），如果
+// Xvnc 恰好在这个窗口死掉，xvnc.go 的收尸 goroutine 看到 current==nil 会
+// 直接跳过，什么都不做——宽限期结束后 launchTarget 完全不知道 Xvnc 已经死了，
+// 照样把这个目标发布成 current，之后 idempotent 复用永远不会再检查 Xvnc 是否
+// 存活，镜像永久卡在"记成在跑但连不上画面"的坏状态。验证宽限期内 Xvnc 意外
+// 死掉时，launchTarget 会报错、不发布 current、依赖它的目标进程也会被杀掉。
+func TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod(t *testing.T) {
+	root := setupStubEnv(t)
+	launchGrace = 200 * time.Millisecond
+	t.Cleanup(func() { launchGrace = 50 * time.Millisecond })
+
+	app := filepath.Join(root, "app.sh")
+	marker := filepath.Join(root, "app.marker")
+	writeExecutable(t, app, "#!/bin/sh\n"+
+		"while true; do date +%s%N > '"+marker+"'; sleep 0.02; done\n")
+
+	// 宽限期中途（远小于 200ms 的宽限预算）直接杀掉底层 Xvnc 进程本身，模拟
+	// "目标应用还没被记成 current 之前，Xvnc 自己意外死掉"这个窗口。
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		xvncMu.Lock()
+		xc := xvncCmd
+		xvncMu.Unlock()
+		if xc != nil && xc.Process != nil {
+			_ = xc.Process.Kill()
+		}
+	}()
+
+	if _, err := launchTarget(app, nil, 800, 600); err == nil {
+		t.Fatal("Xvnc 在宽限期内意外死掉时，launchTarget 应该报错，不能把目标发布成 current")
+	}
+
+	targetMu.Lock()
+	stillCurrent := current != nil
+	targetMu.Unlock()
+	if stillCurrent {
+		t.Fatal("Xvnc 已经死了，不应该有任何目标被记成 current")
+	}
+
+	// 依赖这块死掉显示器的目标进程本身也应该被一并杀掉，不能留成孤儿——
+	// 标记文件应该在合理时间内停止更新。
+	deadline := time.Now().Add(2 * time.Second)
+	var lastMtime time.Time
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		info, statErr := os.Stat(marker)
+		if statErr == nil {
+			if !info.ModTime().Equal(lastMtime) {
+				lastMtime = info.ModTime()
+				stableSince = time.Now()
+			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("Xvnc 死掉导致 launch 失败后，依赖它的目标进程也应该被杀掉，但标记文件一直在更新")
+}
+
 // TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay 同一个竞态的另一条
 // 路径：shutdownTarget（idleReaper 空闲回收时调用）早期实现先清 current、放锁，
 // 再在锁外杀进程/关显示器——放锁之后到真正关闭之间的窗口里，一个几乎同时

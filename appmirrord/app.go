@@ -331,6 +331,23 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		// 宽限期内没退出，视为启动成功；后续真正退出由下面的 goroutine 收尾清理状态。
 	}
 
+	// 宽限期这两秒里 Xvnc 有可能自己死掉（崩溃、被系统 OOM killer 杀掉）——这时
+	// current 还是 nil（要等下面这几行才会赋值），xvnc.go 那边的收尸 goroutine
+	// 发现 current==nil 会直接跳过、什么都不做（它只处理"已经发布成 current
+	// 之后 Xvnc 才死"这种情况）。如果这里不管，接下来会把这个目标发布成
+	// current，之后同一条 exec/args 的每次调用都会 idempotent 复用它、永远
+	// 不会再检查 Xvnc 是否还活着，镜像永久卡在"记成在跑但连不上画面"的坏状态
+	// （Codex review 指出）。发布之前重新确认一次 Xvnc 还活着；死了的话按跟
+	// 宽限期内直接退出同样的失败语义处理，不单独造一种新状态——只是把窗口从
+	// 两秒缩到这几行代码的执行时间，不是彻底消除竞态：如果 Xvnc 恰好在这次
+	// 检查通过、发布 current 之间的极短间隙死掉，依然可能重现同样的问题，
+	// 但这个窗口已经小到可以忽略。
+	if !xvncAlive() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		teardownTargetIfCurrent(nil)
+		return nil, fmt.Errorf("虚拟显示器在目标应用启动过程中意外退出，请重试")
+	}
+
 	t = &target{exec: resolved, args: args, cmd: cmd, pid: cmd.Process.Pid, width: width, height: height}
 	targetMu.Lock()
 	current = t
