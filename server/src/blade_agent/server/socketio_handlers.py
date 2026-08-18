@@ -26,6 +26,7 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
+from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
@@ -1330,6 +1331,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     on_error=on_error,
                     on_closed=on_closed,
                 ),
+                api_key=AsrSettingsStore(get_user_db()).load().api_key,
             )
         except AsrProviderNotConfigured as exc:
             await sio.emit(

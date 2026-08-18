@@ -11,16 +11,21 @@ from blade_agent.server.asr.volcengine import VolcengineAsrBridge, VolcengineAsr
 
 def resolve_asr_provider() -> str:
     """返回当前启用的 provider 名：volcengine | qwen。未显式配置时回退 volcengine。"""
-    return (os.environ.get("ASR_PROVIDER") or "volcengine").strip().lower() or "volcengine"
+    return (
+        os.environ.get("ASR_PROVIDER") or "volcengine"
+    ).strip().lower() or "volcengine"
 
 
-def is_asr_enabled(provider: str | None = None) -> bool:
+def is_asr_enabled(provider: str | None = None, *, api_key: str | None = None) -> bool:
     """根据选中的 provider 所需变量是否齐全判断 ASR 是否可用。"""
     provider = (provider or resolve_asr_provider()).lower()
     if provider == "qwen":
         return bool(os.environ.get("QWEN_ASR_BASE_URL", "").strip())
     if provider == "volcengine":
-        return bool(os.environ.get("ASR_API_KEY", "").strip())
+        effective_api_key = (
+            os.environ.get("ASR_API_KEY", "") if api_key is None else api_key
+        )
+        return bool(effective_api_key.strip())
     return False
 
 
@@ -31,7 +36,9 @@ class AsrProviderNotConfigured(RuntimeError):
 _SUPPORTED_PROVIDERS = ("volcengine", "qwen")
 
 
-def build_asr_bridge(callbacks: AsrCallbacks) -> AsrBridge:
+def build_asr_bridge(
+    callbacks: AsrCallbacks, *, api_key: str | None = None
+) -> AsrBridge:
     """构建当前 env 选中的 ASR bridge。provider 选择权只属于服务端。"""
     name = resolve_asr_provider()
     if name not in _SUPPORTED_PROVIDERS:
@@ -50,11 +57,13 @@ def build_asr_bridge(callbacks: AsrCallbacks) -> AsrBridge:
         )
         return QwenAsrBridge(config, callbacks)
 
-    api_key = os.environ.get("ASR_API_KEY", "").strip()
-    if not api_key:
+    effective_api_key = (
+        os.environ.get("ASR_API_KEY", "") if api_key is None else api_key
+    ).strip()
+    if not effective_api_key:
         raise AsrProviderNotConfigured("未配置 ASR_API_KEY")
     config = VolcengineAsrConfig(
-        api_key=api_key,
+        api_key=effective_api_key,
         resource_id=os.environ.get("ASR_RESOURCE_ID", "").strip()
         or "volc.seedasr.sauc.duration",
     )

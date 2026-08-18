@@ -1588,7 +1588,7 @@ export function ChatInput({
   })
   const { isRecording, level: voiceLevel } = voice
   const handleMicDisabledClick = () =>
-    toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
+    toast.info("语音输入功能未开启，请联系管理员配置")
 
   // 流式中 / session 切换 时强制停录音，避免回调打到错会话
   const voiceStopRef = useRef(voice.stop)
