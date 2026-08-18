@@ -141,6 +141,31 @@ describe("AppMirrorViewer 连接状态", () => {
     expect(reconnectButton()).not.toBeUndefined()
   })
 
+  it("安全协商失败紧接着触发的 unclean disconnect 不应该再安排重连，也不能覆盖掉具体的安全失败原因", async () => {
+    // 真实的 noVNC 行为（Codex review 指出，已用真实 @novnc/novnc 源码核实）：
+    // securityfailure 派发之后，内部会立刻调用 _fail()，_fail() 又会紧接着
+    // 派发一次 clean=false 的 disconnect——这不是一次独立的意外断线，只是
+    // securityfailure 的必然后续。这里手工按真实顺序连续 emit 两个事件，模拟
+    // 真实 noVNC 会发生的情况（FakeRFB 本身不会自动帮我们串联这两个事件）。
+    await renderViewer()
+    act(() => {
+      latestRFB().emit("securityfailure", { reason: "token 已过期" })
+      latestRFB().emit("disconnect", { clean: false })
+    })
+
+    // 不应该安排任何重连——即使等满最长的退避延迟，也不应该有新实例。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(FakeRFB.instances.length).toBe(1)
+
+    // 具体的安全失败原因应该一直留着，不能被 scheduleReconnect 耗尽时的
+    // 通用文案覆盖掉。
+    expect(text()).toContain("token 已过期")
+    expect(text()).not.toContain("目标应用可能长时间未使用已被自动回收")
+    expect(reconnectButton()).not.toBeUndefined()
+  })
+
   it("连续非正常断开达到上限后停止重试，给出明确错误文案", async () => {
     await renderViewer()
 

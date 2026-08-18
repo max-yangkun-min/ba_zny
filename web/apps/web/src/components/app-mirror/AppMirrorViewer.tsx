@@ -53,6 +53,17 @@ export function AppMirrorViewer({
     let cancelled = false
     let reconnectAttempts = 0
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    // noVNC 内部：安全协商失败时先派发 securityfailure，紧接着在同一次调用里
+    // 触发 _fail()，_fail() 又会派发一次 unclean 的 disconnect（Codex review
+    // 指出、已用真实 @novnc/novnc 源码验证——见 rfb.js _handleSecurityReason
+    // 派发 securityfailure 之后立刻调用 _fail，_fail 设置 clean=false 并派发
+    // disconnect）。这个 disconnect 只是安全失败的必然后续，不是一次新的、
+    // 独立的意外断线，不能再走 scheduleReconnect 那条路——那样会用一次大概率
+    // 还是失败的重试，把 securityfailure 已经给出的具体原因和"手动重连"按钮，
+    // 短暂替换成"正在连接"的转圈；重试失败后走完 8 次指数退避（累计能拖到
+    // 一分多钟），才落到 scheduleReconnect 耗尽时的通用文案，比真正的安全
+    // 协商失败原因更晚出现、也更不准确。
+    let securityFailed = false
 
     function connect() {
       if (cancelled || !containerRef.current) return
@@ -88,6 +99,12 @@ export function AppMirrorViewer({
       rfb.addEventListener("disconnect", (e) => {
         if (cancelled) return
         setState("error")
+        if (securityFailed) {
+          // securityfailure 处理器已经标记终态、给出了具体原因——这次
+          // disconnect 只是它必然的后续，不是一次新的意外断线，不能再触发
+          // 重连（见上面 securityFailed 声明处的注释）。
+          return
+        }
         if (!e.detail.clean) {
           scheduleReconnect()
         } else {
@@ -98,6 +115,7 @@ export function AppMirrorViewer({
       })
       rfb.addEventListener("securityfailure", (e) => {
         if (cancelled) return
+        securityFailed = true
         setState("error")
         markExhausted(e.detail.reason || "安全协商失败")
       })
