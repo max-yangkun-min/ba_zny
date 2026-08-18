@@ -1505,6 +1505,81 @@ async def test_create_container_retries_without_gpu_device_when_docker_rejects_i
     assert "devices" not in second_call
 
 
+@pytest.mark.asyncio
+async def test_create_container_retries_through_both_rejected_optional_settings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """真实存在的复合失败场景（Codex review 指出）：storage_opt（配额，取决于
+    宿主文件系统是不是 overlay2-over-xfs）和 devices（GPU 直通，取决于设备
+    命名空间可见性）由完全独立的宿主机特征决定，同一次部署里两个都被拒绝并不
+    矛盾。如果只做一次性重试（剥掉第一个报错命中的可选项就重试，重试再失败
+    直接报错），第二次失败暴露出的是另一个本来也会被拒绝的可选项，即使把
+    两者都去掉本可以成功，也会被当成"重试失败"直接报错。验证 containers.run
+    连续两次失败（先因为 storage_opt，再因为 devices）时，会依次剥离两者，
+    最终第三次调用成功。"""
+    import docker
+
+    user_workspace = tmp_path / "workspace" / "session-double-reject" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-double-reject",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+    # 绕开真实的 Docker info 探测，强制两个可选增强都会被带上。
+    monkeypatch.setattr(provider, "_storage_quota_supported", lambda info: True)
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    call_count = 0
+
+    def _run_rejecting_storage_opt_then_devices(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        fake_client.containers.run_calls.append(kwargs)
+        if call_count == 1:
+            assert "storage_opt" in kwargs
+            raise docker.errors.APIError(
+                "invalid storage-opt: size options are supported only on overlay2/xfs"
+            )
+        if call_count == 2:
+            assert "storage_opt" not in kwargs
+            assert "devices" in kwargs
+            raise docker.errors.APIError(
+                'error gathering device information while adding custom '
+                'device "/dev/dri/renderD128": no such file or directory'
+            )
+        container = _FakeContainer()
+        fake_client.containers.created.append(container)
+        return container
+
+    monkeypatch.setattr(
+        fake_client.containers, "run", _run_rejecting_storage_opt_then_devices
+    )
+
+    container = await provider._create_container("default")
+
+    assert container is not None
+    assert call_count == 3
+    first_call, second_call, third_call = fake_client.containers.run_calls
+    assert "storage_opt" in first_call
+    assert "storage_opt" not in second_call and "devices" in second_call
+    assert "storage_opt" not in third_call and "devices" not in third_call
+
+
 def test_detect_dri_render_node_returns_none_without_dri_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
