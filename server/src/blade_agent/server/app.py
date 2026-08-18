@@ -66,6 +66,7 @@ from .routes import (
     admin_web_access,
     admin_sentry,
     app_analytics,
+    authoring_validation,
     api_keys,
     blade_os_deploy,
     config,
@@ -869,6 +870,7 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(sessions_files.router)
     app.include_router(app_cli.router)
+    app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
     app.include_router(session_extra_info.router)

@@ -1,18 +1,22 @@
 # 技术设计文档
 
-> **实现修订（落地后，以本节为准）**：本文初稿假设 blade-agent 要自带校验并提供
-> `blade solution validate`、再用一个 bespoke 端点读沙盒+打包+转发。落地核实后两点都简化了：
+> **实现修订（2026-08-18，以本节为准）**：发布与编写期校验是两条独立边界：
 >
-> 1. **校验完全归 registry**：`skill_registry` 上传接口 `POST /api/solutions/{org}/{name}`
->    已内置权威校验（`validate_solution_files`，失败 400 整批返回中文问题清单），无独立 dry-run
->    端点。blade-agent 不重复实现校验，删除 `blade solution validate` 与 host `validate_solution`。
-> 2. **不写 bespoke 端点，CLI 自己打包 + 走通用 registry 透传**：CLI 就在沙盒里、文件在手边，
+> 1. **编写期校验由当前 Blade Agent Server 完成**：`blade skill validate [path]` 与
+>    `blade solution validate [path]` 只发送 session ID 和 workspace-relative path；Server
+>    在 session ownership 与路径边界内直接读取工作区，分别复用 Skill 发布/MCP 解析和
+>    Solution 严格加载器。默认目录是 `skill_data/` 与 `solution_name/`，不打 zip、不上传文件、
+>    不模拟发布限制。
+> 2. **发布时 registry 仍做最终包校验**：`skill_registry` 上传接口
+>    `POST /api/solutions/{org}/{name}` 继续运行 `validate_solution_files`；编写期通过不代表
+>    跳过发布边界。
+> 3. **Solution 发布不写 bespoke 端点，CLI 自己打包 + 走通用 registry 透传**：CLI 在沙盒里，
 >    由它打 zip；blade-agent 已有通用透传 `routes/registry.py`（`blade skill orgs`/`blade resource`
 >    都走它，带用户 registry token 转发）。本功能复用同一模式：新增一条 `POST
 >    /api/registry/solutions/{org}/{name}` 透传，CLI 把 zip multipart 上去即可。**不再有**
 >    `routes/solution_publish.py` 与 `host/solutions/publish_sync.py`。
 >
-> 下文凡涉及「本地校验 / validate 命令 / bespoke solution-publish 端点 / host 打包模块」以本修订为准。
+> 下文凡涉及旧的 validate 数据流、bespoke solution-publish 端点或 host 打包模块，均以本修订为准。
 
 ## 1. 架构概览
 

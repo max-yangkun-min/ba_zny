@@ -64,9 +64,9 @@ flowchart TD
    - 写完后按「验证清单」过一遍，少任何一条都不要提交。
 
 6. **验证产物**
-   - 写入 `solution_name/solution.yaml` 时，系统会自动校验格式。
-   - 如果写入被拒绝，先根据错误提示修正内容。
-   - 最后向用户说明 Solution 的使用场景、核心功能和剩余待确认点。
+   - 文件写完后必须运行 `blade solution validate`，由 Blade Agent Server 严格加载当前 `solution_name/`。
+   - 如果命令失败，按错误提示修正并重跑，直到明确显示“校验通过”。写入成功或 YAML 能解析不代表完整 Solution 合法。
+   - 最后向用户说明校验结果、Solution 的使用场景、核心功能和剩余待确认点。
 
 ## 角色如何声明可用技能
 
