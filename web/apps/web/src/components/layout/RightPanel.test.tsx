@@ -366,21 +366,44 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
 
 describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
   it("已经查到 running:true 时停止轮询", () => {
-    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, true)).toBe(false)
-    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, false)).toBe(false)
+    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, true, 0)).toBe(false)
+    expect(appMirrorRunningPollInterval({ data: true, dataUpdateCount: 1 }, false, 0)).toBe(false)
   })
 
   it("agent 还在流式输出时持续轮询，不管已经查了多少次", () => {
-    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 999 }, true)).toBe(3000)
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 999 }, true, 0)).toBe(
+      3000,
+    )
   })
 
   it("流式结束后宽限几次再停，不是立刻停手", () => {
-    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 0 }, false)).toBe(3000)
-    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 4 }, false)).toBe(3000)
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 0 }, false, 0)).toBe(3000)
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 4 }, false, 0)).toBe(3000)
   })
 
-  it("流式已结束且宽限次数用完后停止轮询，不无限占资源", () => {
-    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 5 }, false)).toBe(false)
-    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 20 }, false)).toBe(false)
+  it("流式已结束且宽限次数（相对基线）用完后停止轮询，不无限占资源", () => {
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 5 }, false, 0)).toBe(
+      false,
+    )
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 20 }, false, 0)).toBe(
+      false,
+    )
+  })
+
+  it("跑得比较久的 streaming 结束后，宽限次数从结束那一刻的基线重新起算", () => {
+    // 复现 Codex 指出的 bug：一轮 streaming 期间已经轮询了 20 次
+    // （dataUpdateCount=20 远超宽限阈值 5），如果宽限还是从 0 起算，
+    // streaming 一结束就会立刻判定"宽限早用完"直接停轮询，追不上随后
+    // 才真正完成的 launch。宽限基线设成 20（streaming 结束那一刻的
+    // dataUpdateCount）之后，往后数 5 次才停，而不是立刻停。
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 20 }, false, 20)).toBe(
+      3000,
+    )
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 24 }, false, 20)).toBe(
+      3000,
+    )
+    expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 25 }, false, 20)).toBe(
+      false,
+    )
   })
 })

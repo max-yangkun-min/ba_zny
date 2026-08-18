@@ -41,7 +41,7 @@ import {
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
@@ -67,13 +67,24 @@ const APP_MIRROR_RUNNING_POLL_GRACE_TICKS = 5
 export function appMirrorRunningPollInterval(
   state: { data?: boolean; dataUpdateCount: number },
   isStreaming: boolean,
+  graceBaseline: number,
 ): number | false {
   if (state.data === true) return false // 已经确认在跑，不需要再查
   // agent 还在流式输出时紧跟着查（它随时可能触发 launch）；流式一结束再宽限
   // 几次（覆盖"消息刚说完，appmirrord 状态还没来得及同步"的短窗口），之后
   // 停手——不用为一个已经说完话、且从没显示过要用这个能力的静态会话无限占用
   // 资源轮询。
-  return isStreaming || state.dataUpdateCount < APP_MIRROR_RUNNING_POLL_GRACE_TICKS
+  //
+  // 宽限次数必须从 graceBaseline（streaming 结束那一刻的 dataUpdateCount）往
+  // 后数，不能直接用 dataUpdateCount 本身——dataUpdateCount 是这个 query 整个
+  // 生命周期的累计值，一轮跑得比较久的 streaming（agent 好几步之后才触发
+  // launch）光是流式期间就已经轮询超过宽限次数，streaming 一结束宽限当场
+  // "已经用完"，直接停轮询；这时如果 launch 恰好在这条 turn 快结束时才真正
+  // 成功，探测器永远追不上，标签页要等用户手动刷新页面才会出现（Codex review
+  // 指出，历史加载会立刻查到 running:true，跟实时视图不一致，违反"流式与
+  // 历史必须产生相同结果"这条约束）。
+  const ticksSinceStreamingEnded = state.dataUpdateCount - graceBaseline
+  return isStreaming || ticksSinceStreamingEnded < APP_MIRROR_RUNNING_POLL_GRACE_TICKS
     ? APP_MIRROR_RUNNING_POLL_MS
     : false
 }
@@ -506,9 +517,17 @@ export function RightPanel({
     staleTime: 60_000,
   })
 
+  // streaming 结束那一刻的 dataUpdateCount 快照，宽限次数从这里往后数（见
+  // appMirrorRunningPollInterval 顶部注释）；用 ref 而不是 state，因为它只是
+  // 给 refetchInterval 回调读的内部记账值，变化不需要触发重新渲染。
+  const appMirrorRunningGraceBaselineRef = useRef(0)
   const appMirrorRunningRefetchInterval = useCallback(
     (query: { state: { data?: boolean; dataUpdateCount: number } }): number | false =>
-      appMirrorRunningPollInterval(query.state, isStreaming),
+      appMirrorRunningPollInterval(
+        query.state,
+        isStreaming,
+        appMirrorRunningGraceBaselineRef.current,
+      ),
     [isStreaming],
   )
 
@@ -524,8 +543,13 @@ export function RightPanel({
   // 默认不会自己重新拉取，只查一次会让这次探测永远停在过时的结果上（真实复现
   // 过：agent 跑了 15 步才启动 Warlock，首次探测早就查完了，标签一直没出现）。
   // 轮询策略见 appMirrorRunningPollInterval。
+  const appMirrorRunningQueryKey = useMemo(
+    () => ["app-mirror-running", activeSessionId] as const,
+    [activeSessionId],
+  )
+  const queryClient = useQueryClient()
   const { data: appMirrorRunning = false, refetch: refetchAppMirrorRunning } = useQuery({
-    queryKey: ["app-mirror-running", activeSessionId],
+    queryKey: appMirrorRunningQueryKey,
     queryFn: async () => {
       try {
         const resp = await apiFetch<{ data?: { running?: boolean } }>(
@@ -551,13 +575,24 @@ export function RightPanel({
   // 是整个 query 生命周期的累计值，不会因为 isStreaming 变化而重置。这里显式
   // 监听 isStreaming 由 false 翻到 true 的边沿，主动 refetch 一次唤醒它；唤醒
   // 之后 refetchInterval 会因为 isStreaming=true 继续正常轮询下去。
+  //
+  // 反过来，isStreaming 由 true 翻到 false 这个边沿同样要处理：一轮跑得比较
+  // 久的 streaming（agent 好几步之后才触发 launch）本身在流式期间就已经轮询
+  // 超过宽限次数，streaming 一结束、宽限计数照旧从 0 起会立刻判定"早就用完"
+  // 直接停轮询——所以这里把宽限基线重置为这一刻的 dataUpdateCount，宽限次数
+  // 改成从这个新基线往后数；同时主动 refetch 一次，缩小"launch 恰好在这条
+  // turn 快结束时才真正成功"这种情况下的追赶窗口。
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (isStreaming && !wasStreamingRef.current) {
       refetchAppMirrorRunning()
+    } else if (!isStreaming && wasStreamingRef.current) {
+      appMirrorRunningGraceBaselineRef.current =
+        queryClient.getQueryState(appMirrorRunningQueryKey)?.dataUpdateCount ?? 0
+      refetchAppMirrorRunning()
     }
     wasStreamingRef.current = isStreaming
-  }, [isStreaming, refetchAppMirrorRunning])
+  }, [isStreaming, refetchAppMirrorRunning, queryClient, appMirrorRunningQueryKey])
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
