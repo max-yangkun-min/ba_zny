@@ -281,6 +281,64 @@ func TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
 	}
 }
 
+// TestLaunchTargetResetsDisplayWhenReplacingDeadTargetWithDifferentSize 真实
+// 存在的竞态（Codex review 指出）：旧目标自然退出后，它的收尾 goroutine 要等
+// <-done 触发再抢 targetMu 去关 Xvnc；如果一次新的 launchTarget 请求刚好抢在
+// 它前面拿到锁，会看到 current 已经不在跑，直接往下走——不主动关掉旧显示器的
+// 话，下面 ensureXvnc 的"存活就跳过"逻辑会复用那块还没来得及关、仍然是旧
+// 分辨率的 Xvnc。如果新请求带了不同的 width/height，新目标记录的分辨率和
+// 实际显示器的分辨率就会对不上。不依赖真实定时器去撞这条竞态窗口（不可靠、
+// 容易 flaky），直接摆出竞态会产生的那个中间状态——current 指向一个已确认
+// 死掉的进程，Xvnc 仍按旧分辨率活着——验证 launchTarget 处理这个状态时会
+// 主动重置显示器，让新分辨率真正生效。
+func TestLaunchTargetResetsDisplayWhenReplacingDeadTargetWithDifferentSize(t *testing.T) {
+	root := setupStubEnv(t)
+
+	log := filepath.Join(root, "xvnc-args.log")
+	stub := filepath.Join(root, "stub-xvnc-record-args.sh")
+	writeExecutable(t, stub, `#!/bin/sh
+echo "$@" >> "`+log+`"
+mkdir -p "$STUB_X11_DIR"
+touch "$STUB_X11_DIR/X${1#:}"
+sleep 300
+`)
+	xvncBin = stub
+
+	if err := ensureXvnc(800, 600); err != nil {
+		t.Fatalf("拉起旧显示器失败: %v", err)
+	}
+	deadCmd := exec.Command("true")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatalf("跑 true 失败: %v", err)
+	}
+	targetMu.Lock()
+	current = &target{exec: "/dead", cmd: deadCmd, pid: deadCmd.Process.Pid, width: 800, height: 600}
+	targetMu.Unlock()
+
+	newApp := filepath.Join(root, "new.sh")
+	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
+
+	tg, err := launchTarget(newApp, nil, 1920, 1080)
+	if err != nil {
+		t.Fatalf("旧目标已死，新 launch 应该成功: %v", err)
+	}
+	if tg.width != 1920 || tg.height != 1080 {
+		t.Fatalf("新目标应该记录这次请求的分辨率，got %dx%d", tg.width, tg.height)
+	}
+
+	content, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("Xvnc 应该被重新拉起一次（旧 800x600 + 新 1920x1080 各一条启动记录），实际记录了 %d 条：%q", len(lines), content)
+	}
+	if !strings.Contains(lines[1], "1920x1080") {
+		t.Fatalf("重新拉起的 Xvnc 命令行应该带这次请求的分辨率 1920x1080，实际：%q", lines[1])
+	}
+}
+
 // TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay 同一个竞态的另一条
 // 路径：shutdownTarget（idleReaper 空闲回收时调用）早期实现先清 current、放锁，
 // 再在锁外杀进程/关显示器——放锁之后到真正关闭之间的窗口里，一个几乎同时

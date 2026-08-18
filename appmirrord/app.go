@@ -183,6 +183,21 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 	}
 	// 旧记录（若有）已确认不在运行，清空后继续走全新启动；launching 占位到
 	// 下面 defer 或成功路径清掉为止。
+	//
+	// 真实存在的竞态（Codex review 指出）：旧目标是自然退出的（不是通过
+	// shutdownTarget 主动杀），它的收尾 goroutine 要等 <-done 触发之后才会去
+	// 抢 targetMu 调用 teardownTargetIfCurrent 关掉 Xvnc——这次 launchTarget
+	// 拿到 targetMu 可能刚好抢在它前面，看到 current 已经不在跑就直接往下走。
+	// 如果不在这里主动关掉旧显示器，下面 ensureXvnc 的"存活就跳过"逻辑会看到
+	// 那块还没来得及关的旧 Xvnc 仍然活着，直接复用——新请求如果带了不同的
+	// width/height，新目标记录的分辨率和实际显示器的分辨率就对不上，坐标校验/
+	// 截图/镜像画面三者互相矛盾。这里主动关一次，保证接下来的 ensureXvnc 一定
+	// 会用这次请求的宽高重新拉起；即使旧目标本来就是通过 shutdownTarget 关掉的
+	// （显示器已经不在了），再关一次也是幂等空操作。
+	if current != nil {
+		shutdownWebsockify()
+		shutdownXvnc()
+	}
 	current = nil
 	launching = true
 	targetMu.Unlock()
