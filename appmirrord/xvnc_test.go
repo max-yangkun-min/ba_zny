@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -399,5 +400,52 @@ func TestFitWindowGivesUpWhenNoWindowEverAppears(t *testing.T) {
 	case <-done:
 	case <-time.After(fitWindowMaxAttempts*fitWindowRetryDelay + 5*time.Second):
 		t.Fatal("fitWindow 应该在重试耗尽后返回，而不是卡住")
+	}
+}
+
+// TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped 真实存在的坑
+// （Codex review 指出）：Process.Kill() 只是发送 SIGKILL，不等进程真正退出；
+// 一个已经收到 SIGKILL 但还没被 wait() 收割的进程是僵尸态，此时
+// syscall.Kill(pid, 0)（processAlive 的判据）依然会成功——如果紧跟着立刻在
+// 同一个 display 号上拉起替代实例，新进程可能撞见旧进程还没让出的 RFB 端口/
+// X11 socket/锁文件直接启动失败。这里不依赖真实内核调度的时序（不可控、
+// 容易 flaky），而是自己控制"收割"这一步发生的时机：故意延迟调用
+// cmd.Wait()，模拟"SIGKILL 已经发出，但这个 PID 还没真正从进程表消失"这个
+// 真实存在的窗口，验证 killXvncProcessAndWaitForExit 会等到收割真的发生
+// 之后才返回，而不是发完信号就不管了。
+func TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped(t *testing.T) {
+	origMaxAttempts := xvncShutdownWaitMaxAttempts
+	origPollDelay := xvncShutdownWaitPollDelay
+	xvncShutdownWaitMaxAttempts = 20
+	xvncShutdownWaitPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		xvncShutdownWaitMaxAttempts = origMaxAttempts
+		xvncShutdownWaitPollDelay = origPollDelay
+	})
+
+	cmd := exec.Command("sleep", "300")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动测试进程失败: %v", err)
+	}
+	pid := cmd.Process.Pid
+
+	reapDelay := 150 * time.Millisecond
+	go func() {
+		time.Sleep(reapDelay)
+		_ = cmd.Wait() // 故意延后收割，模拟真实存在的"僵尸态"窗口
+	}()
+
+	start := time.Now()
+	killXvncProcessAndWaitForExit(cmd)
+	elapsed := time.Since(start)
+
+	if processAlive(pid) {
+		t.Fatal("killXvncProcessAndWaitForExit 返回之后，旧进程不应该还能被判定为存活")
+	}
+	if elapsed < reapDelay {
+		t.Fatalf(
+			"killXvncProcessAndWaitForExit 应该真正等到进程被收割再返回，实际只等了 %v（预期至少 %v）",
+			elapsed, reapDelay,
+		)
 	}
 }

@@ -28,6 +28,11 @@ var (
 	// 模拟启动卡住）时调小，不必真等 5s，见 xvnc_test.go。
 	xvncReadyMaxAttempts = 50
 	xvncReadyPollDelay   = 100 * time.Millisecond
+
+	// 杀掉旧 Xvnc 进程之后，等它真正从进程表消失的预算：默认 10×100ms=1s，
+	// 测试用桩进程验证时调小。见 killXvncProcessAndWaitForExit 头注释。
+	xvncShutdownWaitMaxAttempts = 10
+	xvncShutdownWaitPollDelay   = 100 * time.Millisecond
 )
 
 // x11SocketPath 是虚拟显示器就绪的判据：X11 unix socket 文件出现。
@@ -153,20 +158,42 @@ func ensureXvnc(width, height int) error {
 	// （含上面这段等待），这里已经持有锁，再 Lock 一次会自锁死——这是最初实现
 	// 这段修复时真实踩过的坑，写下来提醒后面别重蹈覆辙。
 	if xvncCmd == cmd {
-		_ = cmd.Process.Kill()
 		xvncCmd = nil
+		killXvncProcessAndWaitForExit(cmd)
 	}
 	return fmt.Errorf("虚拟显示器 %s 启动后 socket 未就绪", display)
 }
 
 func shutdownXvnc() {
 	xvncMu.Lock()
-	defer xvncMu.Unlock()
 	if xvncCmd == nil || xvncCmd.Process == nil {
+		xvncMu.Unlock()
 		return
 	}
-	_ = xvncCmd.Process.Kill()
+	cmd := xvncCmd
 	xvncCmd = nil
+	xvncMu.Unlock() // 先放锁再等旧进程真正退出，不用为这最多 1 秒的等待占着锁
+	killXvncProcessAndWaitForExit(cmd)
+}
+
+// killXvncProcessAndWaitForExit 杀掉 cmd 代表的 Xvnc 进程，并尽量等它真正从
+// 进程表消失再返回。Process.Kill() 只是发送 SIGKILL，不等进程真正退出——
+// SIGKILL 投递和内核真正回收该进程（含它占用的 RFB 监听端口、X11 unix
+// socket、`/tmp/.X<display>-lock` 锁文件）之间有一段短暂窗口。如果紧跟着
+// ensureXvnc 立刻在同一个 display 号上拉起替代实例，新进程可能撞见旧进程
+// 还没让出的这些资源直接启动失败，让一次原本正常的 launch 白白报错（Codex
+// review 指出）。轮询等旧进程真的消失，预算给到 1 秒，足够覆盖正常的内核
+// 回收延迟；等不到也不无限阻塞——后续调用方该失败还是会失败，只是把这个
+// 窗口尽量缩小，不是彻底消除。
+func killXvncProcessAndWaitForExit(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Kill()
+	for i := 0; i < xvncShutdownWaitMaxAttempts && processAlive(pid); i++ {
+		time.Sleep(xvncShutdownWaitPollDelay)
+	}
 }
 
 // fitWindow 把目标应用的主窗口撑满虚拟屏幕（轻量窗口管理，不是完整窗口管理器）。
