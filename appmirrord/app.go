@@ -16,6 +16,54 @@ import (
 	"time"
 )
 
+// stderrCaptureLimit 是启动阶段 stderr 诊断信息保留的字节上限。目标应用一旦
+// 扛过宽限期就判定为启动成功、可能要跑一整个会话那么久——os/exec 会把它写到
+// stderr 的所有内容持续拷贝进这个 buffer，直到进程退出才停，如果不设上限，
+// 一个长期运行、stderr 比较啰嗦的 GUI 应用会让这个 buffer 随会话时长无限增长，
+// 把 appmirrord 自己的内存占用拖爆，触发沙盒容器的内存限制/OOM，把镜像的
+// 应用和 appmirrord 自己一起带走（Codex review 指出）。这段 stderr 只在宽限期
+// 内退出（判定为启动失败）时才用来拼诊断信息，宽限期后完全不再读它，早丢晚丢
+// 没区别，干脆从写入这一步就设上限。
+const stderrCaptureLimit = 2000
+
+// boundedWriter 只保留写入的前 limit 字节，之后的写入直接丢弃（但仍返回写入
+// 成功，不能让调用方——这里是 os/exec 内部拷贝 stderr 管道的 goroutine——把
+// "丢弃"误判成"写入失败"进而中断拷贝，那样会导致管道另一端（目标进程的
+// stderr fd）写满阻塞，反过来卡住目标应用本身）。写入方是 os/exec 内部
+// goroutine，读取方（String/Len）可能在目标进程还没退出时就被调用（比如
+// 诊断/调试路径），两者并发，必须加锁——不能只依赖"launchTarget 目前只在
+// cmd.Wait() 返回之后才读"这个当前调用方式当隐含的同步保证，那样任何新增的
+// 读取路径都会静默踩中数据竞争。
+type boundedWriter struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if remaining := w.limit - w.buf.Len(); remaining > 0 {
+		if remaining > len(p) {
+			remaining = len(p)
+		}
+		w.buf.Write(p[:remaining])
+	}
+	return len(p), nil
+}
+
+func (w *boundedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *boundedWriter) Len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Len()
+}
+
 const (
 	// 用户实际上不会自己传 --width/--height（这两个参数只有 agent 会用，而 agent
 	// 默认不会主动指定分辨率），所以这个默认值就是绝大多数会话实际用到的分辨率，
@@ -219,11 +267,11 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		return nil, err
 	}
 
-	var stderr bytes.Buffer
+	stderr := &boundedWriter{limit: stderrCaptureLimit}
 	cmd := exec.Command(resolved, args...)
 	cmd.Env = append(os.Environ(), "DISPLAY="+display)
 	cmd.Stdout = nil
-	cmd.Stderr = &stderr
+	cmd.Stderr = stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		// 真实复现过的资源泄漏：目标应用拉不起来时，ensureXvnc 已经成功拉起的
@@ -240,8 +288,8 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 	select {
 	case err := <-done:
 		msg := stderr.String()
-		if len(msg) > 2000 {
-			msg = msg[:2000] + "...(截断)"
+		if stderr.Len() >= stderrCaptureLimit {
+			msg += "...(截断)"
 		}
 		// 真实复现过的另一半：不少桌面启动器（launcher）自己会先 fork 出真正的
 		// GUI 子进程再退出，Setpgid 建的进程组不会因为这个直接子进程退出就

@@ -403,6 +403,90 @@ func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	if !strings.Contains(err.Error(), "随即退出") {
 		t.Fatalf("错误信息应该说明是启动后随即退出: %v", err)
 	}
+	if !strings.Contains(err.Error(), "boom-stderr") {
+		t.Fatalf("宽限期内失败的诊断信息应该带上目标应用写到 stderr 的内容: %v", err)
+	}
+}
+
+// TestBoundedWriterCapsRetainedBytes boundedWriter 单独测：无论调用方（这里是
+// os/exec 内部拷贝 stderr 管道的 goroutine）写多少次、每次写多少字节，实际
+// 保留的字节数都不能超过 limit；同时每次 Write 都要如实返回写入长度（不能让
+// 调用方把"内容被丢弃"误判成"写入失败"，那样会让 io.Copy 提前中断，反过来
+// 卡住目标进程自己的 stderr 管道写端）。
+func TestBoundedWriterCapsRetainedBytes(t *testing.T) {
+	w := &boundedWriter{limit: 10}
+
+	n, err := w.Write([]byte("0123456789ABCDEF")) // 16 字节，超过 limit
+	if err != nil {
+		t.Fatalf("Write 不应该返回错误: %v", err)
+	}
+	if n != 16 {
+		t.Fatalf("Write 应该如实返回写入长度 16（即使超过 limit 被截断），实际返回 %d", n)
+	}
+	if w.Len() != 10 {
+		t.Fatalf("实际保留字节数应该被 limit 卡在 10，实际 %d", w.Len())
+	}
+	if w.String() != "0123456789" {
+		t.Fatalf("保留的应该是前 10 字节，实际 %q", w.String())
+	}
+
+	// 再写一大段，已经到达 limit 之后的写入应该被完全丢弃、buf 内容不再增长。
+	n, err = w.Write([]byte(strings.Repeat("X", 1000)))
+	if err != nil {
+		t.Fatalf("Write 不应该返回错误: %v", err)
+	}
+	if n != 1000 {
+		t.Fatalf("Write 应该如实返回写入长度 1000，实际返回 %d", n)
+	}
+	if w.Len() != 10 {
+		t.Fatalf("已经到达 limit 之后再写，保留字节数不应该继续增长，实际 %d", w.Len())
+	}
+}
+
+// TestLaunchTargetBoundsStderrForLongRunningVerboseTarget 真实存在的坑（Codex
+// review 指出）：目标应用一旦扛过宽限期就判定为启动成功，可能要跑一整个会话
+// 那么久——早期实现用裸的 bytes.Buffer 接 stderr，os/exec 会把它写到 stderr
+// 的所有内容持续拷贝进这个 buffer，直到进程退出才停。如果目标应用长期运行、
+// stderr 比较啰嗦，这个 buffer 会随会话时长无限增长，把 appmirrord 自己的
+// 内存占用拖爆，触发沙盒容器的内存限制/OOM，把镜像的应用和 appmirrord 自己
+// 一起带走。验证一个扛过宽限期、之后持续往 stderr 写数据的目标，它的 stderr
+// buffer 最终稳定在 stderrCaptureLimit 以内，不会随时间继续增长。
+func TestLaunchTargetBoundsStderrForLongRunningVerboseTarget(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "verbose.sh")
+	// 先扛过宽限期（50ms），之后持续往 stderr 写，模拟一个长期运行、日志比较
+	// 啰嗦的 GUI 应用；总输出量（500 轮 × 100 字节 ≈ 50KB）远超 stderrCaptureLimit
+	// （2000 字节）。
+	writeExecutable(t, app, "#!/bin/sh\n"+
+		"sleep 0.2\n"+
+		"i=0\n"+
+		"while [ $i -lt 500 ]; do\n"+
+		"  echo \"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123\" >&2\n"+
+		"  i=$((i+1))\n"+
+		"done\n"+
+		"sleep 300\n")
+
+	tg, err := launchTarget(app, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("launchTarget 应该成功: %v", err)
+	}
+
+	stderr, ok := tg.cmd.Stderr.(*boundedWriter)
+	if !ok {
+		t.Fatalf("cmd.Stderr 应该是 *boundedWriter，实际类型 %T", tg.cmd.Stderr)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && stderr.Len() < stderrCaptureLimit {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if stderr.Len() > stderrCaptureLimit {
+		t.Fatalf(
+			"目标应用写了约 50KB 到 stderr，保留的字节数应该被卡在 stderrCaptureLimit(%d) 以内，实际 %d",
+			stderrCaptureLimit, stderr.Len(),
+		)
+	}
 }
 
 // TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart 真实复现过的资源泄漏：
