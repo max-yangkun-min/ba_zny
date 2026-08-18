@@ -314,6 +314,18 @@ func cmdWait(args []string) int {
 		secs = maxWaitSeconds
 		fmt.Fprintf(os.Stderr, "computer: wait 超过上限，已钳到 %d 秒\n", maxWaitSeconds)
 	}
+	// wait 被文档列为"交互动词"之一，参与首次调用自动唤醒（见 main.go 帮助
+	// 文本）——常见用法是 `computer launch ... && computer wait 3 && computer
+	// screenshot`，用这几秒等目标应用完成渲染/初始化再截图。早期实现这里
+	// 只是单纯睡，完全不理会 appmirrord：如果目标已经被空闲回收，这几秒全部
+	// 浪费在"什么都没在跑"的空等上，等睡完之后下一条动词命令（比如
+	// screenshot）才会触发自动唤醒——本该用来让应用稳定下来的延迟，应用根本
+	// 没机会真正利用（Codex review 指出）。先唤醒再等，跟其它交互动词保持
+	// 一致的行为。
+	if _, err := ensureAlive(); err != nil {
+		die(err.Error())
+		return 1
+	}
 	time.Sleep(time.Duration(secs * float64(time.Second)))
 	return 0
 }

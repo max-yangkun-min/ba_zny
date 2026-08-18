@@ -127,3 +127,41 @@ func TestEnsureAliveGivesUpAfterMaxWaitOnPersistentInFlight(t *testing.T) {
 		t.Fatal("第一个 launch 一直没跑完时，超过重试预算之后应该报错，不能无限等下去")
 	}
 }
+
+// TestCmdWaitWakesCachedTargetBeforeSleeping 真实存在的坑（Codex review 指出）：
+// wait 被文档列为"交互动词"之一，参与首次调用自动唤醒——常见用法是
+// `computer launch ... && computer wait 3 && computer screenshot`，用这几秒
+// 等目标应用完成渲染/初始化再截图。早期实现 wait 只是单纯睡，完全不理会
+// appmirrord：如果目标已经被空闲回收，这几秒全部浪费在"什么都没在跑"的空等
+// 上，等睡完之后下一条动词命令才会触发自动唤醒，本该用来让应用稳定下来的
+// 延迟被浪费了。验证 wait 会先唤醒缓存的目标（调用一次 /internal/launch）
+// 再睡。
+func TestCmdWaitWakesCachedTargetBeforeSleeping(t *testing.T) {
+	seedCacheForEnsureAlive(t)
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&callCount, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 800, Height: 600},
+		})
+	})
+
+	if code := cmdWait([]string{"0"}); code != 0 {
+		t.Fatalf("wait 应该成功，got exit code %d", code)
+	}
+	if got := atomic.LoadInt32(&callCount); got != 1 {
+		t.Fatalf("wait 应该先唤醒缓存的目标（调用一次 /internal/launch），实际调用了 %d 次", got)
+	}
+}
+
+// TestCmdWaitFailsWithoutPriorLaunch wait 跟其它交互动词保持一致：本会话从
+// 未 launch 过任何目标时应该报错引导，不能静默跳过唤醒直接睡。
+func TestCmdWaitFailsWithoutPriorLaunch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BLADE_COMPUTER_CACHE", filepath.Join(dir, "cache.json"))
+
+	if code := cmdWait([]string{"0"}); code == 0 {
+		t.Fatal("本会话从未 launch 过任何目标时，wait 应该跟其它交互动词一样报错，不能静默通过")
+	}
+}
