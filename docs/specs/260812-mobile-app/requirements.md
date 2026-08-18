@@ -2,7 +2,7 @@
 
 ## 简介
 
-给 Blade Agent 做一个最小可用的手机客户端，覆盖 Android 和 iOS，供内部开发团队（10 人以内）内测使用。默认连 alpha 线 `a.bladeai.com.cn:8020`，可在壳内切换到 beta 或任意地址（当前为明文 HTTP，计划两周后切 HTTPS）。
+给 Blade Agent 做一个最小可用的手机客户端，覆盖 Android 和 iOS，供内部开发团队（10 人以内）内测使用。默认连接 `https://day.bladeai.com.cn:8020`，可在壳内切换到 beta 或任意地址。
 
 核心目标是**用户能装上、能用、能升级**，不追求功能对齐桌面端。
 
@@ -11,7 +11,7 @@
 ### 关键前提
 
 - 用户是公司同事，属于开发团队内测，手机处于国内互联网环境。
-- 后端在两周内仍是 HTTP 明文。团队已知悉并接受此期间 token 与会话内容明文传输的风险。
+- 默认 Day 环境使用 HTTPS；手工选择明文 HTTP 环境时，团队需知悉 token 与会话内容的传输风险。
 - **不考虑 HarmonyOS NEXT**（鸿蒙 5.0 及以后不能安装 APK，需要 HAP 格式与独立开发体系）。使用该系统的同事通过手机浏览器访问。
 - 手机端 UI 已有实现（`web/apps/web/src/components/mobile/`），本需求不重做移动端布局。
 
@@ -35,12 +35,12 @@
 
 #### 验收标准
 
-1. 当用户在 Android 手机上点击 App 图标时，App 应该进入默认线 `a.bladeai.com.cn:8020` 并展示移动端界面。
-2. 当用户在 iOS 手机上点击 App 图标时，App 应该进入默认线 `a.bladeai.com.cn:8020` 并展示移动端界面。
+1. 当用户在 Android 手机上点击 App 图标时，App 应该进入默认线 `https://day.bladeai.com.cn:8020` 并展示移动端界面。
+2. 当用户在 iOS 手机上点击 App 图标时，App 应该进入默认线 `https://day.bladeai.com.cn:8020` 并展示移动端界面。
 3. 当后端为明文 HTTP 时，Android 与 iOS 的 App 都应该允许访问 `bladeai.com.cn` 及其子域，且不得对该域名之外放开明文访问。放到子域一级是为了让 alpha、beta 及以后的交付线共用一条规则，新增环境不必改壳重新发包。
 4. 当用户在 Android 上按系统返回键时，如果页面存在可回退的历史，App 应该在 WebView 内回退而不是退出 App。
 5. 当 App 从后台恢复且后台停留超过设定阈值时，App 应该重新加载页面，以避免用户长期停留在旧版前端。
-6. 当用户完成 OAuth 登录跳转时，App 应该在同一个 WebView 内完成整个流程，且登录态在 App 重启后依然有效。
+6. 当用户完成 OAuth 登录跳转时（包括飞书/Lark 登录），App 应该在同一个 WebView 内完成开放平台授权和 Blade callback，不得外抛系统浏览器；登录态在 App 重启后依然有效。
 7. 当页面触发文件选择时，App 应该允许用户从相册、相机或文件中选择。
 
    > 文件**下载**本期不做：Android `DownloadListener` 抓不到 `blob:` URL，需要注入脚本转

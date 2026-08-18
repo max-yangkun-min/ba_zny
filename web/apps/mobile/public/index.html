@@ -68,10 +68,11 @@
     <script>
       // 第一项是默认线：没选过时倒计时自动进入它
       var PRESETS = [
-        { name: "Alpha", url: "http://a.bladeai.com.cn:8020" },
+        { name: "Day", url: "https://day.bladeai.com.cn:8020" },
         { name: "Beta", url: "http://beta.bladeai.com.cn:8020" },
       ]
       var STORAGE_KEY = "blade.shell.target"
+      var LEGACY_DEFAULT_URL = "http://a.bladeai.com.cn:8020"
       var AUTO_JUMP_MS = 2000
 
       // 原生摇一摇回到本页时带上 ?pick=1，此时不自动跳转，等用户选。
@@ -85,14 +86,16 @@
         return value.replace(/\/+$/, "")
       }
 
-      function go(url) {
+      function go(url, persist) {
         var target = normalize(url)
         if (!target) return
         if (timer) clearInterval(timer)
-        try {
-          localStorage.setItem(STORAGE_KEY, target)
-        } catch (e) {
-          // 隐私模式等场景下写不了，不影响本次跳转
+        if (persist !== false) {
+          try {
+            localStorage.setItem(STORAGE_KEY, target)
+          } catch (e) {
+            // 隐私模式等场景下写不了，不影响本次跳转
+          }
         }
         location.replace(target)
       }
@@ -119,6 +122,16 @@
       } catch (e) {
         saved = null
       }
+      // 旧版会把“自动进入 Alpha”也当成用户选择持久化，导致升级后永远压过新默认值。
+      // 只迁移这一条已下线的旧默认地址，Beta 与用户自定义地址继续保留。
+      if (saved === LEGACY_DEFAULT_URL) {
+        saved = null
+        try {
+          localStorage.removeItem(STORAGE_KEY)
+        } catch (e) {
+          // 隐私模式等场景下删不了，不影响本次按新默认地址进入
+        }
+      }
       if (saved) {
         customEl.value = saved
       }
@@ -136,7 +149,8 @@
           remain -= 200
           if (remain <= 0) {
             clearInterval(timer)
-            go(target)
+            // 没有显式选择时不保存默认线，让未来版本仍能切换默认地址。
+            go(target, Boolean(saved))
             return
           }
           render()
