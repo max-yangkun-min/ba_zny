@@ -520,7 +520,19 @@ export function RightPanel({
   // streaming 结束那一刻的 dataUpdateCount 快照，宽限次数从这里往后数（见
   // appMirrorRunningPollInterval 顶部注释）；用 ref 而不是 state，因为它只是
   // 给 refetchInterval 回调读的内部记账值，变化不需要触发重新渲染。
+  //
+  // 这个 ref 是整个组件实例共用的一份，不会随 activeSessionId 变化自动清零
+  // （query 本身换了新的 queryKey、dataUpdateCount 从 0 重新计数，但这个 ref
+  // 不属于 query 状态，不会跟着重置）——如果不主动清，切换会话（Codex review
+  // 指出）会把上一个会话残留的基线（比如上一个会话跑了很久的 streaming，
+  // 基线是 100）原样带到新会话：新会话刚打开、自己的 dataUpdateCount 从 0
+  // 起算，ticksSinceStreamingEnded = 0 - 100 = -100，远小于宽限阈值 5，新
+  // 会话（哪怕完全静止、从没提过要用镜像能力）也会一直轮询到自己的
+  // dataUpdateCount 涨到 105 才停，平白多打几分钟健康检查请求。切会话时清零。
   const appMirrorRunningGraceBaselineRef = useRef(0)
+  useEffect(() => {
+    appMirrorRunningGraceBaselineRef.current = 0
+  }, [activeSessionId])
   const appMirrorRunningRefetchInterval = useCallback(
     (query: { state: { data?: boolean; dataUpdateCount: number } }): number | false =>
       appMirrorRunningPollInterval(

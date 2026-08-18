@@ -362,6 +362,68 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
       vi.useRealTimers()
     }
   })
+
+  it("切换到新会话时要清零健康检查的宽限基线，不能带着上一个会话残留的额度继续轮询", async () => {
+    // 真实存在的 bug（Codex review 指出）：宽限基线存在一个组件级共享的
+    // ref 里，不会随 activeSessionId 变化自动重置——上一个会话如果跑了很久
+    // 的 streaming（比如轮询到第 9 次才结束），基线也会记到 9；切到一个全新、
+    // 从没进入过 streaming 状态的会话时，它自己的 dataUpdateCount 从 0 起算，
+    // ticksSinceStreamingEnded 会算出负数，一直轮询到自己的 dataUpdateCount
+    // 涨到 9+5=14 才停，而不是真正应该的 5 次，白白多打几分钟健康检查请求。
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionA = "session-app-mirror-baseline-a"
+      const sessionB = "session-app-mirror-baseline-b"
+      let callsA = 0
+      let callsB = 0
+      vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+        if (typeof path === "string" && path.includes("/app-mirror/health")) {
+          if (path.includes(sessionA)) callsA += 1
+          if (path.includes(sessionB)) callsB += 1
+          return { data: { ok: true, running: false } }
+        }
+        throw new Error("not mocked in RightPanel.test.tsx")
+      })
+
+      seedSession(sessionA)
+      useChatStore.setState({ isStreaming: { [sessionA]: true } })
+
+      await renderPanel()
+
+      // 会话 A 在 streaming 状态下多轮询几轮，制造一个远超宽限阈值 5 的
+      // dataUpdateCount。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8 * 3000)
+      })
+      expect(callsA).toBeGreaterThanOrEqual(8)
+
+      // streaming 结束，触发宽限基线捕获（wasStreamingRef 的 true→false 分支）。
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionA]: false } })
+      })
+      await settle()
+
+      // 切到一个全新、从没进入过 streaming 状态的会话 B。
+      await act(async () => {
+        seedSession(sessionB)
+      })
+      await settle()
+
+      // 会话 B 完全静止，只应该轮询宽限次数（5 次）左右就停手，不应该被会话
+      // A 残留的高基线拖着继续轮询下去。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 3000)
+      })
+      const callsAfterFirstWindow = callsB
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 3000)
+      })
+      expect(callsB).toBe(callsAfterFirstWindow) // 确认真的停了，不是还在追平会话 A 的基线
+      expect(callsB).toBeLessThanOrEqual(7) // 5 次宽限 + 挂载那次 + 少量误差，远小于"追平基线"所需的十几次
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
