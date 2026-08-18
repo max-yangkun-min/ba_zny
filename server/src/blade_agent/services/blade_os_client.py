@@ -10,6 +10,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from blade_agent.host.service_endpoints import optional_service_url
+
 logger = logging.getLogger(__name__)
 
 BLADE_APP_ID_PREFIX = "blade-app-"
@@ -35,7 +37,9 @@ class BladeOsClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._base_url = (base_url if base_url is not None else os.environ.get("BLADE_OS_BASE_URL", "")).strip()
+        self._base_url = (
+            base_url if base_url is not None else optional_service_url("os") or ""
+        ).strip()
         self._service_token = (
             service_token if service_token is not None else os.environ.get("BLADE_OS_SERVICE_TOKEN", "")
         ).strip()
@@ -167,16 +171,57 @@ class BladeOsClient:
         )
 
     async def find_deployment(self, name: str) -> BladeOsResult:
-        """按 (kind=deployment, name) 查已上线的服务——不在本地存 blade-os 的 id，
-        每次现查，blade-os 才是这条记录的唯一事实源。"""
-        result = await self.list_deployments()
+        """按 (kind=deployment, name) 精确查已上线的服务——请求带上 name 查询
+        参数让服务端过滤，客户端再做一次匹配校验(防御性的:不依赖对面 blade-os
+        是否已经升级到支持这个过滤参数，老版本会忽略未知参数、原样返回全量，
+        这里照样能筛出正确的一条，不会把无关的第一条当成命中)。不在本地存
+        blade-os 的 id，每次现查，blade-os 才是这条记录的唯一事实源。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        result = await self._request(
+            "GET", "/api/v1/services/managed", params={"kind": "deployment", "name": name},
+        )
         if not result.ok:
             return result
         items = result.data if isinstance(result.data, list) else []
-        for item in items:
-            if isinstance(item, dict) and item.get("name") == name:
-                return BladeOsResult(ok=True, state="ok", data=item)
-        return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+        match = next(
+            (item for item in items if isinstance(item, dict) and item.get("name") == name), None,
+        )
+        if match is None:
+            return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+        return BladeOsResult(ok=True, state="ok", data=match)
+
+    async def find_deployments_by_project(self, project_id: int) -> BladeOsResult:
+        """按 project_id 查该项目下全部 deployment 服务(服务端过滤 + 客户端防御性
+        校验，理由同 ``find_deployment``)。可能 0/1/N 行——N 行是历史遗留重复
+        部署，取舍交给调用方(见 ``PublishService._pick_canonical_row``)，这里
+        原样把匹配到的行透传出去，不在这一层替调用方判断"没有"。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        result = await self._request(
+            "GET",
+            "/api/v1/services/managed",
+            params={"kind": "deployment", "project_id": str(project_id)},
+        )
+        if not result.ok:
+            if result.state == "not_found":
+                # 这是列表查询接口,查不到匹配行时服务端返回 200 + 空列表,不会
+                # 用 404 表达"这个项目没有部署"——404 只可能是路由/鉴权这类查询
+                # 本身没问对(_request() 的通用 404 映射,文案是"用户或路由不
+                # 存在"),跟"确认查到了、结果是空"是两个完全不同的信号。原样
+                # 透传成 not_found 的话,调用方(deploy_to_blade_os 的先查后建、
+                # delete 重试自愈)会把"这次查询本身失败了"误判成"确认没有部署",
+                # 继续往下创建/标记删除——复现的正是这次改动要修的生产 bug 本身
+                # (Codex review #1729 指出的真问题)。改映射成 server_error,让
+                # 调用方按查询失败处理、直接中止,不能静默当成"没有"。
+                return BladeOsResult(ok=False, reason=result.reason, state="server_error")
+            return result
+        items = result.data if isinstance(result.data, list) else []
+        matched = [
+            item for item in items
+            if isinstance(item, dict) and item.get("project_id") == str(project_id)
+        ]
+        return BladeOsResult(ok=True, state="ok", data=matched)
 
     async def list_deployments(self, *, owner: str | None = None) -> BladeOsResult:
         """列出 (kind=deployment) 的服务记录——软件工厂首页统计"在线服务数"用。

@@ -468,16 +468,65 @@ def browserd_watching() -> bool:
 
 
 def human_active_on(target_id: str | None) -> bool:
-    """指定标签页最近几秒内是否有人在镜像面板上手动操作它（browserd 按标签统计，
-    见 browserd/human_control.go）。按标签而非按会话查——同会话下人操作别的标签
-    不该影响这个标签的判定。browserd 不可达时返回 False（保可用，查不到状态不能
-    把智能体锁死）。"""
+    """指定标签页所属会话当前是不是人工驾驶中（browserd 按会话统计，见
+    browserd/human_control.go）。字段名沿用旧的按标签语义，但含义已经是会话级——
+    同一会话下所有标签一视同仁，不再是"只挡这一个标签"。browserd 不可达时返回
+    False（保可用，查不到状态不能把智能体锁死）。"""
     if not target_id:
         return False
     for t in browserd_tabs() or []:
         if t.get("id") == target_id:
             return bool(t.get("humanActive"))
     return False
+
+
+def session_human_active() -> bool:
+    """会话级接管状态判断，用在还没有具体标签可查的场景（如 `chrome new` 建
+    标签之前——human_active_on 需要一个已存在的 target_id，这里没有）。直接问
+    browserd 的 /manual-control/status，不依赖 /tabs 里已经有标签（Codex review
+    抓到的真实 bug：之前 `chrome new` 完全没查这一步，接管期间还能建新标签并
+    抢前台）。browserd 不可达时返回 False，理由同 human_active_on。"""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(
+            f"{BROWSERD}/manual-control/status{_session_query()}", timeout=2
+        ) as r:
+            data = (json.load(r) or {}).get("data") or {}
+            return bool(data.get("active"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _cdp_identity(addr: str) -> tuple[str, int | None]:
+    """把 CDP 地址归一化成 (host, port) 用来判断身份——只看监听地址，不看
+    scheme 和路径。Playwright 的 connect_over_cdp 既接受 `http://host:port`
+    这种 REST 发现端点，也接受 `ws://host:port/devtools/browser/<uuid>` 这种
+    浏览器级 WebSocket 端点，两者只要 host:port 一样就是在连同一个 Chrome——
+    之前的归一化保留了 scheme 和 path，会把后一种标准写法误判成跟
+    CDP_DEFAULT（纯 http 地址、没有 path）不同，判成"私有实例"，接管保护
+    整个被绕过（Codex review 抓到的真实 bug）。localhost 当 127.0.0.1（两者
+    指向同一个回环地址）。"""
+    import urllib.parse
+
+    parsed = urllib.parse.urlsplit(addr.strip())
+    host = (parsed.hostname or "").lower()
+    if host == "localhost":
+        host = "127.0.0.1"
+    return host, parsed.port
+
+
+def is_shared_cdp(flags: dict) -> bool:
+    """这次调用连的是不是 browserd 管理的共享 Chrome——没传 --cdp，或传的地址
+    的 host:port 跟默认端点一样。session_human_active() 问的是 browserd 按
+    会话记的接管状态，只对它管理的这个共享浏览器有意义；`--cdp <地址>` 指向
+    一个完全独立的私有 Chrome 实例时，跟"共享浏览器上用户是不是在接管"是两件
+    不相干的事，不该被牵连拒绝（Codex review 抓到的真实 bug：之前不管连的是
+    哪个端点都无条件查这个会话级状态）。human_active_on(target_id) 天然不受
+    影响，不用管这个：它按 target_id 在 browserd 自己的标签列表里查，私有
+    Chrome 的 target_id 根本不会出现在那张表里，查不到就是 False。"""
+    addr = str(flags.get("cdp") or CDP_DEFAULT)
+    return _cdp_identity(addr) == _cdp_identity(CDP_DEFAULT)
 
 
 def touch_tab_id(tab_id: str | None, busy_ms: int | None = None) -> None:
@@ -660,6 +709,10 @@ def record_verb(pos: list[str]) -> None:
             print(f"正在录屏 → {data.get('path')}（已录 {secs:.0f} 秒）")
         else:
             print("当前没有在录屏")
+        # browserd 报过一次就会清掉（见 record.go 的 withFinalizeError），这里
+        # 不用去重；只会在真出问题（磁盘满/ffmpeg 出错等）的那一次查询里出现。
+        if err := data.get("finalize_error"):
+            print(f"  上一段录屏未能正常保存: {err}")
     else:
         raise ChromeError("record 用法: chrome record start [文件] | stop | status")
 
@@ -964,6 +1017,19 @@ def shared_screenshot(ctx, page, flags, pos, timeout_ms):
     quality = int(num(flags.get("quality"), 85)) if fmt == "jpeg" else None
     settle = num(flags.get("wait") or flags.get("settle"), 0)
 
+    # screenshot 本身是只读动词，接管期间放行——agent 还能看，只是不能改。但
+    # 设备模拟（--device）会临时把共享标签页切成手机布局/UA/触摸模式，显式
+    # --viewport 会直接改共享 tab 尺寸（后者代码本身就写着"会踩镜像视口，慎用"），
+    # 这两个都是实打实的可视化副作用，接管期间会在用户眼皮底下把页面重新排版
+    # （Codex review 抓到的真实 bug：READ_ONLY_PICK_VERBS 只挡了"这个动词要不要
+    # 整个拒绝"，没挡"这个动词内部这一步会不会动用户正在看的画面"）。只挡这两种
+    # 会动画面的变体，普通截图（不带 --device/--viewport）不受影响。
+    if (device or vp) and is_shared_cdp(flags) and session_human_active():
+        raise ChromeError(
+            "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
+            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+        )
+
     if device:
         # 手机模式：CDP 设备覆盖 + 同一会话截图（覆盖随会话生效），截完清掉，
         # 不污染共享 Chrome 的后续使用与镜像面板。
@@ -1140,9 +1206,32 @@ DEEP_HTML_JS = """(root) => {
 }"""
 
 
+#: execute_verb 分发最顶层的默认挡名单——跟 READ_ONLY_PICK_VERBS 同一套"默认挡、
+#: 显式声明只读才放行"思路，但覆盖到分发入口，不依赖动词内部有没有调用 pick()。
+#: pick() 里的 READ_ONLY_PICK_VERBS 检查只保护"调用了 pick() 的动词"——一个动词的
+#: 实现选择不调用 pick()（比如 new：它操作的是还不存在的新页面，不是"挑一个已有的"）
+#: 就会静默逃过那张网，没有任何结构性信号提醒漏了防护。这次真实踩过：new、
+#: _focus() 的标签前置、human_read_scroll 的滚动、shared_screenshot 的设备模拟，
+#: 各自单独发现单独补了一遍检查，来源都是同一个问题（Codex review 反复抓到，见
+#: PR #1755）。tabs 是纯查询、不碰任何具体页面，天然安全，加进来。
+VERBS_SAFE_DURING_TAKEOVER = READ_ONLY_PICK_VERBS | {"tabs"}
+
+
 def execute_verb(browser, verb, flags, pos, timeout_ms):
     """对共享 Chrome 执行一条动词。tabs 列表每次现取（daemon 下页面会变），
     且只含本会话的 tab（--tab 序号、--url 匹配都在会话视图内寻址）。"""
+    # 写成 is_shared_cdp(flags) 打头（不是 "if verb not in ..."）是故意的：
+    # test_chrome_cli_outcome_checks_have_baseline_shot 用 "\n    if verb " 这个
+    # 朴素正则切分每个动词分支，这行如果以 "if verb " 开头会被误判成一段新分支，
+    # 产生跟真实动词无关的假阳性。几种写法逻辑等价（and 满足交换律），换个顺序
+    # 就避开了，不用去动那条测试的正则。
+    # is_shared_cdp(flags) 挡在最前：这次调用如果连的是 --cdp 指定的私有 Chrome，
+    # 跟共享浏览器的接管状态无关，不该被牵连拒绝（Codex review 抓到的真实 bug）。
+    if is_shared_cdp(flags) and session_human_active() and verb not in VERBS_SAFE_DURING_TAKEOVER:
+        raise ChromeError(
+            "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
+            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+        )
     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
     global _last_dialog, _accept_dialog
     _last_dialog = None
@@ -1181,8 +1270,18 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             接着测本地网站时 agent 明明在操作网站标签，围观画面却仍停在那个搜索页
             （如"测三亚详情页时画面却停在桂林搜索"）。仅在有人在看时做，无头自动化
             跳过、不花这次 activate 开销。**录屏期间这次前置不能省**：Chrome 不
-            渲染后台标签，录的就是前台那个（见 browserd/record.go）。"""
-            if p is not None and browserd_watching():
+            渲染后台标签，录的就是前台那个（见 browserd/record.go）。
+
+            **接管期间跳过前置，不分动词读写**（Codex review 抓到的真实 bug）：
+            "面板跟随 agent 焦点"这件事本身在接管期间就是错的——用户已经接管，
+            前端也已经不再跟随 agent 的标签广播（见 BrowserMirror.tsx 的
+            followPausedRef），但这里之前不管接管与否照样 activate_tab_id，会在
+            CDP/Chrome 层面真把用户正在看的标签顶到后台，跟前端"不跟随"的承诺
+            对不上。而且顺序上原来是先 activate 再检查 require_no_human_control，
+            读写动词都一样：即使随后因为接管被拒绝执行，前置这个副作用已经发生
+            了。改成先查接管状态，接管中直接跳过这一步，读写动词都不再顶用户
+            的标签；写动词紧接着仍然会被 require_no_human_control 正常拒绝。"""
+            if p is not None and browserd_watching() and not (is_shared_cdp(flags) and session_human_active()):
                 activate_tab_id(tid_of(p))
             # 统一在这一个出口挡人工接管检查，见 READ_ONLY_PICK_VERBS 注释——
             # 不再要求每个动词分支自己记得调 require_no_human_control。
@@ -1317,8 +1416,14 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
 
         整页读取（body/无选择器）**不做机械滚动**：模型本就直接把整页 DOM 读完，没必要
         像机器一样把整页翻一遍；而且翻完还会把画面拽回最顶部，反而丢了用户正在看的位置。
-        只有目标是具体元素时才定位到它。仅在有人围观时执行；任何异常都不影响取文本。"""
-        if not browserd_watching():
+        只有目标是具体元素时才定位到它。仅在有人围观时执行；任何异常都不影响取文本。
+
+        **接管期间跳过**（Codex review 抓到的真实 bug）：这个滚动纯粹是为了
+        "让围观镜像看清"，接管期间围观的就是正在操作的用户本人，agent 拿它
+        滚动只会把用户正在看的位置莫名其妙拽走——跟 _focus() 接管期间跳过
+        前置标签同一个道理（见 pick() 的 session_human_active 检查）。text
+        是只读动词，读取本身不受影响，只是不再替用户挪画面。"""
+        if not browserd_watching() or (is_shared_cdp(flags) and session_human_active()):
             return
         sel = (selector or "").strip()
         # 整页/无具体目标：不滚，画面停在当前位置（别机械翻页、别拽回顶部）
@@ -1690,6 +1795,10 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             out.append({"i": i, "title": title, "url": p.url})
         log(out)
     elif verb == "new":
+        # 接管期间的拦截已经收敛到 execute_verb 顶部的 VERBS_SAFE_DURING_TAKEOVER
+        # 检查（new 不在里面，走的就是那道默认挡），这里不用再单独查一次
+        # session_human_active()——new_page()/activate_tab_id 本身不走 pick()，
+        # 但顶层检查跟动词有没有调用 pick() 无关，同样能挡住。
         # 因果定位新 tab 的 target id（动作前后 diff browserd 列表）。并发多会话
         # 同时建 tab 时，diff 出来的候选可能不止一个（别的会话也在同时建）——不能
         # 再无脑取第一个当自己的：压测实锤，并发场景下这样几乎必然认错，且认领

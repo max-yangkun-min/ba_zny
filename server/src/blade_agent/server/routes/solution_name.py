@@ -326,7 +326,7 @@ async def solution_publish(
     """把编辑中的 solution_name/ 打 zip 后上传到 skill_registry 的商店。
 
     跟 skill-publish 同款 proxy 模式:blade-agent 后端读 manifest → 打 zip →
-    POST 到 ``{SKILL_REGISTRY_URL}/api/solutions/{org}/{name}``,把结果透传。
+    POST 到 ``{BLADE_SERVICE_HUB_URL}/api/solutions/{org}/{name}``,把结果透传。
     """
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):

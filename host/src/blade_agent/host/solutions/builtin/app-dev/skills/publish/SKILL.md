@@ -59,13 +59,13 @@ bash .agents/skills/publish/scripts/publish.sh categories
 ### 3. 发布
 
 ```bash
-bash .agents/skills/publish/scripts/publish.sh publish --app-name "<应用名>" \
+bash .agents/skills/publish/scripts/publish.sh publish \
   --summary "<卡片介绍>" --description "<详细介绍>" --category "<第 1 步选的分类>" \
   --tags "<标签1>,<标签2>"
 ```
 
-- `--app-name` 必须跟 deploy skill 上线时用的 `--app-name` 完全一致——市场条目
-  挂在这个名字对应的服务记录上，传错会报"应用尚未部署"。
+- 身份跟着当前软件工厂项目走，没有 `--app-name` 这个参数：市场条目挂在当前项目
+  对应的服务记录上，服务端按当前会话自己识别，不需要额外传身份参数。
 - `--tags` 是逗号分隔的字符串，不传就是没有标签。
 - 成功/失败之后具体该怎么回执用户，见下面「回执用户」一节——不要只说"好了"/
   "失败了"就完事，也不要自己瞎猜报错原因。
@@ -82,10 +82,10 @@ bash .agents/skills/publish/scripts/publish.sh publish --app-name "<应用名>" 
 # （不是 service_url——原因跟 deploy skill 的 verify 子命令一样：service_url
 # 是给宿主机浏览器用的地址，沙盒自己连不到，见下面的说明）
 chrome screenshot /tmp/shot-1.png --fresh --goto "<verify_url>" --viewport 1280x800
-bash .agents/skills/publish/scripts/publish.sh screenshot --app-name "<应用名>" --file /tmp/shot-1.png
+bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-1.png
 
 chrome screenshot /tmp/shot-2.png --fresh --goto "<verify_url 的另一个页面/路由>" --viewport 1280x800
-bash .agents/skills/publish/scripts/publish.sh screenshot --app-name "<应用名>" --file /tmp/shot-2.png
+bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-2.png
 
 # 依此类推，拍够 3-5 张为止
 ```
@@ -94,7 +94,7 @@ bash .agents/skills/publish/scripts/publish.sh screenshot --app-name "<应用名
   看板页），而不是同一个页面反复截；单页应用没有多个路由时，选不同的滚动
   位置/不同数据状态也可以；实在没有区分度、应用本身功能单一，少拍几张也行，
   不要为了凑数截一模一样的画面。
-- `verify_url` 从 `deploy.sh status --app-name "<应用名>"` 或部署时的响应里取，
+- `verify_url` 从 `deploy.sh status` 或部署时的响应里取，
   **不是** `service_url`（那是给宿主机浏览器用的地址，沙盒自己连不到）；确认
   应用状态是 `running` 再拍，截一张还在构建/报错的空白页面没有意义。
 - `--fresh` 每次都用一次性私有 Chrome 实例截图，不碰共享的那台——不会打断
@@ -109,7 +109,7 @@ bash .agents/skills/publish/scripts/publish.sh screenshot --app-name "<应用名
 ### 5. 查询发布状态（可选）
 
 ```bash
-bash .agents/skills/publish/scripts/publish.sh status --app-name "<应用名>"
+bash .agents/skills/publish/scripts/publish.sh status
 ```
 
 返回 `{"listing_id", "market_status", "market_installs", "market_removed_reason"}`
@@ -151,7 +151,7 @@ bash .agents/skills/publish/scripts/publish.sh status --app-name "<应用名>"
   市场条目不影响应用本身继续运行，已经装了的用户不受影响）：
 
   ```bash
-  bash .agents/skills/publish/scripts/publish.sh unpublish --app-name "<应用名>"
+  bash .agents/skills/publish/scripts/publish.sh unpublish
   ```
 
   成功/失败之后怎么回执用户，同样见上面「回执用户」一节。
@@ -161,9 +161,8 @@ bash .agents/skills/publish/scripts/publish.sh status --app-name "<应用名>"
 
 ## 常见问题
 
-- **报错"应用尚未部署"**：`--app-name` 跟 deploy skill 上线时用的不一致，或者
-  应用还没部署成功——先用 `deploy.sh status --app-name "<应用名>"` 确认状态是
-  `running`。
+- **报错"应用尚未部署"**：当前项目还没用 `deploy.sh up` 成功部署过——先用
+  `deploy.sh status` 确认状态是 `running`。
 - **报错分类不合法（422）**：先用 `publish.sh categories` 拿到最新分类列表再选，
   不要用记忆里的旧分类名。
 - **报错"应用尚未发布到应用市场"（unpublish 时或 screenshot 时）**：这个应用

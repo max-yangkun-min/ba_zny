@@ -26,6 +26,7 @@ import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-pr
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
 import { checkForAppUpdate, setupNativeShell } from "./lib/native-shell"
+import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { useRenderModeStore } from "./stores/render-mode-store"
 
 // 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
@@ -262,21 +263,26 @@ function AppToaster() {
   )
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <BladeClientProvider client={client}>
-      <QueryClientProvider client={queryClient}>
-        <AppCrashBoundary>
-          <App />
-        </AppCrashBoundary>
-        <AppToaster />
-      </QueryClientProvider>
-    </BladeClientProvider>
-  </StrictMode>,
-)
+async function mountApp() {
+  await initializePlatformEndpoints()
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <BladeClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <AppCrashBoundary>
+            <App />
+          </AppCrashBoundary>
+          <AppToaster />
+        </QueryClientProvider>
+      </BladeClientProvider>
+    </StrictMode>,
+  )
 
-if (import.meta.env.DEV) {
-  void import("@/agent/devtools/bridge-devtools").then((m) => {
-    m.mountBridgeDevtools()
-  })
+  if (import.meta.env.DEV) {
+    void import("@/agent/devtools/bridge-devtools").then((m) => {
+      m.mountBridgeDevtools()
+    })
+  }
 }
+
+void mountApp()

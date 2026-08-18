@@ -103,14 +103,18 @@ services:
         exec nginx -c /app/mess_mode/nginx/ba-nginx.conf -g 'daemon off;'
     ports:
       - "8020:80"
+    volumes:
+      - ./configs.rendered/endpoints.json:/etc/blade/endpoints.json:ro
 
   ba-a:
     image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:mess-dev
     command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8020"]
     environment:
       BLADE_AGENT_SERVICE_URL: http://ba-a:8020
+      BLADE_SERVICE_OAUTH_URL: http://bo:8080
       OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
     volumes:
+      - ./configs.rendered/endpoints.json:/etc/blade/endpoints.json:ro
       - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
       - ./workspace:/app/workspace
 
@@ -119,8 +123,10 @@ services:
     command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8020"]
     environment:
       BLADE_AGENT_SERVICE_URL: http://ba-b:8020
+      BLADE_SERVICE_OAUTH_URL: http://bo:8080
       OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
     volumes:
+      - ./configs.rendered/endpoints.json:/etc/blade/endpoints.json:ro
       - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
       - ./workspace:/app/workspace
 ```
@@ -173,6 +179,8 @@ upstream blade_agent_socket_backend {
 ## 部署检查项
 
 - 每个 ba 实例设置唯一且互相可达的 `BLADE_AGENT_SERVICE_URL`。
+- 每个 ba 实例设置 `BLADE_SERVICE_OAUTH_URL`，OAuth YAML 不再提供内部地址。
+- nginx 与每个 ba 实例只读挂载同一份 `/etc/blade/endpoints.json`。
 - 所有 ba 实例挂载同一个 `/app/workspace`，确保共享 `.sessions.db`。
 - nginx 的 `/socket.io/` upstream 使用 `hash $blade_agent_socket_hash consistent`。
 - nginx 代理请求使用 `proxy_set_header Host $http_host;`。

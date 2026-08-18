@@ -28,6 +28,8 @@ from dataclasses import dataclass
 import httpx
 import jwt
 
+from blade_agent.host.service_endpoints import optional_service_url
+
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 5.0
@@ -77,9 +79,7 @@ class LicenseClient:
         base_url: str | None = None,
         service_token: str | None = None,
     ) -> None:
-        self._base_url = (
-            base_url or os.environ.get("BLADE_OAUTH_URL", "")
-        ).rstrip("/")
+        self._base_url = (base_url or optional_service_url("oauth") or "").rstrip("/")
         self._service_token = (
             service_token or os.environ.get("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "")
         )

@@ -1,6 +1,8 @@
 # blade-agent OAuth 配置 — 对接 Blade OAuth Service（替代 Casdoor/mock）
 #
-# 使用方法：.env 中设置 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.v2.yaml
+# 使用方法：.env 中设置：
+#   OAUTH_CONFIG_YAML_PATH=configs/oauth_config.v2.yaml
+#   BLADE_SERVICE_OAUTH_URL=http://127.0.0.1:19000
 #
 # Blade OAuth Service 运行在 :19000，自身即 OIDC Provider。
 # deploy_mode=box 时从 request Host header 推断 IP，无需硬编码。
@@ -12,8 +14,7 @@ oauth:
   client_id: blade-os
   client_secret: blade-os-secret
 
-  # SDK → Blade OAuth Service 的内部地址（拉 JWKS + code→token 交换）
-  internal_endpoint: http://127.0.0.1:19000
+  # SDK → Blade OAuth Service 的内部地址由 BLADE_SERVICE_OAUTH_URL 提供。
 
   mock: false
 

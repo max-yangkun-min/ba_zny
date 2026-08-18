@@ -1,8 +1,8 @@
-# blade-auth-client 配置示例
+# Blade Agent OAuth 配置示例
 #
 # 用法：
-#   from blade_auth_client import AuthConfig, configure
-#   configure(AuthConfig.from_yaml("configs/oauth_config.yaml"))
+#   OAUTH_CONFIG_YAML_PATH=configs/oauth_config.yaml
+#   BLADE_SERVICE_OAUTH_URL=http://127.0.0.1:19000
 #
 # 文件约定：
 #   - 生产可通过 OAUTH_CONFIG_YAML_PATH env 指向 bind-mount 的绝对路径
@@ -18,21 +18,12 @@ oauth:
   client_id: your-oauth-client-id
   client_secret: your-oauth-client-secret
 
-  # 服务端（SDK）→ Casdoor 的地址，浏览器不走这里。SDK 用它拉 JWKS 验签
-  # 和 code→token 交换；业务调 Casdoor 管理 API 通常也复用。
-  # 按 SDK / Casdoor 拓扑选，和对外 IP 脱钩（盒子公网 IP 变了不用改）：
-  #   - 都在 host：http://127.0.0.1:19000
-  #   - 同一 compose：http://casdoor:8000（service 名）
-  #   - SDK 在容器、Casdoor 在宿主机：http://host.docker.internal:19000
-  #     Linux 原生 docker 要配 extra_hosts: ["host.docker.internal:host-gateway"]
-  #   - 独立 SSO 域名：https://sso.company.com
-  # 浏览器侧 URL 由下面的 deploy_mode / public_* 决定。详见 docs/设计-配置重构.md §1。
-  internal_endpoint: http://127.0.0.1:19000
+  # 服务端访问 OAuth 的内部地址统一取 BLADE_SERVICE_OAUTH_URL，不在 YAML 里重复维护。
 
   # -----------------------------------------------------------------
   # Mock 模式（0.4.1+；本地开发 / CI / demo 专用，不要进生产）
   # 开启后 SDK 在进程内装一个"写死逻辑的 Casdoor"，完全不碰真 Casdoor ——
-  # 上面的 internal_endpoint 和下面的 deploy_mode / public_* 都不起作用。
+  # BLADE_SERVICE_OAUTH_URL 和下面的 deploy_mode / public_* 都不起作用。
   #   - 启动期生成 RSA keypair，浏览器访问 /login 直接 mint 真 JWT + 写 cookie + 302
   #   - 下游 TokenVerifier / JwksCache / deps 全部按真路径跑
   #   - 接入方业务代码 100% 不需要改动

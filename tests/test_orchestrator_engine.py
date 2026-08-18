@@ -1032,6 +1032,680 @@ async def test_followup_failure_is_isolated(
     assert "slow-model" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_generate_early_session_title_sets_intent_and_locks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_title_from_message(
+        llm: Any,
+        user_text: str,
+        *,
+        llm_config: LLMRequestConfig,
+        trace_context: dict[str, str] | None = None,
+    ) -> str | None:
+        captured["user_text"] = user_text
+        return "写一份季度报告"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    title = await engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+
+    assert title == "写一份季度报告"
+    assert captured["user_text"] == "帮我写一份季度报告"
+    assert engine.get_session(session_id).intent == "写一份季度报告"
+    projected_history = engine.get_messages(session_id)
+    assert projected_history[-1]["kind"] == "post_chat_followup"
+    assert projected_history[-1]["data"]["auto_title_generated"] is True
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_skips_when_intent_present(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    async def fake_title_from_message(*args: Any, **kwargs: Any) -> str | None:
+        calls.append("called")
+        return "不应该被用到的标题"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("已经有标题了")
+
+    title = await engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+
+    assert title is None
+    assert calls == []
+    assert engine.get_session(session_id).intent == "已经有标题了"
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_dedupes_concurrent_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """同一 session 的第一轮标题请求还没返回时，第二条消息触发的调用必须
+    直接跳过，不能再打一次 LLM——否则两次请求竞态，后一条追问可能先回来
+    永久命名会话（见 PR #1772 review 意见）。"""
+    call_count = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_title_from_message(
+        llm: Any,
+        user_text: str,
+        *,
+        llm_config: LLMRequestConfig,
+        trace_context: dict[str, str] | None = None,
+    ) -> str | None:
+        nonlocal call_count
+        call_count += 1
+        entered.set()
+        await release.wait()
+        return "写一份季度报告"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    first_task = asyncio.create_task(
+        engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+    )
+    await entered.wait()  # 确保第一个任务已经真正开始，_pending_early_titles 已登记
+
+    second_result = await engine.generate_early_session_title(session_id, "再帮我看看别的")
+    assert second_result is None
+    assert call_count == 1
+
+    release.set()
+    first_result = await first_task
+    assert first_result == "写一份季度报告"
+    assert engine.get_session(session_id).intent == "写一份季度报告"
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_reserves_before_first_await(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """占位（登记到 _pending_early_titles）必须发生在第一个 await
+    （history_store 加载，经 asyncio.to_thread 跑在线程池里）之前。如果
+    占位挪到那个 await 之后，两个几乎同时发起的调用会都先通过"不在集合
+    里"的检查、再各自去占位，去重形同虚设（见 PR #1773 review 意见）。
+
+    用 threading.Event 卡住 history_store 的线程池执行：第一个调用真正
+    进入线程池、还没来得及占位（如果 bug 重现）或者已经占位（如果修复
+    正确）时，发起第二个调用——第二个调用必须在完全不触碰 history_store
+    的情况下就被直接挡掉，这样才说明占位确实先于那次 await 完成。
+
+    （之前用 asyncio.gather 同时发起两个调用、不做任何人为等待的写法，
+    在这台机器上因为 history_store 本身跑得太快，即使代码有 bug 也几乎
+    观察不到竞态——两个版本都会"碰巧"通过，不是可靠的回归测试。）"""
+    history_store_call_count = 0
+    proceed = threading.Event()
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+    real_history_store = engine._session_manager.history_store
+
+    def slow_history_store(sid: str):
+        nonlocal history_store_call_count
+        history_store_call_count += 1
+        proceed.wait()
+        return real_history_store(sid)
+
+    monkeypatch.setattr(engine._session_manager, "history_store", slow_history_store)
+
+    call_count = 0
+
+    async def fake_title_from_message(*args: Any, **kwargs: Any) -> str | None:
+        nonlocal call_count
+        call_count += 1
+        return "写一份季度报告"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    first_task = asyncio.create_task(
+        engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+    )
+    for _ in range(1000):
+        if history_store_call_count >= 1:
+            break
+        await asyncio.sleep(0)
+    else:
+        raise AssertionError("第一个任务没有真正进入 history_store 线程池调用")
+
+    # 第一个任务此刻卡在线程池里等 proceed；如果占位确实先于这次 await
+    # 完成，第二个调用必须在同步阶段就被拦截，根本不会碰 history_store。
+    # 用 wait_for 兜底：如果占位失效（bug 重现），第二个调用会同样卡进
+    # slow_history_store 等 proceed，不加超时会让这条测试无限挂起而不是
+    # 给出清晰的失败信息。
+    second_task = asyncio.create_task(
+        engine.generate_early_session_title(session_id, "再帮我看看别的")
+    )
+    try:
+        second_result = await asyncio.wait_for(second_task, timeout=2.0)
+    except TimeoutError:
+        proceed.set()  # 释放线程池，避免 worker 线程悬挂
+        pytest.fail(
+            "第二次调用 2 秒内没有返回——它也进入了 history_store 的线程池调用，"
+            "被同一个 proceed 卡住了，说明占位没有在第一次 await 之前生效"
+        )
+
+    assert second_result is None
+    assert history_store_call_count == 1
+    assert call_count == 0  # 第二个调用没有走到 LLM 那一步
+
+    proceed.set()
+    first_result = await first_task
+    assert first_result == "写一份季度报告"
+    assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_attaches_trace_context_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """不传 trace_context 时也要能被 PayloadLoggingLLMClient 抓到（至少带
+    session_id），否则这些 LLM 请求完全不出现在会话调试日志里
+    （见 PR #1772 review 意见）。"""
+    captured: dict[str, Any] = {}
+
+    async def fake_title_from_message(
+        llm: Any,
+        user_text: str,
+        *,
+        llm_config: LLMRequestConfig,
+        trace_context: dict[str, str] | None = None,
+    ) -> str | None:
+        captured["trace_context"] = trace_context
+        return "写一份季度报告"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    await engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+
+    trace_context = captured["trace_context"]
+    assert trace_context is not None
+    assert trace_context[engine_module.TRACE_SESSION_ID_HEADER] == session_id
+    assert trace_context[engine_module.TRACE_CHAT_RUN_ID_HEADER]
+    assert trace_context[engine_module.TRACE_SOURCE_HEADER] == "ui"
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_synthesized_trace_context_carries_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """headless SDK 聊天没有普通 trace_context，engine 合成的最小 trace
+    context 必须带上调用方传入的真实来源，不能都默认成 "ui"——否则每个
+    SDK 早期标题请求在按来源过滤的日志/评估里都会被错误分类
+    （见 PR #1772 review 意见）。"""
+    captured: dict[str, Any] = {}
+
+    async def fake_title_from_message(
+        llm: Any,
+        user_text: str,
+        *,
+        llm_config: LLMRequestConfig,
+        trace_context: dict[str, str] | None = None,
+    ) -> str | None:
+        captured["trace_context"] = trace_context
+        return "写一份季度报告"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    await engine.generate_early_session_title(
+        session_id, "帮我写一份季度报告", source="sdk"
+    )
+
+    assert captured["trace_context"][engine_module.TRACE_SOURCE_HEADER] == "sdk"
+
+
+@pytest.mark.asyncio
+async def test_generate_early_session_title_skips_when_locked(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    async def fake_title_from_message(*args: Any, **kwargs: Any) -> str | None:
+        calls.append("called")
+        return "不应该被用到的标题"
+
+    monkeypatch.setattr(
+        engine_module, "generate_session_title_from_message", fake_title_from_message
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+    # 模拟"之前已经自动生成过一次标题、后来被用户手动清空"：清空 intent 但
+    # 保留 auto_title_generated 锁标记，尊重用户"不要再自动改标题"的意图。
+    engine._session_manager.index.set_intent(session_id, "")
+    history_store = engine._session_manager.history_store(session_id)
+    history_store.append_annotation(
+        {
+            "kind": "post_chat_followup",
+            "loop_name": "root",
+            "data": {"auto_title_generated": True},
+        }
+    )
+
+    title = await engine.generate_early_session_title(session_id, "帮我写一份季度报告")
+
+    assert title is None
+    assert calls == []
+    assert engine.get_session(session_id).intent == ""
+
+
+@pytest.mark.asyncio
+async def test_finalize_pending_session_title_waits_for_pending_early_title_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """整轮任务如果跑得比早期标题生成还快，_queue_post_chat_tasks 算
+    needs_title 时 session.intent 还是空的，会照常把 needs_title=True 存进
+    pending 快照里。finalize_pending_session_title 真正发起 LLM 调用之前要
+    等早期标题那次调用跑完（而不是直接跳过——那样如果早期标题随后失败会
+    永久没有标题，见下一个测试），成功写入 intent 后就不该再重复生成
+    （见 PR #1772 / #1773 review 意见）。"""
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
+        return AgentLoopResult(output="assistant-output", turns_used=1)
+
+    async def fake_followup(
+        llm: Any,
+        conversation: list[dict[str, Any]],
+        *,
+        needs_title: bool,
+        llm_config: LLMRequestConfig | None = None,
+        trace_context: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        captured["needs_title"] = needs_title
+        return {
+            **({"title": "不应写入的标题"} if needs_title else {}),
+            "recaption": "本轮已经完成",
+            "suggestions": ["继续一", "继续二", "继续三"],
+        }
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", fake_followup
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    await engine.chat(session_id, "hello")
+    pending_title = engine.take_pending_session_title(session_id)
+    assert pending_title is not None
+    assert pending_title["needs_title"] is True
+
+    # 模拟早期标题生成那次调用此刻仍在飞，随后成功写入 intent。
+    pending_event = asyncio.Event()
+    engine._pending_early_titles[session_id] = pending_event
+
+    async def resolve_early_title_success() -> None:
+        await asyncio.sleep(0)
+        engine._session_manager.index.set_intent_if_empty(session_id, "早期标题已写入")
+        engine._pending_early_titles.pop(session_id, None)
+        pending_event.set()
+
+    resolver = asyncio.create_task(resolve_early_title_success())
+    try:
+        await engine.finalize_pending_session_title(session_id, pending_title)
+    finally:
+        await resolver
+
+    assert captured["needs_title"] is False
+    assert engine.get_session(session_id).intent == "早期标题已写入"
+
+
+@pytest.mark.asyncio
+async def test_finalize_pending_session_title_falls_back_when_early_title_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """早期标题那次调用如果最终失败/超时/返回空（不是被抢跑，是真的没写入
+    intent），finalize_pending_session_title 必须照常跑兜底生成——否则会话
+    永久没有标题，没有任何路径会重试（见 PR #1773 review 意见）。"""
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
+        return AgentLoopResult(output="assistant-output", turns_used=1)
+
+    async def fake_followup(
+        llm: Any,
+        conversation: list[dict[str, Any]],
+        *,
+        needs_title: bool,
+        llm_config: LLMRequestConfig | None = None,
+        trace_context: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        captured["needs_title"] = needs_title
+        return {
+            **({"title": "兜底生成的标题"} if needs_title else {}),
+            "recaption": "本轮已经完成",
+            "suggestions": ["继续一", "继续二", "继续三"],
+        }
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
+    monkeypatch.setattr(
+        engine_module, "generate_conversation_followup", fake_followup
+    )
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("")
+
+    await engine.chat(session_id, "hello")
+    pending_title = engine.take_pending_session_title(session_id)
+    assert pending_title is not None
+    assert pending_title["needs_title"] is True
+
+    # 模拟早期标题生成此刻仍在飞，随后失败——没有写入 intent。
+    pending_event = asyncio.Event()
+    engine._pending_early_titles[session_id] = pending_event
+
+    async def resolve_early_title_failure() -> None:
+        await asyncio.sleep(0)
+        engine._pending_early_titles.pop(session_id, None)
+        pending_event.set()
+
+    resolver = asyncio.create_task(resolve_early_title_failure())
+    try:
+        await engine.finalize_pending_session_title(session_id, pending_title)
+    finally:
+        await resolver
+
+    assert captured["needs_title"] is True
+    assert engine.get_session(session_id).intent == "兜底生成的标题"
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_parses_tool_call() -> None:
+    captured: dict[str, Any] = {}
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            captured["messages"] = messages
+            captured["tools"] = kwargs["tools"]
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_session_title",
+                            "arguments": json.dumps({"title": "写一份季度报告  "}),
+                        }
+                    }
+                ],
+            }
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "帮我写一份季度报告",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title == "写一份季度报告"
+    assert captured["messages"][0] == {"role": "user", "content": "帮我写一份季度报告"}
+    assert captured["tools"][0]["function"]["name"] == "submit_session_title"
+    assert "maxLength" not in captured["tools"][0]["function"]["parameters"]["properties"]["title"]
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_truncates_by_word_not_character() -> None:
+    """长度限制按词数截断，不按字符数——英文短语不能被字符数上限拦腰截断。"""
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            del messages, config, kwargs
+            long_title = " ".join(f"word{i}" for i in range(20))
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_session_title",
+                            "arguments": json.dumps({"title": long_title}),
+                        }
+                    }
+                ],
+            }
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "please explain this in detail",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title == " ".join(f"word{i}" for i in range(10))
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_bounds_unspaced_text() -> None:
+    """无空格文本（连续中文长句、异常长 token）不受词数限制约束，
+    需要额外的字符数兜底防止存储膨胀（见 PR #1772 review 意见）。"""
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            del messages, config, kwargs
+            long_title = "帮" * 200  # 没有空格，split() 视为一个词，[:10] 不截断
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_session_title",
+                            "arguments": json.dumps({"title": long_title}),
+                        }
+                    }
+                ],
+            }
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "帮我写一份报告",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title == "帮" * 60
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_does_not_cut_long_multiword_title() -> None:
+    """10 个正常长度的英文单词即使总长超过 60 字符也不能被拦腰截断成半个
+    词，那正是词数限制要避免的问题——字符数兜底是逐词应用的，正常单词
+    不受影响（见 PR #1773 review 意见）。"""
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            del messages, config, kwargs
+            long_title = (
+                "Analyze international financial reporting requirements "
+                "and recommend implementation improvements"
+            )
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_session_title",
+                            "arguments": json.dumps({"title": long_title}),
+                        }
+                    }
+                ],
+            }
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "please analyze the reporting requirements",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title == (
+        "Analyze international financial reporting requirements "
+        "and recommend implementation improvements"
+    )
+    assert not title.endswith("r")
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_bounds_oversized_token_mixed_with_normal_words() -> None:
+    """畸形结果里正常词和超长 token 混在一起时，「整个标题只有一个词」的
+    判断会失效——超长 token 必须逐词裁剪，不能靠"词数不是 1"就放过
+    （见 PR #1773 review 意见）。"""
+
+    class RecordingLLM:
+        async def complete(self, messages, *, config=None, **kwargs):
+            del messages, config, kwargs
+            long_title = "summary " + "帮" * 200
+            return {
+                "role": "assistant",
+                "content": "ignored",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "submit_session_title",
+                            "arguments": json.dumps({"title": long_title}),
+                        }
+                    }
+                ],
+            }
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "帮我写一份报告",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title == "summary " + "帮" * 60
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_blank_input_skips_llm_call() -> None:
+    calls: list[str] = []
+
+    class RecordingLLM:
+        async def complete(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            calls.append("called")
+            return {}
+
+    title = await helpers_module.generate_session_title_from_message(
+        RecordingLLM(),
+        "   ",
+        llm_config=LLMRequestConfig(model="turn-model"),
+    )
+
+    assert title is None
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_generate_session_title_from_message_failure_returns_none(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class FailingLLM:
+        async def complete(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise TimeoutError("title request timed out")
+
+    with caplog.at_level(logging.WARNING, logger="blade_agent.host._engine_helpers"):
+        title = await helpers_module.generate_session_title_from_message(
+            FailingLLM(),
+            "帮我写一份季度报告",
+            llm_config=LLMRequestConfig(model="slow-model"),
+        )
+
+    assert title is None
+    assert "early title generation request failed" in caplog.text
+
+
 def test_engine_registers_tool_providers_by_capability(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

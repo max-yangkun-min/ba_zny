@@ -98,8 +98,7 @@ export function useCreateSession() {
           ? import("../../layouts/SolutionShell")
           : import("../layout/ChatRouteBridge")
       ).catch(() => undefined)
-      const rawIntent = text.trim() || "新会话"
-      const intent = Array.from(rawIntent).slice(0, 20).join("")
+      const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
 
       try {

@@ -358,6 +358,12 @@ function registerCreatedSessionState(
       ? new Set(state._freshSessions).add(session.id)
       : new Set([...state._freshSessions].filter((id) => id !== session.id)),
   }))
+  // 集中在这里失效，而不是让每个创建会话的入口各自记得调用——新入口忘记调用
+  // 就会重演"新会话不实时出现在侧栏"这个问题（PR #1769 review 意见）。
+  // fresh=false 是恢复已存在的会话，服务端列表里本来就有，不需要刷新。
+  if (fresh) {
+    invalidateHomeSidebarSessions()
+  }
 }
 
 async function revalidateViewerSessions(existingSessions: SessionInfo[]): Promise<SessionInfo[]> {
@@ -466,7 +472,6 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       updated_at: now,
     })
     get().setActiveSession(session_id)
-    invalidateHomeSidebarSessions()
     get()
       .fetchAllSessions()
       .catch(() => {})
@@ -478,11 +483,20 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   upsertSession: (session) => {
+    const alreadyKnown = get().sessions.some((item) => item.id === session.id)
     set((state) => ({
-      sessions: state.sessions.some((item) => item.id === session.id)
+      sessions: alreadyKnown
         ? state.sessions.map((item) => (item.id === session.id ? { ...item, ...session } : item))
         : [session, ...state.sessions],
     }))
+    // 只在本地第一次见到这个 session 时失效——像 SolutionShell 这类布局
+    // 会在每次拉到 session detail 时都调用 upsertSession（不只是新建时），
+    // 无条件失效会让侧栏在用户反复打开同一个已有会话时也频繁重新请求。
+    // 首次出现意味着这条会话之前不在任何本地状态里，等价于 registerCreatedSession
+    // 的 fresh=true 语义，同样需要让侧栏知道。
+    if (!alreadyKnown) {
+      invalidateHomeSidebarSessions()
+    }
   },
 
   isFreshSession: (sessionId) => get()._freshSessions.has(sessionId),
@@ -526,6 +540,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, status } : s)),
     }))
+    // 侧栏读的是独立的 React Query 缓存，不会因为这次 set() 自动刷新——不失效的话
+    // running/waiting_for_input/completed 的图标永远要等到别的操作顺带刷新侧栏
+    // （或者整页刷新）才会出现，见 #1747 后续反馈。
+    invalidateHomeSidebarSessions()
     // Only reset streaming on terminal statuses to avoid race conditions
     // where a stale status update from a previous run could cancel streaming
     // for a new in-flight run. The primary streaming reset is via chat:end;

@@ -209,7 +209,9 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   }
 
   if (renderShell) return renderShell()
-  return isMobile && redirectSolutionSessions ? <MobileChatPage /> : <AppShell />
+  // 路由是否需要把 Solution 会话改写到 /sol/...，和最终采用哪套移动布局是两件事。
+  // DefaultLayout 会关闭重定向，但在手机上仍应使用键盘感知的 MobileShell。
+  return isMobile ? <MobileChatPage /> : <AppShell />
 }
 
 function parseScenarioPreviewItems(raw: string): Array<{ name: string; url: string }> {

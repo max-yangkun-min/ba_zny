@@ -87,6 +87,9 @@ GET    /stream?target=&session=&control=1&auto=1   镜像 WebSocket
 POST   /record/start?session=  开始录屏 {"path": "<绝对路径>", "target": "<tab id>"}
 POST   /record/stop?session=   结束录屏 → {path, bytes, duration_ms, frames, stop_reason}
 GET    /record?session=        录屏状态
+POST   /manual-control/start?session=&controller=   标记会话进入人工驾驶状态，体面收尾该会话的录屏
+POST   /manual-control/stop?session=&controller=    标记会话结束人工驾驶状态（controller 标识发起方，同一会话多客户端各自独立计数，全退出才真正解除）
+GET    /manual-control/status?session=  查询会话是否处于人工驾驶（无标签可查时用，如 chrome new）
 /cdp/*                         DevTools(F12) 反向代理
 ```
 

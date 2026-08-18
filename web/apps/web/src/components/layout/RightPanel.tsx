@@ -5,6 +5,8 @@ import {
   getSocket,
   readStoredRightTab,
   rememberRightTab,
+  sanitizeEliteDesignPreviewUri,
+  sessionsApi,
   useChatStore,
   useCheckSkillFile,
   useSessionStore,
@@ -22,6 +24,8 @@ import {
 } from "@/components/browser/browser-probe"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
 import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
+import { isEliteDesignPreview, isUiMeta } from "@/agent/lib/ui-meta"
+import type { TurnProjection } from "@/agent/schemas/projection"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
   Clock3,
@@ -29,6 +33,7 @@ import {
   History,
   Globe,
   Monitor,
+  Palette,
   PanelRightOpen,
   Upload,
   UserCheck,
@@ -51,6 +56,7 @@ export interface ExtraTab {
 }
 
 const EMPTY_MESSAGES: never[] = []
+const EMPTY_TURNS: never[] = []
 
 /** app-mirror-running 探测查询下一次轮询间隔（毫秒），false 表示停止轮询。
  * 抽成纯函数单独导出，方便脱离组件渲染和真实定时器直接做单元测试——组件里
@@ -169,6 +175,7 @@ function TabBar({
 
 const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   files: FileText,
+  "elite-design": Palette,
   "vibe-preview": Monitor,
   board: Clock3,
   "my-tasks": UserCheck,
@@ -243,6 +250,92 @@ export function resolveEffectiveTab(
   return validTabs[0] ?? "preview"
 }
 
+export function buildPlainFileAreaTabs({
+  hasPlan,
+  hasBrowserMirror,
+  hasComputerMirror,
+  hasEliteDesignPreview,
+}: {
+  hasPlan: boolean
+  hasBrowserMirror: boolean
+  hasComputerMirror: boolean
+  hasEliteDesignPreview: boolean
+}): FileAreaTab[] {
+  return [
+    // 规划不属于文件区页签，但普通聊天进过规划模式后仍需要入口，否则是功能回退。
+    ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
+    "preview",
+    "code",
+    // 专业设计由 blade elite-design show/create 的 _meta.ui 触发，只在当前会话有 URL 后显示。
+    ...(hasEliteDesignPreview ? (["elite-design"] as FileAreaTab[]) : []),
+    // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
+    ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
+    // 电脑镜像：同浏览器，普通聊天会话也要能围观 agent 操作沙盒里的通用应用。
+    ...(hasComputerMirror ? (["app-mirror"] as FileAreaTab[]) : []),
+    // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
+  ]
+}
+
+export function resolveActivePlainFileAreaTab({
+  storeTab,
+  hasBrowserMirror,
+  hasComputerMirror,
+  hasPlan,
+  planTabActive,
+  filePreviewMode,
+  hasEliteDesignPreview,
+}: {
+  storeTab: string
+  hasBrowserMirror: boolean
+  hasComputerMirror: boolean
+  hasPlan: boolean
+  planTabActive: boolean
+  filePreviewMode: "preview" | "source"
+  hasEliteDesignPreview: boolean
+}): FileAreaTab {
+  if (storeTab === "elite-design" && hasEliteDesignPreview) return "elite-design"
+  if (storeTab === "browser" && hasBrowserMirror) return "browser"
+  if (storeTab === "app-mirror" && hasComputerMirror) return "app-mirror"
+  if (hasPlan && planTabActive) return "plan"
+  return filePreviewMode === "source" ? "code" : "preview"
+}
+
+export function findLatestEliteDesignPreviewUri(turns: TurnProjection[]): string | undefined {
+  for (const turn of [...turns].reverse()) {
+    for (const block of [...turn.blocks].reverse()) {
+      if (block.type !== "tool_ui" || !isUiMeta(block.content) || !isEliteDesignPreview(block.content)) {
+        continue
+      }
+      const uri = block.content.resourceUri ?? block.content.resourceURI
+      if (uri) return sanitizeEliteDesignPreviewUri(uri)
+    }
+  }
+  return undefined
+}
+
+export function extractEliteDesignSessionId(uri: string | undefined): string | undefined {
+  if (!uri) return undefined
+  const path = (() => {
+    try {
+      return uri.startsWith("http") ? new URL(uri).pathname : uri.split("?")[0]
+    } catch {
+      return uri.split("?")[0]
+    }
+  })()
+  const decode = (value: string) => {
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+  const solPrefix = "/sol/elite-design/sess/"
+  if (path.startsWith(solPrefix)) return decode(path.slice(solPrefix.length))
+  const directPrefix = "/elite-design/"
+  if (path.startsWith(directPrefix)) return decode(path.slice(directPrefix.length))
+  return undefined
+}
+
 export function RightPanel({
   extraTabs,
   showAppDevBoard = true,
@@ -277,6 +370,8 @@ export function RightPanel({
   const isAppDev = solutionId === "app-dev"
 
   const storeTab = useUiStore((state) => state.activeRightTab)
+  const eliteDesignPreviewUris = useUiStore((state) => state.eliteDesignPreviewUris)
+  const activeEliteDesignPreviewUris = useUiStore((state) => state.activeEliteDesignPreviewUris)
   const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
   const rightPanelAutoJump = useUiStore((state) => state.rightPanelAutoJump)
   const unreadTabs = useUiStore((state) => state.rightPanelUnreadTabs)
@@ -284,6 +379,7 @@ export function RightPanel({
   const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
   const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
   const activateLatestUnreadArtifact = useUiStore((state) => state.activateLatestUnreadArtifact)
+  const setActiveEliteDesignPreviewUri = useUiStore((state) => state.setActiveEliteDesignPreviewUri)
   const [localTab, setLocalTab] = useState<string | null>(null)
   const activationRef = useRef(rightTabActivationId)
   const projectFileContentsRef = useRef<Map<string, string>>(new Map())
@@ -292,7 +388,7 @@ export function RightPanel({
   const tab = localTab ?? routedStoreTab
   const setTabState = useCallback(
     (next: string) => {
-      const knownTabs: string[] = ["situation", "preview", "browser", "app-mirror", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "app-mirror", "skill-test", "vibe-service", "vibe-preview", "vibe-board", "elite-design"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab)
@@ -318,6 +414,9 @@ export function RightPanel({
           activateLatestUnreadArtifact()
         }
       }
+      if (activeSessionId && (next === "elite-design" || storeTab === "elite-design")) {
+        setActiveEliteDesignPreviewUri(activeSessionId, null)
+      }
       setTabState(next)
       // 用户手动选的页签跨刷新、跨会话记住；自动跳转不走这里，不会污染记忆。
       rememberRightTab(next)
@@ -327,6 +426,9 @@ export function RightPanel({
       activateLatestUnreadArtifact,
       clearRightPanelTabUnread,
       setRightPanelAutoJump,
+      activeSessionId,
+      setActiveEliteDesignPreviewUri,
+      storeTab,
       setTabState,
       onManualTabChange,
     ],
@@ -334,6 +436,34 @@ export function RightPanel({
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const setRightPanelCollapsed = useUiStore((state) => state.setRightPanelCollapsed)
+  // 当前会话是否有过 elite-design 原型：有则页签持续存在（已持久化，跨刷新不丢）。
+  const turns = useChatStore((state) =>
+    activeSessionId ? (state.turns[activeSessionId] ?? EMPTY_TURNS) : EMPTY_TURNS,
+  )
+  const eliteDesignPreviewUriFromHistory = useMemo(
+    () => findLatestEliteDesignPreviewUri(turns),
+    [turns],
+  )
+  const eliteDesignPreviewUri = activeSessionId
+    ? (activeEliteDesignPreviewUris[activeSessionId] ?? eliteDesignPreviewUris[activeSessionId] ?? eliteDesignPreviewUriFromHistory)
+    : undefined
+  const eliteDesignSessionId = useMemo(
+    () => extractEliteDesignSessionId(eliteDesignPreviewUri),
+    [eliteDesignPreviewUri],
+  )
+  const { data: eliteDesignSession } = useQuery({
+    queryKey: ["elite-design-preview-session", eliteDesignSessionId],
+    queryFn: () => sessionsApi.getSession(eliteDesignSessionId!),
+    enabled: Boolean(eliteDesignSessionId),
+    refetchInterval: 5_000,
+  })
+  const eliteDesignRunning =
+    eliteDesignSession?.status === "running" || eliteDesignSession?.status === "created"
+  const setEliteDesignPreviewUri = useUiStore((state) => state.setEliteDesignPreviewUri)
+  useEffect(() => {
+    if (!activeSessionId || !eliteDesignPreviewUriFromHistory) return
+    setEliteDesignPreviewUri(activeSessionId, eliteDesignPreviewUriFromHistory)
+  }, [activeSessionId, eliteDesignPreviewUriFromHistory, setEliteDesignPreviewUri])
   const { exists: hasSkillTest, refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
@@ -623,6 +753,8 @@ export function RightPanel({
       }
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
+    // blade elite-design show 触发后才出现「专业设计」原型页签（与 git 那种「初始化后才有」一致）。
+    if (eliteDesignPreviewUri) result.push(["elite-design", "专业设计"])
     if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
     // appmirrord 无条件注入，没有「功能开没开」这层要判断，标签出现只看用没用过。
     if (activeSessionId && agentUsedComputerMirror) {
@@ -641,7 +773,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "browser", "app-mirror", "files", "board", "my-tasks", "git", "members"]
+    return ["vibe-preview", "elite-design", "browser", "app-mirror", "files", "board", "my-tasks", "git", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [
@@ -656,6 +788,7 @@ export function RightPanel({
     agentUsedBrowser,
     agentUsedComputerMirror,
     workspaceMode,
+    eliteDesignPreviewUri,
   ])
 
   const effectiveTab = useMemo(
@@ -688,43 +821,47 @@ export function RightPanel({
   const filePreviewMode = useUiStore((state) => state.filePreviewMode)
   const setFilePreviewMode = useUiStore((state) => state.setFilePreviewMode)
   const plainTabs = useMemo<FileAreaTab[]>(
-    () => [
-      // 规划不属于文件区页签，但普通聊天进过规划模式后仍需要入口，否则是功能回退。
-      ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
-      "preview",
-      "code",
-      // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
-      ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
-      // 电脑镜像：同浏览器，普通聊天会话也要能围观 agent 操作沙盒里的通用应用。
-      ...(agentUsedComputerMirror ? (["app-mirror"] as FileAreaTab[]) : []),
-      // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
-    ],
-    [hasPlan, hasBrowserMirror, agentUsedComputerMirror],
+    () =>
+      buildPlainFileAreaTabs({
+        hasPlan,
+        hasBrowserMirror,
+        hasComputerMirror: agentUsedComputerMirror,
+        hasEliteDesignPreview: Boolean(eliteDesignPreviewUri),
+      }),
+    [hasPlan, hasBrowserMirror, agentUsedComputerMirror, eliteDesignPreviewUri],
   )
-  // 「浏览器」「电脑镜像」页签选中态直接由 store 的 activeRightTab 驱动：event-bridge
-  // 检测到 agent 操作浏览器/应用镜像会 setActiveRightTab 触发自动跳转，普通聊天路径
-  // 据此切过去（否则 store 信号到不了本地 plain tab 态，自动跳转对普通聊天会话失效）。
-  const activePlainTab: FileAreaTab = storeTab === "browser" && hasBrowserMirror
-    ? "browser"
-    : storeTab === "app-mirror" && agentUsedComputerMirror
-      ? "app-mirror"
-      : hasPlan && planTabActive
-        ? "plan"
-        : filePreviewMode === "source"
-          ? "code"
-          : "preview"
+  // 「浏览器」「电脑镜像」「专业设计」页签选中态直接由 store 的 activeRightTab 驱动：
+  // event-bridge 检测到 agent 操作浏览器/应用镜像/触发专业设计会 setActiveRightTab
+  // 触发自动跳转，普通聊天路径据此切过去（否则 store 信号到不了本地 plain tab 态，
+  // 自动跳转对普通聊天会话失效）。
+  const activePlainTab = resolveActivePlainFileAreaTab({
+    storeTab,
+    hasBrowserMirror,
+    hasComputerMirror: agentUsedComputerMirror,
+    hasPlan,
+    planTabActive,
+    filePreviewMode,
+    hasEliteDesignPreview: Boolean(eliteDesignPreviewUri),
+  })
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
       setPlanTabActive(next === "plan")
-      if (next === "browser" || next === "app-mirror") {
-        // 手动点浏览器/电脑镜像 = 想围观，与 store 同步；清掉未读徽标。
+      if (next === "browser" || next === "app-mirror" || next === "elite-design") {
+        // 手动点浏览器/电脑镜像/专业设计 = 想查看对应实时面板，与 store 同步；清掉未读徽标。
         clearRightPanelTabUnread(next)
+        if (next === "elite-design" && activeSessionId) {
+          setActiveEliteDesignPreviewUri(activeSessionId, null)
+        }
         setStoreTab(next)
       } else if (
         useUiStore.getState().activeRightTab === "browser" ||
-        useUiStore.getState().activeRightTab === "app-mirror"
+        useUiStore.getState().activeRightTab === "app-mirror" ||
+        useUiStore.getState().activeRightTab === "elite-design"
       ) {
-        // 离开浏览器/电脑镜像页签：把 store tab 切走，否则 activePlainTab 仍由
+        if (activeSessionId) {
+          setActiveEliteDesignPreviewUri(activeSessionId, null)
+        }
+        // 离开浏览器/电脑镜像/专业设计页签：把 store tab 切走，否则 activePlainTab 仍由
         // storeTab 拉回镜像页签。按目标页签映射：规划→situation，预览/代码→preview。
         // 不能一律切 preview——否则下面 plainActivationRef 那个 effect 会因
         // activeRightTab==="preview" 清掉 planTabActive，使「镜像→规划」被弹回
@@ -740,7 +877,7 @@ export function RightPanel({
         }
       }
     },
-    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setFilePreviewMode, setStoreTab],
+    [activateLatestUnreadArtifact, activeSessionId, clearRightPanelTabUnread, setActiveEliteDesignPreviewUri, setFilePreviewMode, setStoreTab],
   )
   // 切换会话：回到预览页签，清掉上个会话残留的 源码/规划 选择。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是触发源而非读取值
@@ -829,12 +966,21 @@ export function RightPanel({
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("app-mirror") ? (["app-mirror"] as FileAreaTab[]) : []),
+            ...(unreadTabs.includes("elite-design") ? (["elite-design"] as FileAreaTab[]) : []),
           ]}
+          runningTabs={eliteDesignRunning ? ["elite-design"] : []}
           actions={actions}
         />
         <div className="min-h-0 flex-1">
           {activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
+          ) : activePlainTab === "elite-design" && eliteDesignPreviewUri ? (
+            <iframe
+              key={eliteDesignPreviewUri}
+              title="专业设计原型"
+              src={eliteDesignPreviewUri}
+              className="h-full w-full border-0 bg-white"
+            />
           ) : activePlainTab === "browser" ? (
             <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
               <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
@@ -912,6 +1058,13 @@ export function RightPanel({
           <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
             <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
           </Suspense>
+        ) : effectiveTab === "elite-design" && eliteDesignPreviewUri ? (
+          <iframe
+            key={eliteDesignPreviewUri}
+            title="专业设计原型"
+            src={eliteDesignPreviewUri}
+            className="h-full w-full border-0 bg-white"
+          />
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}

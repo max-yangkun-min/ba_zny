@@ -854,14 +854,22 @@ select:not(:disabled) {
 
 /* Mobile chat uses the visual viewport as its single flex boundary. This avoids
    iOS Safari's dynamic toolbar making the header, history and composer add up to
-   more than the visible screen. Desktop layouts do not use this class. */
+   more than the visible screen. `offsetTop` matters as much as height: while the
+   keyboard animates Safari can pan the visual viewport inside the layout viewport.
+   Without this translation the composer is laid out in the right-sized box at the
+   wrong vertical origin and can sit half a screen above the keyboard. */
 .mobile-shell {
+  position: fixed;
+  top: var(--mobile-viewport-offset-top, 0px);
+  right: 0;
+  left: 0;
   height: 100vh;
   height: 100svh;
   height: 100dvh;
   height: var(--mobile-viewport-height, 100dvh);
   min-height: 0;
   padding-top: env(safe-area-inset-top);
+  overscroll-behavior: none;
 }
 .mobile-shell > header {
   padding-top: 0 !important;
@@ -872,6 +880,18 @@ select:not(:disabled) {
 .mobile-shell .ProseMirror {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  scroll-margin-block: 12px;
+}
+
+/* iOS Safari zooms focused controls below 16px. Keep the mobile chat path at
+   the platform threshold; the software-factory input has its own scoped rule
+   below because its panel is portalled outside MobileShell. */
+@media (hover: none) and (pointer: coarse) {
+  .mobile-shell input,
+  .mobile-shell textarea,
+  .mobile-shell select {
+    font-size: max(16px, 1em);
+  }
 }
 
 /* --- 移动端聊天详情：整体字号收紧 -------------------------------
@@ -945,9 +965,13 @@ select:not(:disabled) {
     padding: 12px;
     font-size: 13px;
   }
-  .chat-compact .ask-user-question .prose,
-  .chat-compact .ask-user-question input {
+  .chat-compact .ask-user-question .prose {
     font-size: 13px;
+    line-height: 1.55;
+  }
+  /* iOS Safari 会放大 16px 以下的可编辑控件；问题卡正文可以紧凑，输入框不能。 */
+  .chat-compact .ask-user-question input {
+    font-size: 16px;
     line-height: 1.55;
   }
   .chat-compact .ask-user-question button {
@@ -1250,7 +1274,7 @@ select:not(:disabled) {
   }
   .factory-mobile-panel .agent-board-task-dialog {
     width: 100%;
-    height: 100dvh;
+    height: 100%;
     max-width: none;
     border: 0;
     border-radius: 0;
@@ -1353,7 +1377,9 @@ select:not(:disabled) {
   .factory-mobile-panel .factory-git-commit textarea {
     min-height: 52px;
     padding: 7px 9px;
-    font-size: 12px;
+    /* iOS focuses and zooms fields below 16px, which also shifts full-screen
+       factory drawers away from the software keyboard. */
+    font-size: 16px;
   }
   .factory-mobile-panel .browser-mirror-tab-row {
     gap: 4px !important;

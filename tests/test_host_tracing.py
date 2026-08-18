@@ -573,3 +573,139 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
     ]
     assert root_span.end_calls == 1
     assert client.flush_calls == 1
+
+
+def test_langfuse_tracing_provider_cleans_up_standalone_llm_calls(monkeypatch: Any) -> None:
+    """没有走 on_chat_start/on_chat_end 的独立 LLM 调用（比如早期标题生成，
+    每次用一个全新的合成 chat_run_id、只调一次 LLM 就结束）必须在
+    on_llm_response 里自己清理，否则 _trace_ids/_turn_counts/_gen_counters
+    会随着每次这样的调用无限增长（见 PR #1773 review 意见）。"""
+    _install_fake_langfuse(monkeypatch)
+
+    provider = LangfuseTracingProvider(
+        public_key="pk-lf",
+        secret_key="sk-lf",
+        host="http://langfuse.local",
+    )
+
+    provider.on_llm_request(
+        session_id="session-1",
+        chat_run_id="early-title-abc",
+        loop_name="root",
+        messages=[{"role": "user", "content": "帮我写一份季度报告"}],
+        tools=None,
+        model="gpt-test",
+    )
+    provider.on_llm_response(
+        session_id="session-1",
+        chat_run_id="early-title-abc",
+        loop_name="root",
+        response={"content": "ok"},
+        duration_ms=5.0,
+    )
+
+    assert "early-title-abc" not in provider._trace_ids
+    assert ("early-title-abc", "root") not in provider._turn_counts
+    assert ("early-title-abc", "root") not in provider._gen_counters
+    assert ("early-title-abc", "root") not in provider._turn_spans
+
+
+def test_langfuse_tracing_provider_cleans_up_standalone_llm_call_failures(
+    monkeypatch: Any,
+) -> None:
+    """独立 LLM 调用失败时走的是 on_llm_error，不是 on_llm_response——两条
+    路径都要清理，否则模型/网络反复失败时（每次尝试都是一个新的合成
+    chat_run_id）比成功路径泄漏得更快（见 PR #1773 review 意见）。"""
+    _install_fake_langfuse(monkeypatch)
+
+    provider = LangfuseTracingProvider(
+        public_key="pk-lf",
+        secret_key="sk-lf",
+        host="http://langfuse.local",
+    )
+
+    provider.on_llm_request(
+        session_id="session-1",
+        chat_run_id="early-title-xyz",
+        loop_name="root",
+        messages=[{"role": "user", "content": "帮我写一份季度报告"}],
+        tools=None,
+        model="gpt-test",
+    )
+    provider.on_llm_error(
+        session_id="session-1",
+        chat_run_id="early-title-xyz",
+        loop_name="root",
+        error=TimeoutError("boom"),
+        duration_ms=5.0,
+    )
+
+    assert "early-title-xyz" not in provider._trace_ids
+    assert ("early-title-xyz", "root") not in provider._turn_counts
+    assert ("early-title-xyz", "root") not in provider._gen_counters
+    assert ("early-title-xyz", "root") not in provider._turn_spans
+
+
+def test_langfuse_tracing_provider_tags_standalone_trace_with_session_id(
+    monkeypatch: Any,
+) -> None:
+    """standalone 调用（没有 on_chat_start）之前会把 session_id 直接丢弃，
+    创建出来的 trace 完全没打上 session_id——只有 on_chat_start 会调用
+    update_trace(session_id=...)，所以这类 trace 在 Langfuse 里按会话过滤时
+    永远找不到（见 PR #1772 review 意见）。"""
+    _install_fake_langfuse(monkeypatch)
+
+    provider = LangfuseTracingProvider(
+        public_key="pk-lf",
+        secret_key="sk-lf",
+        host="http://langfuse.local",
+    )
+
+    provider.on_llm_request(
+        session_id="session-1",
+        chat_run_id="early-title-abc",
+        loop_name="root",
+        messages=[{"role": "user", "content": "帮我写一份季度报告"}],
+        tools=None,
+        model="gpt-test",
+    )
+
+    turn_span = provider._turn_spans[("early-title-abc", "root")]
+    assert turn_span.trace_updates == [{"session_id": "session-1"}]
+
+
+def test_langfuse_tracing_provider_skips_cleanup_for_shared_empty_chat_run_id(
+    monkeypatch: Any,
+) -> None:
+    """没带 X-Trace-Chat-Run-Id 的 standalone 调用 chat_run_id 永远是空
+    字符串，两个完全不相关的并发调用（比如两个不同会话同时跑
+    MemoryManagerAgent）会共享同一个 ("", loop_name) key。如果按早期标题
+    那次的清理逻辑清掉这个共享 key，第一个调用结束时会把还在飞的第二个
+    调用的计数器提前清空，导致它的响应处理找不到自己的 generation——
+    比"什么都不清理、一直留着"更糟（见 PR #1773 review 意见）。"""
+    _install_fake_langfuse(monkeypatch)
+
+    provider = LangfuseTracingProvider(
+        public_key="pk-lf",
+        secret_key="sk-lf",
+        host="http://langfuse.local",
+    )
+
+    provider.on_llm_request(
+        session_id="session-1",
+        chat_run_id="",
+        loop_name="root",
+        messages=[{"role": "user", "content": "无 trace 上下文的调用"}],
+        tools=None,
+        model="gpt-test",
+    )
+    provider.on_llm_response(
+        session_id="session-1",
+        chat_run_id="",
+        loop_name="root",
+        response={"content": "ok"},
+        duration_ms=1.0,
+    )
+
+    assert ("", "root") in provider._gen_counters
+    assert "" in provider._trace_ids

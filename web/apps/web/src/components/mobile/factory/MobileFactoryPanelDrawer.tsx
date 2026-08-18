@@ -42,7 +42,7 @@ export function MobileFactoryPanelDrawer({
               <span className="text-sm font-semibold text-[hsl(var(--foreground))]">{title}</span>
               <DialogPrimitive.Close
                 aria-label={`关闭${title}`}
-                className="grid h-10 w-10 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))]"
+                className="grid h-11 w-11 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))]"
               >
                 <X size={18} />
               </DialogPrimitive.Close>

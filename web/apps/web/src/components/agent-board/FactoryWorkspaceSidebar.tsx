@@ -17,6 +17,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
 import {
+  bladeOsServiceManagerUrl,
   fetchOnlineServicesSummary,
   ONLINE_SERVICES_QUERY_KEY,
   openBladeOsServiceManager,
@@ -376,6 +377,7 @@ export function FactoryWorkspaceSidebar({
     refetchInterval: 30_000,
   })
   const onlineSummary = onlineSummaryQuery.data
+  const serviceManagerUrl = bladeOsServiceManagerUrl()
   const draftsQuery = useQuery({
     queryKey: ["agent-board", "drafts"],
     queryFn: fetchFactoryDrafts,
@@ -884,10 +886,13 @@ export function FactoryWorkspaceSidebar({
               navigate("/projects/list")
             }}
             trailing={
-              !collapsed && onlineSummary?.configured && onlineSummary.online > 0 ? (
+              !collapsed &&
+              serviceManagerUrl &&
+              onlineSummary?.configured &&
+              onlineSummary.online > 0 ? (
                 <button
                   type="button"
-                  onClick={openBladeOsServiceManager}
+                  onClick={() => openBladeOsServiceManager(serviceManagerUrl)}
                   title="在新标签页打开「服务与应用管理」"
                   className="ml-auto shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-[10px] font-medium leading-snug text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)] transition-colors hover:ring-[hsl(var(--swf-success)/0.6)]"
                 >

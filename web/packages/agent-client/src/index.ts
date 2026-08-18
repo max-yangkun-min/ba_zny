@@ -3,6 +3,16 @@ export { BladeClient } from "./blade-client"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
+export {
+  EMPTY_PLATFORM_ENDPOINTS,
+  loadPlatformEndpoints,
+  resolveServiceUrl,
+} from "./platform-endpoints"
+export type {
+  LoadPlatformEndpointsOptions,
+  PlatformEndpoints,
+  PlatformServiceName,
+} from "./platform-endpoints"
 
 // ============================== SDK 身份 ==============================
 export { SDK_NAME, SDK_VERSION } from "./version"

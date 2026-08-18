@@ -1,6 +1,7 @@
 # Local unified-login config for the Blade Agent development server.
 # Copy this file to configs/oauth_config.yaml or set:
 #   OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
+#   BLADE_SERVICE_OAUTH_URL=http://127.0.0.1:19000
 #
 # Casdoor 由 blade-oauth 部署时默认 http://localhost:19000（见 blade-oauth/.env）。
 # client_id / client_secret 须与 blade-oauth/credentials.env 里 BLADE_AGENT_* 一致
@@ -10,7 +11,7 @@ oauth:
   provider: blade-oauth  # 对接自研 blade-oauth(bo)：决定 authorize/token/jwks 路径
   client_id: 313e69d7a7f2d1bf5506
   client_secret: 4aea83f45fec62a27269f01ccaf338b9
-  internal_endpoint: http://127.0.0.1:19000
+  # 内部地址由 BLADE_SERVICE_OAUTH_URL 提供。
   mock: false
   deploy_mode: server
   public_port: 19000

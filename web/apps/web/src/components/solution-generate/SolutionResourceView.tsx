@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
+import { platformServiceUrl } from "@/lib/platform-endpoints"
 import { useSolutionGenerateStore, type SkillManagerTab } from "../../stores/solution-generate-store"
 import { parseSkillFrontmatter } from "./solution-utils"
 
@@ -745,6 +746,7 @@ type BladeHubSkill = {
 }
 
 function BladeHubTab({ sessionId }: { sessionId: string }) {
+  const hubUrl = platformServiceUrl("hub")
   const [searchQuery, setSearchQuery] = useState("")
   const [importing, setImporting] = useState<string | null>(null)
   // 切到其他 tab 时 BladeHubTab 会卸载，importedSkills 必须放在 store 里才能跨 tab 保留
@@ -891,13 +893,26 @@ function BladeHubTab({ sessionId }: { sessionId: string }) {
         <div className="rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-400">
           加载失败：{String((error as Error)?.message || error)}
           <br />
-          <span className="text-[10px] opacity-70">检查是否已登录，或 BladeHub 服务是否在 8010 端口运行</span>
+          <span className="text-[10px] opacity-70">
+            {hubUrl ? `检查是否已登录，或 BladeHub 服务 ${hubUrl} 是否可访问` : "BladeHub 服务地址未配置"}
+          </span>
         </div>
       ) : !displaySkills || displaySkills.length === 0 ? (
         <div className="p-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
           你还没在 BladeHub 安装任何技能
           <br />
-          <span className="text-[10px] opacity-70">去 BladeHub（http://localhost:6173）star 技能后即可使用</span>
+          {hubUrl ? (
+            <a
+              href={hubUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-[10px] text-[hsl(var(--primary))] hover:underline"
+            >
+              去 BladeHub 安装技能后即可使用
+            </a>
+          ) : (
+            <span className="text-[10px] opacity-70">BladeHub 服务地址未配置</span>
+          )}
         </div>
       ) : (
         <>

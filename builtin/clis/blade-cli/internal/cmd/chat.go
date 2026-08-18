@@ -217,33 +217,7 @@ blade chat send SESSION_ID "读取附件" --file ./input.pdf=input/input.pdf`,
 			if err != nil {
 				return err
 			}
-			detail, err := getSessionDetail(api, sessionID)
-			if err != nil {
-				return err
-			}
-			if detail.Status == "running" {
-				return client.NewInputError("session %s already has a running chat", sessionID)
-			}
-			messages, err := getMessages(api, sessionID)
-			if err != nil {
-				return err
-			}
-			if len(options.files) > 0 {
-				if _, err := uploadWorkspaceSpecs(api, sessionID, options.files); err != nil {
-					return err
-				}
-			}
-			return runChatTurn(
-				command.Context(),
-				api,
-				sessionID,
-				prompt,
-				options.model,
-				options.mode,
-				options.detach,
-				options.timeout,
-				len(messages),
-			)
+			return runChatSend(command.Context(), api, sessionID, prompt, options)
 		},
 	}
 	command.Flags().StringArrayVar(&options.files, "file", nil, "上传 workspace 文件 LOCAL[=WORKSPACE_PATH]（可重复）")
@@ -252,6 +226,43 @@ blade chat send SESSION_ID "读取附件" --file ./input.pdf=input/input.pdf`,
 	command.Flags().BoolVarP(&options.detach, "detach", "d", false, "确认运行开始后退出")
 	command.Flags().DurationVar(&options.timeout, "timeout", 30*time.Minute, "最长等待时间")
 	return command
+}
+
+// runChatSend 向已有会话发送一条普通消息并等待本轮结束。
+// blade chat send 与 blade elite-design send 共用，避免两处逻辑分叉。
+func runChatSend(
+	ctx context.Context,
+	api *client.Client,
+	sessionID, prompt string,
+	options chatSendOptions,
+) error {
+	detail, err := getSessionDetail(api, sessionID)
+	if err != nil {
+		return err
+	}
+	if detail.Status == "running" {
+		return client.NewInputError("session %s already has a running chat", sessionID)
+	}
+	messages, err := getMessages(api, sessionID)
+	if err != nil {
+		return err
+	}
+	if len(options.files) > 0 {
+		if _, err := uploadWorkspaceSpecs(api, sessionID, options.files); err != nil {
+			return err
+		}
+	}
+	return runChatTurn(
+		ctx,
+		api,
+		sessionID,
+		prompt,
+		options.model,
+		options.mode,
+		options.detach,
+		options.timeout,
+		len(messages),
+	)
 }
 
 func newChatWaitCmd() *cobra.Command {
@@ -397,29 +408,11 @@ func runChatTurn(
 ) error {
 	ctx, cancel := chatCommandContext(parent, timeout)
 	defer cancel()
-	socket := newBladeSocket(api)
-	if err := socket.Connect(ctx); err != nil {
-		return classifySocketConnectError(ctx, err)
-	}
-	defer socket.Close()
-	if err := subscribeSession(ctx, socket, sessionID, false); err != nil {
+	socket, err := dispatchChatTurn(ctx, api, sessionID, prompt, model, mode)
+	if err != nil {
 		return err
 	}
-	payload := map[string]any{
-		"session_id":        sessionID,
-		"message":           prompt,
-		"client_request_id": newRequestID(),
-		"headless":          false,
-	}
-	if model != "" {
-		payload["model"] = model
-	}
-	if mode != "" {
-		payload["mode"] = mode
-	}
-	if err := socket.Emit("chat:send", payload); err != nil {
-		return client.NewNetworkError("send chat message: %v", err)
-	}
+	defer socket.Close()
 	if detach {
 		status, err := waitForStart(ctx, api, socket, sessionID, baseline)
 		if err != nil {
@@ -437,6 +430,40 @@ func runChatTurn(
 		return err
 	}
 	return renderChatCompletion(api, sessionID, status, baseline, false)
+}
+
+// dispatchChatTurn 连接、订阅并发出一条 chat:send，返回已连接的 socket（调用方负责 Close）。
+// runChatTurn 与 elite-design 的 detached 首轮共用，避免 socket 生命周期两处分叉。
+func dispatchChatTurn(
+	ctx context.Context,
+	api *client.Client,
+	sessionID, prompt, model, mode string,
+) (bladeChatSocket, error) {
+	socket := newBladeSocket(api)
+	if err := socket.Connect(ctx); err != nil {
+		return nil, classifySocketConnectError(ctx, err)
+	}
+	if err := subscribeSession(ctx, socket, sessionID, false); err != nil {
+		_ = socket.Close()
+		return nil, err
+	}
+	payload := map[string]any{
+		"session_id":        sessionID,
+		"message":           prompt,
+		"client_request_id": newRequestID(),
+		"headless":          false,
+	}
+	if model != "" {
+		payload["model"] = model
+	}
+	if mode != "" {
+		payload["mode"] = mode
+	}
+	if err := socket.Emit("chat:send", payload); err != nil {
+		_ = socket.Close()
+		return nil, client.NewNetworkError("send chat message: %v", err)
+	}
+	return socket, nil
 }
 
 func chatCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {

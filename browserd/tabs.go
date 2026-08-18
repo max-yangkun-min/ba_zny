@@ -61,6 +61,17 @@ func Health(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// tabHumanActive 返回指定标签是否处于人工驾驶中——查这个标签**自己归属的会话**
+// （tabOwners.ownerOf），不能用调用方传入的查询参数 session：chrome-cli 的
+// human_active_on() 默认走不带 ?session= 的全量视图（browserd_tabs() scoped=False），
+// 这时查询参数 session=="" 只会查到恒为 false 的匿名桶，导致 humanActive 永远读不到
+// 真实接管状态——这是实测踩到的真 bug，不是假设（人已经点了接管，chrome-cli 那条判断
+// 路径完全不生效，agent 继续操作浏览器）。字段名沿用旧的按标签语义，chrome-cli 读取
+// 方式不用改，但含义已经从"这个标签最近有没有人碰"变成"这个会话现在是不是被接管了"。
+func tabHumanActive(tabID string) bool {
+	return manualControl.active(tabOwners.ownerOf(tabID))
+}
+
 // Tabs 列出 page 标签页。带 ?session= 时只列归属该会话的（会话隔离视图），
 // 不带时列全部并附带归属信息（chrome CLI 判无主/收养用）。
 func Tabs(w http.ResponseWriter, r *http.Request) {
@@ -77,10 +88,7 @@ func Tabs(w http.ResponseWriter, r *http.Request) {
 		// lastUsed（最近使用时刻，UnixMilli）：chrome-cli 在"当前 tab"指针失效时
 		// 用它挑 MRU 兜底，避免回退到最老 tab（把"搜杭州"读成最先打开的西安）。
 		item["lastUsed"] = tabOwners.lastUsed(t.ID)
-		// humanActive=最近几秒内有人在这个标签页的镜像面板上操作（见 human_control.go）。
-		// 按标签而非按会话记：chrome-cli 只在要操作*这个*标签时才需要避让，同会话下
-		// 人操作别的标签不受影响。
-		item["humanActive"] = humanActivity.active(t.ID)
+		item["humanActive"] = tabHumanActive(t.ID)
 		if session == "" {
 			item["session"] = tabOwners.ownerOf(t.ID)
 		}
@@ -204,15 +212,13 @@ func ClaimTab(w http.ResponseWriter, r *http.Request) {
 }
 
 // CloseTab 关闭指定标签页。只经镜像面板的"×"按钮调用（人工操作，chrome-cli
-// 的 close 动词走自己的 Playwright 连接直接 p.close()，不经过这个端点），标记
-// 一次人工活跃——见 TabBack 注释。
+// 的 close 动词走自己的 Playwright 连接直接 p.close()，不经过这个端点）。
 func CloseTab(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	id, ok := guardTab(w, r)
 	if !ok {
 		return
 	}
-	humanActivity.touch(id)
 	reply(w, closeTab(id))
 }
 
@@ -220,31 +226,25 @@ func CloseTab(w http.ResponseWriter, r *http.Request) {
 //
 // TabBack/TabForward/TabReload/TabNavigate 只经镜像面板工具栏调用（后退/前进/
 // 刷新/地址栏前往，见 BrowserMirror.tsx 的 act()）——chrome-cli 的 goto/reload
-// 动词走自己的 Playwright 连接直接操作，不经过这几个端点。既然只有人会走这条
-// 路径，标记一次人工活跃，让 require_no_human_control 的判断覆盖到工具栏操作，
-// 不只是页面内的鼠标/键盘输入：人在地址栏敲了新网址、点了后退，跟人在页面里
-// 点了一下一样，都该让智能体对这个标签暂停手。TabActivate 不标记——它同时被
-// chrome-cli 的 activate_tab_id（agent 侧）和镜像面板切标签（人侧）调用，标记
-// 了会把 agent 自己的前置动作误判成人工干预，反而卡死 agent 对自己刚激活的
-// 标签的后续操作。
+// 动词走自己的 Playwright 连接直接操作，不经过这几个端点。这几个端点前端本来
+// 就只在接管中才会调用（未接管时 act() 直接拦在前端，不发请求），是否放行由
+// require_no_human_control 读会话级的接管状态判断（见 human_control.go），
+// 不需要这里再单独标记一次"人工活跃"。
 func TabBack(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
-		humanActivity.touch(id)
 		reply(w, tabHistory(id, -1))
 	}
 }
 func TabForward(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
-		humanActivity.touch(id)
 		reply(w, tabHistory(id, +1))
 	}
 }
 func TabReload(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if id, ok := guardTab(w, r); ok {
-		humanActivity.touch(id)
 		reply(w, tabReload(id))
 	}
 }
@@ -271,14 +271,13 @@ func TabTouch(w http.ResponseWriter, r *http.Request) {
 }
 
 // TabNavigate 只经镜像面板地址栏调用（人工输入网址回车），见上面 TabBack 的注释——
-// chrome-cli 的 goto 动词走自己的 Playwright 连接，不经过这个端点。标记一次人工活跃。
+// chrome-cli 的 goto 动词走自己的 Playwright 连接，不经过这个端点。
 func TabNavigate(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	id, ok := guardTab(w, r)
 	if !ok {
 		return
 	}
-	humanActivity.touch(id)
 	url := readURL(r)
 	// "home" 哨兵：前端主页按钮不知道 browserd 内部端口，由此处展开成导航主页地址
 	if url == "home" {

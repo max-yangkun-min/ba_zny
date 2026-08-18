@@ -481,6 +481,227 @@ def test_chrome_cli_new_tab_activates_before_navigating() -> None:
     )
 
 
+def test_chrome_cli_new_is_blocked_by_top_level_takeover_gate() -> None:
+    """`chrome new` 不走 pick()（它操作的是还不存在的新页面，不是"挑一个已有的"），
+    require_no_human_control 那道默认挡够不着它——之前单独在 new 分支里补了一次
+    检查，现在收敛到 execute_verb 分发最顶层的 VERBS_SAFE_DURING_TAKEOVER 检查
+    （跟 new/_focus()/human_read_scroll/shared_screenshot 这几处各自单独发现、
+    各自单独补检查是同一个根因：动词的实现选择不调用 pick() 就会静默逃过
+    READ_ONLY_PICK_VERBS 那张网，见 PR #1755）。锁两条：① new 不在安全名单里；
+    ② 顶层检查确实排在 execute_verb 最前面，早于 new 分支本身。"""
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+
+    assert "new" not in {"url", "title", "text", "attr", "html", "wait", "screenshot", "shot", "pdf", "tabs"}, (
+        "健全性检查：new 不该被误列进安全名单"
+    )
+
+    exec_verb_start = source.index("def execute_verb(")
+    new_branch_start = source.index('elif verb == "new":', exec_verb_start)
+    gate_idx = source.index("VERBS_SAFE_DURING_TAKEOVER", exec_verb_start)
+    assert exec_verb_start < gate_idx < new_branch_start, (
+        "顶层接管检查必须排在 execute_verb 最前面，早于包括 new 在内的所有动词分支"
+    )
+
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "print('new' in m.VERBS_SAFE_DURING_TAKEOVER)",
+        None,
+    )
+    assert out == "False", "new 会创建新页面并抢前台，接管期间必须被顶层检查挡住"
+
+
+def test_chrome_cli_execute_verb_blocks_mutating_verb_before_touching_browser() -> None:
+    """execute_verb 顶层检查要在碰 browser（browser.contexts）之前就拦下来——
+    传 browser=None 也不该因为空指针异常而不是 ChromeError 崩溃，直接证明检查
+    确实排在最前面，不依赖任何真实浏览器状态。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "blocked = False\n"
+        "try:\n"
+        "    m.execute_verb(None, 'goto', {}, ['http://example.com'], 5000)\n"
+        "except m.ChromeError:\n"
+        "    blocked = True\n"
+        "print(blocked)",
+        None,
+    )
+    assert out == "True"
+
+
+def test_chrome_cli_execute_verb_allows_read_only_verb_during_takeover() -> None:
+    """反向确认：安全名单里的动词（tabs）不该被顶层检查拦住——顶层检查要能走到
+    这个动词本身的逻辑（这里用 browser=None 会在 tabs 分支内部因为访问
+    browser.contexts 抛 AttributeError，用这个来证明确实穿过了顶层检查，没有
+    在最前面就被 ChromeError 拦下）。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "hit_takeover_guard = False\n"
+        "try:\n"
+        "    m.execute_verb(None, 'tabs', {}, [], 5000)\n"
+        "except m.ChromeError:\n"
+        "    hit_takeover_guard = True\n"
+        "except Exception:\n"
+        "    pass\n"
+        "print(hit_takeover_guard)",
+        None,
+    )
+    assert out == "False", "tabs 是安全名单里的动词，不该被顶层接管检查拦住"
+
+
+def test_chrome_cli_is_shared_cdp_scopes_to_default_endpoint() -> None:
+    """is_shared_cdp(flags) 只对没传 --cdp、或传的地址就是默认端点的调用判真——
+    这是接管检查该不该生效的判据（见 is_shared_cdp 的注释）。"""
+    out = _run_snippet(
+        "print(m.is_shared_cdp({}))\n"
+        "print(m.is_shared_cdp({'cdp': m.CDP_DEFAULT}))\n"
+        "print(m.is_shared_cdp({'cdp': 'http://127.0.0.1:9333'}))",
+        None,
+    )
+    assert out.splitlines() == ["True", "True", "False"]
+
+
+def test_chrome_cli_is_shared_cdp_normalizes_equivalent_spellings() -> None:
+    """复现 Codex review 抓到的两轮真实 bug：is_shared_cdp 一开始是原始字符串
+    比较，--cdp http://localhost:9222（localhost 就是 127.0.0.1）或
+    --cdp http://127.0.0.1:9222/（多一个结尾斜杠）这类跟 CDP_DEFAULT 实际
+    指向同一个共享 Chrome、只是拼写不同的地址，会被误判成"私有实例"；补了
+    scheme/host 归一化之后，又漏了 Playwright connect_over_cdp 同样接受的
+    ws://host:port/devtools/browser/<uuid> 这种浏览器级 WebSocket 端点——
+    scheme 和 path 都跟 CDP_DEFAULT 不一样，但连的是同一个 Chrome。判断身份
+    只该看 host:port，不看 scheme/path。这几种写法都该判真。"""
+    out = _run_snippet(
+        "print(m.is_shared_cdp({'cdp': 'http://localhost:9222'}))\n"
+        "print(m.is_shared_cdp({'cdp': 'http://127.0.0.1:9222/'}))\n"
+        "print(m.is_shared_cdp({'cdp': 'HTTP://LOCALHOST:9222'}))\n"
+        "print(m.is_shared_cdp({'cdp': 'ws://127.0.0.1:9222/devtools/browser/abc-123'}))\n"
+        "print(m.is_shared_cdp({'cdp': 'http://192.168.1.5:9222'}))",
+        None,
+    )
+    assert out.splitlines() == ["True", "True", "True", "True", "False"], (
+        "前四个是 CDP_DEFAULT 的等价写法，该判真；最后一个是真的不同地址，该判假"
+    )
+
+
+def test_chrome_cli_execute_verb_takeover_gate_skips_private_cdp() -> None:
+    """复现 Codex review 抓到的真实 bug：顶层接管检查之前不看这次调用连的是
+    共享 browserd 管理的 Chrome 还是 `--cdp <地址>` 指定的私有实例，接管共享
+    浏览器会连带误伤跟它完全无关的私有自动化任务。带上跟 CDP_DEFAULT 不同的
+    --cdp 时，即使 session_human_active() 为真，顶层检查也不该拦下来。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "hit_takeover_guard = False\n"
+        "try:\n"
+        "    m.execute_verb(None, 'goto', {'cdp': 'http://127.0.0.1:9333'}, ['http://example.com'], 5000)\n"
+        "except m.ChromeError:\n"
+        "    hit_takeover_guard = True\n"
+        "except Exception:\n"
+        "    pass\n"
+        "print(hit_takeover_guard)",
+        None,
+    )
+    assert out == "False", "连的是私有 --cdp 端点时，共享浏览器的接管状态不该拦住它"
+
+
+def test_chrome_cli_session_human_active_reads_manual_control_status() -> None:
+    """session_human_active 用在还没有具体标签可查的场景（chrome new 建标签
+    之前），直接查 /manual-control/status，不依赖 /tabs 里已经有标签。"""
+    out = _run_snippet(
+        "import io, json, urllib.request\n"
+        "class FakeResp(io.BytesIO):\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "urllib.request.urlopen = lambda req, timeout=None: FakeResp("
+        "json.dumps({'data': {'active': True}}).encode())\n"
+        "print(m.session_human_active())",
+        None,
+    )
+    assert out == "True"
+
+
+def test_chrome_cli_session_human_active_fails_open_when_browserd_unreachable() -> None:
+    """browserd 查不到时必须保可用，不能把 chrome new 永久锁死。"""
+    out = _run_snippet(
+        "import urllib.request\n"
+        "def raise_os_error(req, timeout=None): raise OSError('unreachable')\n"
+        "urllib.request.urlopen = raise_os_error\n"
+        "print(m.session_human_active())",
+        None,
+    )
+    assert out == "False"
+
+
+def test_chrome_cli_human_read_scroll_checks_takeover_before_scrolling() -> None:
+    """复现 Codex review 抓到的真实 bug：human_read_scroll 之前不管接管与否
+    都会 scrollIntoView，把用户正在看的位置拽走——这个滚动纯粹是"让围观镜像
+    看清"，接管期间围观的就是用户本人，不该替他挪画面。human_read_scroll 是
+    execute_verb 内部的闭包，不能直接 import 调用，改用源码级断言：接管检查
+    必须排在 scrollIntoView 之前。"""
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    fn_start = source.index("def human_read_scroll(page, selector):")
+    fn_end = source.index("def _dom_fingerprint(page):", fn_start)
+    body = source[fn_start:fn_end]
+    guard_idx = body.index("browserd_watching() or (is_shared_cdp(flags) and session_human_active())")
+    scroll_idx = body.index("scrollIntoView")
+    assert guard_idx < scroll_idx, (
+        "session_human_active() 检查必须排在 scrollIntoView 之前，"
+        "不能等滚动这个副作用发生了才检查"
+    )
+
+
+def test_chrome_cli_shared_screenshot_rejects_device_emulation_during_takeover() -> None:
+    """复现 Codex review 抓到的真实 bug：--device 截图会临时把共享标签页切成
+    手机布局/UA/触摸模式，接管期间会在用户眼皮底下把页面重新排版。只读动词本身
+    不该被一刀切拒绝，但这个会动画面的变体必须挡。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "blocked = False\n"
+        "try:\n"
+        "    m.shared_screenshot(None, None, {'mobile': True}, [], 5000)\n"
+        "except m.ChromeError:\n"
+        "    blocked = True\n"
+        "print(blocked)",
+        None,
+    )
+    assert out == "True"
+
+
+def test_chrome_cli_shared_screenshot_rejects_explicit_viewport_during_takeover() -> None:
+    """--viewport 直接改共享 tab 尺寸（代码里本来就写着"会踩镜像视口，慎用"），
+    跟 --device 是同一类可视化副作用，接管期间同样要挡。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "blocked = False\n"
+        "try:\n"
+        "    m.shared_screenshot(None, None, {'viewport': '800x600'}, [], 5000)\n"
+        "except m.ChromeError:\n"
+        "    blocked = True\n"
+        "print(blocked)",
+        None,
+    )
+    assert out == "True"
+
+
+def test_chrome_cli_shared_screenshot_plain_call_not_gated_by_takeover_check() -> None:
+    """普通截图（不带 --device/--viewport）不该被这道新检查拦住——它本身是只读
+    动词，接管期间照样该放行，只是不能再动画面。这里只验证"是否命中同一道拒绝"，
+    不跑真实截图逻辑，用一个必然在拒绝检查之后才会触发的 AttributeError 兜底
+    区分（fmt = image_type(path) 之前的路径不需要真实 ctx/page）。"""
+    out = _run_snippet(
+        "m.session_human_active = lambda: True\n"
+        "hit_takeover_guard = False\n"
+        "try:\n"
+        "    m.shared_screenshot(None, None, {}, ['out.png'], 5000)\n"
+        "except m.ChromeError as e:\n"
+        "    hit_takeover_guard = '手动操作浏览器' in str(e)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "print(hit_takeover_guard)",
+        None,
+    )
+    assert out == "False", "不带 --device/--viewport 的普通截图不该被接管检查拦住"
+
+
 def test_chrome_cli_human_active_on_checks_matching_tab_only() -> None:
     """human_active_on 必须按标签 id 精确匹配，不能把别的标签的活跃状态错当成
     目标标签的——这是"人操作标签 A 不该拦住智能体操作标签 B"这个不变量的根基。"""
@@ -555,6 +776,30 @@ def test_chrome_cli_mutating_verbs_are_not_read_only() -> None:
     focus_end = source.index('if flags.get("tab") is not None:', focus_start)
     assert "require_no_human_control(" in source[focus_start:focus_end], (
         "_focus() 应该统一调用 require_no_human_control，不能被悄悄删掉"
+    )
+
+
+def test_chrome_cli_focus_skips_activation_during_takeover() -> None:
+    """复现 Codex review 抓到的真实 bug：_focus() 之前不管接管与否都会
+    activate_tab_id 把标签顶到前台——读动词（text/screenshot/pdf）完全不挡，
+    写动词也是先顶前台、后面才被 require_no_human_control 拒绝，顶前台这个
+    副作用已经发生了。跟用户接管时前端不再跟随 agent 标签广播（见
+    BrowserMirror.tsx 的 followPausedRef）的承诺对不上。
+
+    锁两条：① session_human_active() 的检查要排在 activate_tab_id 调用之前；
+    ② 这条检查跟 browserd_watching() 一起挡住 activate_tab_id 本身，不是只挡
+    read_only 判断之外的分支——接管期间读写动词都不该顶用户的标签。"""
+    assert CHROME_CLI is not None
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    focus_start = source.index("def _focus(p):")
+    focus_end = source.index('if flags.get("tab") is not None:', focus_start)
+    focus_body = source[focus_start:focus_end]
+
+    activate_idx = focus_body.index("activate_tab_id(")
+    guard_idx = focus_body.index("browserd_watching() and not (is_shared_cdp(flags) and session_human_active())")
+    assert guard_idx < activate_idx, (
+        "session_human_active() 检查必须排在 activate_tab_id 调用之前，"
+        "不能等前置这个副作用发生了才检查"
     )
 
 

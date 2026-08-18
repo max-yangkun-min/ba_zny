@@ -143,11 +143,11 @@ echo "OS:     $(curl -s -o /dev/null -w '%{http_code}' http://localhost:80/)"
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.mock.yaml
 
 # Blade OS 集成
-BLADE_OS_BASE_URL=http://localhost:80
+BLADE_SERVICE_OS_URL=http://localhost:80
 BLADE_OS_SERVICE_TOKEN=local-test-token
 
-# Skill Registry
-SKILL_REGISTRY_URL=http://127.0.0.1:8010
+# Blade Hub
+BLADE_SERVICE_HUB_URL=http://127.0.0.1:8010
 
 # Gitea（也可以通过平台 API 设置，见下方）
 GITEA_URL=http://localhost:30030
@@ -272,7 +272,7 @@ Mock 模式下点登出会跳转到 `localhost:19000/logout`（不存在）。�
 
 ### 4. Blade OS 图标注册失败
 
-检查 `BLADE_OS_BASE_URL` 和 `BLADE_OS_SERVICE_TOKEN` 是否一致。失败时应用容器已在运行，可通过端口直接访问。
+检查 `BLADE_SERVICE_OS_URL` 和 `BLADE_OS_SERVICE_TOKEN` 是否一致。失败时应用容器已在运行，可通过端口直接访问。
 
 ### 5. Gitea < 1.23 不兼容
 

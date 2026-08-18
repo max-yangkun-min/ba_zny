@@ -97,12 +97,14 @@ cp .env.example .env
 API_KEY=sk-your-key
 BASE_URL=https://openrouter.ai/api/v1
 MODEL_ID=minimax/minimax-m2.5
-SKILL_REGISTRY_URL=http://localhost:8010
+BLADE_SERVICE_HUB_URL=http://localhost:8010
+BLADE_SERVICE_OAUTH_URL=http://localhost:19000
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
 BLADE_AUTH_SESSION_SECRET=change-me-to-a-random-secret
 ```
 
-`configs/oauth_config.local.yaml` 中 **`internal_endpoint` / `public_endpoint` / `public_port`** 须与 Casdoor 实际地址一致（blade-oauth 默认 **19000** 端口）；**`client_id` / `client_secret`** 须与 `blade-oauth/credentials.env` 里的 **`BLADE_AGENT_*`** 一致（若 reset 后凭据有变，请同步修改 yaml）。
+`BLADE_SERVICE_OAUTH_URL` 须指向服务端可访问的 OAuth 内部地址；
+`configs/oauth_config.local.yaml` 中 **`public_endpoint` / `public_port`** 须与浏览器实际访问地址一致（blade-oauth 默认 **19000** 端口）；**`client_id` / `client_secret`** 须与 `blade-oauth/credentials.env` 里的 **`BLADE_AGENT_*`** 一致（若 reset 后凭据有变，请同步修改 yaml）。
 
 启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
 
@@ -153,5 +155,5 @@ pnpm dev
 | 问题 | 排查方向 |
 |------|----------|
 | 后端启动报 `ModuleNotFoundError` | 确认使用 `uv run` 启动 |
-| 技能搜索无结果 | 检查 `SKILL_REGISTRY_URL` 是否指向已启动的 Registry |
+| 技能搜索无结果 | 检查 `BLADE_SERVICE_HUB_URL` 是否指向已启动的 Blade Hub |
 | WebSocket 连不上 | 确认后端在 8020 端口运行 |

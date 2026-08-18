@@ -143,7 +143,7 @@ class SoftwareFactoryTemplateListResponse(BaseModel):
 def _hub_base_url() -> str:
     base_url = normalized_registry_url()
     if not base_url:
-        raise HTTPException(503, "模板中心地址未配置，请设置 BLADE_HUB_URL")
+        raise HTTPException(503, "模板中心地址未配置，请设置 BLADE_SERVICE_HUB_URL")
     return base_url
 
 

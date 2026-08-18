@@ -580,6 +580,10 @@ function ChatPanel({
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((s) => s.user?.id)
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
+  const activeRightTab = useUiStore((s) => s.activeRightTab)
+  const rightTabActivationId = useUiStore((s) => s.rightTabActivationId)
+  const eliteDesignPreviewUris = useUiStore((s) => s.eliteDesignPreviewUris)
+  const activeEliteDesignPreviewUris = useUiStore((s) => s.activeEliteDesignPreviewUris)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   // 点标题旁看板任务号 → 弹出该任务详情浮层（复用 AgentBoardPanel 的外部弹层）。
   const [boardDialogTaskId, setBoardDialogTaskId] = useState<number | null>(null)
@@ -753,6 +757,29 @@ function ChatPanel({
     projectHome || projectView !== null
       ? null
       : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
+  const activeEliteDesignPreviewUri = activeSession?.session_id
+    ? (activeEliteDesignPreviewUris[activeSession.session_id] ?? eliteDesignPreviewUris[activeSession.session_id])
+    : undefined
+  useEffect(() => {
+    if (!activeSession?.session_id || activeRightTab !== "elite-design" || !activeEliteDesignPreviewUri) return
+    setRightPanelOpen(true)
+    setWorkspaceTabRequest((current) =>
+      current.tab === "elite-design" && current.activationId === rightTabActivationId
+        ? current
+        : { tab: "elite-design", activationId: rightTabActivationId },
+    )
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("right_panel") === "elite-design") return
+    params.set("right_panel", "elite-design")
+    navigate(`${window.location.pathname}?${params.toString()}`, { replace: true })
+  }, [
+    activeSession?.session_id,
+    activeRightTab,
+    activeEliteDesignPreviewUri,
+    navigate,
+    rightTabActivationId,
+    setRightPanelOpen,
+  ])
   useRightPanelReveal(
     revealRightPanel,
     Boolean(activeSession) && !projectHome && projectView === null,

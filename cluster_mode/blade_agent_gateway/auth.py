@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims
+from blade_agent.host.service_endpoints import service_url
 from fastapi import HTTPException, Request, WebSocket, status
 
 from .config import Settings
@@ -35,8 +36,11 @@ class TokenAuthenticator:
         config_path = settings.oauth_config_yaml_path
         if config_path is None:
             raise RuntimeError("OAUTH_CONFIG_YAML_PATH is required")
+        auth_config = AuthConfig.from_yaml(config_path)
+        if not auth_config.oauth.mock:
+            auth_config.oauth.internal_endpoint = service_url("oauth")
         self._auth: BladeAuth[Any] = BladeAuth(
-            AuthConfig.from_yaml(config_path),
+            auth_config,
             provisioner=_GatewayProvisioner(),
         )
         self._fresh_ttl = max(0.0, settings.auth_fresh_ttl_seconds)

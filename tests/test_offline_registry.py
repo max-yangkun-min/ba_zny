@@ -20,7 +20,7 @@ def test_skill_registry_offline_mode_skips_all_http_calls(tmp_path: Path, monkey
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setenv("SKILL_REGISTRY_URL", "")
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "")
     monkeypatch.setattr(httpx.Client, "send", _fail_httpx_send)
     monkeypatch.setattr(httpx.AsyncClient, "send", _fail_async_httpx_send)
 
@@ -35,7 +35,7 @@ def test_skill_registry_offline_mode_skips_all_http_calls(tmp_path: Path, monkey
 def test_fetch_resource_detail_returns_none_without_http_when_registry_disabled(
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("SKILL_REGISTRY_URL", "")
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "")
     monkeypatch.setattr(httpx.Client, "send", _fail_httpx_send)
     monkeypatch.setattr(httpx.AsyncClient, "send", _fail_async_httpx_send)
 

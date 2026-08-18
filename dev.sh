@@ -52,7 +52,7 @@ fi
 # 里填 BLADE_DEV_LICENSE_UNLOCK=<密串>，值向维护者索取；模板见 .env.example。
 # 只单独取这一行 export，不全量 source .env（避免把 .env 其它变量意外注入进程环境）。
 # 源码环境存在 services/dev_license_unlock.py（镜像构建时剔除并断言），密串校验通过
-# 才旁路。要连真 bo 调试 license 时改配 BLADE_OAUTH_URL；BLADE_ENV=production 下
+# 才旁路。要连真 bo 调试 license 时改配 BLADE_SERVICE_OAUTH_URL；BLADE_ENV=production 下
 # 旁路恒不生效。
 if [ -z "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -f .env ]; then
   _bdlu_line="$(grep -E '^[[:space:]]*BLADE_DEV_LICENSE_UNLOCK=' .env | tail -1 || true)"
@@ -61,7 +61,7 @@ if [ -z "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -f .env ]; then
   fi
   unset _bdlu_line
 fi
-if [ -n "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -z "${BLADE_OAUTH_URL:-}" ]; then
+if [ -n "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -z "${BLADE_SERVICE_OAUTH_URL:-}" ]; then
   echo "==> license 门开发旁路已启用（读自 .env 的 BLADE_DEV_LICENSE_UNLOCK，仅源码环境有效）"
 fi
 

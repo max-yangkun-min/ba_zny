@@ -327,7 +327,9 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		lastStreamMs int64  // 最近一帧正常 screencast 到达时间；流仍活跃时无需额外请求补帧
 	)
 
-	// 初始档：auto 用阶梯，手动用前端给的 q（分辨率给足，质量听用户）
+	// 初始档：auto 用阶梯，手动用前端给的 q，分辨率跟自适应"超清"挡对齐（2560x1600，
+	// 不用 3840x2160）——同一个单帧过大导致真实网络下堵传输的问题（见 ladder 注释），
+	// 手动挡位没理由比自适应的封顶还高。
 	cur := ladder[autoStart]
 	if !auto {
 		qv := atoiDefault(q.Get("q"), 80)
@@ -336,7 +338,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		} else if qv > 100 {
 			qv = 100
 		}
-		cur = lvl{q: qv, w: 3840, h: 2160, nth: 1, name: "手动"}
+		cur = lvl{q: qv, w: 2560, h: 1600, nth: 1, name: "手动"}
 	}
 	applyLevel := func(l lvl) {
 		conn.send("Page.startScreencast", map[string]any{
@@ -844,7 +846,14 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			status := recordingStatus(session)
 			status["type"] = "pong"
 			status["t"] = ev.T
-			writeJSON(status)
+			deliveredErr, _ := status["finalize_error"].(string)
+			// 只有确认这次 pong 真的写出去了才清掉 finalize_error（见
+			// clearFinalizeError 的注释）：这条连接如果恰好在断线/重连，
+			// writeJSON 失败，错误就该留着等下一秒的 ping 或一次 REST
+			// status 查询重新投递，不能先删了再假装已经报过。
+			if writeJSON(status) == nil && deliveredErr != "" {
+				clearFinalizeError(session, deliveredErr)
+			}
 			continue
 		case "ack": // 归还信用 + 记 deliveryMs
 			mu.Lock()
@@ -921,7 +930,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				mu.Lock()
 				auto = false
-				cur = lvl{q: qv, w: 3840, h: 2160, nth: 1, name: "手动"}
+				cur = lvl{q: qv, w: 2560, h: 1600, nth: 1, name: "手动"}
 				l := cur
 				mu.Unlock()
 				applyLevel(l)
@@ -932,23 +941,17 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		if !control {
 			continue
 		}
-		// 只有真正的主动交互（点击/按键/滚轮/粘贴/拖选）才算"人正在操作"，记一次活跃
-		// 供 chrome-cli 判断"该不该暂停对这个标签页的操作"（按标签而非按会话记：同
-		// 会话下人和智能体各操作不同标签互不冲突，见 human_control.go）。鼠标移动
-		// （不按键）是被动信号——面板打开着、鼠标悬在上面不动手，或者只是划过去看一眼，
-		// 都会连续产生 mousemove——如果也算活跃，人只要把鼠标放在面板上（哪怕不点
-		// 任何东西）就会持续刷新 6 秒窗口、把 agent 在这个标签上的操作堵到几乎打不开
-		// （真实场景踩到过：随便动一下鼠标，agent 的命令就接连被拒）。mousemove 只用
-		// 于画虚拟光标（hideCursorForUser 已经单独处理），不该参与这个判定。
-		//
-		// 同时刷新 tabOwners.used（touchTab，冻结节流吃的就是这个时间戳）：这条连接
+		// 刷新 tabOwners.used（touchTab，冻结节流吃的就是这个时间戳）：这条连接
 		// 打开期间 markWatched 让 isWatched(id) 一直豁免冻结，但那只是"正在看不冻"，
 		// 不代表 tabOwners.used 跟着更新——手动模式下真的点了/敲了这个标签，是最正
 		// 经的一次"用过"信号，如果这里不刷新，用户操作完随手关掉面板
 		// （unmarkWatched 一发，isWatched 豁免立刻失效），下一轮扫描会拿一个"面板刚
-		// 连上时"那么老的旧时间戳去算，可能直接把刚用过的标签冻结掉。
+		// 连上时"那么老的旧时间戳去算，可能直接把刚用过的标签冻结掉。鼠标移动（不按键）
+		// 排除在外——面板打开着、鼠标悬在上面不动手或者只是划过去看一眼都会连续产生
+		// mousemove，不该算"用过"。是否放行改写操作现在读会话级的接管状态（见
+		// human_control.go），不再依赖这里的输入事件时间戳，所以这里不用再单独记
+		// 一次人工活跃。
 		if ev.Type != "mouse" || ev.Sub != "move" {
-			humanActivity.touch(targetID)
 			touchTab(targetID, 0)
 		}
 		switch ev.Type {

@@ -22,10 +22,12 @@ from typing import Any
 
 import yaml
 
+from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployManager, DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
+from blade_agent.host.service_endpoints import public_service_url
 
-from .blade_os_client import BladeOsClient
+from .blade_os_client import BladeOsClient, BladeOsResult
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +115,25 @@ def _normalize_volume_path(raw: str) -> str:
 
 class PublishError(ValueError):
     """Business error that should be returned to users as a readable message."""
+
+
+class BladeOsUnreachableError(PublishError):
+    """Blade OS 请求本身失败(网络/超时)——不代表部署真的不存在或失败，调用方
+    (deploy 技能)不应据此判断部署失败去重新 up，见 deploy SKILL.md。"""
+
+
+class BladeOsUpstreamError(PublishError):
+    """Blade OS 返回 5xx/鉴权失败/参数错误——服务端自身有问题，同样不代表部署失败。"""
+
+
+class BladeOsDeployNotFoundError(PublishError):
+    """Blade OS 确认查询成功、且确实没有这个部署记录。"""
+
+
+class PublishProjectRequiredError(PublishError):
+    """当前会话没有关联任何软件工厂项目，上线/查询判定所需的身份(project_id)
+    没有依据——需要先建好项目再重试，这是可以由 agent 自行修复的前置条件，
+    不是"部署失败"也不是"blade-os 出问题"。"""
 
 
 SUPPORTED_MANIFEST_VERSIONS = {1}
@@ -700,16 +721,17 @@ class PublishService:
         engine: Any,
         deploy_manager: DeployManager,
         blade_os_client: BladeOsClient | None = None,
-        agent_board_store: Any = None,
+        agent_board_store: AgentBoardStore | None = None,
         public_host: str = "{HOST}",
         reconcile_grace_seconds: float = 300.0,
     ) -> None:
         self._engine = engine
         self._deploy_manager = deploy_manager
         self._blade_os_client = blade_os_client or BladeOsClient()
-        # 只用来把 session_id 反查成软件工厂"项目"id，给部署到 blade-os 的服务
-        # 打上 project_id 标签（见 deploy_to_blade_os）——不传就是不接这个能力，
-        # 不影响部署本身，只是拿不到"按项目分组的在线状态"。
+        # 把 session_id 反查成软件工厂"项目"id：部署身份判定（唯一性）与在线状态
+        # 打标都靠它——deploy_to_blade_os/get_blade_os_deploy 等经 _require_project_id
+        # 强制要求解出结果，查不到就中止；这里不传（None）只影响这些能力，不影响
+        # 部署本身的其它环节。
         self._agent_board_store = agent_board_store
         self._public_host = public_host
         self._sync_lock = asyncio.Lock()
@@ -767,7 +789,7 @@ class PublishService:
         *,
         session_id: str,
         user_id: str,
-        app_name: str,
+        app_name: str | None = None,
         app_dir: str | None = None,
         working_dir: str | None = None,
         title: str | None = None,
@@ -778,17 +800,42 @@ class PublishService:
         self._require_owned_session(session_id, user_id)
         if not self._blade_os_client.is_configured():
             raise PublishError("blade-os 未配置，无法部署")
+        project = self._require_project(session_id)
+        project_id = project.id
+        # app_name 恒等于软件工厂项目自己的名字,不采信调用方传的值(不参与
+        # 身份判定,身份只认 project_id;也不做"没传才兜底"的条件分支)——不然
+        # agent 传了个跟项目名不一样的值,展示名字/访问统计就会跟用户自己给
+        # 项目起的名字对不上,这正是要避免的问题。想要一个跟项目名不同的展示
+        # 名字,用 title 参数,那才是"自定义展示名"的专用通道。
+        app_name = project.name
         source_dir = self._resolve_deploy_source_dir(
             session_id, user_id, app_dir=app_dir, working_dir=working_dir,
         )
-        name = self._blade_os_deploy_name(session_id, app_name)
+
+        # 先查 blade-os 上这个 project_id 有没有已存在的行——不是单纯为了在
+        # 打包上传(可能耗时)之前确认可达,更重要的是:查到了就必须复用那一行
+        # 现有的 name。历史遗留行(旧版按 session_id/app_name 拼的 name,后来
+        # 靠回填脚本或自愈逻辑补上了 project_id)的 name 跟"新算出来的确定性
+        # name"并不相等,blade-os 自己的幂等只认 (kind, name)——如果这里无脑
+        # 改用新算出来的 name 上传,幂等对不上旧行,会在这次重新部署里凭空
+        # 多出一份重复记录(Codex review #1729 抓到的真问题,复现的正是这次
+        # 要修的生产 bug 本身)。查询失败(网络/blade-os 异常)时直接中止,
+        # 不能静默当成"没有"去创建。
+        lookup = await self._lookup_blade_os_by_project(project_id)
+        if not lookup.ok and lookup.state != "not_found":
+            self._raise_for_lookup_failure(lookup)
+        existing_name = (
+            lookup.data.get("name") if lookup.ok and isinstance(lookup.data, dict) else None
+        )
+        name = existing_name if isinstance(existing_name, str) and existing_name else self._blade_os_deploy_name(project_id)
+
         archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
         analytics_app_id: str | None = None
         analytics_ready = False
         analytics_was_enabled = False
         existing_analytics: Any | None = None
         analytics_store: Any | None = None
-        public_api_url = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+        public_api_url = public_service_url("agent") or ""
         try:
             from blade_agent.server.app_runtime import (
                 archive_has_analytics,
@@ -823,7 +870,11 @@ class PublishService:
             analytics_ready = False
             logger.warning("failed to prepare analytics for %s", name, exc_info=True)
             raise PublishError("访问统计准备失败，未提交部署，请重试") from exc
-        archive_rel_path = await self._persist_deploy_archive(source_dir, app_name, archive)
+        # 用 name(blade-os 身份键,不随项目改名而变)而不是 app_name 算落盘路径——
+        # app_name 恒等于项目名,项目改名后 app_name 跟着变,用它算路径会导致
+        # 每次改名+重新部署都在 deploy/ 目录下留一份指向旧名字的孤儿 zip,越攒
+        # 越多。name 是这个项目在 blade-os 上恒定的身份键,不会因为改名而变。
+        archive_rel_path = await self._persist_deploy_archive(source_dir, name, archive)
         result = await self._blade_os_client.upload_deployment(
             archive=archive,
             name=name,
@@ -831,7 +882,7 @@ class PublishService:
             username=username,
             icon_name=icon_name,
             icon_background=icon_background,
-            project_id=self._resolve_project_id(session_id),
+            project_id=str(project_id),
         )
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
@@ -898,16 +949,6 @@ class PublishService:
             "online_project_ids": online_project_ids,
         }
 
-    def _resolve_project_id(self, session_id: str) -> str | None:
-        if self._agent_board_store is None:
-            return None
-        try:
-            project = self._agent_board_store.get_by_session(session_id)
-        except Exception:
-            logger.warning("resolve project_id for session=%s failed", session_id, exc_info=True)
-            return None
-        return str(project.id) if project is not None else None
-
     async def _persist_deploy_archive(self, source_dir: Path, app_name: str, archive: bytes) -> str | None:
         """把打好的归档也落一份在项目自己的 deploy/ 目录下，方便用户在"项目文件"里
         直接看到、下载、自己动手部署；只是给人看的副本，上传给 blade-os 走的是内存里的
@@ -923,35 +964,34 @@ class PublishService:
             return None
         return rel_path
 
-    async def get_blade_os_deploy(self, *, session_id: str, user_id: str, app_name: str) -> dict[str, Any]:
+    async def get_blade_os_deploy(self, *, session_id: str, user_id: str) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         return {**row, "verify_url": _sandbox_verify_url(row.get("service_url"))}
 
     async def get_blade_os_deploy_logs(
-        self, *, session_id: str, user_id: str, app_name: str, tail: int = 200,
+        self, *, session_id: str, user_id: str, tail: int = 200,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         result = await self._blade_os_client.get_deployment_logs(row["id"], tail=max(1, min(tail, 10000)))
         if not result.ok:
             raise PublishError(f"获取日志失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {}
 
     async def blade_os_deploy_action(
-        self, *, session_id: str, user_id: str, app_name: str, action: str, username: str | None = None,
+        self, *, session_id: str, user_id: str, action: str, username: str | None = None,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        deploy_name = self._blade_os_deploy_name(session_id, app_name)
-        lookup = await self._blade_os_client.find_deployment(deploy_name)
+        project_id = self._require_project_id(session_id)
+        lookup = await self._lookup_blade_os_by_project(project_id)
         if not lookup.ok:
             if action != "delete" or lookup.state != "not_found":
-                raise PublishError(
-                    f"查询 Blade OS 部署失败：{lookup.reason or lookup.state or '未知错误'}"
-                )
+                self._raise_for_lookup_failure(lookup)
             # A previous delete may have removed the remote service before the
             # local analytics disable committed. Make confirmed not-found
             # delete retries repair it without masking transient OS failures.
+            deploy_name = self._blade_os_deploy_name(project_id)
             try:
                 from blade_agent.server.deps import get_analytics_store
 
@@ -959,13 +999,11 @@ class PublishService:
                 snapshot = analytics_store.get_by_service_key(deploy_name, user_id)
                 if snapshot is None:
                     return {"ok": True}
-                confirm = await self._blade_os_client.find_deployment(deploy_name)
+                confirm = await self._lookup_blade_os_by_project(project_id)
                 if confirm.ok:
                     raise PublishError("应用部署状态已变化，请刷新后重试")
                 if confirm.state != "not_found":
-                    raise PublishError(
-                        f"查询 Blade OS 部署失败：{confirm.reason or confirm.state or '未知错误'}"
-                    )
+                    self._raise_for_lookup_failure(confirm)
                 marked = analytics_store.mark_deleted_if_unchanged(
                     service_key=deploy_name,
                     owner_id=user_id,
@@ -979,6 +1017,8 @@ class PublishService:
                 raise PublishError("应用已拆除，但访问统计状态更新失败，请重试") from exc
             return {"ok": True}
         row = lookup.data if isinstance(lookup.data, dict) else {}
+        row_name = row.get("name")
+        deploy_name = row_name if isinstance(row_name, str) else self._blade_os_deploy_name(project_id)
         delete_snapshot: Any | None = None
         if action == "delete":
             try:
@@ -1025,9 +1065,8 @@ class PublishService:
                         raise PublishError("应用部署状态已变化，请刷新后确认")
             except Exception as exc:
                 logger.warning(
-                    "failed to disable analytics after deleting %s/%s",
+                    "failed to disable analytics after deleting session=%s",
                     session_id,
-                    app_name,
                     exc_info=True,
                 )
                 raise PublishError("应用已拆除，但访问统计状态更新失败，请重试") from exc
@@ -1035,13 +1074,13 @@ class PublishService:
         return data or {"ok": True}
 
     async def change_blade_os_icon(
-        self, *, session_id: str, user_id: str, app_name: str, icon_name: str, icon_background: str,
+        self, *, session_id: str, user_id: str, icon_name: str, icon_background: str,
     ) -> dict[str, Any]:
         """事后单独换图标——不需要重新部署（`deploy.sh up`）整个服务。之前只能
         靠重新走一遍 up 才能换图标，那样等于为了换个图标白白重建一次容器，跟
         SKILL.md「不要为了不确定的问题就 down+up 重新构建」的既有原则矛盾。"""
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         result = await self._blade_os_client.change_icon(
             row["id"], icon_name=icon_name, icon_background=icon_background,
         )
@@ -1067,7 +1106,6 @@ class PublishService:
         *,
         session_id: str,
         user_id: str,
-        app_name: str,
         summary: str,
         description: str,
         category: str,
@@ -1076,28 +1114,31 @@ class PublishService:
         username: str | None = None,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
+        # 市场条目展示名恒等于服务本身的 title,不采信调用方传的值——服务
+        # 管理页面和应用市场页面看到的必须是同一个名字,不然应用一多根本对不上
+        # 是同一个东西(实测踩过:agent 单独用 publish.sh --name 起了个不一样的
+        # 市场展示名,服务管理页面还是旧名字,两边看着像是两个不相关的应用)。
+        row_title = row.get("title")
         result = await self._blade_os_client.publish_to_market(
             service_id=row["id"],
             summary=summary,
             description=description,
             category=category,
             tags=tags,
-            name=name,
+            name=row_title if isinstance(row_title, str) and row_title else name,
             username=username,
         )
         if not result.ok:
             raise PublishError(f"发布到应用市场失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {}
 
-    async def get_market_status(
-        self, *, session_id: str, user_id: str, app_name: str,
-    ) -> dict[str, Any]:
+    async def get_market_status(self, *, session_id: str, user_id: str) -> dict[str, Any]:
         """从服务记录里直接投影市场关联字段——``find_deployment`` 返回的
         ``ManagedServiceOut`` 本来就带 ``listing_id``/``market_status`` 等,不需要
         额外调一个市场专属的状态接口。"""
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         return {
             "listing_id": row.get("listing_id"),
             "market_status": row.get("market_status"),
@@ -1110,12 +1151,11 @@ class PublishService:
         *,
         session_id: str,
         user_id: str,
-        app_name: str,
         username: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         listing_id = row.get("listing_id")
         if not listing_id:
             raise PublishError("应用尚未发布到应用市场")
@@ -1131,7 +1171,6 @@ class PublishService:
         *,
         session_id: str,
         user_id: str,
-        app_name: str,
         image: bytes,
         filename: str,
         mime: str,
@@ -1140,7 +1179,7 @@ class PublishService:
         """给已发布的市场条目传一张截图——必须先发布(有 listing_id)才有截图
         可挂,跟 unpublish_from_market 同一个前置条件。"""
         self._require_owned_session(session_id, user_id)
-        row = await self._find_blade_os_deploy_or_error(session_id, app_name)
+        row = await self._find_blade_os_deploy_or_error(session_id)
         listing_id = row.get("listing_id")
         if not listing_id:
             raise PublishError("应用尚未发布到应用市场")
@@ -1151,16 +1190,70 @@ class PublishService:
             raise PublishError(f"上传截图失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {}
 
-    def _blade_os_deploy_name(self, session_id: str, app_name: str) -> str:
+    def _blade_os_deploy_name(self, project_id: int) -> str:
         # ComposeDriver.validate_spec 要求 solution_id 形如 "org/name"(必须带 "/"),
         # 复用现成的 os_app_id 命名规则(已经处理了字符净化/长度截断),前面加 "app/" 满足这个格式。
-        return f"app/{generate_os_app_id(session_id, app_name)}"
+        # 恒用 project_id 拼身份键,不掺 app_name——一个软件工厂项目在产品设计上
+        # 就只对应一个应用(新应用必须开新会话/新项目,不存在"同一个项目部署
+        # 多个不同应用"这个场景),app_name 是 agent 部署那一刻现场起的展示性
+        # 字符串,换会话/换措辞都可能不一致,掺进身份判定反而会重新引入"识别
+        # 不稳定"的问题——这正是这次要修的 bug 本身。
+        return f"app/{generate_os_app_id(f'project-{project_id}')}"
 
-    async def _find_blade_os_deploy_or_error(self, session_id: str, app_name: str) -> dict[str, Any]:
-        name = self._blade_os_deploy_name(session_id, app_name)
-        result = await self._blade_os_client.find_deployment(name)
+    def _require_project(self, session_id: str) -> AgentBoardProject:
+        """把"这个会话属于哪个软件工厂项目"作为部署判定的唯一依据,现查而不是
+        依赖任何环境变量/请求体快照——避免"项目是会话建立之后才关联上的,缓存
+        的旧值还是没有项目"这类时序不确定性。查不到就是明确的前置条件失败,
+        不静默退化成按 session_id 部署(那正是老版 `blade deploy` 与 `deploy.sh`
+        并存时踩过的"两条路径打架"的同一类问题)。返回完整的项目对象(不只是
+        id)——deploy_to_blade_os 还要用 project.name 给没传 app_name 的调用兜底。"""
+        project = self._agent_board_store.get_by_session(session_id) if self._agent_board_store else None
+        if project is None:
+            raise PublishProjectRequiredError(
+                "此会话还没有关联软件工厂项目，需要先创建/关联项目才能上线，"
+                "请调用 project-management 建好项目后再重试。"
+            )
+        return project
+
+    def _require_project_id(self, session_id: str) -> int:
+        return self._require_project(session_id).id
+
+    @staticmethod
+    def _pick_canonical_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """project_id 查到多行(历史遗留重复部署)时的确定性取舍:优先 running 里
+        updated_at 最新的一行;没有 running 的就在全部命中行里取 updated_at 最新
+        的一行。不做自动合并,其余行原样留着,由人工去 blade-os 服务管理页面
+        处理(存量重复数据不在这次改动的清理范围内)。"""
+        running = [r for r in rows if r.get("status") == "running"]
+        pool = running or rows
+        return max(pool, key=lambda r: r.get("updated_at") or "")
+
+    async def _lookup_blade_os_by_project(self, project_id: int) -> BladeOsResult:
+        """一个软件工厂项目只对应一个应用,project_id 查到的行天然就是"这个
+        项目的部署",不需要再按 app_name/title 过滤——app_name 是 agent 部署
+        那一刻现场起的展示性字符串,换会话/换措辞都可能不一致,拿它筛选反而
+        会重新引入"识别不稳定"的问题。"""
+        result = await self._blade_os_client.find_deployments_by_project(project_id)
         if not result.ok:
-            raise PublishError("应用尚未部署到 Blade OS")
+            return result
+        rows = [r for r in result.data if isinstance(r, dict)] if isinstance(result.data, list) else []
+        if not rows:
+            return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
+        return BladeOsResult(ok=True, state="ok", data=self._pick_canonical_row(rows))
+
+    @staticmethod
+    def _raise_for_lookup_failure(result: BladeOsResult) -> None:
+        if result.state == "unreachable":
+            raise BladeOsUnreachableError("无法连接 Blade OS，请稍后重试；这不代表应用已下线或部署失败")
+        if result.state == "not_found":
+            raise BladeOsDeployNotFoundError("应用尚未部署到 Blade OS")
+        raise BladeOsUpstreamError(f"Blade OS 服务异常：{result.reason or '请稍后重试'}")
+
+    async def _find_blade_os_deploy_or_error(self, session_id: str) -> dict[str, Any]:
+        project_id = self._require_project_id(session_id)
+        result = await self._lookup_blade_os_by_project(project_id)
+        if not result.ok:
+            self._raise_for_lookup_failure(result)
         return result.data if isinstance(result.data, dict) else {}
 
     async def list_apps(
@@ -1547,8 +1640,11 @@ class PublishService:
         try:
             from blade_agent.server.deps import get_analytics_store
 
+            # 老版 blade deploy(legacy,已废弃)按 session_id 拼身份,不是这次改的
+            # project_id 判定路径——这里直接复刻旧公式对旧记录查 analytics,不能
+            # 借用 _blade_os_deploy_name(现在只接受 project_id)。
             analytics = get_analytics_store().get_by_service_key(
-                self._blade_os_deploy_name(record.session_id, record.name),
+                f"app/{generate_os_app_id(record.session_id, record.name)}",
                 record.user_id,
             )
             analytics_app_id = str(analytics.app_id) if analytics is not None else None

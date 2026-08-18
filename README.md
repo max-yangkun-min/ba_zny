@@ -233,10 +233,16 @@ git config core.hooksPath .githooks
 | `SSL_VERIFY` | 是否校验 HTTPS 证书，默认 `false` |
 | `LANGFUSE_*` | Langfuse 可观测性配置 |
 | `HELICONE_API_KEY` | Helicone 可观测性配置 |
-| `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8010` |
+| `BLADE_SERVICE_HUB_URL` | Blade Hub 后端内部地址；未配置时相关功能明确不可用 |
+| `BLADE_SERVICE_OS_URL` | Blade OS 后端内部地址；未配置时相关功能明确不可用 |
+| `BLADE_SERVICE_OAUTH_URL` | 非 mock 模式必需的 OAuth 内部地址 |
 | `BLADE_AUTH_*` | blade-auth-client / Casdoor 统一登录配置 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_IMAGE` | 完整沙盒镜像名（含 tag） |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
 | `FRONTEND_CONFIG_DIR` | 前端配置持久化目录 |
+
+生产环境还必须把浏览器公开服务地址表挂载到固定路径
+`/etc/blade/endpoints.json`。代码不读取旧服务地址变量，也不提供路径覆盖变量；缺少必需
+配置时应先修正部署，而不是由 BA 猜测拓扑。

@@ -1,6 +1,6 @@
 import type { FinalArtifact, PostChatFollowup, ResultFeedback as SavedResultFeedback, ResultFeedbackReason } from "@blade-hq/agent-client"
-import { ArrowRight, ArrowUpRight, ChevronDown, Download, File, Film, Globe, Sparkles } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { ArrowRight, ArrowUpRight, ChevronDown, Globe, Sparkles } from "lucide-react"
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import { useBladeClient } from "../context"
 
 export type FollowupInteractionEvent =
@@ -73,10 +73,6 @@ function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path
 }
 
-function isVideo(path: string): boolean {
-  return /\.(?:mp4|mov|webm|mkv|avi|m4v)$/i.test(path)
-}
-
 function ArtifactCard({
   artifact,
   sessionId,
@@ -113,44 +109,55 @@ function ArtifactCard({
     )
   }
 
-  const Icon = isVideo(artifact.target) ? Film : File
+  const fileName = basename(artifact.target)
+  const downloadUrl = sessionId
+    ? client.buildAuthedUrl(
+        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(artifact.target)}`,
+      )
+    : undefined
+
+  const handleDownload = async (event: MouseEvent<HTMLAnchorElement>) => {
+    // 修饰键点击保留标准链接语义；普通点击走 SDK，保证跨域和 token 刷新可用。
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (!sessionId || downloading) return
+    setDownloading(true)
+    emitInteraction(onInteraction, {
+      type: "artifact_download_started",
+      sessionId,
+      assistantEntryId,
+      artifactIndex,
+      artifactKind: "file",
+    })
+    try {
+      await client.sessions.downloadFile(sessionId, artifact.target, fileName)
+      emitInteraction(onInteraction, {
+        type: "artifact_download_succeeded",
+        sessionId,
+        assistantEntryId,
+        artifactIndex,
+        artifactKind: "file",
+      })
+    } catch {
+      // 下载失败不能误报成功，也不影响其余聊天交互。
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   return (
-    <button
-      type="button"
-      disabled={!sessionId || downloading}
-      onClick={async () => {
-        if (!sessionId || downloading) return
-        setDownloading(true)
-        emitInteraction(onInteraction, {
-          type: "artifact_download_started",
-          sessionId,
-          assistantEntryId,
-          artifactIndex,
-          artifactKind: "file",
-        })
-        try {
-          await client.sessions.downloadFile(sessionId, artifact.target, basename(artifact.target))
-          emitInteraction(onInteraction, {
-            type: "artifact_download_succeeded",
-            sessionId,
-            assistantEntryId,
-            artifactIndex,
-            artifactKind: "file",
-          })
-        } catch {
-          // 下载失败不能误报成功，也不影响其余聊天交互。
-        } finally {
-          setDownloading(false)
-        }
-      }}
-      title={name}
-      aria-label={`下载 ${name}`}
-      className="group relative flex min-w-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-left text-xs text-[hsl(var(--card-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+    <a
+      href={downloadUrl}
+      download={fileName}
+      onClick={handleDownload}
+      title={fileName}
+      aria-label={`下载文件：${fileName}`}
+      aria-disabled={!sessionId || undefined}
+      aria-busy={downloading || undefined}
+      className="min-w-0 cursor-pointer break-all text-xs text-[hsl(var(--primary))] underline aria-disabled:cursor-not-allowed aria-disabled:opacity-60 aria-busy:cursor-wait"
     >
-      <Icon size={15} className="shrink-0 text-[hsl(var(--primary))]" />
-      <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
-      <Download size={13} className="absolute right-2 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
-    </button>
+      {fileName}
+    </a>
   )
 }
 

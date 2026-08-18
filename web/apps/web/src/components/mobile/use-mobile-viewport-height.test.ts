@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { resolveMobileViewportHeight } from "./use-mobile-viewport-height"
+import {
+  resolveMobileViewportHeight,
+  resolveMobileViewportOffsetTop,
+} from "./use-mobile-viewport-height"
 
 describe("移动端可视高度", () => {
   it("优先采用未缩放时的 VisualViewport 高度", () => {
@@ -24,5 +27,25 @@ describe("移动端可视高度", () => {
 
   it("不支持 VisualViewport 时回退到 window.innerHeight", () => {
     expect(resolveMobileViewportHeight({ innerHeight: 667 })).toBe(667)
+  })
+
+  it("保留 iOS 键盘打开后可视视口相对页面的顶部偏移", () => {
+    expect(
+      resolveMobileViewportOffsetTop({
+        innerHeight: 844,
+        visualOffsetTop: 148.6,
+        visualScale: 1,
+      }),
+    ).toBe(149)
+  })
+
+  it("用户缩放页面时忽略 VisualViewport 偏移", () => {
+    expect(
+      resolveMobileViewportOffsetTop({
+        innerHeight: 844,
+        visualOffsetTop: 180,
+        visualScale: 2,
+      }),
+    ).toBe(0)
   })
 })

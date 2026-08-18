@@ -44,7 +44,7 @@ def _json(body: dict):
 
 @pytest.fixture(autouse=True)
 def _ignore_local_license_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+    monkeypatch.delenv("BLADE_SERVICE_OAUTH_URL", raising=False)
     monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
 
 
@@ -78,7 +78,7 @@ class TestLicenseClient:
 
     @pytest.mark.asyncio
     async def test_validate_not_configured(self, monkeypatch):
-        monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+        monkeypatch.delenv("BLADE_SERVICE_OAUTH_URL", raising=False)
         monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
         client = LicenseClient("", "")
         result = await client.validate()
@@ -120,7 +120,7 @@ class TestLicenseClient:
         assert result.state == "unknown"
 
     def test_is_configured(self, monkeypatch):
-        monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+        monkeypatch.delenv("BLADE_SERVICE_OAUTH_URL", raising=False)
         monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
         assert LicenseClient("http://host", "tok").is_configured() is True
         assert not LicenseClient("", "tok").is_configured()
@@ -311,7 +311,7 @@ class TestEnforceLicense:
 
         _patch_transport(monkeypatch, _json({"state": "invalid", "validate": False, "message": "过期"}))
         license_client.reset_license_client()
-        monkeypatch.setenv("BLADE_OAUTH_URL", "http://blade-oauth:19010")
+        monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://blade-oauth:19010")
         monkeypatch.setenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "bk-token")
 
         with pytest.raises(HTTPException) as ei:
@@ -326,7 +326,7 @@ class TestEnforceLicense:
 
         _patch_transport(monkeypatch, _json({"state": "valid", "validate": True}))
         license_client.reset_license_client()
-        monkeypatch.setenv("BLADE_OAUTH_URL", "http://blade-oauth:19010")
+        monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://blade-oauth:19010")
         monkeypatch.setenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "bk-token")
 
         await deps_license.enforce_license("tok")  # no raise

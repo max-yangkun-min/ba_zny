@@ -6,16 +6,16 @@ usage() {
 用法：
   deploy.sh pick-port
   deploy.sh sandbox-image
-  deploy.sh up          --app-name <名称> [--app-dir <绝对路径>] [--title <展示名>]
-                        [--icon-name <图标名>] [--icon-background <背景色>]
-  deploy.sh status      --app-name <名称>
-  deploy.sh verify      --app-name <名称>
-  deploy.sh logs        --app-name <名称> [--tail <行数，默认 200>]
-  deploy.sh stop        --app-name <名称>
-  deploy.sh start       --app-name <名称>
-  deploy.sh retry       --app-name <名称>
-  deploy.sh down        --app-name <名称>
-  deploy.sh change-icon --app-name <名称> --icon-name <图标名> --icon-background <背景色>
+  deploy.sh up          [--app-dir <绝对路径>] [--title <展示名>]
+                        [--icon-name <图标名> --icon-background <背景色>]
+  deploy.sh status
+  deploy.sh verify
+  deploy.sh logs        [--tail <行数，默认 200>]
+  deploy.sh stop
+  deploy.sh start
+  deploy.sh retry
+  deploy.sh down
+  deploy.sh change-icon --icon-name <图标名> --icon-background <背景色>
 
 作用：
   回调 blade-agent server 的 /api/deploy-to-os 系列接口，把当前项目已经生成好的
@@ -24,8 +24,15 @@ usage() {
   这个脚本、这个沙盒都不会接触 blade-os 的 service token——那个 token 只在
   blade-agent server 端持有。
 
-  --app-name 是这次部署的身份标识：同一个 --app-name 重新执行 up 视为「重新部署」，
-  不同 --app-name 视为独立的新应用（可以在同一个会话里部署多个应用）。
+  应用身份跟着当前软件工厂项目走，没有 --app-name 这个参数（不是可选，是
+  压根不存在）：同一个项目重新执行 up 永远视为「重新部署」（保留访问地址
+  和数据）——一个项目只对应一个应用，想部署新的独立应用要开新的项目/会话，
+  不是在同一个会话里换个名字。所有子命令都按当前项目自己识别，不需要额外
+  传身份参数。展示名字（Blade OS 服务管理页面
+  看到的名字）默认就是当前项目自己的名字，不需要现场想一个名字，也不会跟
+  用户自己给项目起的名字对不上；只有用户明确要求"这次上线用一个不一样的
+  展示名字"时才传 --title，用户要求的是重命名项目本身则走 project-management
+  的重命名，不要传 --title（下次 up 会自动带出新项目名）。
   --app-dir 缺省时使用当前工作目录所在的项目根（脚本自己取 $PWD 传给服务端，
   不是服务端自己猜——服务端收不到 app_dir 时退回的是整个会话 workspace 根目录，
   项目不在 workspace 根、而是某个子目录时两者对不上，会报"找不到
@@ -34,8 +41,8 @@ usage() {
   --icon-name/--icon-background（up 时可选；change-icon 时必填）：从 blade-os
   受控图标库里挑一个语义贴切的图标，展示在桌面和应用市场（见 SKILL.md 里的
   图标目录）。up 时都不传就是不指定，blade-os 会按应用名自动生成一个兜底
-  图标（不是报错，只是不一定精确贴题）；同一个 --app-name 之后重新 up 如果
-  不再传，会沿用上一次已经生效的图标，不会被静默打回自动生成。
+  图标（不是报错，只是不一定精确贴题）；同一个项目之后重新 up 如果不再传，
+  会沿用上一次已经生效的图标，不会被静默打回自动生成。
 
   想换图标不需要重新 up（那样等于为了换个图标白白重新构建一次容器）——用
   change-icon 单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
@@ -63,7 +70,6 @@ fi
 
 action="$1"
 shift
-app_name=""
 app_dir="$PWD"
 title=""
 tail_lines="200"
@@ -72,10 +78,6 @@ icon_background=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --app-name)
-      app_name="${2:-}"
-      shift 2
-      ;;
     --app-dir)
       app_dir="${2:-}"
       shift 2
@@ -108,12 +110,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "$app_name" ] && [ "$action" != "pick-port" ] && [ "$action" != "sandbox-image" ]; then
-  echo "缺少 --app-name" >&2
-  usage >&2
-  exit 2
-fi
-
 if [ "$action" = "change-icon" ] && { [ -z "$icon_name" ] || [ -z "$icon_background" ]; }; then
   echo "change-icon 需要同时提供 --icon-name 和 --icon-background" >&2
   usage >&2
@@ -125,7 +121,7 @@ base="${BLADE_API_URL%/}/api/deploy-to-os"
 
 # 用 python 拼 JSON，避免手写转义在应用名/标题带引号或中文时出错。
 json_body() {
-  BLADE_APP_NAME="$app_name" BLADE_APP_DIR="$app_dir" BLADE_TITLE="$title" \
+  BLADE_APP_DIR="$app_dir" BLADE_TITLE="$title" \
     BLADE_ICON_NAME="$icon_name" BLADE_ICON_BACKGROUND="$icon_background" \
     BLADE_SESSION_ID="$BLADE_SESSION_ID" python3 - <<'PY'
 import json
@@ -133,7 +129,6 @@ import os
 
 body = {
     "session_id": os.environ["BLADE_SESSION_ID"],
-    "app_name": os.environ["BLADE_APP_NAME"],
 }
 if os.environ.get("BLADE_APP_DIR"):
     body["app_dir"] = os.environ["BLADE_APP_DIR"]
@@ -158,14 +153,6 @@ print(json.dumps({
     "icon_background": os.environ["BLADE_ICON_BACKGROUND"],
 }))
 PY
-}
-
-# change-icon 的 app_name 得手动拼进 URL query string（不能像其余 GET/POST 那样
-# 用 curl -G --data-urlencode——那个选项会把所有 -d/--data-urlencode 都转成 URL
-# 查询参数，包括本该走请求体的 JSON，两者互斥，实测会把 JSON body 也一起塞进
-# URL、服务端收到的请求体变空）。
-urlencode() {
-  python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$1"
 }
 
 # 统一请求：不用 curl -f（那个会在 4xx/5xx 时把响应体一起吞掉，只剩一个空白的
@@ -268,7 +255,7 @@ case "$action" in
     call_api POST "$base" -H "Content-Type: application/json" -d "$(json_body)"
     ;;
   status)
-    call_api GET "$base/$BLADE_SESSION_ID" -G --data-urlencode "app_name=$app_name"
+    call_api GET "$base/$BLADE_SESSION_ID"
     ;;
   verify)
     # verify_url 是服务端算好换算成 host.docker.internal 之后的地址,专门给沙盒
@@ -276,7 +263,7 @@ case "$action" in
     # 还是 verify_url,实测发生过它两个都不挑、直接拿 service_url 去连,127.0.0.1
     # 在沙盒自己的网络命名空间里连不到宿主机,被误判成"部署验证失败"。这里内部
     # 直接拿对的那个字段去连,不留选择余地。
-    status_json="$(call_api GET "$base/$BLADE_SESSION_ID" -G --data-urlencode "app_name=$app_name")"
+    status_json="$(call_api GET "$base/$BLADE_SESSION_ID")"
     verify_url="$(echo "$status_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('verify_url') or '')")"
     if [ -z "$verify_url" ]; then
       echo '{"reachable": false, "http_status": null, "url": null, "reason": "verify_url not ready yet (service may still be starting)"}'
@@ -290,17 +277,16 @@ case "$action" in
     fi
     ;;
   logs)
-    call_api GET "$base/$BLADE_SESSION_ID/logs" -G \
-      --data-urlencode "app_name=$app_name" --data-urlencode "tail=$tail_lines"
+    call_api GET "$base/$BLADE_SESSION_ID/logs" -G --data-urlencode "tail=$tail_lines"
     ;;
   stop|start|retry)
-    call_api POST "$base/$BLADE_SESSION_ID/$action" -G --data-urlencode "app_name=$app_name"
+    call_api POST "$base/$BLADE_SESSION_ID/$action"
     ;;
   down)
-    call_api DELETE "$base/$BLADE_SESSION_ID" -G --data-urlencode "app_name=$app_name"
+    call_api DELETE "$base/$BLADE_SESSION_ID"
     ;;
   change-icon)
-    call_api PATCH "$base/$BLADE_SESSION_ID/icon?app_name=$(urlencode "$app_name")" \
+    call_api PATCH "$base/$BLADE_SESSION_ID/icon" \
       -H "Content-Type: application/json" -d "$(icon_body)"
     ;;
   *)

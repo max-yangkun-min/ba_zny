@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,6 +146,189 @@ func TestSameAspectRejectsRecordingRatioChanges(t *testing.T) {
 	}
 	if sameAspect(1280, 800, 390, 844) {
 		t.Error("桌面切手机会改变宽高比，必须在异常帧写入前结束录屏")
+	}
+}
+
+// TestOverLimitDetectsTakeover 覆盖录制主循环自己发现"这个会话被接管了"这条
+// 新的自愈路径（跟"录太久""太久没画面"复用同一套 overLimit 机制，见
+// record.go 的注释）：会话被接管后，overLimit 应该判定超限，触发跟另外两个
+// 上限一样的收尾流程——不再需要 ManualControlStart 主动去调用停止逻辑，也不
+// 需要跨 handler 加锁（那套机制这次改动整个删掉了，见 human_control.go）。
+func TestOverLimitDetectsTakeover(t *testing.T) {
+	resetManualControl(t)
+	r := &recorder{session: "sess-overlimit", started: time.Now(), lastFrame: time.Now()}
+	if reason, over := r.overLimit(); over {
+		t.Fatalf("没有接管时不该判定超限，got reason=%q", reason)
+	}
+	manualControl.start("sess-overlimit", "ctrl-1")
+	reason, over := r.overLimit()
+	if !over {
+		t.Fatal("会话被接管后 overLimit 应该判定超限，触发录制自行收尾")
+	}
+	if reason == "" {
+		t.Error("超限原因不该是空字符串")
+	}
+}
+
+// TestFinalizeRecordsErrorForRecordingStatus 覆盖 finalize() 统一记录封盘失败
+// 这条路径——不管失败是被接管、超限还是主动 stop 触发的，都要能被
+// recordingStatus() 看到（见 TestRecordingStatusSurfacesAndClearsFinalizeError）。
+// 用没有任何帧触发 encodeAll 的必然失败（"没有录到任何画面"），不需要真的让
+// ffmpeg 出错。
+func TestFinalizeRecordsErrorForRecordingStatus(t *testing.T) {
+	const session = "sess-finalize-fail"
+	recordingFinalizeErrMu.Lock()
+	delete(recordingFinalizeErrors, session)
+	recordingFinalizeErrMu.Unlock()
+	t.Cleanup(func() {
+		recordingFinalizeErrMu.Lock()
+		delete(recordingFinalizeErrors, session)
+		recordingFinalizeErrMu.Unlock()
+	})
+
+	r := &recorder{
+		session:  session,
+		dir:      t.TempDir(),
+		path:     filepath.Join(t.TempDir(), "clip.mp4"),
+		finished: make(chan struct{}),
+		// frames 特意留空：encodeAll 对空帧列表必然返回"没有录到任何画面"，
+		// 不需要真的调 ffmpeg 才能测到失败路径。
+	}
+	r.finalize()
+
+	recordingFinalizeErrMu.Lock()
+	errMsg, ok := recordingFinalizeErrors[session]
+	recordingFinalizeErrMu.Unlock()
+	if !ok {
+		t.Fatal("finalize() 失败时应该把错误记进 recordingFinalizeErrors")
+	}
+	if !strings.Contains(errMsg, "没有录到任何画面") {
+		t.Errorf("记录的错误应该是真实的封盘错误，got %q", errMsg)
+	}
+}
+
+// TestRecordingStatusSurfacesFinalizeErrorWithoutClearing 覆盖 recordingStatus()/
+// withFinalizeError 投递封盘失败信号这一半——它是 chrome record status 和
+// 镜像 WS 心跳每秒一次 pong 共用的出口，不依赖接管状态、不依赖任何特定心跳，
+// 这正是这次改动想要的可靠性（Codex review 抓到：之前只在 ManualControlStart
+// 下一次调用里捎带上报，用户退出接管后就再没有请求能来取这个错误了）。
+//
+// recordingStatus() 本身不清除：清除挪到 clearFinalizeError，由确认投递成功
+// 的调用方显式调用（见 screencast.go 的 ping 处理和 RecordStatus）——不然
+// 镜像 WS 恰好在断线重连、写失败，这条错误会在没人真正看到的情况下永久消失
+// （Codex review 二轮又抓到的真实 bug，见 TestClearFinalizeErrorIsExplicit）。
+// 重复调用 recordingStatus() 应该重复看到同一条错误，直到有人显式清除。
+func TestRecordingStatusSurfacesFinalizeErrorWithoutClearing(t *testing.T) {
+	const session = "sess-status-fail"
+	recordingFinalizeErrMu.Lock()
+	recordingFinalizeErrors[session] = "模拟封盘失败"
+	recordingFinalizeErrMu.Unlock()
+	t.Cleanup(func() {
+		recordingFinalizeErrMu.Lock()
+		delete(recordingFinalizeErrors, session)
+		recordingFinalizeErrMu.Unlock()
+	})
+
+	status := recordingStatus(session)
+	if status["recording"] != false {
+		t.Fatalf("没有活跃录制时 recording 应该是 false，got %v", status["recording"])
+	}
+	if status["finalize_error"] != "模拟封盘失败" {
+		t.Fatalf("应该带上封盘失败信息，got %v", status["finalize_error"])
+	}
+
+	status2 := recordingStatus(session)
+	if status2["finalize_error"] != "模拟封盘失败" {
+		t.Fatalf("没有显式清除之前，重复查询应该继续看到同一条错误，got %v", status2["finalize_error"])
+	}
+
+	clearFinalizeError(session, "模拟封盘失败")
+	status3 := recordingStatus(session)
+	if _, ok := status3["finalize_error"]; ok {
+		t.Fatal("显式清除之后不该再出现")
+	}
+}
+
+// TestClearFinalizeErrorSkipsMismatchedValue 覆盖 Codex review 抓到的真实
+// bug：finalize() 会先把 recorder 从 recActive 摘掉再写错误，这个窗口足够
+// 让一段新录制立刻开始又立刻失败，把 recordingFinalizeErrors[session] 覆盖
+// 成一条谁都还没投递过的新错误。这时候上一次查询确认投递成功、调用
+// clearFinalizeError 时带的还是旧错误文案，不该把内存里这条更新的错误也
+// 删掉。
+func TestClearFinalizeErrorSkipsMismatchedValue(t *testing.T) {
+	const session = "sess-clear-mismatch"
+	recordingFinalizeErrMu.Lock()
+	recordingFinalizeErrors[session] = "旧错误"
+	recordingFinalizeErrMu.Unlock()
+	t.Cleanup(func() {
+		recordingFinalizeErrMu.Lock()
+		delete(recordingFinalizeErrors, session)
+		recordingFinalizeErrMu.Unlock()
+	})
+
+	// 模拟"投递旧错误期间，一段新录制立刻失败覆盖掉了它"：
+	recordingFinalizeErrMu.Lock()
+	recordingFinalizeErrors[session] = "新错误"
+	recordingFinalizeErrMu.Unlock()
+
+	clearFinalizeError(session, "旧错误")
+
+	recordingFinalizeErrMu.Lock()
+	errMsg, ok := recordingFinalizeErrors[session]
+	recordingFinalizeErrMu.Unlock()
+	if !ok {
+		t.Fatal("值不匹配时不该删掉，新错误还没投递过")
+	}
+	if errMsg != "新错误" {
+		t.Fatalf("内存里应该还是那条没投递过的新错误，got %q", errMsg)
+	}
+}
+
+// TestRecordingStatusSurfacesFinalizeErrorDuringNewRecording 覆盖 Codex review
+// 抓到的真实 bug：上一段录制封盘失败后，如果没人查过一次状态就又开始了一段
+// 新录制，之前那条错误会被"有录制在跑"这个分支绕过 withFinalizeError、一直
+// 攒着——等到这段新录制自己结束才可能报出来，看起来像是这段新录制的、或者
+// 被这段新的封盘失败覆盖掉。有录制在跑时也要把挂起的 finalize_error 带上。
+func TestRecordingStatusSurfacesFinalizeErrorDuringNewRecording(t *testing.T) {
+	const session = "sess-status-active-with-pending-error"
+	recordingFinalizeErrMu.Lock()
+	recordingFinalizeErrors[session] = "上一段录制封盘失败"
+	recordingFinalizeErrMu.Unlock()
+	t.Cleanup(func() {
+		recordingFinalizeErrMu.Lock()
+		delete(recordingFinalizeErrors, session)
+		recordingFinalizeErrMu.Unlock()
+		recMu.Lock()
+		delete(recActive, recordSessionKey(session))
+		recMu.Unlock()
+	})
+
+	recMu.Lock()
+	recActive[recordSessionKey(session)] = &recorder{
+		session:   session,
+		path:      "clip.mp4",
+		started:   time.Now(),
+		capturing: true,
+	}
+	recMu.Unlock()
+
+	status := recordingStatus(session)
+	if status["recording"] != true {
+		t.Fatalf("新录制正在跑，recording 应该是 true，got %v", status["recording"])
+	}
+	if status["finalize_error"] != "上一段录制封盘失败" {
+		t.Fatalf("即使有新录制在跑，也该把上一段挂起的封盘失败带上，got %v", status["finalize_error"])
+	}
+
+	status2 := recordingStatus(session)
+	if status2["finalize_error"] != "上一段录制封盘失败" {
+		t.Fatalf("没有显式清除之前，重复查询应该继续看到同一条错误，got %v", status2["finalize_error"])
+	}
+
+	clearFinalizeError(session, "上一段录制封盘失败")
+	status3 := recordingStatus(session)
+	if _, ok := status3["finalize_error"]; ok {
+		t.Fatal("显式清除之后不该再出现")
 	}
 }
 
@@ -353,6 +538,57 @@ func TestMarkFrontWakesRecorder(t *testing.T) {
 	case <-rec.wake:
 		t.Error("前台没变不该推送")
 	default:
+	}
+}
+
+// TestRecordStatusClearsFinalizeErrorAfterDelivering 覆盖 RecordStatus 这条
+// REST 路径确实在返回响应后显式清掉了 finalize_error——不像 screencast.go 的
+// WS ping 那样需要等确认写成功才清（HTTP 响应体写进 ResponseWriter 就是这次
+// 请求的全部意义，不存在"写失败但调用方无感知"的中间地带），但既然
+// recordingStatus() 本身已经改成不清除，这一步必须由 RecordStatus 自己补上，
+// 不然错误会一直卡在内存里报不完。
+func TestRecordStatusClearsFinalizeErrorAfterDelivering(t *testing.T) {
+	const session = "sess-status-rest-fail"
+	recordingFinalizeErrMu.Lock()
+	recordingFinalizeErrors[session] = "模拟封盘失败"
+	recordingFinalizeErrMu.Unlock()
+	t.Cleanup(func() {
+		recordingFinalizeErrMu.Lock()
+		delete(recordingFinalizeErrors, session)
+		recordingFinalizeErrMu.Unlock()
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/record?session="+session, nil)
+	rec := httptest.NewRecorder()
+	RecordStatus(rec, req)
+	if !strings.Contains(rec.Body.String(), "模拟封盘失败") {
+		t.Fatalf("响应应该带上封盘失败信息，got %s", rec.Body.String())
+	}
+
+	recordingFinalizeErrMu.Lock()
+	_, stillThere := recordingFinalizeErrors[session]
+	recordingFinalizeErrMu.Unlock()
+	if stillThere {
+		t.Fatal("响应已经带出错误信息，内存里的这条记录应该被清掉")
+	}
+}
+
+// TestRecordStartRejectsWhenManualControlActive 复现 Codex review 抓到的真实
+// 竞态：ManualControlStart 只在"接管开始那一刻"体面收尾了当时已有的录制，挡不住
+// 接管期间才发起的新录制——chrome-cli 的 record 动词走独立分发路径，不经过
+// require_no_human_control。RecordStart 必须自己独立校验接管状态，且要排在最前面
+// （连 ffmpeg 检查都要之前）拒绝——不能等前置到标签之后才发现晚了（那时已经把
+// 用户正在看的标签顶掉了），也不该依赖沙盒里有没有装 ffmpeg 才能测到这条路径。
+func TestRecordStartRejectsWhenManualControlActive(t *testing.T) {
+	resetManualControl(t)
+	manualControl.start("sess-a", "ctrl-1")
+
+	req := httptest.NewRequest(http.MethodPost, "/record/start?session=sess-a", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	RecordStart(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("接管中开始录制应该返回 409，got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

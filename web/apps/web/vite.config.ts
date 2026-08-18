@@ -63,6 +63,9 @@ export default defineConfig({
           proxy.on("error", () => {})
         },
       },
+      "/config.json": {
+        target: backendUrl,
+      },
       "/socket.io": {
         target: backendUrl,
         ws: true,

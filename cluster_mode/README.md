@@ -6,7 +6,7 @@
 
 ## 目录内容
 
-- `nginx/ba-nginx.conf`：前端静态资源 + `/api`、`/socket.io` 反向代理配置。这里必须使用 `proxy_set_header Host $http_host;`，这样 `:8020` 这类外部端口会保留下来，OAuth callback 才不会丢端口。
+- `nginx/ba-nginx.conf`：前端静态资源 + `/api`、`/socket.io` 反向代理配置；`/config.json` 直接读取 `/etc/blade/endpoints.json`。代理必须使用 `proxy_set_header Host $http_host;`，这样 `:8020` 这类外部端口会保留下来，OAuth callback 才不会丢端口。
 - `blade_agent_gateway/`：gateway server 代码。镜像里通过 `PYTHONPATH=/app/cluster_mode` 导入 `blade_agent_gateway.app:create_app`。
 - `examples/docker-compose.cluster.yaml`：最小化示例，展示同一份镜像如何分别跑 nginx、gateway 和 ba 实例。
 
@@ -72,6 +72,7 @@ Gateway 容器至少需要：
 
 ```yaml
 environment:
+  BLADE_SERVICE_OAUTH_URL: http://bo:8080
   OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
   BLADE_AGENT_UPSTREAMS_CONFIG: /app/configs/upstreams.json
   BLADE_AGENT_GATEWAY_DB: /app/data/gateway.db
@@ -79,6 +80,15 @@ volumes:
   - ./configs/oauth-ba.yaml:/app/oauth_config.yaml:ro
   - ./configs/upstreams.json:/app/configs/upstreams.json:ro
   - ./gateway-data:/app/data
+```
+
+Gateway 和每个 BA 实例都必须配置同一个 `BLADE_SERVICE_OAUTH_URL`；OAuth YAML
+不再保存内部地址。`endpoints.json` 也必须以只读方式同时挂载到 nginx 和每个 BA
+实例：nginx 直接向浏览器暴露它，BA 后端读取同一份文件处理需要生成公开地址的功能。
+
+```yaml
+volumes:
+  - ./configs/endpoints.json:/etc/blade/endpoints.json:ro
 ```
 
 可选调优项一般不用配置，gateway 会使用默认值。只有需要调整认证缓存或 CORS 时再加，例如：

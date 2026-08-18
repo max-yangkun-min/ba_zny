@@ -26,6 +26,11 @@ from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisio
 from blade_auth_client.fastapi.deps import (
     authenticate_request as sdk_authenticate_request,
 )
+from blade_agent.host.service_endpoints import (
+    ServiceNotConfigured,
+    optional_service_url,
+    service_url,
+)
 from fastapi import HTTPException, Request, status
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -272,11 +277,11 @@ def _enforce_fail_close_startup_guards(config: AuthConfig) -> None:
             "mock 会短路真实鉴权与 license 校验。请在生产配置里设 oauth.mock=false。"
         )
 
-    missing = [
-        name
-        for name in ("BLADE_OAUTH_URL", "BLADE_AGENT_LICENSE_SERVICE_TOKEN")
-        if not os.environ.get(name, "").strip()
-    ]
+    missing: list[str] = []
+    if not optional_service_url("oauth"):
+        missing.append("BLADE_SERVICE_OAUTH_URL")
+    if not os.environ.get("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "").strip():
+        missing.append("BLADE_AGENT_LICENSE_SERVICE_TOKEN")
     if missing:
         raise RuntimeError(
             f"BLADE_ENV=production 下 license 门必需的环境变量缺失: {', '.join(missing)}。"
@@ -361,7 +366,15 @@ def load_auth_config() -> AuthConfig:
             "设置 OAUTH_CONFIG_YAML_PATH 指向 yaml 文件，或把 "
             "`configs/oauth_config.example.yaml` 拷到 `configs/oauth_config.yaml`。"
         )
-    return AuthConfig.from_yaml(path)
+    config = AuthConfig.from_yaml(path)
+    if not config.oauth.mock:
+        try:
+            config.oauth.internal_endpoint = service_url("oauth")
+        except ServiceNotConfigured as exc:
+            raise RuntimeError(
+                "非 mock 认证必须配置 BLADE_SERVICE_OAUTH_URL"
+            ) from exc
+    return config
 
 
 def resolve_session_secret(config: AuthConfig) -> str:
