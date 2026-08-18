@@ -6,6 +6,7 @@ browserd 监听容器内 :9223（不映射宿主、不占端口池），由后�
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 BROWSERD_CONTAINER_PATH = "/usr/local/bin/blade-browserd"
 BROWSERD_PORT = 9223
 BROWSERD_LOG_PATH = "/tmp/blade-browserd.log"
+#: 沙盒内落盘的二进制内容摘要，供 _start_browserd_process 判断"这次要注入的
+#: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
+BROWSERD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-browserd.sha256"
 #: 登录态持久化开启时的 Chrome profile 目录：持久沙盒把 /root 挂到按用户命名的
 #: 持久卷（即用户在 blade-os 的家目录），放这里天然按用户隔离、跨会话保留。
 BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
@@ -159,10 +163,17 @@ class DockerBrowserdMixin:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
             await self._publish_browserd_host_port(container, to_thread)
-            await self._inject_browserd_binary(container, source, to_thread)
+            # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
+            # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
+            previous_digest = await self._read_browserd_binary_digest(
+                container, to_thread
+            )
+            digest = await self._inject_browserd_binary(container, source, to_thread)
             await self._inject_chrome_cli(container, to_thread)
             await self._refresh_browser_auth_best_effort(container, to_thread)
-            await self._start_browserd_process(container, to_thread)
+            await self._start_browserd_process(
+                container, to_thread, digest, previous_digest
+            )
             await self._publish_browserd_token(container, to_thread)
         except Exception:
             # browserd 是增值功能，注入/启动失败不应阻断会话创建
@@ -352,23 +363,61 @@ class DockerBrowserdMixin:
             else None
         )
 
+    async def _read_browserd_binary_digest(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> str | None:
+        """读容器里当前的摘要标记文件——代表"正在跑的这份 browserd 进程是用
+        哪份二进制内容启动的"。必须在这次注入覆盖它之前调用，否则读到的就是
+        本次要写入的新值，判断不出二进制到底有没有变化。容器是全新的（第一次
+        创建）或者标记文件不存在时返回 None。
+        """
+        try:
+            with docker_operation_source(
+                "containers.exec_run", "read_browserd_binary_digest"
+            ):
+                result = await to_thread(
+                    container.exec_run,
+                    cmd=["cat", BROWSERD_BINARY_DIGEST_CONTAINER_PATH],
+                    detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
+                )
+        except Exception:
+            return None
+        if getattr(result, "exit_code", None) != 0:
+            return None
+        output = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        return output or None
+
     async def _inject_browserd_binary(
         self,
         container: docker.models.containers.Container,
         source: Path,
         to_thread: Any,
-    ) -> None:
+    ) -> str:
+        """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
+        供 _start_browserd_process 判断这次注入的二进制是不是跟容器里已经在
+        跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
+        """
         data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
         archive = io.BytesIO()
         info = tarfile.TarInfo("blade-browserd")
         info.size = len(data)
         info.mode = 0o755
+        digest_bytes = digest.encode()
+        digest_info = tarfile.TarInfo(".blade-browserd.sha256")
+        digest_info.size = len(digest_bytes)
+        digest_info.mode = 0o644
         with tarfile.open(fileobj=archive, mode="w") as tar:
             tar.addfile(info, io.BytesIO(data))
+            tar.addfile(digest_info, io.BytesIO(digest_bytes))
         archive.seek(0)
         with docker_operation_source("containers.put_archive", "install_browserd"):
             await to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
         logger.info("已安装 browserd 到沙盒: source=%s", source)
+        return digest
 
     async def _inject_chrome_cli(
         self,
@@ -413,14 +462,32 @@ class DockerBrowserdMixin:
         self,
         container: docker.models.containers.Container,
         to_thread: Any,
+        digest: str,
+        previous_digest: str | None,
     ) -> None:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。browserd 自身惰性拉 Chrome，
         # 空转时只是个几 MB 的 HTTP server。
-        command = (
-            "if curl -sf -m 1 http://127.0.0.1:{port}/health >/dev/null 2>&1; then exit 0; fi; "
-            "(nohup {bin} >{log} 2>&1 </dev/null &)"
-        ).format(
-            port=BROWSERD_PORT,
+        #
+        # 真实复现过的坑（appmirrord 同款，见 _docker_appmirrord.py）：这条幂等
+        # 判断只看"端口有没有人在监听"，不看监听的是不是这次刚注入的这份二
+        # 进制——后端镜像升级后，用户的持久沙盒容器还活着，新二进制 put_archive
+        # 进去了，但旧进程仍在监听同一个端口，健康检查照样通过，新二进制永远
+        # 没有机会真正跑起来，镜像升级里对 browserd 的修复只能等进程/容器碰巧
+        # 死掉才会生效。digest 跟这次实际落盘的二进制内容摘要一起注入到容器里
+        # （见 _inject_browserd_binary），跟上一次落盘时留下的 previous_digest
+        # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
+        # 新的。这会打断用户当时正开着的浏览器镜像会话（标签页/登录态持久化
+        # 关闭时的临时状态），是刻意的取舍——新镜像带的修复要真的生效，比保留
+        # 一次镜像升级窗口期内的浏览器会话更重要；登录态持久化开启时 profile
+        # 落在挂载卷上不受影响，重启后能接着用。
+        if previous_digest != digest:
+            restart_prefix = f"pkill -9 -f {BROWSERD_CONTAINER_PATH} >/dev/null 2>&1; "
+        else:
+            restart_prefix = (
+                f"if curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "
+                ">/dev/null 2>&1; then exit 0; fi; "
+            )
+        command = restart_prefix + "(nohup {bin} >{log} 2>&1 </dev/null &)".format(
             bin=BROWSERD_CONTAINER_PATH,
             log=BROWSERD_LOG_PATH,
         )

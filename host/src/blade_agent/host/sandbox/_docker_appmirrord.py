@@ -18,6 +18,7 @@ appmirrord 监听容器内 :9224（不映射宿主、不占端口池以外的行
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import re
@@ -47,6 +48,9 @@ COMPUTER_CLI_CONTAINER_PATH = "/usr/local/bin/computer"
 APPMIRRORD_TOKEN_CONTAINER_PATH = "/tmp/blade-appmirrord.token"
 #: 缓存命中快路径上 appmirrord 存活探测的结果缓存时长（秒），同 browserd 的做法。
 APPMIRRORD_ALIVE_TTL_SEC = 60.0
+#: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
+#: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
+APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-appmirrord.sha256"
 
 
 def appmirrord_port_file(session_id: str) -> Path:
@@ -128,9 +132,16 @@ class DockerAppmirrordMixin:
                 )
                 return
             await self._publish_appmirrord_host_port(container, to_thread)
-            await self._inject_appmirrord_binary(container, source, to_thread)
+            # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
+            # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
+            previous_digest = await self._read_appmirrord_binary_digest(
+                container, to_thread
+            )
+            digest = await self._inject_appmirrord_binary(container, source, to_thread)
             await self._inject_computer_cli(container, to_thread)
-            await self._start_appmirrord_process(container, to_thread)
+            await self._start_appmirrord_process(
+                container, to_thread, digest, previous_digest
+            )
             await self._publish_appmirrord_token(container, to_thread)
         except Exception:
             # appmirrord 是增值功能，注入/启动失败不应阻断会话创建
@@ -258,23 +269,61 @@ class DockerAppmirrordMixin:
             else None
         )
 
+    async def _read_appmirrord_binary_digest(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> str | None:
+        """读容器里当前的摘要标记文件——代表"正在跑的这份 appmirrord 进程是用
+        哪份二进制内容启动的"。必须在这次注入覆盖它之前调用，否则读到的就是
+        本次要写入的新值，判断不出二进制到底有没有变化。容器是全新的（第一次
+        创建）或者标记文件不存在时返回 None。
+        """
+        try:
+            with docker_operation_source(
+                "containers.exec_run", "read_appmirrord_binary_digest"
+            ):
+                result = await to_thread(
+                    container.exec_run,
+                    cmd=["cat", APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH],
+                    detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
+                )
+        except Exception:
+            return None
+        if getattr(result, "exit_code", None) != 0:
+            return None
+        output = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        return output or None
+
     async def _inject_appmirrord_binary(
         self,
         container: docker.models.containers.Container,
         source: Path,
         to_thread: Any,
-    ) -> None:
+    ) -> str:
+        """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
+        供 _start_appmirrord_process 判断这次注入的二进制是不是跟容器里已经在
+        跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
+        """
         data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
         archive = io.BytesIO()
         info = tarfile.TarInfo("blade-appmirrord")
         info.size = len(data)
         info.mode = 0o755
+        digest_bytes = digest.encode()
+        digest_info = tarfile.TarInfo(".blade-appmirrord.sha256")
+        digest_info.size = len(digest_bytes)
+        digest_info.mode = 0o644
         with tarfile.open(fileobj=archive, mode="w") as tar:
             tar.addfile(info, io.BytesIO(data))
+            tar.addfile(digest_info, io.BytesIO(digest_bytes))
         archive.seek(0)
         with docker_operation_source("containers.put_archive", "install_appmirrord"):
             await to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
         logger.info("已安装 appmirrord 到沙盒: source=%s", source)
+        return digest
 
     async def _inject_computer_cli(
         self,
@@ -308,14 +357,30 @@ class DockerAppmirrordMixin:
         self,
         container: docker.models.containers.Container,
         to_thread: Any,
+        digest: str,
+        previous_digest: str | None,
     ) -> None:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。appmirrord 自身惰性拉 Xvnc，
         # 空转时只是个几 MB 的 HTTP server。
-        command = (
-            "if curl -sf -m 1 http://127.0.0.1:{port}/health >/dev/null 2>&1; then exit 0; fi; "
-            "(nohup {bin} >{log} 2>&1 </dev/null &)"
-        ).format(
-            port=APPMIRRORD_PORT,
+        #
+        # 真实复现过的坑：这条幂等判断只看"端口有没有人在监听"，不看监听的是
+        # 不是这次刚注入的这份二进制——后端镜像升级后，用户的持久沙盒容器还
+        # 活着，_ensure_appmirrord 把新二进制 put_archive 进去，但旧进程仍在
+        # 监听同一个端口，健康检查照样通过，新二进制永远没有机会真正跑起来，
+        # 镜像升级里对 appmirrord 的修复只能等进程/容器碰巧死掉才会生效（这个
+        # 会话里手工验证时反复靠 pkill -9 + 重新拉起才能测到新版本，就是在
+        # 踩这个坑）。digest 跟这次实际落盘的二进制内容摘要一起注入到容器里
+        # （见 _inject_appmirrord_binary），跟上一次落盘时留下的 previous_digest
+        # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
+        # 新的，不能再指望旧进程自己会重启。
+        if previous_digest != digest:
+            restart_prefix = f"pkill -9 -f {APPMIRRORD_CONTAINER_PATH} >/dev/null 2>&1; "
+        else:
+            restart_prefix = (
+                f"if curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health "
+                ">/dev/null 2>&1; then exit 0; fi; "
+            )
+        command = restart_prefix + "(nohup {bin} >{log} 2>&1 </dev/null &)".format(
             bin=APPMIRRORD_CONTAINER_PATH,
             log=APPMIRRORD_LOG_PATH,
         )

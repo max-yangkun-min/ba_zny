@@ -72,7 +72,7 @@ async def test_start_browserd_passes_env_to_exec_run() -> None:
         return fn(*args, **kwargs)
 
     container = SimpleNamespace(exec_run=exec_run)
-    await m._start_browserd_process(container, to_thread)  # type: ignore[arg-type]
+    await m._start_browserd_process(container, to_thread, "same-digest", "same-digest")  # type: ignore[arg-type]
     assert captured["environment"] == {
         "BROWSERD_PROFILE": BROWSERD_PROFILE_CONTAINER_PATH,
         "BROWSERD_PROFILE_TTL": "24h",
@@ -93,7 +93,7 @@ async def test_start_browserd_no_env_when_disabled() -> None:
         return fn(*args, **kwargs)
 
     container = SimpleNamespace(exec_run=exec_run)
-    await m._start_browserd_process(container, to_thread)  # type: ignore[arg-type]
+    await m._start_browserd_process(container, to_thread, "same-digest", "same-digest")  # type: ignore[arg-type]
     assert captured["environment"] is None
 
 

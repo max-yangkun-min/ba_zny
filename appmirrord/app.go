@@ -177,7 +177,31 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		}
 	}()
 
+	// cleanupDisplayHelpers 收尸 Xvnc/websockify——本次 launch 在拉起目标应用
+	// 之后失败、或者目标应用后来自己退出时都要用。guard 是"发起这次清理时
+	// current 应该等于的值"（早期失败路径永远是 nil，因为 launching 占住期间
+	// 别的请求进不来；目标退出路径是那个具体的 *target）：清空 current 和真正
+	// 调 shutdownWebsockify/shutdownXvnc 全程持有同一把 targetMu，中途不放锁——
+	// 早期实现在清空 current 和真正关闭之间有个放锁的窗口，这个
+	// 窗口里如果一个新 launch 恰好挤进来，会看到 Xvnc 还活着直接复用，新目标
+	// 记成 current 之后，旧目标这边才姗姗来迟地把这块共享显示器关掉，新目标
+	// 记录着"在跑"却连不上任何画面（真实复现过的竞态，Codex review 精确指出）。
+	// 全程持锁能保证"判断是否还需要清理"和"真正关闭"是一个不可分割的操作，
+	// 中间不会被新一轮 launch 插队。
+	cleanupDisplayHelpers := func(guard *target) {
+		targetMu.Lock()
+		defer targetMu.Unlock()
+		if current != guard {
+			return
+		}
+		current = nil
+		shutdownWebsockify()
+		shutdownXvnc()
+	}
+
 	if err := ensureXvnc(width, height); err != nil {
+		// ensureXvnc 自己的失败路径已经会清理它启动失败/卡住的那个进程（见
+		// xvnc.go），这里不需要额外收尸。
 		return nil, err
 	}
 
@@ -188,6 +212,11 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
+		// 真实复现过的资源泄漏：目标应用拉不起来时，ensureXvnc 已经成功拉起的
+		// Xvnc 早期实现完全没管，会在持久沙盒里一直跑到容器销毁——current 从
+		// 未被置成非 nil，idleReaper 的 targetRunning() 检查永远是 false，
+		// 整轮直接跳过，这两个孤儿进程谁都不会去收。
+		cleanupDisplayHelpers(nil)
 		return nil, fmt.Errorf("拉起目标应用失败(%s): %w", resolved, err)
 	}
 
@@ -200,6 +229,21 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 		if len(msg) > 2000 {
 			msg = msg[:2000] + "...(截断)"
 		}
+		// 真实复现过的另一半：不少桌面启动器（launcher）自己会先 fork 出真正的
+		// GUI 子进程再退出，Setpgid 建的进程组不会因为这个直接子进程退出就
+		// 跟着消失——子进程可能继续在显示器上跑，但 current 从未被置成非 nil，
+		// status/shutdown 都够不着它，每次重试都可能再多拉起一份。跟
+		// shutdownTarget 同样的手法：杀掉整个进程组，不只是这一个直接子进程。
+		//
+		// 直接用 cmd.Process.Pid 当 pgid，不再现查 syscall.Getpgid：这里是
+		// <-done 已经触发之后，直接子进程（进程组 leader）已经被 cmd.Wait()
+		// 回收，syscall.Getpgid(已回收的 pid) 会返回 ESRCH——这个 pid 早已失效，
+		// 查不到任何东西，导致这段清理代码整体变成静默空操作，真实测试过、
+		// 直接踩中了这个坑。Setpgid: true 建组时保证了 pgid 就是这个直接子进程
+		// 自己的 pid，这个等式关系在它退出之后依然成立、不需要也不能再现查——
+		// kill 的目标是"这个数值代表的进程组"，不要求 leader 本身还活着。
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		cleanupDisplayHelpers(nil)
 		return nil, fmt.Errorf("目标应用启动后随即退出: %w\nstderr: %s", err, msg)
 	case <-time.After(launchGrace):
 		// 宽限期内没退出，视为启动成功；后续真正退出由下面的 goroutine 收尾清理状态。
@@ -215,23 +259,14 @@ func launchTarget(execPath string, args []string, width, height int) (t *target,
 	go fitWindow(xdotoolBin, t.pid, width, height)
 	go func() {
 		<-done // 进程真正退出后回收；不影响上面已经返回给调用方的成功结果
-		targetMu.Lock()
-		stillCurrent := current == t
-		if stillCurrent {
-			current = nil
-		}
-		targetMu.Unlock()
-		if stillCurrent {
-			// 真实复现过的资源泄漏：目标应用自己退出（不是通过 shutdownTarget
-			// 主动杀）时，早期实现只清了 current，Xvnc/websockify 留着继续跑——
-			// idleReaper 一看 targetRunning()==false 就整轮直接跳过，永远不会去
-			// 收这两个孤儿进程，已经打开的镜像面板会一直连着一块空桌面，直到
-			// 整个沙盒容器被销毁。只在这次退出的目标确实还是 current（没有被
-			// 新一次 launch 顶替）时才顺手清理，避免误杀一个刚顶上来、正共用
-			// 这块显示器的新目标。
-			shutdownWebsockify()
-			shutdownXvnc()
-		}
+		// 真实复现过的资源泄漏：目标应用自己退出（不是通过 shutdownTarget
+		// 主动杀）时，早期实现只清了 current，Xvnc/websockify 留着继续跑——
+		// idleReaper 一看 targetRunning()==false 就整轮直接跳过，永远不会去
+		// 收这两个孤儿进程，已经打开的镜像面板会一直连着一块空桌面，直到
+		// 整个沙盒容器被销毁。cleanupDisplayHelpers 内部只在这次退出的目标
+		// 确实还是 current（没有被新一次 launch 顶替）时才动手，避免误杀一个
+		// 刚顶上来、正共用这块显示器的新目标。
+		cleanupDisplayHelpers(t)
 	}()
 
 	return t, nil

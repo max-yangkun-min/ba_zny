@@ -229,6 +229,58 @@ func TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn(t *testing.T) {
 	}
 }
 
+// TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay 真实复现过的竞态：旧目标
+// 自己退出的清理 goroutine，如果"清空 current"和"真正关掉 Xvnc/websockify"
+// 之间有放锁的窗口，一个几乎同时到达的新 launch 会趁着这个窗口看到 Xvnc 还
+// 活着、直接复用，把新目标记成 current；旧目标这边才姗姗来迟地把这块共享
+// 显示器关掉——新目标记录着"在跑"，却连不上任何画面。cleanupDisplayHelpers
+// 现在全程持有 targetMu、判断和关闭不可分割，验证紧跟着旧目标退出之后立刻
+// 发起的新 launch，最终应该有一块真正可用（xvncCmd 非空）的显示器，而不是
+// 被旧目标的收尾进程顺手带走。
+func TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
+	root := setupStubEnv(t)
+	oldApp := filepath.Join(root, "old.sh")
+	// 比 launchGrace 晚一点退出，确保先被判定为启动成功、current 落地。
+	writeExecutable(t, oldApp, "#!/bin/sh\nsleep 0.08\nexit 0\n")
+	newApp := filepath.Join(root, "new.sh")
+	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
+
+	oldTarget, err := launchTarget(oldApp, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("旧目标 launch 应该成功: %v", err)
+	}
+
+	// 紧贴着旧目标退出的时间点重复尝试 relaunch 新目标，尽量贴近真实竞态窗口
+	// （不同 exec/args，旧目标还在时会被拒绝，属于正常预期，继续重试）。
+	deadline := time.Now().Add(3 * time.Second)
+	var newTarget *target
+	for time.Now().Before(deadline) {
+		newTarget, err = launchTarget(newApp, nil, 800, 600)
+		if err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("新目标最终应该 launch 成功: %v", err)
+	}
+	_ = oldTarget
+
+	targetMu.Lock()
+	isCurrent := current == newTarget
+	targetMu.Unlock()
+	if !isCurrent {
+		t.Fatal("新目标应该是当前 current")
+	}
+
+	xvncMu.Lock()
+	hasXvnc := xvncCmd != nil
+	xvncMu.Unlock()
+	if !hasXvnc {
+		t.Fatal("新目标记成 current 之后，Xvnc 应该是活着、可用的，不能被旧目标的收尾进程顺手带走")
+	}
+}
+
 func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	root := setupStubEnv(t)
 	app := filepath.Join(root, "boom.sh")
@@ -241,6 +293,76 @@ func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	if !strings.Contains(err.Error(), "随即退出") {
 		t.Fatalf("错误信息应该说明是启动后随即退出: %v", err)
 	}
+}
+
+// TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart 真实复现过的资源泄漏：
+// 目标应用拉不起来（比如脚本 shebang 指向的解释器不存在，validateExec 只查
+// 可执行位、查不出这种问题，要到真正 exec 才会暴露）时，ensureXvnc 已经成功
+// 拉起的 Xvnc 早期实现完全没管——current 从未被置成非 nil，idleReaper 的
+// targetRunning() 检查永远是 false，这个孤儿进程会在持久沙盒里一直跑到容器
+// 销毁。验证 cmd.Start() 失败之后 Xvnc 也被顺手关掉。
+func TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "bad-interpreter.sh")
+	writeExecutable(t, app, "#!/nonexistent-interpreter-xyz\nexit 0\n")
+
+	_, err := launchTarget(app, nil, 800, 600)
+	if err == nil {
+		t.Fatal("解释器不存在时 cmd.Start() 应该报错")
+	}
+
+	xvncMu.Lock()
+	stillHasXvnc := xvncCmd != nil
+	xvncMu.Unlock()
+	if stillHasXvnc {
+		t.Fatal("目标应用启动失败后，Xvnc 应该被一并关掉，不能继续孤儿运行")
+	}
+}
+
+// TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace 真实复现过的
+// 另一半：不少桌面启动器（launcher）自己会先 fork 出真正的 GUI 子进程再退出，
+// Setpgid 建的进程组不会因为这个直接子进程退出就跟着消失——子进程可能继续在
+// 显示器上跑，但 current 从未被置成非 nil，status/shutdown 都够不着它。
+// 验证宽限期内启动器退出时，它 fork 出来的子进程也会被杀掉。
+func TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "launcher.sh")
+	markerFile := filepath.Join(root, "child.marker")
+	// launcher 自己立刻退出（在宽限期内），但先用 setsid+nohup 风格 fork 一个
+	// 长期存活的子进程——子进程活着的证据是它能一直持续更新一个标记文件。
+	// 子进程必须显式把 stdin/stdout/stderr 重定向掉（不能沿用父进程继承来的
+	// 那几个 fd）：appmirrord 给 cmd.Stderr 挂了一个 *bytes.Buffer，Go 会为它
+	// 建一条管道并起 goroutine 拷贝，cmd.Wait() 要等这条管道读到 EOF 才返回——
+	// 如果子进程原样继承了这个管道的写端，哪怕父进程（launcher 本身）早就退出，
+	// 只要这个长期存活的子进程还攥着这个 fd，管道就永远读不到 EOF，cmd.Wait()
+	// 会一直卡住，宽限期的 select 只会走"超时=启动成功"分支，根本测不到这条
+	// 竞态——真实踩过这个坑，第一版测试因为没重定向直接超时失败。
+	writeExecutable(t, app, "#!/bin/sh\n"+
+		"(while true; do date +%s > '"+markerFile+"'; sleep 0.05; done) </dev/null >/dev/null 2>&1 &\n"+
+		"exit 0\n")
+
+	_, err := launchTarget(app, nil, 800, 600)
+	if err == nil {
+		t.Fatal("launcher 在宽限期内退出应该报错")
+	}
+
+	// 等子进程真正被杀掉：标记文件应该在合理时间内停止更新。
+	deadline := time.Now().Add(2 * time.Second)
+	var lastMtime time.Time
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		info, statErr := os.Stat(markerFile)
+		if statErr == nil {
+			if !info.ModTime().Equal(lastMtime) {
+				lastMtime = info.ModTime()
+				stableSince = time.Now()
+			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
+				return // 标记文件已经停止更新超过 300ms，子进程确实被杀掉了
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("launcher 退出后，它 fork 出来的子进程应该被一并杀掉，但标记文件一直在更新")
 }
 
 func TestProcessAlive(t *testing.T) {
