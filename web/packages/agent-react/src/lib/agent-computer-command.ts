@@ -7,8 +7,10 @@
  * 一个目标」，不是「agent 调用过任意 computer 子命令」。
  *
  * 与 apps/web/src/agent/lib/agent-computer-command.ts 保持同名同签名（判定逻辑不许
- * 各写一份，见仓库 CLAUDE.md）：SDK 侧目前没有对应的「电脑镜像」标签页 UI 消费它，
- * 先把判定规则放好，避免以后接入时又各写一份。
+ * 各写一份，见仓库 CLAUDE.md），从 src/index.ts 导出给 SDK 接入方直接用——SDK 侧
+ * 目前没有对应的「电脑镜像」标签页 UI（apps/web 也没有反向消费这个包，见仓库
+ * CLAUDE.md「聊天界面的能力先进 SDK」一节的既有技术债），先把判定规则放好、
+ * 真正可达，接入方要自己实现这块 UI 时不用重新猜一遍规则。
  */
 const COMPUTER_LAUNCH_COMMAND_PATTERN = /(?:^|[\n;&|(]\s*)computer\s+launch(?:\s|$)/
 

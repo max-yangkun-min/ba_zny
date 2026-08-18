@@ -77,8 +77,14 @@ def _is_daemon_session(session_id: str) -> bool:
 def _strip_extra_params(raw_query: str) -> str:
     """appmirrord 的 /stream 不认识 session 维度参数（跟 browserd 不同，appmirrord
     没有标签页/会话分组概念，见 design.md 第 8 节），丢弃客户端可能带的这类参数，
-    只透传其余查询参数（目前没有已知用途，留出扩展位）。"""
-    kept = [(k, v) for k, v in parse_qsl(raw_query) if k != "session"]
+    只透传其余查询参数（目前没有已知用途，留出扩展位）。
+
+    同时必须丢弃 token：前端 getAuthedUrl 给这条 WS 地址拼的 ?token=<用户 bearer
+    token>，只是给上面 authenticate_request 做服务端鉴权用的——那一步已经在
+    调用方消费完这个 token 了。转发时如果原样带着它连去 appmirrord（在项目代码
+    可执行、root 属主的不可信沙盒里），沙盒里的代码就能在每次有人打开镜像面板时
+    截获一份可重放的用户凭据，直接绕过了沙盒边界要挡住的东西。"""
+    kept = [(k, v) for k, v in parse_qsl(raw_query) if k not in ("session", "token")]
     return urlencode(kept)
 
 

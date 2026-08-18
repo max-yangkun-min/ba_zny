@@ -42,13 +42,19 @@ func envDuration(k string, d time.Duration) time.Duration {
 	return d
 }
 
-// 最近一次被 launch/status 触碰的时刻，供 idleReaper 判断空闲。
+// 最近一次被 launch/status 调用或 /stream 转发过帧的时刻，供 idleReaper 判断空闲。
+// /stream 的每一帧转发都会 touchBusy（见 stream.go pumpWS）——人在「电脑镜像」
+// 面板里围观/操作产生的是持续的 WS 流量，不是 launch/status 调用，如果不算进
+// "忙"，一段没人调用 computer CLI 但确实有人正盯着画面操作的时间超过
+// idleTimeout，会被当成空闲直接回收掉，用户操作到一半画面突然消失（真实复现
+// 过）。
 //
-// 已知限制（如实记录，不假装解决）：computer CLI 的交互动词（click/type/...）
-// 是直连 X11 display 执行的，不经过 appmirrord 转发（见 design.md 第 1 节的
-// 架构选型），所以这里量的是"距上次 launch/status 调用"，不是"距上次真实交互"。
-// 一段密集操作但没有重新 launch/status 的时间里，空闲判断会偏保守地把它当空闲。
-// 真实碰到误回收再按需收紧（比如交互动词也顺带 touch 一下），不预先设计。
+// 仍然存在的已知限制（如实记录，不假装解决）：computer CLI 的交互动词
+// （click/type/...）是直连 X11 display 执行的，不经过 appmirrord 转发（见
+// design.md 第 1 节的架构选型），所以这条路径依然只能靠 launch/status 调用
+// 触碰。agent 通过 computer 系列命令做密集操作、但没人开着 /stream 围观、也没
+// 重新 launch/status 的时间里，空闲判断依然会偏保守地把它当空闲。真实碰到
+// 误回收再按需收紧（比如交互动词也顺带 touch 一下），不预先设计。
 var lastBusy atomic.Int64 // UnixMilli
 
 func touchBusy() { lastBusy.Store(time.Now().UnixMilli()) }

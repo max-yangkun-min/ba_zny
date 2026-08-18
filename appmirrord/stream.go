@@ -48,19 +48,45 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer upstreamConn.Close()
 
-	go pumpWS(upstreamConn, clientConn) // 画面：websockify -> 调用方
-	pumpWS(clientConn, upstreamConn)    // 输入：调用方 -> websockify（阻塞到任一方断开）
+	// 真实复现过的 bug：两路各自阻塞在自己的 Read 上，任一方向出错只会让那一路
+	// 的 pumpWS 自己返回，不会影响另一路——它在读另一个连接，压根不知道对方已经
+	// 结束。目标被空闲回收（websockify 先退出）或 websockify 自身异常退出时，
+	// upstream->client 这路会先返回，但 client->upstream 那路仍然阻塞在
+	// clientConn.ReadMessage() 上（等浏览器发消息，浏览器什么都不知道，自然不会
+	// 发），handleStream 因此永久卡住，defer 也就永远排不上号——前端看到的是一条
+	// "看起来还连着、画面却冻住"的死连接，收不到断开事件，进不了自己的重连/
+	// 恢复 UI。任一路先返回，就立刻主动关掉两个连接，把还阻塞着的另一路的 Read
+	// 顶出来，让 handleStream 真正走完、defer 生效、前端拿到一次干净的断开。
+	closeBoth := func() {
+		_ = clientConn.Close()
+		_ = upstreamConn.Close()
+	}
+	go func() {
+		pumpWS(upstreamConn, clientConn) // 画面：websockify -> 调用方
+		closeBoth()
+	}()
+	pumpWS(clientConn, upstreamConn) // 输入：调用方 -> websockify（阻塞到任一方断开）
+	closeBoth()
 }
 
 // pumpWS 把 src 收到的每一帧原样转发给 dst，直到出错（对端断开/网络错误）为止。
-// 不解析 RFB 协议内容，纯字节管道；handleStream 里两个方向各起一路，任一路出错
-// 时该函数返回，调用方的 defer 会关掉两个连接，连带让另一路的读/写失败退出。
+// 不解析 RFB 协议内容，纯字节管道。
+//
+// 每转发成功一帧就 touchBusy 一次：真实复现过的问题——idleReaper 只认
+// launch/status 调用，人在「电脑镜像」面板里看画面、点鼠标、敲键盘完全不会
+// 触发这两个接口，只会产生持续的 WS 帧流量（画面：websockify -> 调用方；
+// 输入：调用方 -> websockify）。不touch的话，一段没人调用 computer CLI 但确实
+// 有人在盯着画面操作的时间超过 idleTimeout（默认 10 分钟），会被当成"空闲"
+// 直接回收掉目标和虚拟屏幕——用户正操作到一半，画面突然消失。画面帧本身天然
+// 高频（哪怕只是静态画面，noVNC 也会有周期性心跳/刷新帧），只要连接还开着
+// 就有帧流过，touch 频率完全够用，不需要额外的定时器。
 func pumpWS(src, dst *websocket.Conn) {
 	for {
 		mt, data, err := src.ReadMessage()
 		if err != nil {
 			return
 		}
+		touchBusy()
 		if err := dst.WriteMessage(mt, data); err != nil {
 			return
 		}

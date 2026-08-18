@@ -109,6 +109,19 @@ def test_strip_extra_params_drops_session_keeps_others() -> None:
     assert _strip_extra_params("") == ""
 
 
+def test_strip_extra_params_drops_token() -> None:
+    """token= 是前端 getAuthedUrl 拼给服务端鉴权用的，鉴权中间件早于这个函数
+    消费完，绝不能原样转发进沙盒里的 appmirrord——否则项目代码能截获一份
+    可重放的用户凭据（Codex review 发现的真实安全问题）。"""
+    from blade_agent.server.routes.session_app_mirror import _strip_extra_params
+
+    assert _strip_extra_params("token=secret-user-token&q=80") == "q=80"
+    assert _strip_extra_params("q=80&token=secret-user-token") == "q=80"
+    assert (
+        _strip_extra_params("session=x&token=secret-user-token&q=80") == "q=80"
+    )
+
+
 def test_read_appmirrord_token_prefers_user_key() -> None:
     """token 读取优先级与端口一致：用户键（持久沙盒权威份）优先于会话键。"""
     from blade_agent.host.sandbox._docker_appmirrord import (

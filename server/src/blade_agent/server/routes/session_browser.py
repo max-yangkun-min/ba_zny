@@ -84,14 +84,20 @@ def _session_q(session_id: str) -> str:
 
 
 def _strip_session_param(raw_query: str) -> str:
-    """丢弃客户端自带 query 里的 session=，只保留其余参数（画质/设备档等）。
+    """丢弃客户端自带 query 里的 session= 与 token=，只保留其余参数（画质/设备档等）。
 
-    browserd 只认它收到的第一个 session= 值——如果原样转发客户端 query 再拼接
-    服务端算出的可信 session_q，客户端塞的 session= 会排在前面被优先采信，
-    等价于绕过 WS 路由自己拼 query 强制的会话隔离（同用户下拿旧会话号点开
-    别的会话的镜像流）。
+    session=：browserd 只认它收到的第一个 session= 值——如果原样转发客户端
+    query 再拼接服务端算出的可信 session_q，客户端塞的 session= 会排在前面被
+    优先采信，等价于绕过 WS 路由自己拼 query 强制的会话隔离（同用户下拿旧
+    会话号点开别的会话的镜像流）。
+
+    token=：前端 getAuthedUrl 给这条 WS 地址拼的 ?token=<用户 bearer token>，
+    只是给鉴权中间件做服务端鉴权用的，那一步早于这个函数已经消费完。转发时
+    如果原样带着它连去 browserd（在项目代码可执行、root 属主的不可信沙盒
+    里），沙盒里的代码就能在每次有人打开浏览器镜像面板时截获一份可重放的
+    用户凭据，直接绕过了沙盒边界要挡住的东西。
     """
-    kept = [(k, v) for k, v in parse_qsl(raw_query) if k != "session"]
+    kept = [(k, v) for k, v in parse_qsl(raw_query) if k not in ("session", "token")]
     return urlencode(kept)
 
 

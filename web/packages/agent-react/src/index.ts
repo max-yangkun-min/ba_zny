@@ -36,6 +36,14 @@ export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"
 
+// ============================== 判定逻辑（不许各写一份） ==============================
+// apps/web 目前尚未从这个包实际 import 任何内容（历史遗留，见仓库 CLAUDE.md
+// 「聊天界面的能力先进 SDK」一节），这是比单条判定函数更大的既有技术债，不在
+// 本次改动范围内一并解决。这里先把电脑镜像的判定规则导出，至少让它是可以被
+// SDK 接入方真正拿到、而不是完全不可达的死代码；接入方要自己实现「电脑镜像」
+// 标签页 UI 时可以直接复用这份判定，不用重新猜一遍规则。
+export { isAgentComputerCommand, isAgentComputerToolCall } from "./lib/agent-computer-command"
+
 // ============================== 客户端全量转出 ==============================
 // 方便接入方只装一个包：agent-client 的全部公共面从这里原样可用。
 export * from "@blade-hq/agent-client"

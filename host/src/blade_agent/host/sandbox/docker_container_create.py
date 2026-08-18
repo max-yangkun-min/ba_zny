@@ -169,7 +169,32 @@ class DockerContainerCreateMixin:
                 )
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
-            volumes[str(extra_resolved)] = {"bind": container_path, "mode": "ro"}
+            extra_key = str(extra_resolved)
+            # volumes 按宿主源路径为键——如果这条 extra_app_mount 配置的宿主路径
+            # 跟 workspace/skills_root 等既有挂载的宿主源路径撞了（配置失误：比如
+            # 误把 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 指向了 workspace 所在目录），
+            # 直接赋值会静默覆盖前面那条记录，容器建出来后 workspace 反而没挂上、
+            # 那个路径被错误地绑到了应用目标位置——这种配置错误应该在建容器阶段
+            # 就报错拒绝，不能悄悄用一个坏的挂载布局把容器建出来。源、目的地两个
+            # 方向都要查：目的地冲突（两个不同宿主路径配成绑到同一个容器内路径）
+            # 虽然不会触发 dict 覆盖，但同样是配置错误，同样应该在这里就拒绝，
+            # 不要留给 Docker daemon 在实际挂载时给出一个更难懂的报错。
+            if extra_key in volumes:
+                raise SandboxCreateError(
+                    f"extra_app_mount 的宿主路径与既有挂载冲突，拒绝创建 sandbox: "
+                    f"{extra_key} 已经绑定到 {volumes[extra_key]['bind']}，"
+                    f"不能再绑到 {container_path}"
+                )
+            dest_conflict = next(
+                (src for src, spec in volumes.items() if spec["bind"] == container_path),
+                None,
+            )
+            if dest_conflict is not None:
+                raise SandboxCreateError(
+                    f"extra_app_mount 的容器内路径与既有挂载冲突，拒绝创建 sandbox: "
+                    f"{container_path} 已经被 {dest_conflict} 占用"
+                )
+            volumes[extra_key] = {"bind": container_path, "mode": "ro"}
         if self._user_home_host_path is not None:
             try:
                 user_home_source = resolve_host_bind_path(

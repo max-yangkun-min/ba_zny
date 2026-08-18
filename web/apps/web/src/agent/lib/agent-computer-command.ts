@@ -11,6 +11,13 @@
  * 这个判定同时喂给两条路径：流式时决定要不要把右侧面板切过去，渲染时决定
  * 「电脑镜像」页签出不出现。两边必须用同一份规则，否则流式和历史加载会得出
  * 不同结论（跟 isAgentBrowserToolCall 头注释同一个约束）。
+ *
+ * 与 `@blade-hq/agent-react` 的 `lib/agent-computer-command.ts` 保持同名同签名
+ * （判定逻辑不许各写一份，见仓库 CLAUDE.md）——两边内容目前完全一致，改一处
+ * 记得同步另一处。这里没有直接从 `@blade-hq/agent-react` import 而是各写一份，
+ * 是因为 apps/web 目前完全没有从这个包实际消费过任何 runtime 代码（历史遗留，
+ * 更大范围的既有技术债，不在这次改动里一并解决），不想让这一条判定成为
+ * apps/web 第一次引入这个依赖的理由，贸然改变一个从没被验证过的引用路径。
  */
 const COMPUTER_LAUNCH_COMMAND_PATTERN = /(?:^|[\n;&|(]\s*)computer\s+launch(?:\s|$)/
 

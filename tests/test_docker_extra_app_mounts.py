@@ -132,6 +132,75 @@ async def test_extra_app_mounts_nonexistent_path_rejects_container_creation(
     assert fake_client.containers.run_calls == []
 
 
+@pytest.mark.asyncio
+async def test_extra_app_mounts_rejects_host_path_colliding_with_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实复现过的配置失误：BLADE_APPMIRRORD_EXTRA_APP_MOUNT 配的宿主路径跟
+    workspace 撞了——volumes 是按宿主源路径为键的 dict，直接赋值会静默覆盖
+    workspace 那条挂载记录，容器建出来后 workspace 反而没挂上。这种配置错误
+    应该在建容器阶段就拒绝，不能悄悄建出一个坏的容器。"""
+    workspace = tmp_path / "workspace" / "session-extra-mounts" / "workspace"
+    workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-extra-mounts",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        # 故意把宿主路径配成 workspace 的父目录——_create_container 实际挂载的
+        # 是整棵父目录树（同一用户的多个会话共用），这才是真正会撞上的那个键。
+        extra_app_mounts=[(str(workspace.parent), "/opt/apps/collides-with-workspace")],
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(SandboxCreateError, match="冲突"):
+        await provider._create_container("default")
+
+    assert fake_client.containers.run_calls == []
+
+
+@pytest.mark.asyncio
+async def test_extra_app_mounts_rejects_container_path_colliding_with_skills_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一个坑的另一个方向：extra_app_mount 配置的容器内路径跟既有挂载
+    （这里用 SKILLS_MOUNT_PATH 举例）撞了——两个不同的宿主源路径被配成绑到
+    同一个容器内目的地，同样应该在建容器阶段拒绝。"""
+    app_dir = tmp_path / "some-gui-app"
+    app_dir.mkdir()
+    workspace = tmp_path / "workspace" / "session-extra-mounts" / "workspace"
+    workspace.mkdir(parents=True)
+    skills_root = tmp_path / "skills-root"
+    skills_root.mkdir()
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-extra-mounts",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        skills_root=skills_root,
+        # 故意把容器内路径配成 SKILLS_MOUNT_PATH，制造目的地路径冲突。
+        extra_app_mounts=[(str(app_dir), docker_module.SKILLS_MOUNT_PATH)],
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(SandboxCreateError, match="冲突"):
+        await provider._create_container("default")
+
+    assert fake_client.containers.run_calls == []
+
+
 def test_extra_app_mounts_participate_in_persistent_container_reuse_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
