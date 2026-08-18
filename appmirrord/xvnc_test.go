@@ -136,6 +136,39 @@ func TestEnsureXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
 	}
 }
 
+// TestEnsureXvncBindsToLoopbackOnly 真实的跨用户隔离缺口（Codex review 指出）：
+// -SecurityTypes None 关掉了 VNC 密码认证，这个决策成立的前提是 RFB 端口本身
+// 不可能被 appmirrord/server 鉴权代理以外的人直接连上——但 Xtigervnc 默认监听
+// 所有网络接口，容器走 bridge 网络时，同宿主机上另一个用户的沙盒容器能直接拿
+// 目标容器 IP 连 RFB 端口，绕过鉴权代理围观/操控画面。验证拉起 Xvnc 的命令行
+// 里带上了 -localhost，把 RFB 端口收紧到只接受回环连接。
+func TestEnsureXvncBindsToLoopbackOnly(t *testing.T) {
+	setupStubEnv(t)
+
+	root := t.TempDir()
+	log := filepath.Join(root, "xvnc-args.log")
+	stub := filepath.Join(root, "stub-xvnc-record-args.sh")
+	writeExecutable(t, stub, `#!/bin/sh
+echo "$@" >> "`+log+`"
+mkdir -p "$STUB_X11_DIR"
+touch "$STUB_X11_DIR/X${1#:}"
+sleep 300
+`)
+	xvncBin = stub
+
+	if err := ensureXvnc(800, 600); err != nil {
+		t.Fatalf("ensureXvnc 应该成功: %v", err)
+	}
+
+	content, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "-localhost") {
+		t.Fatalf("Xvnc 启动命令行必须带 -localhost，把未鉴权的 RFB 端口收紧到回环，实际命令行：%s", content)
+	}
+}
+
 func TestLargestWindowForPIDPicksBiggerArea(t *testing.T) {
 	root := t.TempDir()
 	log := filepath.Join(root, "xdotool.log")

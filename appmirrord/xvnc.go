@@ -64,12 +64,20 @@ func ensureXvnc(width, height int) error {
 	// credentialsrequired（前端未处理，也不该处理——没有密码可填）。
 	// -AlwaysShared：允许人工围观与 agent 同时连接同一块虚拟屏幕，不互相踢线
 	// （design.md「与人工 VNC 围观/接管共存」一节的既有设计意图）。
+	// -localhost：只监听回环接口。上面的"不叠加 VNC 密码认证"只在 RFB 端口本身
+	// 不可从沙盒容器外直接触达的前提下成立——Xtigervnc 默认监听所有接口，容器
+	// 走 bridge 网络时，同宿主机上另一个用户的沙盒容器能直接连这个容器的 IP:
+	// RFB 端口，绕过 appmirrord/server 的鉴权代理，未授权围观/操控画面（跨用户
+	// 隔离是平台强制安全边界之一，见 AGENTS.md「设计不变量」）。加上这个参数后
+	// RFB 端口只接受同一容器网络命名空间内的回环连接，websockify 再转发给外部
+	// （websockify.go 本身已经只绑 127.0.0.1，这里补齐上游 Xvnc 这一层）。
 	cmd := exec.Command(
 		xvncBin, display,
 		"-geometry", geometry,
 		"-depth", "24",
 		"-SecurityTypes", "None",
 		"-AlwaysShared",
+		"-localhost",
 	)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
