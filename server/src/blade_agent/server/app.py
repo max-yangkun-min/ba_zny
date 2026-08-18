@@ -103,6 +103,7 @@ from .routes import (
     session_assets,
     session_browser,
     session_extra_info,
+    session_port_proxy,
     sessions,
     sessions_files,
     share,
@@ -729,6 +730,10 @@ def create_app(
                     await route_proxy.close()
                 except Exception:
                     logger.debug("session route proxy close failed", exc_info=True)
+            try:
+                await session_port_proxy.close_proxy_client()
+            except Exception:
+                logger.debug("session port proxy close failed", exc_info=True)
             # 释放 auth/api_keys/scheduled_tasks/prod_solution/workspace_assistant/multica
             # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
             try:
@@ -868,6 +873,7 @@ def create_app(
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
     app.include_router(session_extra_info.router)
+    app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
     app.include_router(user_config.router)

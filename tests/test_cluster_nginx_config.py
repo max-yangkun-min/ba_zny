@@ -6,6 +6,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLUSTER_NGINX_CONFIG = REPO_ROOT / "cluster_mode" / "nginx" / "ba-nginx.conf"
 MESS_NGINX_CONFIG = REPO_ROOT / "mess_mode" / "nginx" / "ba-nginx.conf"
+APP_LOCALHOST_NGINX_CONFIG = REPO_ROOT / "docker" / "nginx" / "app-localhost.conf"
 
 
 def test_cluster_nginx_proxies_backend_entrypoints() -> None:
@@ -43,3 +44,18 @@ def test_deployed_nginx_serves_public_config_and_disables_html_cache() -> None:
             'add_header Cache-Control "public, max-age=31536000, immutable" always;'
             in assets_block
         )
+
+
+def test_app_localhost_nginx_routes_preview_hosts_to_session_proxy() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+
+    assert (
+        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-app\.localhost$;"
+        in config
+    )
+    assert (
+        "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
+        in config
+    )
+    assert "server host.docker.internal:8020;" in config
+    assert "proxy_set_header Upgrade $http_upgrade;" in config
