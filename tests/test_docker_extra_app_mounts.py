@@ -14,6 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
+from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
+from blade_agent.host.sandbox._docker_mount_validation import (
+    expected_persistent_mount_sources,
+    persistent_container_mount_mismatch,
+)
 from blade_agent.host.sandbox.docker import (
     DockerSandboxProvider,
     SandboxConfig,
@@ -125,3 +130,46 @@ async def test_extra_app_mounts_nonexistent_path_rejects_container_creation(
         await provider._create_container("default")
 
     assert fake_client.containers.run_calls == []
+
+
+def test_extra_app_mounts_participate_in_persistent_container_reuse_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`BLADE_APPMIRRORD_EXTRA_APP_MOUNT` 是运行时配置，可能在持久容器已经建好之后
+    才新增/改路径——不把它纳入持久容器复用的挂载核对，旧容器会被无限期复用，沙盒里
+    永远看不到新挂的应用目录，`computer launch` 找不到目标，只能靠人工删容器才能生效。
+    """
+    app_dir = tmp_path / "some-gui-app"
+    app_dir.mkdir()
+    provider, _ = _make_provider(
+        tmp_path,
+        monkeypatch,
+        extra_app_mounts=[(str(app_dir), "/opt/apps/some-gui-app")],
+    )
+
+    expected = expected_persistent_mount_sources(
+        provider, "default", SandboxCreateError
+    )
+    assert expected["/opt/apps/some-gui-app"] == str(app_dir.resolve())
+
+    # 旧容器：建立在配置这条 extra_app_mount 之前，没有这个挂载——应该判定不匹配，
+    # 触发重建，不能被当成"能继续复用"。
+    stale_mounts = [
+        {"Destination": dest, "Source": source, "RW": dest != GLOBAL_SKILLS_DIR}
+        for dest, source in expected.items()
+        if dest != "/opt/apps/some-gui-app"
+    ]
+    stale_container = SimpleNamespace(attrs={"Mounts": stale_mounts})
+    assert persistent_container_mount_mismatch(
+        provider, stale_container, "default", SandboxCreateError
+    )
+
+    # 新容器：挂载齐全且路径一致——应该判定匹配，允许复用。
+    fresh_mounts = [
+        {"Destination": dest, "Source": source, "RW": dest != GLOBAL_SKILLS_DIR}
+        for dest, source in expected.items()
+    ]
+    fresh_container = SimpleNamespace(attrs={"Mounts": fresh_mounts})
+    assert not persistent_container_mount_mismatch(
+        provider, fresh_container, "default", SandboxCreateError
+    )

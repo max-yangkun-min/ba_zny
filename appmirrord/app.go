@@ -41,6 +41,9 @@ type target struct {
 var (
 	targetMu sync.Mutex
 	current  *target
+	// launching：占位标记，挡住"当前没有目标在跑，两个 /internal/launch 并发到达"
+	// 这个真实存在的竞态——见 launchTarget 里的用法注释。
+	launching bool
 )
 
 type apiError struct {
@@ -124,7 +127,7 @@ func targetRunning() bool {
 // 幂等策略（见 requirements.md 需求 2 验收标准 3、tasks.md 任务 1）：同一
 // exec/args 重复调用直接复用；不同 exec/args 但已有目标在运行时拒绝并提示先
 // 处理旧目标——不静默杀掉用户可能还在用的进程。
-func launchTarget(execPath string, args []string, width, height int) (*target, error) {
+func launchTarget(execPath string, args []string, width, height int) (t *target, err error) {
 	resolved, err := validateExec(execPath)
 	if err != nil {
 		return nil, err
@@ -139,18 +142,40 @@ func launchTarget(execPath string, args []string, width, height int) (*target, e
 	targetMu.Lock()
 	if current != nil && processAlive(current.pid) {
 		if current.exec == resolved && argsEqual(current.args, args) {
-			t := current
+			existing := current
 			targetMu.Unlock()
 			touchBusy()
-			return t, nil
+			return existing, nil
 		}
-		existing := fmt.Sprintf("%s %v", current.exec, current.args)
+		existingDesc := fmt.Sprintf("%s %v", current.exec, current.args)
 		targetMu.Unlock()
-		return nil, fmt.Errorf("已有其他目标在运行: %s，请先处理旧目标再启动新的", existing)
+		return nil, fmt.Errorf("已有其他目标在运行: %s，请先处理旧目标再启动新的", existingDesc)
 	}
-	// 旧记录（若有）已确认不在运行，清空后继续走全新启动。
+	if launching {
+		// 真实复现过的竞态：当前没有目标在跑时，两个 /internal/launch 请求几乎
+		// 同时到达——旧实现在这里直接清空 current 就放行，两个请求都会各自走完
+		// ensureXvnc/cmd.Start/两秒宽限期这段慢路径，各自真的拉起一个进程，最后
+		// 谁写 current 谁赢，另一个进程从此账不上（status 查不到、shutdown 杀不掉，
+		// 变成真正的泄漏）。占住这个标记，挡住第二个请求在慢路径期间重复启动。
+		targetMu.Unlock()
+		return nil, fmt.Errorf("已有一个 launch 请求正在处理中，请稍后重试")
+	}
+	// 旧记录（若有）已确认不在运行，清空后继续走全新启动；launching 占位到
+	// 下面 defer 或成功路径清掉为止。
 	current = nil
+	launching = true
 	targetMu.Unlock()
+
+	// 慢路径（ensureXvnc/cmd.Start/两秒宽限期）上任何一条错误返回都要清掉
+	// launching，否则这个标记永久卡死，后续所有 launch 请求都会被"正在处理中"
+	// 挡住。用 defer + 命名返回值统一收口，不用在每个 return 前手写一遍。
+	defer func() {
+		if err != nil {
+			targetMu.Lock()
+			launching = false
+			targetMu.Unlock()
+		}
+	}()
 
 	if err := ensureXvnc(width, height); err != nil {
 		return nil, err
@@ -180,9 +205,10 @@ func launchTarget(execPath string, args []string, width, height int) (*target, e
 		// 宽限期内没退出，视为启动成功；后续真正退出由下面的 goroutine 收尾清理状态。
 	}
 
-	t := &target{exec: resolved, args: args, cmd: cmd, pid: cmd.Process.Pid, width: width, height: height}
+	t = &target{exec: resolved, args: args, cmd: cmd, pid: cmd.Process.Pid, width: width, height: height}
 	targetMu.Lock()
 	current = t
+	launching = false
 	targetMu.Unlock()
 	touchBusy()
 

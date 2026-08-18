@@ -133,6 +133,59 @@ func TestLaunchTargetIdempotentAndConflict(t *testing.T) {
 	}
 }
 
+// TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight 真实复现过的竞态：
+// 当前没有目标在跑时，两个 /internal/launch 请求几乎同时到达——旧实现只在
+// ensureXvnc/cmd.Start/两秒宽限期这段慢路径开始之前持锁判断了一下 current，
+// 判断完就解锁，第二个请求趁着这个窗口也通过了同样的判断，两边各自真的拉起
+// 一个进程，最后谁写 current 谁赢，另一个进程从此账不上（status 查不到、
+// shutdown 杀不掉）。修复后第二个请求应该在这段窗口内被直接拒绝，不再重复
+// 启动进程。
+func TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
+	root := setupStubEnv(t)
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	type result struct {
+		t   *target
+		err error
+	}
+	first := make(chan result, 1)
+	second := make(chan result, 1)
+
+	go func() {
+		tg, err := launchTarget(app, []string{"a"}, 800, 600)
+		first <- result{tg, err}
+	}()
+	time.Sleep(5 * time.Millisecond) // 让第一个请求先进入慢路径（launching=true）再发第二个
+	go func() {
+		tg, err := launchTarget(app, []string{"a"}, 800, 600)
+		second <- result{tg, err}
+	}()
+
+	r1 := <-first
+	r2 := <-second
+
+	if r1.err != nil {
+		t.Fatalf("第一个 launch 应该成功: %v", r1.err)
+	}
+	if r2.err == nil {
+		t.Fatal("第二个并发 launch（第一个还没落地 current）应该被拒绝，不该真的再拉起一个进程")
+	}
+	if !strings.Contains(r2.err.Error(), "正在处理中") {
+		t.Fatalf("并发冲突错误信息不符合预期: %v", r2.err)
+	}
+
+	// 拒绝之后 launching 标记必须被清掉，不能卡死——第三个请求应该能正常复用
+	// 已经在跑的目标（幂等），而不是继续被"正在处理中"挡住。
+	t3, err := launchTarget(app, []string{"a"}, 800, 600)
+	if err != nil {
+		t.Fatalf("并发冲突结束后应该能正常复用已运行的目标: %v", err)
+	}
+	if t3.pid != r1.t.pid {
+		t.Fatalf("应该幂等复用第一个目标，got pid %d want %d", t3.pid, r1.t.pid)
+	}
+}
+
 func TestLaunchTargetImmediateExitReported(t *testing.T) {
 	root := setupStubEnv(t)
 	app := filepath.Join(root, "boom.sh")

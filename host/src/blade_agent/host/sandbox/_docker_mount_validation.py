@@ -173,4 +173,17 @@ def expected_persistent_mount_sources(
         except ValueError as exc:
             raise create_error_cls(str(exc)) from exc
         expected[CONTAINER_HOME] = str(user_home_source)
+    for host_path, container_path in provider._extra_app_mounts:
+        # 同 docker_container_create.py 里的解析方式：extra_app_mounts 的 host_path
+        # 就是 blade-agent 自己容器视角下能直接看到的路径，不走 _remap_to_host——
+        # 少了这一条，BLADE_APPMIRRORD_EXTRA_APP_MOUNT 配置变化（新增/改路径）时，
+        # 已存在的持久容器会被无限期复用，沙盒里永远看不到新挂的应用目录，
+        # computer launch 找不到目标，只能靠人工删容器才能生效。
+        try:
+            extra_resolved = safe_resolve_dir(
+                Path(host_path), f"extra_app_mount:{container_path}"
+            )
+        except ValueError as exc:
+            raise create_error_cls(str(exc)) from exc
+        expected[container_path] = str(extra_resolved)
     return expected
