@@ -1580,6 +1580,69 @@ async def test_create_container_retries_through_both_rejected_optional_settings(
     assert "storage_opt" not in third_call and "devices" not in third_call
 
 
+@pytest.mark.asyncio
+async def test_create_container_rejects_port_bindings_colliding_with_appmirrord_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """真实存在的坑（Codex review 指出）：appmirrord 固定占用容器内 9224 端口，
+    调用方声明的 port_bindings 如果也把某个宿主端口映射到容器内 9224（不管是不是
+    故意的），`run_kwargs.setdefault("ports", {})[...]` 在这个键已经存在时不会
+    生效，appmirrord 那行赋值会直接覆盖调用方声明的映射——沙盒建出来后调用方
+    以为自己的端口发布了，实际上被 appmirrord 顶替；容器内调用方自己的进程和
+    appmirrord 还会争抢同一个监听端口。应该在建容器阶段就显式拒绝，不能悄悄
+    覆盖调用方声明的映射。"""
+    user_workspace = tmp_path / "workspace" / "session-port-collide-appmirrord" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-port-collide-appmirrord",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    provider._docker_client = _FakeClient()
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(
+        docker_module.SandboxCreateError,
+        match="跟 appmirrord 固定占用",
+    ):
+        await provider._create_container(
+            "default", port_bindings=[(15000, docker_create_module.APPMIRRORD_PORT)]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_container_rejects_port_bindings_colliding_with_browserd_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """跟上面 appmirrord 那条同款回归：browserd 固定占用容器内 9223 端口，同样要
+    拒绝调用方 port_bindings 里声明的冲突映射，不能悄悄覆盖。"""
+    user_workspace = tmp_path / "workspace" / "session-port-collide-browserd" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-port-collide-browserd",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    provider._docker_client = _FakeClient()
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(
+        docker_module.SandboxCreateError,
+        match="跟 browserd 固定占用",
+    ):
+        await provider._create_container(
+            "default", port_bindings=[(15001, docker_create_module.BROWSERD_PORT)]
+        )
+
+
 def test_detect_dri_render_node_returns_none_without_dri_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

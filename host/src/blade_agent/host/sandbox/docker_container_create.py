@@ -293,7 +293,22 @@ class DockerContainerCreateMixin:
         # 地址（配 BLADE_BROWSERD_PUBLISH_HOST，如网关 IP 或 0.0.0.0），并同步把代理连接地址
         # 配到 BLADE_BROWSERD_PROXY_HOST——browserd 已有 token 鉴权（见 browserd/auth.go），
         # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
+        #
+        # 平台自己固定占用的容器内端口（browserd/appmirrord）如果跟调用方显式声明的
+        # port_bindings 撞了容器端口，上面 dict 推导式已经把那条 port_bindings 记录
+        # 写进了 run_kwargs["ports"]（键是 "{container_port}/tcp"）——这里 setdefault
+        # 不会生效（键已存在），会直接覆盖调用方的映射，静默改写掉开发者声明的端口，
+        # 沙盒建出来后开发者以为自己的端口发布了，实际上被平台的端口顶替；容器里
+        # 开发者自己的进程和 browserd/appmirrord 还会在容器内部争抢同一个监听端口
+        # （谁先绑成功谁赢，另一个直接起不来）。这违反"平台提供通道，不改写用户和
+        # 开发者的东西"这条边界（AGENTS.md「做决定的方式」，Codex review 指出）——
+        # 显式拒绝，不能悄悄覆盖。
         if sandbox_type == "default":
+            if f"{BROWSERD_PORT}/tcp" in run_kwargs.get("ports", {}):
+                raise SandboxCreateError(
+                    f"port_bindings 里声明的容器内端口 {BROWSERD_PORT} 跟 browserd 固定占用的"
+                    f"端口冲突，请换一个容器内端口"
+                )
             publish_host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
             run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (
                 publish_host,
@@ -309,6 +324,11 @@ class DockerContainerCreateMixin:
         # BLADE_APPMIRRORD_PUBLISH_HOST 覆盖；appmirrord 自身有 token 鉴权（见
         # appmirrord/auth.go），绑到可达地址不等于裸奔。
         if sandbox_type == "default":
+            if f"{APPMIRRORD_PORT}/tcp" in run_kwargs.get("ports", {}):
+                raise SandboxCreateError(
+                    f"port_bindings 里声明的容器内端口 {APPMIRRORD_PORT} 跟 appmirrord 固定占用"
+                    f"的端口冲突，请换一个容器内端口"
+                )
             appmirrord_publish_host = os.environ.get(
                 "BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"
             )
