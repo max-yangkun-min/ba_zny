@@ -1442,6 +1442,69 @@ async def test_create_container_skips_gpu_device_for_non_default_sandbox_type(
     assert "devices" not in run_kwargs
 
 
+@pytest.mark.asyncio
+async def test_create_container_retries_without_gpu_device_when_docker_rejects_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """detect_dri_render_node 只探测 blade-agent 进程自己能看到的 /dev/dri，不代表
+    Docker daemon 一定能把同一个设备路径直通进容器（rootless/远程 daemon 等场景）。
+    GPU 直通是纯粹的性能增强，不该因为 daemon 拒绝这个映射就让整个 default 沙盒
+    创建失败——验证 containers.run 第一次因为 devices 报错时，会去掉 devices 重试
+    一次并最终成功（Codex review 指出的缺口）。"""
+    import docker
+
+    user_workspace = tmp_path / "workspace" / "session-gpu-reject" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-gpu-reject",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    original_run = fake_client.containers.run
+    call_count = 0
+
+    def _run_rejecting_devices_once(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        fake_client.containers.run_calls.append(kwargs)
+        if call_count == 1:
+            assert "devices" in kwargs
+            raise docker.errors.APIError(
+                'error gathering device information while adding custom '
+                'device "/dev/dri/renderD128": no such file or directory'
+            )
+        container = _FakeContainer()
+        fake_client.containers.created.append(container)
+        return container
+
+    monkeypatch.setattr(fake_client.containers, "run", _run_rejecting_devices_once)
+    del original_run  # 不再委托给原始 run（会重复 append 到 run_calls）
+
+    container = await provider._create_container("default")
+
+    assert container is not None
+    assert call_count == 2
+    first_call, second_call = fake_client.containers.run_calls
+    assert "devices" in first_call
+    assert "devices" not in second_call
+
+
 def test_detect_dri_render_node_returns_none_without_dri_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

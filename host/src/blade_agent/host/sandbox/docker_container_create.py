@@ -358,6 +358,36 @@ class DockerContainerCreateMixin:
                     raise SandboxCreateError(
                         f"创建容器失败 (image={image}): {retry_exc}"
                     ) from retry_exc
+            elif "devices" in run_kwargs:
+                # GPU 直通是 best-effort 增强（Codex review 指出的缺口）：
+                # detect_dri_render_node 只探测 blade-agent 进程自己能看到的
+                # /dev/dri，不代表 Docker daemon 一定能把同一个设备路径直通进
+                # 容器——rootless/远程 daemon，或者 blade-agent 自己也跑在容器
+                # 里、看到的设备路径在 daemon 的命名空间里根本不存在，
+                # containers.run 都会直接报错。上面加 devices 那段注释里
+                # "探测不到就静默跳过，不阻断沙盒创建"这条设计承诺只覆盖了
+                # "探测不到"，没覆盖"探测到了但挂不上"——不能让整个 default
+                # 沙盒创建因为一个纯粹的性能增强失败，退回纯软渲染重试。
+                logger.warning(
+                    "GPU render node 直通被 Docker 拒绝，退回纯软渲染重试: %s", exc
+                )
+                run_kwargs.pop("devices")
+                try:
+                    with docker_operation_source(
+                        "containers.run", "sandbox_create_retry"
+                    ):
+                        container = await _to_thread(
+                            client.containers.run,
+                            **run_kwargs,
+                        )
+                except docker.errors.ImageNotFound:
+                    raise SandboxCreateError(
+                        f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"
+                    )
+                except docker.errors.APIError as retry_exc:
+                    raise SandboxCreateError(
+                        f"创建容器失败 (image={image}): {retry_exc}"
+                    ) from retry_exc
             elif "No such image" in str(exc) or isinstance(
                 exc, docker.errors.ImageNotFound
             ):
