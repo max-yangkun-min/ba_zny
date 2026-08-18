@@ -208,7 +208,7 @@ def test_frontend_skill_requires_sandbox_login_authorization_automation() -> Non
     assert "SDK 还在加载" in operations
 
 
-def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url() -> None:
+def test_frontend_skill_uses_platform_agent_url_and_exposes_editable_ba_url() -> None:
     skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     operations = (skill_root / "references" / "operations.md").read_text(
@@ -220,7 +220,10 @@ def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url()
     ]
 
     assert "整体提示词" in skill
-    assert "当前浏览器 hostname" in skill
+    assert "<platform-services>" in skill
+    assert "浏览器公开的 `agent`" in skill
+    assert "当前请求 origin" in skill
+    assert "不要固定拼接 `8020`" in skill
     assert "不要用 `location.hostname`" in skill
     assert "Blade Agent 服务地址" in skill
     assert "允许用户修改" in skill

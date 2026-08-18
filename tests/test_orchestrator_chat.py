@@ -598,6 +598,11 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         user_profile_subject_resolver=lambda session_id: (
             "user-1" if session_id == "session-1" else None
         ),
+        session_access_host_resolver=lambda _session_id: SimpleNamespace(
+            scheme="https",
+            host="agent.example.com",
+            port=8443,
+        ),
     )
 
     result = await orchestrator.chat(
@@ -696,6 +701,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert "brief.txt" in prompt_builder.build_calls[0]["workspace_tree"]
     assert "brief.txt" in prompt_builder.build_calls[1]["workspace_tree"]
     assert prompt_builder.build_calls[0]["skills"] == ["skill-a"]
+    assert prompt_builder.build_calls[0]["request_origin"] == "https://agent.example.com:8443"
     assert "法务" in prompt_builder.build_calls[0]["user_profile"]
     assert "法务" not in repr(captured["history"])
     assert len(prompt_builder.build_calls) == 2

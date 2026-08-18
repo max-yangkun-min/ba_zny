@@ -72,6 +72,18 @@ def test_gis_skill_always_hides_leaflet_attribution() -> None:
     assert "误称" not in content
 
 
+def test_gis_skill_prefers_public_tile_and_limits_legacy_inference() -> None:
+    by_id = {path.name: path for path in iter_builtin_skill_dirs()}
+    content = (by_id["gis-map-dev"] / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "<platform-services>" in content
+    assert "公开 `tile`" in content
+    assert "当前请求是 HTTP" in content
+    assert "当前请求是 HTTPS" in content
+    assert "mixed-content" in content
+    assert "${TILE_BASE%/}/tile/arcgis/3/3/6" in content
+
+
 def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) -> None:
     source = tmp_path / "source"
     first = source / "first"

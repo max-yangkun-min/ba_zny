@@ -10,7 +10,7 @@ from .orchestrator.chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,
 )
-from .orchestrator.port_context import build_sandbox_port_mappings
+from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import with_home_alias
 from .sessions import TEMPLATES, TemplateId
@@ -173,10 +173,11 @@ class EngineTokenCountMixin:
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skill_root = self._session_manager.sandbox_skill_root(session_id)
         session_skills = self._skill_registry.get_session_skills(session_skill_root)
+        access_host = self._resolve_session_access_host(session_id)
         sandbox_ports = build_sandbox_port_mappings(
             self._session_manager,
             session_id,
-            self._resolve_session_access_host,
+            lambda _session_id: access_host,
         )
         workspace_context = self._workspace_context_for_session(session_id)
         prompt = self._prompt_builder.build_prompt(
@@ -202,6 +203,7 @@ class EngineTokenCountMixin:
             ),
             compaction_enabled=self._config.compaction_ratio > 0,
             sandbox_ports=sandbox_ports,
+            request_origin=build_access_origin(access_host),
         )
         session_config = self._session_manager.get_session_config(session_id)
         return (

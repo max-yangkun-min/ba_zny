@@ -737,7 +737,7 @@ turn_id: string
 ## `PlatformEndpoints` (interface)
 
 ```ts
-services: Partial<Record<"os" | "hub" | "agent" | "oauth" | "llmGateway" | "gitea", string>>
+services: Partial<Record<"os" | "hub" | "agent" | "oauth" | "llmGateway" | "gitea" | "tile", string>>
 ```
 
 ## `PlatformServiceName` (type)

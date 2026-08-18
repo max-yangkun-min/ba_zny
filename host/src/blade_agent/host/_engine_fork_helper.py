@@ -22,7 +22,7 @@ from blade_agent.core.tracing import (
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.chat_messages import inject_user_message
-from .orchestrator.port_context import build_sandbox_port_mappings
+from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.chat_solution_setup import (
     apply_session_setup_snapshot,
@@ -250,10 +250,15 @@ async def spawn_fork_agent(
                 len(mem_result["general_memories"]),
             )
 
+    access_host = (
+        session_access_host_resolver(session_id)
+        if session_access_host_resolver is not None
+        else None
+    )
     sandbox_ports = build_sandbox_port_mappings(
         session_manager,
         session_id,
-        session_access_host_resolver,
+        lambda _session_id: access_host,
     )
     get_session_skills = getattr(skill_registry, "get_session_skills", None)
     get_skill_root = getattr(session_manager, "sandbox_skill_root", None)
@@ -271,6 +276,7 @@ async def spawn_fork_agent(
         if request.context.path_namespace == "native"
         else str(user_workspace)
     )
+
     def _build_child_prompt(*, user_profile: str | None = None) -> Any:
         return prompt_builder.build_prompt(
             template=template,
@@ -292,6 +298,7 @@ async def spawn_fork_agent(
             path_namespace=request.context.path_namespace,
             user_workspace=user_workspace,
             sandbox_ports=sandbox_ports,
+            request_origin=build_access_origin(access_host),
             is_child_agent=True,
             user_profile=user_profile,
         )

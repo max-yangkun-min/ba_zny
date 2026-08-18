@@ -12,12 +12,16 @@ from datetime import date
 from itertools import islice
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
+from blade_agent.host.service_endpoints import (
+    internal_service_urls,
+    public_service_urls,
+)
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import (
@@ -254,11 +258,17 @@ class PromptBuilder:
         *,
         network_env_getter: Callable[[], NetworkEnv] | None = None,
         services_getter: Callable[[], list[ServiceInfo]] | None = None,
+        internal_services_getter: Callable[[], Mapping[str, str]] | None = None,
+        public_services_getter: Callable[[], Mapping[str, str]] | None = None,
         agent_name: str = "Blade Agent",
         agent_identity: str = "",
     ) -> None:
         self._network_env_getter = network_env_getter or (lambda: NetworkEnv.OFFLINE)
         self._services_getter = services_getter or (lambda: [])
+        self._internal_services_getter = (
+            internal_services_getter or internal_service_urls
+        )
+        self._public_services_getter = public_services_getter or public_service_urls
         self._agent_name = agent_name.strip() or "Blade Agent"
         self._agent_identity = agent_identity.strip()
 
@@ -292,6 +302,7 @@ class PromptBuilder:
         output_schema: dict[str, Any] | None = None,
         is_child_agent: bool = False,
         user_profile: str | None = None,
+        request_origin: str | None = None,
     ) -> PromptBuildResult:
         role = (
             solution.role(biz_role_id) if solution is not None and biz_role_id else None
@@ -374,6 +385,11 @@ class PromptBuilder:
             self._build_agents_md(
                 user_workspace=user_workspace,
                 sandbox_agents_md=sandbox_agents_md,
+            ),
+            self._build_platform_services_context(
+                request_origin=request_origin,
+                internal_services=self._internal_services_getter(),
+                public_services=self._public_services_getter(),
             ),
             self._build_runtime_context(
                 network_env=self._network_env_getter(),
@@ -1008,6 +1024,47 @@ class PromptBuilder:
             services=services,
             web_tools=web_tools,
         )
+
+    @staticmethod
+    def _build_platform_services_context(
+        *,
+        request_origin: str | None,
+        internal_services: Mapping[str, str],
+        public_services: Mapping[str, str],
+    ) -> str:
+        origin = (request_origin or "").strip()
+        if not origin and not internal_services and not public_services:
+            return ""
+
+        lines = ["<platform-services>"]
+        lines.append(f"当前请求 origin：{escape(origin) if origin else '未取得'}")
+        lines.append("后端内部地址（只供理解平台后端拓扑）：")
+        if internal_services:
+            lines.extend(
+                f"- {escape(name)}: {escape(url)}"
+                for name, url in internal_services.items()
+            )
+        else:
+            lines.append("- 未配置")
+        lines.append("浏览器公开地址（可写入页面和用户链接）：")
+        if public_services:
+            lines.extend(
+                f"- {escape(name)}: {escape(url)}"
+                for name, url in public_services.items()
+            )
+        else:
+            lines.append("- 未配置")
+        lines.extend(
+            (
+                "使用规则：",
+                "- 浏览器代码只使用公开地址；内部地址不得写入网页、用户链接或交付配置。",
+                "- Blade Hub Skill 的搜索、安装和使用仍执行 blade hub CLI，不要改成直接请求 Hub。",
+                "- 连接 Blade Agent 时优先使用公开 agent；未配置时可使用当前请求 origin，不要固定拼接 8020。",
+                "- Hub 和地图图床优先使用公开 hub、tile。只有当前请求为 HTTP 且明确是盒子旧拓扑时，才可用当前请求 hostname 与 8010、30022 形成候选，并在使用前请求真实资源验证。HTTPS 或验证失败时明确报告未配置。",
+                "</platform-services>",
+            )
+        )
+        return "\n".join(lines)
 
     @staticmethod
     def _build_workspace_tree_reminder(tree_text: str | None) -> str:

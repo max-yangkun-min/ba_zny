@@ -505,6 +505,37 @@ def test_build_workspace_tree_caps_entries(tmp_path: Path) -> None:
     assert len(tree.splitlines()) <= 12
 
 
+def test_platform_services_context_separates_projections_and_refreshes() -> None:
+    public_services = {"agent": "https://agent.example.com"}
+    builder = PromptBuilder(
+        internal_services_getter=lambda: {
+            "hub": "http://bh:8010",
+            "tile": "http://tile:8030",
+        },
+        public_services_getter=lambda: dict(public_services),
+    )
+
+    first = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        request_origin="https://entry.example.com:8443",
+    ).system_prompt
+
+    assert "<platform-services>" in first
+    assert "当前请求 origin：https://entry.example.com:8443" in first
+    assert "- hub: http://bh:8010" in first
+    assert "- agent: https://agent.example.com" in first
+    assert "内部地址不得写入网页" in first
+
+    public_services["tile"] = "https://maps.example.com"
+    second = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        request_origin="https://entry.example.com:8443",
+    ).system_prompt
+
+    assert "- tile: https://maps.example.com" not in first
+    assert "- tile: https://maps.example.com" in second
+
+
 def test_workspace_tree_reminder_injected_into_prompt(tmp_path: Path) -> None:
     (tmp_path / "data.csv").write_text("a", encoding="utf-8")
     tree = "工作区目录树占位"

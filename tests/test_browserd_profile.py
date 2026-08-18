@@ -136,6 +136,7 @@ def test_engine_builds_browser_auth_from_internal_and_visible_urls() -> None:
     runtime._resolve_session_access_host = lambda _sid: SimpleNamespace(
         scheme="https",
         host="blade.example.com",
+        port=8443,
     )
 
     assert runtime._browser_auth_for_session("session-1") == {
@@ -144,9 +145,35 @@ def test_engine_builds_browser_auth_from_internal_and_visible_urls() -> None:
         "cookie_path": SDK_PAT_COOKIE_PATH,
         "urls": [
             "http://host.docker.internal:8020",
-            "https://blade.example.com:8020",
+            "https://blade.example.com:8443",
         ],
     }
+
+
+def test_engine_browser_auth_includes_public_agent_and_request_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import blade_agent.host._engine_runtime as runtime_module
+
+    monkeypatch.setattr(
+        runtime_module,
+        "public_service_url",
+        lambda name: "https://agent.example.com" if name == "agent" else None,
+    )
+    runtime = runtime_module.EngineRuntimeMixin()
+    runtime._resolve_tool_env = lambda _sid, _skill: {
+        "BLADE_API_URL": "http://host.docker.internal:8020",
+    }
+    runtime._resolve_session_access_host = lambda _sid: SimpleNamespace(
+        scheme="https",
+        host="alternate.example.com",
+    )
+
+    assert runtime._browser_auth_for_session("session-1")["urls"] == [
+        "http://host.docker.internal:8020",
+        "https://agent.example.com",
+        "https://alternate.example.com",
+    ]
 
 
 def test_engine_keeps_browser_auth_urls_when_token_disappears() -> None:

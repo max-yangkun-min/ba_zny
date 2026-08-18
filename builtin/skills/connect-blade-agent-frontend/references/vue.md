@@ -6,8 +6,8 @@
 ```ts
 // src/blade.ts
 import { BladeClient, type AgentSession } from "@blade-hq/agent-client"
-// 必须替换成注入值；没有注入 hostname 时写成空字符串。
-export const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+// 必须替换成 public.agent 或当前请求 origin；两者都没有时写成空字符串。
+export const DEFAULT_BA_URL = "<真实浏览器可访问的 Blade Agent origin>"
 const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
 function normalizeBaUrl(raw: string) {
   const url = new URL(raw.trim())

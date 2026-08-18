@@ -396,6 +396,7 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     assert ports[0].container_port == 21000
     assert ports[0].host_port == 21000
     assert ports[0].access_url == "https://session-1.example.com:21000"
+    assert prompt_builder.calls[0]["request_origin"] == "https://session-1.example.com"
 
 
 @pytest.mark.asyncio

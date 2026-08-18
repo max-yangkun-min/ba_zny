@@ -104,6 +104,7 @@ from .headless_setup import (
 )
 from .multimodal_policy import build_multimodal_policy_async
 from .plan_progress import PlanProgressTracker
+from .port_context import build_access_origin
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
     DEFAULT_BASE_PROMPT,
@@ -1429,7 +1430,12 @@ class ChatOrchestrator:
                     "env resolver failed while building prompt", exc_info=True
                 )
         resolver = self._session_access_host_resolver
-        sandbox_ports = build_ports(self._session_manager, session_id, resolver)
+        access_host = resolver(session_id) if resolver is not None else None
+        sandbox_ports = build_ports(
+            self._session_manager,
+            session_id,
+            lambda _session_id: access_host,
+        )
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1459,6 +1465,7 @@ class ChatOrchestrator:
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,
+            request_origin=build_access_origin(access_host),
             headless=headless,
             output_schema=output_schema,
             user_profile=resolve_user_profile_prompt(

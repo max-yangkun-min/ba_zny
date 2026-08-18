@@ -32,6 +32,7 @@ describe("平台端点配置", () => {
         services: {
           hub: "https://example.com/hub/",
           os: "http://192.168.130.22",
+          tile: "https://maps.example.com",
         },
       }),
     )
@@ -45,6 +46,7 @@ describe("平台端点配置", () => {
       services: {
         hub: "https://example.com/hub",
         os: "http://192.168.130.22",
+        tile: "https://maps.example.com",
       },
     })
     expect(fetchImpl).toHaveBeenCalledWith(
@@ -68,6 +70,30 @@ describe("平台端点配置", () => {
       loadPlatformEndpoints({
         baseUrl: "https://agent.example.com/",
         fetchImpl: vi.fn(async () => Response.json({ services: { hub: "file:///tmp" } })),
+      }),
+    ).resolves.toBe(EMPTY_PLATFORM_ENDPOINTS)
+    await expect(
+      loadPlatformEndpoints({
+        baseUrl: "https://agent.example.com/",
+        fetchImpl: vi.fn(async () =>
+          Response.json({ services: { agent: "https://example.com/blade" } }),
+        ),
+      }),
+    ).resolves.toBe(EMPTY_PLATFORM_ENDPOINTS)
+    await expect(
+      loadPlatformEndpoints({
+        baseUrl: "https://agent.example.com/",
+        fetchImpl: vi.fn(async () =>
+          Response.json({ services: { agent: "https://example.com\\blade" } }),
+        ),
+      }),
+    ).resolves.toBe(EMPTY_PLATFORM_ENDPOINTS)
+    await expect(
+      loadPlatformEndpoints({
+        baseUrl: "https://agent.example.com/",
+        fetchImpl: vi.fn(async () =>
+          Response.json({ services: { agent: "https://agent.example.com", tile: "https://bad host" } }),
+        ),
       }),
     ).resolves.toBe(EMPTY_PLATFORM_ENDPOINTS)
     await expect(

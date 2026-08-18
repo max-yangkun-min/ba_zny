@@ -236,6 +236,7 @@ git config core.hooksPath .githooks
 | `BLADE_SERVICE_HUB_URL` | Blade Hub 后端内部地址；未配置时相关功能明确不可用 |
 | `BLADE_SERVICE_OS_URL` | Blade OS 后端内部地址；未配置时相关功能明确不可用 |
 | `BLADE_SERVICE_OAUTH_URL` | 非 mock 模式必需的 OAuth 内部地址 |
+| `BLADE_SERVICE_TILE_URL` | 地图图床后端内部地址；浏览器使用 `endpoints.json` 中的 `services.tile` |
 | `BLADE_AUTH_*` | blade-auth-client / Casdoor 统一登录配置 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |

@@ -31,7 +31,7 @@ from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
-from blade_agent.host.service_endpoints import validate_public_endpoints_at_startup
+from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
@@ -486,7 +486,7 @@ def create_app(
 
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
-    validate_public_endpoints_at_startup()
+    validate_service_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
     # Initialize shared deps
     init_deps(workspace, skill_config, memory_client=memory_client)
