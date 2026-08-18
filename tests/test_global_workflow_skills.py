@@ -14,6 +14,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
     assert set(by_id) == {
+        "app-mirror",
         "sandbox-browser",
         "user-browser",
         "connect-blade-agent-frontend",
@@ -28,6 +29,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     assert builtin_skills_root() == Path("builtin/skills").resolve()
 
     for skill_id in (
+        "app-mirror",
         "sandbox-browser",
         "user-browser",
         "connect-blade-agent-frontend",

@@ -27,7 +27,8 @@ class FakeRFB {
   }
 
   addEventListener(event: string, handler: Listener) {
-    ;(this.listeners[event] ??= []).push(handler)
+    if (!this.listeners[event]) this.listeners[event] = []
+    this.listeners[event].push(handler)
   }
 
   emit(event: string, detail: Record<string, unknown> = {}) {

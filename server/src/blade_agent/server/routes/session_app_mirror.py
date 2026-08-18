@@ -146,7 +146,7 @@ async def app_mirror_health(
         return health_resp
     running = await _appmirrord_target_running(base, headers)
     try:
-        payload = json.loads(health_resp.body)
+        payload = json.loads(bytes(health_resp.body))
     except (ValueError, TypeError):
         payload = {}
     if not isinstance(payload, dict):

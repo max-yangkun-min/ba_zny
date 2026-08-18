@@ -48,6 +48,7 @@ export function AppMirrorViewer({
     setReconnectGen((g) => g + 1)
   }, [])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reconnectGen 只用作"重新连接"按钮的重触发信号，effect 体内不读它的值
   useEffect(() => {
     let cancelled = false
     let reconnectAttempts = 0
