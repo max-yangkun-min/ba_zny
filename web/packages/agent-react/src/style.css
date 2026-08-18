@@ -269,7 +269,8 @@
    Safari's 16px focus-zoom threshold. Desktop sizing remains unchanged. */
 @media (hover: none) and (pointer: coarse) {
   .blade-chat-textarea,
-  .blade-chat-ask-card input {
+  .blade-chat-ask-card input,
+  .blade-chat-ask-card textarea {
     font-size: 1rem;
   }
 

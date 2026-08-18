@@ -1,6 +1,6 @@
 import type { AskUserAnswerData } from "@blade-hq/agent-client"
 import { Check, Loader2, MessageSquareMore } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "../lib/utils"
 import { MarkdownContent } from "./MarkdownContent"
 
@@ -18,6 +18,47 @@ interface QuestionItem {
 interface SourceLoopInfo {
   loop_name: string
   description: string
+}
+
+const CUSTOM_TEXTAREA_MAX_HEIGHT = 160
+
+// Keep this behavior aligned with apps/web's AskUserQuestionBlock.
+function resizeCustomTextarea(textarea: HTMLTextAreaElement) {
+  textarea.style.height = "auto"
+  textarea.style.height = `${Math.min(textarea.scrollHeight, CUSTOM_TEXTAREA_MAX_HEIGHT)}px`
+  textarea.style.overflowY =
+    textarea.scrollHeight > CUSTOM_TEXTAREA_MAX_HEIGHT ? "auto" : "hidden"
+}
+
+// Keep this hook's name, signature, and behavior aligned with apps/web.
+function useAutoResizeTextarea(value: string) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const textarea = textareaRef.current
+    if (textarea?.value === value) resizeCustomTextarea(textarea)
+  }, [value])
+
+  useEffect(() => {
+    const textarea = textareaRef.current
+    if (!textarea || typeof ResizeObserver === "undefined") return
+
+    let previousWidth = textarea.clientWidth
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width === previousWidth) return
+      previousWidth = entry.contentRect.width
+      resizeCustomTextarea(textarea)
+    })
+    observer.observe(textarea)
+    return () => observer.disconnect()
+  }, [])
+
+  return textareaRef
+}
+
+// Keep this formatter's name, signature, and behavior aligned with apps/web.
+function indentAnswerContinuationLines(answer: string) {
+  return answer.replaceAll("\n", "\n  ")
 }
 
 export interface AskUserQuestionData {
@@ -152,7 +193,9 @@ export function AskUserQuestionBlock({
       ) as Record<number, string>,
     }
 
-    const parts = data.questions.map((q, i) => `- ${q.question} -> ${getAnswer(i)}`)
+    const parts = data.questions.map(
+      (q, i) => `- ${q.question} -> ${indentAnswerContinuationLines(getAnswer(i) ?? "")}`,
+    )
     const text = `关于需要确认的问题，用户的回答如下：\n${parts.join("\n")}`
     setSubmitted(true)
     onAnswer(text, toolCallId, nextAnswerData)
@@ -234,6 +277,7 @@ function QuestionCard({
   onCustomChange: (qIdx: number, text: string) => void
 }) {
   const multi = question.multiSelect ?? false
+  const customTextareaRef = useAutoResizeTextarea(customText)
 
   return (
     <div>
@@ -318,11 +362,11 @@ function QuestionCard({
           )
         })}
 
-        {/* 「其他」内联输入 */}
+        {/* 「其他」多行输入 */}
         {answered && !isCustom ? null : (
           <div
             className={cn(
-              "flex items-center gap-2 rounded-lg border transition-all",
+              "flex items-start gap-2 rounded-lg border transition-all focus-within:ring-2 focus-within:ring-[hsl(var(--ring)/0.35)]",
               answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
               isCustom
                 ? "border-[hsl(var(--ring)/0.6)] bg-[hsl(var(--accent))]"
@@ -330,17 +374,20 @@ function QuestionCard({
               answered && "cursor-default opacity-70",
             )}
           >
-            <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">其他：</span>
-            <input
-              type="text"
+            <span className="shrink-0 pt-1 text-xs text-[hsl(var(--muted-foreground))]">
+              其他：
+            </span>
+            <textarea
+              ref={customTextareaRef}
+              rows={2}
               value={customText}
-              disabled={answered}
+              readOnly={answered}
               onChange={(e) => onCustomChange(qIdx, e.target.value)}
               onFocus={() => onCustomFocus(qIdx)}
               aria-label="自定义回答"
               placeholder="输入你的答案..."
               className={cn(
-                "min-w-0 flex-1 bg-transparent text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]",
+                "min-h-10 min-w-0 flex-1 resize-none bg-transparent leading-5 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]",
                 answered ? "text-xs" : "text-sm",
               )}
             />
