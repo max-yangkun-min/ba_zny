@@ -188,3 +188,59 @@ func TestStreamManualClickRefreshesTabUsage(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestStreamClaimsUnownedExplicitTarget 回归测试死标签/重复建标签的真实 bug：
+// 前端带着明确 target 连接一个存活但无主的标签（chrome-cli 创建时 claim 竞态漏
+// 登记、页面自己弹出的新窗口还没被 adoptNewestOrphan 收养等路径都可能产生这种
+// 无主标签）时，修复前 StreamHandler 只放行连接、从不登记归属。这个标签就一直
+// 停在无主状态——下一次前端不带 target 重连（比如后端重启后的自动重连）时，
+// sessionPages(session) 按归属过滤查不到它，误判"本会话没有标签"进而新建一个
+// 空白 tab，把这个明明还活着、用户正在看的标签晾在一边，堆出重复的死/空标签。
+func TestStreamClaimsUnownedExplicitTarget(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+
+	newFakeCDPPage(t, "T1")
+
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	if owner := tabOwners.ownerOf("T1"); owner != "" {
+		t.Fatalf("测试前置条件不满足：T1 不应该有归属，实际 owner=%q", owner)
+	}
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1&target=T1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	_ = front.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := front.ReadMessage(); err != nil {
+		t.Fatalf("未收到首条下行消息: %v", err)
+	}
+
+	if owner := tabOwners.ownerOf("T1"); owner != "S1" {
+		t.Fatalf("显式 target 连接后应该收归发起会话，实际 owner=%q，want=%q", owner, "S1")
+	}
+
+	// 收归之后，同一会话不带 target 重连必须能重新找到这个标签，而不是
+	// 因为查不到"本会话的标签"而新建一个空白的——这才是这个 bug 真正要修的效果。
+	front2, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1", nil)
+	if err != nil {
+		t.Fatalf("不带 target 重连失败: %v", err)
+	}
+	defer front2.Close()
+	_ = front2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := front2.ReadMessage(); err != nil {
+		t.Fatalf("未收到首条下行消息: %v", err)
+	}
+	pages := sessionPages("S1")
+	if len(pages) != 1 || pages[0].ID != "T1" {
+		t.Fatalf("不带 target 重连应该复用会话已收归的 T1，而不是新建标签；实际 sessionPages=%v", pages)
+	}
+}
