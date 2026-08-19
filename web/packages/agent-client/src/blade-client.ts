@@ -246,15 +246,10 @@ export class BladeClient {
     isRetry = false,
   ): Promise<Response> {
     const url = this.buildUrl(path)
-    // 默认 "same-origin"：同源部署照常带 cookie（内置 Web 的主用法）；
-    // 跨源接入方靠 Authorization: Bearer 鉴权（见 buildHeaders），本就不需要 cookie。
-    // 服务端 CORS 已改为 allow_credentials=False + allow_origins=["*"]，此时浏览器会
-    // 拒收 credentials:"include" 的跨源响应——默认 same-origin 可让跨源 REST 请求
-    // 正常完成，而同源 cookie 流程不受影响。调用方仍可显式传 credentials 覆盖。
     const response = await (this.options.fetchImpl ?? fetch)(url.toString(), {
       method,
       body: init.body,
-      credentials: init.credentials ?? "same-origin",
+      credentials: init.credentials ?? "include",
       headers: this.buildHeaders(url, init.headers),
       signal: init.signal,
     })
