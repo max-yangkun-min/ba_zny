@@ -95,4 +95,110 @@ describe("AskUserQuestionBlock", () => {
       { selections: { 1: [0] }, custom: { 0: "第一项\n- 第二项" } },
     )
   })
+
+  it("选完选项后可附带补充说明", () => {
+    const onAnswer = vi.fn()
+    render(
+      <AskUserQuestionBlock
+        data={{
+          questions: [
+            {
+              question: "是否继续",
+              options: [{ label: "继续", description: "按当前方案执行" }],
+            },
+          ],
+        }}
+        answered={false}
+        toolCallId="ask-3"
+        sessionStatus="waiting_for_input"
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /继续\s+按当前方案执行/ }))
+    fireEvent.change(screen.getByLabelText("补充说明"), {
+      target: { value: "预算再压一点\n- 下周内完成" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "确认" }))
+
+    expect(onAnswer).toHaveBeenCalledWith(
+      "关于需要确认的问题，用户的回答如下：\n- 是否继续 -> 继续\n补充说明：预算再压一点\n  - 下周内完成",
+      "ask-3",
+      { selections: { 0: [0] }, custom: {}, note: "预算再压一点\n- 下周内完成" },
+    )
+  })
+
+  it("补充说明空着就不提交", () => {
+    const onAnswer = vi.fn()
+    render(
+      <AskUserQuestionBlock
+        data={{
+          questions: [
+            {
+              question: "是否继续",
+              options: [{ label: "继续", description: "按当前方案执行" }],
+            },
+          ],
+        }}
+        answered={false}
+        toolCallId="ask-4"
+        sessionStatus="waiting_for_input"
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /继续\s+按当前方案执行/ }))
+    fireEvent.change(screen.getByLabelText("补充说明"), { target: { value: "   " } })
+    fireEvent.click(screen.getByRole("button", { name: "确认" }))
+
+    expect(onAnswer).toHaveBeenCalledWith(
+      "关于需要确认的问题，用户的回答如下：\n- 是否继续 -> 继续",
+      "ask-4",
+      { selections: { 0: [0] }, custom: {} },
+    )
+  })
+
+  it("已作答且没有补充说明时不展示补充框", () => {
+    render(
+      <AskUserQuestionBlock
+        data={{
+          questions: [
+            {
+              question: "是否继续",
+              options: [{ label: "继续", description: "按当前方案执行" }],
+            },
+          ],
+        }}
+        answered
+        toolCallId="ask-5"
+        sessionStatus="completed"
+        answerData={{ selections: { 0: [0] }, custom: {} }}
+      />,
+    )
+
+    expect(screen.queryByLabelText("补充说明")).toBeNull()
+  })
+
+  it("已作答时展示补充说明", () => {
+    render(
+      <AskUserQuestionBlock
+        data={{
+          questions: [
+            {
+              question: "是否继续",
+              options: [{ label: "继续", description: "按当前方案执行" }],
+            },
+          ],
+        }}
+        answered
+        toolCallId="ask-6"
+        sessionStatus="completed"
+        answerData={{ selections: { 0: [0] }, custom: {}, note: "再压一点" }}
+      />,
+    )
+
+    const textarea = screen.getByLabelText("补充说明") as HTMLTextAreaElement
+    expect(textarea.value).toBe("再压一点")
+    expect(textarea.readOnly).toBe(true)
+  })
 })

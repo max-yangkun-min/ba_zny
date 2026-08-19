@@ -1,4 +1,5 @@
 import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@/agent"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import {
   AssistantTurnBlock,
   ErrorMessageBlock,
@@ -19,7 +20,7 @@ interface Props {
   stepRanges: StepMessageRange[]
   steps: StepInfo[]
   isStreaming: boolean
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }
 
@@ -276,7 +277,7 @@ function LoopGroup({
   loopName: string
   messages: ChatMessage[]
   isStreaming?: boolean
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   const [open, setOpen] = useState(

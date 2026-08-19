@@ -1,4 +1,5 @@
 import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@/agent"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import {
   AssistantTurnBlock,
   ErrorMessageBlock,
@@ -21,7 +22,7 @@ interface Props {
   stepRanges: StepMessageRange[]
   steps: StepInfo[]
   isStreaming: boolean
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }
 
@@ -235,7 +236,7 @@ function StepCard({
   stepIndex: number
   sessionId?: string
   groups: MessageGroup[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   const [open, setOpen] = useState(true)
@@ -336,7 +337,7 @@ function ConversationSection({
 }: {
   groups: MessageGroup[]
   sessionId?: string
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   return (
@@ -396,7 +397,7 @@ function NoStepGroup({
 }: {
   groups: MessageGroup[]
   sessionId?: string
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   if (groups.length === 0) return null
@@ -503,7 +504,7 @@ function LoopGroup({
   sessionId?: string
   loopName: string
   messages: ChatMessage[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   // 全屏模式下默认全展开，让用户一眼看清每步的完整上下文

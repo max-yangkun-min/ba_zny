@@ -1772,7 +1772,7 @@ export class AgentSocket {
       const current = useChatStore.getState().askAnswers[sessionId] ?? {}
       useChatStore.getState().setAskAnswers(sessionId, {
         ...current,
-        [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string> },
+        [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string>; note?: string },
       })
     }
     useRuntimeStore.getState().addEvent(sessionId, {

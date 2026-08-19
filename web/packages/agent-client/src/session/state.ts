@@ -3,10 +3,12 @@ import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 
-/** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入）。 */
+/** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
 export interface AskUserAnswerData {
   selections: Record<number, number[]>
   custom: Record<number, string>
+  /** 选完选项后的自由补充，空着就是没有。 */
+  note?: string
 }
 
 export interface AgentLoopInfo {
@@ -141,6 +143,45 @@ function inferLoopStatusFromTurns(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function toSelectionMap(value: unknown): Record<number, number[]> {
+  if (!isRecord(value)) return {}
+  const entries = Object.entries(value)
+    .map(([questionKey, optionIndexes]) => {
+      if (!Array.isArray(optionIndexes)) return null
+      const parsedIndexes = optionIndexes
+        .map((item) => (typeof item === "number" ? item : Number(item)))
+        .filter((item) => Number.isInteger(item))
+      return [Number(questionKey), parsedIndexes] as const
+    })
+    .filter((entry): entry is readonly [number, number[]] => entry !== null)
+  return Object.fromEntries(entries) as Record<number, number[]>
+}
+
+function toCustomMap(value: unknown): Record<number, string> {
+  if (!isRecord(value)) return {}
+  const entries = Object.entries(value)
+    .filter(([, text]) => typeof text === "string")
+    .map(([questionKey, text]) => [Number(questionKey), text] as const)
+  return Object.fromEntries(entries) as Record<number, string>
+}
+
+function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswerData> {
+  const answers: Record<string, AskUserAnswerData> = {}
+  for (const turn of turns) {
+    for (const block of turn.blocks) {
+      if (block.type !== "ask_user_answer" || typeof block.tool_call_id !== "string") continue
+      if (!isRecord(block.content)) continue
+      const note = typeof block.content.note === "string" ? block.content.note.trim() : ""
+      answers[block.tool_call_id] = {
+        selections: toSelectionMap(block.content.selections),
+        custom: toCustomMap(block.content.custom),
+        ...(note ? { note } : {}),
+      }
+    }
+  }
+  return answers
 }
 
 function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
@@ -529,12 +570,23 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     .reverse()
     .map((turn) => extractModeFromBlocks(turn.blocks))
     .find((mode): mode is "planning" | "executing" => mode !== null)
+  const askAnswersFromHistory = extractAskAnswers(orderedTurns)
+  const presentToolCallIds = new Set(
+    orderedTurns.flatMap((turn) => turn.tool_calls.map((toolCall) => toolCall.id)),
+  )
+  const askAnswers: Record<string, AskUserAnswerData> = { ...askAnswersFromHistory }
+  for (const [toolCallId, answer] of Object.entries(state.askAnswers)) {
+    if (!(toolCallId in askAnswers) && presentToolCallIds.has(toolCallId)) {
+      askAnswers[toolCallId] = answer
+    }
+  }
   return {
     ...state,
     turns: orderedTurns,
     messages: mergedMessages,
     agentLoops: stableAgentLoops,
     activeCompaction,
+    askAnswers,
     mode: latestMode ?? state.mode,
     // 历史恢复时 chat:end(paused) 可能已不在 socket replay 缓存中；
     // awaiting_answer 是投影里的持久权威状态，必须据此恢复问答交互。
