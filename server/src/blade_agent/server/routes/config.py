@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
@@ -326,6 +327,17 @@ def _build_runtime_models_config(
     profiles_by_route = {
         (profile.config_id or profile.model): profile for profile in profiles
     }
+    # Provider 显示名只用来区分「不同服务提供的同名模型」（见模型配置里该字段的说明），
+    # 所以只有重名时才往标签里拼。无脑拼上去的话，管理员没填显示名时会退化成模型服务
+    # 地址的 hostname（_provider_name），下拉里就变成 `blade-pro · 127.0.0.1` 这种
+    # 把部署细节写在用户脸上、又毫无区分作用的标签。
+    ambiguous_wire_models = {
+        wire_model
+        for wire_model, count in Counter(
+            item.wire_model for item in catalog.models if item.chat_available
+        ).items()
+        if count > 1
+    }
     options: list[ModelOption] = []
     for item in catalog.models:
         if not item.chat_available:
@@ -382,7 +394,11 @@ def _build_runtime_models_config(
         options.append(
             ModelOption(
                 id=item.id,
-                label=f"{item.wire_model} · {item.provider_name}",
+                label=(
+                    f"{item.wire_model} · {item.provider_name}"
+                    if item.wire_model in ambiguous_wire_models and item.provider_name
+                    else item.wire_model
+                ),
                 inputModalities=list(item.input_modalities),
                 supportsImage=item.supports_vision,
                 thinkingAvailable=thinking_available,

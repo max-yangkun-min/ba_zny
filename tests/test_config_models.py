@@ -911,6 +911,49 @@ def test_extra_provider_models_do_not_claim_the_platform_service_name() -> None:
     assert result.defaultServiceModel == "blade/qwen/qwen3.7-plus"
 
 
+def test_model_label_omits_provider_name_when_the_model_is_unambiguous() -> None:
+    """标签只写模型名。
+
+    Provider 显示名是给「不同服务提供同名模型」用的区分位。管理员没填时它会退化成
+    模型服务地址的 hostname，无脑拼上去就会出现 `blade-pro · 127.0.0.1` 这种把
+    部署细节写在用户脸上、又区分不了任何东西的标签。
+    """
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id="blade-pro", model_id="blade-pro", provider_name="127.0.0.1"
+            ),
+            EffectiveModel(id="fast", model_id="fast", provider_name="127.0.0.1"),
+        )
+    )
+
+    result = config._build_runtime_models_config("blade-pro", catalog, ())
+
+    assert [option.label for option in result.models] == ["blade-pro", "fast"]
+
+
+def test_model_label_keeps_provider_name_when_two_services_share_a_model() -> None:
+    """同名模型来自两个服务时，标签必须带上 Provider 名，否则下拉里两条一模一样。"""
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(id="glm-5.2", model_id="glm-5.2", provider_name="网关"),
+            EffectiveModel(
+                id="provider-abc123::glm-5.2",
+                model_id="glm-5.2",
+                provider_id="provider-abc123",
+                provider_name="OpenRouter 内网代理",
+            ),
+        )
+    )
+
+    result = config._build_runtime_models_config("glm-5.2", catalog, ())
+
+    assert [option.label for option in result.models] == [
+        "glm-5.2 · 网关",
+        "glm-5.2 · OpenRouter 内网代理",
+    ]
+
+
 def test_default_service_model_prefers_the_platform_default() -> None:
     catalog = EffectiveModelCatalog(
         models=(
