@@ -762,16 +762,10 @@ def create_app(
 
     # GZip 压缩：JSON API 与前端 JS/CSS 收益明显；SSE(text/event-stream) 由中间件默认排除
     app.add_middleware(_RangeAwareGZipMiddleware, minimum_size=1024, compresslevel=6)
-    # CORS：allow_origins=["*"] 搭配 allow_credentials=True 会让中间件把任意 Origin
-    # （含 evil.com、null）原样回显并附带 Access-Control-Allow-Credentials: true，
-    # 等于对所有来源开放带凭证的跨源读取（Acunetix 判为 CORS origin validation failure）。
-    # 现有客户端无一依赖「跨源 + cookie」：Web 前端同源托管、扩展走 Bearer、CLI 非浏览器，
-    # 故关闭 credentials 即可——浏览器随后会丢弃跨源请求携带的 cookie，消除该风险。
-    # 若将来确有跨源带凭证需求（如 iframe 嵌入），改为显式 origin 白名单 + credentials=True。
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
