@@ -1409,6 +1409,45 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
 
 
 @pytest.mark.asyncio
+async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """配了 BLADE_APP_DOMAIN 时,up 响应带上按 short_id 拼出的对外访问地址;short_id
+    取自发布信息记录,且同一项目重新部署保持不变。没配域名时 external_url 为 None。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    # 未配域名:external_url 为空,回退 service_url(维持旧行为)
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    no_domain = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    assert no_domain.external_url is None
+
+    # 配了域名:带上对外地址,short_id 取自发布记录
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    expected_name = f"app/{generate_os_app_id('project-1')}"
+    row = analytics.get_by_service_key(expected_name, "u1")
+    assert row is not None and row.short_id
+    assert result.external_url is not None
+    assert result.external_url.startswith("http://")
+    assert result.external_url.endswith(f"-{row.short_id}.app.localhost")
+
+    # 重新部署,external_url 里的 short_id 不变
+    again = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    assert again.external_url == result.external_url
+
+
+@pytest.mark.asyncio
 async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

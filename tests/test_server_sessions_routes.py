@@ -759,10 +759,20 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
         lambda: SimpleNamespace(get=lambda _session_id: None),
     )
 
+    # 没配对外域名、也没有 access host 时 access_url 为 None(维持旧行为)
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     result = await sessions_routes.acquire_session_port("session-1", "user-1")
 
     assert result["port"] == 21000
     assert result["held_ports"] == []
+    assert result["access_url"] is None
+
+    # 配了对外域名:access_url 用域名地址(nginx 反代到沙盒端口)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
+    domain_result = await sessions_routes.acquire_session_port("session-1", "user-1")
+    assert (
+        domain_result["access_url"] == "http://21000-session-1-test.app.localhost"
+    )
 
 
 def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(

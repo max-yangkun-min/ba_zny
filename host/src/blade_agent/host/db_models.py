@@ -787,6 +787,10 @@ class AppAnalyticsApp(Base):
 
     app_id = sa.Column(sa.Text, primary_key=True)
     service_key = sa.Column(sa.Text, nullable=True, unique=True, index=True)
+    # 已发布应用对外域名里用的短标识（{product_name}-{short_id}.<域名>）。首次建行时
+    # 生成、之后随重新发布保持不变——行按 service_key(项目派生) 唯一，所以同一项目多次
+    # 发布 short_id 恒定，对外访问地址不会变。老库该列为空，下次发布时补齐。
+    short_id = sa.Column(sa.Text, nullable=True, unique=True, index=True)
     owner_id = sa.Column(sa.Text, nullable=False, index=True)
     session_id = sa.Column(sa.Text, nullable=True, index=True)
     app_name = sa.Column(sa.Text, nullable=False, server_default="")

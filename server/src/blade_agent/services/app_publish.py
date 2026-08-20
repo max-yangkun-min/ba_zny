@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from blade_agent.host import app_domain
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployManager, DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
@@ -177,6 +178,10 @@ class BladeOsDeployResult:
     # 跟 get_blade_os_deploy() 一样得算出来,不然第一次部署成功那一刻自检还是会用
     # 错地址,复现这次要修的"误判失败反复重来"问题,只是触发时机从 status 挪到了 up。
     verify_url: str | None = None
+    # 配了 BLADE_APP_DOMAIN 时的对外访问地址({product_name}-{short_id}.<域名>),
+    # 给用户浏览器用——deploy skill 回执时优先报它。没配域名则为 None,回退 service_url。
+    # service_url 仍是 loopback 地址(verify_url 依赖它、宿主浏览器直连也用它),不被顶替。
+    external_url: str | None = None
     # 落在项目 deploy/ 目录下的归档副本，项目内相对路径（如 "deploy/my-app-a1b2c3.zip"）。
     # 出现在"项目文件"面板里，可以自己下载去手动部署；项目本身被删除时随之一起删除，
     # 不需要单独清理。写入失败时为 None，不影响本次部署本身。
@@ -801,6 +806,20 @@ class PublishService:
     # 沙盒容器里从不持有 BLADE_OS_SERVICE_TOKEN，这里是唯一持有它、代为转发的地方。
     # ------------------------------------------------------------------
 
+    def _published_external_url(
+        self, analytics_store: Any, service_key: str, display_name: str, user_id: str
+    ) -> str | None:
+        """配了对外域名时,按发布信息里的 short_id 拼出已发布应用的对外访问地址;
+        没配域名 / 拿不到 short_id 时返回 None(调用方回退 service_url)。"""
+        if analytics_store is None or app_domain.app_domain() is None:
+            return None
+        try:
+            row = analytics_store.get_by_service_key(service_key, user_id)
+        except Exception:
+            return None
+        short_id = str(row.short_id) if row is not None and row.short_id else ""
+        return app_domain.published_app_url(display_name, short_id)
+
     async def deploy_to_blade_os(
         self,
         *,
@@ -944,6 +963,9 @@ class PublishService:
             status=str(data.get("status", "")),
             service_url=data.get("service_url"),
             verify_url=_sandbox_verify_url(data.get("service_url")),
+            external_url=self._published_external_url(
+                analytics_store, name, title or app_name, user_id
+            ),
             archive_path=archive_rel_path,
         )
 
@@ -991,7 +1013,24 @@ class PublishService:
         self._require_owned_session(session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         self._maybe_trigger_review_summary_regen(session_id, row)
-        return {**row, "verify_url": _sandbox_verify_url(row.get("service_url"))}
+        external_url: str | None = None
+        if app_domain.app_domain() is not None:
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                project_id = self._require_project_id(session_id)
+                deploy_name = self._blade_os_deploy_name(project_id)
+                display_name = str(row.get("name") or row.get("title") or "")
+                external_url = self._published_external_url(
+                    get_analytics_store(), deploy_name, display_name, user_id
+                )
+            except Exception:
+                external_url = None
+        return {
+            **row,
+            "verify_url": _sandbox_verify_url(row.get("service_url")),
+            "external_url": external_url,
+        }
 
     def _maybe_trigger_review_summary_regen(self, session_id: str, row: dict[str, Any]) -> None:
         """应用发了真正的新版本(不是重新部署同内容)时,后台重算 AI 评价总结。

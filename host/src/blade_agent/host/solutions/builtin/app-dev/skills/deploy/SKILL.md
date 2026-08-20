@@ -290,7 +290,11 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 ### 7. 回执用户
 
 命令成功会返回 JSON，包含 `service_url`（可能暂时为空，Blade OS 还在异步构建/启动）、
-`verify_url`、`status` 和 `archive_path`。把 `service_url` 告诉用户；`archive_path`（形如
+`external_url`、`verify_url`、`status` 和 `archive_path`。**回执给用户的访问地址：响应里
+有 `external_url`（非空）就报它，否则报 `service_url`**——部署环境配了对外域名时后端会给出
+`external_url`（形如 `http://<应用名>-<短码>.app.localhost`，这是给用户浏览器用的域名地址），
+没配域名时 `external_url` 为空、继续用 `service_url`（形如 `http://127.0.0.1:<端口>/`）。
+`archive_path`（形如
 `deploy/<slug>.zip`）是这次上传给 Blade OS 的归档在项目里的一份副本，出现在"项目文件"
 面板里，用户可以自己下载去手动部署——项目本身被删除时这份文件会一起消失，不需要单独清理，
 不必特意提醒用户去删。如果响应是错误（比如端口冲突、compose 字段不支持），把报错信息转述给

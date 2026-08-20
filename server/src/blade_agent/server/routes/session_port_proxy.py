@@ -5,25 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
 import websockets
 from fastapi import (
     APIRouter,
-    Depends,
     HTTPException,
     Request,
     WebSocket,
     WebSocketDisconnect,
 )
 from starlette.background import BackgroundTask
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.auth_setup import authenticate_request
+from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
-    get_current_auth_with_query_token,
+    get_analytics_store,
     get_engine,
     get_sandbox_port_pool,
     get_session_runtime_index,
@@ -96,12 +95,156 @@ def _require_owned_sandbox_port(
         raise HTTPException(403, "端口不属于当前会话用户的沙盒")
 
 
+def _port_from_service_url(service_url: str) -> int | None:
+    """从已发布应用记录的 ``service_url``(形如 ``http://127.0.0.1:<port>/``)反解宿主端口。
+    该地址是发布时写死的 loopback 地址,已发布容器跟 server 同宿主机,直接连这个端口即可。"""
+    try:
+        parsed = urlsplit(service_url)
+    except ValueError:
+        return None
+    port = parsed.port
+    if port is None or not 1 <= port <= 65535:
+        return None
+    return port
+
+
+def _resolve_published_port(label: str) -> int:
+    """把对外域名 ``{product_name}-{short_id}.<域名>`` 的最左标签解析成已发布应用的宿主端口。
+
+    只按 short_id 路由——short_id 是最后一个 ``-`` 段(product_name 只是装饰前缀,可含
+    连字符/中文转写/为空,都不影响命中)。查不到在线应用或地址不可用时抛 HTTP 错误。
+
+    一期任意登录用户都可访问(鉴权由 _proxy_gate 保证),这里不做归属校验;二期在这里
+    接入「向应用主人发起访问申请」的审批判断。
+    """
+    short_id = label.rsplit("-", 1)[-1].strip().lower()
+    app = get_analytics_store().get_app_by_short_id(short_id)
+    if app is None:
+        raise HTTPException(404, "应用不存在或已下线")
+    port = _port_from_service_url(app.get("service_url") or "")
+    if port is None:
+        raise HTTPException(502, "应用地址暂不可用")
+    return port
+
+
+# --------------------------------------------------------------------------
+# 子域登录:未登录浏览器访问 → 302 到 SDK 登录端点(/api/auth/login),由它按当前子域
+# host 拼 redirect_uri、跳 Casdoor;Casdoor 已有会话则静默回 code → 回调种该子域自己
+# host-only 的 cookie(跟 agent/hub 各站独立 cookie 完全一致,靠 Casdoor SSO 无缝)。
+# 这些 /api/auth/* 路径由 nginx 直接转到 BA 真路由(不进 /app-proxy,见 app-localhost.conf)。
+# 转发给上游 app 时会把这个 cookie 剥掉——app 永远看不到 blade 凭据(见 _strip_auth_cookie)。
+# --------------------------------------------------------------------------
+
+# SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
+# 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
+_SDK_LOGIN_PATH = "/api/auth/login"
+
+
+def _auth_cookie_name() -> str:
+    return get_auth().config.cookie.name
+
+
+def _strip_auth_cookie(cookie_header: str) -> str:
+    """把 blade 鉴权 cookie 从转发给上游 app 的 Cookie 头里删掉,别的 cookie 原样保留。
+    上游 app 是不可信代码,不能让它看到我们种在子域上的会话 JWT。"""
+    if not cookie_header:
+        return ""
+    name = _auth_cookie_name()
+    kept = [
+        part.strip()
+        for part in cookie_header.split(";")
+        if part.strip() and part.strip().split("=", 1)[0].strip() != name
+    ]
+    return "; ".join(kept)
+
+
+def _wants_html(request: Request) -> bool:
+    return "text/html" in request.headers.get("accept", "")
+
+
+def _external_url(request: Request, path: str) -> str:
+    """还原用户在浏览器里访问的子域外部地址(host 用 Host 头、path 是 app 的原始路径),
+    登录后靠它 302 回到原页面。nginx 已经把外部路径重写成 /app-proxy/{label}/... 或
+    /proxy/{sid}/{port}/...,所以这里不能用 request.url.path,要用路由拿到的原始 path。"""
+    host = request.headers.get("host", "")
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
+    query = _strip_auth_query(request.url.query)
+    url = f"{scheme}://{host}/{path.lstrip('/')}"
+    return f"{url}?{query}" if query else url
+
+
+def _login_challenge(request: Request, next_url: str) -> Response:
+    """浏览器未登录:不直接跳转,先给一个「需要登录」提示页 + 一个「登录」按钮,
+    用户点按钮才去 SDK 登录端点(同子域,由 nginx 转到 BA 真路由),登录后回到
+    next_url。非浏览器(XHR/API)不给页面,仍回 401,让调用方自己处理。"""
+    if not _wants_html(request):
+        raise HTTPException(401, "Unauthorized")
+    login_url = f"{_SDK_LOGIN_PATH}?next={quote(next_url, safe='')}"
+    html = (
+        '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>需要登录</title></head>"
+        '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
+        "display:flex;min-height:100vh;align-items:center;justify-content:center;"
+        'margin:0;background:#f9fafb">'
+        '<div style="text-align:center;max-width:26rem;padding:2rem">'
+        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要登录</h1>'
+        '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">'
+        "登录后即可访问该应用。</p>"
+        f'<a href="{login_url}" style="display:inline-block;padding:.6rem 1.6rem;'
+        "background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;"
+        'font-size:.95rem">登录</a>'
+        "</div></body></html>"
+    )
+    return HTMLResponse(html, status_code=401)
+
+
+def _friendly_error(
+    request: Request, status_code: int, title: str, message: str
+) -> Response:
+    """代理到子域时的错误(上游没起、应用下线等):浏览器给一个干净的中文提示页,
+    非浏览器(XHR/API)给精简文本。用户看到的是子域地址,别把内部原文露成一行裸文本。"""
+    if not _wants_html(request):
+        return Response(message, status_code=status_code)
+    html = (
+        '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{title}</title></head>"
+        '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
+        "display:flex;min-height:100vh;align-items:center;justify-content:center;"
+        'margin:0;background:#f9fafb">'
+        '<div style="text-align:center;max-width:26rem;padding:2rem">'
+        f'<h1 style="font-size:1.25rem;margin:0 0 .5rem">{title}</h1>'
+        f'<p style="color:#6b7280;line-height:1.7;margin:0">{message}</p>'
+        "</div></body></html>"
+    )
+    return HTMLResponse(html, status_code=status_code)
+
+
+async def _proxy_gate(
+    request: Request, next_url: str
+) -> tuple[AuthenticatedUser | None, Response | None]:
+    """统一鉴权。返回 (auth, None) 放行;(None, response) 表示直接回这个响应
+    (未登录浏览器 → 跳登录的 302)。"""
+    try:
+        auth = await authenticate_request(request, allow_query_token=True)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            return None, _login_challenge(request, next_url)
+        raise
+    return auth, None
+
+
 def _request_headers(request: Request) -> dict[str, str]:
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
         lower = key.lower()
         if lower in HOP_BY_HOP_HEADERS or lower == "host":
             continue
+        if lower == "cookie":
+            value = _strip_auth_cookie(value)
+            if not value:
+                continue
         headers[key] = value
     headers["x-forwarded-host"] = request.headers.get("host", "")
     headers["x-forwarded-proto"] = request.url.scheme
@@ -118,20 +261,18 @@ def _websocket_headers(websocket: WebSocket) -> dict[str, str]:
             or lower.startswith("sec-websocket")
         ):
             continue
+        if lower == "cookie":
+            value = _strip_auth_cookie(value)
+            if not value:
+                continue
         headers[key] = value
     headers["x-forwarded-host"] = websocket.headers.get("host", "")
     headers["x-forwarded-proto"] = websocket.url.scheme
     return headers
 
 
-async def _proxy_http(
-    request: Request,
-    session_id: str,
-    port: int,
-    path: str,
-    auth: AuthenticatedUser,
-) -> Response:
-    _require_owned_sandbox_port(session_id, port, auth)
+async def _forward_http(request: Request, port: int, path: str) -> Response:
+    """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query)
     try:
         req = _client.build_request(
@@ -143,14 +284,18 @@ async def _proxy_http(
         resp = await _client.send(req, stream=True)
     except httpx.HTTPError as exc:
         logger.warning(
-            "sandbox port proxy failed: session=%s port=%s method=%s path=/%s error=%s",
-            session_id,
+            "port proxy failed: port=%s method=%s path=/%s error=%s",
             port,
             request.method,
             path,
             exc,
         )
-        return Response("sandbox port unavailable", status_code=502)
+        return _friendly_error(
+            request,
+            502,
+            "应用暂时无法访问",
+            "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
+        )
     return StreamingResponse(
         resp.aiter_raw(),
         status_code=resp.status_code,
@@ -159,14 +304,24 @@ async def _proxy_http(
     )
 
 
+async def _proxy_sandbox(
+    request: Request, session_id: str, port: int, path: str
+) -> Response:
+    auth, challenge = await _proxy_gate(request, _external_url(request, path))
+    if challenge is not None:
+        return challenge
+    assert auth is not None  # gate 放行时一定有 auth
+    _require_owned_sandbox_port(session_id, port, auth)
+    return await _forward_http(request, port, path)
+
+
 @router.api_route("/proxy/{session_id}/{port}", methods=_PROXY_METHODS)
 async def proxy_sandbox_port_root(
     request: Request,
     session_id: str,
     port: int,
-    auth: AuthenticatedUser = Depends(get_current_auth_with_query_token),
 ) -> Response:
-    return await _proxy_http(request, session_id, port, "", auth)
+    return await _proxy_sandbox(request, session_id, port, "")
 
 
 @router.api_route("/proxy/{session_id}/{port}/{path:path}", methods=_PROXY_METHODS)
@@ -175,9 +330,8 @@ async def proxy_sandbox_port_path(
     session_id: str,
     port: int,
     path: str,
-    auth: AuthenticatedUser = Depends(get_current_auth_with_query_token),
 ) -> Response:
-    return await _proxy_http(request, session_id, port, path, auth)
+    return await _proxy_sandbox(request, session_id, port, path)
 
 
 @router.websocket("/proxy/{session_id}/{port}")
@@ -272,3 +426,89 @@ async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
         await websocket.close(code=code, reason=reason)
     except RuntimeError:
         pass
+
+
+# --------------------------------------------------------------------------
+# 已发布应用域名代理：{product_name}-{short_id}.<域名> → nginx → /app-proxy/{label}
+# 沙盒开发端口(/proxy/...)是会话私有、按端口归属校验;这里是「已发布应用」,按 short_id
+# 查发布信息反解宿主端口再转发,一期任意登录用户可访问(见 _resolve_published_port)。
+# --------------------------------------------------------------------------
+
+
+async def _proxy_published_app(request: Request, label: str, path: str) -> Response:
+    _, challenge = await _proxy_gate(request, _external_url(request, path))
+    if challenge is not None:
+        return challenge
+    try:
+        port = _resolve_published_port(label)
+    except HTTPException as exc:
+        if not _wants_html(request):
+            raise
+        if exc.status_code == 404:
+            return _friendly_error(
+                request, 404, "应用不存在或已下线",
+                "没有找到这个应用，它可能尚未发布，或者已经下线。",
+            )
+        return _friendly_error(
+            request, exc.status_code, "应用暂时无法访问",
+            "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
+        )
+    return await _forward_http(request, port, path)
+
+
+@router.api_route("/app-proxy/{label}", methods=_PROXY_METHODS)
+async def proxy_published_app_root(request: Request, label: str) -> Response:
+    return await _proxy_published_app(request, label, "")
+
+
+@router.api_route("/app-proxy/{label}/{path:path}", methods=_PROXY_METHODS)
+async def proxy_published_app_path(request: Request, label: str, path: str) -> Response:
+    return await _proxy_published_app(request, label, path)
+
+
+@router.websocket("/app-proxy/{label}")
+async def proxy_published_app_websocket_root(
+    websocket: WebSocket,
+    label: str,
+) -> None:
+    await _proxy_published_app_websocket(websocket, label, "")
+
+
+@router.websocket("/app-proxy/{label}/{path:path}")
+async def proxy_published_app_websocket_path(
+    websocket: WebSocket,
+    label: str,
+    path: str,
+) -> None:
+    await _proxy_published_app_websocket(websocket, label, path)
+
+
+async def _proxy_published_app_websocket(
+    websocket: WebSocket,
+    label: str,
+    path: str,
+) -> None:
+    try:
+        await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
+        port = _resolve_published_port(label)
+    except HTTPException as exc:
+        await websocket.close(code=1008, reason=str(exc.detail))
+        return
+    target = _target_url(port, path, websocket.url.query).replace("http://", "ws://", 1)
+    await websocket.accept()
+    try:
+        async with websockets.connect(
+            target,
+            max_size=None,
+            open_timeout=10,
+            additional_headers=_websocket_headers(websocket),
+        ) as upstream:
+            await _pump_websocket(websocket, upstream)
+    except (OSError, websockets.WebSocketException) as exc:
+        logger.warning(
+            "published app websocket proxy failed: label=%s path=/%s error=%s",
+            label,
+            path,
+            exc,
+        )
+        await _safe_close(websocket, 1011, "app port unavailable")

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
+from blade_agent.host import app_domain
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -1474,12 +1475,16 @@ async def acquire_session_port(
             409,
             "没有可安全分配的端口；请停止不再使用的服务并归还它的端口后重试",
         ) from exc
-    access_host = get_session_access_host_store().get(session_id)
-    access_url = (
-        f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
-        if access_host is not None
-        else None
-    )
+    # 配了对外域名就用域名地址(nginx 反代到沙盒端口);没配则维持原来「从请求头
+    # 推导的 {HOST}:port」行为,离线部署无感。
+    access_url = app_domain.sandbox_port_url(lease.host_port, session_id)
+    if access_url is None:
+        access_host = get_session_access_host_store().get(session_id)
+        access_url = (
+            f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
+            if access_host is not None
+            else None
+        )
     held = await run_in_threadpool(
         _held_port_summaries,
         session_id,

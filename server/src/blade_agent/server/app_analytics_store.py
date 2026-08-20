@@ -23,6 +23,16 @@ _MAX_EVENTS_PER_MINUTE = 1_000
 _APP_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
 _SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
 
+# 对外域名 {product_name}-{short_id}.<域名> 里的 short_id：8 位小写 base36，主机名安全、
+# 不暴露内部自增主键。域名标签大小写不敏感，统一小写避免歧义。
+_SHORT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+_SHORT_ID_LENGTH = 8
+_SHORT_ID_RE = re.compile(r"^[0-9a-z]{%d}$" % _SHORT_ID_LENGTH)
+
+
+def _generate_short_id() -> str:
+    return "".join(secrets.choice(_SHORT_ID_ALPHABET) for _ in range(_SHORT_ID_LENGTH))
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -60,7 +70,30 @@ class AnalyticsValidationError(ValueError):
 
 class AnalyticsStore:
     def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
         self._sessionmaker = db.get_sessionmaker(db_path)
+        if db.is_sqlite(db_path):
+            self._ensure_sqlite_legacy_columns()
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        """老 sqlite 库缺 short_id 列时补上（PG 走 alembic）。create_all(checkfirst)
+        只建缺失的表、不会给已存在的表加列，已经发布过应用的库必须在这里补，否则
+        任何 select 都会报 no such column。"""
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(app_analytics_apps)")
+            }
+            if not cols or "short_id" in cols:
+                return  # 新建库(create_all 已含该列)或已补过
+            conn.exec_driver_sql(
+                "ALTER TABLE app_analytics_apps ADD COLUMN short_id TEXT"
+            )
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_app_analytics_apps_short_id "
+                "ON app_analytics_apps (short_id)"
+            )
 
     @staticmethod
     def validate_app_id(value: str) -> str:
@@ -110,6 +143,7 @@ class AnalyticsStore:
                 row = AppAnalyticsApp(
                     app_id=app_id,
                     service_key=service_key,
+                    short_id=self._allocate_short_id(session),
                     owner_id=owner_id,
                     session_id=session_id,
                     app_name=app_name[:200],
@@ -126,12 +160,16 @@ class AnalyticsStore:
                 if str(row.owner_id) != owner_id:
                     raise PermissionError("应用统计归属不匹配")
                 app_id = str(row.app_id)
+                # short_id 一旦分配就固化(对外访问地址不能因重新发布而变);老库该列为空
+                # 时补一个,补完同样固化。
+                short_id = str(row.short_id) if row.short_id else self._allocate_short_id(session)
                 session.execute(
                     sa.update(AppAnalyticsApp)
                     .where(AppAnalyticsApp.app_id == app_id)
                     .values(
                         name=name[:200] or str(row.name),
                         app_name=app_name[:200] or str(row.app_name),
+                        short_id=short_id,
                         session_id=session_id or row.session_id,
                         deployment_id=deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
                         service_url=service_url or row.service_url,
@@ -302,6 +340,7 @@ class AnalyticsStore:
                 sa.select(
                     AppAnalyticsApp.app_id,
                     AppAnalyticsApp.service_key,
+                    AppAnalyticsApp.short_id,
                     AppAnalyticsApp.session_id,
                     AppAnalyticsApp.app_name,
                     AppAnalyticsApp.name,
@@ -319,6 +358,7 @@ class AnalyticsStore:
             {
                 "analytics_app_id": str(row.app_id),
                 "service_key": str(row.service_key) if row.service_key is not None else "",
+                "short_id": str(row.short_id) if row.short_id is not None else "",
                 "session_id": str(row.session_id) if row.session_id is not None else "",
                 "app_name": str(row.app_name),
                 "name": str(row.name),
@@ -331,6 +371,42 @@ class AnalyticsStore:
             }
             for row in rows
         ]
+
+    def _allocate_short_id(self, session: Any) -> str:
+        """分配一个当前未被占用的 short_id。8 位 base36 撞车概率极低,循环几次足够;
+        真撞上唯一约束还会兜底(建行时报错重来)。"""
+        for _ in range(8):
+            candidate = _generate_short_id()
+            exists = session.scalar(
+                sa.select(AppAnalyticsApp.app_id).where(
+                    AppAnalyticsApp.short_id == candidate
+                )
+            )
+            if exists is None:
+                return candidate
+        return _generate_short_id()
+
+    def get_app_by_short_id(self, short_id: str) -> dict[str, Any] | None:
+        """按对外域名里的 short_id 找已发布应用(不做归属校验——一期任意登录用户可访问)。
+        只返回仍在线的应用;已停用/删除(enabled=False 或 status=deleted)返回 None。"""
+        short_id = str(short_id or "").strip().lower()
+        if not _SHORT_ID_RE.fullmatch(short_id):
+            return None
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp).where(AppAnalyticsApp.short_id == short_id)
+            )
+            if row is None:
+                return None
+            if not bool(row.enabled) or str(row.status) == "deleted":
+                return None
+            return {
+                "analytics_app_id": str(row.app_id),
+                "short_id": short_id,
+                "owner_id": str(row.owner_id),
+                "service_url": str(row.service_url) if row.service_url is not None else "",
+                "status": str(row.status),
+            }
 
     def get_by_service_key(self, service_key: str, owner_id: str) -> AppAnalyticsApp | None:
         service_key = self._validate_service_key(service_key)
