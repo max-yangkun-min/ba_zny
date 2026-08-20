@@ -10,35 +10,29 @@ from blade_agent.host.skills.builtin_source import (
 from blade_agent.host.skills.frontmatter import extract_skill_attrs_from_content
 
 
+EXPECTED_BUILTIN_SKILLS = {
+    "sandbox-browser",
+    "user-browser",
+    "connect-blade-agent-frontend",
+    "develop-skill",
+    "develop-solution",
+    "frontend-design",
+    "gis-map-dev",
+    "mcp2cli",
+    "what-can-you-do",
+    "资源调度入口",
+}
+
+
 def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
-    assert set(by_id) == {
-        "sandbox-browser",
-        "user-browser",
-        "connect-blade-agent-frontend",
-        "develop-skill",
-        "develop-solution",
-        "frontend-design",
-        "gis-map-dev",
-        "mcp2cli",
-        "资源调度入口",
-    }
+    assert set(by_id) == EXPECTED_BUILTIN_SKILLS
 
     assert builtin_skills_root() == Path("builtin/skills").resolve()
 
-    for skill_id in (
-        "sandbox-browser",
-        "user-browser",
-        "connect-blade-agent-frontend",
-        "develop-skill",
-        "develop-solution",
-        "frontend-design",
-        "gis-map-dev",
-        "mcp2cli",
-        "资源调度入口",
-    ):
-        path = by_id[skill_id] / "SKILL.md"
+    for skill_id, skill_dir in sorted(by_id.items()):
+        path = skill_dir / "SKILL.md"
         content = path.read_text(encoding="utf-8")
         name, description, *_ = extract_skill_attrs_from_content(
             content, fallback_name=skill_id
