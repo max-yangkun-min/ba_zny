@@ -153,6 +153,34 @@ function formatFileName(filePath: string): string {
   return filePath.split("/").pop() ?? filePath
 }
 
+/** 技能的入口文件名（registry 认这两个）。 */
+const SKILL_ENTRY_FILE_NAMES = new Set(["skill.md", "command.md"])
+
+/** 这些目录名只是容器，不是技能名。 */
+const NON_SKILL_DIR_NAMES = new Set([".", "..", ".agent", ".agents", ".claude", "skill_data", "skills"])
+
+/**
+ * 技能入口文件的所在目录就是技能名（`.agent/skills/<技能名>/SKILL.md`）。
+ * 只显示 "SKILL.md" 用户看不出读的是哪个技能。
+ *
+ * 改这里必须同步 packages/agent-react/src/components/display-utils.ts 的同名函数。
+ */
+export function getSkillNameFromFilePath(filePath: string | null | undefined): string | null {
+  if (!filePath) return null
+  // Windows 原生 daemon 传的是反斜杠路径（C:\\Users\\...\\skills\\<技能名>\\SKILL.md）
+  const segments = filePath.split(/[\\/]+/).filter(Boolean)
+  const fileName = segments.pop()
+  if (!fileName || !SKILL_ENTRY_FILE_NAMES.has(fileName.toLowerCase())) return null
+  const dirName = segments.pop()
+  if (!dirName || NON_SKILL_DIR_NAMES.has(dirName.toLowerCase())) return null
+  return dirName
+}
+
+/** 文件的展示名：技能入口文件显示技能名，其余显示文件名。 */
+export function formatToolFileName(filePath: string): string {
+  return getSkillNameFromFilePath(filePath) ?? formatFileName(filePath)
+}
+
 function isInternalStatusFile(filePath: string): boolean {
   const fileName = formatFileName(filePath).toLowerCase()
   return fileName === "phase.json"
@@ -195,6 +223,13 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   if (normalized === "ReadSkill") {
     const skillName = getStringArgValue(args, "skill") || getStringArgValue(args, "skill_name")
     return skillName ? `${baseLabel}「${skillName}」` : baseLabel
+  }
+  if (normalized === "Read") {
+    // Read 也接受 path 这个旧参数名，两个都要看
+    const skillName = getSkillNameFromFilePath(
+      getStringArgValue(args, "file_path") || getStringArgValue(args, "path"),
+    )
+    if (skillName) return `读取技能「${skillName}」`
   }
   if (normalized === "FinishTask") {
     const title = args && typeof args.title === "string" ? args.title : ""

@@ -20,6 +20,7 @@ import {
 } from "./AskUserQuestionBlock"
 import {
   extractToolFilePath,
+  formatToolFileName,
   formatToolName,
   getToolDisplayLabel,
   getToolStatusLabel,
@@ -34,6 +35,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
   const resolvedSessionId = sessionId ?? activeSessionId
 
   const fileName = filePath.split("/").pop() ?? filePath
+  const displayLabel = formatToolFileName(filePath)
 
   const handleClick = async () => {
     if (!resolvedSessionId) return
@@ -56,7 +58,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
       className="flex min-w-0 cursor-pointer items-center gap-1 font-mono text-[hsl(var(--swf-link-text))] hover:underline"
       title={`预览 ${filePath}`}
     >
-      <span className="truncate">{fileName}</span>
+      <span className="truncate">{displayLabel}</span>
     </button>
   )
 }

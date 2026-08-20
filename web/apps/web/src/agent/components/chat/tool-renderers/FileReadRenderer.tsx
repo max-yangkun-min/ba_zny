@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ImageLightbox } from "../ImageLightbox"
-import { extractToolFilePath } from "../display-utils"
+import { extractToolFilePath, formatToolFileName } from "../display-utils"
 import type { ToolRendererProps } from "./registry"
 import {
   CodePreview,
@@ -75,6 +75,7 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
   const args = isPlainObject(argsValue) ? argsValue : null
   const filePath = extractToolFilePath(toolCall)
   const fileName = getFileName(filePath)
+  const displayName = filePath ? formatToolFileName(filePath) : fileName
   const description = getStringValue(args, "description")
 
   // 提取文本和图片
@@ -96,7 +97,7 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate font-mono text-[11px] text-[hsl(var(--foreground))]">
-            {fileName}
+            {displayName}
           </div>
           {filePath ? (
             <div className="truncate text-[10px] text-[hsl(var(--muted-foreground))]">

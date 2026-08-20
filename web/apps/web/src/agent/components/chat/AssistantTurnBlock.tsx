@@ -28,6 +28,7 @@ import { collectMemoryRefs } from "./memory-refs"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
   extractToolFilePath,
+  formatToolFileName,
   formatToolName,
 } from "./display-utils"
 import {
@@ -166,11 +167,6 @@ function formatToolDuration(durationMs: number) {
   const remainingSeconds = Math.round(seconds % 60)
   return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`
 }
-
-function formatFileName(filePath: string) {
-  return filePath.split("/").pop() ?? filePath
-}
-
 
 function AssistantTurnBlockBase({
   sessionId,
@@ -609,7 +605,7 @@ function CompactToolGroupBlock({
   )
   const tags = toolCalls.map((toolCall) => {
     const filePath = extractToolFilePath(toolCall)
-    return filePath ? formatFileName(filePath) : "未知文件"
+    return filePath ? formatToolFileName(filePath) : "未知文件"
   })
   const title = `读取 ${toolCalls.length} 个文件`
 
