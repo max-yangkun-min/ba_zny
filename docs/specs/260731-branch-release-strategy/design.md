@@ -1,5 +1,7 @@
 # 技术设计
 
+> **已被取代。** 本文档记录 2026-07-31 当时的 SemVer + `release/X.Y` 方案，现行的三条线（beta / rc / LTS）规则见 `.claude/skills/release/SKILL.md`。
+
 ## 架构概览
 
 本次改动将分支与发版规则收敛为两个层次：

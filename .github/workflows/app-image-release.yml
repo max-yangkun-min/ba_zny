@@ -46,7 +46,7 @@ jobs:
         env:
           EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
           EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
-          EVENT_TARGET: ${{ github.event.release.target_commitish }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -54,39 +54,55 @@ jobs:
           ghcr_image="${GHCR_REGISTRY}/${GHCR_NAMESPACE}/${IMAGE_NAME}"
           release_tag="${EVENT_RELEASE_TAG}"
 
-          if ! [[ "${release_tag}" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(alpha|beta)[.](0|[1-9][0-9]*))?$ ]]; then
-            echo "::error::版本必须使用 vX.Y.Z-alpha.N、vX.Y.Z-beta.N 或 vX.Y.Z。"
-            exit 1
-          fi
-
-          # v2610.0.0 正式版发布前，v2610 只允许发布 v2610.0.0-alpha.N/beta.N。
-          # 创建正式版 Release 前必须先删除这段临时限制，恢复常规 CalVer 规则。
-          if [[ "${release_tag}" == v2610* ]] && \
-             ! [[ "${release_tag}" =~ ^v2610[.]0[.]0-(alpha|beta)[.](0|[1-9][0-9]*)$ ]]; then
-            echo "::error::v2610 当前只允许 v2610.0.0-alpha.N 或 v2610.0.0-beta.N。"
+          if ! [[ "${release_tag}" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(beta|rc)[.](0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::版本必须使用 vYYMM.M.N、vYYMM.0.0-beta.N 或 vYYMM.0.0-rc.N。alpha 已停用。"
             exit 1
           fi
 
           package_version="${release_tag#v}"
           is_prerelease=false
-          if [[ "${package_version}" == *-alpha.* ]] || [[ "${package_version}" == *-beta.* ]]; then
+          if [[ "${package_version}" == *-beta.* ]] || [[ "${package_version}" == *-rc.* ]]; then
             is_prerelease=true
           fi
           if [ "${is_prerelease}" != "${EVENT_PRERELEASE}" ]; then
-            echo "::error::alpha/beta 必须创建 GitHub Pre-release，正式版必须创建普通 GitHub Release。"
+            echo "::error::beta/rc 必须创建 GitHub Pre-release，正式版必须创建普通 GitHub Release。"
             exit 1
           fi
 
           source_ref="${release_tag}"
+          IFS=. read -r major minor patch <<< "${package_version%%-*}"
+
+          # 当前交付线判定：npm latest 必须恒等于当前 LTS。
+          # 只有本次 major 不小于所有已发布正式版的 major 时才算当前线，否则是旧交付线的
+          # fix，必须走 maintenance。不要改回按分支名或发布时间判定——按发布时间判定会让
+          # 「新 LTS 转正后旧线再发一个 fix」把 latest 拉回旧线，交付同事默认 npm i 装到
+          # 错误的交付线上，而且全程不报错。
+          # 本次 Release 此时已存在，会出现在列表里，所以用「不小于」而不是「大于」。
+          max_released_major=0
+          while read -r released_tag; do
+            [ -n "${released_tag}" ] || continue
+            candidate="${released_tag#v}"
+            candidate="${candidate%%.*}"
+            [[ "${candidate}" =~ ^[0-9]+$ ]] || continue
+            if (( candidate > max_released_major )); then
+              max_released_major="${candidate}"
+            fi
+          # 必须让 gh 先排除预发布和草稿再套 limit：一条线就可能打几十个 beta/rc，
+          # 先取 300 条再本地过滤会把当前 LTS 挤出窗口，max_released_major 算成旧 major，
+          # 于是旧线的 fix 被判成当前线并抢走 latest——正是这段逻辑要消除的静默错误。
+          done < <(gh release list --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts --exclude-pre-releases --limit 300 \
+            --json tagName --jq '.[].tagName')
+
           is_maintenance=false
-          if [[ "${EVENT_TARGET}" =~ ^release/[0-9]+[.][0-9]+$ ]]; then
+          if (( major < max_released_major )); then
             is_maintenance=true
           fi
+          echo "本次 major=${major}，已发布正式版最大 major=${max_released_major}，maintenance=${is_maintenance}"
 
           # 断点判断只看 major.minor.patch，预发布后缀不参与比较。
-          # 维护线不受此限制：release/X.Y 上的正式 hotfix 递增 patch，版本号必然低于
-          # 断点，套用断点会让 v1.1.1 之前的版本线彻底失去发布通道。
-          IFS=. read -r major minor patch <<< "${package_version%%-*}"
+          # 旧交付线不受此限制：它们的正式 fix 递增 patch，版本号必然低于断点，
+          # 套用断点会让 v1.1.1 之前的版本线彻底失去发布通道。
           if [ "${is_maintenance}" != "true" ] && \
              (( major < 1 || (major == 1 && minor < 1) || (major == 1 && minor == 1 && patch < 1) )); then
             echo "::error::Releases containing the breaking SDK change must use v1.1.1 or newer."
@@ -94,12 +110,14 @@ jobs:
           fi
 
           npm_dist_tag=latest
-          if [[ "${package_version}" == *-alpha.* ]]; then
-            npm_dist_tag=alpha
-          elif [[ "${package_version}" == *-beta.* ]]; then
+          if [[ "${package_version}" == *-beta.* ]]; then
+            # 研发自测构建，只给内部用。
             npm_dist_tag=beta
+          elif [[ "${package_version}" == *-rc.* ]]; then
+            # 两周一发的公网短期版，第三方接入方跟这个 tag，不占 latest。
+            npm_dist_tag=next
           elif [ "${is_maintenance}" = "true" ]; then
-            # 旧维护线正式包必须按精确版本安装，不能把 latest 从新主线指回旧版本。
+            # 旧交付线正式包必须按精确版本安装，不能把 latest 从当前 LTS 指回旧版本。
             npm_dist_tag=maintenance
           fi
           echo "Release ${release_tag} -> npm dist-tag ${npm_dist_tag}"

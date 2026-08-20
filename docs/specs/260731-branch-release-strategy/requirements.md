@@ -1,5 +1,7 @@
 # 需求文档
 
+> **已被取代。** 本文档记录 2026-07-31 当时的 SemVer + `release/X.Y` 方案，现行的三条线（beta / rc / LTS）规则见 `.claude/skills/release/SKILL.md`。
+
 ## 简介
 
 统一 Blade Agent 的分支、版本和发版规则，使研发人员与智能体在处理 alpha、beta、正式版和旧版本 hotfix 时得到一致结果。规则以项目文档和 release Skill 为主要约束，CI 提供与规则对应的构建入口，不引入额外的发布状态机或版本账本。
