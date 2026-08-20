@@ -18,7 +18,7 @@ from .docker_runtime import (
     current_container_id,
     load_current_container_mounts,
     resolve_host_bind_path,
-    resolve_mount_source,
+    resolve_host_path,
     safe_resolve_dir,
 )
 
@@ -94,16 +94,14 @@ def expected_persistent_mount_sources(
 
     try:
         workspace_resolved = safe_resolve_dir(provider._root, "workspace")
-        host_remapped = provider._remap_to_host(workspace_resolved)
-        if host_remapped is not None:
-            workspace_str = str(host_remapped)
-        else:
-            workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
-            if running_in_container and workspace_source is None:
-                raise create_error_cls(
-                    f"workspace 路径未出现在当前容器挂载中，拒绝继续复用持久 sandbox: {workspace_resolved}"
-                )
-            workspace_str = str(workspace_source or workspace_resolved)
+        workspace_str = str(
+            resolve_host_path(
+                workspace_resolved,
+                current_mounts,
+                running_in_container=running_in_container,
+                label="workspace",
+            )
+        )
     except ValueError as exc:
         raise create_error_cls(str(exc)) from exc
 
@@ -149,17 +147,14 @@ def expected_persistent_mount_sources(
     if provider._skills_root is not None:
         try:
             skills_resolved = safe_resolve_dir(provider._skills_root, "skills_root")
-            skills_host = provider._remap_to_host(skills_resolved)
-            if skills_host is not None:
-                skills_str = str(skills_host)
-            else:
-                skills_source = resolve_mount_source(skills_resolved, current_mounts)
-                if running_in_container and skills_source is None:
-                    raise create_error_cls(
-                        "skills_root 路径未出现在当前容器挂载中，拒绝继续复用持久 sandbox: "
-                        f"{skills_resolved}"
-                    )
-                skills_str = str(skills_source or skills_resolved)
+            skills_str = str(
+                resolve_host_path(
+                    skills_resolved,
+                    current_mounts,
+                    running_in_container=running_in_container,
+                    label="skills_root",
+                )
+            )
         except ValueError as exc:
             raise create_error_cls(str(exc)) from exc
         expected[SKILLS_MOUNT_PATH] = skills_str

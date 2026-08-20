@@ -27,7 +27,7 @@ from ._background_ids import background_dir
 from ..container_paths import WORKSPACE_PARENT_PATH
 from ..execution import bg_state as bg
 from ..execution.bg_state import Probe
-from .docker_runtime import CurrentContainerMount, remap_to_host_from_env, resolve_mount_source
+from .docker_runtime import CurrentContainerMount, resolve_host_path
 from .docker_utils import merge_package_registry_env
 
 if TYPE_CHECKING:
@@ -103,9 +103,6 @@ class DockerBackgroundMixin:
     _session_root: Path
     _user_home_host_path: Path | None
     CONTAINER_SESSION_DIR: str
-
-    def _remap_to_host(self, container_path: Path) -> Path | None:
-        return remap_to_host_from_env(container_path)
 
     _bg_logs_root: Path
     _containers: dict[str, docker.models.containers.Container]
@@ -240,16 +237,15 @@ class DockerBackgroundMixin:
         except FileNotFoundError as exc:
             _raise_create_error(f"{label} 路径不存在: {path}", exc)
 
-        host_remapped = self._remap_to_host(resolved)
-        if host_remapped is not None:
-            return host_remapped
-
-        source = resolve_mount_source(resolved, current_mounts)
-        if running_in_container and source is None:
-            _raise_create_error(
-                f"{label} 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {resolved}"
+        try:
+            return resolve_host_path(
+                resolved,
+                current_mounts,
+                running_in_container=running_in_container,
+                label=label,
             )
-        return source or resolved
+        except ValueError as exc:
+            _raise_create_error(str(exc), exc)
 
     def _supervisor_mount_source(
         self,

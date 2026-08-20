@@ -845,8 +845,12 @@ class DockerSandboxProvider(
             ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
         ]
         blade_source = self._resolve_blade_cli_binary()
-        if blade_source is not None:
-            files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
+        if blade_source is None:
+            raise SandboxCreateError(
+                "blade CLI 二进制不存在：请先执行 "
+                "make -C builtin/clis/blade-cli build-all 构建 dist/blade"
+            )
+        files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
 
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:

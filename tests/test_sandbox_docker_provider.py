@@ -26,7 +26,11 @@ from blade_agent.host.sandbox._docker_persistent import (
 from blade_agent.host.sandbox._docker_persistent import (
     read_persistent_container_version,
 )
-from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
+from blade_agent.host.sandbox.docker import (
+    DockerSandboxProvider,
+    SandboxConfig,
+    SandboxCreateError,
+)
 from blade_agent.host.sandbox.docker_bg import (
     BACKGROUND_MOUNT_PATH,
     SUPERVISOR_CONTAINER_PATH,
@@ -36,6 +40,36 @@ from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
 
 def _container_workspace(session_id: str) -> str:
     return f"/root/智能助手工作空间/{session_id}"
+
+
+def test_resolve_host_bind_path_prefers_actual_mount_over_host_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    container_root = tmp_path / "container-app"
+    workspace = container_root / "workspace"
+    workspace.mkdir(parents=True)
+    mounted_workspace = tmp_path / "mounted-workspace"
+    mounted_workspace.mkdir()
+    monkeypatch.chdir(container_root)
+    monkeypatch.setenv("BLADE_AGENT_HOST_DIR", "/host/source-checkout")
+    monkeypatch.setattr(docker_runtime_module, "current_container_id", lambda: "cid")
+    monkeypatch.setattr(
+        docker_runtime_module,
+        "load_current_container_mounts",
+        lambda _client: (
+            CurrentContainerMount(
+                destination=workspace,
+                source=mounted_workspace,
+                type="bind",
+            ),
+        ),
+    )
+
+    resolved = docker_runtime_module.resolve_host_bind_path(
+        workspace, object(), "workspace"
+    )
+
+    assert resolved == mounted_workspace
 
 
 class _FakeImage:
@@ -1334,7 +1368,7 @@ async def test_create_container_installs_sandbox_cli_assets(
 
 
 @pytest.mark.asyncio
-async def test_builtin_cli_is_installed_without_blade_binary(tmp_path: Path) -> None:
+async def test_builtin_cli_missing_fails_sandbox_creation(tmp_path: Path) -> None:
     user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
     user_workspace.mkdir(parents=True)
     provider = DockerSandboxProvider(
@@ -1346,17 +1380,10 @@ async def test_builtin_cli_is_installed_without_blade_binary(tmp_path: Path) -> 
     provider._resolve_blade_cli_binary = lambda: None  # type: ignore[method-assign]
     container = _FakeContainer()
 
-    await provider._install_sandbox_cli_assets(container)
+    with pytest.raises(SandboxCreateError, match="blade CLI 二进制不存在"):
+        await provider._install_sandbox_cli_assets(container)
 
-    path, archive_bytes = container.put_archive_calls[0]
-    assert path == "/usr/local"
-    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r") as archive:
-        members = {member.name: member for member in archive.getmembers()}
-        script = archive.extractfile("bin/langchain2cli")
-        assert script is not None
-        assert script.read().startswith(b"#!/usr/bin/env python3")
-    assert "bin/blade" not in members
-    assert members["bin/langchain2cli"].mode == 0o555
+    assert container.put_archive_calls == []
 
 
 @pytest.mark.asyncio
@@ -1379,6 +1406,7 @@ async def test_create_container_mounts_workspace_staged_builtin_skills(
     )
     fake_client = _FakeClient()
     provider._docker_client = fake_client
+    monkeypatch.setenv("BLADE_AGENT_HOST_DIR", str(tmp_path / "source-checkout"))
     mounts = (
         CurrentContainerMount(
             destination=container_workspace,
@@ -1683,7 +1711,11 @@ async def test_ensure_persistent_container_recreates_running_mismatched_containe
         is_persistent=True,
         user_id="user-1",
     )
-    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: None)
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
+    monkeypatch.setattr(
+        provider, "_resolve_blade_cli_binary", lambda: blade_binary
+    )
     fake_client = _FakeClient()
     running_container = _FakeContainer()
     running_container.status = "running"

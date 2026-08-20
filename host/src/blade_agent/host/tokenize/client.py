@@ -188,13 +188,18 @@ class TokenizerClient:
         return module
 
     def _ensure_tokenizer_json(self, model_data_dir: Path) -> Path:
-        tokenizer_path = model_data_dir / "tokenizer.json"
+        bundled_path = model_data_dir / "tokenizer.json"
         expected_sha256 = self._EXPECTED_TOKENIZER_SHA256.get(self.model_dir)
+        if bundled_path.exists():
+            self._validate_tokenizer_file(bundled_path, expected_sha256)
+            return bundled_path
+
+        tokenizer_path = self._tokenizer_cache_root() / self.model_dir / "tokenizer.json"
         if tokenizer_path.exists():
             self._validate_tokenizer_file(tokenizer_path, expected_sha256)
             return tokenizer_path
 
-        model_data_dir.mkdir(parents=True, exist_ok=True)
+        tokenizer_path.parent.mkdir(parents=True, exist_ok=True)
         download_errors: list[str] = []
         for url in self._candidate_tokenizer_urls():
             try:
@@ -204,7 +209,14 @@ class TokenizerClient:
                 download_errors.append(f"{url}: {exc}")
 
         detail = "; ".join(download_errors) if download_errors else "no candidate URL"
-        raise FileNotFoundError(f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}")
+        raise FileNotFoundError(
+            f"tokenizer.json not found in {model_data_dir} or {tokenizer_path.parent}, "
+            f"and auto-download failed: {detail}"
+        )
+
+    @staticmethod
+    def _tokenizer_cache_root() -> Path:
+        return Path.home() / ".cache" / "blade-agent" / "tokenizers"
 
     @staticmethod
     def _validate_tokenizer_file(
