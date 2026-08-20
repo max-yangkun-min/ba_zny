@@ -26,6 +26,8 @@ SYNTHETIC_TOOL_RESULT = (
     "如果这一步仍然必要，请重新调用；否则请继续当前任务。"
 )
 _ROLES_WITH_CONTENT = frozenset({"system", "user", "assistant", "tool", "developer"})
+_IMAGE_PART_INDICES_FIELD = "_image_part_indices"
+_IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,9 +36,16 @@ class Repair:
 
     kind: str
     detail: str
+    source_entry_ids: tuple[str, ...] = ()
+    output_index: int | None = None
 
-    def as_dict(self) -> dict[str, str]:
-        return {"kind": self.kind, "detail": self.detail}
+    def as_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"kind": self.kind, "detail": self.detail}
+        if self.source_entry_ids:
+            result["source_entry_ids"] = list(self.source_entry_ids)
+        if self.output_index is not None:
+            result["output_index"] = self.output_index
+        return result
 
 
 def validate_invariants(
@@ -325,21 +334,46 @@ def _merge_consecutive_users(
 ) -> list[dict[str, Any]]:
     """Some services require strict alternation; merging is always safe."""
     result: list[dict[str, Any]] = []
-    for message in messages:
+    index = 0
+    while index < len(messages):
+        message = messages[index]
         if message.get("content") is None and not message.get("tool_calls"):
             message = {**message, "content": ""}
             repairs.append(Repair("null_content_filled", "content 为 null，补为空串"))
-        if (
-            result
-            and message.get("role") == "user"
-            and result[-1].get("role") == "user"
-        ):
-            merged = _merge_content(result[-1].get("content"), message.get("content"))
-            if merged is not None:
-                result[-1] = {**result[-1], "content": merged}
-                repairs.append(Repair("user_messages_merged", "合并相邻的两条用户消息"))
-                continue
-        result.append(message)
+        if message.get("role") != "user":
+            result.append(message)
+            index += 1
+            continue
+
+        group = [message]
+        index += 1
+        while index < len(messages) and messages[index].get("role") == "user":
+            next_message = messages[index]
+            if next_message.get("content") is None and not next_message.get(
+                "tool_calls"
+            ):
+                next_message = {**next_message, "content": ""}
+                repairs.append(Repair("null_content_filled", "content 为 null，补为空串"))
+            group.append(next_message)
+            index += 1
+
+        merged_message = dict(group[0])
+        for current in group[1:]:
+            merged_message["content"] = _merge_content(
+                merged_message.get("content"), current.get("content")
+            )
+        _refresh_image_part_indices(merged_message)
+        output_index = len(result)
+        result.append(merged_message)
+        if len(group) > 1:
+            repairs.append(
+                Repair(
+                    "user_messages_merged",
+                    f"合并相邻的 {len(group)} 条用户消息",
+                    source_entry_ids=_source_entry_ids(*group),
+                    output_index=output_index,
+                )
+            )
     return result
 
 
@@ -349,6 +383,32 @@ def _merge_content(first: Any, second: Any) -> Any:
     first_parts = first if isinstance(first, list) else [{"type": "text", "text": str(first)}]
     second_parts = second if isinstance(second, list) else [{"type": "text", "text": str(second)}]
     return [*first_parts, *second_parts]
+
+
+def _refresh_image_part_indices(message: dict[str, Any]) -> None:
+    content = message.get("content")
+    if not isinstance(content, list):
+        message.pop(_IMAGE_PART_INDICES_FIELD, None)
+        return
+    indices = [
+        index
+        for index, part in enumerate(content)
+        if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+    ]
+    if indices:
+        message[_IMAGE_PART_INDICES_FIELD] = indices
+    else:
+        message.pop(_IMAGE_PART_INDICES_FIELD, None)
+
+
+def _source_entry_ids(*messages: Any) -> tuple[str, ...]:
+    return tuple(
+        entry_id
+        for message in messages
+        if isinstance(message, dict)
+        and isinstance((entry_id := message.get("_entry_id")), str)
+        and entry_id
+    )
 
 
 def _truncate_to_safe_boundary(

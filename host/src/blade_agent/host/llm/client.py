@@ -62,6 +62,15 @@ __all__ = [
 ]
 
 
+def _internal_decision_trace(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep prompt assembly diagnostics out of the provider request body."""
+    for message in messages:
+        trace = message.get("_decision_trace")
+        if isinstance(trace, dict):
+            return dict(trace)
+    return {}
+
+
 class _DictChatCompletionStream(AsyncStream[dict[str, Any]]):
     """OpenAI SSE stream without per-chunk Pydantic model construction."""
 
@@ -600,6 +609,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         )
         compat = resolution.compat
         repairs: list[Repair] = []
+        request_decision_trace = _internal_decision_trace(messages)
         prepared_messages = prepare_messages_for_request(messages, compat, repairs)
         kwargs, request_options = _build_request_kwargs(
             profile,
@@ -612,6 +622,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
 
         capture_decision_trace(
             {
+                **request_decision_trace,
                 **resolution.as_trace(),
                 "reasoning_level": profile.reasoning_level or "",
                 "enable_thinking": profile.enable_thinking,

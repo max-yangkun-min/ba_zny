@@ -23,6 +23,7 @@ from blade_agent.host.llm.client import (
 from blade_agent.host.llm.messages import (
     prepare_messages_for_request as _prepare_messages_for_request,
 )
+from blade_agent.host.llm.repair import repair_messages
 from blade_agent.host.llm.compat import (
     OpenAICompat,
     ThinkingRequestFormat,
@@ -676,6 +677,60 @@ def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.M
     prepared = client.prepare_history(messages)
 
     assert prepared == messages
+
+
+def test_prepare_history_normalizes_adjacent_users_and_strips_internal_fields() -> None:
+    client = OpenAICompatLLMClient(LLMProfile(model="mock"))
+    internal = {
+        "_entry_id": "entry-1",
+        "_context": {"kind": "runtime"},
+        "_decision_trace": {"assembly": "trace"},
+        "source": {"kind": "context"},
+        "display": {"title": "内部展示"},
+        "revision": "revision-1",
+    }
+
+    prepared = client.prepare_history(
+        [
+            {"role": "user", "content": "context", **internal},
+            {"role": "user", "content": "request", "_entry_id": "entry-2"},
+        ]
+    )
+
+    assert prepared == [{"role": "user", "content": "context\n\nrequest"}]
+
+
+def test_repair_messages_recomputes_image_indices_after_user_merge() -> None:
+    messages = [
+        {
+            "role": "user",
+            "_entry_id": "ctx-1",
+            "content": [
+                {"type": "text", "text": "context"},
+                {"type": "image_url", "image_url": {"url": "https://example.test/a"}},
+            ],
+            "_image_part_indices": [1],
+        },
+        {
+            "role": "user",
+            "_entry_id": "user-1",
+            "content": [
+                {"type": "text", "text": "request"},
+                {"type": "image_url", "image_url": {"url": "https://example.test/b"}},
+            ],
+            "_image_part_indices": [1],
+        },
+    ]
+
+    repaired, repairs = repair_messages(messages)
+
+    assert repaired[0]["_image_part_indices"] == [1, 3]
+    assert repairs[0].as_dict() == {
+        "kind": "user_messages_merged",
+        "detail": "合并相邻的 2 条用户消息",
+        "source_entry_ids": ["ctx-1", "user-1"],
+        "output_index": 0,
+    }
 
 
 def test_fresh_runtime_override_beats_resolved_profile_vision(
@@ -1473,6 +1528,21 @@ async def test_complete_retries_when_stream_ends_without_finish_reason(
     create_calls: list[dict[str, Any]] = []
     client_headers: list[dict[str, Any]] = []
     observed_deltas: list[Any] = []
+    decision_traces: list[dict[str, Any]] = []
+    prepare_calls = 0
+
+    original_prepare = llm_client.prepare_messages_for_request
+
+    def record_prepare(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal prepare_calls
+        prepare_calls += 1
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(llm_client, "prepare_messages_for_request", record_prepare)
+    monkeypatch.setattr(
+        "blade_agent.host.llm.payload_log.capture_decision_trace",
+        decision_traces.append,
+    )
 
     async def fake_sleep(_delay: float) -> None:
         return None
@@ -1528,11 +1598,26 @@ async def test_complete_retries_when_stream_ends_without_finish_reason(
     )
 
     result = await client.complete(
-        [{"role": "user", "content": "hi"}],
+        [
+            {
+                "role": "user",
+                "content": "context",
+                "_entry_id": "entry-1",
+                "_context": {"kind": "runtime"},
+                "_decision_trace": {"assembly": "trace-1"},
+            },
+            {"role": "user", "content": "hi", "_entry_id": "entry-2"},
+        ],
         on_delta=observed_deltas.append,
     )
 
+    assert prepare_calls == 1
     assert len(create_calls) == 2
+    assert create_calls[0]["messages"] == create_calls[1]["messages"]
+    assert create_calls[0]["messages"] == [
+        {"role": "user", "content": "context\n\nhi"}
+    ]
+    assert decision_traces[0]["assembly"] == "trace-1"
     assert observed_deltas[1] == {"_stream_reset": True}
     assert result["content"] == "已恢复"
     assert "tool_calls" not in result

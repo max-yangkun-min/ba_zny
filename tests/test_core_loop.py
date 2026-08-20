@@ -183,6 +183,8 @@ async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues(
     )
 
     assert result.output == "已修正"
+    assert len(llm.complete_calls) == 2
+    assert llm.prepare_calls == []
     assert tool_caller.calls == []
     replay_messages = llm.complete_calls[1]
     assistant = next(
@@ -447,7 +449,7 @@ async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and
         on_entry=sanitize_tool_entry,
     )
 
-    second_turn_history = llm.prepare_calls[1]
+    second_turn_history = llm.complete_calls[1]
     tool_message = next(
         message for message in second_turn_history if message.get("role") == "tool"
     )
@@ -1138,7 +1140,7 @@ async def test_agent_loop_applies_llm_request_hook_after_tool_result() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None:
+async def test_agent_loop_runs_llm_request_hook_before_complete() -> None:
     recorder = _EventRecorder()
     llm = _PrepareLimitLLM([{"role": "assistant", "content": "已完成"}])
 
@@ -1166,7 +1168,7 @@ async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None
     )
 
     assert result.output == "已完成"
-    assert llm.prepare_calls[0][-1]["content"] == "整理后的上下文"
+    assert llm.prepare_calls == []
     assert llm.complete_calls[0][-1]["content"] == "整理后的上下文"
 
 
@@ -1260,14 +1262,13 @@ async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_r
     assert [entry["role"] for entry in entries] == ["user", "assistant"]
     assert entries[0]["content"].startswith("<system-reminder>")
     request_messages = llm.complete_calls[0]
-    assert [message["role"] for message in request_messages] == ["system", "user"]
-    assert request_messages[-1]["content"] == (
-        "你的源是什么？\n\n"
-        "<system-reminder>\n"
-        "以下后台任务已完成：\n"
-        "- bg-1: 安装前端依赖 (succeeded)\n"
-        "</system-reminder>"
-    )
+    assert [message["role"] for message in request_messages] == [
+        "system",
+        "user",
+        "user",
+    ]
+    assert request_messages[-2]["content"] == "你的源是什么？"
+    assert request_messages[-1]["content"].startswith("<system-reminder>")
 
 
 @pytest.mark.asyncio

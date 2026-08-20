@@ -21,6 +21,17 @@ logger = logging.getLogger(__name__)
 
 
 _REASONING_DETAIL_FRAGMENT_FIELDS = {"text", "summary", "data", "signature"}
+_WIRE_INTERNAL_FIELDS = frozenset(
+    {
+        "_entry_id",
+        "_context",
+        "_decision_trace",
+        _IMAGE_PART_INDICES_FIELD,
+        "source",
+        "display",
+        "revision",
+    }
+)
 
 
 def merge_reasoning_detail_fragments(
@@ -74,10 +85,6 @@ def prepare_messages_for_request(
     repairs: list[Repair] | None = None,
 ) -> list[dict[str, Any]]:
     prepared = [dict(message) for message in messages]
-    if not compat.supports_image_input:
-        prepared = strip_images(prepared)
-    else:
-        prepared = compress_message_images(prepared)
 
     result: list[dict[str, Any]] = []
     pending_tool_images: list[dict[str, Any]] = []
@@ -157,7 +164,6 @@ def prepare_messages_for_request(
         converted.pop("_skill_origin", None)
         converted.pop("_error", None)
         converted.pop("_interrupted", None)
-        converted.pop(_IMAGE_PART_INDICES_FIELD, None)
         if converted.get("content") is None:
             converted["content"] = ""
         if converted.get("role") == "tool":
@@ -200,4 +206,15 @@ def prepare_messages_for_request(
             "repaired conversation history before sending: %s",
             ", ".join(f"{item.kind}({item.detail})" for item in applied[:5]),
         )
-    return repaired
+    if not compat.supports_image_input:
+        repaired = strip_images(repaired)
+    else:
+        repaired = compress_message_images(repaired)
+    return [
+        {
+            key: value
+            for key, value in message.items()
+            if key not in _WIRE_INTERNAL_FIELDS
+        }
+        for message in repaired
+    ]
