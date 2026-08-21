@@ -126,9 +126,6 @@ def resolve_newest_local_sandbox_image(
     configured_image: str,
 ) -> tuple[str, tuple[int, int, int]] | None:
     configured_version = _parse_semver_tag(_image_tag(configured_image))
-    if configured_version is None:
-        return None
-
     repo = _strip_image_tag(configured_image)
     candidates: list[tuple[tuple[int, int, int], str, str]] = []
     images = client.images.list(name=repo)
@@ -143,7 +140,7 @@ def resolve_newest_local_sandbox_image(
     if not candidates:
         return None
     version, full_ref, _tag = max(candidates, key=lambda item: item[0])
-    if version <= configured_version:
+    if configured_version is not None and version <= configured_version:
         return None
     return full_ref, version
 

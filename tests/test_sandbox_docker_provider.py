@@ -476,10 +476,11 @@ def _linux_elf_header_for_current_arch() -> bytes:
     return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
 
 
-def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
+def test_resolve_newest_local_sandbox_image_scans_semver_for_latest_tag() -> None:
     image = _FakeImage(
         [
             "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+            "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
         ]
     )
     client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
@@ -489,7 +490,10 @@ def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
         "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
     )
 
-    assert result is None
+    assert result == (
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
+        (0, 0, 9),
+    )
 
 
 @pytest.mark.asyncio

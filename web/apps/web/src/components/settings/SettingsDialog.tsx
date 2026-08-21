@@ -135,7 +135,7 @@ export function SettingsDialog({
     setRestartingSandbox(true)
     try {
       await userPreferencesApi.restartSandbox()
-      toast.success("沙盒已重启，用户文件和登录状态已保留")
+      toast.success("沙盒已重启，用户文件已保留；如升级镜像请重新登录浏览器")
       setRestartSandboxConfirmOpen(false)
     } catch (error) {
       toast.error(await getComputerActionErrorMessage(error, "重启沙盒失败"))
@@ -486,8 +486,9 @@ function RestartSandboxConfirmDialog({
         </div>
         <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
           <p>重启会中断正在运行的进程；如果有更新的沙盒镜像，会自动使用新版本。</p>
-          <p>用户文件和登录状态会保留；重启当前镜像时已安装工具也会保留。</p>
+          <p>用户文件和产品登录状态会保留；重启当前镜像时已安装工具也会保留。</p>
           <p>如果切换到更新的镜像，写在旧容器层里的系统级软件需要重新安装。</p>
+          <p>浏览器登录态默认不持久化；切换到更新镜像后需要重新登录。</p>
           <p>确定重启沙盒吗？</p>
         </div>
         <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
