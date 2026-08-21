@@ -1030,7 +1030,7 @@ class PublishService:
             return app
         record_getter = getattr(analytics_store, "get_app_record_by_short_id", None)
         record = record_getter(short_id) if callable(record_getter) else None
-        if not record:
+        if not isinstance(record, dict):
             return None
         service_key = str(record.get("service_key") or "")
         owner_id = str(record.get("owner_id") or "")

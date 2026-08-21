@@ -162,7 +162,8 @@ class AnalyticsStore:
                 app_id = str(row.app_id)
                 # short_id 一旦分配就固化(对外访问地址不能因重新发布而变);老库该列为空
                 # 时补一个,补完同样固化。
-                short_id = str(row.short_id) if row.short_id else self._allocate_short_id(session)
+                row_short_id = getattr(row, "short_id", None)
+                short_id = str(row_short_id) if row_short_id else self._allocate_short_id(session)
                 session.execute(
                     sa.update(AppAnalyticsApp)
                     .where(AppAnalyticsApp.app_id == app_id)

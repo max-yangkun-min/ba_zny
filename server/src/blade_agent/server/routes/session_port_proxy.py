@@ -287,10 +287,7 @@ def _request_headers(request: Request, *, preserve_public_host: bool = False) ->
 
 
 def _set_cookie_values(headers: httpx.Headers) -> list[str]:
-    getter = getattr(headers, "get_list", None)
-    if callable(getter):
-        return list(getter("set-cookie"))
-    return [value for key, value in headers.items() if key.lower() == "set-cookie"]
+    return list(headers.get_list("set-cookie"))
 
 
 def _is_platform_set_cookie(value: str) -> bool:
