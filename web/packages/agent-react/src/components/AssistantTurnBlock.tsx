@@ -156,7 +156,7 @@ function findLastExceptionalEvent(messages: ChatMessage[]) {
 }
 
 // 与 apps/web 的同名函数保持一致：只把当前未回答的问题标成等待输入。
-export function getExecutionSummaryLabel({
+function executionSummaryLabel({
   messages,
   isStreaming,
   durationMs,
@@ -167,7 +167,7 @@ export function getExecutionSummaryLabel({
   isStreaming: boolean
   durationMs: number
   sessionStatus?: string
-  askAnswers?: Record<string, unknown>
+  askAnswers?: Record<string, AskUserAnswerData>
 }) {
   if (isStreaming) {
     return durationMs > 0
@@ -203,7 +203,8 @@ export function getExecutionSummaryLabel({
   return completedLabel
 }
 
-export function getExecutionToolTypeLabel(toolCall: ToolCallInfo) {
+// 与 apps/web 的同名同签名函数保持一致。
+function executionToolTypeLabel(toolCall: ToolCallInfo) {
   switch (formatToolName(toolCall.name)) {
     case "WebSearch":
     case "WebFetch":
@@ -233,8 +234,8 @@ export function getExecutionToolTypeLabel(toolCall: ToolCallInfo) {
   }
 }
 
-// 与内置 Web 保持一致：常规对话只展示业务意图，不暴露工具名和 JSON。
-export function getExecutionToolIntent(toolCall: ToolCallInfo) {
+// 与 apps/web 的同名同签名函数保持一致：只展示业务意图，不暴露工具名和 JSON。
+function executionToolIntent(toolCall: ToolCallInfo) {
   const normalizedName = formatToolName(toolCall.name)
   let args: Record<string, unknown> | null = null
   try {
@@ -264,8 +265,8 @@ export function getExecutionToolIntent(toolCall: ToolCallInfo) {
 
 function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
   const normalizedName = formatToolName(toolCall.name)
-  const typeLabel = getExecutionToolTypeLabel(toolCall)
-  const intent = getExecutionToolIntent(toolCall)
+  const typeLabel = executionToolTypeLabel(toolCall)
+  const intent = executionToolIntent(toolCall)
   const label = intent ? `${typeLabel}：${intent}` : typeLabel
   const failed = toolCall.status === "error" || toolCall.status === "cancelled"
   const iconClass = cn(
@@ -425,7 +426,7 @@ export function AssistantTurnBlock({
             className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
           >
             <span className="min-w-0 truncate">
-              {getExecutionSummaryLabel({
+              {executionSummaryLabel({
                 messages,
                 isStreaming,
                 durationMs: liveExecutionDurationMs,
