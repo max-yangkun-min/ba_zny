@@ -66,6 +66,7 @@ type OpenAiMessage =
 interface AssistantTiming {
   startedAt: number
   durationMs?: number
+  status?: "failed" | "interrupted"
 }
 
 const DEFAULT_HISTORY_TURNS = 12
@@ -129,9 +130,11 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
       historyRef.current = [...historyRef.current, message]
       setHistory(historyRef.current)
     }
+    const latestAssistantTiming = { current: null as AssistantTiming | null }
     const commitAssistant = (message: OpenAiMessage) => {
       const timing: AssistantTiming = { startedAt }
       assistantTimingsRef.current.set(message, timing)
+      latestAssistantTiming.current = timing
       commit(message)
       return timing
     }
@@ -225,6 +228,7 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
           role: "assistant",
           content: partial ? `${partial}（已停止）` : "（已停止）",
         })
+        timing.status = "interrupted"
         finishTiming(timing)
         return false
       }
@@ -232,7 +236,11 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
       // 时把半屏答案抹掉，用户刚读的内容没了，重试时模型也看不到这段上下文
       if (partial && generation === generationRef.current) {
         const timing = commitAssistant({ role: "assistant", content: partial })
+        timing.status = "failed"
         finishTiming(timing)
+      } else if (latestAssistantTiming.current) {
+        latestAssistantTiming.current.status = "failed"
+        finishTiming(latestAssistantTiming.current)
       }
       setError(err instanceof Error && err.message ? err.message : "对话失败，请重试")
       return false
@@ -492,7 +500,7 @@ function toChatMessages(
     messages.push({
       role: "assistant",
       content: msg.content,
-      status: "completed",
+      status: timing?.status ?? "completed",
       ...(timing ? { timestamp: new Date(timing.startedAt).toISOString() } : {}),
       ...(timing?.durationMs === undefined ? {} : { duration_ms: timing.durationMs }),
       ...(msg.tool_calls?.length

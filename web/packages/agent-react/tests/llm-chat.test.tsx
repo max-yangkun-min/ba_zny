@@ -210,6 +210,45 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     }
   })
 
+  it("工具成功但最终模型请求失败时整轮显示失败", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        sse([
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "final-request-failure-call-1",
+                      function: { name: "query_orders", arguments: "{}" },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+          "data: [DONE]\n\n",
+        ]),
+      )
+      .mockRejectedValueOnce(new Error("最终请求断开"))
+
+    render(
+      <LlmChat
+        {...base}
+        tools={[{ type: "function", function: { name: "query_orders" } }]}
+        onToolCall={async () => ({ total: 1 })}
+        fetchImpl={fetchImpl as unknown as typeof fetch}
+      />,
+    )
+    ask("查询订单")
+
+    await waitFor(() => expect(screen.getByText(/最终请求断开/)).toBeTruthy())
+    expect(screen.getByText("执行失败")).toBeTruthy()
+  })
+
   it("工具轮数到顶就停下，不无限循环", async () => {
     const toolRound = () =>
       sse([
