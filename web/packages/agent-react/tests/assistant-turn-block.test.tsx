@@ -62,6 +62,13 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
           arguments: JSON.stringify({ description: "分析订单数据" }),
           status: "done",
         },
+        {
+          id: "sdk-agent-1",
+          name: "Agent",
+          arguments: JSON.stringify({ description: "收集竞品信息" }),
+          result: "已完成竞品收集",
+          status: "done",
+        },
       ],
     },
   ]
@@ -79,6 +86,10 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
     expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
+    const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
+    expect(screen.queryByText("已完成竞品收集")).toBeNull()
+    fireEvent.click(agentResult)
+    expect(screen.getByText("已完成竞品收集")).toBeTruthy()
     expect(screen.queryByText("参数")).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })

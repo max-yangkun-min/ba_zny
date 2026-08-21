@@ -276,6 +276,17 @@ function getPreviewToolCalls(messages: ChatMessage[]) {
   )
 }
 
+function getSuccessfulFileOutputToolCalls(toolCalls: ToolCallInfo[]) {
+  const outputsByPath = new Map<string, ToolCallInfo>()
+  for (const toolCall of toolCalls) {
+    const toolName = formatToolName(toolCall.name)
+    if ((toolName !== "Write" && toolName !== "Edit") || toolCall.status !== "done") continue
+    const filePath = extractToolFilePath(toolCall)
+    if (filePath) outputsByPath.set(filePath, toolCall)
+  }
+  return [...outputsByPath.values()]
+}
+
 type ToolRenderItem =
   | { key: string; kind: "single"; toolCall: ToolCallInfo }
   | { key: string; kind: "read_group"; toolCalls: ToolCallInfo[] }
@@ -513,7 +524,7 @@ function AssistantTurnBlockBase({
     [assistantTurnMessages],
   )
   const fileToolCalls = useMemo(
-    () => turnToolCalls.filter((toolCall) => Boolean(extractToolFilePath(toolCall))),
+    () => getSuccessfulFileOutputToolCalls(turnToolCalls),
     [turnToolCalls],
   )
   const resourceBlocks = useMemo(

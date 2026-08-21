@@ -15,6 +15,7 @@ import {
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
+import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
@@ -480,6 +481,8 @@ export function AssistantTurnBlock({
                       const custom = toolCallRenderer?.(toolCall)
                       return custom !== null && custom !== undefined ? (
                         <div key={toolCall.id}>{custom}</div>
+                      ) : formatToolName(toolCall.name) === "Agent" ? (
+                        <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
                       ) : (
                         <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
                       )

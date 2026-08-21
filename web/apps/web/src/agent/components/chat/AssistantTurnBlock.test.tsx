@@ -507,6 +507,18 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
                 }),
                 status: "done",
               },
+              {
+                id: "preview-input-1",
+                name: "Read",
+                arguments: JSON.stringify({ file_path: "/workspace/输入资料.md" }),
+                status: "done",
+              },
+              {
+                id: "preview-pending-output-1",
+                name: "Write",
+                arguments: JSON.stringify({ file_path: "/workspace/未完成报告.html" }),
+                status: "pending",
+              },
             ],
             blocks: [
               {
@@ -528,6 +540,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('title="打开 销售报告"')
     expect(html).toContain('title="预览 /workspace/销售报告.html"')
+    expect(html).not.toContain("输入资料.md")
+    expect(html).not.toContain("未完成报告.html")
   })
 
   it("展开子智能体时内联结果仍只渲染一次", () => {
