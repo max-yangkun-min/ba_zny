@@ -25,7 +25,7 @@ import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
-import { formatToolName } from "./display-utils"
+import { extractToolFilePath, formatToolName } from "./display-utils"
 
 interface Props {
   messages: ChatMessage[]
@@ -285,6 +285,12 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
   const intent = executionToolIntent(toolCall)
   const label = intent ? `${typeLabel}：${intent}` : typeLabel
   const failed = toolCall.status === "error" || toolCall.status === "cancelled"
+  const filePath =
+    toolCall.status === "done" &&
+    (normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit")
+      ? extractToolFilePath(toolCall)
+      : null
+  const [fileOpen, setFileOpen] = useState(false)
   const iconClass = cn(
     "size-3.5 shrink-0",
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
@@ -314,17 +320,46 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
                     ? <Bot className={iconClass} aria-hidden="true" />
                     : <Wrench className={iconClass} aria-hidden="true" />
 
+  const rowClassName = cn(
+    "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
+    failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
+  )
+
+  if (!filePath) {
+    return (
+      <div data-testid="execution-tool-intent" className={rowClassName} title={label}>
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </div>
+    )
+  }
+
   return (
-    <div
-      data-testid="execution-tool-intent"
-      className={cn(
-        "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
-        failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
-      )}
-      title={label}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{label}</span>
+    <div className="min-w-0">
+      <button
+        type="button"
+        data-testid="execution-tool-intent"
+        className={cn(rowClassName, "w-full text-left")}
+        title={label}
+        aria-expanded={fileOpen}
+        onClick={() => setFileOpen((open) => !open)}
+      >
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronRight
+          size={14}
+          className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")}
+          aria-hidden="true"
+        />
+      </button>
+      {fileOpen ? (
+        <div
+          className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]"
+          title={filePath}
+        >
+          文件：{filePath}
+        </div>
+      ) : null}
     </div>
   )
 }

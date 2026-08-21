@@ -45,6 +45,17 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   GetSessionHistory: "读取会话历史",
 }
 
+const PRIORITY_FILE_KEYS = [
+  "file_path",
+  "output_file",
+  "output_path",
+  "path",
+  "filepath",
+  "target_file",
+  "destination",
+  "filename",
+]
+
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
 function safeParseJson(value: string | null | undefined): unknown {
@@ -54,6 +65,40 @@ function safeParseJson(value: string | null | undefined): unknown {
   } catch {
     return null
   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false): string | null {
+  if (depth > 3) return null
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (allowPlainString || trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+      return trimmed
+    }
+    return null
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findFileLikeValue(item, depth + 1, allowPlainString)
+      if (found) return found
+    }
+    return null
+  }
+  if (isPlainObject(value)) {
+    for (const key of PRIORITY_FILE_KEYS) {
+      const direct = findFileLikeValue(value[key], depth + 1, true)
+      if (direct) return direct
+    }
+    for (const nested of Object.values(value)) {
+      const found = findFileLikeValue(nested, depth + 1, allowPlainString)
+      if (found) return found
+    }
+  }
+  return null
 }
 
 function getStringArgValue(args: Record<string, unknown> | null, key: string): string {
@@ -97,6 +142,22 @@ export function formatToolName(name: string): string {
     .toLowerCase()
 
   return TOOL_NAME_ALIASES[normalized] ?? stripped
+}
+
+// 与 apps/web 的同名函数保持一致：只从文件读写工具提取用户可定位的路径。
+export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
+  const formattedName = formatToolName(toolCall.name)
+  if (
+    formattedName !== "Read" &&
+    formattedName !== "Write" &&
+    formattedName !== "Edit" &&
+    formattedName !== "MultiEdit"
+  ) {
+    return null
+  }
+  const filePath = findFileLikeValue(safeParseJson(toolCall.arguments))
+  if (!filePath || filePath.split("/").pop()?.toLowerCase() === "phase.json") return null
+  return filePath
 }
 
 /**
