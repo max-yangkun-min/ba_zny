@@ -135,7 +135,7 @@ export function SettingsDialog({
     setRestartingSandbox(true)
     try {
       await userPreferencesApi.restartSandbox()
-      toast.success("沙盒已重启，用户文件和已装工具已保留")
+      toast.success("沙盒已重启，用户文件和登录状态已保留")
       setRestartSandboxConfirmOpen(false)
     } catch (error) {
       toast.error(await getComputerActionErrorMessage(error, "重启沙盒失败"))
@@ -486,7 +486,8 @@ function RestartSandboxConfirmDialog({
         </div>
         <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
           <p>重启会中断正在运行的进程；如果有更新的沙盒镜像，会自动使用新版本。</p>
-          <p>用户文件、登录状态和已安装工具都会保留。</p>
+          <p>用户文件和登录状态会保留；重启当前镜像时已安装工具也会保留。</p>
+          <p>如果切换到更新的镜像，写在旧容器层里的系统级软件需要重新安装。</p>
           <p>确定重启沙盒吗？</p>
         </div>
         <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
@@ -710,7 +711,7 @@ function GeneralPanel(props: GeneralPanelProps) {
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">重启沙盒</div>
             <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              中断正在运行的进程；保留个人文件、登录状态和已装工具，有新镜像时自动升级。
+              中断正在运行的进程；保留个人文件和登录状态，当前镜像重启会保留已装工具，有新镜像时自动升级。
             </div>
           </div>
           <button

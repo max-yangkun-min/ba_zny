@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +17,7 @@ _SEMVER_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 _persistent_container_locks: dict[tuple[str, str], asyncio.Lock] = {}
 _persistent_deps_installed: set[tuple[str, str, str, str]] = set()
+logger = logging.getLogger(__name__)
 
 
 def _sanitize_container_name_part(value: str, fallback: str) -> str:
@@ -315,8 +317,13 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
     )
 
 
-async def restart_user_computer(user_id: str, client: Any) -> RestartResult:
-    """Remove only the user's persistent containers, leaving its volume intact."""
+async def restart_user_computer(
+    user_id: str,
+    client: Any,
+    *,
+    recreate: bool = True,
+) -> RestartResult:
+    """Restart the user's persistent container without touching its home volume."""
     containers, error_msg = await _locate_persistent_containers(user_id, client)
     if error_msg is not None:
         return RestartResult(success=False, error_msg=error_msg)
@@ -327,12 +334,19 @@ async def restart_user_computer(user_id: str, client: Any) -> RestartResult:
         name = _container_name(container)
         cid: str = container.id or container.short_id or ""
         try:
-            if getattr(container, "status", None) == "running":
-                await asyncio.to_thread(container.stop)
-            await asyncio.to_thread(container.remove)
-            removed_containers += 1
-            if cid:
-                removed_container_ids.add(cid)
+            if not recreate:
+                if getattr(container, "status", None) == "paused":
+                    await asyncio.to_thread(container.unpause)
+                await asyncio.to_thread(container.restart)
+            else:
+                try:
+                    await asyncio.to_thread(container.stop)
+                except Exception:
+                    logger.debug("停止持久沙盒容器 %s 失败，继续强制移除", name, exc_info=True)
+                await asyncio.to_thread(container.remove, force=True)
+                removed_containers += 1
+                if cid:
+                    removed_container_ids.add(cid)
         except Exception as exc:
             return RestartResult(
                 success=False,

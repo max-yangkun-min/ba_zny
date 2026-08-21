@@ -109,6 +109,7 @@ class EngineComputerMixin:
                 current_version = _parse_version(_image_tag_from_reference(current_image))
                 if current_version is None or newest[1] > current_version:
                     target_image = newest[0]
+            recreate = current_image is None or target_image != current_image
 
             runtime_index = getattr(self, "_session_runtime_index", None)
             for session in self._session_manager.index.list_active_persistent(user_id):
@@ -119,7 +120,11 @@ class EngineComputerMixin:
                 await self._execution_runtime.drop_session_async(session.id)
                 self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
 
-            result = await restart_docker_user_computer(user_id, client)
+            result = await restart_docker_user_computer(
+                user_id,
+                client,
+                recreate=recreate,
+            )
             if not result.success:
                 return result
 

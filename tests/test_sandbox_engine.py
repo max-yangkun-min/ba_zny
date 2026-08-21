@@ -305,7 +305,7 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     result = await engine.restart_user_sandbox("user-1")
 
     assert result == RestartResult(success=True, removed_containers=1)
-    restart.assert_awaited_once_with("user-1", client)
+    restart.assert_awaited_once_with("user-1", client, recreate=True)
     build_provider.assert_called_once()
     assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"
     provider._ensure_container.assert_awaited_once_with("default")

@@ -62,7 +62,32 @@ async def test_restart_user_computer_stops_and_removes_container_without_volume_
     assert result.success is True
     assert result.removed_containers == 1
     container.stop.assert_called_once_with()
-    container.remove.assert_called_once_with()
+    container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_restarts_existing_container_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        restart=Mock(),
+        remove=Mock(),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        lambda _user_id, _client: asyncio.sleep(0, result=([container], None)),
+    )
+
+    result = await restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+
+    assert result.success is True
+    assert result.removed_containers == 0
+    container.restart.assert_called_once_with()
+    container.remove.assert_not_called()
 
 
 def _container_workspace(session_id: str) -> str:
