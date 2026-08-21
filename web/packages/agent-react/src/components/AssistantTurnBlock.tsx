@@ -11,6 +11,8 @@ import { formatToolName } from "./display-utils"
 
 interface Props {
   messages: ChatMessage[]
+  /** 当前助手轮次的稳定标识；用于隔离每轮的展开记忆。 */
+  turnKey?: string
   isStreaming?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -130,21 +132,38 @@ export function getExecutionDurationMs({
   return Math.max(knownDuration, now - startedAt)
 }
 
+// 与 apps/web 的同名函数保持一致：只把当前未回答的问题标成等待输入。
 function executionSummaryLabel({
   messages,
   isStreaming,
   durationMs,
+  sessionStatus,
+  askAnswers,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
   durationMs: number
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
 }) {
   if (isStreaming) {
     return durationMs > 0
       ? `执行中 · 已用时 ${formatExecutionDuration(durationMs)}`
       : "执行中"
   }
-  if (messages.some((message) => message.status === "paused")) return "等待输入"
+  if (
+    sessionStatus === "waiting_for_input" &&
+    messages.some((message) =>
+      (message.tool_calls ?? []).some(
+        (toolCall) =>
+          formatToolName(toolCall.name) === "AskUserQuestion" &&
+          toolCall.status === "awaiting_answer" &&
+          !askAnswers?.[toolCall.id],
+      ),
+    )
+  ) {
+    return "等待输入"
+  }
   if (
     messages.some(
       (message) =>
@@ -171,6 +190,7 @@ function executionSummaryLabel({
 /** 一轮助手回复：执行过程默认折叠，最终正文始终显示在摘要下方。 */
 export function AssistantTurnBlock({
   messages,
+  turnKey,
   isStreaming = false,
   askAnswers,
   onAnswer,
@@ -191,7 +211,12 @@ export function AssistantTurnBlock({
       (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
     ),
   )
-  const displayModeMemoryKey = `${sessionId ?? "session"}:${messages[0]?.entry_id ?? "turn"}`
+  const questionToolCalls = messages.flatMap((message) =>
+    (message.tool_calls ?? []).filter(
+      (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
+    ),
+  )
+  const displayModeMemoryKey = `${sessionId ?? "session"}:${turnKey ?? messages[0]?.entry_id ?? "turn"}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     () =>
       turnDisplayModeMemory.get(displayModeMemoryKey) ??
@@ -274,7 +299,13 @@ export function AssistantTurnBlock({
           <Bot size={17} />
         </span>
         <span className="min-w-0 flex-1 font-medium text-[hsl(var(--foreground))]">
-          {executionSummaryLabel({ messages, isStreaming, durationMs: liveExecutionDurationMs })}
+          {executionSummaryLabel({
+            messages,
+            isStreaming,
+            durationMs: liveExecutionDurationMs,
+            sessionStatus,
+            askAnswers,
+          })}
         </span>
         <ChevronRight
           size={16}
@@ -291,7 +322,9 @@ export function AssistantTurnBlock({
             const isLast = index === messages.length - 1
             const streamingThis = isStreaming && isLast
             const text = getMessageText(message)
-            const toolCalls = message.tool_calls ?? []
+            const toolCalls = (message.tool_calls ?? []).filter(
+              (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+            )
             const showReasoning =
               !!message.reasoning && (!isStreaming || index === latestReasoningIndex)
 
@@ -337,6 +370,17 @@ export function AssistantTurnBlock({
           streaming={isStreaming && finalMessage === messages[messages.length - 1]}
         />
       ) : null}
+      {questionToolCalls.map((toolCall) => (
+        <ToolCallBlock
+          key={toolCall.id}
+          toolCall={toolCall}
+          answerData={askAnswers?.[toolCall.id]}
+          onAnswer={onAnswer}
+          answered={sessionStatus !== "waiting_for_input"}
+          sessionStatus={sessionStatus}
+          renderer={toolCallRenderer}
+        />
+      ))}
     </div>
   )
 }

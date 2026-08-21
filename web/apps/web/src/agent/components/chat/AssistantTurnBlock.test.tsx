@@ -243,6 +243,37 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="false"')
   })
 
+  it("已回答的历史提问不再显示等待输入", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-answered-question"
+        sessionId="execution-session-answered-question"
+        messages={[
+          {
+            role: "assistant",
+            content: "已按 PDF 格式继续执行",
+            entry_id: "execution-answered-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "answered-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(html).toContain("执行完成")
+    expect(html).not.toContain("等待输入")
+  })
+
   it("内联结果始终显示在折叠区外", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock

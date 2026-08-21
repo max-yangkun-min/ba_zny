@@ -141,21 +141,38 @@ export function getExecutionDurationMs({
   return Math.max(knownDuration, now - startedAt)
 }
 
+// 与 packages/agent-react 的同名函数保持一致：只把当前未回答的问题标成等待输入。
 function executionSummaryLabel({
   messages,
   isStreaming,
   durationMs,
+  sessionStatus,
+  askAnswers,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
   durationMs: number
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
 }) {
   if (isStreaming) {
     return durationMs > 0
       ? `执行中 · 已用时 ${formatExecutionDuration(durationMs)}`
       : "执行中"
   }
-  if (messages.some((message) => message.status === "paused")) return "等待输入"
+  if (
+    sessionStatus === "waiting_for_input" &&
+    messages.some((message) =>
+      (message.tool_calls ?? []).some(
+        (toolCall) =>
+          formatToolName(toolCall.name) === "AskUserQuestion" &&
+          toolCall.status === "awaiting_answer" &&
+          !askAnswers?.[toolCall.id],
+      ),
+    )
+  ) {
+    return "等待输入"
+  }
   if (
     messages.some(
       (message) =>
@@ -412,6 +429,8 @@ function AssistantTurnBlockBase({
               messages: turnMessages,
               isStreaming,
               durationMs: liveExecutionDurationMs,
+              sessionStatus,
+              askAnswers,
             })}
           </span>
           <ChevronRight

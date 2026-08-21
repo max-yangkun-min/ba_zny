@@ -83,6 +83,69 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
+  it("等待输入时问题卡始终显示在折叠区外", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "需要确认输出格式",
+            entry_id: "sdk-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "sdk-ask-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "awaiting_answer",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-question-session"
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "false",
+    )
+    expect(screen.getByText("等待输入")).toBeTruthy()
+    expect(screen.getByText("请选择格式")).toBeTruthy()
+  })
+
+  it("已回答的历史提问不再显示等待输入", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "已按 PDF 格式继续执行",
+            entry_id: "sdk-answered-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "sdk-answered-question-call-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-answered-question-session"
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").textContent).toContain("执行完成")
+    expect(screen.queryByText("等待输入")).toBeNull()
+  })
+
   it("流式过程中可展开也可真实收起", () => {
     render(
       <AssistantTurnBlock
@@ -146,5 +209,36 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     const summary = screen.getByTestId("assistant-execution-summary")
     expect(summary.textContent).toContain("执行失败")
     expect(summary.getAttribute("aria-expanded")).toBe("true")
+  })
+
+  it("没有会话和消息 id 时也按 turnKey 隔离展开记忆", () => {
+    const anonymousMessages: ChatMessage[] = [
+      {
+        role: "assistant",
+        content: "匿名轮次回复",
+        status: "completed",
+        tool_calls: [
+          {
+            id: "anonymous-tool-1",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          },
+        ],
+      },
+    ]
+    const firstTurn = render(
+      <AssistantTurnBlock messages={anonymousMessages} turnKey="anonymous-turn-1" />,
+    )
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "true",
+    )
+    firstTurn.unmount()
+
+    render(<AssistantTurnBlock messages={anonymousMessages} turnKey="anonymous-turn-2" />)
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "false",
+    )
   })
 })
