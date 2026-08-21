@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
 
@@ -9,6 +10,8 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv
+from blade_agent.host.instructions.reader import LocalInstructionFileSystem
+from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 
@@ -30,7 +33,8 @@ def _build(
         ToolSpec(name=name, display_name=name, description="", parameters={})
         for name in web_tools
     ]
-    return builder.build_prompt(
+    fs = LocalInstructionFileSystem()
+    result = builder.build_prompt(
         mode=_MODE,
         tools=tools,
         base_prompt="base prompt",
@@ -38,7 +42,24 @@ def _build(
         cwd="/root/智能助手工作空间/test-session",
         user_workspace=user_workspace,
         sandbox_agents_md=sandbox_agents_md,
-    ).system_prompt
+        instruction_config=InstructionDiscoveryConfig(
+            host_file_system=fs,
+            workspace_file_system=fs,
+            home_root=Path.home(),
+            workspace_root=user_workspace,
+            workspace_cwd=user_workspace,
+            home_visible_root=str(Path.home()),
+            workspace_visible_root=str(user_workspace or "/workspace"),
+        ),
+    )
+    assert result.assemble_context is not None
+    assembly = asyncio.run(builder.assemble(result.assemble_context))
+    return "\n\n".join(
+        item.result.value.content
+        for item in assembly.contexts
+        if hasattr(item.result, "value")
+        and isinstance(item.result.value.content, str)
+    )
 
 
 # ---------- runtime-context ----------
@@ -103,7 +124,7 @@ def test_agents_md_absent_emits_no_tag(tmp_path: Path, monkeypatch: pytest.Monke
     workspace = tmp_path / "ws"
     workspace.mkdir()
     prompt = _build(user_workspace=workspace)
-    assert "<agents-md" not in prompt
+    assert "<agent_instructions>" not in prompt
 
 
 def test_agents_md_home_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,12 +137,12 @@ def test_agents_md_home_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     workspace.mkdir()
 
     prompt = _build(user_workspace=workspace)
-    assert '<agents-md source="home">' in prompt
+    assert '<instruction_file scope="home"' in prompt
     assert "HOME_AGENTS_BODY" in prompt
-    assert '<agents-md source="workspace">' not in prompt
+    assert '<instruction_file scope="workspace"' not in prompt
 
 
-def test_agents_md_sandbox_skips_home_fallback(
+def test_agents_md_sandbox_and_home_both_apply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
@@ -130,10 +151,10 @@ def test_agents_md_sandbox_skips_home_fallback(
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(sandbox_agents_md="SANDBOX_AGENTS_BODY")
-    assert '<agents-md source="sandbox">' in prompt
-    assert "SANDBOX_AGENTS_BODY" in prompt
-    assert "HOME_AGENTS_BODY" not in prompt
-    assert '<agents-md source="home">' not in prompt
+    assert '<instruction_file scope="home"' in prompt
+    # Discovery wins over the inline sandbox fallback when HOME is available.
+    assert "HOME_AGENTS_BODY" in prompt
+    assert "SANDBOX_AGENTS_BODY" not in prompt
 
 
 def test_agents_md_none_falls_back_to_home(
@@ -145,7 +166,7 @@ def test_agents_md_none_falls_back_to_home(
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(sandbox_agents_md=None)
-    assert '<agents-md source="home">' in prompt
+    assert '<instruction_file scope="home"' in prompt
     assert "HOME_AGENTS_BODY" in prompt
 
 
@@ -154,14 +175,14 @@ def test_agents_md_workspace_is_appended_with_sandbox(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     workspace = tmp_path / "ws"
-    (workspace / ".agents").mkdir(parents=True)
-    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    workspace.mkdir(parents=True)
+    (workspace / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace, sandbox_agents_md="SANDBOX_BODY")
     sandbox_pos = prompt.find("SANDBOX_BODY")
     ws_pos = prompt.find("WS_BODY")
-    assert '<agents-md source="sandbox">' in prompt
-    assert '<agents-md source="workspace">' in prompt
+    assert '<instruction_file scope="home"' in prompt
+    assert '<instruction_file scope="workspace"' in prompt
     assert 0 <= sandbox_pos < ws_pos
 
 
@@ -172,9 +193,9 @@ def test_agents_md_workspace_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     (workspace / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace)
-    assert '<agents-md source="workspace">' in prompt
+    assert '<instruction_file scope="workspace"' in prompt
     assert "WS_BODY" in prompt
-    assert '<agents-md source="home">' not in prompt
+    assert "scope=\"home\"" not in prompt
 
 
 def test_agents_md_workspace_root_wins_over_legacy(
@@ -204,7 +225,7 @@ def test_agents_md_workspace_falls_back_to_legacy(
     )
 
     prompt = _build(user_workspace=workspace)
-    assert "LEGACY_BODY" in prompt
+    assert "LEGACY_BODY" not in prompt
 
 
 def test_agents_md_both_present_home_first(
@@ -216,8 +237,8 @@ def test_agents_md_both_present_home_first(
     monkeypatch.setenv("HOME", str(home))
 
     workspace = tmp_path / "ws"
-    (workspace / ".agents").mkdir(parents=True)
-    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    workspace.mkdir(parents=True)
+    (workspace / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace)
     home_pos = prompt.find("HOME_BODY")
@@ -234,7 +255,7 @@ def test_agents_md_empty_file_is_skipped(
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(user_workspace=None)
-    assert "<agents-md" not in prompt
+    assert "<agent_instructions>" not in prompt
 
 
 def test_agents_md_invalid_utf8_does_not_raise(
@@ -247,8 +268,7 @@ def test_agents_md_invalid_utf8_does_not_raise(
 
     with caplog.at_level("WARNING"):
         prompt = _build(user_workspace=None)
-    assert "<agents-md" not in prompt
-    assert any("AGENTS.md" in record.message for record in caplog.records)
+    assert "not utf-8" in prompt
 
 
 # ---------- position relative to other segments ----------

@@ -1,6 +1,7 @@
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
@@ -262,6 +263,19 @@ export function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "exe
 }
 
 function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (turn.kind === "context") {
+    const context = contextProjectionData(turn)
+    if (!context) return null
+    return {
+      role: "assistant",
+      content: "",
+      kind: "context",
+      context,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+    }
+  }
   if (turn.kind === "compaction" && turn.compaction_id) {
     return {
       role: "assistant",
@@ -489,7 +503,10 @@ export function reconcileOptimisticUserTurns(
 ): TurnProjection[] {
   const currentById = new Map(currentTurns.map((turn) => [turn.turn_id, turn]))
   const optimisticUserTurn = currentTurns.find(
-    (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
+    (turn) =>
+      turn.role === "user" &&
+      (turn.kind ?? "message") === "message" &&
+      turn.turn_id.startsWith("local-user-"),
   )
   let optimisticUserMatched = false
   return incomingTurns.map((turn) => {
@@ -504,6 +521,7 @@ export function reconcileOptimisticUserTurns(
       !optimisticUserMatched &&
       optimisticUserTurn &&
       turn.role === "user" &&
+      (turn.kind ?? "message") === "message" &&
       !turn.turn_id.startsWith("local-user-")
     ) {
       optimisticUserMatched = true

@@ -24,10 +24,12 @@ TurnRole = Literal["user", "assistant", "system"]
 TurnStatus = Literal["streaming", "completed", "paused", "failed", "interrupted"]
 CompactionTrigger = Literal["auto", "manual", "forced_retry"]
 ToolCallStatus = Literal["pending", "done", "error", "cancelled", "awaiting_answer"]
+ContextAction = Literal["published", "retained", "removed"]
 
 
 class TurnKind(StrEnum):
     MESSAGE = "message"
+    CONTEXT = "context"
     COMPACTION = "compaction"
 
 
@@ -79,6 +81,15 @@ class TurnProjection(BaseModel):
     context_window: int = 0
     memory_refs: list[MemoryRef] | None = None
     parent_fork_tool_call_id: str | None = None
+    context_kind: str | None = None
+    context_key: str | None = None
+    context_name: str | None = None
+    context_order: int | None = None
+    context_action: ContextAction | None = None
+    context_revision: str | None = None
+    display_title: str | None = None
+    display_summary: str | None = None
+    sources: list[Any] | None = None
     compaction_id: str | None = None
     summary_preview: str | None = None
     summary_full: str | None = None

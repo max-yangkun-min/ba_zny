@@ -52,7 +52,7 @@ def _append_compaction(
 
 def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
-    store.append(
+    entry_id = store.append(
         {
             "kind": "message",
             "message": {
@@ -69,13 +69,14 @@ def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: P
         {
             "role": "user",
             "content": "<system-reminder>use tool</system-reminder>\n\nhello",
+            "_entry_id": entry_id,
         }
     ]
 
 
 def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
-    store.append(
+    entry_id = store.append(
         {
             "kind": "message",
             "message": {
@@ -93,6 +94,7 @@ def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> Non
         {
             "role": "user",
             "content": "[浏览器助手运行协议]\n\n帮我填写当前网页",
+            "_entry_id": entry_id,
         }
     ]
 

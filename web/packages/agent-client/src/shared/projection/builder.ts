@@ -18,6 +18,7 @@ import {
   upsertToolCall,
 } from "./helpers"
 import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
+import { buildContextTurn } from "./context"
 
 export interface RawEvent {
   type: string
@@ -161,6 +162,8 @@ export class ClientProjectionBuilder {
         return this.onMemoryInject(loopId, payload)
       case "memory:inject:none":
         return null
+      case "context:entry":
+        return this.onContextEntry(payload)
       case "loop:turn":
         return this.onLoopTurn(loopId, payload)
       case "mode:change":
@@ -286,6 +289,14 @@ export class ClientProjectionBuilder {
       })
     }
     return null
+  }
+
+  private onContextEntry(
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    if (!isRecord(payload.entry)) return null
+    const turn = buildContextTurn(payload.entry, this.nextSeq())
+    return turn ? [{ kind: "upsert", turn }] : null
   }
 
   private onLoopTurn(

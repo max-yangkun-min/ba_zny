@@ -1,0 +1,6 @@
+id: default
+name: 私有角色
+version: 0.1.0
+initial_mode: executing
+local_skills: []
+imported_skills: []

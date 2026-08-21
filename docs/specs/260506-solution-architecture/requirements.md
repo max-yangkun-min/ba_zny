@@ -1,5 +1,7 @@
 # 需求文档
 
+> 本文中“AGENTS.md.j2 进入 system prompt”的部分已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代；当前渲染正文进入 `agent-instructions` User Context。Solution 架构的其余历史决策保留不变。
+
 ## 简介
 
 引入"解决方案（Solution）"作为 Blade Agent 的顶层使用单元。一个 Solution 把"自定义系统提示词 + 初始化脚本 + 内置技能 + 前端布局"打成一个独立的"App"包。`ModeSpec`（planning / executing）保留并继续作为 core 内置概念。

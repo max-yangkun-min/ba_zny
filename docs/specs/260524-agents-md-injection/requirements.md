@@ -1,5 +1,7 @@
 # 需求文档 - AGENTS.md 注入与运行时环境感知
 
+> 本 spec 已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代：当前 AGENTS.md 类正文、Skill catalog 和 runtime context 均作为 sourced User Context，不再进入 system prompt。本文仅保留为历史决策记录。
+
 ## 简介
 
 让智能体在每次会话启动时自动感知当前运行环境，无需用户手动告知，也无需智能体先用工具去探测。

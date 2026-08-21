@@ -1,13 +1,28 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
 import socketio
+from fastapi.testclient import TestClient
 
+from blade_agent.core.events import Event
+from blade_agent.host.projections import ProjectionBuilder
+from blade_agent.host.projections._context import emit_context_entry
+from blade_agent.server.app import create_app
+from blade_agent.server.bridge import SocketBridge
 from blade_agent.server import socketio_handlers
 from blade_agent.server import socket_session_route_proxy
+from blade_agent.server.deps import get_engine, get_user_db
+
+from auth_test_utils import get_current_auth_harness
+from tests.projection_fixtures import event
 
 
 @pytest.mark.asyncio
@@ -90,6 +105,102 @@ async def _return_true(*_args: object, **_kwargs: object) -> bool:
     return True
 
 
+def _context_parity_entries() -> list[dict[str, Any]]:
+    """Small input history; the oracle is the TestClient response below."""
+    return [
+        {
+            "id": "context-100",
+            "kind": "context",
+            "loop_name": "root",
+            "parent_id": None,
+            "timestamp": "2026-08-21T08:00:00+00:00",
+            "source": {
+                "kind": "agent-instructions",
+                "form": "instructions",
+                "key": "parity-instructions",
+                "version": 1,
+                "data": {"internal_path": "/workspace/AGENTS.md"},
+            },
+            "message": {"role": "user", "content": "model-only instructions"},
+            "data": {
+                "contribution_name": "agent-instructions",
+                "order": 100,
+                "revision": "sha256:instructions",
+                "action": "published",
+                "reason": "initial",
+                "supersedes_entry_id": None,
+                "display": {
+                    "title": "项目说明",
+                    "summary": "已读取项目说明",
+                    "sources": [{"scope": "workspace", "adopted": True}],
+                },
+            },
+        },
+        {
+            "id": "context-200",
+            "kind": "context",
+            "loop_name": "root",
+            "parent_id": "context-100",
+            "timestamp": "2026-08-21T08:00:01+00:00",
+            "source": {
+                "kind": "skill-catalog",
+                "form": "catalog",
+                "key": "parity-skills",
+                "version": 1,
+            },
+            "message": {"role": "user", "content": "model-only skill catalog"},
+            "data": {
+                "contribution_name": "skill-catalog",
+                "order": 200,
+                "revision": "sha256:skills",
+                "action": "retained",
+                "reason": "",
+                "supersedes_entry_id": None,
+                "display": {
+                    "title": "可用能力",
+                    "summary": "能力保持不变",
+                    "sources": [],
+                },
+            },
+        },
+        {
+            "id": "context-300",
+            "kind": "context",
+            "loop_name": "root",
+            "parent_id": "context-200",
+            "timestamp": "2026-08-21T08:00:02+00:00",
+            "source": {
+                "kind": "runtime-context",
+                "form": "snapshot",
+                "key": "parity-runtime",
+                "version": 1,
+            },
+            "message": {"role": "user", "content": "model-only runtime snapshot"},
+            "data": {
+                "contribution_name": "runtime-context",
+                "order": 300,
+                "revision": "sha256:runtime",
+                "action": "removed",
+                "reason": "removed",
+                "supersedes_entry_id": None,
+                "display": {
+                    "title": "当前工作环境",
+                    "summary": "环境已移除",
+                    "sources": [],
+                },
+            },
+        },
+        {
+            "id": "user-400",
+            "kind": "message",
+            "loop_name": "root",
+            "parent_id": "context-300",
+            "timestamp": "2026-08-21T08:00:03+00:00",
+            "message": {"role": "user", "content": "继续处理"},
+        },
+    ]
+
+
 @pytest.mark.asyncio
 async def test_internal_route_proxy_declares_server_identity(
     monkeypatch: pytest.MonkeyPatch,
@@ -112,7 +223,9 @@ async def test_internal_route_proxy_declares_server_identity(
             return {"auth_token": "token-1"}
 
     fake_client = FakeClient()
-    monkeypatch.setattr(socket_session_route_proxy.socketio, "AsyncClient", lambda **_: fake_client)
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: fake_client
+    )
     proxy = socket_session_route_proxy.SocketSessionRouteProxy()
 
     await proxy._ensure_route(  # noqa: SLF001 - 验证内部代理握手身份
@@ -127,6 +240,250 @@ async def test_internal_route_proxy_declares_server_identity(
         "sdk": "blade-server",
         "sdk_version": "development",
     }
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_routed_context_raw_event_matches_real_rest_history_projection(
+    tmp_path: Path,
+) -> None:
+    """REST, local bridge, and routed bridge share one real server oracle."""
+    if shutil.which("pnpm") is None:
+        pytest.skip("cross-language parity requires pnpm; CI runs it in validate-web")
+
+    handlers: dict[str, Any] = {}
+    subscriptions: list[tuple[str, dict[str, Any], int]] = []
+    forwarded: list[tuple[str, dict[str, Any], str]] = []
+
+    class FakeClient:
+        connected = True
+
+        def on(self, event_name: str, handler: Any) -> None:
+            handlers[event_name] = handler
+
+        async def call(
+            self,
+            event_name: str,
+            payload: dict[str, Any],
+            *,
+            timeout: int,
+        ) -> dict[str, bool]:
+            subscriptions.append((event_name, payload, timeout))
+            return {"ok": True}
+
+    class FakeSio:
+        async def emit(
+            self,
+            event_name: str,
+            payload: dict[str, Any],
+            *,
+            to: str,
+        ) -> None:
+            forwarded.append((event_name, payload, to))
+
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    app = create_app(workspace=workspace, skills_path=skills)
+    engine = get_engine()
+    user_id = "context-parity-user"
+    get_user_db().ensure_casdoor_user(user_id, user_id)
+    session_id = engine.create_session(
+        "context parity",
+        session_id="context-parity-session",
+        user_id=user_id,
+    )
+    history_store = engine.session_manager.history_store(session_id)
+    for entry in _context_parity_entries():
+        history_store.append(entry)
+
+    token = get_current_auth_harness().issue_token(
+        sub=user_id,
+        preferred_username=user_id,
+    )
+    rest_client = TestClient(app)
+    response = rest_client.get(
+        f"/api/sessions/{session_id}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    rest_history = response.json()
+    rest_client.close()
+
+    class BatchSocket:
+        def __init__(self) -> None:
+            self.emitted: list[tuple[str, dict[str, Any], str | None]] = []
+
+        async def emit(
+            self,
+            event_name: str,
+            payload: dict[str, Any],
+            room: str | None = None,
+        ) -> None:
+            self.emitted.append((event_name, payload, room))
+
+    local_socket = BatchSocket()
+    bridge = SocketBridge(local_socket, session_id)
+    for entry in rest_history[:2]:
+        emit_context_entry(
+            bridge,
+            session_id=session_id,
+            entry_id=entry["id"],
+            entry=entry,
+        )
+        if entry["id"] == "context-100":
+            bridge.on_event(
+                Event(
+                    type="workspace:changed",
+                    session_id=session_id,
+                    payload={"loop_name": "root", "workspace_path": "/workspace"},
+                )
+            )
+    bridge._flush_raw_events()  # noqa: SLF001 - force the production batch boundary
+    await asyncio.sleep(0)
+    emit_context_entry(
+        bridge,
+        session_id=session_id,
+        entry_id=rest_history[2]["id"],
+        entry=rest_history[2],
+    )
+    bridge.on_event(
+        Event(
+            type="user:message",
+            session_id=session_id,
+            payload={
+                "loop_name": "root",
+                "entry_id": rest_history[3]["id"],
+                "display_content": rest_history[3]["message"]["content"],
+            },
+        )
+    )
+    bridge._flush_raw_events()  # noqa: SLF001 - force the second production batch
+    await asyncio.sleep(0)
+    local_batches = [
+        payload
+        for event_name, payload, room in local_socket.emitted
+        if event_name == "turn:events" and room == session_id
+    ]
+    artifact_path = tmp_path / "context-parity-artifact.json"
+    artifact_path.write_text(
+        json.dumps(
+            {"rest_history": rest_history, "live_batches": local_batches},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    artifact_history = artifact["rest_history"]
+    artifact_batches = artifact["live_batches"]
+    assert artifact_history == rest_history
+    assert artifact_batches == local_batches
+    client = FakeClient()
+    route = socket_session_route_proxy._RouteClient(  # noqa: SLF001
+        sid="sid-1",
+        session_id=session_id,
+        service_url="http://ba-2:8020",
+        client=client,  # type: ignore[arg-type]
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    proxy._bind_forwarders(FakeSio(), route)  # type: ignore[arg-type]  # noqa: SLF001
+    await proxy._ensure_subscribed_locked(route)  # noqa: SLF001
+    for envelope in artifact_batches:
+        await handlers["turn:events"](envelope)
+
+    assert subscriptions == [
+        (
+            "session:subscribe",
+            {"session_id": session_id, "event_format": "raw"},
+            30,
+        )
+    ]
+    assert forwarded == [
+        ("turn:events", artifact_batches[0], "sid-1"),
+        ("turn:events", artifact_batches[1], "sid-1"),
+    ]
+    assert all(
+        "message" not in raw_event["payload"]["entry"]
+        for _event_name, payload, _sid in forwarded
+        for raw_event in payload["events"]
+        if raw_event["type"] == "context:entry"
+    )
+
+    local_builder = ProjectionBuilder()
+    routed_builder = ProjectionBuilder()
+    local_contexts = []
+    routed_contexts = []
+    for raw_event in [item for batch in artifact_batches for item in batch["events"]]:
+        local = local_builder.on_event(
+            event(
+                raw_event["type"],
+                seconds=raw_event["stream_sequence"],
+                payload=raw_event["payload"],
+            )
+        )
+        if (
+            local is not None
+            and not isinstance(local, list)
+            and getattr(local, "kind", None) == "context"
+        ):
+            local_contexts.append(local)
+    for _event_name, payload, _sid in forwarded:
+        for raw_event in payload["events"]:
+            routed = routed_builder.on_event(
+                event(
+                    raw_event["type"],
+                    seconds=raw_event["stream_sequence"],
+                    payload=raw_event["payload"],
+                )
+            )
+            if (
+                routed is not None
+                and not isinstance(routed, list)
+                and getattr(routed, "kind", None) == "context"
+            ):
+                routed_contexts.append(routed)
+
+    class ArtifactHistory:
+        def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+            del branch_tip
+            return list(artifact_history)
+
+    historical = ProjectionBuilder().from_history(ArtifactHistory())  # type: ignore[arg-type]
+    historical_contexts = [turn for turn in historical if turn.kind == "context"]
+    assert [turn.context_order for turn in local_contexts] == [100, 200, 300]
+    assert [turn.context_order for turn in routed_contexts] == [100, 200, 300]
+    assert [turn.model_dump(mode="json") for turn in local_contexts] == [
+        turn.model_dump(mode="json") for turn in routed_contexts
+    ]
+
+    def context_payload(turn: Any) -> dict[str, Any]:
+        payload = turn.model_dump(mode="json")
+        payload.pop("sequence", None)
+        return payload
+
+    assert [context_payload(turn) for turn in local_contexts] == [
+        context_payload(turn) for turn in historical_contexts
+    ]
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sdk_result = subprocess.run(
+        [
+            "pnpm",
+            "--dir",
+            str(repo_root / "web" / "packages" / "agent-client"),
+            "run",
+            "test:context-parity",
+        ],
+        cwd=repo_root,
+        env={**os.environ, "BLADE_CONTEXT_PARITY_ARTIFACT": str(artifact_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert sdk_result.returncode == 0, sdk_result.stdout + "\n" + sdk_result.stderr
 
 
 @pytest.mark.asyncio

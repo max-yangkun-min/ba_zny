@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.tool_host import ToolApproval
-from blade_agent.core.runtime.types import LLMRequestConfig, PathNamespace
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.host.workspace_context import WorkspaceRuntimeContext  # noqa: F401
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,18 +25,6 @@ class ChatRequest:
     output_schema: dict[str, Any] | None = None
     submit_result_validator: Any | None = None
     compaction_ratio: float | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class WorkspaceRuntimeContext:
-    """One authoritative view of a Session workspace for chat execution."""
-
-    host_path: Path
-    tool_cwd: str
-    lease_binding: str
-    validate_host_path: bool
-    runtime_home: str | None = None
-    path_namespace: PathNamespace = "sandbox"
 
 
 @dataclass(frozen=True, slots=True)

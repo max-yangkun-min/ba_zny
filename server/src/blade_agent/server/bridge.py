@@ -88,6 +88,7 @@ _RAW_FORWARDED_EVENTS = frozenset(
         "agent:end",
         "bg:started",
         "bg:tasks_completed",
+        "context:entry",
         "user:message",
         "session:post_chat_followup",
         "loop:tool_ui",
@@ -474,6 +475,37 @@ class SocketBridge(EventHandler):
         return chunks
 
     def _to_wire_event(self, event: Event) -> dict[str, Any]:
+        if event.type == "context:entry":
+            payload = dict(event.payload)
+            entry = payload.get("entry")
+            if isinstance(entry, dict):
+                safe_entry = {
+                    key: entry[key]
+                    for key in ("id", "kind", "loop_name")
+                    if key in entry
+                }
+                source = entry.get("source")
+                if isinstance(source, dict):
+                    safe_entry["source"] = {
+                        key: source[key]
+                        for key in ("kind", "form", "key", "version")
+                        if key in source
+                    }
+                data = entry.get("data")
+                if isinstance(data, dict):
+                    safe_entry["data"] = {
+                        key: data[key]
+                        for key in (
+                            "contribution_name",
+                            "order",
+                            "action",
+                            "revision",
+                            "display",
+                        )
+                        if key in data
+                    }
+                payload["entry"] = safe_entry
+            return {"type": event.type, "payload": payload}
         if event.type == "llm:content:delta":
             # Keep the BA-side observation clock beside the exact text delivered
             # to SDK consumers.  Durations (rather than absolute timestamps) are

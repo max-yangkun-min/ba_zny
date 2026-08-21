@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import {
+  contextProjectionData,
   latestPostChatFollowup,
   reconcileOptimisticUserTurns,
 } from "@blade-hq/agent-client"
@@ -179,6 +180,19 @@ function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing"
 }
 
 function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (turn.kind === "context") {
+    const context = contextProjectionData(turn)
+    if (!context) return null
+    return {
+      role: "assistant",
+      content: "",
+      kind: "context",
+      context,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+    }
+  }
   if (turn.kind === "compaction" && turn.compaction_id) {
     return {
       role: "assistant",

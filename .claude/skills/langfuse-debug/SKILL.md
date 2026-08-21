@@ -201,34 +201,37 @@ uv run python .claude/skills/langfuse-debug/scripts/langfuse_trace.py context <t
 
 ## 五、提示词（Prompt）模式分析
 
-### 5.1 System Prompt 构造
+### 5.1 System Section 与 User Context
 
-System prompt 由 `PromptBuilder` 构建，包含：
-1. **Base prompt**: `DEFAULT_BASE_PROMPT`
-2. **Template/Solution 特定内容**
-3. **Memory injection**: 用户记忆、技能相关记忆
-4. **Skill layer**: `<skill-context>...</skill-context>`（子智能体可选）
-5. **CWD 信息**: 当前工作目录
+模型输入由 `PromptAssembler` 统一组装：
+1. **System Sections**：平台基座、身份、Mode、工具指导、稳定 Skill 工作原则、压缩归档、headless 等稳定规则。
+2. **Sourced User Context**：`agent-instructions`（项目说明）、`skill-catalog`（可用能力）、`runtime-context`（当前工作环境）；根 loop 以独立 `kind: context` 条目持久化。
+3. **请求级 reminder**：Memory 和 Hub 自动搜索结果跟随当前用户消息，不写入 system prompt，也不属于 durable Context。
+
+AGENTS.md / CLAUDE.md / Solution `AGENTS.md.j2` 正文、动态 Skill catalog、cwd、日期和运行环境都不应出现在 system message 中。
 
 **在 Langfuse 中查看**：
 - root loop 第一次 generation 的 `messages[0].content`（role=system）
-- 对比不同 loop 的 system prompt 差异
+- 在后续 user messages 中按 `_context` / entry id 对应三类 Context，检查 name、order、action、revision
+- 对比不同 loop 的 system sections；子 loop 的 Context 一次性放入初始 user prompt，不建立独立投影
 
 ### 5.2 子智能体 Prompt 构造
 
 ```python
-# _engine_helpers.py 中 spawn_fork_agent 的 prompt 构建
-user_prompt = request.prompt  # 父智能体给的任务描述
-prefix_parts = [
-    *prompt.user_message_injections,  # 父智能体的注入内容
-    _CHILD_AGENT_ASKUSER_INSTRUCTION,  # "你是一个子智能体..."
+# _engine_fork_helper.py 中子智能体 prompt 构建
+user_prompt_parts = [
+    parent_history_summary,           # 父 loop 工具调用历史摘要（若有）
+    *ordered_context_snapshots,       # 项目说明 / 可用能力 / 当前工作环境
+    f"# 你的任务\n\n{request.prompt}",
 ]
+user_prompt = inject_user_message(join(user_prompt_parts), request_level_injections)
 ```
 
 **分析要点**：
-- 子智能体的 user prompt 是否被正确前缀？
-- `user_message_injections` 是否包含父智能体的关键决策信息？
-- 子智能体 system prompt 是否与根智能体一致？
+- 子智能体的 user prompt 是否按 parent history summary → Contexts → task 排列？
+- 三类 Context 是否位于 `# 你的任务` 之前？
+- Memory / Hub 自动搜索等 request-level injections 是否也进入最终 user prompt？
+- 子智能体 system sections 是否与它自己的 Mode / 工具集合一致？
 
 ### 5.3 历史压缩（Compaction）对 Prompt 的影响
 

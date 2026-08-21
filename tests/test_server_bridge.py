@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.server import bridge as bridge_module
 from blade_agent.server.bridge import (
     SocketBridge,
@@ -91,6 +92,87 @@ async def test_socket_bridge_emits_only_raw_turn_events() -> None:
         for event, _payload, room in sio.emitted
     )
     assert not any(event.startswith("turn:") and event != "turn:events" for event, _, _ in sio.emitted)
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_context_event_keeps_display_metadata_not_model_content() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    emit_context_entry(
+        bridge,
+        session_id="session-1",
+        entry_id="context-1",
+        entry={
+            "kind": "context",
+            "loop_name": "root",
+            "source": {"kind": "runtime-context", "key": "session-runtime"},
+            "message": {"role": "user", "content": "model-only snapshot"},
+            "data": {
+                "contribution_name": "runtime-context",
+                "order": 300,
+                "action": "published",
+                "revision": "sha256:runtime",
+                "display": {"title": "当前工作环境", "sources": []},
+            },
+        },
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    payload = next(payload for event, payload, _room in sio.emitted if event == "turn:events")
+    raw_entry = payload["events"][0]["payload"]["entry"]
+    assert raw_entry["data"]["display"]["title"] == "当前工作环境"
+    assert "message" not in raw_entry
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_sanitizes_direct_context_event_payload() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="context:entry",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "entry": {
+                    "id": "context-direct",
+                    "kind": "context",
+                    "source": {
+                        "kind": "runtime-context",
+                        "form": "snapshot",
+                        "key": "session-runtime",
+                        "data": {"provider_secret": "do-not-forward"},
+                    },
+                    "message": {
+                        "role": "user",
+                        "content": "model-only context",
+                    },
+                    "data": {
+                        "contribution_name": "runtime-context",
+                        "order": 300,
+                        "action": "published",
+                        "revision": "sha256:runtime",
+                        "display": {"title": "当前工作环境", "sources": []},
+                        "internal": "do-not-forward",
+                    },
+                },
+            },
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    payload = next(
+        payload for event, payload, _room in sio.emitted if event == "turn:events"
+    )
+    raw_entry = payload["events"][0]["payload"]["entry"]
+    assert raw_entry["data"]["display"]["title"] == "当前工作环境"
+    assert "message" not in raw_entry
+    assert "data" not in raw_entry["source"]
+    assert "internal" not in raw_entry["data"]
 
 
 @pytest.mark.asyncio

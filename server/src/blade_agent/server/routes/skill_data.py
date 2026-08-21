@@ -51,10 +51,8 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
-    # 写到 .agents/AGENTS.md，与 PromptBuilder 的 workspace fallback 读取路径一致。
-    agents_dir = test_sandbox / ".agents"
-    agents_dir.mkdir(parents=True, exist_ok=True)
-    (agents_dir / "AGENTS.md").write_text(
+    # 技能测试使用专用 workspace；写在根目录才能被 workspace discovery 选中。
+    (test_sandbox / "AGENTS.md").write_text(
         (
             "# SKILL 测试会话\n\n"
             f"- 当前会话用于测试技能 `{skill_id}`。\n"

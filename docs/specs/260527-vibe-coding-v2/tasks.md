@@ -1,5 +1,7 @@
 # 实施计划
 
+> 本文的提示词组装描述已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代：Solution `AGENTS.md.j2` 正文和动态运行环境现在进入 sourced User Context，不再拼入 system prompt。本文其余产品与部署决策保留为历史记录。
+
 按"基础设施 → 业务装配"两个垂直切片拆分。
 
 - [x] 1. 端口池基础设施 + Sandbox 接入

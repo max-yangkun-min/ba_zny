@@ -91,7 +91,6 @@ from blade_agent.server.routes._session_import_export import (
 )
 from blade_agent.server.routes._session_preview_probe import preview_requires_proxy
 from blade_agent.server.routes.sessions_helpers import (
-    _fallback_history_token_breakdown,
     _get_owned_session,
     console_source,
     derive_run_state,
@@ -1958,25 +1957,6 @@ def get_session_history(session_id: str, user_id: str = Depends(get_current_user
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     payload = engine.list_history(session_id)
-    nodes = payload.get("nodes", [])
-    try:
-        system_stats = engine.get_session_system_prompt_tokens(session_id)
-        tools_stats = engine.estimate_session_tools_tokens(session_id)
-        system_tokens = system_stats.get("system_prompt_tokens")
-        tools_tokens = tools_stats.get("tools_tokens_estimate")
-        if (
-            not isinstance(system_tokens, int)
-            or system_tokens < 0
-            or not isinstance(tools_tokens, int)
-            or tools_tokens < 0
-        ):
-            raise ValueError("invalid history token breakdown")
-        payload["system_prompt_tokens"] = system_tokens
-        payload["tools_tokens"] = tools_tokens
-        payload["tokenizer_model"] = system_stats.get("model")
-    except Exception:
-        payload.update(_fallback_history_token_breakdown(nodes))
-        payload["tokenizer_model"] = None
     return payload
 
 

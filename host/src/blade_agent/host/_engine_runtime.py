@@ -599,6 +599,12 @@ class EngineRuntimeMixin:
             ),
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
+            instruction_runtime_resolver=self._instruction_runtime_for_session,
+            sandbox_agents_md_resolver=getattr(
+                self._execution_runtime,
+                "sandbox_agents_md_for_session",
+                None,
+            ),
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

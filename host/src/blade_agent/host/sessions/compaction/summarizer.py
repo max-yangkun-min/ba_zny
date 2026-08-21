@@ -115,7 +115,10 @@ class Summarizer:
         to_summarize: list[dict[str, Any]],
         archived_files: list[ArchivedFile],
     ) -> str:
-        conversation_text = _serialize_conversation(to_summarize, archived_files)
+        summary_messages = [
+            message for message in to_summarize if not message.get("_context")
+        ]
+        conversation_text = _serialize_conversation(summary_messages, archived_files)
         prompt_text = f"<conversation>\n{conversation_text}\n</conversation>\n\n{SUMMARIZATION_PROMPT}"
         if archived_files:
             listing = "\n".join(

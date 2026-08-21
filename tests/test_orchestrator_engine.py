@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import re
+import shlex
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +19,8 @@ import blade_agent.host._engine_fork_helper as fork_helper_module
 import blade_agent.host._engine_memory as engine_memory_module
 import blade_agent.host._engine_runtime as engine_runtime_module
 import blade_agent.host.engine as engine_module
+from blade_agent.core.hooks import HookContext, LlmRequestHookInput
+from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import (
     AgentLoopResult,
     LLMRequestConfig,
@@ -25,9 +29,14 @@ from blade_agent.core.runtime.types import (
 )
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
+from blade_agent.host.execution.local import LocalExecutionRuntime
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.memory import MemoryManagerResult
-from blade_agent.host.orchestrator import ChatResult, PromptBuildResult
+from blade_agent.host.orchestrator import (
+    ChatResult,
+    PromptBuildResult,
+    WorkspaceRuntimeContext,
+)
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.sessions.modes import EXECUTING_MODE
@@ -73,6 +82,63 @@ class _FileOnlyRuntime:
 
     async def reap_orphans_async(self) -> None:
         return None
+
+
+class _CommandRuntime(_FileOnlyRuntime):
+    async def run_command(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("resolver wiring test must not execute discovery")
+
+
+class _BatchInstructionRuntime(_FileOnlyRuntime):
+    def __init__(self, home: Path, workspace: Path) -> None:
+        self.calls = 0
+        self.home = home
+        self.workspace = workspace
+        self.workspace_content = "WORKSPACE BEFORE TOOL"
+
+    async def run_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        **_kwargs: Any,
+    ) -> ExecuteResult:
+        self.calls += 1
+        del cwd, timeout
+        request = json.loads(base64.b64decode(shlex.split(command)[-1]))
+        assert request["home_root"] == str(self.home)
+        assert request["workspace_root"] == str(self.workspace)
+        assert request["workspace_cwd"] == str(self.workspace)
+        assert "AGENTS.md" in request["candidate_names"]
+        home_path = self.home / ".agents" / "AGENTS.md"
+        workspace_path = self.workspace / "AGENTS.md"
+        rows = [
+            {
+                "discovered_path": str(home_path),
+                "resolved_target": str(home_path),
+                "agent_visible_path": f"{self.home}/.agents/AGENTS.md",
+                "scope": "home",
+                "adopted": True,
+                "rejection_reason": None,
+                "content": "RUNTIME HOME INSTRUCTION",
+                "truncated": False,
+            },
+            {
+                "discovered_path": str(workspace_path),
+                "resolved_target": str(workspace_path),
+                "agent_visible_path": str(workspace_path),
+                "scope": "workspace",
+                "adopted": True,
+                "rejection_reason": None,
+                "content": self.workspace_content,
+                "truncated": False,
+            },
+        ]
+        return ExecuteResult(
+            output=json.dumps({"ok": True, "rows": rows, "errors": []}),
+            exit_code=0,
+        )
 
 
 def _write_skill_doc(
@@ -142,6 +208,164 @@ async def test_engine_fork_uses_runtime_filtered_builtin_skills(
 
     assert captured["builtin_skills"] == []
     assert captured["session_solution_resolver"] == engine.get_session_solution
+
+
+@pytest.mark.asyncio
+async def test_root_and_fork_share_direct_instruction_runtime_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    runtime = _CommandRuntime()
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=runtime,
+    )
+    session_id = engine.create_session("intent")
+    captured: dict[str, Any] = {}
+
+    async def fake_spawn_fork_agent(**kwargs: Any):
+        captured.update(kwargs)
+        return ToolResult(output="done")
+
+    monkeypatch.setattr(engine_runtime_module, "spawn_fork_agent", fake_spawn_fork_agent)
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(engine.session_manager.user_workspace(session_id)),
+            mode="executing",
+        ),
+        tool_registry=engine._tool_registry,
+    )
+
+    await engine._spawn_fork_agent(request)
+
+    root_resolver = engine._chat_orchestrator._instruction_runtime_resolver
+    child_resolver = captured["instruction_runtime_resolver"]
+    assert root_resolver == child_resolver
+    assert root_resolver(session_id) is runtime
+    assert child_resolver(session_id) is runtime
+
+
+@pytest.mark.asyncio
+async def test_batch_runtime_instructions_reach_root_refresh_and_child(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "runtime-home"
+    workspace = tmp_path / "runtime-workspace"
+    home.mkdir()
+    workspace.mkdir()
+    runtime = _BatchInstructionRuntime(home, workspace)
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "engine-workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=runtime,
+    )
+    session_id = engine.create_session("intent")
+    engine.session_manager.update_workspace_path(session_id, str(workspace))
+    workspace_context = WorkspaceRuntimeContext(
+        host_path=workspace,
+        tool_cwd=str(workspace),
+        lease_binding="native:test",
+        validate_host_path=False,
+        runtime_home=str(home),
+        path_namespace="native",
+    )
+    engine._chat_orchestrator._workspace_context_resolver = (
+        lambda _session_id: workspace_context
+    )
+
+    async def fake_root_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        initial = json.dumps(kwargs["history"], ensure_ascii=False)
+        assert "RUNTIME HOME INSTRUCTION" in initial
+        assert "WORKSPACE BEFORE TOOL" in initial
+        await kwargs["system_prompt_resolver"]()
+
+        assistant = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "Write", "arguments": "{}"},
+                }
+            ],
+        }
+        tool = {"role": "tool", "tool_call_id": "call-1", "content": "done"}
+        kwargs["on_entry"](assistant)
+        kwargs["on_entry"](tool)
+        runtime.workspace_content = "WORKSPACE AFTER TOOL"
+        await kwargs["system_prompt_resolver"]()
+        projected = await kwargs["hook_runner"].run_llm_request_hooks(
+            LlmRequestHookInput(
+                messages=[
+                    {"role": "system", "content": kwargs["system_prompt"]},
+                    *kwargs["history"],
+                    assistant,
+                    tool,
+                ],
+                turn_index=2,
+                context=HookContext(
+                    history=[],
+                    session_id=session_id,
+                    cwd=str(workspace),
+                ),
+            )
+        )
+        refreshed = json.dumps(projected.messages, ensure_ascii=False)
+        assert projected.changed is True
+        assert "RUNTIME HOME INSTRUCTION" in refreshed
+        assert refreshed.count("WORKSPACE AFTER TOOL") == 1
+        kwargs["on_entry"]({"role": "assistant", "content": "root done"})
+        return AgentLoopResult(output="root done", turns_used=2)
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop",
+        fake_root_agent_loop,
+    )
+    result = await engine.chat(session_id, "update instructions")
+    assert result.output == "root done"
+    assert runtime.calls == 2
+
+    child_capture: dict[str, Any] = {}
+
+    async def fake_child_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        child_capture.update(kwargs)
+        return AgentLoopResult(output="child done", turns_used=1)
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_child_agent_loop)
+    request = ForkRequest(
+        description="检查说明",
+        prompt="读取当前说明",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(workspace),
+            runtime_home=str(home),
+            path_namespace="native",
+            mode="executing",
+        ),
+        tool_registry=engine._tool_registry,
+    )
+    child_result = await engine._spawn_fork_agent(request)
+
+    assert child_result.output == "child done"
+    child_prompt = str(child_capture["history"][-1]["content"])
+    assert "RUNTIME HOME INSTRUCTION" in child_prompt
+    assert "WORKSPACE AFTER TOOL" in child_prompt
+    assert "WORKSPACE BEFORE TOOL" not in child_prompt
+    assert runtime.calls == 3
 
 
 @pytest.mark.asyncio
@@ -328,6 +552,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
             model="session-model", enable_thinking=True
         ),
         read_session_setup_snapshot=lambda session_id: None,
+        blade_meta_dir=lambda session_id: tmp_path / ".blade" / session_id,
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
         workspace_display_path=lambda session_id: str(tmp_path),
@@ -460,6 +685,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
             model="session-model", enable_thinking=True
         ),
         read_session_setup_snapshot=lambda session_id: None,
+        blade_meta_dir=lambda session_id: tmp_path / ".blade" / session_id,
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
         workspace_display_path=lambda session_id: str(tmp_path),
@@ -551,8 +777,14 @@ async def test_engine_persists_askuser_answer_before_chat(
     entries = engine.session_manager.history_store(session_id).entries()
     assert [entry["kind"] for entry in entries] == [
         "ask_user_answer",
+        "context",
+        "context",
         "message",
         "message",
+    ]
+    assert [entry["data"]["contribution_name"] for entry in entries[1:3]] == [
+        "skill-catalog",
+        "runtime-context",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 
@@ -631,7 +863,10 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
     pending_title = engine.take_pending_session_title(session_id)
     assert pending_title is not None
     pending_title["plan_statuses"] = ["done", "pending"]
-    assert pending_title["conversation"][-2:] == [
+    assert [
+        {key: value for key, value in message.items() if key != "_entry_id"}
+        for message in pending_title["conversation"][-2:]
+    ] == [
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "assistant-output"},
     ]
@@ -1720,6 +1955,67 @@ def test_engine_registers_tool_providers_by_capability(
     )
 
     assert engine.tool_registry.provider_names() == ["builtin", "fork"]
+
+
+def test_instruction_runtime_resolver_uses_run_command_capability() -> None:
+    engine = Engine.__new__(Engine)
+    local_runtime = object.__new__(LocalExecutionRuntime)
+    engine._execution_runtime = local_runtime
+    assert engine._instruction_runtime_for_session("session-1") is local_runtime
+
+    custom_runtime = SimpleNamespace(run_command=lambda *args, **kwargs: None)
+    engine._execution_runtime = custom_runtime
+    assert engine._instruction_runtime_for_session("session-1") is custom_runtime
+
+    session_runtime = SimpleNamespace(
+        runtime_for_session=lambda session_id: (
+            custom_runtime if session_id == "session-1" else None
+        )
+    )
+    engine._execution_runtime = session_runtime
+    assert engine._instruction_runtime_for_session("session-1") is custom_runtime
+
+    engine._execution_runtime = _FileOnlyRuntime()
+    assert engine._instruction_runtime_for_session("session-1") is None
+
+
+def test_root_prompt_keeps_session_setup_without_runtime_discovery(
+    tmp_path: Path,
+) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+    engine.session_manager.write_session_setup_snapshot(
+        session_id,
+        {
+            "biz_role_id": "legal",
+            "prompt_source": "PERSISTED ROOT ROLE {{ session.id }}",
+        },
+    )
+
+    prompt, _ = engine._chat_orchestrator._build_prompt(
+        message="hello",
+        template=None,
+        solution=None,
+        session_id=session_id,
+        mode=EXECUTING_MODE,
+        session_user_id=None,
+        session_dir=engine.session_manager.user_workspace(session_id),
+        tools=[],
+        memory_enabled=False,
+        registry_allowed=False,
+    )
+
+    assert prompt.assemble_context is not None
+    inline = prompt.assemble_context.instruction_inline_sources
+    assert len(inline) == 1
+    assert inline[0].scope == "solution-role"
+    assert inline[0].content == "PERSISTED ROOT ROLE {{ session.id }}"
 
 
 def test_engine_create_session_uses_timestamped_short_id(tmp_path: Path) -> None:

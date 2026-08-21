@@ -1,0 +1,52 @@
+"""Compose the application prompt registry once from domain registrars."""
+
+from __future__ import annotations
+
+from blade_agent.host.prompting.registry import PromptRegistry
+
+
+def build_prompt_registry(
+    *,
+    agent_name: str = "Blade Agent",
+    agent_identity: str = "",
+) -> PromptRegistry:
+    """Register every built-in contribution and freeze the application registry."""
+    from blade_agent.host.prompting.builtin.headless import (
+        register_prompt_sections as register_headless_sections,
+    )
+    from blade_agent.host.prompting.builtin.platform import (
+        register_prompt_sections as register_platform_sections,
+    )
+    from blade_agent.host.prompting.builtin.runtime import (
+        register_prompt_sections as register_runtime_sections,
+    )
+    from blade_agent.host.instructions.prompt_contribution import (
+        register_prompt_sections as register_instruction_sections,
+    )
+    from blade_agent.host.sessions.modes.prompt_contribution import (
+        register_prompt_sections as register_mode_sections,
+    )
+    from blade_agent.host.skills.prompt_contribution import (
+        register_prompt_sections as register_skill_sections,
+    )
+    from blade_agent.host.solutions.prompt_contribution import (
+        register_prompt_sections as register_solution_sections,
+    )
+    from blade_agent.host.tool_host.prompt_contribution import (
+        register_prompt_sections as register_tool_sections,
+    )
+
+    registry = PromptRegistry()
+    register_platform_sections(
+        registry,
+        agent_name=agent_name,
+        agent_identity=agent_identity,
+    )
+    register_solution_sections(registry)
+    register_mode_sections(registry)
+    register_tool_sections(registry)
+    register_skill_sections(registry)
+    register_instruction_sections(registry)
+    register_runtime_sections(registry)
+    register_headless_sections(registry)
+    return registry.freeze()

@@ -21,7 +21,12 @@ logger = logging.getLogger(__name__)
 
 TOOL_RESULT_THRESHOLD = 10 * 1024
 FILE_REF_PREFIX = "__FILE__:"
-MESSAGE_BEARING_KINDS = frozenset({"message", "planning_summary", "compaction"})
+EXTERNALIZED_MESSAGE_KINDS = frozenset(
+    {"message", "context", "planning_summary", "compaction"}
+)
+SEARCHABLE_MESSAGE_KINDS = frozenset(
+    {"message", "planning_summary", "compaction"}
+)
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
     re.IGNORECASE,
@@ -658,7 +663,7 @@ class JsonlHistoryStore(HistoryStore):
         )
         raw.setdefault("timestamp", _now_iso())
         raw.setdefault("loop_name", "root")
-        if kind in MESSAGE_BEARING_KINDS:
+        if kind in EXTERNALIZED_MESSAGE_KINDS:
             message = raw.get("message")
             if isinstance(message, dict):
                 raw["message"] = self._maybe_externalize_message(entry_id, message)
@@ -731,7 +736,7 @@ class JsonlHistoryStore(HistoryStore):
         entry = dict(raw)
         if (
             materialize_external
-            and raw.get("kind") in MESSAGE_BEARING_KINDS
+            and raw.get("kind") in EXTERNALIZED_MESSAGE_KINDS
             and isinstance(raw.get("message"), dict)
         ):
             entry["message"] = self._maybe_internalize_message(raw["message"])

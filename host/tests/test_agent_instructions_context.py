@@ -1,0 +1,1186 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import blade_agent.host.instructions.prompt_contribution as contribution_module
+import blade_agent.host.instructions.renderer as renderer_module
+from blade_agent.core.hooks import HookContext, LlmRequestHookInput
+from blade_agent.host.instructions.reader import LocalInstructionFileSystem
+from blade_agent.host.instructions.prompt_contribution import (
+    _display_source,
+    build_instruction_inputs,
+    sandbox_agents_instruction,
+)
+from blade_agent.host.instructions.types import (
+    InstructionDiagnostic,
+    InstructionDiscoveryConfig,
+    SafeFileRead,
+)
+from blade_agent.host.orchestrator.chat_hooks import ContextProjectionLlmRequestHook
+from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.prompting.context_projector import ContextProjector
+from blade_agent.host.prompting.types import (
+    Absent,
+    AssembledContext,
+    Present,
+    Unavailable,
+)
+from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore, MODES, ModeId
+from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
+
+
+def _config(workspace: Path) -> InstructionDiscoveryConfig:
+    fs = LocalInstructionFileSystem()
+    return InstructionDiscoveryConfig(
+        host_file_system=fs,
+        workspace_file_system=fs,
+        workspace_root=workspace,
+        workspace_cwd=workspace,
+        workspace_visible_root="/workspace",
+    )
+
+
+class _RejectingInstructionFileSystem(LocalInstructionFileSystem):
+    def __init__(self, rejected_path: Path, reason: str) -> None:
+        super().__init__()
+        self._rejected_path = rejected_path
+        self._reason = reason
+
+    def read_file_no_follow(
+        self,
+        path: Path,
+        *,
+        authorized_root: Path,
+        max_bytes: int,
+    ) -> SafeFileRead:
+        if path == self._rejected_path:
+            return SafeFileRead(content=None, rejection_reason=self._reason)
+        return super().read_file_no_follow(
+            path,
+            authorized_root=authorized_root,
+            max_bytes=max_bytes,
+        )
+
+
+async def _agent_context(
+    builder: PromptBuilder,
+    workspace: Path,
+    *,
+    is_child: bool = False,
+) -> tuple[Any, AssembledContext]:
+    result = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        base_prompt="base",
+        cwd=str(workspace),
+        user_workspace=workspace,
+        is_child_agent=is_child,
+        instruction_config=_config(workspace),
+    )
+    assert result.assemble_context is not None
+    assembly = await builder.assemble(result.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+    return result, context
+
+
+def _append_projection(
+    store: JsonlHistoryStore,
+    entries: tuple[dict[str, Any], ...],
+    tip: str | None,
+) -> str | None:
+    for entry in entries:
+        tip = store.append(entry, branch_tip=tip)
+    return tip
+
+
+def test_instruction_inputs_use_session_setup_prompt_source(tmp_path: Path) -> None:
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return "/runtime/workspace"
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "legal",
+                "prompt_source": "SNAPSHOT ROLE {{ session.id }}",
+            }
+
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(
+            runtime_home="/root",
+            tool_cwd="/runtime/workspace",
+        ),
+        runtime=None,
+    )
+
+    assert config is not None
+    assert config.home_root is None
+    assert config.workspace_root is None
+    assert len(inline) == 1
+    assert inline[0].scope == "solution-role"
+    assert inline[0].content == "SNAPSHOT ROLE {{ session.id }}"
+    assert inline[0].source_path.startswith("session-setup:session-1:legal")
+
+
+def test_instruction_inputs_tolerate_minimal_session_manager(tmp_path: Path) -> None:
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=object(),
+        workspace=SimpleNamespace(
+            runtime_home="/root",
+            tool_cwd=str(tmp_path),
+        ),
+        runtime=None,
+    )
+
+    assert config.home_root is None
+    assert config.solution_root is None
+    assert config.workspace_root is None
+    assert inline == ()
+
+
+@pytest.mark.asyncio
+async def test_solution_and_role_fallback_are_selected_by_scope(tmp_path: Path) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    snapshot.mkdir(parents=True)
+    (snapshot / "AGENTS.md.j2").write_text(
+        "UNIQUE SOLUTION SNAPSHOT",
+        encoding="utf-8",
+    )
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "default",
+                "prompt_source": "UNIQUE ROLE FALLBACK",
+            }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(
+            runtime_home=str(tmp_path / "home"),
+            tool_cwd=str(workspace),
+        ),
+        runtime=object(),
+    )
+    assert config is not None
+    assert len(inline) == 1
+    config = replace(
+        config,
+        home_root=None,
+        home_file_system=config.host_file_system,
+        workspace_file_system=config.host_file_system,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    assert str(context.result.value.content).count("UNIQUE SOLUTION SNAPSHOT") == 1
+    assert str(context.result.value.content).count("UNIQUE ROLE FALLBACK") == 1
+
+
+@pytest.mark.asyncio
+async def test_top_only_solution_is_not_reinjected_as_synthetic_role(
+    tmp_path: Path,
+) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    snapshot.mkdir(parents=True)
+    template_source = "TOP ONLY SOLUTION {{ session.id }}"
+    (snapshot / "AGENTS.md.j2").write_text(template_source, encoding="utf-8")
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {"biz_role_id": "default", "prompt_source": ""}
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(tool_cwd=str(workspace)),
+        runtime=None,
+    )
+    solution = Solution(
+        manifest_id="top-only",
+        name="Top only",
+        version="1.0.0",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template(template_source, name="top-only"),
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        solution=solution,
+        biz_role_id="default",
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    content = str(context.result.value.content)
+    assert content.count("TOP ONLY SOLUTION session-1") == 1
+    assert 'scope="solution-role"' not in content
+
+
+@pytest.mark.asyncio
+async def test_home_discovery_suppresses_baked_fallback(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    agents_dir = home / ".agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "AGENTS.md").write_text("RUNTIME HOME", encoding="utf-8")
+    fs = LocalInstructionFileSystem()
+    config = replace(
+        _config(workspace),
+        home_root=home,
+        home_file_system=fs,
+        home_visible_root="/root",
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+        instruction_inline_sources=(
+            sandbox_agents_instruction("BAKED HOME FALLBACK"),
+        ),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    content = str(context.result.value.content)
+    assert content.count("RUNTIME HOME") == 1
+    assert "BAKED HOME FALLBACK" not in content
+
+
+@pytest.mark.asyncio
+async def test_home_read_failure_uses_baked_fallback(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    agents_dir = home / ".agents"
+    agents_dir.mkdir(parents=True)
+    agents = agents_dir / "AGENTS.md"
+    agents.write_text("UNREADABLE HOME", encoding="utf-8")
+    fs = _RejectingInstructionFileSystem(agents, "permission-denied")
+    config = replace(
+        _config(workspace),
+        host_file_system=fs,
+        workspace_file_system=fs,
+        home_root=home,
+        home_file_system=fs,
+        home_visible_root="/root",
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+        instruction_inline_sources=(
+            sandbox_agents_instruction("BAKED HOME FALLBACK"),
+        ),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    content = str(context.result.value.content)
+    assert "UNREADABLE HOME" not in content
+    assert content.count("BAKED HOME FALLBACK") == 1
+
+
+@pytest.mark.asyncio
+async def test_instruction_template_is_strictly_rendered_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    solution = tmp_path / "solution"
+    solution.mkdir()
+    (solution / "AGENTS.md.j2").write_text(
+        "SOLUTION {{ session.id }}",
+        encoding="utf-8",
+    )
+    render_calls: list[str] = []
+    original_render = renderer_module.render_instruction_document
+
+    def recording_render(document: Any) -> str:
+        if document.is_template:
+            render_calls.append(document.agent_visible_path)
+        return original_render(document)
+
+    monkeypatch.setattr(
+        contribution_module,
+        "render_instruction_document",
+        recording_render,
+    )
+    monkeypatch.setattr(
+        renderer_module,
+        "render_instruction_document",
+        recording_render,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        instruction_config=replace(_config(workspace), solution_root=solution),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    assert "SOLUTION session-1" in str(context.result.value.content)
+    assert render_calls == ["/runtime/solution/AGENTS.md.j2"]
+
+
+@pytest.mark.asyncio
+async def test_role_snapshot_template_uses_discovery_reader(tmp_path: Path) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    role_root = snapshot / "roles" / "legal"
+    role_root.mkdir(parents=True)
+    (role_root / "AGENTS.md.j2").write_text(
+        "ROLE SNAPSHOT {{ session.id }}",
+        encoding="utf-8",
+    )
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "legal",
+                "prompt_source": "ROLE SNAPSHOT {{ session.id }}",
+            }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(
+            runtime_home=str(tmp_path / "home"),
+            tool_cwd=str(workspace),
+        ),
+        runtime=object(),
+    )
+    assert config is not None
+    assert config.role_root == role_root
+    assert len(inline) == 1
+    config = replace(
+        config,
+        home_root=None,
+        home_file_system=config.host_file_system,
+        workspace_file_system=config.host_file_system,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    assert str(context.result.value.content).count("ROLE SNAPSHOT session-1") == 1
+    assert any(
+        source.get("scope") == "solution-role"
+        and source.get("adopted") is True
+        and source.get("agent_visible_path")
+        == "/runtime/solution/roles/legal/AGENTS.md.j2"
+        for source in context.result.value.display["sources"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("invalid_target", "rejection_reason"),
+    [
+        pytest.param("dangling-link", "dangling-link", id="dangling-link"),
+        pytest.param("out-of-root", "out-of-root", id="out-of-root"),
+        pytest.param("directory", "non-regular-target", id="directory"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rejected_role_snapshot_template_uses_persisted_fallback(
+    tmp_path: Path,
+    invalid_target: str,
+    rejection_reason: str,
+) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    role_root = snapshot / "roles" / "legal"
+    role_root.mkdir(parents=True)
+    template = role_root / "AGENTS.md.j2"
+    if invalid_target == "dangling-link":
+        template.symlink_to(role_root / "missing.md")
+    elif invalid_target == "out-of-root":
+        outside = tmp_path / "outside.md"
+        outside.write_text("OUTSIDE ROLE", encoding="utf-8")
+        template.symlink_to(outside)
+    else:
+        template.mkdir()
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "legal",
+                "prompt_source": "PERSISTED ROLE FALLBACK {{ session.id }}",
+            }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(
+            runtime_home=str(tmp_path / "home"),
+            tool_cwd=str(workspace),
+        ),
+        runtime=object(),
+    )
+    assert config is not None
+    config = replace(
+        config,
+        home_root=None,
+        home_file_system=config.host_file_system,
+        workspace_file_system=config.host_file_system,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    assert "PERSISTED ROLE FALLBACK session-1" in str(context.result.value.content)
+    assert any(
+        source.get("agent_visible_path")
+        == "/runtime/solution/roles/legal/AGENTS.md.j2"
+        and source.get("adopted") is False
+        and source.get("rejection_reason") == rejection_reason
+        for source in context.result.value.display["sources"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_role_snapshot_template_render_failure_uses_persisted_fallback(
+    tmp_path: Path,
+) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    role_root = snapshot / "roles" / "legal"
+    role_root.mkdir(parents=True)
+    (role_root / "AGENTS.md.j2").write_text(
+        "BROKEN SNAPSHOT {{ missing_value }}",
+        encoding="utf-8",
+    )
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "legal",
+                "prompt_source": "PERSISTED ROLE FALLBACK {{ session.id }}",
+            }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(
+            runtime_home=str(tmp_path / "home"),
+            tool_cwd=str(workspace),
+        ),
+        runtime=object(),
+    )
+    assert config is not None
+    config = replace(
+        config,
+        home_root=None,
+        home_file_system=config.host_file_system,
+        workspace_file_system=config.host_file_system,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    content = str(context.result.value.content)
+    assert "PERSISTED ROLE FALLBACK session-1" in content
+    assert "BROKEN SNAPSHOT" not in content
+    assert any(
+        source.get("agent_visible_path")
+        == "/runtime/solution/roles/legal/AGENTS.md.j2"
+        and source.get("adopted") is False
+        and source.get("rejection_reason") == "template-render-failed"
+        for source in context.result.value.display["sources"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_solution_success_does_not_suppress_broken_role_fallback(
+    tmp_path: Path,
+) -> None:
+    snapshot = tmp_path / ".blade" / "session-solution"
+    role_root = snapshot / "roles" / "legal"
+    role_root.mkdir(parents=True)
+    (snapshot / "AGENTS.md.j2").write_text(
+        "TOP SOLUTION {{ session.id }}",
+        encoding="utf-8",
+    )
+    (role_root / "AGENTS.md.j2").write_text(
+        "BROKEN ROLE {{ missing_value }}",
+        encoding="utf-8",
+    )
+
+    class Manager:
+        def workspace_display_path(self, _session_id: str) -> str:
+            return str(tmp_path / "workspace")
+
+        def blade_meta_dir(self, _session_id: str) -> Path:
+            return tmp_path / ".blade"
+
+        def read_session_setup_snapshot(self, _session_id: str) -> dict[str, Any]:
+            return {
+                "biz_role_id": "legal",
+                "prompt_source": "PERSISTED ROLE {{ session.id }}",
+            }
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config, inline = build_instruction_inputs(
+        session_id="session-1",
+        session_manager=Manager(),
+        workspace=SimpleNamespace(tool_cwd=str(workspace)),
+        runtime=None,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="session-1",
+        instruction_config=config,
+        instruction_inline_sources=inline,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    content = str(context.result.value.content)
+    assert content.count("TOP SOLUTION session-1") == 1
+    assert content.count("PERSISTED ROLE session-1") == 1
+    assert "BROKEN ROLE" not in content
+
+
+@pytest.mark.asyncio
+async def test_out_of_root_instruction_target_is_not_exposed_in_display(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    (workspace / ".git").mkdir()
+    outside = tmp_path / "private" / "AGENTS.md"
+    outside.parent.mkdir()
+    outside.write_text("HOST PRIVATE PATH", encoding="utf-8")
+    (workspace / "AGENTS.md").symlink_to(outside)
+    (nested / "AGENTS.md").write_text("VALID NESTED RULE", encoding="utf-8")
+
+    builder = PromptBuilder()
+    config = replace(_config(workspace), workspace_cwd=nested)
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        cwd=str(nested),
+        user_workspace=workspace,
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    sources = context.result.value.display["sources"]
+    assert isinstance(sources, list)
+    rejected = next(
+        source
+        for source in sources
+        if source.get("rejection_reason") == "out-of-root"
+    )
+    assert rejected == {
+        "agent_visible_path": "/workspace/AGENTS.md",
+        "scope": "workspace",
+        "adopted": False,
+        "rejection_reason": "out-of-root",
+        "truncated": False,
+    }
+    assert str(outside) not in str(sources)
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("resolve-failed:5", "resolve-failed"),
+        ("read-failed:/private/mount", "read-failed"),
+        ("unexpected /private/mount", "read-failed"),
+    ],
+)
+def test_instruction_display_reports_only_rejection_category(
+    reason: str,
+    expected: str,
+) -> None:
+    source = _display_source(
+        InstructionDiagnostic(
+            discovered_path="/host/workspace/AGENTS.md",
+            resolved_target="/private/mount/AGENTS.md",
+            agent_visible_path="/workspace/AGENTS.md",
+            scope="workspace",
+            adopted=False,
+            rejection_reason=reason,
+            truncated=False,
+        )
+    )
+
+    assert source["rejection_reason"] == expected
+    assert "/private/mount" not in str(source)
+
+
+@pytest.mark.asyncio
+async def test_agent_instructions_lifecycle_and_old_session_initial(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    agents = workspace / "AGENTS.md"
+    agents.write_text("VERSION ONE", encoding="utf-8")
+    builder = PromptBuilder()
+    projector = ContextProjector()
+    store = JsonlHistoryStore(tmp_path / "session")
+    context_builder = ContextBuilder(store)
+
+    result, first_context = await _agent_context(builder, workspace)
+    assert isinstance(first_context.result, Present)
+    assert "VERSION ONE" in str(first_context.result.value.content)
+    assert "VERSION ONE" not in result.system_prompt
+    initial = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(first_context,),
+        branch_tip=None,
+    )
+    assert initial.projected[0].reason == "initial"
+    tip = _append_projection(store, initial.history_entries, None)
+
+    _, unchanged_context = await _agent_context(builder, workspace)
+    unchanged = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(unchanged_context,),
+        branch_tip=tip,
+    )
+    assert unchanged.projected[0].action == "retained"
+    assert unchanged.history_entries == ()
+
+    agents.write_text("VERSION TWO", encoding="utf-8")
+    _, changed_context = await _agent_context(builder, workspace)
+    changed = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(changed_context,),
+        branch_tip=tip,
+    )
+    assert (changed.projected[0].action, changed.projected[0].reason) == (
+        "published",
+        "changed",
+    )
+
+    agents.unlink()
+    _, absent_context = await _agent_context(builder, workspace)
+    assert isinstance(absent_context.result, Absent)
+    removed = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(absent_context,),
+        branch_tip=tip,
+    )
+    assert removed.projected[0].action == "removed"
+
+    agents.write_text("VERSION ONE", encoding="utf-8")
+    compaction_tip = store.append(
+        {
+            "kind": "compaction",
+            "message": {
+                "role": "user",
+                "content": "<compaction-summary>summary</compaction-summary>",
+            },
+            "data": {
+                "summary_range": {
+                    "start_entry_id": tip,
+                    "end_entry_id": tip,
+                }
+            },
+        },
+        branch_tip=tip,
+    )
+    _, rehydrate_context = await _agent_context(builder, workspace)
+    rehydrated = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(rehydrate_context,),
+        branch_tip=compaction_tip,
+    )
+    assert rehydrated.projected[0].reason == "rehydrated"
+
+    old_store = JsonlHistoryStore(tmp_path / "old-session")
+    old_tip = old_store.append(
+        {"kind": "message", "message": {"role": "user", "content": "old"}}
+    )
+    old_initial = ContextProjector().project(
+        session_id="old-session",
+        context_builder=ContextBuilder(old_store),
+        expected=(rehydrate_context,),
+        branch_tip=old_tip,
+    )
+    assert old_initial.projected[0].reason == "initial"
+
+
+@pytest.mark.asyncio
+async def test_workspace_failure_is_not_covered_by_home_fallback(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    agents = workspace / "AGENTS.md"
+    agents.write_text("UNREADABLE", encoding="utf-8")
+    fs = _RejectingInstructionFileSystem(agents, "permission-denied")
+    config = replace(
+        _config(workspace),
+        host_file_system=fs,
+        workspace_file_system=fs,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+        instruction_inline_sources=(
+            sandbox_agents_instruction("UNRELATED HOME FALLBACK"),
+        ),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Unavailable)
+    assert context.result.error_code == "agent-instructions-read-failed"
+
+
+@pytest.mark.asyncio
+async def test_template_render_failure_only_source_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    solution = tmp_path / "solution"
+    solution.mkdir()
+    (solution / "AGENTS.md.j2").write_text(
+        "{{ missing_template_value }}",
+        encoding="utf-8",
+    )
+    config = replace(_config(workspace), solution_root=solution)
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Unavailable)
+    assert context.result.error_code == "agent-instructions-render-failed"
+
+
+@pytest.mark.asyncio
+async def test_transient_failure_with_normal_source_is_unavailable_without_partial_snapshot(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    (workspace / ".git").mkdir()
+    unreadable = workspace / "AGENTS.md"
+    unreadable.write_text("UNREADABLE ROOT", encoding="utf-8")
+    (nested / "AGENTS.md").write_text("VALID NESTED RULE", encoding="utf-8")
+    fs = _RejectingInstructionFileSystem(unreadable, "read-failed:5")
+    config = replace(
+        _config(workspace),
+        host_file_system=fs,
+        workspace_file_system=fs,
+        workspace_cwd=nested,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Unavailable)
+    assert context.result.error_code == "agent-instructions-read-failed"
+
+
+@pytest.mark.asyncio
+async def test_all_structurally_rejected_sources_are_absent(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    (workspace / ".git").mkdir()
+    (workspace / "AGENTS.md").symlink_to(workspace / "missing.md")
+    (nested / "AGENTS.md").mkdir()
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=replace(_config(workspace), workspace_cwd=nested),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Absent)
+
+
+@pytest.mark.asyncio
+async def test_solution_instruction_render_failure_is_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fail_solution_render(_context: Any) -> str:
+        raise RuntimeError("render unavailable")
+
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.prompt_contribution."
+        "render_solution_instruction_body",
+        fail_solution_render,
+    )
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=_config(workspace),
+    )
+    assert prompt.assemble_context is not None
+
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Unavailable)
+    assert context.result.error_code == "agent-instructions-render-failed"
+
+
+@pytest.mark.asyncio
+async def test_dangling_candidate_keeps_other_agent_instructions_present(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    (workspace / ".git").mkdir()
+    (workspace / "AGENTS.md").symlink_to(workspace / "missing.md")
+    (nested / "AGENTS.md").write_text("VALID NESTED RULE", encoding="utf-8")
+
+    builder = PromptBuilder()
+    config = replace(_config(workspace), workspace_cwd=nested)
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        cwd=str(nested),
+        user_workspace=workspace,
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+    assembly = await builder.assemble(prompt.assemble_context)
+    context = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+
+    assert isinstance(context.result, Present)
+    assert "VALID NESTED RULE" in str(context.result.value.content)
+    assert "missing.md" not in str(context.result.value.content)
+    sources = context.result.value.display["sources"]
+    assert isinstance(sources, list)
+    assert any(
+        source.get("rejection_reason") == "dangling-link"
+        and source.get("adopted") is False
+        for source in sources
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_instructions_tool_change_is_published_after_tool_result(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    agents = workspace / "AGENTS.md"
+    agents.write_text("BEFORE TOOL", encoding="utf-8")
+    builder = PromptBuilder()
+    projector = ContextProjector()
+    store = JsonlHistoryStore(tmp_path / "session")
+    context_builder = ContextBuilder(store)
+    _, first_context = await _agent_context(builder, workspace)
+    first = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(first_context,),
+        branch_tip=None,
+    )
+    tip = _append_projection(store, first.history_entries, None)
+    user_id = store.append(
+        {"kind": "message", "message": {"role": "user", "content": "update"}},
+        branch_tip=tip,
+    )
+    assistant_id = store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        },
+        branch_tip=user_id,
+    )
+    tool_id = store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": "done",
+            },
+        },
+        branch_tip=assistant_id,
+    )
+    agents.write_text("AFTER TOOL", encoding="utf-8")
+
+    async def assemble_changed():
+        result = builder.build_prompt(
+            mode=MODES[ModeId.EXECUTING],
+            instruction_config=_config(workspace),
+            cwd=str(workspace),
+            user_workspace=workspace,
+        )
+        assert result.assemble_context is not None
+        return await builder.assemble(result.assemble_context)
+
+    tip_ref: list[str | None] = [tool_id]
+    hook = ContextProjectionLlmRequestHook(
+        session_id="session-1",
+        history_store=store,
+        context_builder=context_builder,
+        projector=projector,
+        current_branch_tip_ref=tip_ref,
+        assemble=assemble_changed,
+    )
+    output = await hook.prepare_llm_request(
+        LlmRequestHookInput(
+            messages=[
+                {"role": "system", "content": "system"},
+                *context_builder.build_llm_context(branch_tip=tool_id),
+            ],
+            turn_index=2,
+            context=HookContext(
+                history=[], session_id="session-1", cwd=str(workspace)
+            ),
+        )
+    )
+
+    assert output is not None
+    chain = store.entries(branch_tip=tip_ref[0])
+    changed_entry = next(
+        entry
+        for entry in chain
+        if entry.get("kind") == "context"
+        and entry.get("data", {}).get("contribution_name") == "agent-instructions"
+        and "AFTER TOOL" in entry.get("message", {}).get("content", "")
+    )
+    assert changed_entry["parent_id"] == tool_id
+
+
+@pytest.mark.asyncio
+async def test_main_and_child_agent_instructions_are_context_only(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("SHARED RULE", encoding="utf-8")
+    builder = PromptBuilder()
+
+    for is_child in (False, True):
+        result, context = await _agent_context(
+            builder, workspace, is_child=is_child
+        )
+        assert "SHARED RULE" not in result.system_prompt
+        assert isinstance(context.result, Present)
+        assert "SHARED RULE" in str(context.result.value.content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("solution_id", "role_id", "system_rule", "business_marker"),
+    [
+        (
+            "multica",
+            "multica_assistant",
+            "不把 token、API key、cookie 或其他密钥写进命令行参数",
+            "你是 Multica 助手",
+        ),
+        (
+            "night_build",
+            "default",
+            "你只应在明确理解用户意图后才执行破坏性操作",
+            "你是 Night Build 运维助手",
+        ),
+    ],
+)
+async def test_audited_solution_safety_rules_remain_system_enforced(
+    solution_id: str,
+    role_id: str,
+    system_rule: str,
+    business_marker: str,
+) -> None:
+    builder = PromptBuilder()
+    solution = SolutionRegistry.scan_builtin().get(solution_id)
+    result = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        solution=solution,
+        biz_role_id=role_id,
+    )
+    assert system_rule in result.system_prompt
+    assert business_marker not in result.system_prompt
+    assert result.assemble_context is not None
+    assembly = await builder.assemble(result.assemble_context)
+    instructions = next(
+        item for item in assembly.contexts if item.name == "agent-instructions"
+    )
+    assert isinstance(instructions.result, Present)
+    assert business_marker in str(instructions.result.value.content)

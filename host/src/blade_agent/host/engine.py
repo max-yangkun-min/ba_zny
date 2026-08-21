@@ -393,6 +393,7 @@ class Engine(
             session_skill_display_root_resolver=self._session_skill_display_root,
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
+            instruction_runtime_resolver=self._instruction_runtime_for_session,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -413,6 +414,17 @@ class Engine(
             if self._pending_user_message_drainer
             else lambda: []
         )
+
+    def _instruction_runtime_for_session(self, session_id: str) -> Any | None:
+        runtime_for_session = getattr(
+            self._execution_runtime, "runtime_for_session", None
+        )
+        runtime = (
+            runtime_for_session(session_id)
+            if callable(runtime_for_session)
+            else self._execution_runtime
+        )
+        return runtime if callable(getattr(runtime, "run_command", None)) else None
 
     @property
     def tool_registry(self) -> ToolRegistry:

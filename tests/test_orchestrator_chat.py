@@ -403,7 +403,7 @@ def test_prompt_builder_adds_headless_constraint_before_date() -> None:
     assert HEADLESS_RESULT_DESCRIPTION in prompt.system_prompt
     assert TOOL_INTENT_DESCRIPTION not in prompt.system_prompt
     assert "5-10 个字的最终结论" not in prompt.system_prompt
-    assert prompt.system_prompt.index("<headless-mode>") < prompt.system_prompt.index("# currentDate")
+    assert "# currentDate" not in prompt.system_prompt
 
 
 def test_prompt_builder_shows_headless_tool_by_llm_name() -> None:

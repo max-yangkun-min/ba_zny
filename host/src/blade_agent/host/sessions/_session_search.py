@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 from ..db_models import SessionRow
 from ._index_serialization import row_to_info as _row_to_info
-from .history import MESSAGE_BEARING_KINDS, _extract_text
+from .history import SEARCHABLE_MESSAGE_KINDS, _extract_text
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
 
 # 候选数量上限：阶段 2 最多扫描这么多个未命中标题的会话。超出的会话即使内容
@@ -227,7 +227,7 @@ def _scan_jsonl_for_match(
                 except (TypeError, ValueError):
                     continue
                 kind = raw.get("kind", "")
-                if kind not in MESSAGE_BEARING_KINDS:
+                if kind not in SEARCHABLE_MESSAGE_KINDS:
                     if bytes_read >= byte_budget:
                         return None
                     continue

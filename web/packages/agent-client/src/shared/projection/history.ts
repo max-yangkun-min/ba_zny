@@ -4,6 +4,7 @@ import type {
   TurnProjection,
 } from "../../schemas/projection"
 import { inferToolStatus } from "../../schemas/message"
+import { buildContextTurn } from "./context"
 import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
@@ -18,6 +19,7 @@ export interface RawHistoryEntry {
   kind?: string
   loop_name?: string
   message?: Record<string, unknown>
+  source?: Record<string, unknown>
   data?: Record<string, unknown>
   timestamp?: string
   [key: string]: unknown
@@ -53,6 +55,14 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       ) {
         const followup = normalizePostChatFollowup(entry.data, assistantEntryId)
         if (followup) latestRootMessage.post_chat_followup = followup
+      }
+      continue
+    }
+    if (kind === "context") {
+      const turn = buildContextTurn(entry, sequence + 1)
+      if (turn) {
+        sequence += 1
+        turns.push(turn)
       }
       continue
     }

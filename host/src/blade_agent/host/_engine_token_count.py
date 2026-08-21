@@ -19,7 +19,7 @@ from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
 
 class EngineTokenCountMixin:
-    _tokenizer_client_cache: dict[tuple[str, bool, bool | None], TokenizerClient]
+    _tokenizer_client_cache: dict[tuple[str, bool, bool | None, bool], TokenizerClient]
 
     def _build_tokenizer_client(
         self,
@@ -27,13 +27,19 @@ class EngineTokenCountMixin:
         model: str | None = None,
         add_generation_prompt: bool = True,
         enable_thinking: bool | None = None,
+        download_missing: bool = False,
     ) -> TokenizerClient:
         cache = getattr(self, "_tokenizer_client_cache", None)
         if cache is None:
             cache = {}
             self._tokenizer_client_cache = cache
         effective_model = model or self.model
-        cache_key = (effective_model, add_generation_prompt, enable_thinking)
+        cache_key = (
+            effective_model,
+            add_generation_prompt,
+            enable_thinking,
+            download_missing,
+        )
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -42,6 +48,7 @@ class EngineTokenCountMixin:
                 model=effective_model,
                 add_generation_prompt=add_generation_prompt,
                 enable_thinking=enable_thinking,
+                download_missing=download_missing,
             )
         )
         cache[cache_key] = client
@@ -49,7 +56,7 @@ class EngineTokenCountMixin:
 
     def warmup_tokenizer_assets(self, *, model: str | None = None) -> dict[str, str]:
         """Eagerly initialize tokenizer assets (download if missing)."""
-        client = self._build_tokenizer_client(model=model)
+        client = self._build_tokenizer_client(model=model, download_missing=True)
         return {"model": client.model_dir}
 
     def tokenize_prompt(
@@ -129,6 +136,9 @@ class EngineTokenCountMixin:
     ) -> tuple[str, str, bool | None]:
         """构造会话级 system_prompt 与相关模型配置。
 
+        这是刻意的静态近似：复用与聊天相同的 Assembly 和 Mode 工具过滤，
+        但不重建只在某次请求中存在的 headless、暂停恢复或动态工具集合。
+
         返回值依次为：
         1) 渲染后的 system_prompt
         2) 该会话生效的模型名
@@ -169,6 +179,10 @@ class EngineTokenCountMixin:
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
+        approximate_mode_registry = _build_mode_tool_registry(
+            self._tool_registry,
+            mode.tool_filter,
+        )
         # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skill_root = self._session_manager.sandbox_skill_root(session_id)
@@ -189,7 +203,7 @@ class EngineTokenCountMixin:
             user_id=getattr(session_info, "user_id", None),
             mode=mode,
             base_prompt=DEFAULT_BASE_PROMPT,
-            tools=self._tool_registry.list_tools(),
+            tools=approximate_mode_registry.list_tools(),
             skills=session_skills,
             cwd=with_home_alias(
                 self._session_manager.workspace_display_path(session_id)

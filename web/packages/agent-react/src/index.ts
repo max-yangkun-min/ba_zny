@@ -35,6 +35,8 @@ export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"
+export { ContextCard } from "./components/ContextCard"
+export type { ContextCardProps } from "./components/ContextCard"
 
 // ============================== 客户端全量转出 ==============================
 // 方便接入方只装一个包：agent-client 的全部公共面从这里原样可用。

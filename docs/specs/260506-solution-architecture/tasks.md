@@ -1,5 +1,7 @@
 # 实施计划
 
+> 本文中“AGENTS.md.j2 进入 system prompt”的部分已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代；当前渲染正文进入 `agent-instructions` User Context。Solution 架构的其余历史决策保留不变。
+
 > 5 个垂直切片，按依赖顺序实施。每完成一个任务：运行验证命令 → 原子 commit → 进下一任务。
 > 决策编号 D-XX 与需求编号引用 [requirements.md](./requirements.md)；架构细节见 [design.md](./design.md)。
 

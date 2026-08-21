@@ -219,6 +219,67 @@
   color: hsl(var(--muted-foreground));
 }
 
+/* ------------------------------------------------------------- 背景信息卡片 */
+
+.blade-chat-context-card {
+  overflow: hidden;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+  background: hsl(var(--card));
+}
+
+.blade-chat-context-summary {
+  display: flex;
+  cursor: pointer;
+  list-style: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+}
+
+.blade-chat-context-summary::-webkit-details-marker {
+  display: none;
+}
+
+.blade-chat-context-copy {
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.blade-chat-context-title,
+.blade-chat-context-status {
+  display: block;
+}
+
+.blade-chat-context-title {
+  color: hsl(var(--foreground));
+  font-weight: 500;
+}
+
+.blade-chat-context-status {
+  overflow: hidden;
+  color: hsl(var(--muted-foreground));
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blade-chat-context-chevron {
+  transition: transform 150ms ease;
+}
+
+.blade-chat-context-card[open] .blade-chat-context-chevron {
+  transform: rotate(180deg);
+}
+
+.blade-chat-context-detail {
+  border-top: 1px solid hsl(var(--border));
+  padding: 0.625rem 0.75rem;
+  color: hsl(var(--muted-foreground));
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
 .blade-chat-error-bar {
   display: flex;
   align-items: flex-start;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -15,6 +16,13 @@ from blade_agent.core.hooks import (
 )
 
 from ..sessions.compaction import CompactionSkipped
+from ..prompting.context_projector import (
+    ContextProjection,
+    ContextProjector,
+    with_persisted_entry_ids,
+)
+from ..prompting.types import AssembledPrompt
+from ..projections._context import emit_context_entry
 from .chat_compaction import _bind_event_handler
 
 logger = logging.getLogger(__name__)
@@ -98,7 +106,92 @@ class CompressLlmRequestHook:
         )
 
 
+@dataclass(slots=True)
+class ContextProjectionLlmRequestHook:
+    """Project refreshed Context after compaction and closed tool results."""
+
+    session_id: str
+    history_store: Any
+    context_builder: Any
+    projector: ContextProjector
+    current_branch_tip_ref: list[str | None]
+    assemble: Callable[[], Awaitable[AssembledPrompt]]
+    on_assembly: Callable[[AssembledPrompt], None] | None = None
+    on_projection: Callable[[ContextProjection], None] | None = None
+
+    async def prepare_llm_request(
+        self,
+        request: LlmRequestHookInput,
+    ) -> LlmRequestHookOutput | None:
+        return await self.rehydrate_messages(
+            request.messages,
+            event_handler=getattr(request.context, "_event_handler", None),
+        )
+
+    async def rehydrate_messages(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        event_handler: Any = None,
+        force_rebuild: bool = False,
+    ) -> LlmRequestHookOutput | None:
+        """Re-run only Context projection after a forced provider retry."""
+        branch_tip = latest_branch_tip(
+            self.history_store,
+            self.current_branch_tip_ref[0],
+        )
+        self.current_branch_tip_ref[0] = branch_tip
+        assembly = await self.assemble()
+        if self.on_assembly is not None:
+            self.on_assembly(assembly)
+        projection = await asyncio.to_thread(
+            self.projector.project,
+            session_id=self.session_id,
+            context_builder=self.context_builder,
+            expected=assembly.contexts,
+            branch_tip=branch_tip,
+        )
+        if not projection.history_entries and not force_rebuild:
+            if self.on_projection is not None:
+                self.on_projection(projection)
+            return None
+
+        current_tip = branch_tip
+        persisted_context_ids: dict[str, str] = {}
+        for entry in projection.history_entries:
+            entry_id = self.history_store.append(entry, branch_tip=current_tip)
+            current_tip = entry_id
+            contribution_name = entry.get("data", {}).get("contribution_name")
+            if isinstance(contribution_name, str):
+                persisted_context_ids[contribution_name] = entry_id
+            emit_context_entry(
+                event_handler,
+                session_id=self.session_id,
+                entry_id=entry_id,
+                entry=entry,
+            )
+        projection = with_persisted_entry_ids(projection, persisted_context_ids)
+        if self.on_projection is not None:
+            self.on_projection(projection)
+        self.current_branch_tip_ref[0] = current_tip
+        prepared_history = await asyncio.to_thread(
+            self.context_builder.build_llm_context,
+            branch_tip=current_tip,
+        )
+        system_messages = [
+            message for message in messages if message.get("role") == "system"
+        ]
+        return LlmRequestHookOutput(
+            messages=[
+                *copy_messages(system_messages),
+                *copy_messages(prepared_history),
+            ],
+        )
+
+
 def latest_branch_tip(history_store: Any, branch_tip: str | None) -> str | None:
+    if isinstance(branch_tip, str) and branch_tip:
+        return branch_tip
     active_branch = getattr(history_store, "active_branch", None)
     if isinstance(active_branch, str) and active_branch:
         return active_branch

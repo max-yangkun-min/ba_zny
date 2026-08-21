@@ -1,5 +1,7 @@
 # 应用开发 v2（vibe-coding-v2）需求文档
 
+> 本文的提示词组装描述已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代：Solution `AGENTS.md.j2` 正文和动态运行环境现在进入 sourced User Context，不再拼入 system prompt。本文其余产品与部署决策保留为历史记录。
+
 ## 简介
 
 旧 vibe-coding 把"用户应用容器"和"智能体执行容器"拆成两套独立 docker 容器，导致：

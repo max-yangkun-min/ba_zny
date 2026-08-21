@@ -1,16 +1,27 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
-from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
+from blade_agent.host.prompting.builtin.platform import build_agent_identity
+from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
+from blade_agent.host.skills.prompt_contribution import build_skills_prompt
 from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
+from blade_agent.host.tool_host.prompt_contribution import build_tool_guidance
+
+
+def _context_text(builder: PromptBuilder, result, name: str) -> str:
+    assert result.assemble_context is not None
+    assembly = asyncio.run(builder.assemble(result.assemble_context))
+    item = next(item for item in assembly.contexts if item.name == name)
+    return str(item.result.value.content)
 
 
 def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
@@ -51,10 +62,10 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
-        builder._build_agent_identity(),
+        build_agent_identity("Blade Agent"),
         template.prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
-        PromptBuilder.build_tool_guidance(
+        build_tool_guidance(
             [
                 ToolSpec(
                     name="builtin:AskUserQuestion",
@@ -64,18 +75,15 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
                 )
             ]
         ),
-        PromptBuilder.build_skills_prompt([skill]),
-        PromptBuilder.build_runtime_context(network_env=NetworkEnv.OFFLINE),
-        PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
     # 记忆每轮召回结果都不同，留在 system prompt 会让前缀缓存持续失效，
     # 所以它作为 user message 的 system-reminder 注入。
     assert "memory" not in result.system_prompt
-    assert result.user_message_injections == (
-        "<system-reminder>\nmemory\n</system-reminder>",
-        PromptBuilder.build_auto_search_prompt([remote_skill]),
+    assert result.user_message_injections[0] == (
+        "<system-reminder>\nmemory\n</system-reminder>"
     )
+    assert "remote-skill" in result.user_message_injections[1]
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
@@ -88,7 +96,7 @@ def test_build_skills_prompt_renders_container_skill_path() -> None:
         source_kind="container",
     )
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [container_skill],
         user_workspace=Path("/host/ws/sess1"),
     )
@@ -110,7 +118,7 @@ def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [
             SimpleNamespace(
                 skill_id="native",
@@ -137,7 +145,7 @@ def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
     md_path.write_text("---\nname: broken\ndescription: demo\n---\n", encoding="utf-8")
     (skill_dir / "mcp.json").write_text("{broken", encoding="utf-8")
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [SimpleNamespace(skill_id="broken", description="Broken", md_path=md_path)],
         user_workspace=tmp_path,
     )
@@ -174,8 +182,10 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
         ],
     )
 
-    assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
-    assert "21000" in result.system_prompt
+    instructions = _context_text(builder, result, "agent-instructions")
+    assert "$HOME/智能助手工作空间/session-1" in instructions
+    assert "21000" in instructions
+    assert "21000" not in result.system_prompt
 
 
 def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
@@ -206,7 +216,10 @@ def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
 
     assert "`.ui/state.json`" in executing.system_prompt
     assert "进度面板协议" in executing.system_prompt
-    assert "## 进度面板配置" in executing.system_prompt
+    assert "## 进度面板配置" not in executing.system_prompt
+    assert "## 进度面板配置" in _context_text(
+        builder, executing, "agent-instructions"
+    )
     assert "`.ui/state.json`" not in planning.system_prompt
     assert "## 进度面板配置" not in planning.system_prompt
     assert "`.ui/state.json`" not in child.system_prompt
@@ -233,8 +246,10 @@ def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:
         user_workspace=Path("/host/user/文档/paseo"),
     )
 
-    assert "workspace=$HOME/文档/paseo" in result.system_prompt
-    assert "当前工作目录: $HOME/文档/paseo" in result.system_prompt
+    instructions = _context_text(PromptBuilder(), result, "agent-instructions")
+    assert "workspace=$HOME/文档/paseo" in instructions
+    assert "workspace=$HOME/文档/paseo" not in result.system_prompt
+    assert "当前工作目录: $HOME/文档/paseo" not in result.system_prompt
     assert "$HOME/智能助手工作空间/paseo" not in result.system_prompt
 
 
@@ -272,15 +287,16 @@ def test_solution_prompt_extends_platform_prompt() -> None:
 
     prompt = result.system_prompt
     assert "平台公共规则" in prompt
-    assert "Solution 业务规则" in prompt
+    instructions = _context_text(builder, result, "agent-instructions")
+    assert "Solution 业务规则" in instructions
+    assert "Solution 业务规则" not in prompt
     assert MODES[ModeId.PLANNING].prompt.strip() in prompt
     assert "<tool-guidance>" in prompt
-    assert '<skill id="product-design"' in prompt
-    assert prompt.index("平台公共规则") < prompt.index("Solution 业务规则")
+    assert '<skill id="product-design"' not in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
-    guidance = PromptBuilder.build_tool_guidance(
+    guidance = build_tool_guidance(
         [
             ToolSpec(
                 name="file_ops:Read",
@@ -329,7 +345,7 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
 
 
 def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
-    guidance = PromptBuilder.build_tool_guidance(
+    guidance = build_tool_guidance(
         [
             ToolSpec(
                 name="builtin:RenderHtml",
@@ -354,8 +370,8 @@ def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() 
         parameters={},
     )
 
-    guidance = PromptBuilder.build_tool_guidance([update_plan])
-    unrelated_guidance = PromptBuilder.build_tool_guidance(
+    guidance = build_tool_guidance([update_plan])
+    unrelated_guidance = build_tool_guidance(
         [
             ToolSpec(
                 name="file_ops:Read",
@@ -390,7 +406,7 @@ def test_planning_mode_constraint_references_read_file() -> None:
 
 def test_build_cwd_info_uses_container_workspace() -> None:
     cwd = "$HOME/智能助手工作空间/session-1"
-    info = PromptBuilder.build_cwd_info(cwd)
+    info = build_cwd_info(cwd)
 
     assert f"当前工作目录: {cwd}" in info
     assert "相对路径基于当前工作目录解析" in info
@@ -403,7 +419,7 @@ def test_build_cwd_info_uses_container_workspace() -> None:
 
 
 def test_build_cwd_info_reports_daemon_home() -> None:
-    info = PromptBuilder.build_cwd_info(
+    info = build_cwd_info(
         "/opt/blade-workspace/project",
         is_daemon=True,
         runtime_home="/opt/blade-workspace",
@@ -515,10 +531,11 @@ def test_platform_services_context_separates_projections_and_refreshes() -> None
         public_services_getter=lambda: dict(public_services),
     )
 
-    first = builder.build_prompt(
+    first_result = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         request_origin="https://entry.example.com:8443",
-    ).system_prompt
+    )
+    first = _context_text(builder, first_result, "platform-services")
 
     assert "<platform-services>" in first
     assert "当前请求 origin：https://entry.example.com:8443" in first
@@ -527,10 +544,11 @@ def test_platform_services_context_separates_projections_and_refreshes() -> None
     assert "内部地址不得写入网页" in first
 
     public_services["tile"] = "https://maps.example.com"
-    second = builder.build_prompt(
+    second_result = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         request_origin="https://entry.example.com:8443",
-    ).system_prompt
+    )
+    second = _context_text(builder, second_result, "platform-services")
 
     assert "- tile: https://maps.example.com" not in first
     assert "- tile: https://maps.example.com" in second
@@ -548,8 +566,8 @@ def test_workspace_tree_reminder_injected_into_prompt(tmp_path: Path) -> None:
         workspace_tree=tree,
     )
 
-    assert "# 工作区目录结构" in result.system_prompt
-    assert tree in result.system_prompt
+    assert "# 工作区目录结构" not in result.system_prompt
+    assert tree not in result.system_prompt
 
 
 def test_workspace_tree_reminder_absent_when_none() -> None:
@@ -560,61 +578,3 @@ def test_workspace_tree_reminder_absent_when_none() -> None:
     )
 
     assert "# 工作区目录结构" not in result.system_prompt
-
-
-def test_build_agents_md_skips_symlink_escaping_workspace(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator.prompt import PromptBuilder
-
-    outside = tmp_path / "outside" / "secrets.md"
-    outside.parent.mkdir(parents=True)
-    outside.write_text("HOST SECRET TOKEN", encoding="utf-8")
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "AGENTS.md").symlink_to(outside)
-
-    assert PromptBuilder.build_agents_md(user_workspace=workspace) == ""
-
-
-def test_build_agents_md_reads_project_file_in_workspace(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator.prompt import PromptBuilder
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "AGENTS.md").write_text("项目约定", encoding="utf-8")
-
-    assert "项目约定" in PromptBuilder.build_agents_md(user_workspace=workspace)
-
-
-def test_build_agents_md_falls_back_to_legacy_path(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator.prompt import PromptBuilder
-
-    workspace = tmp_path / "workspace"
-    (workspace / ".agents").mkdir(parents=True)
-    (workspace / ".agents" / "AGENTS.md").write_text("旧位置约定", encoding="utf-8")
-
-    assert "旧位置约定" in PromptBuilder.build_agents_md(user_workspace=workspace)
-
-
-def test_build_agents_md_skips_file_reached_through_linked_parent(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator.prompt import PromptBuilder
-
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "AGENTS.md").write_text("HOST SECRET", encoding="utf-8")
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / ".agents").symlink_to(outside, target_is_directory=True)
-
-    assert PromptBuilder.build_agents_md(user_workspace=workspace) == ""
-
-
-def test_build_agents_md_truncates_oversized_project_file(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator.prompt import PromptBuilder
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "AGENTS.md").write_text("约" * 100_000, encoding="utf-8")
-
-    rendered = PromptBuilder.build_agents_md(user_workspace=workspace)
-
-    assert len(rendered.encode("utf-8")) <= 64 * 1024 + 512

@@ -1,0 +1,3 @@
+{"kind":"session_header","id":"legacy-fork-continuation","timestamp":"2026-08-16T00:08:00+00:00","model":"fixture-model","intent":"旧 fork 续跑"}
+{"kind":"message","id":"fork-u1","parent_id":null,"timestamp":"2026-08-16T00:08:01+00:00","loop_name":"root","message":{"role":"user","content":"启动子任务"}}
+{"kind":"message","id":"fork-a1","parent_id":"fork-u1","timestamp":"2026-08-16T00:08:02+00:00","loop_name":"root","message":{"role":"assistant","content":"等待续跑"}}

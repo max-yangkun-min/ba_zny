@@ -31,7 +31,8 @@
     "build": "tsup && pnpm run build:dts",
     "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude tests/context-parity-artifact.test.ts",
+    "test:context-parity": "vitest run tests/context-parity-artifact.test.ts",
     "gen:types": "node scripts/gen-types.mjs",
     "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/types/"
   },

@@ -14,8 +14,8 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
-from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.skills import SkillMeta
+from blade_agent.host.skills.prompt_contribution import build_skills_prompt
 from blade_agent.host.tool_host import FileToolProvider, SkillKernel
 from blade_agent.host.tool_host import file_ops as file_ops_module
 from blade_agent.host.tool_host.file_ops import scrub_host_path
@@ -85,7 +85,7 @@ def test_build_skills_prompt_uses_sandbox_paths_for_session_skills(tmp_path: Pat
         md_path=str(tmp_path / "global-skills" / "demo" / "SKILL.md"),
     )
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [session_skill, global_skill],
         user_workspace=workspace,
     )
@@ -105,7 +105,7 @@ def test_build_skills_prompt_uses_separate_runtime_skill_root(tmp_path: Path) ->
         md_path=str(skill_root / "agent-board" / "SKILL.md"),
     )
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [skill],
         user_workspace=workspace,
         session_skill_root=skill_root,
@@ -141,7 +141,7 @@ def test_build_skills_prompt_omits_path_for_empty_md_path_in_sandbox(tmp_path: P
         md_path="",
     )
 
-    prompt = PromptBuilder.build_skills_prompt(
+    prompt = build_skills_prompt(
         [remote_skill],
         user_workspace=workspace,
     )

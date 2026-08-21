@@ -138,15 +138,26 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     uv sync --frozen --no-dev
 
 # 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
-# 当前固定覆盖 4 个模型目录：qwen3.5 / glm4.5 / glm5 / minimax-m2
+# 当前固定覆盖五个模型目录，且把已校验资产复制进最终会被 COPY 的源码层。
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     .venv/bin/python - <<'PY'
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
 
-models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2")
+models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4")
 for model in models:
-    client = TokenizerClient(TokenizerClientConfig(model=model))
+    client = TokenizerClient(TokenizerClientConfig(model=model, download_missing=True))
     print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")
+PY
+RUN for model in qwen3.5 glm4.5 glm5 minimax-m2 deepseek-v4; do \
+      mkdir -p "/app/host/src/blade_agent/host/tokenize/data/$model" && \
+      cp "/root/.cache/blade-agent/tokenizers/$model/tokenizer.json" \
+        "/app/host/src/blade_agent/host/tokenize/data/$model/tokenizer.json"; \
+    done && \
+    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python - <<'PY'
+from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
+
+for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
+    TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
 PY
 
 
@@ -213,6 +224,21 @@ RUN apt-get update && \
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
+
+# 最终 runtime 层断言五类 tokenizer 资产仍在，且离线初始化成功。
+RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python - <<'PY'
+from pathlib import Path
+from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
+
+root = Path("/app/host/src/blade_agent/host/tokenize/data")
+for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
+    path = root / model / "tokenizer.json"
+    assert path.is_file(), model
+    TokenizerClient._validate_tokenizer_file(
+        path, TokenizerClient._EXPECTED_TOKENIZER_SHA256[model]
+    )
+    TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
+PY
 
 # 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
 #   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖

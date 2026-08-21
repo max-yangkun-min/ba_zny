@@ -1,0 +1,9 @@
+id: expense-review
+name: 费用审核
+manifest_version: 3
+version: 0.1.0
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - default

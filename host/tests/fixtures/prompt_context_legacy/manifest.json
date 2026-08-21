@@ -1,0 +1,15 @@
+{
+  "created_from": "pre-prompt-context-assembly",
+  "created_at": "2026-08-16T00:00:00+00:00",
+  "cases": [
+    {"session_id": "legacy-general", "shape": "general-chat", "message": "继续通用对话"},
+    {"session_id": "legacy-ship-attack", "shape": "ship-attack-template", "message": "继续推演"},
+    {"session_id": "legacy-builtin", "shape": "builtin-solution", "message": "继续编辑技能"},
+    {"session_id": "legacy-hub", "shape": "hub-solution", "message": "继续费用审核"},
+    {"session_id": "legacy-snapshot", "shape": "session-snapshot-solution", "message": "继续私有方案"},
+    {"session_id": "legacy-virtual", "shape": "virtual-setup-snapshot", "message": "继续虚拟角色"},
+    {"session_id": "legacy-compacted", "shape": "compacted-history", "message": "继续压缩后的对话"},
+    {"session_id": "legacy-rewound", "shape": "rewound-branch", "message": "从回溯点继续", "branch_tip": "rewind-a1"},
+    {"session_id": "legacy-fork-continuation", "shape": "fork-continuation", "message": null}
+  ]
+}

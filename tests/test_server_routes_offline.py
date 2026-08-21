@@ -9,6 +9,12 @@ from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from blade_agent.host.instructions.discovery import discover_instruction_files
+from blade_agent.host.instructions.reader import (
+    LocalInstructionFileSystem,
+    read_instruction_files,
+)
+from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.server import deps
 from blade_agent.server.routes import registry, skill_data
 from blade_agent.server.routes.skill_data import (
@@ -144,9 +150,27 @@ def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -
 
     assert skill_id == "发票核对"
     assert (test_sandbox / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
-    agents_md = (test_sandbox / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
+    agents_path = test_sandbox / "AGENTS.md"
+    agents_md = agents_path.read_text(encoding="utf-8")
     assert "当前会话用于测试技能 `发票核对`" in agents_md
     assert "`<available_skills>` 中 `发票核对` 对应 path" in agents_md
+
+    file_system = LocalInstructionFileSystem()
+    discovered = discover_instruction_files(
+        InstructionDiscoveryConfig(
+            host_file_system=file_system,
+            workspace_file_system=file_system,
+            workspace_root=test_sandbox,
+            workspace_cwd=test_sandbox,
+            workspace_visible_root="/root/智能助手工作空间/test",
+        )
+    )
+    assert [candidate.discovered_path for candidate in discovered.candidates] == [
+        agents_path
+    ]
+    read = read_instruction_files(discovered.candidates)
+    assert len(read.documents) == 1
+    assert read.documents[0].content == agents_md.strip()
 
 
 class _SkillTestEngine:

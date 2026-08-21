@@ -62,7 +62,9 @@ __all__ = [
 ]
 
 
-def _internal_decision_trace(messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _internal_decision_trace(
+    messages: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Keep prompt assembly diagnostics out of the provider request body."""
     for message in messages:
         trace = message.get("_decision_trace")

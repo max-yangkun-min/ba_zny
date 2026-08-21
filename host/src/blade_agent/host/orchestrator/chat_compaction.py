@@ -149,7 +149,7 @@ async def run_forced_retry_compaction(
     except CompactionSkipped:
         return None
     except asyncio.CancelledError:
-        return None
+        raise
     return result.new_branch_tip
 
 

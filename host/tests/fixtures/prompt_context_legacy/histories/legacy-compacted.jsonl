@@ -1,0 +1,6 @@
+{"kind":"session_header","id":"legacy-compacted","timestamp":"2026-08-16T00:06:00+00:00","model":"fixture-model","intent":"旧压缩会话"}
+{"kind":"message","id":"compact-u1","parent_id":null,"timestamp":"2026-08-16T00:06:01+00:00","loop_name":"root","message":{"role":"user","content":"早期问题"}}
+{"kind":"message","id":"compact-a1","parent_id":"compact-u1","timestamp":"2026-08-16T00:06:02+00:00","loop_name":"root","message":{"role":"assistant","content":"早期回答"}}
+{"kind":"message","id":"compact-u2","parent_id":"compact-a1","timestamp":"2026-08-16T00:06:03+00:00","loop_name":"root","message":{"role":"user","content":"近期问题"}}
+{"kind":"message","id":"compact-a2","parent_id":"compact-u2","timestamp":"2026-08-16T00:06:04+00:00","loop_name":"root","message":{"role":"assistant","content":"近期回答"}}
+{"kind":"compaction","id":"compact-summary","parent_id":"compact-a2","timestamp":"2026-08-16T00:06:05+00:00","loop_name":"root","message":{"role":"user","content":"<compaction-summary>早期对话摘要</compaction-summary>"},"data":{"compaction_id":"legacy-cmp","summary_range":{"start_entry_id":"compact-u1","end_entry_id":"compact-a1"},"tokens_before":1200,"tokens_after":500,"saved_ratio":0.58,"trigger":"auto"}}

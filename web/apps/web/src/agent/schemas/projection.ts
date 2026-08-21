@@ -66,7 +66,7 @@ export interface TurnProjection {
   sequence: number
   turn_id: string
   loop_id: string
-  kind?: "message" | "compaction"
+  kind?: "message" | "context" | "compaction"
   role: "user" | "assistant" | "system"
   status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
   blocks: ContentBlock[]
@@ -79,6 +79,15 @@ export interface TurnProjection {
   memory_refs?: MemoryRef[] | null
   post_chat_followup?: PostChatFollowup | null
   parent_fork_tool_call_id?: string | null
+  context_kind?: string | null
+  context_key?: string | null
+  context_name?: string | null
+  context_order?: number | null
+  context_action?: import("@blade-hq/agent-client").ContextAction | null
+  context_revision?: string | null
+  display_title?: string | null
+  display_summary?: string | null
+  sources?: import("@blade-hq/agent-client").ContextSourceInfo[] | null
   /** Client-only stable identity for reconciling an optimistic user turn. */
   client_render_id?: string | null
   compaction_id?: string | null

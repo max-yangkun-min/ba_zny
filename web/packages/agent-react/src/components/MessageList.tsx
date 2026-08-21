@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import { ContextCard } from "./ContextCard"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import {
   HistoricalResultFeedback,
@@ -27,6 +28,7 @@ import {
 type RenderBlock =
   | { type: "message"; message: ChatMessage; key: string }
   | { type: "assistant_turn"; messages: ChatMessage[]; key: string; isStreaming: boolean }
+  | { type: "context"; message: ChatMessage; key: string }
   | { type: "compaction"; key: string }
   | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
 
@@ -113,6 +115,7 @@ export function MessageList({
     const visible = messages.filter((message) => {
       if ((message.loop_name ?? "root") !== "root") return false
       if (isHiddenInternalMessage(message)) return false
+      if (message.kind === "context") return Boolean(message.context)
       if (message.kind === "compaction") return true
       return message.role !== "tool" || getPlanningDividerKind(message) !== null
     })
@@ -149,6 +152,16 @@ export function MessageList({
       if (message.kind === "compaction") {
         flushAssistant()
         blocks.push({ type: "compaction", key: message.entry_id ?? `compaction-${blocks.length}` })
+        continue
+      }
+
+      if (message.kind === "context" && message.context) {
+        flushAssistant()
+        blocks.push({
+          type: "context",
+          message,
+          key: message.entry_id ?? `context-${blocks.length}`,
+        })
         continue
       }
 
@@ -265,6 +278,14 @@ export function MessageList({
                               />
                             ) : null}
                           </RenderErrorBoundary>
+                        </div>
+                      )
+                    }
+
+                    if (block.type === "context") {
+                      return (
+                        <div key={block.key} data-entry-id={block.message.entry_id}>
+                          <ContextCard context={block.message.context!} />
                         </div>
                       )
                     }

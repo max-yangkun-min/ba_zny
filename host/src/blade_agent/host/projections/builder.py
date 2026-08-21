@@ -23,6 +23,10 @@ from ._builder_helpers import (
     source_loop_for as _source_loop_for,
 )
 from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._context import (
+    CONTEXT_ENTRY_EVENT as _CONTEXT_ENTRY_EVENT,
+    build_context_turn as _build_context_turn,
+)
 from ._child_pause import (
     apply_ask_user_pause_to_turn as _apply_ask_user_pause_to_turn,
     apply_child_pause as _apply_child_pause,
@@ -137,6 +141,16 @@ class ProjectionBuilder:
 
         if event_type == "memory:inject:none":
             return None
+
+        if event_type == _CONTEXT_ENTRY_EVENT:
+            entry = payload.get("entry")
+            if not isinstance(entry, dict):
+                return None
+            return _build_context_turn(
+                entry,
+                sequence=self._next_sequence(),
+                fallback_turn_id=lambda: self._next_turn_id("context"),
+            )
 
         if event_type == "loop:turn":
             turn_id = str(payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}"))

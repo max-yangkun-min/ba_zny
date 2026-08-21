@@ -168,7 +168,7 @@ async def test_second_consecutive_failure_sets_consecutive_failures_to_two(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_third_consecutive_failure_uses_fallback_placeholder_and_resets_counter(
+async def test_third_manual_failure_still_raises_and_keeps_counter(
     tmp_path: Path,
 ) -> None:
     compactor, history_store, session_dir = _build_compactor(
@@ -184,15 +184,47 @@ async def test_third_consecutive_failure_uses_fallback_placeholder_and_resets_co
                 cancel_event=asyncio.Event(),
                 trigger="manual",
             )
+    with pytest.raises(SummarizerError):
+        await compactor.run(
+            session_id="session-1",
+            branch_tip=history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+
+    state = json.loads((session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 3
+    assert all(entry.get("kind") != "compaction" for entry in history_store.entries())
+
+
+@pytest.mark.asyncio
+async def test_third_forced_retry_failure_uses_fallback_and_resets_counter(
+    tmp_path: Path,
+) -> None:
+    compactor, history_store, session_dir = _build_compactor(
+        tmp_path,
+        responses=[RuntimeError("boom")] * 9,
+    )
+
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await compactor.run(
+                session_id="session-1",
+                branch_tip=history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="forced_retry",
+            )
     result = await compactor.run(
         session_id="session-1",
         branch_tip=history_store.active_branch,
         cancel_event=asyncio.Event(),
-        trigger="manual",
+        trigger="forced_retry",
     )
 
     final_entry = history_store.entries(branch_tip=result.new_branch_tip)[-1]
     state = json.loads((session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert final_entry["data"]["fallback_applied"] is True
+    assert final_entry["data"]["trigger"] == "forced_retry"
     assert "<compaction-summary>" in final_entry["message"]["content"]
     assert "早期对话未能生成摘要" in final_entry["message"]["content"]
     assert state["consecutive_failures"] == 0

@@ -1,15 +1,9 @@
 import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@/agent"
 import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
-import {
-  AssistantTurnBlock,
-  ErrorMessageBlock,
-  UserMessageBubble,
-  isErrorMessage,
-  isUserMessage,
-} from "@/agent/components/chat"
 import { ChevronDown } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
+import { ShipAttackRootMessage } from "../ShipAttackRootMessage"
 import type { StepMessageRange } from "../hooks/use-message-step-map"
 import type { StepInfo } from "../store"
 import { useShipAttackStore } from "../store"
@@ -190,21 +184,15 @@ export function SteppedMessageView({
                     data-entry-id={group.root?.entry_id ?? undefined}
                     className="msg-animate"
                   >
-                    {group.root &&
-                      (group.root.role === "assistant" ? (
-                        <AssistantTurnBlock
-                          turnKey={group.root.entry_id ?? `ship-attack-${gIdx}`}
-                          sessionId={sessionId ?? "ship-attack"}
-                          messages={[group.root]}
-                          isStreaming={group.root.status === "streaming"}
-                          onAnswer={onAnswer}
-                          sessionStatus={sessionStatus}
-                        />
-                      ) : isUserMessage(group.root) ? (
-                        <UserMessageBubble message={group.root} />
-                      ) : isErrorMessage(group.root) ? (
-                        <ErrorMessageBlock message={group.root} />
-                      ) : null)}
+                    {group.root && (
+                      <ShipAttackRootMessage
+                        message={group.root}
+                        turnKey={group.root.entry_id ?? `ship-attack-${gIdx}`}
+                        sessionId={sessionId ?? "ship-attack"}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
+                    )}
                     {group.childLoops.map((loop) => (
                       <LoopGroup
                         key={loop.loopName}
@@ -302,21 +290,15 @@ function LoopGroup({
           <div className="flex flex-col gap-3">
             {messages.map((message, idx) => (
               <div key={message.entry_id ?? `${loopName}-${message.timestamp}`}>
-                {message.role === "assistant" ? (
-                  <AssistantTurnBlock
-                    turnKey={message.entry_id ?? `${loopName}-${idx}`}
-                    sessionId={sessionId ?? loopName}
-                    messages={[message]}
-                    isStreaming={isStreaming && idx === messages.length - 1}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                    forceExpanded={isStreaming && idx === messages.length - 1}
-                  />
-                ) : isUserMessage(message) ? (
-                  <UserMessageBubble message={message} />
-                ) : isErrorMessage(message) ? (
-                  <ErrorMessageBlock message={message} />
-                ) : null}
+                <ShipAttackRootMessage
+                  message={message}
+                  turnKey={message.entry_id ?? `${loopName}-${idx}`}
+                  sessionId={sessionId ?? loopName}
+                  isStreaming={isStreaming && idx === messages.length - 1}
+                  onAnswer={onAnswer}
+                  sessionStatus={sessionStatus}
+                  forceExpanded={isStreaming && idx === messages.length - 1}
+                />
               </div>
             ))}
           </div>

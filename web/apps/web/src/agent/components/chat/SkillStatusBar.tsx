@@ -105,7 +105,11 @@ export function SkillStatusBar({
     queryFn: ({ signal }) => listSessionSkills(sessionId, { signal }),
     enabled: Boolean(sessionId),
   })
-  const { data: contextStats } = useContextStats(sessionId)
+  const {
+    data: contextStats,
+    loading: contextStatsLoading,
+    error: contextStatsError,
+  } = useContextStats(sessionId)
   const tokenPressure = useTokenPressure(sessionId)
   const connectionStatus = useConnectionStore((state) => state.status)
   const reconnectAttempt = useConnectionStore((state) => state.reconnectAttempt)
@@ -138,11 +142,18 @@ export function SkillStatusBar({
   ].filter((item) => item.key !== "total" || skillStats.remote_configured)
 
   const tokenSummary = useMemo(() => {
+    if (contextStatsLoading || contextStatsError || !contextStats) {
+      return {
+        detail: <div className="pt-1 text-[hsl(var(--muted-foreground))]">上下文统计不可用</div>,
+        label: "上下文统计不可用",
+        warn: false,
+      }
+    }
     return {
       detail: (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-1">
-            <span className="text-[hsl(var(--muted-foreground))]">已用</span>
+            <span className="text-[hsl(var(--muted-foreground))]">会话消息估算</span>
             <span className="font-mono">{formatTokenNumber(contextStats.tokens_used)}</span>
           </div>
           {contextStats.context_window > 0 ? (
@@ -167,11 +178,11 @@ export function SkillStatusBar({
       ),
       label:
         contextStats.context_window > 0
-          ? `${formatTokensK(contextStats.tokens_used)} / ${formatTokensK(contextStats.context_window)} 上下文`
-          : `${formatTokensK(contextStats.tokens_used)} 上下文`,
+          ? `${formatTokensK(contextStats.tokens_used)} / ${formatTokensK(contextStats.context_window)} 会话消息估算`
+          : `${formatTokensK(contextStats.tokens_used)} 会话消息估算`,
       warn: tokenPressure.level === "critical",
     }
-  }, [contextStats.compaction_ratio, contextStats.context_window, contextStats.tokens_used, tokenPressure.level])
+  }, [contextStats, contextStatsError, contextStatsLoading, tokenPressure.level])
 
   const containerClass = vertical
     ? "text-[11px] text-[hsl(var(--muted-foreground))]"

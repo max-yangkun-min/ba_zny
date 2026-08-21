@@ -128,9 +128,14 @@ def repair_messages(
     remaining = validate_invariants(repaired, compat)
     if remaining:
         logger.error("history repair could not satisfy invariants: %s", remaining)
+        source_entry_ids = _source_entry_ids(*repaired)
         repaired = _last_resort(repaired)
         repairs.append(
-            Repair("last_resort", f"仅保留最后一条用户消息（残留问题：{remaining[0]}）")
+            Repair(
+                "last_resort",
+                f"仅保留最后一条用户消息（残留问题：{remaining[0]}）",
+                source_entry_ids=source_entry_ids,
+            )
         )
     return repaired, repairs
 
@@ -153,8 +158,17 @@ def _drop_invalid_messages(
 ) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for message in messages:
-        if not isinstance(message, dict) or message.get("role") not in _ROLES_WITH_CONTENT:
-            repairs.append(Repair("drop_invalid_message", f"丢弃无效消息: {message!r:.80}"))
+        if (
+            not isinstance(message, dict)
+            or message.get("role") not in _ROLES_WITH_CONTENT
+        ):
+            repairs.append(
+                Repair(
+                    "drop_invalid_message",
+                    f"丢弃无效消息: {message!r:.80}",
+                    source_entry_ids=_source_entry_ids(message),
+                )
+            )
             continue
         result.append(dict(message))
     return result
@@ -182,31 +196,66 @@ def _normalize_tool_calls(
         # 跨轮的全局映射会把后一轮的真实结果错改成前一轮被中断调用的 id。
         renames: dict[str, deque[str]] = {}
         calls: list[dict[str, Any]] = []
+        source_entry_ids = _source_entry_ids(message)
         for order, call in enumerate(_tool_calls_of(message)):
             call = dict(call)
             original = call.get("id")
             call_id = original if isinstance(original, str) else ""
             if not call_id:
                 call_id = f"call_{index}_{order}"
-                repairs.append(Repair("tool_call_id_generated", f"补齐缺失的调用 id {call_id}"))
-            if compat.tool_call_id_max_length and len(call_id) > compat.tool_call_id_max_length:
+                repairs.append(
+                    Repair(
+                        "tool_call_id_generated",
+                        f"补齐缺失的调用 id {call_id}",
+                        source_entry_ids=source_entry_ids,
+                    )
+                )
+            if (
+                compat.tool_call_id_max_length
+                and len(call_id) > compat.tool_call_id_max_length
+            ):
                 call_id = call_id[: compat.tool_call_id_max_length]
-                repairs.append(Repair("tool_call_id_truncated", f"截短调用 id 为 {call_id}"))
+                repairs.append(
+                    Repair(
+                        "tool_call_id_truncated",
+                        f"截短调用 id 为 {call_id}",
+                        source_entry_ids=source_entry_ids,
+                    )
+                )
             while call_id in seen_ids:
                 call_id = f"{call_id}_{order}"
-                repairs.append(Repair("tool_call_id_deduped", f"重复调用 id 改为 {call_id}"))
+                repairs.append(
+                    Repair(
+                        "tool_call_id_deduped",
+                        f"重复调用 id 改为 {call_id}",
+                        source_entry_ids=source_entry_ids,
+                    )
+                )
             seen_ids.add(call_id)
             if isinstance(original, str) and original:
                 renames.setdefault(original, deque()).append(call_id)
             call["id"] = call_id
             call.setdefault("type", "function")
-            call["function"] = _repair_arguments(call.get("function"), repairs)
+            call["function"] = _repair_arguments(
+                call.get("function"),
+                repairs,
+                source_entry_ids=source_entry_ids,
+            )
             calls.append(call)
 
         repaired = {**message, "tool_calls": calls}
-        if compat.requires_assistant_content_for_tool_calls and repaired.get("content") is None:
+        if (
+            compat.requires_assistant_content_for_tool_calls
+            and repaired.get("content") is None
+        ):
             repaired["content"] = ""
-            repairs.append(Repair("assistant_content_filled", "工具调用轮次的 content 补为空串"))
+            repairs.append(
+                Repair(
+                    "assistant_content_filled",
+                    "工具调用轮次的 content 补为空串",
+                    source_entry_ids=source_entry_ids,
+                )
+            )
         result.append(repaired)
         index += 1
 
@@ -220,6 +269,8 @@ def _normalize_tool_calls(
 def _repair_arguments(
     function: Any,
     repairs: list[Repair],
+    *,
+    source_entry_ids: tuple[str, ...],
 ) -> dict[str, Any]:
     payload = dict(function) if isinstance(function, dict) else {}
     payload.setdefault("name", "")
@@ -245,7 +296,13 @@ def _repair_arguments(
             },
             ensure_ascii=False,
         )
-        repairs.append(Repair("tool_arguments_repaired", f"修复非法参数 JSON: {exc.msg}"))
+        repairs.append(
+            Repair(
+                "tool_arguments_repaired",
+                f"修复非法参数 JSON: {exc.msg}",
+                source_entry_ids=source_entry_ids,
+            )
+        )
     return payload
 
 
@@ -281,6 +338,7 @@ def _match_tool_results(
                 Repair(
                     "orphan_tool_result_dropped",
                     f"丢弃没有对应调用的工具结果 {message.get('tool_call_id')!r}",
+                    source_entry_ids=_source_entry_ids(message),
                 )
             )
             index += 1
@@ -299,13 +357,18 @@ def _match_tool_results(
         while index < len(messages) and messages[index].get("role") == "tool":
             tool_message = messages[index]
             call_id = tool_message.get("tool_call_id")
-            if isinstance(call_id, str) and call_id in expected and call_id not in collected:
+            if (
+                isinstance(call_id, str)
+                and call_id in expected
+                and call_id not in collected
+            ):
                 collected[call_id] = tool_message
             else:
                 repairs.append(
                     Repair(
                         "orphan_tool_result_dropped",
                         f"丢弃与本轮调用不匹配的工具结果 {call_id!r}",
+                        source_entry_ids=_source_entry_ids(tool_message),
                     )
                 )
             index += 1
@@ -316,7 +379,11 @@ def _match_tool_results(
                 result.append(found)
                 continue
             repairs.append(
-                Repair("synthetic_tool_result", f"为中断的调用 {call_id} 补合成结果")
+                Repair(
+                    "synthetic_tool_result",
+                    f"为中断的调用 {call_id} 补合成结果",
+                    source_entry_ids=_source_entry_ids(message),
+                )
             )
             result.append(
                 {
@@ -339,7 +406,13 @@ def _merge_consecutive_users(
         message = messages[index]
         if message.get("content") is None and not message.get("tool_calls"):
             message = {**message, "content": ""}
-            repairs.append(Repair("null_content_filled", "content 为 null，补为空串"))
+            repairs.append(
+                Repair(
+                    "null_content_filled",
+                    "content 为 null，补为空串",
+                    source_entry_ids=_source_entry_ids(message),
+                )
+            )
         if message.get("role") != "user":
             result.append(message)
             index += 1
@@ -353,7 +426,13 @@ def _merge_consecutive_users(
                 "tool_calls"
             ):
                 next_message = {**next_message, "content": ""}
-                repairs.append(Repair("null_content_filled", "content 为 null，补为空串"))
+                repairs.append(
+                    Repair(
+                        "null_content_filled",
+                        "content 为 null，补为空串",
+                        source_entry_ids=_source_entry_ids(next_message),
+                    )
+                )
             group.append(next_message)
             index += 1
 
@@ -425,6 +504,7 @@ def _truncate_to_safe_boundary(
                     Repair(
                         "truncated_to_safe_boundary",
                         f"回退到第 {index} 条用户消息，丢弃其后 {len(messages) - index - 1} 条",
+                        source_entry_ids=_source_entry_ids(*messages[index + 1 :]),
                     )
                 ],
             )

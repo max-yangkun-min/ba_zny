@@ -52,9 +52,53 @@ def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> 
     )
     _append_message(store, "user", "请继续")
 
-    assert ContextBuilder(store).build_llm_context() == [
+    context = ContextBuilder(store).build_llm_context()
+    assert [
+        {key: value for key, value in message.items() if key != "_entry_id"}
+        for message in context
+    ] == [
         {"role": "user", "content": "开始处理"},
         {"role": "user", "content": "请继续"},
+    ]
+    assert all(isinstance(message.get("_entry_id"), str) for message in context)
+
+
+def test_context_builder_keeps_canonical_context_entries_distinct(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    context_ids = [
+        store.append(
+            {
+                "kind": "context",
+                "source": {"kind": "test", "form": "snapshot", "key": key},
+                "message": {"role": "user", "content": f"context-{key}"},
+                "data": {
+                    "contribution_name": key,
+                    "order": order,
+                    "revision": f"sha256:{key}",
+                    "action": "published",
+                    "display": {"title": key},
+                },
+            }
+        )
+        for order, key in enumerate(("one", "two"), start=1)
+    ]
+    direct_id = _append_message(store, "user", "direct-user")
+
+    messages = ContextBuilder(store).build_llm_context()
+
+    assert [message["content"] for message in messages] == [
+        "context-one",
+        "context-two",
+        "direct-user",
+    ]
+    assert [message["_entry_id"] for message in messages] == [
+        *context_ids,
+        direct_id,
+    ]
+    assert [message.get("_context", False) for message in messages] == [
+        True,
+        True,
+        False,
     ]
 
 

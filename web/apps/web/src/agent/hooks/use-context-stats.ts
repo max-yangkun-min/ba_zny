@@ -1,11 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { getSessionContextStats, type SessionContextStats } from "../api/sessions"
-
-const EMPTY_CONTEXT_STATS: SessionContextStats = {
-  tokens_used: 0,
-  context_window: 0,
-  compaction_ratio: 0,
-}
+import { getSessionContextStats } from "../api/sessions"
 
 export function useContextStats(sessionId: string | null | undefined) {
   const query = useQuery({
@@ -16,7 +10,7 @@ export function useContextStats(sessionId: string | null | undefined) {
   })
 
   return {
-    data: query.data ?? EMPTY_CONTEXT_STATS,
+    data: query.data,
     loading: query.isLoading,
     error: query.error,
     refetch: query.refetch,
