@@ -1,4 +1,11 @@
 import {
+  getExecutionDurationMs,
+  getExecutionSummaryLabel,
+  getExecutionToolIntent,
+  getExecutionToolTypeLabel,
+  resolveTurnDisplayMode,
+} from "@blade-hq/agent-react"
+import {
   ArrowUpRight,
   BookOpen,
   Bot,
@@ -48,6 +55,7 @@ import {
 } from "./assistant-turn-questions"
 
 export { collectTurnMessages, getPersistentAskUserQuestions } from "./assistant-turn-questions"
+export { formatExecutionDuration, getExecutionDurationMs } from "@blade-hq/agent-react"
 
 interface Props {
   turnKey: string
@@ -87,128 +95,6 @@ export function defaultTurnDisplayMode({
   isStreaming: boolean
 }): TurnDisplayMode {
   return forceExpanded || hasActionableToolCall || isStreaming ? "detail" : "compact"
-}
-
-// 与 packages/agent-react 的同名函数保持一致：运行中也允许用户真实收起执行过程。
-export function resolveTurnDisplayMode({
-  isStreaming: _isStreaming,
-  displayMode,
-}: {
-  isStreaming: boolean
-  displayMode: TurnDisplayMode
-}): TurnDisplayMode {
-  return displayMode
-}
-
-// 与 packages/agent-react 的同名函数保持一致，避免两套聊天界面显示不同耗时。
-export function formatExecutionDuration(durationMs: number) {
-  const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`
-}
-
-export function getExecutionDurationMs({
-  messages,
-  isStreaming,
-  now = Date.now(),
-}: {
-  messages: ChatMessage[]
-  isStreaming: boolean
-  now?: number
-}) {
-  const knownDuration = messages.reduce(
-    (total, message) => {
-      if (typeof message.duration_ms === "number" && message.duration_ms > 0) {
-        return total + message.duration_ms
-      }
-      return (
-        total +
-        (message.tool_calls ?? []).reduce(
-          (toolTotal, toolCall) =>
-            toolTotal +
-            (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0
-              ? toolCall.duration_ms
-              : 0),
-          0,
-        )
-      )
-    },
-    0,
-  )
-  if (!isStreaming) return knownDuration
-
-  const startedAt = messages
-    .map((message) => (message.timestamp ? Date.parse(message.timestamp) : Number.NaN))
-    .filter((value) => Number.isFinite(value))
-    .sort((a, b) => a - b)[0]
-  if (startedAt === undefined) return knownDuration
-  return Math.max(knownDuration, now - startedAt)
-}
-
-// 与 packages/agent-react 的同名函数保持一致。
-function findLastExceptionalEvent(messages: ChatMessage[]) {
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
-    const messageStatus = messages[messageIndex].status
-    if (messageStatus === "failed") return { messageIndex, status: "error" as const }
-    if (messageStatus === "interrupted") return { messageIndex, status: "cancelled" as const }
-    const toolCalls = messages[messageIndex].tool_calls ?? []
-    for (let toolIndex = toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
-      const status = toolCalls[toolIndex].status
-      if (status === "error" || status === "cancelled") {
-        return { messageIndex, status }
-      }
-    }
-  }
-  return null
-}
-
-// 与 packages/agent-react 的同名函数保持一致：只把当前未回答的问题标成等待输入。
-function executionSummaryLabel({
-  messages,
-  isStreaming,
-  durationMs,
-  sessionStatus,
-  askAnswers,
-}: {
-  messages: ChatMessage[]
-  isStreaming: boolean
-  durationMs: number
-  sessionStatus?: string
-  askAnswers?: Record<string, AskUserAnswerData>
-}) {
-  if (isStreaming) {
-    return durationMs > 0
-      ? `正在执行 ${formatExecutionDuration(durationMs)}`
-      : "正在执行"
-  }
-  if (
-    sessionStatus === "waiting_for_input" &&
-    messages.some((message) =>
-      (message.tool_calls ?? []).some(
-        (toolCall) =>
-          formatToolName(toolCall.name) === "AskUserQuestion" &&
-          toolCall.status === "awaiting_answer" &&
-          !askAnswers?.[toolCall.id],
-      ),
-    )
-  ) {
-    return "等待输入"
-  }
-  const completedLabel = durationMs > 0
-    ? `执行完成 ${formatExecutionDuration(durationMs)}`
-    : "执行完成"
-  const lastExceptionalEvent = findLastExceptionalEvent(messages)
-  if (lastExceptionalEvent) {
-    const recovered = messages
-      .slice(lastExceptionalEvent.messageIndex + 1)
-      .some((message) => Boolean(getMessageText(message)))
-    if (lastExceptionalEvent.status === "error") {
-      return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
-    }
-    return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
-  }
-  return completedLabel
 }
 
 function getMessageText(message: ChatMessage) {
@@ -313,69 +199,10 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   return items
 }
 
-function executionToolTypeLabel(toolCall: ToolCallInfo) {
-  switch (formatToolName(toolCall.name)) {
-    case "WebSearch":
-    case "WebFetch":
-      return "网络检索"
-    case "Bash":
-    case "BgBash":
-      return "命令执行"
-    case "Read":
-    case "ReadSkill":
-      return "内容读取"
-    case "Write":
-    case "Edit":
-      return "文件处理"
-    case "Grep":
-    case "Glob":
-      return "内容搜索"
-    case "Agent":
-      return "子任务"
-    case "search_skills":
-      return "技能检索"
-    case "get_skill_content":
-      return "读取技能"
-    case "run_skill_tool":
-      return "执行技能"
-    default:
-      return toolCall.display_name?.trim() || "执行步骤"
-  }
-}
-
-// 常规对话只展示工具的业务意图，不把工具名、参数和结果 JSON 暴露给用户。
-function executionToolIntent(toolCall: ToolCallInfo) {
-  const normalizedName = formatToolName(toolCall.name)
-  let args: Record<string, unknown> | null = null
-  try {
-    const parsed = JSON.parse(toolCall.arguments)
-    args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
-  } catch {
-    args = null
-  }
-  const getString = (key: string) => {
-    const value = args?.[key]
-    return typeof value === "string" ? value.trim() : ""
-  }
-  const explicitIntent =
-    getString("description") ||
-    getString("_meta_display_name") ||
-    getString("display_name") ||
-    toolCall.display_name?.trim() ||
-    ""
-  if (explicitIntent) return explicitIntent
-  if (normalizedName === "search_skills") return getString("query")
-  if (normalizedName === "get_skill_content" || normalizedName === "ReadSkill") {
-    return getString("skill_name") || getString("skill")
-  }
-  if (normalizedName === "FinishTask") return getString("title")
-  return ""
-}
-
 function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
   const normalizedName = formatToolName(toolCall.name)
-  const typeLabel = executionToolTypeLabel(toolCall)
-  const intent = executionToolIntent(toolCall)
+  const typeLabel = getExecutionToolTypeLabel(toolCall)
+  const intent = getExecutionToolIntent(toolCall)
   const label = intent ? `${typeLabel}：${intent}` : typeLabel
   const failed = toolCall.status === "error" || toolCall.status === "cancelled"
   const iconClass = cn(
@@ -596,7 +423,7 @@ function AssistantTurnBlockBase({
               className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 truncate">
-                {executionSummaryLabel({
+                {getExecutionSummaryLabel({
                   messages: assistantTurnMessages,
                   isStreaming,
                   durationMs: liveExecutionDurationMs,

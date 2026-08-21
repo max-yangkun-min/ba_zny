@@ -30,6 +30,14 @@ export type { LlmChatHandle, LlmChatProps } from "./components/LlmChat"
 export type { LlmAdvancedSettings, LlmOverride } from "./components/LlmAdvancedSettings"
 export { MarkdownContent } from "./components/MarkdownContent"
 export type { MarkdownContentProps } from "./components/MarkdownContent"
+export {
+  formatExecutionDuration,
+  getExecutionDurationMs,
+  getExecutionSummaryLabel,
+  getExecutionToolIntent,
+  getExecutionToolTypeLabel,
+  resolveTurnDisplayMode,
+} from "./components/AssistantTurnBlock"
 export { ReplayBar } from "./components/ReplayBar"
 export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
