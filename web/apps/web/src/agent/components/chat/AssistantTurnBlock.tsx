@@ -141,6 +141,19 @@ export function getExecutionDurationMs({
   return Math.max(knownDuration, now - startedAt)
 }
 
+// 与 packages/agent-react 的同名函数保持一致。
+function findLastToolStatusIndex(
+  messages: ChatMessage[],
+  status: "error" | "cancelled",
+) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if ((messages[index].tool_calls ?? []).some((toolCall) => toolCall.status === status)) {
+      return index
+    }
+  }
+  return -1
+}
+
 // 与 packages/agent-react 的同名函数保持一致：只把当前未回答的问题标成等待输入。
 function executionSummaryLabel({
   messages,
@@ -173,27 +186,25 @@ function executionSummaryLabel({
   ) {
     return "等待输入"
   }
-  if (
-    messages.some(
-      (message) =>
-        message.status === "failed" ||
-        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "error"),
-    )
-  ) {
-    return "执行失败"
-  }
-  if (
-    messages.some(
-      (message) =>
-        message.status === "interrupted" ||
-        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "cancelled"),
-    )
-  ) {
-    return "执行已中断"
-  }
-  return durationMs > 0
+  if (messages.some((message) => message.status === "failed")) return "执行失败"
+  if (messages.some((message) => message.status === "interrupted")) return "执行已中断"
+
+  const completedLabel = durationMs > 0
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
+  const lastErrorIndex = findLastToolStatusIndex(messages, "error")
+  if (lastErrorIndex >= 0) {
+    return messages.slice(lastErrorIndex + 1).some((message) => Boolean(getMessageText(message)))
+      ? `${completedLabel} · 部分步骤失败`
+      : "执行失败"
+  }
+  const lastCancelledIndex = findLastToolStatusIndex(messages, "cancelled")
+  if (lastCancelledIndex >= 0) {
+    return messages.slice(lastCancelledIndex + 1).some((message) => Boolean(getMessageText(message)))
+      ? `${completedLabel} · 部分步骤未完成`
+      : "执行已中断"
+  }
+  return completedLabel
 }
 
 function getMessageText(message: ChatMessage) {
@@ -316,8 +327,10 @@ function AssistantTurnBlockBase({
   const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     () =>
-      turnDisplayModeMemory.get(displayModeMemoryKey) ??
-      defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
+      forceExpanded
+        ? "detail"
+        : turnDisplayModeMemory.get(displayModeMemoryKey) ??
+          defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
   )
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {

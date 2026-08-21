@@ -211,6 +211,89 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="true"')
   })
 
+  it("forceExpanded 优先于普通视图记住的折叠状态", () => {
+    const messagesWithError: ChatMessage[] = [
+      {
+        ...completedMessages[0],
+        entry_id: "execution-force-memory-1",
+        tool_calls: [{ ...completedMessages[0].tool_calls![0], status: "error" }],
+      },
+    ]
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        <AssistantTurnBlock
+          turnKey="execution-force-memory"
+          sessionId="execution-force-memory-session"
+          messages={messagesWithError}
+        />,
+      )
+    })
+    const summary = container.querySelector<HTMLButtonElement>(
+      '[data-testid="assistant-execution-summary"]',
+    )
+    expect(summary?.getAttribute("aria-expanded")).toBe("true")
+    act(() => summary?.click())
+    expect(summary?.getAttribute("aria-expanded")).toBe("false")
+    act(() => root.unmount())
+
+    const fullscreenRoot = createRoot(container)
+    try {
+      act(() => {
+        fullscreenRoot.render(
+          <AssistantTurnBlock
+            turnKey="execution-force-memory"
+            sessionId="execution-force-memory-session"
+            messages={messagesWithError}
+            forceExpanded
+          />,
+        )
+      })
+      expect(
+        container
+          .querySelector('[data-testid="assistant-execution-summary"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true")
+    } finally {
+      act(() => fullscreenRoot.unmount())
+    }
+  })
+
+  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-recovered-error"
+        sessionId="execution-recovered-error-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-recovered-error-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "recovered-error-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "已换用其他方式完成任务",
+            entry_id: "execution-recovered-error-2",
+            status: "completed",
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行完成 · 部分步骤失败")
+    expect(html).not.toContain(">执行失败<")
+  })
+
   it("等待输入时问题卡始终显示在折叠区外", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock

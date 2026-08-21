@@ -211,6 +211,40 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true")
   })
 
+  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-recovered-error-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-recovered-error-call-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "已换用其他方式完成任务",
+            entry_id: "sdk-recovered-error-2",
+            status: "completed",
+          },
+        ]}
+        sessionId="sdk-recovered-error-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.textContent).not.toBe("执行失败")
+  })
+
   it("没有会话和消息 id 时也按 turnKey 隔离展开记忆", () => {
     const anonymousMessages: ChatMessage[] = [
       {
