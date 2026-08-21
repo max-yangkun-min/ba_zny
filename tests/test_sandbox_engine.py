@@ -11,7 +11,12 @@ import pytest
 
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
-from blade_agent.host.sandbox.docker import ResetResult, RestartResult, UpgradeResult
+from blade_agent.host.sandbox.docker import (
+    ResetResult,
+    RestartResult,
+    UpgradeResult,
+    persistent_container_lock,
+)
 from blade_agent.host.sessions import PayloadRecord, TemplateId
 
 
@@ -287,7 +292,13 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     preserved.parent.mkdir(parents=True)
     preserved.write_text("keep", encoding="utf-8")
     client = SimpleNamespace(close=Mock())
-    provider = SimpleNamespace(_ensure_container=AsyncMock(), disconnect=AsyncMock())
+    async def ensure_container(_sandbox_type: str) -> None:
+        assert not persistent_container_lock("user-1").locked()
+
+    provider = SimpleNamespace(
+        _ensure_container=AsyncMock(side_effect=ensure_container),
+        disconnect=AsyncMock(),
+    )
     monkeypatch.setattr("docker.from_env", lambda: client)
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_image",
@@ -305,7 +316,12 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     result = await engine.restart_user_sandbox("user-1")
 
     assert result == RestartResult(success=True, removed_containers=1)
-    restart.assert_awaited_once_with("user-1", client, recreate=True)
+    restart.assert_awaited_once()
+    assert restart.await_args.args == ("user-1", client)
+    assert restart.await_args.kwargs == {
+        "recreate": True,
+        "lock": persistent_container_lock("user-1"),
+    }
     build_provider.assert_called_once()
     assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"
     provider._ensure_container.assert_awaited_once_with("default")
@@ -339,5 +355,10 @@ async def test_restart_user_sandbox_honors_pinned_configured_image(
 
     await engine.restart_user_sandbox("user-1")
 
-    restart.assert_awaited_once_with("user-1", client, recreate=True)
+    restart.assert_awaited_once()
+    assert restart.await_args.args == ("user-1", client)
+    assert restart.await_args.kwargs == {
+        "recreate": True,
+        "lock": persistent_container_lock("user-1"),
+    }
     assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"

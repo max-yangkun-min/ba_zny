@@ -15,6 +15,7 @@ from .sandbox.docker import (
     UpgradeResult,
     read_persistent_container_image,
     read_persistent_container_version,
+    persistent_container_lock,
     resolve_newest_local_sandbox_image,
     reset_user_computer as reset_docker_user_computer,
     restart_user_computer as restart_docker_user_computer,
@@ -96,48 +97,54 @@ class EngineComputerMixin:
         cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         client = docker.from_env()
         try:
-            try:
-                current_image = read_persistent_container_image(user_id, client)
-            except Exception as exc:
-                return RestartResult(
-                    success=False,
-                    error_msg=f"无法读取持久沙盒镜像: {exc}",
+            lifecycle_lock = persistent_container_lock(user_id)
+            async with lifecycle_lock:
+                try:
+                    current_image = read_persistent_container_image(user_id, client)
+                except Exception as exc:
+                    return RestartResult(
+                        success=False,
+                        error_msg=f"无法读取持久沙盒镜像: {exc}",
+                    )
+                target_image = current_image or cfg.image
+                configured_version = _parse_version(_image_tag_from_reference(cfg.image))
+                current_version = _parse_version(_image_tag_from_reference(current_image))
+                if (
+                    current_image is not None
+                    and configured_version is not None
+                    and (current_version is None or current_version < configured_version)
+                ):
+                    # A pinned configured semver is itself an upgrade target. The
+                    # local-image scanner intentionally only returns tags newer than
+                    # the configured tag, so handle this candidate explicitly.
+                    target_image = cfg.image
+                newest = resolve_newest_local_sandbox_image(client, cfg.image)
+                if newest is not None:
+                    if current_version is None or newest[1] > current_version:
+                        target_image = newest[0]
+                recreate = current_image is None or target_image != current_image
+
+                runtime_index = getattr(self, "_session_runtime_index", None)
+                for session in self._session_manager.index.list_active_persistent(user_id):
+                    binding = runtime_index.get(session.id) if runtime_index is not None else None
+                    if binding is not None and binding.runtime_type == "daemon":
+                        continue
+                    self.stop(session.id)
+                    await self._execution_runtime.drop_session_async(session.id)
+                    self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+
+                result = await restart_docker_user_computer(
+                    user_id,
+                    client,
+                    recreate=recreate,
+                    lock=lifecycle_lock,
                 )
-            target_image = current_image or cfg.image
-            configured_version = _parse_version(_image_tag_from_reference(cfg.image))
-            current_version = _parse_version(_image_tag_from_reference(current_image))
-            if (
-                current_image is not None
-                and configured_version is not None
-                and (current_version is None or current_version < configured_version)
-            ):
-                # A pinned configured semver is itself an upgrade target. The
-                # local-image scanner intentionally only returns tags newer than
-                # the configured tag, so handle this candidate explicitly.
-                target_image = cfg.image
-            newest = resolve_newest_local_sandbox_image(client, cfg.image)
-            if newest is not None:
-                if current_version is None or newest[1] > current_version:
-                    target_image = newest[0]
-            recreate = current_image is None or target_image != current_image
+                if not result.success:
+                    return result
 
-            runtime_index = getattr(self, "_session_runtime_index", None)
-            for session in self._session_manager.index.list_active_persistent(user_id):
-                binding = runtime_index.get(session.id) if runtime_index is not None else None
-                if binding is not None and binding.runtime_type == "daemon":
-                    continue
-                self.stop(session.id)
-                await self._execution_runtime.drop_session_async(session.id)
-                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
-
-            result = await restart_docker_user_computer(
-                user_id,
-                client,
-                recreate=recreate,
-            )
-            if not result.success:
-                return result
-
+            # _ensure_container acquires the same lifecycle lock. Run it after
+            # releasing the outer lock so it can perform the serialized create
+            # or reuse operation without a non-reentrant-lock deadlock.
             user_home = self._ensure_user_home(user_id)
             provider = self._build_user_sandbox_provider(
                 user_id,

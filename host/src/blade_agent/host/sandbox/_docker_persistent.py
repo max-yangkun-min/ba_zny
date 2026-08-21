@@ -44,6 +44,12 @@ def _persistent_lock_key(user_id: str, sandbox_type: str) -> tuple[str, str]:
     return (user_id, sandbox_type)
 
 
+def persistent_container_lock(user_id: str, sandbox_type: str = "default") -> asyncio.Lock:
+    """Return the lifecycle lock shared by ensure, reap, and user actions."""
+    key = _persistent_lock_key(user_id, sandbox_type)
+    return _persistent_container_locks.setdefault(key, asyncio.Lock())
+
+
 @dataclass(frozen=True, slots=True)
 class ResetResult:
     success: bool
@@ -145,7 +151,11 @@ def resolve_newest_local_sandbox_image(
     return full_ref, version
 
 
-async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list[Any] | None, str | None]:
+async def _locate_persistent_containers(
+    user_id: str,
+    client: Any,
+    sandbox_type: str | None = None,
+) -> tuple[list[Any] | None, str | None]:
     volume_name = _build_user_home_volume_name(user_id)
     label_filters = {
         "label": [
@@ -161,6 +171,8 @@ async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list
 
     targets: dict[str, Any] = {}
     for container in [*by_label, *by_volume]:
+        if sandbox_type is not None and _container_labels(container).get(LABEL_TYPE, "default") != sandbox_type:
+            continue
         targets[_container_name(container)] = container
     return list(targets.values()), None
 
@@ -319,9 +331,24 @@ async def restart_user_computer(
     client: Any,
     *,
     recreate: bool = True,
+    lock: asyncio.Lock | None = None,
 ) -> RestartResult:
     """Restart the user's persistent container without touching its home volume."""
-    containers, error_msg = await _locate_persistent_containers(user_id, client)
+    if lock is None:
+        lifecycle_lock = persistent_container_lock(user_id)
+        async with lifecycle_lock:
+            return await restart_user_computer(
+                user_id,
+                client,
+                recreate=recreate,
+                lock=lifecycle_lock,
+            )
+
+    containers, error_msg = await _locate_persistent_containers(
+        user_id,
+        client,
+        sandbox_type="default",
+    )
     if error_msg is not None:
         return RestartResult(success=False, error_msg=error_msg)
 

@@ -6,6 +6,7 @@ import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -54,7 +55,7 @@ async def test_restart_user_computer_stops_and_removes_container_without_volume_
     )
     monkeypatch.setattr(
         "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
-        lambda _user_id, _client: asyncio.sleep(0, result=([container], None)),
+        lambda _user_id, _client, **_kwargs: asyncio.sleep(0, result=([container], None)),
     )
 
     result = await restart_user_computer("user-1", SimpleNamespace())
@@ -79,7 +80,7 @@ async def test_restart_user_computer_restarts_existing_container_in_place(
     )
     monkeypatch.setattr(
         "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
-        lambda _user_id, _client: asyncio.sleep(0, result=([container], None)),
+        lambda _user_id, _client, **_kwargs: asyncio.sleep(0, result=([container], None)),
     )
 
     result = await restart_user_computer("user-1", SimpleNamespace(), recreate=False)
@@ -88,6 +89,48 @@ async def test_restart_user_computer_restarts_existing_container_in_place(
     assert result.removed_containers == 0
     container.restart.assert_called_once_with()
     container.remove.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_serializes_same_user_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        restart=Mock(),
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    max_active = 0
+
+    async def locate(_user_id: str, _client: Any, **_kwargs: Any) -> tuple[list[Any], None]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        started.set()
+        await release.wait()
+        active -= 1
+        return [container], None
+
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        locate,
+    )
+    first = asyncio.create_task(
+        restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+    )
+    await started.wait()
+    second = asyncio.create_task(
+        restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+    )
+    await asyncio.sleep(0)
+    assert max_active == 1
+    release.set()
+    await asyncio.gather(first, second)
 
 
 def _container_workspace(session_id: str) -> str:
