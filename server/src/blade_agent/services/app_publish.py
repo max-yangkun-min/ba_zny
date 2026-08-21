@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from blade_agent.host import app_domain
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployManager, DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
@@ -106,6 +107,7 @@ MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
 })
 _OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
+_PUBLIC_URL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
 
 
 def _normalize_volume_path(raw: str) -> str:
@@ -177,10 +179,24 @@ class BladeOsDeployResult:
     # 跟 get_blade_os_deploy() 一样得算出来,不然第一次部署成功那一刻自检还是会用
     # 错地址,复现这次要修的"误判失败反复重来"问题,只是触发时机从 status 挪到了 up。
     verify_url: str | None = None
+    # 配了 BLADE_APP_DOMAIN 时的对外访问地址({short_id}.<域名> 或 {url_name}-{short_id}.<域名>),
+    # 给用户浏览器用——deploy skill 回执时优先报它。没配域名则为 None,回退 service_url。
+    # service_url 仍是 loopback 地址(verify_url 依赖它、宿主浏览器直连也用它),不被顶替。
+    external_url: str | None = None
     # 落在项目 deploy/ 目录下的归档副本，项目内相对路径（如 "deploy/my-app-a1b2c3.zip"）。
     # 出现在"项目文件"面板里，可以自己下载去手动部署；项目本身被删除时随之一起删除，
     # 不需要单独清理。写入失败时为 None，不影响本次部署本身。
     archive_path: str | None = None
+
+
+def _normalize_public_url_name(url_name: str | None) -> str | None:
+    raw = (url_name or "").strip()
+    if not raw:
+        return None
+    normalized = _OS_APP_SAFE_RE.sub("-", raw.lower()).strip("-")
+    if not normalized or not _PUBLIC_URL_NAME_RE.fullmatch(normalized):
+        raise PublishError("URL 名称只能使用 1-24 位英文小写字母、数字和连字符，且必须以字母开头")
+    return normalized
 
 
 _LOOPBACK_HOST_RE = re.compile(r"^(https?://)(127\.0\.0\.1|localhost)(:|/|$)")
@@ -801,6 +817,20 @@ class PublishService:
     # 沙盒容器里从不持有 BLADE_OS_SERVICE_TOKEN，这里是唯一持有它、代为转发的地方。
     # ------------------------------------------------------------------
 
+    def _published_external_url(
+        self, analytics_store: Any, service_key: str, public_label: str, user_id: str
+    ) -> str | None:
+        """配了对外域名时,按发布信息里的 short_id 拼出已发布应用的对外访问地址;
+        没配域名 / 拿不到 short_id 时返回 None(调用方回退 service_url)。"""
+        if analytics_store is None or app_domain.app_domain() is None:
+            return None
+        try:
+            row = analytics_store.get_by_service_key(service_key, user_id)
+        except Exception:
+            return None
+        short_id = str(row.short_id) if row is not None and row.short_id else ""
+        return app_domain.published_app_url(public_label, short_id)
+
     async def deploy_to_blade_os(
         self,
         *,
@@ -813,6 +843,7 @@ class PublishService:
         username: str | None = None,
         icon_name: str | None = None,
         icon_background: str | None = None,
+        url_name: str | None = None,
     ) -> BladeOsDeployResult:
         # 临时排查日志:确认 deploy 时提交的 icon_name 是不是 search-icons
         # 返回过的候选之一(跟 search_deploy_to_os_icons 的日志一起看)。
@@ -847,10 +878,11 @@ class PublishService:
         lookup = await self._lookup_blade_os_by_project(project_id)
         if not lookup.ok and lookup.state != "not_found":
             self._raise_for_lookup_failure(lookup)
+        public_label = self._published_url_label(url_name)
         existing_name = (
             lookup.data.get("name") if lookup.ok and isinstance(lookup.data, dict) else None
         )
-        name = existing_name if isinstance(existing_name, str) and existing_name else self._blade_os_deploy_name(project_id)
+        name = existing_name if isinstance(existing_name, str) and existing_name else self._blade_os_deploy_name(project_id, url_name)
 
         archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
         analytics_app_id: str | None = None
@@ -910,6 +942,13 @@ class PublishService:
         if not result.ok:
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
         data = result.data if isinstance(result.data, dict) else {}
+        stored_service_url = (
+            str(getattr(existing_analytics, "service_url", "") or "")
+            if existing_analytics is not None
+            else ""
+        )
+        deployment_service_url = str(data.get("service_url") or "") or stored_service_url
+        route_enabled = bool(deployment_service_url)
         try:
             if analytics_app_id and analytics_store is not None:
                 analytics_store.ensure_app(
@@ -921,7 +960,7 @@ class PublishService:
                     session_id=session_id,
                     service_url=str(data.get("service_url") or "") or None,
                     status=str(data.get("status") or ""),
-                    enabled=analytics_ready,
+                    enabled=analytics_ready or route_enabled,
                 )
             elif not public_api_url and analytics_store is not None:
                 analytics_store.ensure_app(
@@ -933,7 +972,7 @@ class PublishService:
                     session_id=session_id,
                     service_url=str(data.get("service_url") or "") or None,
                     status=str(data.get("status") or ""),
-                    enabled=False,
+                    enabled=route_enabled,
                 )
         except Exception as exc:
             logger.warning("failed to update analytics deployment for %s", name, exc_info=True)
@@ -944,6 +983,9 @@ class PublishService:
             status=str(data.get("status", "")),
             service_url=data.get("service_url"),
             verify_url=_sandbox_verify_url(data.get("service_url")),
+            external_url=self._published_external_url(
+                analytics_store, name, public_label, user_id
+            ),
             archive_path=archive_rel_path,
         )
 
@@ -972,6 +1014,45 @@ class PublishService:
             "online_project_ids": online_project_ids,
         }
 
+    async def get_published_app_for_proxy(self, short_id: str) -> dict[str, Any] | None:
+        """按发布域名里的 short_id 找可反代应用。
+
+        代理入口不能只信本地 analytics 表:deploy 上传后 Blade OS 后台异步 bring
+        online,如果用户直接打开发布域名而没有先轮询 status,本地行可能还停在
+        pending/空 service_url。这里在本地未命中 running 时,按 service_key 主动
+        刷新一次 Blade OS 状态,让浏览器直达 URL 也能补齐状态。
+        """
+        from blade_agent.server.deps import get_analytics_store
+
+        analytics_store = get_analytics_store()
+        app = analytics_store.get_app_by_short_id(short_id)
+        if app is not None:
+            return app
+        record_getter = getattr(analytics_store, "get_app_record_by_short_id", None)
+        record = record_getter(short_id) if callable(record_getter) else None
+        if not isinstance(record, dict):
+            return None
+        service_key = str(record.get("service_key") or "")
+        owner_id = str(record.get("owner_id") or "")
+        if not service_key or not owner_id or not self._blade_os_client.is_configured():
+            return None
+        result = await self._blade_os_client.find_deployment(service_key)
+        if not result.ok or not isinstance(result.data, dict):
+            return None
+        managed = result.data
+        try:
+            analytics_store.update_deployment_state(
+                service_key=service_key,
+                owner_id=owner_id,
+                deployment_id=str(managed.get("id") or "") or None,
+                service_url=str(managed.get("service_url") or "") or None,
+                status=str(managed.get("status") or ""),
+            )
+        except Exception:
+            logger.debug("failed to refresh published app proxy state for %s", service_key, exc_info=True)
+            return None
+        return analytics_store.get_app_by_short_id(short_id)
+
     async def _persist_deploy_archive(self, source_dir: Path, app_name: str, archive: bytes) -> str | None:
         """把打好的归档也落一份在项目自己的 deploy/ 目录下，方便用户在"项目文件"里
         直接看到、下载、自己动手部署；只是给人看的副本，上传给 blade-os 走的是内存里的
@@ -991,7 +1072,35 @@ class PublishService:
         self._require_owned_session(session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         self._maybe_trigger_review_summary_regen(session_id, row)
-        return {**row, "verify_url": _sandbox_verify_url(row.get("service_url"))}
+        external_url: str | None = None
+        if app_domain.app_domain() is not None:
+            try:
+                from blade_agent.server.deps import get_analytics_store
+
+                project_id = self._require_project_id(session_id)
+                row_name = row.get("name")
+                deploy_name = row_name if isinstance(row_name, str) and row_name else self._blade_os_deploy_name(project_id)
+                analytics_store = get_analytics_store()
+                analytics_store.update_deployment_state(
+                    service_key=deploy_name,
+                    owner_id=user_id,
+                    deployment_id=str(row.get("id") or "") or None,
+                    service_url=str(row.get("service_url") or "") or None,
+                    status=str(row.get("status") or ""),
+                )
+                external_url = self._published_external_url(
+                    analytics_store,
+                    deploy_name,
+                    self._published_url_label_from_deploy_name(project_id, deploy_name),
+                    user_id,
+                )
+            except Exception:
+                external_url = None
+        return {
+            **row,
+            "verify_url": _sandbox_verify_url(row.get("service_url")),
+            "external_url": external_url,
+        }
 
     def _maybe_trigger_review_summary_regen(self, session_id: str, row: dict[str, Any]) -> None:
         """应用发了真正的新版本(不是重新部署同内容)时,后台重算 AI 评价总结。
@@ -1378,15 +1487,28 @@ class PublishService:
             raise PublishError(f"上传截图失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {}
 
-    def _blade_os_deploy_name(self, project_id: int) -> str:
+    def _published_url_label(self, url_name: str | None = None) -> str:
+        return _normalize_public_url_name(url_name) or ""
+
+    def _published_url_label_from_deploy_name(self, project_id: int, deploy_name: str) -> str:
+        prefix = "app/app-"
+        if not deploy_name.startswith(prefix):
+            return ""
+        label = deploy_name[len(prefix):]
+        return "" if label == str(project_id) else label
+
+    def _blade_os_deploy_name(self, project_id: int, url_name: str | None = None) -> str:
         # ComposeDriver.validate_spec 要求 solution_id 形如 "org/name"(必须带 "/"),
-        # 复用现成的 os_app_id 命名规则(已经处理了字符净化/长度截断),前面加 "app/" 满足这个格式。
+        # 前面加 "app/" 满足这个格式。service identity 继续显式带 app- 前缀,
+        # 对外 URL 则只在用户提供 url_name 时使用装饰名;默认直接用 short_id。
         # 恒用 project_id 拼身份键,不掺 app_name——一个软件工厂项目在产品设计上
         # 就只对应一个应用(新应用必须开新会话/新项目,不存在"同一个项目部署
         # 多个不同应用"这个场景),app_name 是 agent 部署那一刻现场起的展示性
         # 字符串,换会话/换措辞都可能不一致,掺进身份判定反而会重新引入"识别
         # 不稳定"的问题——这正是这次要修的 bug 本身。
-        return f"app/{generate_os_app_id(f'project-{project_id}')}"
+        slug = _normalize_public_url_name(url_name)
+        label = slug or str(project_id)
+        return f"app/app-{label}"
 
     def _require_project(self, session_id: str) -> AgentBoardProject:
         """把"这个会话属于哪个软件工厂项目"作为部署判定的唯一依据,现查而不是

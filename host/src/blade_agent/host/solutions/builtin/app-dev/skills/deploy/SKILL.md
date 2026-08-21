@@ -270,6 +270,7 @@ health_check:
 
 ```bash
 bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
+  --url-name "<英文短名>" \
   --icon-name "<图标名>" --icon-background "<背景色>"
 ```
 
@@ -281,6 +282,10 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
   用户明确要求"这次上线用一个不一样的展示名字"时才传 `--title "<展示名>"`；用户要求
   的是"重命名这个项目"本身，走 project-management 的重命名能力，不要传 `--title`——
   重命名之后下次执行 `up` 会自动带出新的项目名，不需要在这里手动同步。
+- 对外访问域名里的英文短名建议传 `--url-name "<英文短名>"`。它只影响
+  `<英文短名>-<short_id>.<域名>` 这一段，不影响中文展示名。优先使用用户明确给出的
+  英文产品名、英文简称或项目中已经存在的英文 slug；没有可靠英文名时不要硬编，服务端
+  会直接使用 `<short_id>.<域名>`。
 - 默认在当前工作目录（`deploy/` 所在的项目根）下操作；如果 `deploy/` 不在当前目录，加
   `--app-dir <绝对路径>` 指定。
 - 这个脚本内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
@@ -290,7 +295,11 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 ### 7. 回执用户
 
 命令成功会返回 JSON，包含 `service_url`（可能暂时为空，Blade OS 还在异步构建/启动）、
-`verify_url`、`status` 和 `archive_path`。把 `service_url` 告诉用户；`archive_path`（形如
+`external_url`、`verify_url`、`status` 和 `archive_path`。**回执给用户的访问地址：响应里
+有 `external_url`（非空）就报它，否则报 `service_url`**——部署环境配了对外域名时后端会给出
+`external_url`（形如 `http://<短码>.app.localhost` 或 `http://<英文短名>-<短码>.app.localhost`，这是给用户浏览器用的域名地址），
+没配域名时 `external_url` 为空、继续用 `service_url`（形如 `http://127.0.0.1:<端口>/`）。
+`archive_path`（形如
 `deploy/<slug>.zip`）是这次上传给 Blade OS 的归档在项目里的一份副本，出现在"项目文件"
 面板里，用户可以自己下载去手动部署——项目本身被删除时这份文件会一起消失，不需要单独清理，
 不必特意提醒用户去删。如果响应是错误（比如端口冲突、compose 字段不支持），把报错信息转述给
@@ -298,7 +307,8 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 
 **`status` 字段是判断部署是否成功的唯一权威依据，`running` 就是成功，不要再自己找别的
 方式二次确认**——`deploy.sh up`/`deploy.sh status` 返回 `running`，说明 Blade OS 自己的
-探活已经通过了，直接把 `service_url` 回执给用户就完事，不需要、也不应该再自己
+探活已经通过了，直接把响应里的用户访问地址回执给用户就完事：有 `external_url`（非空）就报
+`external_url`，否则报 `service_url`。不需要、也不应该再自己
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
 
 如果确实想在当前沙盒里确认一下能不能连通（不是必须步骤），**用
@@ -315,8 +325,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 的端口"（`_session_host_ports`），部署到 Blade OS 的应用是完全独立的另一个容器，端口
 根本不在这个白名单里——不管传 `service_url` 还是 `verify_url` 都一样直接 403，换地址
 解决不了。`--preview` 是给沙盒里自己起的本地开发服务器（Vite/Express 这类）用的，别拿它
-展示部署完的应用。回执用户直接打字告诉他 `service_url` 就行（这是给用户自己电脑上的
-浏览器用的地址，是对的，不用换）；如果他在对话里点这个链接、选"在浏览器中打开"（那是
+展示部署完的应用。回执用户直接打字告诉他响应里的用户访问地址就行：有 `external_url`
+（非空）就报 `external_url`，否则报 `service_url`。这是给用户自己电脑上的浏览器用的地址，
+不用换；如果他在对话里点这个链接、选"在浏览器中打开"（那是
 当前会话的沙盒浏览器，不是他自己电脑的浏览器）失败了，是前端已知问题，不是这次部署本身
 出错，不需要因此重新部署。
 
