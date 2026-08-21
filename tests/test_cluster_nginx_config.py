@@ -77,16 +77,18 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     assert sandbox_idx < published_idx
 
 
-def test_app_localhost_nginx_agent_login_redirects_app_next_to_app_host() -> None:
+def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-    agent_server_idx = config.index("server_name agent.ba.test;")
-    hub_server_idx = config.index("server_name hub.ba.test;")
-    agent_server = config[agent_server_idx:hub_server_idx]
 
-    assert "location = /api/auth/login {" in agent_server
-    assert r"([^%/]+\.app\.ba\.test)" in agent_server
-    assert r"([^/]+\.app\.ba\.test)" in agent_server
-    assert "return 302 http://$1/api/auth/login?next=$arg_next;" in agent_server
+    sandbox_idx = config.index(r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;")
+    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
+    sandbox_block = config[sandbox_idx:published_idx]
+    published_block = config[published_idx:]
+
+    for block in (sandbox_block, published_block):
+        assert "location ^~ /api/auth/ {" in block
+        assert "proxy_pass http://blade_agent_backend;" in block
+        assert "proxy_set_header Host $http_host;" in block
 
 
 def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:

@@ -249,7 +249,7 @@ class AnalyticsStore:
         status: str = "",
         expected_updated_at: str | None = None,
     ) -> bool:
-        """Refresh deployment metadata and enable public routing once a service URL exists.
+        """Refresh deployment metadata without changing analytics ingestion state.
 
         When ``expected_updated_at`` is provided, the update is rejected if a
         concurrent deploy/delete changed the lifecycle row after it was read.
@@ -274,7 +274,7 @@ class AnalyticsStore:
                     deployment_id=deployment_id or row.deployment_id,
                     service_url=service_url or row.service_url,
                     status=status[:64] or str(row.status),
-                    enabled=True if service_url else bool(row.enabled),
+                    enabled=bool(row.enabled),
                     updated_at=now,
                 )
             )

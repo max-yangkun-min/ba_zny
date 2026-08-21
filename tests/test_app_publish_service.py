@@ -1562,7 +1562,8 @@ async def test_blade_os_deploy_status_activates_public_route_when_service_url_re
     assert updated is not None
     assert updated.status == "running"
     assert updated.service_url == "http://127.0.0.1:26054/"
-    assert updated.enabled is True
+    assert updated.enabled is False
+    assert analytics.get_app_by_short_id(str(updated.short_id)) is not None
 
 
 @pytest.mark.asyncio
