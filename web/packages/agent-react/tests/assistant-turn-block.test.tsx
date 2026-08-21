@@ -264,6 +264,45 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.textContent).not.toBe("执行失败")
   })
 
+  it("非文本最终回复在异常恢复后常驻折叠区外", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-attachment-recovered-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-attachment-recovered-call-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: [
+              { type: "image_url", image_url: { url: "https://example.com/result.png" } },
+              { type: "file", name: "结果报告.pdf", data: "data:application/pdf;base64,AA==" },
+            ],
+            entry_id: "sdk-attachment-recovered-2",
+            status: "completed",
+          },
+        ]}
+        sessionId="sdk-attachment-recovered-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByAltText("消息附件")).toBeTruthy()
+    expect(screen.getByTitle("结果报告.pdf")).toBeTruthy()
+  })
+
   it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
     render(
       <AssistantTurnBlock

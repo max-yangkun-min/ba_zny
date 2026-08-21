@@ -1,10 +1,16 @@
 import type { AskUserAnswerData, ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
-import { getTextContent, normalizeMessageContent } from "@blade-hq/agent-client"
+import {
+  getFileParts,
+  getImageParts,
+  getTextContent,
+  normalizeMessageContent,
+} from "@blade-hq/agent-client"
 import {
   BookOpen,
   Bot,
   ChevronRight,
   CircleAlert,
+  FileText,
   FilePenLine,
   Globe2,
   Loader2,
@@ -68,9 +74,17 @@ function getMessageText(message: ChatMessage): string {
   return getTextContent(normalizeMessageContent(message.content)).trim()
 }
 
-function getLastTextMessage(messages: readonly ChatMessage[]) {
+function hasRenderableMessageContent(message: ChatMessage) {
+  return (
+    Boolean(getMessageText(message)) ||
+    getImageParts(message.content).length > 0 ||
+    getFileParts(message.content).length > 0
+  )
+}
+
+function getLastContentMessage(messages: readonly ChatMessage[]) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (getMessageText(messages[index])) return messages[index]
+    if (hasRenderableMessageContent(messages[index])) return messages[index]
   }
   return null
 }
@@ -195,7 +209,7 @@ function executionSummaryLabel({
   if (lastExceptionalEvent) {
     const recovered = messages
       .slice(lastExceptionalEvent.messageIndex + 1)
-      .some((message) => Boolean(getMessageText(message)))
+      .some(hasRenderableMessageContent)
     if (lastExceptionalEvent.status === "error") {
       return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
     }
@@ -326,7 +340,7 @@ export function AssistantTurnBlock({
   sessionId,
 }: Props) {
   const hasInterrupted = messages.some((message) => message.status === "interrupted")
-  const finalMessage = getLastTextMessage(messages)
+  const finalMessage = getLastContentMessage(messages)
   const hasExecutionProcess = messages.some(
     (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
   )
@@ -382,13 +396,12 @@ export function AssistantTurnBlock({
           </div>
         )}
         {messages.map((message, index) => {
-          const text = getMessageText(message)
-          return text ? (
+          return hasRenderableMessageContent(message) ? (
             <div
               key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
               className="flex flex-col gap-3"
             >
-              <AssistantText
+              <AssistantMessageContent
                 message={message}
                 sessionId={sessionId}
                 streaming={isStreaming && index === messages.length - 1}
@@ -468,8 +481,8 @@ export function AssistantTurnBlock({
                 {showReasoning && message.reasoning ? (
                   <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
                 ) : null}
-                {text && message !== finalMessage ? (
-                  <AssistantText
+                {hasRenderableMessageContent(message) && message !== finalMessage ? (
+                  <AssistantMessageContent
                     message={message}
                     sessionId={sessionId}
                     streaming={streamingThis}
@@ -497,7 +510,7 @@ export function AssistantTurnBlock({
       ) : null}
       {finalMessage ? (
         <div className="ml-10">
-          <AssistantText
+          <AssistantMessageContent
             message={finalMessage}
             sessionId={sessionId}
             streaming={isStreaming && finalMessage === messages[messages.length - 1]}
@@ -519,7 +532,7 @@ export function AssistantTurnBlock({
   )
 }
 
-function AssistantText({
+function AssistantMessageContent({
   message,
   sessionId,
   streaming,
@@ -530,7 +543,10 @@ function AssistantText({
   streaming: boolean
   compact?: boolean
 }) {
-  return (
+  const text = getMessageText(message)
+  const imageParts = getImageParts(message.content)
+  const fileParts = getFileParts(message.content)
+  const textContent = text ? (
     <div
       className={cn(
         "blade-chat-assistant-text",
@@ -544,8 +560,42 @@ function AssistantText({
         className="blade-chat-prose"
         sessionId={sessionId}
       >
-        {getMessageText(message)}
+        {text}
       </MarkdownContent>
+    </div>
+  ) : null
+
+  if (imageParts.length === 0 && fileParts.length === 0) return textContent
+
+  return (
+    <div className="flex flex-col gap-3">
+      {imageParts.length > 0 ? (
+        <div className="grid gap-2">
+          {imageParts.map((part) => (
+            <img
+              key={part.image_url.url}
+              src={part.image_url.url}
+              alt="消息附件"
+              className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
+            />
+          ))}
+        </div>
+      ) : null}
+      {fileParts.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {fileParts.map((part) => (
+            <div
+              key={`${part.name}-${part.data.slice(0, 32)}`}
+              className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.3)] px-2.5 py-1.5 text-xs text-[hsl(var(--muted-foreground))]"
+              title={part.name}
+            >
+              <FileText size={12} className="shrink-0" />
+              <span className="max-w-56 truncate">{part.name}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {textContent}
     </div>
   )
 }
