@@ -1,11 +1,13 @@
 import type { ProbeReport } from "@/agent"
 import { describe, expect, it } from "vitest"
 import {
+  buildImmediateProbeApplyRequest,
   buildProbeSuggestions,
   hasPendingProbeStart,
   probeChatAvailability,
   probeReportMatchesModel,
   requestAsCurl,
+  shouldRecordReasoningCapability,
   shouldShowProbeProgress,
   shouldPersistProbeImmediately,
 } from "./ModelProbeReport"
@@ -53,6 +55,45 @@ describe("shouldPersistProbeImmediately", () => {
 
   it("records a completed probe only when there are no suggestions", () => {
     expect(shouldPersistProbeImmediately(0)).toBe(true)
+  })
+})
+
+describe("shouldRecordReasoningCapability", () => {
+  it("records a conclusive result even when it matches the current value", () => {
+    expect(shouldRecordReasoningCapability(true, new Set(), false)).toBe(true)
+  })
+
+  it("requires selecting a changed reasoning suggestion", () => {
+    expect(shouldRecordReasoningCapability(false, new Set(), true)).toBeUndefined()
+    expect(
+      shouldRecordReasoningCapability(false, new Set(["supports_reasoning"]), true),
+    ).toBe(true)
+  })
+
+  it("does not record an inconclusive result", () => {
+    expect(shouldRecordReasoningCapability(null, new Set(), false)).toBeUndefined()
+  })
+})
+
+describe("buildImmediateProbeApplyRequest", () => {
+  it("persists the detected map when it already matches the displayed dialect map", () => {
+    const detected = {
+      model: "model-a",
+      suggested_dialect: "openrouter",
+      suggested_config: { supports_reasoning: true },
+      results: [],
+      warnings: [],
+    } as unknown as ProbeReport
+
+    expect(
+      buildImmediateProbeApplyRequest(detected, "provider:model-a", {
+        openrouter: { high: "high", xhigh: null },
+      }),
+    ).toMatchObject({
+      model_id: "provider:model-a",
+      supports_reasoning: true,
+      reasoning_effort_map: { high: "high", xhigh: null },
+    })
   })
 })
 
@@ -108,6 +149,39 @@ describe("requestAsCurl", () => {
 })
 
 describe("buildProbeSuggestions", () => {
+  it("uses the thinking probe as the source of reasoning capability", () => {
+    const detected = {
+      model: "model-a",
+      suggested_dialect: "openrouter",
+      suggested_config: {
+        supports_reasoning: true,
+        reasoning_effort_map: { high: "high", xhigh: null },
+      },
+      results: [
+        {
+          id: "thinking_format",
+          title: "思考格式",
+          status: "pass",
+          conclusion: "开启后返回推理",
+          suggests: { supports_reasoning: true },
+        },
+      ],
+    } as unknown as ProbeReport
+
+    expect(
+      buildProbeSuggestions(detected, {
+        dialect: "",
+        maxTokensField: "max_tokens",
+        sendToolChoice: true,
+        supportsText: true,
+        supportsVision: false,
+        supportsReasoning: false,
+        supportsStreamUsage: true,
+        reasoningEffortMap: {},
+      }).map((item) => item.id),
+    ).toEqual(["dialect", "reasoning_effort_map", "supports_reasoning"])
+  })
+
   it("suggests restoring text input after a successful text completion probe", () => {
     const detected = {
       model: "model-a",

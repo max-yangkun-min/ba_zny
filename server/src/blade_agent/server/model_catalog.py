@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from blade_agent.host.llm.model_capabilities import ExtractedModels, fetch_model_capabilities
@@ -37,6 +37,9 @@ class EffectiveModel:
     provider_name: str = ""
     input_modalities: tuple[str, ...] = ("text",)
     context_window: int = 0
+    supports_reasoning: bool = False
+    reasoning_capability_probed: bool = False
+    reasoning_effort_map: dict[str, str | None] = field(default_factory=dict)
     source: str = "gateway"
     overridden: bool = False
     configured_enabled: bool = True
@@ -60,7 +63,9 @@ class EffectiveModel:
     def chat_available(self) -> bool:
         return (
             self.enabled
-            and self.chat_availability == "available"
+            # 未检测不是不可用：管理员可以先使用已配置模型，再把检测结果
+            # 作为兼容性增强项补上。只有明确不支持或当前不健康才阻断聊天。
+            and self.chat_availability not in {"unsupported", "unhealthy"}
             and self.supports_text
         )
 
@@ -91,6 +96,14 @@ class EffectiveModelCatalog:
                 item.id: item.context_window
                 for item in self.models
                 if item.context_window > 0
+            },
+            reasoning_by_id={
+                item.id: item.supports_reasoning for item in self.models
+            },
+            reasoning_effort_map_by_id={
+                item.id: dict(item.reasoning_effort_map)
+                for item in self.models
+                if item.reasoning_effort_map
             },
         )
 
@@ -280,6 +293,43 @@ def _build_provider_catalog(
             context_window = provider.service_config.context_window
         if override is not None and override.context_window is not None:
             context_window = override.context_window
+        upstream_reasoning = (
+            capabilities.reasoning_by_id.get(model_id)
+            if capabilities is not None
+            else None
+        )
+        upstream_reasoning_map = (
+            dict(capabilities.reasoning_effort_map_by_id.get(model_id, {}))
+            if capabilities is not None
+            else {}
+        )
+        probed_reasoning = (
+            override.supports_reasoning
+            if override is not None and override.reasoning_capability_probed
+            else None
+        )
+        manually_mapped_reasoning = bool(
+            override is not None
+            and override.reasoning_effort_map is not None
+            and any(
+                value is not None for value in override.reasoning_effort_map.values()
+            )
+        )
+        supports_reasoning = (
+            True
+            if manually_mapped_reasoning
+            else probed_reasoning
+            if probed_reasoning is not None
+            else upstream_reasoning
+            if upstream_reasoning is not None
+            else False
+        )
+        reasoning_effort_map = (
+            dict(override.reasoning_effort_map)
+            if override is not None
+            and override.reasoning_effort_map is not None
+            else upstream_reasoning_map
+        )
         batch_only = is_batch_only_model_id(model_id)
         configured_enabled = override.enabled if override is not None else True
         chat_availability: ChatAvailability = (
@@ -302,6 +352,11 @@ def _build_provider_catalog(
                 provider_name=provider.name,
                 input_modalities=modalities,
                 context_window=context_window,
+                supports_reasoning=supports_reasoning,
+                reasoning_capability_probed=(
+                    override.reasoning_capability_probed if override is not None else False
+                ),
+                reasoning_effort_map=reasoning_effort_map,
                 source="gateway" if model_id in gateway_ids else "admin",
                 overridden=override is not None and model_id in gateway_ids,
                 configured_enabled=configured_enabled and not batch_only,

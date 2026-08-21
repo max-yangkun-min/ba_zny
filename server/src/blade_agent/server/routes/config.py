@@ -370,20 +370,14 @@ def _build_runtime_models_config(
                     or manual_reasoning_levels
                 )
             )
-            if thinking_available:
-                if profile.reasoning_effort_map:
-                    # 模型级显式映射是管理员确认后的唯一真相，优先级高于
-                    # supports_reasoning_effort。管理员手动填入档位后必须立即
-                    # 对用户可见；值为 null 的档位必须立即消失。
-                    reasoning_levels = [
-                        level
-                        for level in REASONING_LEVELS
-                        if profile.reasoning_effort_map.get(level) is not None
-                    ]
-                elif profile.supports_reasoning_effort is not False:
-                    reasoning_levels = list(
-                        resolution.compat.supported_reasoning_levels()
-                    )
+            if thinking_available and profile.reasoning_effort_map:
+                # 只有探测或 Provider 目录明确给出的映射才进入用户能力列表。
+                # 不再用方言的完整能力表把 xhigh 映射到 high 后冒充独立档位。
+                reasoning_levels = [
+                    level
+                    for level in REASONING_LEVELS
+                    if profile.reasoning_effort_map.get(level) is not None
+                ]
             # 管理员没设默认档位时保持为空：开启思考但不发送档位，
             # 由服务端按自身默认深度处理，而不是替用户选一个最低档。
             if profile.reasoning_level in reasoning_levels:

@@ -19,6 +19,11 @@ class ExtractedModels:
     input_modalities_by_id: dict[str, list[str]] = field(default_factory=dict)
     context_window_by_id: dict[str, int] = field(default_factory=dict)
     tokenizer_family_by_id: dict[str, str] = field(default_factory=dict)
+    # Rich OpenAI-compatible catalogs such as llm2 expose these facts directly.
+    reasoning_by_id: dict[str, bool] = field(default_factory=dict)
+    reasoning_effort_map_by_id: dict[str, dict[str, str | None]] = field(
+        default_factory=dict
+    )
 
     def resolve_model_id(self, model: str) -> str | None:
         model = model.strip()
@@ -48,6 +53,14 @@ class ExtractedModels:
     def tokenizer_family(self, model: str) -> str | None:
         resolved_model = self.resolve_model_id(model)
         return self.tokenizer_family_by_id.get(resolved_model or "")
+
+    def supports_reasoning(self, model: str) -> bool | None:
+        resolved_model = self.resolve_model_id(model)
+        return self.reasoning_by_id.get(resolved_model or "")
+
+    def reasoning_effort_map(self, model: str) -> dict[str, str | None]:
+        resolved_model = self.resolve_model_id(model)
+        return dict(self.reasoning_effort_map_by_id.get(resolved_model or "", {}))
 
 
 _text_only_overrides: set[tuple[str, str]] = set()
@@ -101,7 +114,13 @@ def get_input_modalities(item: dict[str, Any]) -> list[str]:
 
 def get_context_window(item: dict[str, Any]) -> int | None:
     candidates: list[int] = []
-    for value in (item.get("context_length"), item.get("context_window"), item.get("max_model_len")):
+    for value in (
+        item.get("context_length"),
+        item.get("context_window"),
+        item.get("contextWindow"),
+        item.get("max_model_len"),
+        item.get("maxModelLen"),
+    ):
         parsed = _positive_int(value)
         if parsed is not None:
             candidates.append(parsed)
@@ -111,11 +130,44 @@ def get_context_window(item: dict[str, Any]) -> int | None:
         for value in (
             top_provider.get("context_length"),
             top_provider.get("context_window"),
+            top_provider.get("contextWindow"),
         ):
             parsed = _positive_int(value)
             if parsed is not None:
                 candidates.append(parsed)
     return min(candidates) if candidates else None
+
+
+def get_reasoning_declaration(
+    item: dict[str, Any],
+) -> tuple[bool | None, dict[str, str | None]]:
+    """Read explicit reasoning metadata without inferring it from a dialect."""
+    raw_map = item.get("reasoning_effort_map")
+    if raw_map is None:
+        raw_map = item.get("thinkingLevelMap")
+    if raw_map is None:
+        raw_map = item.get("thinking_level_map")
+    effort_map: dict[str, str | None] = {}
+    if isinstance(raw_map, dict):
+        for level, effort in raw_map.items():
+            if not isinstance(level, str) or not level.strip():
+                continue
+            if effort is None:
+                effort_map[level.strip()] = None
+            elif isinstance(effort, str) and effort.strip():
+                effort_map[level.strip()] = effort.strip()
+
+    declared = item.get("reasoning")
+    if isinstance(declared, bool):
+        return declared, effort_map
+    supported_parameters = item.get("supported_parameters")
+    if isinstance(supported_parameters, list):
+        names = {str(value).strip().lower() for value in supported_parameters}
+        if {"reasoning", "reasoning_effort"} & names:
+            return True, effort_map
+    if isinstance(item.get("thinking"), dict) or effort_map:
+        return True, effort_map
+    return None, effort_map
 
 
 def get_tokenizer_family(item: dict[str, Any]) -> str | None:
@@ -168,6 +220,8 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
     input_modalities_by_id: dict[str, list[str]] = {}
     context_window_by_id: dict[str, int] = {}
     tokenizer_family_by_id: dict[str, str] = {}
+    reasoning_by_id: dict[str, bool] = {}
+    reasoning_effort_map_by_id: dict[str, dict[str, str | None]] = {}
     for item in data:
         model_id: str | None = None
         if isinstance(item, dict):
@@ -180,6 +234,11 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
                 context_window = get_context_window(item)
                 if context_window is not None:
                     context_window_by_id[model_id] = context_window
+                reasoning, reasoning_map = get_reasoning_declaration(item)
+                if reasoning is not None:
+                    reasoning_by_id[model_id] = reasoning
+                if reasoning_map:
+                    reasoning_effort_map_by_id[model_id] = reasoning_map
                 tokenizer_family = get_tokenizer_family(item)
                 if tokenizer_family is not None:
                     tokenizer_family_by_id[model_id] = tokenizer_family
@@ -199,6 +258,8 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
         input_modalities_by_id=input_modalities_by_id,
         context_window_by_id=context_window_by_id,
         tokenizer_family_by_id=tokenizer_family_by_id,
+        reasoning_by_id=reasoning_by_id,
+        reasoning_effort_map_by_id=reasoning_effort_map_by_id,
     )
 
 

@@ -66,6 +66,7 @@ class ProbeApplyRequest(BaseModel):
     send_tool_choice: bool | None = None
     supports_text: bool | None = None
     supports_vision: bool | None = None
+    supports_reasoning: bool | None = None
     supports_stream_usage: bool | None = None
     reasoning_effort_map: dict[str, str | None] | None = None
     chat_availability: Literal["available", "unsupported", "unhealthy"] | None = None
@@ -404,6 +405,16 @@ def apply_probe_suite(
             body.supports_vision
             if body.supports_vision is not None
             else existing.supports_vision
+        ),
+        supports_reasoning=(
+            body.supports_reasoning
+            if body.supports_reasoning is not None
+            else existing.supports_reasoning
+        ),
+        reasoning_capability_probed=(
+            True
+            if body.supports_reasoning is not None
+            else existing.reasoning_capability_probed
         ),
         supports_stream_usage=(
             body.supports_stream_usage

@@ -50,6 +50,7 @@ export interface RuntimeModelDetails {
   supports_text: boolean
   supports_vision: boolean
   supports_reasoning: boolean
+  reasoning_capability_probed: boolean
   /** "" 表示跟随服务默认；effective_* 是实际生效值。 */
   dialect: string
   effective_dialect: string
@@ -125,6 +126,7 @@ export interface UpdateModelDetails {
   supports_text?: boolean
   supports_vision: boolean
   supports_reasoning?: boolean
+  reasoning_capability_probed?: boolean
   dialect?: string
   reasoning_level?: string
   reasoning_effort_map?: Record<string, string | null>
@@ -204,6 +206,7 @@ export interface ApplyProbeRequest {
   send_tool_choice?: boolean | null
   supports_text?: boolean | null
   supports_vision?: boolean | null
+  supports_reasoning?: boolean | null
   supports_stream_usage?: boolean | null
   reasoning_effort_map?: Record<string, string | null>
   chat_availability?: "available" | "unsupported" | "unhealthy"

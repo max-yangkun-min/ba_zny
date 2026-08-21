@@ -159,6 +159,36 @@ def test_saved_request_params_reach_the_engine_without_restart(
     assert profile.extra_body == {"proxy_flag": True}
 
 
+def test_custom_model_can_be_enabled_before_probe(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="custom-model", base_url=GATEWAY, api_key="sk-test")
+    store = RuntimeModelSettingsStore(user_db)
+    _stub_catalog(monkeypatch)
+
+    with _client(
+        user_db=user_db, engine=_engine(startup), store=store, startup=startup
+    ) as client:
+        response = client.post(
+            "/api/admin/model-config",
+            json={
+                "model": {
+                    "id": "custom-model",
+                    "context_window": 128_000,
+                    "enabled": True,
+                }
+            },
+        )
+
+    assert response.status_code == 200
+    override = store.load_settings(startup).get_override("custom-model")
+    assert override is not None
+    assert override.enabled is True
+    assert override.chat_availability == "unknown"
+
+
 def test_request_params_survive_a_reload_from_storage(
     user_db: UserDB,
     monkeypatch: pytest.MonkeyPatch,
@@ -2086,6 +2116,7 @@ async def test_thinking_format_needs_control_not_just_correlation() -> None:
     thinking = next(item for item in report.results if item.id == "thinking_format")
     assert thinking.status == "pass"
     assert thinking.suggests["thinking_request_format"] == "openai_reasoning_effort"
+    assert report.suggested_config["supports_reasoning"] is True
     assert report.suggested_dialect == "openai-reasoning"
     # 多种格式看起来都命中时，要把这个事实告诉管理员。
     assert "靠关掉后推理是否消失验证" in thinking.detail
@@ -2104,6 +2135,20 @@ async def test_no_format_controls_thinking_is_reported_honestly() -> None:
     thinking = next(item for item in report.results if item.id == "thinking_format")
     assert thinking.status == "warn"
     assert "没有一种格式能关掉它" in thinking.conclusion
+    assert thinking.suggests["supports_reasoning"] is True
+
+
+@pytest.mark.asyncio
+async def test_thinking_probe_keeps_reasoning_unknown_when_output_is_not_observed() -> None:
+    class _NeverThinking(_FakeService):
+        def _thinking_requested(self, _body: dict[str, Any]) -> bool:
+            return False
+
+    report = await _run_probes(_NeverThinking(strict=False, thinking_format=None))
+
+    thinking = next(item for item in report.results if item.id == "thinking_format")
+    assert "supports_reasoning" not in thinking.suggests
+    assert "supports_reasoning" not in report.suggested_config
 
 
 @pytest.mark.asyncio

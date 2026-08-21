@@ -38,9 +38,12 @@ def build_engine_model_configs(
                 "supports_vision": item.supports_vision,
                 # 保留服务级图片能力基线，避免目录结论被误当成环境默认。
                 "vision_baseline": provider.service_config.supports_vision,
+                # 思考能力来自探测结果或 Provider 目录声明；不要让服务级方言
+                # 默认值把未确认的模型伪装成支持思考。
+                "enable_thinking": item.supports_reasoning,
                 **(
-                    {"enable_thinking": override.supports_reasoning}
-                    if override is not None and override.supports_reasoning is not None
+                    {"reasoning_effort_map": dict(item.reasoning_effort_map)}
+                    if item.reasoning_effort_map
                     else {}
                 ),
                 **(override.request_params() if override is not None else {}),

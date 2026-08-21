@@ -1,5 +1,6 @@
 import {
   applyModelProbeSuite,
+  type ApplyProbeRequest,
   createModelProbeRun,
   dryRunModelRequest,
   getModelProbeRun,
@@ -45,6 +46,7 @@ export interface ProbeCurrentValues {
   sendToolChoice: boolean
   supportsText: boolean
   supportsVision: boolean
+  supportsReasoning?: boolean
   supportsStreamUsage: boolean
   reasoningEffortMap: Record<string, string | null>
 }
@@ -56,6 +58,7 @@ export interface ProbeDraftPatch {
   sendToolChoice?: boolean
   supportsText?: boolean
   supportsVision?: boolean
+  supportsReasoning?: boolean
   supportsStreamUsage?: boolean
   reasoningEffortMap?: Record<string, string>
 }
@@ -63,10 +66,35 @@ export interface ProbeDraftPatch {
 export interface ProbeDraftMetadata {
   summary: string
   chatAvailability?: "available" | "unsupported" | "unhealthy"
+  reasoningCapabilityProbed?: boolean
 }
 
 export function shouldPersistProbeImmediately(availableSuggestionCount: number): boolean {
   return availableSuggestionCount === 0
+}
+
+export function shouldRecordReasoningCapability(
+  detected: boolean | null,
+  selected: Set<string>,
+  hasSuggestion: boolean,
+): true | undefined {
+  if (detected === null) return undefined
+  return !hasSuggestion || selected.has("supports_reasoning") ? true : undefined
+}
+
+export function buildImmediateProbeApplyRequest(
+  report: ProbeReport,
+  modelId: string,
+  dialectReasoningMaps: Record<string, Record<string, string | null>>,
+): ApplyProbeRequest {
+  return {
+    model_id: modelId,
+    summary: summarize(report),
+    supports_reasoning: asBoolean(report.suggested_config.supports_reasoning),
+    reasoning_effort_map:
+      resolveDetectedReasoningMap(report, dialectReasoningMaps) ?? undefined,
+    chat_availability: probeChatAvailability(report, new Set(), []),
+  }
 }
 
 interface ProbeSuggestionView {
@@ -76,6 +104,7 @@ interface ProbeSuggestionView {
     | "send_tool_choice"
     | "supports_text"
     | "supports_vision"
+    | "supports_reasoning"
     | "supports_stream_usage"
     | "reasoning_effort_map"
   label: string
@@ -151,19 +180,16 @@ export function ModelProbeReport({
       if (!probeReportMatchesModel(report, modelId)) {
         throw new Error("测试结果与当前模型不一致，请重新测试")
       }
-      const selected = selectedSuggestionIds
       if (!shouldPersistProbeImmediately(suggestions.length)) return null
-      return applyModelProbeSuite({
-        model_id: modelId,
-        summary: summarize(report),
-        chat_availability: probeChatAvailability(report, selected, suggestions),
-      })
+      return applyModelProbeSuite(
+        buildImmediateProbeApplyRequest(report, modelId, dialectReasoningMaps),
+      )
     },
     onSuccess: (collection) => {
       if (report && selectedSuggestionIds.size > 0) {
         const suggested = report.suggested_config
         const selected = selectedSuggestionIds
-        onApplyDraft(
+      onApplyDraft(
           {
             dialect: selected.has("dialect") ? report.suggested_dialect : undefined,
             maxTokensField: selected.has("max_tokens_field")
@@ -177,6 +203,9 @@ export function ModelProbeReport({
               : undefined,
             supportsVision: selected.has("supports_vision")
               ? (asBoolean(suggested.supports_vision) ?? undefined)
+              : undefined,
+            supportsReasoning: selected.has("supports_reasoning")
+              ? (asBoolean(suggested.supports_reasoning) ?? undefined)
               : undefined,
             supportsStreamUsage: selected.has("supports_stream_usage")
               ? (asBoolean(suggested.supports_stream_usage) ?? undefined)
@@ -192,6 +221,11 @@ export function ModelProbeReport({
           {
             summary: summarize(report),
             chatAvailability: probeChatAvailability(report, selected, suggestions),
+            reasoningCapabilityProbed: shouldRecordReasoningCapability(
+              asBoolean(report.suggested_config.supports_reasoning),
+              selected,
+              suggestions.some((suggestion) => suggestion.id === "supports_reasoning"),
+            ),
           },
         )
         toast.success("检测建议已应用到表单，请核对差异后保存")
@@ -731,6 +765,7 @@ export function buildProbeSuggestions(
 
   const supportsVision = asBoolean(report.suggested_config.supports_vision)
   const supportsText = asBoolean(report.suggested_config.supports_text)
+  const supportsReasoning = asBoolean(report.suggested_config.supports_reasoning)
   if (supportsText !== null && supportsText !== current.supportsText) {
     suggestions.push({
       id: "supports_text",
@@ -748,6 +783,16 @@ export function buildProbeSuggestions(
       before: current.supportsVision,
       after: supportsVision,
       evidence: evidence(["supports_vision"]),
+    })
+  }
+
+  if (supportsReasoning !== null && supportsReasoning !== current.supportsReasoning) {
+    suggestions.push({
+      id: "supports_reasoning",
+      label: "思考能力",
+      before: current.supportsReasoning,
+      after: supportsReasoning,
+      evidence: evidence(["supports_reasoning", "thinking_request_format"]),
     })
   }
 
