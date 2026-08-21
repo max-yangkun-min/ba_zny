@@ -63,6 +63,11 @@ type OpenAiMessage =
   | { role: "user" | "assistant"; content: string; tool_calls?: OpenAiToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string }
 
+interface AssistantTiming {
+  startedAt: number
+  durationMs?: number
+}
+
 const DEFAULT_HISTORY_TURNS = 12
 const DEFAULT_MAX_TOOL_ROUNDS = 4
 
@@ -84,6 +89,8 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
   const [error, setError] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  const activeStartedAtRef = useRef<number | null>(null)
+  const assistantTimingsRef = useRef(new WeakMap<OpenAiMessage, AssistantTiming>())
   // reset 会把对话清空；正在跑的那轮不能事后再往里补消息
   const generationRef = useRef(0)
   // 用 ref 读：send 不该因为消息或配置变化而换引用，否则宿主的 useEffect 会连环重跑
@@ -106,6 +113,8 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
     setFailedToolIds([])
     setError(null)
     setIsStreaming(false)
+    activeStartedAtRef.current = null
+    assistantTimingsRef.current = new WeakMap()
   }, [stop])
 
   const send = useCallback(async (text: string): Promise<boolean> => {
@@ -113,10 +122,21 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
     if (!content || abortRef.current) return false
     const opts = optionsRef.current
     const maxRounds = opts.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS
+    const startedAt = Date.now()
+    activeStartedAtRef.current = startedAt
 
     const commit = (message: OpenAiMessage) => {
       historyRef.current = [...historyRef.current, message]
       setHistory(historyRef.current)
+    }
+    const commitAssistant = (message: OpenAiMessage) => {
+      const timing: AssistantTiming = { startedAt }
+      assistantTimingsRef.current.set(message, timing)
+      commit(message)
+      return timing
+    }
+    const finishTiming = (timing: AssistantTiming) => {
+      timing.durationMs = Math.max(0, Date.now() - timing.startedAt)
     }
 
     setError(null)
@@ -147,9 +167,12 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
         }
         setStreamingText(null)
         setStreamingCalls([])
-        commit(assistant)
+        const assistantTiming = commitAssistant(assistant)
 
-        if (!result.toolCalls.length) return true
+        if (!result.toolCalls.length) {
+          finishTiming(assistantTiming)
+          return true
+        }
         // 提交过的 assistant 带着 tool_calls，就必须有对应的 role:"tool" 回复，
         // 否则下一轮请求里是一组没人应答的工具调用，严格的 OpenAI 兼容服务直接 400，
         // 这段对话从此就废了。提前收尾时补上说明，让模型知道没执行。
@@ -162,11 +185,13 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
         }
         if (!opts.onToolCall) {
           bail("这个应用没有提供工具执行入口")
+          finishTiming(assistantTiming)
           return true
         }
         if (round >= maxRounds) {
           bail(`工具调用已达上限 ${maxRounds} 轮，没有执行`)
           setError(`工具调用超过 ${maxRounds} 轮仍未给出结论，已停下。`)
+          finishTiming(assistantTiming)
           return false
         }
 
@@ -196,24 +221,38 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
         if (generation !== generationRef.current) return false
         // 保留已经看到的内容：清成"（已停止）"等于把用户刚读到的答案抹掉，
         // 下一轮的上下文也跟着丢了
-        commit({ role: "assistant", content: partial ? `${partial}（已停止）` : "（已停止）" })
+        const timing = commitAssistant({
+          role: "assistant",
+          content: partial ? `${partial}（已停止）` : "（已停止）",
+        })
+        finishTiming(timing)
         return false
       }
       // 和"停止"一样保留已经吐出来的部分：网关在流中途下发 error（限流、上游断连）
       // 时把半屏答案抹掉，用户刚读的内容没了，重试时模型也看不到这段上下文
       if (partial && generation === generationRef.current) {
-        commit({ role: "assistant", content: partial })
+        const timing = commitAssistant({ role: "assistant", content: partial })
+        finishTiming(timing)
       }
       setError(err instanceof Error && err.message ? err.message : "对话失败，请重试")
       return false
     } finally {
       if (abortRef.current === controller) abortRef.current = null
+      activeStartedAtRef.current = null
       setIsStreaming(false)
     }
   }, [])
 
   const messages = useMemo(
-    () => toChatMessages(history, streamingText, streamingCalls, failedToolIds),
+    () =>
+      toChatMessages(
+        history,
+        streamingText,
+        streamingCalls,
+        failedToolIds,
+        assistantTimingsRef.current,
+        activeStartedAtRef.current,
+      ),
     [history, streamingText, streamingCalls, failedToolIds],
   )
 
@@ -434,6 +473,8 @@ function toChatMessages(
   streamingText: string | null,
   streamingCalls: OpenAiToolCall[],
   failedToolIds: string[],
+  assistantTimings: WeakMap<OpenAiMessage, AssistantTiming>,
+  activeStartedAt: number | null,
 ): ChatMessage[] {
   const results = new Map<string, string>()
   for (const msg of history) {
@@ -447,10 +488,13 @@ function toChatMessages(
       messages.push({ role: "user", content: msg.content, status: "completed" })
       continue
     }
+    const timing = assistantTimings.get(msg)
     messages.push({
       role: "assistant",
       content: msg.content,
       status: "completed",
+      ...(timing ? { timestamp: new Date(timing.startedAt).toISOString() } : {}),
+      ...(timing?.durationMs === undefined ? {} : { duration_ms: timing.durationMs }),
       ...(msg.tool_calls?.length
         ? { tool_calls: msg.tool_calls.map((call) => toToolCallInfo(call, results, failedToolIds)) }
         : {}),
@@ -462,6 +506,9 @@ function toChatMessages(
       role: "assistant",
       content: streamingText,
       status: "streaming",
+      ...(activeStartedAt === null
+        ? {}
+        : { timestamp: new Date(activeStartedAt).toISOString() }),
       ...(streamingCalls.length
         ? { tool_calls: streamingCalls.map((call) => toToolCallInfo(call, results, failedToolIds)) }
         : {}),

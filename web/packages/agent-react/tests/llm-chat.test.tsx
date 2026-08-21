@@ -161,6 +161,55 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     expect(screen.getByText(/query_orders/)).toBeTruthy()
   })
 
+  it("工具执行轮次显示从请求开始计算的耗时", async () => {
+    let now = 1_000
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now)
+    try {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(
+          sse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "timed-call-1",
+                        function: { name: "query_orders", arguments: "{}" },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ]),
+        )
+        .mockResolvedValueOnce(sse(textReply("查询完成")))
+      const onToolCall = vi.fn(async () => {
+        now = 7_000
+        return { total: 1 }
+      })
+
+      render(
+        <LlmChat
+          {...base}
+          tools={[{ type: "function", function: { name: "query_orders" } }]}
+          onToolCall={onToolCall}
+          fetchImpl={fetchImpl as unknown as typeof fetch}
+        />,
+      )
+      ask("查询订单")
+
+      await waitFor(() => expect(screen.getByText("查询完成")).toBeTruthy())
+      expect(screen.getByText("执行完成 6秒")).toBeTruthy()
+    } finally {
+      dateNow.mockRestore()
+    }
+  })
+
   it("工具轮数到顶就停下，不无限循环", async () => {
     const toolRound = () =>
       sse([

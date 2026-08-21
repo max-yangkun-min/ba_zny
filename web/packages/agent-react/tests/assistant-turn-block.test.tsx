@@ -245,6 +245,33 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.textContent).not.toBe("执行失败")
   })
 
+  it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "子智能体执行失败",
+            entry_id: "sdk-message-recovered-1",
+            status: "failed",
+          },
+          {
+            role: "assistant",
+            content: "根智能体已改用其他方式完成任务",
+            entry_id: "sdk-message-recovered-2",
+            status: "completed",
+            reasoning: "重新规划执行路径",
+          },
+        ]}
+        sessionId="sdk-message-recovered-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.textContent).not.toBe("执行失败")
+  })
+
   it("混合异常按最后出现的取消状态显示中断", () => {
     render(
       <AssistantTurnBlock

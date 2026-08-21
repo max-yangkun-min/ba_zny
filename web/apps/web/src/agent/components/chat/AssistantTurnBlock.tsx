@@ -142,8 +142,11 @@ export function getExecutionDurationMs({
 }
 
 // 与 packages/agent-react 的同名函数保持一致。
-function findLastExceptionalTool(messages: ChatMessage[]) {
+function findLastExceptionalEvent(messages: ChatMessage[]) {
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const messageStatus = messages[messageIndex].status
+    if (messageStatus === "failed") return { messageIndex, status: "error" as const }
+    if (messageStatus === "interrupted") return { messageIndex, status: "cancelled" as const }
     const toolCalls = messages[messageIndex].tool_calls ?? []
     for (let toolIndex = toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
       const status = toolCalls[toolIndex].status
@@ -187,18 +190,15 @@ function executionSummaryLabel({
   ) {
     return "等待输入"
   }
-  if (messages.some((message) => message.status === "failed")) return "执行失败"
-  if (messages.some((message) => message.status === "interrupted")) return "执行已中断"
-
   const completedLabel = durationMs > 0
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
-  const lastExceptionalTool = findLastExceptionalTool(messages)
-  if (lastExceptionalTool) {
+  const lastExceptionalEvent = findLastExceptionalEvent(messages)
+  if (lastExceptionalEvent) {
     const recovered = messages
-      .slice(lastExceptionalTool.messageIndex + 1)
+      .slice(lastExceptionalEvent.messageIndex + 1)
       .some((message) => Boolean(getMessageText(message)))
-    if (lastExceptionalTool.status === "error") {
+    if (lastExceptionalEvent.status === "error") {
       return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
     }
     return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
