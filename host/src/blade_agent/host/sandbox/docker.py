@@ -27,13 +27,16 @@ from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
     ResetResult,
+    RestartResult,
     UpgradeResult,
     _persistent_container_locks,
     _persistent_deps_installed,
     _persistent_lock_key,
     read_persistent_container_version,
+    read_persistent_container_image,
     resolve_newest_local_sandbox_image,
     reset_user_computer,
+    restart_user_computer,
     upgrade_user_computer,
 )
 from ._docker_helpers import (
@@ -129,6 +132,7 @@ __all__ = [
     "resolve_mount_source",
     "safe_resolve_dir",
     "ResetResult",
+    "RestartResult",
     "SandboxCommError",
     "SandboxConfig",
     "SandboxCreateError",
@@ -138,9 +142,11 @@ __all__ = [
     "UpgradeResult",
     "_persistent_deps_installed",
     "read_persistent_container_version",
+    "read_persistent_container_image",
     "read_last_active",
     "resolve_newest_local_sandbox_image",
     "reset_user_computer",
+    "restart_user_computer",
     "upgrade_user_computer",
 ]
 

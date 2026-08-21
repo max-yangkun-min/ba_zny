@@ -22,6 +22,11 @@ export interface UpgradeComputerResponse {
   cleared_memo: number
 }
 
+export interface RestartSandboxResponse {
+  removed_containers: number
+  cleared_memo: number
+}
+
 export class UserPreferencesResource {
   constructor(private client: BladeClient) {}
 
@@ -59,6 +64,14 @@ export class UserPreferencesResource {
 
   async resetComputer(): Promise<void> {
     await this.client.json("POST", "/api/users/me/reset-computer", {})
+  }
+
+  async restartSandbox(): Promise<RestartSandboxResponse> {
+    return await this.client.json<RestartSandboxResponse>(
+      "POST",
+      "/api/users/me/restart-sandbox",
+      {},
+    )
   }
 
   async getComputerUpgradeStatus(): Promise<ComputerUpgradeStatusResponse> {

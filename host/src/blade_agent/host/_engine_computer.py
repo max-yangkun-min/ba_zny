@@ -11,10 +11,13 @@ from ._engine_helpers import build_sandbox_config
 from .sandbox import DockerSandboxProvider
 from .sandbox.docker import (
     ResetResult,
+    RestartResult,
     UpgradeResult,
+    read_persistent_container_image,
     read_persistent_container_version,
     resolve_newest_local_sandbox_image,
     reset_user_computer as reset_docker_user_computer,
+    restart_user_computer as restart_docker_user_computer,
     upgrade_user_computer as upgrade_docker_user_computer,
 )
 from .sessions import SessionStatus
@@ -33,6 +36,13 @@ def _parse_version(tag: str | None) -> tuple[int, int, int] | None:
 
 def _version_str(v: tuple[int, int, int]) -> str:
     return f"v{v[0]}.{v[1]}.{v[2]}"
+
+
+def _image_tag_from_reference(image: str | None) -> str | None:
+    if not image:
+        return None
+    tail = image.rsplit("/", 1)[-1]
+    return tail.rsplit(":", 1)[-1] if ":" in tail else None
 
 
 class EngineComputerMixin:
@@ -78,6 +88,55 @@ class EngineComputerMixin:
                     error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
                 )
         return result
+
+    async def restart_user_sandbox(self, user_id: str) -> RestartResult:
+        """Restart only the user's persistent sandbox and preserve its home volume."""
+        import docker
+
+        cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
+        client = docker.from_env()
+        try:
+            try:
+                current_image = read_persistent_container_image(user_id, client)
+            except Exception as exc:
+                return RestartResult(
+                    success=False,
+                    error_msg=f"无法读取持久沙盒镜像: {exc}",
+                )
+            target_image = current_image or cfg.image
+            newest = resolve_newest_local_sandbox_image(client, cfg.image)
+            if newest is not None:
+                current_version = _parse_version(_image_tag_from_reference(current_image))
+                if current_version is None or newest[1] > current_version:
+                    target_image = newest[0]
+
+            runtime_index = getattr(self, "_session_runtime_index", None)
+            for session in self._session_manager.index.list_active_persistent(user_id):
+                binding = runtime_index.get(session.id) if runtime_index is not None else None
+                if binding is not None and binding.runtime_type == "daemon":
+                    continue
+                self.stop(session.id)
+                await self._execution_runtime.drop_session_async(session.id)
+                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+
+            result = await restart_docker_user_computer(user_id, client)
+            if not result.success:
+                return result
+
+            user_home = self._ensure_user_home(user_id)
+            provider = self._build_user_sandbox_provider(
+                user_id,
+                root=user_home,
+                user_home=user_home,
+                image=target_image,
+            )
+            try:
+                await provider._ensure_container("default")
+            finally:
+                await provider.disconnect()
+            return result
+        finally:
+            await asyncio.to_thread(client.close)
 
     async def upgrade_user_computer(self, user_id: str) -> UpgradeResult:
         import docker

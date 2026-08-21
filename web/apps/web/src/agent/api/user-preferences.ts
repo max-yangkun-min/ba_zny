@@ -10,5 +10,6 @@ export const setUserPreference = (...args: Parameters<UserPreferencesResource["s
 export const getPersistentDefault = (...args: Parameters<UserPreferencesResource["getPersistentDefault"]>) => r().getPersistentDefault(...args)
 export const setPersistentDefault = (...args: Parameters<UserPreferencesResource["setPersistentDefault"]>) => r().setPersistentDefault(...args)
 export const resetComputer = (...args: Parameters<UserPreferencesResource["resetComputer"]>) => r().resetComputer(...args)
+export const restartSandbox = (...args: Parameters<UserPreferencesResource["restartSandbox"]>) => r().restartSandbox(...args)
 export const getComputerUpgradeStatus = (...args: Parameters<UserPreferencesResource["getComputerUpgradeStatus"]>) => r().getComputerUpgradeStatus(...args)
 export const upgradeComputer = (...args: Parameters<UserPreferencesResource["upgradeComputer"]>) => r().upgradeComputer(...args)

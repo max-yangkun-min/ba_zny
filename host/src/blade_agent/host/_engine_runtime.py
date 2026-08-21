@@ -198,12 +198,13 @@ class EngineRuntimeMixin:
         root: Path,
         user_home: Path,
         port_bindings: Sequence[Any] | None = None,
+        image: str | None = None,
     ) -> DockerSandboxProvider:
         return DockerSandboxProvider(
             root,
             skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
-            image=self._config.sandbox_image,
+            image=image or self._config.sandbox_image,
             session_id=_PLATFORM_SESSION_ID,
             config=build_sandbox_config(
                 self._config,

@@ -64,6 +64,15 @@ class UpgradeResult:
     failed_container: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RestartResult:
+    success: bool
+    removed_containers: int = 0
+    cleared_memo: int = 0
+    error_msg: str | None = None
+    failed_container: str | None = None
+
+
 def _container_name(container: Any) -> str:
     return str(getattr(container, "name", "") or getattr(container, "id", "") or getattr(container, "short_id", ""))
 
@@ -221,6 +230,29 @@ def read_persistent_container_version(user_id: str, client: Any, sandbox_type: s
     return _select_oldest_container_image_tag(list(targets.values()))
 
 
+def read_persistent_container_image(
+    user_id: str, client: Any, sandbox_type: str = "default"
+) -> str | None:
+    """Return the image reference used by the user's persistent container."""
+    name = _build_persistent_container_name(user_id, sandbox_type)
+    targets: dict[str, Any] = {}
+    try:
+        container = client.containers.get(name)
+        targets[_container_name(container)] = container
+    except Exception:
+        pass
+    for container in _locate_persistent_containers_sync(user_id, client):
+        if _container_labels(container).get(LABEL_TYPE, sandbox_type) == sandbox_type:
+            targets[_container_name(container)] = container
+    if not targets:
+        return None
+    for container in targets.values():
+        image = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Image")
+        if image:
+            return str(image)
+    return None
+
+
 async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
     import docker.errors
 
@@ -279,6 +311,44 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         success=True,
         removed_containers=removed_containers,
         removed_volume=removed_volume,
+        cleared_memo=cleared_memo,
+    )
+
+
+async def restart_user_computer(user_id: str, client: Any) -> RestartResult:
+    """Remove only the user's persistent containers, leaving its volume intact."""
+    containers, error_msg = await _locate_persistent_containers(user_id, client)
+    if error_msg is not None:
+        return RestartResult(success=False, error_msg=error_msg)
+
+    removed_containers = 0
+    removed_container_ids: set[str] = set()
+    for container in containers or []:
+        name = _container_name(container)
+        cid: str = container.id or container.short_id or ""
+        try:
+            if getattr(container, "status", None) == "running":
+                await asyncio.to_thread(container.stop)
+            await asyncio.to_thread(container.remove)
+            removed_containers += 1
+            if cid:
+                removed_container_ids.add(cid)
+        except Exception as exc:
+            return RestartResult(
+                success=False,
+                removed_containers=removed_containers,
+                error_msg=f"Failed to restart persistent container {name}: {exc}",
+                failed_container=name,
+            )
+
+    cleared_memo = 0
+    for key in list(_persistent_deps_installed):
+        if key[0] in removed_container_ids:
+            _persistent_deps_installed.remove(key)
+            cleared_memo += 1
+    return RestartResult(
+        success=True,
+        removed_containers=removed_containers,
         cleared_memo=cleared_memo,
     )
 

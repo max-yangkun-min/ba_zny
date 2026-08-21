@@ -6,6 +6,7 @@ import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,6 +22,7 @@ from blade_agent.host.sandbox._docker_mount_validation import (
     persistent_container_mount_mismatch,
 )
 from blade_agent.host.sandbox._docker_persistent import (
+    restart_user_computer,
     resolve_newest_local_sandbox_image,
 )
 from blade_agent.host.sandbox._docker_persistent import (
@@ -36,6 +38,31 @@ from blade_agent.host.sandbox.docker_bg import (
     SUPERVISOR_CONTAINER_PATH,
 )
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_stops_and_removes_container_without_volume_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        stop=Mock(),
+        remove=Mock(),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        lambda _user_id, _client: asyncio.sleep(0, result=([container], None)),
+    )
+
+    result = await restart_user_computer("user-1", SimpleNamespace())
+
+    assert result.success is True
+    assert result.removed_containers == 1
+    container.stop.assert_called_once_with()
+    container.remove.assert_called_once_with()
 
 
 def _container_workspace(session_id: str) -> str:
