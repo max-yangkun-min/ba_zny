@@ -245,7 +245,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.textContent).not.toBe("执行失败")
   })
 
-  it("没有会话和消息 id 时也按 turnKey 隔离展开记忆", () => {
+  it("不同聊天实例不共享匿名轮次的展开状态", () => {
     const anonymousMessages: ChatMessage[] = [
       {
         role: "assistant",
@@ -261,16 +261,39 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
         ],
       },
     ]
-    const firstTurn = render(
-      <AssistantTurnBlock messages={anonymousMessages} turnKey="anonymous-turn-1" />,
-    )
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
     expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
       "true",
     )
-    firstTurn.unmount()
 
-    render(<AssistantTurnBlock messages={anonymousMessages} turnKey="anonymous-turn-2" />)
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
+    const summaries = screen.getAllByTestId("assistant-execution-summary")
+    expect(summaries[0].getAttribute("aria-expanded")).toBe("true")
+    expect(summaries[1].getAttribute("aria-expanded")).toBe("false")
+  })
+
+  it("新挂载的聊天不继承已卸载轮次的展开状态", () => {
+    const anonymousMessages: ChatMessage[] = [
+      {
+        role: "assistant",
+        content: "重置前的回复",
+        status: "completed",
+        tool_calls: [
+          {
+            id: "reset-tool-1",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          },
+        ],
+      },
+    ]
+    const oldChat = render(<AssistantTurnBlock messages={anonymousMessages} />)
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    oldChat.unmount()
+
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
     expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
       "false",
     )

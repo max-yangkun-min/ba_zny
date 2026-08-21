@@ -256,7 +256,6 @@ export function MessageList({
                           >
                             <AssistantTurnBlock
                               messages={block.messages}
-                              turnKey={block.key}
                               isStreaming={block.isStreaming}
                               askAnswers={askAnswers}
                               onAnswer={onAnswer}

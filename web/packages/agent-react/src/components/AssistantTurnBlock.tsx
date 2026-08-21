@@ -11,8 +11,6 @@ import { formatToolName } from "./display-utils"
 
 interface Props {
   messages: ChatMessage[]
-  /** 当前助手轮次的稳定标识；用于隔离每轮的展开记忆。 */
-  turnKey?: string
   isStreaming?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -23,8 +21,6 @@ interface Props {
 }
 
 export type TurnDisplayMode = "compact" | "detail"
-
-const turnDisplayModeMemory = new Map<string, TurnDisplayMode>()
 
 /** 思考折叠块：折叠状态归组件自身，不依赖全局 store。 */
 function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStreaming: boolean }) {
@@ -201,7 +197,6 @@ function executionSummaryLabel({
 /** 一轮助手回复：执行过程默认折叠，最终正文始终显示在摘要下方。 */
 export function AssistantTurnBlock({
   messages,
-  turnKey,
   isStreaming = false,
   askAnswers,
   onAnswer,
@@ -227,23 +222,21 @@ export function AssistantTurnBlock({
       (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
     ),
   )
-  const displayModeMemoryKey = `${sessionId ?? "session"}:${turnKey ?? messages[0]?.entry_id ?? "turn"}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
-    () =>
-      turnDisplayModeMemory.get(displayModeMemoryKey) ??
-      (hasActionableToolCall ? "detail" : "compact"),
+    () => (hasActionableToolCall ? "detail" : "compact"),
   )
+  const userSelectedDisplayModeRef = useRef(false)
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (
       wasStreamingRef.current &&
       !isStreaming &&
-      !turnDisplayModeMemory.has(displayModeMemoryKey)
+      !userSelectedDisplayModeRef.current
     ) {
       setDisplayMode(hasActionableToolCall ? "detail" : "compact")
     }
     wasStreamingRef.current = isStreaming
-  }, [displayModeMemoryKey, hasActionableToolCall, isStreaming])
+  }, [hasActionableToolCall, isStreaming])
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
   const executionDurationMs = getExecutionDurationMs({ messages, isStreaming })
   const [clock, setClock] = useState(() => Date.now())
@@ -294,9 +287,8 @@ export function AssistantTurnBlock({
       <button
         type="button"
         onClick={() => {
-          const nextMode = displayMode === "detail" ? "compact" : "detail"
-          setDisplayMode(nextMode)
-          turnDisplayModeMemory.set(displayModeMemoryKey, nextMode)
+          userSelectedDisplayModeRef.current = true
+          setDisplayMode(displayMode === "detail" ? "compact" : "detail")
         }}
         aria-expanded={effectiveMode === "detail"}
         aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
