@@ -203,7 +203,7 @@ function executionSummaryLabel({
   if (lastExceptionalEvent) {
     const recovered = messages
       .slice(lastExceptionalEvent.messageIndex + 1)
-      .some((message) => Boolean(getMessageText(message)))
+      .some(hasRenderableMessageContent)
     if (lastExceptionalEvent.status === "error") {
       return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
     }
@@ -222,9 +222,17 @@ function getMessageText(message: ChatMessage) {
         .trim()
 }
 
-function getLastTextMessage(messages: ChatMessage[]) {
+function hasRenderableMessageContent(message: ChatMessage) {
+  return (
+    Boolean(getMessageText(message)) ||
+    getImageParts(message.content).length > 0 ||
+    getFileParts(message.content).length > 0
+  )
+}
+
+function getLastContentMessage(messages: ChatMessage[]) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (getMessageText(messages[index])) {
+    if (hasRenderableMessageContent(messages[index])) {
       return messages[index]
     }
   }
@@ -280,7 +288,10 @@ function getSuccessfulFileOutputToolCalls(toolCalls: ToolCallInfo[]) {
   const outputsByPath = new Map<string, ToolCallInfo>()
   for (const toolCall of toolCalls) {
     const toolName = formatToolName(toolCall.name)
-    if ((toolName !== "Write" && toolName !== "Edit") || toolCall.status !== "done") continue
+    if (
+      (toolName !== "Write" && toolName !== "Edit" && toolName !== "MultiEdit") ||
+      toolCall.status !== "done"
+    ) continue
     const filePath = extractToolFilePath(toolCall)
     if (filePath) outputsByPath.set(filePath, toolCall)
   }
@@ -339,6 +350,7 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
       return "内容读取"
     case "Write":
     case "Edit":
+    case "MultiEdit":
       return "文件处理"
     case "Grep":
     case "Glob":
@@ -406,7 +418,7 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
           ? <Globe2 className={iconClass} aria-hidden="true" />
           : normalizedName === "Bash" || normalizedName === "BgBash"
             ? <Terminal className={iconClass} aria-hidden="true" />
-            : normalizedName === "Write" || normalizedName === "Edit"
+            : normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit"
               ? <FilePenLine className={iconClass} aria-hidden="true" />
               : normalizedName === "Read" || normalizedName === "ReadSkill"
                 ? <BookOpen className={iconClass} aria-hidden="true" />
@@ -536,7 +548,7 @@ function AssistantTurnBlockBase({
     [assistantTurnMessages],
   )
   const finalMessage = useMemo(
-    () => getLastTextMessage(messages),
+    () => getLastContentMessage(messages),
     [messages],
   )
   const finalMessageText = useMemo(

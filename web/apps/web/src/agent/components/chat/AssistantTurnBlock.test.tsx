@@ -194,6 +194,62 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="false"')
   })
 
+  it("纯图片最终回复始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-image-result"
+        sessionId="execution-image-result-session"
+        messages={[
+          {
+            role: "assistant",
+            content: [{ type: "image_url", image_url: { url: "https://example.com/result.png" } }],
+            entry_id: "execution-image-result-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "execution-image-tool-1",
+                name: "Bash",
+                arguments: JSON.stringify({ description: "生成结果图片" }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('src="https://example.com/result.png"')
+  })
+
+  it("纯文件最终回复始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-file-result"
+        sessionId="execution-file-result-session"
+        messages={[
+          {
+            role: "assistant",
+            content: [{ type: "file", name: "结果报告.pdf", data: "data:application/pdf;base64,AA==" }],
+            entry_id: "execution-file-result-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "execution-file-tool-1",
+                name: "Bash",
+                arguments: JSON.stringify({ description: "生成结果报告" }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="结果报告.pdf"')
+  })
+
   it("forceExpanded 展开执行过程详情", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
@@ -542,6 +598,38 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('title="预览 /workspace/销售报告.html"')
     expect(html).not.toContain("输入资料.md")
     expect(html).not.toContain("未完成报告.html")
+  })
+
+  it("默认折叠时保留成功 MultiEdit 的文件入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-multi-edit-output"
+        sessionId="execution-multi-edit-output-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "已批量更新报告",
+            entry_id: "execution-multi-edit-output-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "multi-edit-output-1",
+                name: "MultiEdit",
+                arguments: JSON.stringify({
+                  description: "批量更新销售报告",
+                  file_path: "/workspace/销售报告.md",
+                  edits: [],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="预览 /workspace/销售报告.md"')
   })
 
   it("展开子智能体时内联结果仍只渲染一次", () => {
