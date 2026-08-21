@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import threading
@@ -24,6 +25,7 @@ from ..db_models import SessionRuntimeRow
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
 from ._port_lease_store import PortLeaseStoreMixin
+from ._project_market_version_store import ProjectMarketVersionStoreMixin
 from ._schema import ensure_sqlite_legacy_columns
 from ._task_event_store import TaskEventStoreMixin
 from ._task_run_store import (
@@ -162,12 +164,20 @@ class AgentBoardStore(
     MemberStoreMixin,
     AgentConfigStoreMixin,
     TaskEventStoreMixin,
+    ProjectMarketVersionStoreMixin,
 ):
     """Project store for agent board. Shares the sessions DB (SQLite or PG)."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
+        # ProjectMarketVersionStoreMixin.market_version_lock 的 SQLite 模式
+        # 进程内锁 fallback——只在这个后端本身就是单机单进程时才用得上。
+        self._market_version_local_locks: dict[int, asyncio.Lock] = {}
+        # PG 模式下 market_version_lock 用的专用 NullPool engine(懒初始化,
+        # 缓存复用)——advisory lock 要独占一个连接横跨一次网络请求,不能
+        # 借共享应用连接池的配额,见该方法的文档字符串。
+        self._market_version_lock_engine: sa.Engine | None = None
 
         if conn is not None:
             engine = sa.create_engine(

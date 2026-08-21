@@ -6,6 +6,7 @@ usage() {
 用法：
   deploy.sh pick-port
   deploy.sh sandbox-image
+  deploy.sh search-icons [--category <分类>]
   deploy.sh up          [--app-dir <绝对路径>] [--title <展示名>]
                         [--icon-name <图标名> --icon-background <背景色>]
   deploy.sh status
@@ -38,11 +39,18 @@ usage() {
   项目不在 workspace 根、而是某个子目录时两者对不上，会报"找不到
   deploy/docker-compose.yaml"，实测复现过）。
 
-  --icon-name/--icon-background（up 时可选；change-icon 时必填）：从 blade-os
-  受控图标库里挑一个语义贴切的图标，展示在桌面和应用市场（见 SKILL.md 里的
-  图标目录）。up 时都不传就是不指定，blade-os 会按应用名自动生成一个兜底
-  图标（不是报错，只是不一定精确贴题）；同一个项目之后重新 up 如果不再传，
-  会沿用上一次已经生效的图标，不会被静默打回自动生成。
+  search-icons [--category <分类>]：从 blade-os 受控图标库里浏览图标，按
+  category 返回该分类下全部图标（带 name/category/tags），不传 category 就是
+  全量。不做任何语义打分/关键词匹配——从返回的候选里凭自己对图标 tags 的理解
+  挑一个语义最贴切的 name，传给 --icon-name。分类取值见 SKILL.md 第 5 步。
+  不再像之前那样把整份图标目录硬编码进 SKILL.md 提示词，改成实时查询，不存在
+  "目录过期"这个问题。
+
+  --icon-name/--icon-background（up 时可选；change-icon 时必填）：search-icons
+  查到的候选图标名 + 一个背景色（纯装饰，随便挑一个协调的即可）。up 时都不传
+  就是不指定，blade-os 会按应用名自动生成一个兜底图标（不是报错，只是不一定
+  精确贴题）；同一个项目之后重新 up 如果不再传，会沿用上一次已经生效的图标，
+  不会被静默打回自动生成。
 
   想换图标不需要重新 up（那样等于为了换个图标白白重新构建一次容器）——用
   change-icon 单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
@@ -75,6 +83,7 @@ title=""
 tail_lines="200"
 icon_name=""
 icon_background=""
+category=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -96,6 +105,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --icon-background)
       icon_background="${2:-}"
+      shift 2
+      ;;
+    --category)
+      category="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -185,6 +198,15 @@ case "$action" in
     # 跑会话沙盒用的,这台机器上必然已经缓存过,不用另外拉 node:xx/python:xx。
     # 返回 {"image": "<镜像地址:标签>"}。
     call_api GET "$base/sandbox-image"
+    ;;
+  search-icons)
+    # 从 blade-os 受控图标库浏览图标,按 category 返回该分类下全部图标(带
+    # tags),不传就是全量。返回 {"results": [{"name","category","tags"}, ...]}。
+    if [ -n "$category" ]; then
+      call_api GET "$base/search-icons" -G --data-urlencode "category=$category"
+    else
+      call_api GET "$base/search-icons"
+    fi
     ;;
   up)
     # pnpm 默认用符号链接组织 node_modules(每个包指到 .pnpm 内部版本化目录),

@@ -488,6 +488,51 @@ class AgentBoardProjectRuntime(Base):
     bound_at = sa.Column(sa.Text, nullable=False)
 
 
+class AgentBoardProjectMarketVersion(Base):
+    """Last known / in-flight blade-os marketplace version observed for a
+    software-factory project's *current* marketplace listing — used by
+    PublishService to detect whether a redeploy actually produced a new
+    version (vs. redeploying identical content) before triggering the AI
+    review-summary regeneration background task, and to arbitrate between
+    concurrently in-flight regenerations for different versions of the same
+    listing so an older, slower task can't overwrite a newer one's result
+    with stale data.
+
+    Tracking is scoped to ``listing_id``, not just ``project_id``: if a
+    project's service is torn down and redeployed/republished, the new
+    listing gets its own identity and version sequence starting from 1 — a
+    stale ``last_known_version`` from the deleted listing must not keep
+    blocking regeneration for the new one. A ``listing_id`` mismatch is
+    treated as "never seen this listing before" and resets tracking.
+
+    ``last_known_version`` only moves forward *within the same listing* (a
+    completed run for version N can't be overwritten by one that started for
+    version N-1 but finishes later). ``pending_version``/``pending_token``/
+    ``pending_started_at`` track a claimed, in-flight attempt — the token is
+    a fresh opaque value minted on every successful claim (including
+    re-claims of the same version number after staleness), so a task that
+    was reclaimed out from under a still-running older attempt can be told
+    apart from the new claim: ownership checks compare the full
+    (listing_id, version, token) tuple, not just the version number. A claim
+    older than the caller's staleness threshold is treated as abandoned
+    (process restart / crashed task) and can be reclaimed rather than
+    blocking forever."""
+
+    __tablename__ = "agent_board_project_market_version"
+
+    project_id = sa.Column(
+        sa.Integer,
+        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    listing_id = sa.Column(sa.Text, nullable=True)
+    last_known_version = sa.Column(sa.Integer, nullable=True)
+    pending_version = sa.Column(sa.Integer, nullable=True)
+    pending_token = sa.Column(sa.Text, nullable=True)
+    pending_started_at = sa.Column(sa.Text, nullable=True)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 class AgentBoardSession(Base):
     __tablename__ = "agent_board_session"
     __table_args__ = (

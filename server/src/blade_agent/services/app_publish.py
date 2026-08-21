@@ -440,6 +440,12 @@ def _meta_yaml_with_identity(meta_path: Path, managed_service_name: str) -> str:
 # 见该函数文档字符串）。
 _MAX_ARCHIVE_DEPTH = 200
 
+# AI 评价总结重算的 pending 认领超过这么久没完成就当作失活(进程重启 /
+# 崩在了 except 覆盖不到的地方),下次轮询允许重新认领——正常一次拉评价 +
+# 调 LLM + 回写在数十秒内完成，5 分钟是留了很宽松的余量，不该被正常延迟
+# 误判为失活。
+_REVIEW_SUMMARY_CLAIM_STALE_SECONDS = 300.0
+
 
 def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> bytes:
     """把 ``deploy/`` + 项目源码打成 zip 交给 blade-os。
@@ -743,6 +749,17 @@ class PublishService:
         self._deploy_cache: tuple[list[DeployRecord], float] = ([], 0.0)
         self._deploy_cache_ttl: float = 5.0
         self._deploy_cache_lock = asyncio.Lock()
+        # 评价总结重算是 fire-and-forget 的 detached task(_maybe_trigger_
+        # review_summary_regen 里 asyncio.create_task 完就不再理会返回值)——
+        # asyncio 文档明确警告过这个模式:事件循环只对正在跑的 task 持有弱
+        # 引用,调用方自己不留一个强引用的话,GC 完全可能在 task 挂起等
+        # await(拉评价/调 LLM/PATCH 期间)时把它回收掉,任务半途消失、
+        # except 分支不会跑、release_market_version_claim 也不会被调用,
+        # 认领会一直卡到 5 分钟过期——而部署流程通常看到 running 就不再
+        # 轮询了,可能永远没有下一次触发去补上。这个集合就是那个强引用,
+        # 配合 add_done_callback 在任务结束时自己从集合里摘除,不需要
+        # 手动管理生命周期。
+        self._background_tasks: set[asyncio.Task[None]] = set()
 
     async def publish(
         self,
@@ -797,6 +814,12 @@ class PublishService:
         icon_name: str | None = None,
         icon_background: str | None = None,
     ) -> BladeOsDeployResult:
+        # 临时排查日志:确认 deploy 时提交的 icon_name 是不是 search-icons
+        # 返回过的候选之一(跟 search_deploy_to_os_icons 的日志一起看)。
+        logger.info(
+            "deploy_to_blade_os icon submitted: session_id=%s icon_name=%r icon_background=%r",
+            session_id, icon_name, icon_background,
+        )
         self._require_owned_session(session_id, user_id)
         if not self._blade_os_client.is_configured():
             raise PublishError("blade-os 未配置，无法部署")
@@ -967,7 +990,155 @@ class PublishService:
     async def get_blade_os_deploy(self, *, session_id: str, user_id: str) -> dict[str, Any]:
         self._require_owned_session(session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
+        self._maybe_trigger_review_summary_regen(session_id, row)
         return {**row, "verify_url": _sandbox_verify_url(row.get("service_url"))}
+
+    def _maybe_trigger_review_summary_regen(self, session_id: str, row: dict[str, Any]) -> None:
+        """应用发了真正的新版本(不是重新部署同内容)时,后台重算 AI 评价总结。
+
+        这里而不是 ``deploy_to_blade_os`` 里判断:``upload_deployment`` 只是把
+        归档扔给 blade-os、立刻返回(202,`bring_online` 是异步跑的),那次响应
+        里的 `version` 是部署开始前的旧值,不是这次部署完成后的新值——真正
+        反映"版本变没变"的时机是这里:`deploy.sh status` 反复轮询,轮到
+        `version` 已经被 blade-os 后台跑完 `record_revision()` 更新过的那次。
+
+        触发前用 ``try_claim_market_version`` 认领这个 (listing_id, version):
+        已经有 >= 这个版本的结果被认领/完成时不重复触发,拿到的 token 要
+        原样带给后台任务全程——这一套是几轮 review 逐步收敛出来的,不是
+        一次到位的:
+
+        - 占位/撤销(第一版)盖不住"进程在任务跑完前重启"。
+        - 改成"只认成功、完全不占位"(第二版)又会让版本号更小、执行更慢
+          的任务在版本号更大的任务完成之后,用过期总结把它覆盖掉。
+        - 认领 + 过期窗口(第三版)解决了触发层面的去重,但同一版本号被
+          重新认领(原任务只是慢、没真的死)时无法区分新旧两次认领,且
+          "PATCH 前查一次"本身留了一个 TOCTOU 窗口——查完到 PATCH 响应
+          回来之间,版本号更大的任务完全可能抢先完整跑完一轮。
+        - token + 进程内锁(第四版)堵住了单进程内的这些窗口,但
+          cluster_mode 下同一个 project 可能有多个协作者
+          (``AgentBoardProjectMember``),gateway 按 user_id 粘性路由,
+          不同协作者的请求可能落在不同 ba 实例上——进程内 ``asyncio.Lock``
+          管不到另一个进程,``try_claim_market_version`` 原来"先 SELECT、
+          Python 里判断、再写回去"的写法在跨实例并发下也是经典的
+          lost-update 竞态。
+        - 现在(第五版):认领/完成/释放全部改成数据库层面的原子条件
+          ``UPDATE``(见 ``_project_market_version_store.py`` 模块
+          docstring),"查 + 写 + 落库"整个关键区间用
+          ``AgentBoardStore.market_version_lock``——PG 模式下是跨实例的
+          会话级 advisory lock,SQLite 模式(本身就是单机单进程)下退化成
+          进程内锁。
+        """
+        version = row.get("version")
+        listing_id = row.get("listing_id")
+        if not isinstance(version, int) or not listing_id or self._agent_board_store is None:
+            return
+        project_id = self._require_project_id(session_id)
+        token = self._agent_board_store.try_claim_market_version(
+            project_id, listing_id, version,
+            stale_after_seconds=_REVIEW_SUMMARY_CLAIM_STALE_SECONDS,
+        )
+        if token is None:
+            return
+        task = asyncio.create_task(
+            self._regenerate_market_review_summary(
+                session_id, listing_id, project_id, version, token,
+            ),
+            name=f"review-summary:{listing_id}",
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _write_review_summary_and_complete(
+        self, store: AgentBoardStore, *,
+        project_id: int, listing_id: str, version: int, token: str, summary: str,
+    ) -> None:
+        """把"校验认领是否仍然有效 → PATCH 回写 blade-os → 落库 complete"
+        这段关键区间包进 per-project 锁——不管这次是回写一份真总结还是
+        清空(``summary=""``),都要防止被更新版本的写入乱序覆盖,道理跟
+        ``_regenerate_market_review_summary`` 顶部文档字符串说的一样。
+        失败时调用方(``_regenerate_market_review_summary``)负责在自己
+        的 except 块里 release,这里只处理"进了锁之后"的失败。"""
+        async with store.market_version_lock(project_id):
+            if not store.is_market_version_still_claimed(project_id, listing_id, version, token):
+                # 排队等锁的这段时间里,版本号更大的任务已经抢先拿到锁、
+                # 写完并 complete 了——这份结果过期了,不回写、不动
+                # marker,让胜出的那个版本的结果留着。
+                return
+            write_result = await self._blade_os_client.update_review_summary(
+                listing_id, ai_review_summary=summary,
+            )
+            if not write_result.ok:
+                logger.warning(
+                    "review summary regen: 回写失败 listing_id=%s reason=%s",
+                    listing_id, write_result.reason,
+                )
+                store.release_market_version_claim(project_id, listing_id, version, token)
+                return
+            store.complete_market_version(project_id, listing_id, version, token)
+
+    async def _regenerate_market_review_summary(
+        self, session_id: str, listing_id: str, project_id: int, version: int, token: str,
+    ) -> None:
+        """后台任务:拉当前评价列表,用发布会话自己的 LLM 总结后回写。评价数
+        为 0 时清空远端的旧总结(而不是原地 complete 不管它)——评价被删除
+        /下架导致数量归零后,之前生成的总结描述的是已经不存在的评价,继续
+        挂在市场页面上是过时的误导信息,而且只要评价数一直是 0,后续版本
+        每次都会走这个分支、永远不会触发清理(Codex review 抓到的问题)。
+        任一步失败或者中途抛异常都调 ``release_market_version_claim``——
+        只在自己仍然精确匹配当前认领(listing_id、version、token 三者)时
+        才清空,不影响期间可能已经被更新版本或者重新认领顶替掉的在途认领;
+        成功时调 ``complete_market_version``,同样带着这套精确匹配保护。
+
+        真正回写(耗时最长的"生成总结"之后)前,把"校验认领是否仍然有效 →
+        PATCH → 落库 complete"整段放进 per-project 锁(见
+        ``_write_review_summary_and_complete``)——只在 PATCH 前查一次
+        自己是不是 owner 挡不住 TOCTOU:查完到 PATCH 响应回来之间,版本号
+        更大的任务完全可能在这段窗口里抢先完整跑完一轮、拿到锁、写完并
+        complete;锁把这段关键区间变成互斥的,版本号更小的任务进锁后
+        重新查一次,读到的是版本号更大的任务已经落库的最新状态,会正确地
+        放弃,不会把已经写好的新结果覆盖掉。"""
+        store = self._agent_board_store
+        try:
+            reviews_result = await self._blade_os_client.list_market_reviews(listing_id)
+            if not reviews_result.ok:
+                logger.warning(
+                    "review summary regen: 拉取评价失败 listing_id=%s reason=%s",
+                    listing_id, reviews_result.reason,
+                )
+                if store is not None:
+                    store.release_market_version_claim(project_id, listing_id, version, token)
+                return
+            rows = reviews_result.data if isinstance(reviews_result.data, list) else []
+            comments = [
+                row.get("comment") for row in rows
+                if isinstance(row, dict) and row.get("comment")
+            ]
+            if not comments:
+                if store is None:
+                    return
+                await self._write_review_summary_and_complete(
+                    store, project_id=project_id, listing_id=listing_id,
+                    version=version, token=token, summary="",
+                )
+                return
+            summary = await self._engine.generate_market_review_summary(session_id, comments)
+            if not summary:
+                if store is not None:
+                    store.release_market_version_claim(project_id, listing_id, version, token)
+                return
+            if store is None:
+                return
+            await self._write_review_summary_and_complete(
+                store, project_id=project_id, listing_id=listing_id,
+                version=version, token=token, summary=summary,
+            )
+        except Exception:
+            logger.warning(
+                "review summary regen failed: session_id=%s listing_id=%s",
+                session_id, listing_id, exc_info=True,
+            )
+            if store is not None:
+                store.release_market_version_claim(project_id, listing_id, version, token)
 
     async def get_blade_os_deploy_logs(
         self, *, session_id: str, user_id: str, tail: int = 200,
@@ -1079,6 +1250,12 @@ class PublishService:
         """事后单独换图标——不需要重新部署（`deploy.sh up`）整个服务。之前只能
         靠重新走一遍 up 才能换图标，那样等于为了换个图标白白重建一次容器，跟
         SKILL.md「不要为了不确定的问题就 down+up 重新构建」的既有原则矛盾。"""
+        # 临时排查日志:同 deploy_to_blade_os,确认 change-icon 提交的 icon_name
+        # 是不是 search-icons 返回过的候选之一。
+        logger.info(
+            "change_blade_os_icon icon submitted: session_id=%s icon_name=%r icon_background=%r",
+            session_id, icon_name, icon_background,
+        )
         self._require_owned_session(session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         result = await self._blade_os_client.change_icon(
@@ -1087,6 +1264,17 @@ class PublishService:
         if not result.ok:
             raise PublishError(f"换图标失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {"ok": True}
+
+    async def search_icons(self, *, category: str | None = None) -> dict[str, Any]:
+        """受控图标目录浏览——跟具体部署会话无关（不像 change_blade_os_icon
+        需要 `_require_owned_session`/`_find_blade_os_deploy_or_error` 定位到某个
+        部署），是纯转发，只是不让路由跳过这一层直接摸 `_blade_os_client`。"""
+        if not self._blade_os_client.is_configured():
+            raise PublishError("blade-os 未配置")
+        result = await self._blade_os_client.search_icons(category=category)
+        if not result.ok:
+            raise PublishError(f"图标检索失败：{result.reason}")
+        return result.data if isinstance(result.data, dict) else {"results": []}
 
     # ------------------------------------------------------------------
     # 应用市场(market)——软件工厂对话式发布(spec 260723 v4)。跟上面
