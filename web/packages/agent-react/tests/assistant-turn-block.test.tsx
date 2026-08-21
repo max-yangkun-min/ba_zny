@@ -102,4 +102,49 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.queryByRole("button", { name: /思考过程/ })).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
+
+  it("流式工具失败后自动展开并显示失败摘要", () => {
+    const pendingMessage: ChatMessage = {
+      role: "assistant",
+      content: "",
+      entry_id: "sdk-failed-tool-1",
+      status: "streaming",
+      tool_calls: [
+        {
+          id: "sdk-failed-tool-call-1",
+          name: "Bash",
+          arguments: "{}",
+          status: "pending",
+        },
+      ],
+    }
+    const { rerender } = render(
+      <AssistantTurnBlock
+        messages={[pendingMessage]}
+        sessionId="sdk-failed-tool-session"
+        isStreaming
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "false",
+    )
+
+    rerender(
+      <AssistantTurnBlock
+        messages={[
+          {
+            ...pendingMessage,
+            status: "completed",
+            tool_calls: [{ ...pendingMessage.tool_calls![0], status: "error" }],
+          },
+        ]}
+        sessionId="sdk-failed-tool-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行失败")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+  })
 })

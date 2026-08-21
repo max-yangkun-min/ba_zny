@@ -1,7 +1,7 @@
 import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
 import { getTextContent, normalizeMessageContent } from "@blade-hq/agent-client"
 import { Bot, Brain, ChevronDown, ChevronRight } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
@@ -145,8 +145,24 @@ function executionSummaryLabel({
       : "执行中"
   }
   if (messages.some((message) => message.status === "paused")) return "等待输入"
-  if (messages.some((message) => message.status === "failed")) return "执行失败"
-  if (messages.some((message) => message.status === "interrupted")) return "执行已中断"
+  if (
+    messages.some(
+      (message) =>
+        message.status === "failed" ||
+        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "error"),
+    )
+  ) {
+    return "执行失败"
+  }
+  if (
+    messages.some(
+      (message) =>
+        message.status === "interrupted" ||
+        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "cancelled"),
+    )
+  ) {
+    return "执行已中断"
+  }
   return durationMs > 0
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
@@ -181,6 +197,17 @@ export function AssistantTurnBlock({
       turnDisplayModeMemory.get(displayModeMemoryKey) ??
       (hasActionableToolCall ? "detail" : "compact"),
   )
+  const wasStreamingRef = useRef(isStreaming)
+  useEffect(() => {
+    if (
+      wasStreamingRef.current &&
+      !isStreaming &&
+      !turnDisplayModeMemory.has(displayModeMemoryKey)
+    ) {
+      setDisplayMode(hasActionableToolCall ? "detail" : "compact")
+    }
+    wasStreamingRef.current = isStreaming
+  }, [displayModeMemoryKey, hasActionableToolCall, isStreaming])
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
   const executionDurationMs = getExecutionDurationMs({ messages, isStreaming })
   const [clock, setClock] = useState(() => Date.now())

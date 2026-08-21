@@ -642,7 +642,7 @@ describe("再一轮 review 指出的收尾问题", () => {
 
     // 没执行却显示"完成"，等于骗人说查过了
     await expandLatestExecutionProcess()
-    await waitFor(() => expect(screen.getByText(/失败|错误/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("执行失败")).toBeTruthy())
   })
 
   it("reset 之后不会再把「已停止」补回已清空的对话", async () => {

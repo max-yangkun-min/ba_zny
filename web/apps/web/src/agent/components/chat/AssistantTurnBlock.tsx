@@ -156,8 +156,24 @@ function executionSummaryLabel({
       : "执行中"
   }
   if (messages.some((message) => message.status === "paused")) return "等待输入"
-  if (messages.some((message) => message.status === "failed")) return "执行失败"
-  if (messages.some((message) => message.status === "interrupted")) return "执行已中断"
+  if (
+    messages.some(
+      (message) =>
+        message.status === "failed" ||
+        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "error"),
+    )
+  ) {
+    return "执行失败"
+  }
+  if (
+    messages.some(
+      (message) =>
+        message.status === "interrupted" ||
+        (message.tool_calls ?? []).some((toolCall) => toolCall.status === "cancelled"),
+    )
+  ) {
+    return "执行已中断"
+  }
   return durationMs > 0
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
@@ -426,15 +442,13 @@ function AssistantTurnBlockBase({
             hideMessageContentFor={finalMessage}
             customization={customization}
           />
-          <PersistentAskUserQuestions
-            questions={persistentAskUserQuestions}
-            sessionId={sessionId}
-            askAnswers={askAnswers}
-            onAnswer={onAnswer}
-            sessionStatus={sessionStatus}
-            level={level}
-            customization={customization}
-          />
+        </div>
+      ) : null}
+      {resourceBlocks.length > 0 ? (
+        <div className="flex flex-col gap-3">
+          {resourceBlocks.map((block) => (
+            <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+          ))}
         </div>
       ) : null}
       {finalMessage ? (
@@ -448,6 +462,15 @@ function AssistantTurnBlockBase({
       ) : isStreaming && !hasExecutionProcess ? (
         <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
       ) : null}
+      <PersistentAskUserQuestions
+        questions={persistentAskUserQuestions}
+        sessionId={sessionId}
+        askAnswers={askAnswers}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        level={level}
+        customization={customization}
+      />
       {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
         // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
         <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
@@ -661,20 +684,6 @@ function AssistantMessages({
                   })}
                 </div>
               )}
-              {showToolDetails && message.blocks?.some((block) => block.type === "tool_ui") ? (
-                <div className="flex flex-col gap-2">
-                  {message.blocks.map((block, blockIndex) =>
-                    block.type === "tool_ui" &&
-                    block.tool_call_id &&
-                    isUiMeta(block.content) &&
-                    block.content.target === "inline" ? (
-                      <div key={`${block.tool_call_id}-${blockIndex}`} className="ml-4">
-                        <ResourceIframe ui={block.content} sessionId={sessionId} />
-                      </div>
-                    ) : null,
-                  )}
-                </div>
-              ) : null}
             </div>
           )
         })()

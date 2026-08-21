@@ -18,6 +18,12 @@ vi.mock("../markdown/MarkdownContent", () => ({
   MarkdownContent: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
+vi.mock("./ResourceIframe", () => ({
+  ResourceIframe: ({ ui }: { ui: { title?: string } }) => (
+    <div data-testid="inline-resource">{ui.title ?? "内联结果"}</div>
+  ),
+}))
+
 vi.hoisted(() => {
   const values = new Map<string, string>()
   Object.defineProperty(globalThis, "localStorage", {
@@ -203,6 +209,71 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain("已思考")
     expect(html).toContain("执行命令")
     expect(html).toContain('aria-expanded="true"')
+  })
+
+  it("等待输入时问题卡始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-question"
+        sessionId="execution-session-question"
+        messages={[
+          {
+            role: "assistant",
+            content: "需要确认输出格式",
+            entry_id: "execution-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "ask-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "awaiting_answer",
+              },
+            ],
+          },
+        ]}
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(html).toContain("等待输入")
+    expect(html).toContain("请选择格式")
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it("内联结果始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-inline-resource"
+        sessionId="execution-session-inline-resource"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-inline-resource-1",
+            status: "completed",
+            blocks: [
+              {
+                type: "tool_ui",
+                tool_call_id: "inline-resource-1",
+                content: {
+                  target: "inline",
+                  height: 320,
+                  title: "财务报告",
+                  resourceHTML: "<p>报告内容</p>",
+                },
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行完成")
+    expect(html).toContain("财务报告")
+    expect(html).toContain('aria-expanded="false"')
   })
 
   it("点击摘要展开后显示原有执行详情", () => {
