@@ -105,6 +105,21 @@ def test_payload_routes_list_detail_annotations_and_export(tmp_path: Path) -> No
         assert response.json() == {"ok": True}
 
 
+def test_payload_route_can_skip_body_counts_for_lightweight_refresh(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        session_id = get_engine().create_session("light summary", user_id="u1")
+        _insert_payload(client, session_id)
+
+        response = client.get(
+            f"/api/sessions/{session_id}/payloads?include_counts=false",
+            headers=_auth(),
+        )
+
+        assert response.status_code == 200
+        assert response.json()[0]["message_count"] is None
+        assert response.json()[0]["tools_count"] is None
+
+
 def test_payload_routes_hide_other_users_sessions(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         session_id = get_engine().create_session("private", user_id="u1")

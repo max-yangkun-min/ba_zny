@@ -104,6 +104,11 @@ import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 // 有意不进 agent-react：引导下载的是 Blade 官方 App，第三方接入方嵌入时不该出现。
 import { ConnectButton } from "./ConnectButton"
+import {
+  isImeCompositionKey,
+  shouldHandleHistoryKey,
+  shouldSubmitChatInput,
+} from "./input-keyboard"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
@@ -1393,7 +1398,8 @@ export function ChatInput({
             return false
           }
 
-          if (!event.isComposing && event.key === "ArrowUp" && (state.input.trim().length === 0 || state.isNavigatingHistory)) {
+          const actionMenuOpen = actionMenuRef.current?.open === true
+          if (shouldHandleHistoryKey(event, actionMenuOpen) && event.key === "ArrowUp" && (state.input.trim().length === 0 || state.isNavigatingHistory)) {
             const previousEntry = state.navigateUp(state.input)
             if (!previousEntry) {
               return false
@@ -1404,7 +1410,7 @@ export function ChatInput({
             return true
           }
 
-          if (!event.isComposing && event.key === "ArrowDown") {
+          if (shouldHandleHistoryKey(event, actionMenuOpen) && event.key === "ArrowDown") {
             const nextEntry = state.navigateDown()
             if (nextEntry == null) {
               return false
@@ -1422,7 +1428,7 @@ export function ChatInput({
           if (
             state.onDoubleEscape &&
             event.key === "Escape" &&
-            !event.isComposing &&
+            !isImeCompositionKey(event) &&
             !event.repeat
           ) {
             const now = Date.now()
@@ -1438,7 +1444,7 @@ export function ChatInput({
             return false
           }
 
-          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+          if (shouldSubmitChatInput(event, actionMenuOpen)) {
             event.preventDefault()
             if (state.connectionStatus !== "connected") {
               return true

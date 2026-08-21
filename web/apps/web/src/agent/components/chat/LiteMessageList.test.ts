@@ -250,9 +250,11 @@ describe("轻量消息筛选", () => {
 })
 
 describe("渲染模式 query", () => {
-  it("只接受明确的轻量和完整模式", () => {
+  it("只接受明确的三种展示模式，并将旧完整模式归一为常规模式", () => {
     expect(parseRenderMode("lite")).toBe("lite")
-    expect(parseRenderMode("full")).toBe("full")
+    expect(parseRenderMode("normal")).toBe("normal")
+    expect(parseRenderMode("developer")).toBe("developer")
+    expect(parseRenderMode("full")).toBe("normal")
     expect(parseRenderMode("embed")).toBeNull()
     expect(parseRenderMode("lightweight")).toBeNull()
     expect(parseRenderMode(null)).toBeNull()

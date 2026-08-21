@@ -801,14 +801,19 @@ function AdvancedPanel({
         <div className="grid gap-2 sm:grid-cols-2">
           {([
             {
-              value: "lite" as const,
-              title: "轻量模式",
-              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
+              value: "developer" as const,
+              title: "开发者",
+              description: "按轮次查看实际进入模型的提示词块、上下文、工具调用和结果。",
             },
             {
-              value: "full" as const,
-              title: "完整模式",
-              description: "显示工具步骤、思考过程、计划和完整对话细节。",
+              value: "normal" as const,
+              title: "常规",
+              description: "显示完整的聊天工作台，包括工具步骤、思考过程、计划和对话细节。",
+            },
+            {
+              value: "lite" as const,
+              title: "精简",
+              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
             },
           ]).map((option) => (
             <button
@@ -832,7 +837,7 @@ function AdvancedPanel({
           ))}
         </div>
         <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
-          也可通过 URL 的 ?render_mode=lite 或 ?render_mode=full 切换；选择会保存在当前浏览器。
+          选择会保存在当前浏览器；也可通过 URL 的 ?render_mode=developer、normal 或 lite 临时切换。
         </p>
       </div>
 

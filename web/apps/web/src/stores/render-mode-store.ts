@@ -1,6 +1,6 @@
 import { create } from "zustand"
 
-export type RenderMode = "lite" | "full"
+export type RenderMode = "developer" | "normal" | "lite"
 
 export const RENDER_MODE_STORAGE_KEY = "blade-render-mode"
 export const RENDER_MODE_QUERY_KEY = "render_mode"
@@ -8,20 +8,20 @@ export const RENDER_MODE_QUERY_KEY = "render_mode"
 const isBrowser = typeof window !== "undefined"
 
 export function parseRenderMode(value: string | null | undefined): RenderMode | null {
-  if (value === "lite" || value === "full") return value
+  if (value === "lite" || value === "normal" || value === "developer") return value
+  // Keep links copied from the previous two-mode UI working. The persisted
+  // value is normalized to the new user-facing enum on the next write.
+  if (value === "full") return "normal"
   return null
 }
 
 function readInitialRenderMode(): RenderMode {
-  if (!isBrowser) return "full"
+  if (!isBrowser) return "normal"
   const queryMode = parseRenderMode(
     new URLSearchParams(window.location.search).get(RENDER_MODE_QUERY_KEY),
   )
-  if (queryMode) {
-    localStorage.setItem(RENDER_MODE_STORAGE_KEY, queryMode)
-    return queryMode
-  }
-  return parseRenderMode(localStorage.getItem(RENDER_MODE_STORAGE_KEY)) ?? "full"
+  if (queryMode) return queryMode
+  return parseRenderMode(localStorage.getItem(RENDER_MODE_STORAGE_KEY)) ?? "normal"
 }
 
 interface RenderModeState {
@@ -49,9 +49,9 @@ export const useRenderModeStore = create<RenderModeState>()((set) => ({
 export function syncRenderModeFromUrl(search = isBrowser ? window.location.search : "") {
   if (!isBrowser) return
   const renderMode = parseRenderMode(new URLSearchParams(search).get(RENDER_MODE_QUERY_KEY))
-  if (!renderMode) return
-  localStorage.setItem(RENDER_MODE_STORAGE_KEY, renderMode)
-  useRenderModeStore.setState({ renderMode })
+  useRenderModeStore.setState({
+    renderMode: renderMode ?? parseRenderMode(localStorage.getItem(RENDER_MODE_STORAGE_KEY)) ?? "normal",
+  })
 }
 
 if (isBrowser) {
