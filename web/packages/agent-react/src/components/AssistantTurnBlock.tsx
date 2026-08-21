@@ -1,9 +1,20 @@
-import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
+import type { AskUserAnswerData, ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
 import { getTextContent, normalizeMessageContent } from "@blade-hq/agent-client"
-import { Bot, Brain, ChevronDown, ChevronRight } from "lucide-react"
+import {
+  BookOpen,
+  Bot,
+  ChevronRight,
+  CircleAlert,
+  FilePenLine,
+  Globe2,
+  Loader2,
+  Search,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
-import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
@@ -27,25 +38,24 @@ function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStream
   const [open, setOpen] = useState(false)
 
   return (
-    <div className="blade-chat-thinking ml-4 text-sm">
+    <div className="blade-chat-thinking text-xs">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        className="group/thinking inline-flex items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
       >
-        <Brain size={12} className="shrink-0" />
-        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>思考过程</span>}
-        <span className="text-[hsl(var(--muted-foreground))]/70">
-          · {new Intl.NumberFormat("zh-CN").format(reasoning.length)} 字
-        </span>
-        <ChevronDown
-          size={12}
-          className={cn("shrink-0 transition-transform", open && "rotate-180")}
+        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>已思考</span>}
+        <ChevronRight
+          size={14}
+          className={cn(
+            "shrink-0 opacity-0 transition-[opacity,transform] group-hover/thinking:opacity-100",
+            open && "rotate-90 opacity-100",
+          )}
         />
       </button>
       {open && (
-        <div className="mt-1.5 whitespace-pre-wrap border-l-2 border-[hsl(var(--border))] pl-3 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        <div className="mt-1.5 whitespace-pre-wrap text-xs leading-[22px] text-[hsl(var(--muted-foreground))]">
           {reasoning}
         </div>
       )}
@@ -161,8 +171,8 @@ function executionSummaryLabel({
 }) {
   if (isStreaming) {
     return durationMs > 0
-      ? `执行中 · 已用时 ${formatExecutionDuration(durationMs)}`
-      : "执行中"
+      ? `正在执行 ${formatExecutionDuration(durationMs)}`
+      : "正在执行"
   }
   if (
     sessionStatus === "waiting_for_input" &&
@@ -191,6 +201,115 @@ function executionSummaryLabel({
     return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
   }
   return completedLabel
+}
+
+function executionToolTypeLabel(toolCall: ToolCallInfo) {
+  switch (formatToolName(toolCall.name)) {
+    case "WebSearch":
+    case "WebFetch":
+      return "网络检索"
+    case "Bash":
+    case "BgBash":
+      return "命令执行"
+    case "Read":
+    case "ReadSkill":
+      return "内容读取"
+    case "Write":
+    case "Edit":
+      return "文件处理"
+    case "Grep":
+    case "Glob":
+      return "内容搜索"
+    case "Agent":
+      return "子任务"
+    case "search_skills":
+      return "技能检索"
+    case "get_skill_content":
+      return "读取技能"
+    case "run_skill_tool":
+      return "执行技能"
+    default:
+      return toolCall.display_name?.trim() || "执行步骤"
+  }
+}
+
+// 与内置 Web 保持一致：常规对话只展示业务意图，不暴露工具名和 JSON。
+function executionToolIntent(toolCall: ToolCallInfo) {
+  const normalizedName = formatToolName(toolCall.name)
+  let args: Record<string, unknown> | null = null
+  try {
+    const parsed = JSON.parse(toolCall.arguments)
+    args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    args = null
+  }
+  const getString = (key: string) => {
+    const value = args?.[key]
+    return typeof value === "string" ? value.trim() : ""
+  }
+  const explicitIntent =
+    getString("description") ||
+    getString("_meta_display_name") ||
+    getString("display_name") ||
+    toolCall.display_name?.trim() ||
+    ""
+  if (explicitIntent) return explicitIntent
+  if (normalizedName === "search_skills") return getString("query")
+  if (normalizedName === "get_skill_content" || normalizedName === "ReadSkill") {
+    return getString("skill_name") || getString("skill")
+  }
+  if (normalizedName === "FinishTask") return getString("title")
+  return ""
+}
+
+function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
+  const normalizedName = formatToolName(toolCall.name)
+  const typeLabel = executionToolTypeLabel(toolCall)
+  const intent = executionToolIntent(toolCall)
+  const label = intent ? `${typeLabel}：${intent}` : typeLabel
+  const failed = toolCall.status === "error" || toolCall.status === "cancelled"
+  const iconClass = cn(
+    "size-3.5 shrink-0",
+    failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
+  )
+
+  const icon = toolCall.status === "pending"
+    ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
+    : toolCall.status === "error"
+      ? <CircleAlert className={iconClass} aria-hidden="true" />
+      : toolCall.status === "cancelled"
+        ? <X className={iconClass} aria-hidden="true" />
+        : normalizedName === "WebSearch" || normalizedName === "WebFetch"
+          ? <Globe2 className={iconClass} aria-hidden="true" />
+          : normalizedName === "Bash" || normalizedName === "BgBash"
+            ? <Terminal className={iconClass} aria-hidden="true" />
+            : normalizedName === "Write" || normalizedName === "Edit"
+              ? <FilePenLine className={iconClass} aria-hidden="true" />
+              : normalizedName === "Read" || normalizedName === "ReadSkill"
+                ? <BookOpen className={iconClass} aria-hidden="true" />
+                : normalizedName === "Grep" ||
+                    normalizedName === "Glob" ||
+                    normalizedName === "search_skills"
+                  ? <Search className={iconClass} aria-hidden="true" />
+                  : normalizedName === "get_skill_content"
+                    ? <BookOpen className={iconClass} aria-hidden="true" />
+                  : normalizedName === "Agent"
+                    ? <Bot className={iconClass} aria-hidden="true" />
+                    : <Wrench className={iconClass} aria-hidden="true" />
+
+  return (
+    <div
+      data-testid="execution-tool-intent"
+      className={cn(
+        "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
+        failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
+      )}
+      title={label}
+    >
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
+    </div>
+  )
 }
 
 /** 一轮助手回复：执行过程默认折叠，最终正文始终显示在摘要下方。 */
@@ -225,7 +344,7 @@ export function AssistantTurnBlock({
     ),
   )
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
-    () => (hasActionableToolCall ? "detail" : "compact"),
+    () => (isStreaming || hasActionableToolCall ? "detail" : "compact"),
   )
   const userSelectedDisplayModeRef = useRef(false)
   const wasStreamingRef = useRef(isStreaming)
@@ -286,43 +405,48 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          userSelectedDisplayModeRef.current = true
-          setDisplayMode(displayMode === "detail" ? "compact" : "detail")
-        }}
-        aria-expanded={effectiveMode === "detail"}
-        aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
-        data-testid="assistant-execution-summary"
-        className="flex min-h-12 w-full shrink-0 select-none items-center gap-3 border-b border-[hsl(var(--border)/0.75)] px-1 py-2 text-left text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-      >
+      <div className="flex w-full items-start gap-2.5">
         <span
-          className="grid size-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]"
+          className="grid size-[30px] shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]"
           aria-hidden="true"
         >
-          <Bot size={17} />
+          <Bot size={16} />
         </span>
-        <span className="min-w-0 flex-1 font-medium text-[hsl(var(--foreground))]">
-          {executionSummaryLabel({
-            messages,
-            isStreaming,
-            durationMs: liveExecutionDurationMs,
-            sessionStatus,
-            askAnswers,
-          })}
-        </span>
-        <ChevronRight
-          size={16}
-          className={cn(
-            "shrink-0 transition-transform",
-            effectiveMode === "detail" && "rotate-90",
-          )}
-          aria-hidden="true"
-        />
-      </button>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              userSelectedDisplayModeRef.current = true
+              setDisplayMode(displayMode === "detail" ? "compact" : "detail")
+            }}
+            aria-expanded={effectiveMode === "detail"}
+            aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
+            data-testid="assistant-execution-summary"
+            className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          >
+            <span className="min-w-0 truncate">
+              {executionSummaryLabel({
+                messages,
+                isStreaming,
+                durationMs: liveExecutionDurationMs,
+                sessionStatus,
+                askAnswers,
+              })}
+            </span>
+            <ChevronRight
+              size={14}
+              className={cn(
+                "shrink-0 transition-transform duration-300",
+                effectiveMode === "detail" && "rotate-90",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+          <div className="mt-3 h-px w-full bg-[hsl(var(--border)/0.75)]" />
+        </div>
+      </div>
       {effectiveMode === "detail" ? (
-        <div className="ml-1.5 flex flex-col gap-3 border-l-2 border-[hsl(var(--border))] pl-2">
+        <div className="ml-10 flex flex-col gap-3 pt-1">
           {messages.map((message, index) => {
             const isLast = index === messages.length - 1
             const streamingThis = isStreaming && isLast
@@ -342,25 +466,23 @@ export function AssistantTurnBlock({
                   <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
                 ) : null}
                 {text && message !== finalMessage ? (
-                  <AssistantText message={message} sessionId={sessionId} streaming={streamingThis} />
+                  <AssistantText
+                    message={message}
+                    sessionId={sessionId}
+                    streaming={streamingThis}
+                    compact
+                  />
                 ) : null}
                 {toolCalls.length > 0 ? (
-                  <div className="flex flex-col gap-2">
-                    {toolCalls.map((toolCall) =>
-                      formatToolName(toolCall.name) === "Agent" ? (
-                        <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                  <div className="flex flex-col gap-0.5">
+                    {toolCalls.map((toolCall) => {
+                      const custom = toolCallRenderer?.(toolCall)
+                      return custom !== null && custom !== undefined ? (
+                        <div key={toolCall.id}>{custom}</div>
                       ) : (
-                        <ToolCallBlock
-                          key={toolCall.id}
-                          toolCall={toolCall}
-                          answerData={askAnswers?.[toolCall.id]}
-                          onAnswer={onAnswer}
-                          answered={sessionStatus !== "waiting_for_input"}
-                          sessionStatus={sessionStatus}
-                          renderer={toolCallRenderer}
-                        />
-                      ),
-                    )}
+                        <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                      )
+                    })}
                   </div>
                 ) : null}
               </div>
@@ -369,11 +491,13 @@ export function AssistantTurnBlock({
         </div>
       ) : null}
       {finalMessage ? (
-        <AssistantText
-          message={finalMessage}
-          sessionId={sessionId}
-          streaming={isStreaming && finalMessage === messages[messages.length - 1]}
-        />
+        <div className="ml-10">
+          <AssistantText
+            message={finalMessage}
+            sessionId={sessionId}
+            streaming={isStreaming && finalMessage === messages[messages.length - 1]}
+          />
+        </div>
       ) : null}
       {questionToolCalls.map((toolCall) => (
         <ToolCallBlock
@@ -394,13 +518,22 @@ function AssistantText({
   message,
   sessionId,
   streaming,
+  compact = false,
 }: {
   message: ChatMessage
   sessionId?: string
   streaming: boolean
+  compact?: boolean
 }) {
   return (
-    <div className="blade-chat-assistant-text text-[15px] leading-8 text-[hsl(var(--foreground))]">
+    <div
+      className={cn(
+        "blade-chat-assistant-text",
+        compact
+          ? "text-xs leading-[22px] text-[hsl(var(--foreground))]"
+          : "text-[15px] leading-8 text-[hsl(var(--foreground))]",
+      )}
+    >
       <MarkdownContent
         mode={streaming ? "streaming" : "static"}
         className="blade-chat-prose"

@@ -72,7 +72,7 @@ describe("AssistantTurnBlock 流式思考", () => {
     reasoningMessage("assistant-2", "最后的思考", "streaming"),
   ]
 
-  it("流式中只展示最新思考及其字数", () => {
+  it("流式中默认展开且只展示最新思考状态", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="turn-1"
@@ -83,8 +83,7 @@ describe("AssistantTurnBlock 流式思考", () => {
       />,
     )
 
-    expect(html).not.toContain("3 字")
-    expect(html).toContain("5 字")
+    expect(html).not.toContain(">已思考<")
     expect(html).toContain("正在思考")
   })
 
@@ -102,8 +101,7 @@ describe("AssistantTurnBlock 流式思考", () => {
       />,
     )
 
-    expect(html).toContain("3 字")
-    expect(html).toContain("5 字")
+    expect(html.match(/>已思考</g)).toHaveLength(2)
   })
 
   it("展开的流式子智能体也只展示最新思考", () => {
@@ -172,7 +170,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
         {
           id: "tool-1",
           name: "Bash",
-          arguments: "{}",
+          arguments: JSON.stringify({ description: "分析订单数据" }),
           status: "done",
           duration_ms: 100,
         },
@@ -207,7 +205,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     )
 
     expect(html).toContain("已思考")
-    expect(html).toContain("执行命令")
+    expect(html).toContain("命令执行：分析订单数据")
+    expect(html).not.toContain(">参数<")
     expect(html).toContain('aria-expanded="true"')
   })
 
@@ -582,7 +581,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       act(() => summary?.click())
       expect(summary?.getAttribute("aria-expanded")).toBe("true")
       expect(container.textContent).toContain("已思考")
-      expect(container.textContent).toContain("执行命令")
+      expect(container.textContent).toContain("命令执行：分析订单数据")
     } finally {
       act(() => root.unmount())
     }
@@ -605,8 +604,9 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("执行中")
+    expect(html).toContain("正在执行")
     expect(html).not.toContain("执行完成")
+    expect(html).toContain('aria-expanded="true"')
   })
 
   it("运行中也能真实展开和收起执行过程", () => {
@@ -632,13 +632,13 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       const summary = container.querySelector<HTMLButtonElement>(
         '[data-testid="assistant-execution-summary"]',
       )
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      act(() => summary?.click())
       expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      expect(container.textContent).not.toContain("分析订单数据")
       act(() => summary?.click())
       expect(summary?.getAttribute("aria-expanded")).toBe("true")
-      expect(container.textContent).toContain("执行命令")
-      act(() => summary?.click())
-      expect(summary?.getAttribute("aria-expanded")).toBe("false")
-      expect(container.textContent).not.toContain("执行命令")
+      expect(container.textContent).toContain("命令执行：分析订单数据")
       expect(container.textContent).toContain("最终回复仍然可见")
     } finally {
       act(() => root.unmount())
@@ -653,9 +653,20 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       }),
     ).toBe(376_000)
     expect(formatExecutionDuration(376_000)).toBe("6分16秒")
-    expect(defaultTurnDisplayMode({ forceExpanded: false, hasActionableToolCall: false })).toBe(
-      "compact",
-    )
+    expect(
+      defaultTurnDisplayMode({
+        forceExpanded: false,
+        hasActionableToolCall: false,
+        isStreaming: false,
+      }),
+    ).toBe("compact")
+    expect(
+      defaultTurnDisplayMode({
+        forceExpanded: false,
+        hasActionableToolCall: false,
+        isStreaming: true,
+      }),
+    ).toBe("detail")
   })
 
   it("根轮次耗时不重复累计子智能体耗时", () => {

@@ -23,14 +23,13 @@ describe("AssistantTurnBlock 流式思考", () => {
     reasoningMessage("assistant-2", "最后的思考", "streaming"),
   ]
 
-  it("流式中只展示最新思考及其字数", () => {
+  it("流式中默认展开且只展示最新思考", () => {
     render(<AssistantTurnBlock messages={messages} sessionId="stream-reasoning" isStreaming />)
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.getAttribute("aria-expanded")).toBe("false")
-    fireEvent.click(summary)
-    expect(screen.queryByRole("button", { name: /3 字/ })).toBeNull()
-    const latestThinking = screen.getByRole("button", { name: /正在思考.*5 字/ })
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.queryByText("旧思考")).toBeNull()
+    const latestThinking = screen.getByRole("button", { name: "正在思考" })
     fireEvent.click(latestThinking)
     expect(screen.getByText("最后的思考")).toBeTruthy()
   })
@@ -43,8 +42,7 @@ describe("AssistantTurnBlock 流式思考", () => {
     render(<AssistantTurnBlock messages={completedMessages} sessionId="completed-reasoning" />)
 
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    expect(screen.getByRole("button", { name: /3 字/ })).toBeTruthy()
-    expect(screen.getByRole("button", { name: /5 字/ })).toBeTruthy()
+    expect(screen.getAllByRole("button", { name: "已思考" })).toHaveLength(2)
   })
 })
 
@@ -61,7 +59,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
         {
           id: "sdk-tool-1",
           name: "Bash",
-          arguments: "{}",
+          arguments: JSON.stringify({ description: "分析订单数据" }),
           status: "done",
         },
       ],
@@ -79,7 +77,9 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
 
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByRole("button", { name: /思考过程/ })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
+    expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
+    expect(screen.queryByText("参数")).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
@@ -156,13 +156,14 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.textContent).toContain("执行中")
-    fireEvent.click(summary)
+    expect(summary.textContent).toContain("正在执行")
     expect(summary.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByRole("button", { name: /思考过程/ })).toBeTruthy()
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("false")
-    expect(screen.queryByRole("button", { name: /思考过程/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: "正在思考" })).toBeNull()
+    fireEvent.click(summary)
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
@@ -190,7 +191,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
-      "false",
+      "true",
     )
 
     rerender(

@@ -1,10 +1,16 @@
 import {
-  AlertCircle,
   ArrowUpRight,
   BookOpen,
   Bot,
-  Check,
+  CircleAlert,
   ChevronRight,
+  FilePenLine,
+  Globe2,
+  Loader2,
+  Search,
+  Terminal,
+  Wrench,
+  X,
 } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
@@ -22,7 +28,6 @@ import {
 } from "../ai-elements/reasoning"
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
-import { AgentLoopBlock } from "./AgentLoopBlock"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { FileDeliveryCards } from "./FileDeliveryCards"
 import { MessageActions } from "./MessageActions"
@@ -34,8 +39,6 @@ import type { ChatViewCustomization } from "./customization"
 import { collectMemoryRefs } from "./memory-refs"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
-  extractToolFilePath,
-  formatToolFileName,
   formatToolName,
 } from "./display-utils"
 import {
@@ -73,15 +76,17 @@ const turnDisplayModeMemory = new Map<string, TurnDisplayMode>()
 // 暂时隐藏轮次底部的文件交付卡片；保留组件，待交互方案优化后恢复。
 const SHOW_FILE_DELIVERY_CARDS = false
 
-// 决定 turn 折叠状态的默认值：完成后默认收起；有需关注的失败工具调用默认展开。
+// 与豆包一致：运行中默认展开，完成后默认收起；失败仍默认展开供用户定位。
 export function defaultTurnDisplayMode({
   forceExpanded,
   hasActionableToolCall,
+  isStreaming,
 }: {
   forceExpanded: boolean
   hasActionableToolCall: boolean
+  isStreaming: boolean
 }): TurnDisplayMode {
-  return forceExpanded || hasActionableToolCall ? "detail" : "compact"
+  return forceExpanded || hasActionableToolCall || isStreaming ? "detail" : "compact"
 }
 
 // 与 packages/agent-react 的同名函数保持一致：运行中也允许用户真实收起执行过程。
@@ -174,8 +179,8 @@ function executionSummaryLabel({
 }) {
   if (isStreaming) {
     return durationMs > 0
-      ? `执行中 · 已用时 ${formatExecutionDuration(durationMs)}`
-      : "执行中"
+      ? `正在执行 ${formatExecutionDuration(durationMs)}`
+      : "正在执行"
   }
   if (
     sessionStatus === "waiting_for_input" &&
@@ -281,13 +286,115 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   return items
 }
 
-function formatToolDuration(durationMs: number) {
-  if (durationMs < 1000) return `${Math.round(durationMs)}ms`
-  const seconds = durationMs / 1000
-  if (seconds < 60) return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = Math.round(seconds % 60)
-  return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`
+function executionToolTypeLabel(toolCall: ToolCallInfo) {
+  switch (formatToolName(toolCall.name)) {
+    case "WebSearch":
+    case "WebFetch":
+      return "网络检索"
+    case "Bash":
+    case "BgBash":
+      return "命令执行"
+    case "Read":
+    case "ReadSkill":
+      return "内容读取"
+    case "Write":
+    case "Edit":
+      return "文件处理"
+    case "Grep":
+    case "Glob":
+      return "内容搜索"
+    case "Agent":
+      return "子任务"
+    case "search_skills":
+      return "技能检索"
+    case "get_skill_content":
+      return "读取技能"
+    case "run_skill_tool":
+      return "执行技能"
+    default:
+      return toolCall.display_name?.trim() || "执行步骤"
+  }
+}
+
+// 常规对话只展示工具的业务意图，不把工具名、参数和结果 JSON 暴露给用户。
+function executionToolIntent(toolCall: ToolCallInfo) {
+  const normalizedName = formatToolName(toolCall.name)
+  let args: Record<string, unknown> | null = null
+  try {
+    const parsed = JSON.parse(toolCall.arguments)
+    args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    args = null
+  }
+  const getString = (key: string) => {
+    const value = args?.[key]
+    return typeof value === "string" ? value.trim() : ""
+  }
+  const explicitIntent =
+    getString("description") ||
+    getString("_meta_display_name") ||
+    getString("display_name") ||
+    toolCall.display_name?.trim() ||
+    ""
+  if (explicitIntent) return explicitIntent
+  if (normalizedName === "search_skills") return getString("query")
+  if (normalizedName === "get_skill_content" || normalizedName === "ReadSkill") {
+    return getString("skill_name") || getString("skill")
+  }
+  if (normalizedName === "FinishTask") return getString("title")
+  return ""
+}
+
+function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
+  const normalizedName = formatToolName(toolCall.name)
+  const typeLabel = executionToolTypeLabel(toolCall)
+  const intent = executionToolIntent(toolCall)
+  const label = intent ? `${typeLabel}：${intent}` : typeLabel
+  const failed = toolCall.status === "error" || toolCall.status === "cancelled"
+  const iconClass = cn(
+    "size-3.5 shrink-0",
+    failed ? "text-[hsl(var(--destructive))]" : "text-[hsl(var(--muted-foreground))]",
+  )
+
+  const icon = toolCall.status === "pending"
+    ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
+    : toolCall.status === "error"
+      ? <CircleAlert className={iconClass} aria-hidden="true" />
+      : toolCall.status === "cancelled"
+        ? <X className={iconClass} aria-hidden="true" />
+        : normalizedName === "WebSearch" || normalizedName === "WebFetch"
+          ? <Globe2 className={iconClass} aria-hidden="true" />
+          : normalizedName === "Bash" || normalizedName === "BgBash"
+            ? <Terminal className={iconClass} aria-hidden="true" />
+            : normalizedName === "Write" || normalizedName === "Edit"
+              ? <FilePenLine className={iconClass} aria-hidden="true" />
+              : normalizedName === "Read" || normalizedName === "ReadSkill"
+                ? <BookOpen className={iconClass} aria-hidden="true" />
+                : normalizedName === "Grep" ||
+                    normalizedName === "Glob" ||
+                    normalizedName === "search_skills"
+                  ? <Search className={iconClass} aria-hidden="true" />
+                  : normalizedName === "get_skill_content"
+                    ? <BookOpen className={iconClass} aria-hidden="true" />
+                  : normalizedName === "Agent"
+                    ? <Bot className={iconClass} aria-hidden="true" />
+                    : <Wrench className={iconClass} aria-hidden="true" />
+
+  return (
+    <div
+      data-testid="execution-tool-intent"
+      className={cn(
+        "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
+        failed
+          ? "text-[hsl(var(--destructive))]"
+          : "text-[hsl(var(--muted-foreground))]",
+      )}
+      title={label}
+    >
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
+    </div>
+  )
 }
 
 function AssistantTurnBlockBase({
@@ -334,7 +441,7 @@ function AssistantTurnBlockBase({
       forceExpanded
         ? "detail"
         : turnDisplayModeMemory.get(displayModeMemoryKey) ??
-          defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
+          defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall, isStreaming }),
   )
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
@@ -344,7 +451,9 @@ function AssistantTurnBlockBase({
       !forceExpanded &&
       !turnDisplayModeMemory.has(displayModeMemoryKey)
     ) {
-      setDisplayMode(defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }))
+      setDisplayMode(
+        defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall, isStreaming }),
+      )
     }
     wasStreamingRef.current = isStreaming
   }, [displayModeMemoryKey, forceExpanded, hasActionableToolCall, isStreaming])
@@ -426,47 +535,52 @@ function AssistantTurnBlockBase({
         </div>
       )}
       {hasExecutionProcess && (
-        <button
-          type="button"
-          onClick={() => {
-            const nextMode = displayMode === "detail" ? "compact" : "detail"
-            setDisplayMode(nextMode)
-            turnDisplayModeMemory.set(displayModeMemoryKey, nextMode)
-          }}
-          aria-expanded={effectiveMode === "detail"}
-          aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
-          data-testid="assistant-execution-summary"
-          className="flex min-h-12 w-full shrink-0 select-none items-center gap-3 border-b border-[hsl(var(--border)/0.75)] px-1 py-2 text-left text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-        >
-          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]" aria-hidden="true">
-            <Bot size={17} />
-          </span>
-          <span className="min-w-0 flex-1 font-medium text-[hsl(var(--foreground))]">
-            {executionSummaryLabel({
-              messages: turnMessages,
-              isStreaming,
-              durationMs: liveExecutionDurationMs,
-              sessionStatus,
-              askAnswers,
-            })}
-          </span>
-          <ChevronRight
-            size={16}
-            className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-90")}
+        <div className="flex w-full items-start gap-2.5">
+          <span
+            className="grid size-[30px] shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]"
             aria-hidden="true"
-          />
-        </button>
+          >
+            <Bot size={16} />
+          </span>
+          <div className="min-w-0 flex-1 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const nextMode = displayMode === "detail" ? "compact" : "detail"
+                setDisplayMode(nextMode)
+                turnDisplayModeMemory.set(displayModeMemoryKey, nextMode)
+              }}
+              aria-expanded={effectiveMode === "detail"}
+              aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
+              data-testid="assistant-execution-summary"
+              className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+            >
+              <span className="min-w-0 truncate">
+                {executionSummaryLabel({
+                  messages: turnMessages,
+                  isStreaming,
+                  durationMs: liveExecutionDurationMs,
+                  sessionStatus,
+                  askAnswers,
+                })}
+              </span>
+              <ChevronRight
+                size={14}
+                className={cn(
+                  "shrink-0 transition-transform duration-300",
+                  effectiveMode === "detail" && "rotate-90",
+                )}
+                aria-hidden="true"
+              />
+            </button>
+            <div className="mt-3 h-px w-full bg-[hsl(var(--border)/0.75)]" />
+          </div>
+        </div>
       )}
       {hasExecutionProcess && effectiveMode === "detail" ? (
-        <div
-          className={cn(
-            "flex flex-col gap-3",
-            detailToolCalls.length > 0 &&
-              "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-2",
-          )}
-        >
+        <div className="ml-10 flex flex-col gap-3 pt-1">
           <AssistantMessages
-            messages={messages}
+            messages={turnMessages}
             isStreaming={isStreaming}
             sessionId={sessionId}
             askAnswers={askAnswers}
@@ -481,20 +595,22 @@ function AssistantTurnBlockBase({
         </div>
       ) : null}
       {resourceBlocks.length > 0 ? (
-        <div className="flex flex-col gap-3">
+        <div className="ml-10 flex flex-col gap-3">
           {resourceBlocks.map((block) => (
             <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
           ))}
         </div>
       ) : null}
       {finalMessage ? (
-        <AssistantMessageContent
-          message={finalMessage}
-          isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
-          sessionId={sessionId}
-          reasoning={undefined}
-          className={customization?.classNames?.assistantText}
-        />
+        <div className="ml-10">
+          <AssistantMessageContent
+            message={finalMessage}
+            isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
+            sessionId={sessionId}
+            reasoning={undefined}
+            className={customization?.classNames?.assistantText}
+          />
+        </div>
       ) : isStreaming && !hasExecutionProcess ? (
         <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
       ) : null}
@@ -635,8 +751,15 @@ function AssistantMessages({
             >
               {showReasoning && (
                 <Reasoning isStreaming={isStreamingLastMessage}>
-                  <ReasoningTrigger wordCount={reasoning.length} />
-                  <ReasoningContent>{reasoning}</ReasoningContent>
+                  <ReasoningTrigger
+                    wordCount={reasoning.length}
+                    className="gap-1 rounded-none p-0 text-xs leading-[22px]"
+                  >
+                    <span>{isStreamingLastMessage ? "正在思考" : "已思考"}</span>
+                  </ReasoningTrigger>
+                  <ReasoningContent className="mt-1.5 rounded-none border-0 bg-transparent px-0 py-0 text-xs leading-[22px]">
+                    {reasoning}
+                  </ReasoningContent>
                 </Reasoning>
               )}
               {message !== hideMessageContentFor ? (
@@ -645,7 +768,10 @@ function AssistantMessages({
                   isStreaming={isStreamingLastMessage}
                   sessionId={sessionId}
                   reasoning={undefined}
-                  className={customization?.classNames?.assistantText}
+                  className={cn(
+                    "text-xs leading-[22px]",
+                    customization?.classNames?.assistantText,
+                  )}
                 />
               ) : null}
 
@@ -670,36 +796,8 @@ function AssistantMessages({
                     }
 
                     const { toolCall } = item
-                    return formatToolName(toolCall.name) === "Agent" ? (
-                      <AgentLoopBlock
-                        key={toolCall.id}
-                        toolCall={toolCall}
-                        sessionId={sessionId}
-                        reasoning={undefined}
-                        hideAskUserQuestions={hideAskUserQuestions}
-                        hideInlineResources
-                      />
-                    ) : (
-                      customization?.components?.ToolCall ? (
-                        <customization.components.ToolCall
-                          key={toolCall.id}
-                          toolCall={toolCall}
-                          answerData={askAnswers?.[toolCall.id]}
-                          onAnswer={onAnswer}
-                          answered={toolCallAnswered(
-                            toolCall,
-                            sessionStatus,
-                            askAnswers?.[toolCall.id],
-                          )}
-                          sessionId={sessionId}
-                          sessionStatus={sessionStatus}
-                          level={level}
-                          turnBlocks={message.blocks}
-                          reasoning={undefined}
-                          customization={customization}
-                        />
-                      ) : (
-                      <ToolCallBlock
+                    return customization?.components?.ToolCall ? (
+                      <customization.components.ToolCall
                         key={toolCall.id}
                         toolCall={toolCall}
                         answerData={askAnswers?.[toolCall.id]}
@@ -716,7 +814,8 @@ function AssistantMessages({
                         reasoning={undefined}
                         customization={customization}
                       />
-                      )
+                    ) : (
+                      <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
                     )
                   })}
                 </div>
@@ -773,113 +872,28 @@ function CompactToolGroupBlock({
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const indentClass = level === 2 ? "ml-3" : ""
-  const hasError = toolCalls.some(
-    (tc) => tc.status === "error" || tc.status === "cancelled",
-  )
-  const totalDurationMs = toolCalls.reduce(
-    (total, toolCall) =>
-      total + (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 ? toolCall.duration_ms : 0),
-    0,
-  )
-  const tags = toolCalls.map((toolCall) => {
-    const filePath = extractToolFilePath(toolCall)
-    return filePath ? formatToolFileName(filePath) : "未知文件"
-  })
-  const title = `读取 ${toolCalls.length} 个文件`
-
   return (
-    <div className={cn(indentClass, "text-xs")}>
-      <div className="flex items-center gap-2 py-2 pr-3">
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className="flex min-w-0 shrink-0 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-          aria-expanded={expanded}
-        >
-          <ChevronRight
-            size={12}
-            className={cn(
-              "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-              expanded && "rotate-90",
-            )}
+    <div className="flex flex-col gap-0.5">
+      {toolCalls.map((toolCall) => {
+        const CustomToolCall = customization?.components?.ToolCall
+        return CustomToolCall ? (
+          <CustomToolCall
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={turnBlocks}
+            customization={customization}
           />
-          {hasError ? (
-            <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--destructive))]">
-              <AlertCircle size={12} />
-              <span>失败</span>
-            </span>
-          ) : (
-            <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--primary))]">
-              <Check size={12} />
-              <span>完成</span>
-            </span>
-          )}
-          <span className="min-w-0 shrink-0 font-medium text-[hsl(var(--foreground))]">
-            {title}
-          </span>
-        </button>
-        <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-          {tags.map((tag, index) => (
-            <span
-              key={`${tag}-${index}`}
-              className="max-w-40 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]"
-              title={tag}
-            >
-              {tag}
-            </span>
-          ))}
-        </div>
-        {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
-        {totalDurationMs > 0 ? (
-          <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-            {formatToolDuration(totalDurationMs)}
-          </span>
-        ) : null}
-      </div>
-      {expanded ? (
-        <div className="mt-1 flex flex-col gap-1">
-          {toolCalls.map((toolCall) => {
-            const CustomToolCall = customization?.components?.ToolCall
-            return CustomToolCall ? (
-              <CustomToolCall
-                key={toolCall.id}
-                toolCall={toolCall}
-                answerData={askAnswers?.[toolCall.id]}
-                onAnswer={onAnswer}
-                answered={toolCallAnswered(
-                  toolCall,
-                  sessionStatus,
-                  askAnswers?.[toolCall.id],
-                )}
-                sessionId={sessionId}
-                sessionStatus={sessionStatus}
-                level={level}
-                turnBlocks={turnBlocks}
-                customization={customization}
-              />
-            ) : (
-              <ToolCallBlock
-                key={toolCall.id}
-                toolCall={toolCall}
-                answerData={askAnswers?.[toolCall.id]}
-                onAnswer={onAnswer}
-                answered={toolCallAnswered(
-                  toolCall,
-                  sessionStatus,
-                  askAnswers?.[toolCall.id],
-                )}
-                sessionId={sessionId}
-                sessionStatus={sessionStatus}
-                level={level}
-                turnBlocks={turnBlocks}
-                customization={customization}
-              />
-            )
-          })}
-        </div>
-      ) : null}
+        ) : (
+          <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+        )
+      })}
+      {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
     </div>
   )
 }

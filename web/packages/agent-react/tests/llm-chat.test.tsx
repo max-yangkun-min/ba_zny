@@ -156,9 +156,10 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       },
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
-    // 工具卡片可见
+    // 执行详情只展示面向用户的意图行，不泄露原始工具名
     await expandLatestExecutionProcess()
-    expect(screen.getByText(/query_orders/)).toBeTruthy()
+    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
+    expect(screen.queryByText(/query_orders/)).toBeNull()
   })
 
   it("工具执行轮次显示从请求开始计算的耗时", async () => {
