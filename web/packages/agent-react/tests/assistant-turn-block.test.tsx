@@ -23,11 +23,13 @@ describe("AssistantTurnBlock 流式思考", () => {
     reasoningMessage("assistant-2", "最后的思考", "streaming"),
   ]
 
-  it("流式中只展示最新思考及其字数", () => {
-    render(<AssistantTurnBlock messages={messages} isStreaming />)
+  it("流式中默认展开且只展示最新思考", () => {
+    render(<AssistantTurnBlock messages={messages} sessionId="stream-reasoning" isStreaming />)
 
-    expect(screen.queryByRole("button", { name: /3 字/ })).toBeNull()
-    const latestThinking = screen.getByRole("button", { name: /正在思考.*5 字/ })
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.queryByText("旧思考")).toBeNull()
+    const latestThinking = screen.getByRole("button", { name: "正在思考" })
     fireEvent.click(latestThinking)
     expect(screen.getByText("最后的思考")).toBeTruthy()
   })
@@ -37,9 +39,402 @@ describe("AssistantTurnBlock 流式思考", () => {
       ...message,
       status: "completed" as const,
     }))
-    render(<AssistantTurnBlock messages={completedMessages} />)
+    render(<AssistantTurnBlock messages={completedMessages} sessionId="completed-reasoning" />)
 
-    expect(screen.getByRole("button", { name: /3 字/ })).toBeTruthy()
-    expect(screen.getByRole("button", { name: /5 字/ })).toBeTruthy()
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    expect(screen.getAllByRole("button", { name: "已思考" })).toHaveLength(2)
+  })
+})
+
+describe("AssistantTurnBlock 执行过程折叠", () => {
+  const messages: ChatMessage[] = [
+    {
+      role: "assistant",
+      content: "最终回复",
+      reasoning: "执行过程",
+      entry_id: "sdk-execution-1",
+      status: "completed",
+      duration_ms: 376_000,
+      tool_calls: [
+        {
+          id: "sdk-tool-1",
+          name: "Bash",
+          arguments: JSON.stringify({ description: "分析订单数据" }),
+          status: "done",
+        },
+        {
+          id: "sdk-agent-1",
+          name: "Agent",
+          arguments: JSON.stringify({ description: "收集竞品信息" }),
+          result: "已完成竞品收集",
+          status: "done",
+        },
+        {
+          id: "sdk-multi-edit-1",
+          name: "multi_edit",
+          arguments: JSON.stringify({
+            description: "批量更新销售报告",
+            file_path: "/workspace/销售报告.md",
+          }),
+          status: "done",
+        },
+      ],
+    },
+  ]
+
+  it("默认折叠并始终显示最终回复，点击后展示原有过程", () => {
+    render(<AssistantTurnBlock messages={messages} sessionId="sdk-session" />)
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 6分16秒")
+    expect(summary.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.getByText("最终回复")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /思考过程/ })).toBeNull()
+
+    fireEvent.click(summary)
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
+    expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
+    const fileResult = screen.getByRole("button", { name: "文件处理：批量更新销售报告" })
+    expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
+    fireEvent.click(fileResult)
+    expect(screen.getByText("文件：/workspace/销售报告.md")).toBeTruthy()
+    const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
+    expect(screen.queryByText("已完成竞品收集")).toBeNull()
+    fireEvent.click(agentResult)
+    expect(screen.getByText("已完成竞品收集")).toBeTruthy()
+    expect(screen.queryByText("参数")).toBeNull()
+    expect(screen.getByText("最终回复")).toBeTruthy()
+  })
+
+  it("等待输入时问题卡始终显示在折叠区外", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "需要确认输出格式",
+            entry_id: "sdk-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "sdk-ask-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "awaiting_answer",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-question-session"
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "false",
+    )
+    expect(screen.getByText("等待输入")).toBeTruthy()
+    expect(screen.getByText("请选择格式")).toBeTruthy()
+  })
+
+  it("已回答的历史提问不再显示等待输入", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "已按 PDF 格式继续执行",
+            entry_id: "sdk-answered-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "sdk-answered-question-call-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-answered-question-session"
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").textContent).toContain("执行完成")
+    expect(screen.queryByText("等待输入")).toBeNull()
+  })
+
+  it("流式过程中可展开也可真实收起", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[{ ...messages[0], entry_id: "sdk-running-1", status: "streaming" }]}
+        sessionId="sdk-running-session"
+        isStreaming
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("正在执行")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    fireEvent.click(summary)
+    expect(summary.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryByRole("button", { name: "正在思考" })).toBeNull()
+    fireEvent.click(summary)
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
+    expect(screen.getByText("最终回复")).toBeTruthy()
+  })
+
+  it("流式工具失败后自动展开并显示失败摘要", () => {
+    const pendingMessage: ChatMessage = {
+      role: "assistant",
+      content: "",
+      entry_id: "sdk-failed-tool-1",
+      status: "streaming",
+      tool_calls: [
+        {
+          id: "sdk-failed-tool-call-1",
+          name: "Bash",
+          arguments: "{}",
+          status: "pending",
+        },
+      ],
+    }
+    const { rerender } = render(
+      <AssistantTurnBlock
+        messages={[pendingMessage]}
+        sessionId="sdk-failed-tool-session"
+        isStreaming
+      />,
+    )
+
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "true",
+    )
+
+    rerender(
+      <AssistantTurnBlock
+        messages={[
+          {
+            ...pendingMessage,
+            status: "completed",
+            tool_calls: [{ ...pendingMessage.tool_calls![0], status: "error" }],
+          },
+        ]}
+        sessionId="sdk-failed-tool-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行失败")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+  })
+
+  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-recovered-error-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-recovered-error-call-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "已换用其他方式完成任务",
+            entry_id: "sdk-recovered-error-2",
+            status: "completed",
+          },
+        ]}
+        sessionId="sdk-recovered-error-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.textContent).not.toBe("执行失败")
+  })
+
+  it("非文本最终回复在异常恢复后常驻折叠区外", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-attachment-recovered-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-attachment-recovered-call-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: [
+              { type: "image_url", image_url: { url: "https://example.com/result.png" } },
+              { type: "file", name: "结果报告.pdf", data: "data:application/pdf;base64,AA==" },
+            ],
+            entry_id: "sdk-attachment-recovered-2",
+            status: "completed",
+          },
+        ]}
+        sessionId="sdk-attachment-recovered-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByAltText("消息附件")).toBeTruthy()
+    expect(screen.getByTitle("结果报告.pdf")).toBeTruthy()
+  })
+
+  it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "子智能体执行失败",
+            entry_id: "sdk-message-recovered-1",
+            status: "failed",
+          },
+          {
+            role: "assistant",
+            content: "根智能体已改用其他方式完成任务",
+            entry_id: "sdk-message-recovered-2",
+            status: "completed",
+            reasoning: "重新规划执行路径",
+          },
+        ]}
+        sessionId="sdk-message-recovered-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.textContent).not.toBe("执行失败")
+  })
+
+  it("混合异常按最后出现的取消状态显示中断", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-mixed-status-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-mixed-error-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "正在改用其他方式",
+            entry_id: "sdk-mixed-status-2",
+            status: "completed",
+          },
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-mixed-status-3",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-mixed-cancelled-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "cancelled",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-mixed-status-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行已中断")
+    expect(summary.textContent).not.toContain("部分步骤失败")
+  })
+
+  it("不同聊天实例不共享匿名轮次的展开状态", () => {
+    const anonymousMessages: ChatMessage[] = [
+      {
+        role: "assistant",
+        content: "匿名轮次回复",
+        status: "completed",
+        tool_calls: [
+          {
+            id: "anonymous-tool-1",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          },
+        ],
+      },
+    ]
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "true",
+    )
+
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
+    const summaries = screen.getAllByTestId("assistant-execution-summary")
+    expect(summaries[0].getAttribute("aria-expanded")).toBe("true")
+    expect(summaries[1].getAttribute("aria-expanded")).toBe("false")
+  })
+
+  it("新挂载的聊天不继承已卸载轮次的展开状态", () => {
+    const anonymousMessages: ChatMessage[] = [
+      {
+        role: "assistant",
+        content: "重置前的回复",
+        status: "completed",
+        tool_calls: [
+          {
+            id: "reset-tool-1",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          },
+        ],
+      },
+    ]
+    const oldChat = render(<AssistantTurnBlock messages={anonymousMessages} />)
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    oldChat.unmount()
+
+    render(<AssistantTurnBlock messages={anonymousMessages} />)
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "false",
+    )
   })
 })

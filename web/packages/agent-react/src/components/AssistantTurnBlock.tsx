@@ -1,13 +1,31 @@
-import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
-import { getTextContent, normalizeMessageContent } from "@blade-hq/agent-client"
-import { Brain, ChevronDown } from "lucide-react"
-import { useState } from "react"
+import type { AskUserAnswerData, ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
+import {
+  getFileParts,
+  getImageParts,
+  getTextContent,
+  normalizeMessageContent,
+} from "@blade-hq/agent-client"
+import {
+  BookOpen,
+  Bot,
+  ChevronRight,
+  CircleAlert,
+  FileText,
+  FilePenLine,
+  Globe2,
+  Loader2,
+  Search,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
-import { formatToolName } from "./display-utils"
+import { extractToolFilePath, formatToolName } from "./display-utils"
 
 interface Props {
   messages: ChatMessage[]
@@ -20,30 +38,31 @@ interface Props {
   sessionId?: string
 }
 
+export type TurnDisplayMode = "compact" | "detail"
+
 /** 思考折叠块：折叠状态归组件自身，不依赖全局 store。 */
 function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStreaming: boolean }) {
   const [open, setOpen] = useState(false)
 
   return (
-    <div className="blade-chat-thinking ml-4 text-sm">
+    <div className="blade-chat-thinking text-xs">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        className="group/thinking inline-flex items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
       >
-        <Brain size={12} className="shrink-0" />
-        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>思考过程</span>}
-        <span className="text-[hsl(var(--muted-foreground))]/70">
-          · {new Intl.NumberFormat("zh-CN").format(reasoning.length)} 字
-        </span>
-        <ChevronDown
-          size={12}
-          className={cn("shrink-0 transition-transform", open && "rotate-180")}
+        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>已思考</span>}
+        <ChevronRight
+          size={14}
+          className={cn(
+            "shrink-0 opacity-0 transition-[opacity,transform] group-hover/thinking:opacity-100",
+            open && "rotate-90 opacity-100",
+          )}
         />
       </button>
       {open && (
-        <div className="mt-1.5 whitespace-pre-wrap border-l-2 border-[hsl(var(--border))] pl-3 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        <div className="mt-1.5 whitespace-pre-wrap text-xs leading-[22px] text-[hsl(var(--muted-foreground))]">
           {reasoning}
         </div>
       )}
@@ -55,6 +74,21 @@ function getMessageText(message: ChatMessage): string {
   return getTextContent(normalizeMessageContent(message.content)).trim()
 }
 
+function hasRenderableMessageContent(message: ChatMessage) {
+  return (
+    Boolean(getMessageText(message)) ||
+    getImageParts(message.content).length > 0 ||
+    getFileParts(message.content).length > 0
+  )
+}
+
+function getLastContentMessage(messages: readonly ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (hasRenderableMessageContent(messages[index])) return messages[index]
+  }
+  return null
+}
+
 function findLatestReasoningMessageIndex(messages: readonly ChatMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index].reasoning) return index
@@ -62,10 +96,275 @@ function findLatestReasoningMessageIndex(messages: readonly ChatMessage[]): numb
   return -1
 }
 
-/**
- * 一轮助手回复：按消息顺序渲染 thinking 折叠块、正文 Markdown 与工具调用。
- * 相比第一方版本去掉了紧凑/详细模式切换、文件交付卡片与内联资源 iframe。
- */
+// 与 apps/web 的同名函数保持一致：运行中也允许用户真实收起执行过程。
+export function resolveTurnDisplayMode({
+  isStreaming: _isStreaming,
+  displayMode,
+}: {
+  isStreaming: boolean
+  displayMode: TurnDisplayMode
+}): TurnDisplayMode {
+  return displayMode
+}
+
+// 与 apps/web 的同名函数保持一致，避免两套聊天界面显示不同耗时。
+export function formatExecutionDuration(durationMs: number) {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`
+}
+
+export function getExecutionDurationMs({
+  messages,
+  isStreaming,
+  now = Date.now(),
+}: {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  now?: number
+}) {
+  const knownDuration = messages.reduce(
+    (total, message) => {
+      if (typeof message.duration_ms === "number" && message.duration_ms > 0) {
+        return total + message.duration_ms
+      }
+      return (
+        total +
+        (message.tool_calls ?? []).reduce(
+          (toolTotal, toolCall) =>
+            toolTotal +
+            (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0
+              ? toolCall.duration_ms
+              : 0),
+          0,
+        )
+      )
+    },
+    0,
+  )
+  if (!isStreaming) return knownDuration
+
+  const startedAt = messages
+    .map((message) => (message.timestamp ? Date.parse(message.timestamp) : Number.NaN))
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b)[0]
+  if (startedAt === undefined) return knownDuration
+  return Math.max(knownDuration, now - startedAt)
+}
+
+// 与 apps/web 的同名函数保持一致。
+function findLastExceptionalEvent(messages: ChatMessage[]) {
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const messageStatus = messages[messageIndex].status
+    if (messageStatus === "failed") return { messageIndex, status: "error" as const }
+    if (messageStatus === "interrupted") return { messageIndex, status: "cancelled" as const }
+    const toolCalls = messages[messageIndex].tool_calls ?? []
+    for (let toolIndex = toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
+      const status = toolCalls[toolIndex].status
+      if (status === "error" || status === "cancelled") {
+        return { messageIndex, status }
+      }
+    }
+  }
+  return null
+}
+
+// 与 apps/web 的同名函数保持一致：只把当前未回答的问题标成等待输入。
+function executionSummaryLabel({
+  messages,
+  isStreaming,
+  durationMs,
+  sessionStatus,
+  askAnswers,
+}: {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  durationMs: number
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+}) {
+  if (isStreaming) {
+    return durationMs > 0
+      ? `正在执行 ${formatExecutionDuration(durationMs)}`
+      : "正在执行"
+  }
+  if (
+    sessionStatus === "waiting_for_input" &&
+    messages.some((message) =>
+      (message.tool_calls ?? []).some(
+        (toolCall) =>
+          formatToolName(toolCall.name) === "AskUserQuestion" &&
+          toolCall.status === "awaiting_answer" &&
+          !askAnswers?.[toolCall.id],
+      ),
+    )
+  ) {
+    return "等待输入"
+  }
+  const completedLabel = durationMs > 0
+    ? `执行完成 ${formatExecutionDuration(durationMs)}`
+    : "执行完成"
+  const lastExceptionalEvent = findLastExceptionalEvent(messages)
+  if (lastExceptionalEvent) {
+    const recovered = messages
+      .slice(lastExceptionalEvent.messageIndex + 1)
+      .some(hasRenderableMessageContent)
+    if (lastExceptionalEvent.status === "error") {
+      return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
+    }
+    return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
+  }
+  return completedLabel
+}
+
+// 与 apps/web 的同名同签名函数保持一致。
+function executionToolTypeLabel(toolCall: ToolCallInfo) {
+  switch (formatToolName(toolCall.name)) {
+    case "WebSearch":
+    case "WebFetch":
+      return "网络检索"
+    case "Bash":
+    case "BgBash":
+      return "命令执行"
+    case "Read":
+    case "ReadSkill":
+      return "内容读取"
+    case "Write":
+    case "Edit":
+    case "MultiEdit":
+      return "文件处理"
+    case "Grep":
+    case "Glob":
+      return "内容搜索"
+    case "Agent":
+      return "子任务"
+    case "search_skills":
+      return "技能检索"
+    case "get_skill_content":
+      return "读取技能"
+    case "run_skill_tool":
+      return "执行技能"
+    default:
+      return toolCall.display_name?.trim() || "执行步骤"
+  }
+}
+
+// 与 apps/web 的同名同签名函数保持一致：只展示业务意图，不暴露工具名和 JSON。
+function executionToolIntent(toolCall: ToolCallInfo) {
+  const normalizedName = formatToolName(toolCall.name)
+  let args: Record<string, unknown> | null = null
+  try {
+    const parsed = JSON.parse(toolCall.arguments)
+    args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    args = null
+  }
+  const getString = (key: string) => {
+    const value = args?.[key]
+    return typeof value === "string" ? value.trim() : ""
+  }
+  const explicitIntent =
+    getString("description") ||
+    getString("_meta_display_name") ||
+    getString("display_name") ||
+    toolCall.display_name?.trim() ||
+    ""
+  if (explicitIntent) return explicitIntent
+  if (normalizedName === "search_skills") return getString("query")
+  if (normalizedName === "get_skill_content" || normalizedName === "ReadSkill") {
+    return getString("skill_name") || getString("skill")
+  }
+  if (normalizedName === "FinishTask") return getString("title")
+  return ""
+}
+
+function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
+  const normalizedName = formatToolName(toolCall.name)
+  const typeLabel = executionToolTypeLabel(toolCall)
+  const intent = executionToolIntent(toolCall)
+  const label = intent ? `${typeLabel}：${intent}` : typeLabel
+  const failed = toolCall.status === "error" || toolCall.status === "cancelled"
+  const filePath =
+    toolCall.status === "done" &&
+    (normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit")
+      ? extractToolFilePath(toolCall)
+      : null
+  const [fileOpen, setFileOpen] = useState(false)
+  const iconClass = cn(
+    "size-3.5 shrink-0",
+    failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
+  )
+
+  const icon = toolCall.status === "pending"
+    ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
+    : toolCall.status === "error"
+      ? <CircleAlert className={iconClass} aria-hidden="true" />
+      : toolCall.status === "cancelled"
+        ? <X className={iconClass} aria-hidden="true" />
+        : normalizedName === "WebSearch" || normalizedName === "WebFetch"
+          ? <Globe2 className={iconClass} aria-hidden="true" />
+          : normalizedName === "Bash" || normalizedName === "BgBash"
+            ? <Terminal className={iconClass} aria-hidden="true" />
+            : normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit"
+              ? <FilePenLine className={iconClass} aria-hidden="true" />
+              : normalizedName === "Read" || normalizedName === "ReadSkill"
+                ? <BookOpen className={iconClass} aria-hidden="true" />
+                : normalizedName === "Grep" ||
+                    normalizedName === "Glob" ||
+                    normalizedName === "search_skills"
+                  ? <Search className={iconClass} aria-hidden="true" />
+                  : normalizedName === "get_skill_content"
+                    ? <BookOpen className={iconClass} aria-hidden="true" />
+                  : normalizedName === "Agent"
+                    ? <Bot className={iconClass} aria-hidden="true" />
+                    : <Wrench className={iconClass} aria-hidden="true" />
+
+  const rowClassName = cn(
+    "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
+    failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
+  )
+
+  if (!filePath) {
+    return (
+      <div data-testid="execution-tool-intent" className={rowClassName} title={label}>
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        data-testid="execution-tool-intent"
+        className={cn(rowClassName, "w-full text-left")}
+        title={label}
+        aria-expanded={fileOpen}
+        onClick={() => setFileOpen((open) => !open)}
+      >
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronRight
+          size={14}
+          className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")}
+          aria-hidden="true"
+        />
+      </button>
+      {fileOpen ? (
+        <div
+          className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]"
+          title={filePath}
+        >
+          文件：{filePath}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** 一轮助手回复：执行过程默认折叠，最终正文始终显示在摘要下方。 */
 export function AssistantTurnBlock({
   messages,
   isStreaming = false,
@@ -76,13 +375,79 @@ export function AssistantTurnBlock({
   sessionId,
 }: Props) {
   const hasInterrupted = messages.some((message) => message.status === "interrupted")
-  const hasAnyContent = messages.some(
-    (message) =>
-      getMessageText(message) || message.reasoning || (message.tool_calls?.length ?? 0) > 0,
+  const finalMessage = getLastContentMessage(messages)
+  const hasExecutionProcess = messages.some(
+    (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
   )
   const latestReasoningIndex = isStreaming
     ? findLatestReasoningMessageIndex(messages)
     : -1
+  const hasActionableToolCall = messages.some(
+    (message) =>
+      message.status === "failed" ||
+      message.status === "interrupted" ||
+      (message.tool_calls ?? []).some(
+        (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
+      ),
+  )
+  const questionToolCalls = messages.flatMap((message) =>
+    (message.tool_calls ?? []).filter(
+      (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
+    ),
+  )
+  const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
+    () => (isStreaming || hasActionableToolCall ? "detail" : "compact"),
+  )
+  const userSelectedDisplayModeRef = useRef(false)
+  const wasStreamingRef = useRef(isStreaming)
+  useEffect(() => {
+    if (
+      wasStreamingRef.current &&
+      !isStreaming &&
+      !userSelectedDisplayModeRef.current
+    ) {
+      setDisplayMode(hasActionableToolCall ? "detail" : "compact")
+    }
+    wasStreamingRef.current = isStreaming
+  }, [hasActionableToolCall, isStreaming])
+  const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
+  const executionDurationMs = getExecutionDurationMs({ messages, isStreaming })
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    if (!isStreaming) return
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [isStreaming])
+  const liveExecutionDurationMs = isStreaming
+    ? getExecutionDurationMs({ messages, isStreaming, now: clock })
+    : executionDurationMs
+
+  if (!hasExecutionProcess) {
+    return (
+      <div className="blade-chat-assistant-turn flex flex-col gap-3">
+        {hasInterrupted && (
+          <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+            已中断
+          </div>
+        )}
+        {messages.map((message, index) => {
+          return hasRenderableMessageContent(message) ? (
+            <div
+              key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
+              className="flex flex-col gap-3"
+            >
+              <AssistantMessageContent
+                message={message}
+                sessionId={sessionId}
+                streaming={isStreaming && index === messages.length - 1}
+              />
+            </div>
+          ) : null
+        })}
+        {isStreaming && !finalMessage ? <Shimmer className="ml-4">正在生成...</Shimmer> : null}
+      </div>
+    )
+  }
 
   return (
     <div className="blade-chat-assistant-turn flex flex-col gap-3">
@@ -91,56 +456,181 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      {messages.map((message, index) => {
-        const isLast = index === messages.length - 1
-        const streamingThis = isStreaming && isLast
-        const text = getMessageText(message)
-        const toolCalls = message.tool_calls ?? []
-        const showReasoning =
-          !!message.reasoning && (!isStreaming || index === latestReasoningIndex)
-
-        return (
-          <div
-            key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-            className="flex flex-col gap-3"
+      <div className="flex w-full items-start gap-2.5">
+        <span
+          className="grid size-[30px] shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]"
+          aria-hidden="true"
+        >
+          <Bot size={16} />
+        </span>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              userSelectedDisplayModeRef.current = true
+              setDisplayMode(displayMode === "detail" ? "compact" : "detail")
+            }}
+            aria-expanded={effectiveMode === "detail"}
+            aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
+            data-testid="assistant-execution-summary"
+            className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
           >
-            {showReasoning && message.reasoning && (
-              <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
-            )}
-            {text && (
-              <div className="blade-chat-assistant-text text-[15px] leading-8 text-[hsl(var(--foreground))]">
-                <MarkdownContent
-                  mode={streamingThis ? "streaming" : "static"}
-                  className="blade-chat-prose"
-                  sessionId={sessionId}
-                >
-                  {text}
-                </MarkdownContent>
+            <span className="min-w-0 truncate">
+              {executionSummaryLabel({
+                messages,
+                isStreaming,
+                durationMs: liveExecutionDurationMs,
+                sessionStatus,
+                askAnswers,
+              })}
+            </span>
+            <ChevronRight
+              size={14}
+              className={cn(
+                "shrink-0 transition-transform duration-300",
+                effectiveMode === "detail" && "rotate-90",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+          <div className="mt-3 h-px w-full bg-[hsl(var(--border)/0.75)]" />
+        </div>
+      </div>
+      {effectiveMode === "detail" ? (
+        <div className="ml-10 flex flex-col gap-3 pt-1">
+          {messages.map((message, index) => {
+            const isLast = index === messages.length - 1
+            const streamingThis = isStreaming && isLast
+            const text = getMessageText(message)
+            const toolCalls = (message.tool_calls ?? []).filter(
+              (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+            )
+            const showReasoning =
+              !!message.reasoning && (!isStreaming || index === latestReasoningIndex)
+
+            return (
+              <div
+                key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
+                className="flex flex-col gap-3"
+              >
+                {showReasoning && message.reasoning ? (
+                  <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
+                ) : null}
+                {hasRenderableMessageContent(message) && message !== finalMessage ? (
+                  <AssistantMessageContent
+                    message={message}
+                    sessionId={sessionId}
+                    streaming={streamingThis}
+                    compact
+                  />
+                ) : null}
+                {toolCalls.length > 0 ? (
+                  <div className="flex flex-col gap-0.5">
+                    {toolCalls.map((toolCall) => {
+                      const custom = toolCallRenderer?.(toolCall)
+                      return custom !== null && custom !== undefined ? (
+                        <div key={toolCall.id}>{custom}</div>
+                      ) : formatToolName(toolCall.name) === "Agent" ? (
+                        <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                      ) : (
+                        <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                      )
+                    })}
+                  </div>
+                ) : null}
               </div>
-            )}
-            {toolCalls.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {toolCalls.map((toolCall) =>
-                  formatToolName(toolCall.name) === "Agent" ? (
-                    <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
-                  ) : (
-                    <ToolCallBlock
-                      key={toolCall.id}
-                      toolCall={toolCall}
-                      answerData={askAnswers?.[toolCall.id]}
-                      onAnswer={onAnswer}
-                      answered={sessionStatus !== "waiting_for_input"}
-                      sessionStatus={sessionStatus}
-                      renderer={toolCallRenderer}
-                    />
-                  ),
-                )}
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {isStreaming && !hasAnyContent && <Shimmer className="ml-4">正在生成...</Shimmer>}
+            )
+          })}
+        </div>
+      ) : null}
+      {finalMessage ? (
+        <div className="ml-10">
+          <AssistantMessageContent
+            message={finalMessage}
+            sessionId={sessionId}
+            streaming={isStreaming && finalMessage === messages[messages.length - 1]}
+          />
+        </div>
+      ) : null}
+      {questionToolCalls.map((toolCall) => (
+        <ToolCallBlock
+          key={toolCall.id}
+          toolCall={toolCall}
+          answerData={askAnswers?.[toolCall.id]}
+          onAnswer={onAnswer}
+          answered={sessionStatus !== "waiting_for_input"}
+          sessionStatus={sessionStatus}
+          renderer={toolCallRenderer}
+        />
+      ))}
+    </div>
+  )
+}
+
+function AssistantMessageContent({
+  message,
+  sessionId,
+  streaming,
+  compact = false,
+}: {
+  message: ChatMessage
+  sessionId?: string
+  streaming: boolean
+  compact?: boolean
+}) {
+  const text = getMessageText(message)
+  const imageParts = getImageParts(message.content)
+  const fileParts = getFileParts(message.content)
+  const textContent = text ? (
+    <div
+      className={cn(
+        "blade-chat-assistant-text",
+        compact
+          ? "text-xs leading-[22px] text-[hsl(var(--foreground))]"
+          : "text-[15px] leading-8 text-[hsl(var(--foreground))]",
+      )}
+    >
+      <MarkdownContent
+        mode={streaming ? "streaming" : "static"}
+        className="blade-chat-prose"
+        sessionId={sessionId}
+      >
+        {text}
+      </MarkdownContent>
+    </div>
+  ) : null
+
+  if (imageParts.length === 0 && fileParts.length === 0) return textContent
+
+  return (
+    <div className="flex flex-col gap-3">
+      {imageParts.length > 0 ? (
+        <div className="grid gap-2">
+          {imageParts.map((part) => (
+            <img
+              key={part.image_url.url}
+              src={part.image_url.url}
+              alt="消息附件"
+              className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
+            />
+          ))}
+        </div>
+      ) : null}
+      {fileParts.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {fileParts.map((part) => (
+            <div
+              key={`${part.name}-${part.data.slice(0, 32)}`}
+              className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.3)] px-2.5 py-1.5 text-xs text-[hsl(var(--muted-foreground))]"
+              title={part.name}
+            >
+              <FileText size={12} className="shrink-0" />
+              <span className="max-w-56 truncate">{part.name}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {textContent}
     </div>
   )
 }

@@ -14,6 +14,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   glob: "Glob",
   grep: "Grep",
   ls: "Ls",
+  multi_edit: "MultiEdit",
   read: "Read",
   read_skill: "ReadSkill",
   update_plan: "UpdatePlan",
@@ -29,6 +30,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Read: "读取文件",
   Write: "写入文件",
   Edit: "编辑文件",
+  MultiEdit: "编辑文件",
   Ls: "列出目录",
   Glob: "匹配文件",
   Grep: "搜索文本",
@@ -51,6 +53,7 @@ const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Read: (n) => `读取 ${n} 个文件`,
   Write: (n) => `写入 ${n} 个文件`,
   Edit: (n) => `编辑 ${n} 个文件`,
+  MultiEdit: (n) => `编辑 ${n} 个文件`,
   Ls: (n) => `查看 ${n} 个目录`,
   Glob: (n) => `匹配 ${n} 组文件`,
   Grep: (n) => `搜索 ${n} 次文本`,
@@ -63,6 +66,7 @@ const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
 const OUTPUT_TOOL_ICONS: Record<string, string> = {
   Write: "📄",
   Edit: "📝",
+  MultiEdit: "📝",
 }
 
 const PRIORITY_FILE_KEYS = [
@@ -259,7 +263,12 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const argsValue = safeParseJson(toolCall.arguments)
   let filePath: string | null = null
 
-  if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
+  if (
+    formattedName === "Read" ||
+    formattedName === "Write" ||
+    formattedName === "Edit" ||
+    formattedName === "MultiEdit"
+  ) {
     filePath = findFileLikeValue(argsValue)
   }
 
