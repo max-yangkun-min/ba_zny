@@ -380,7 +380,7 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
     )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
-        Mock(return_value=None),
+        Mock(return_value=("new-registry.example/sandbox:v2.0.0", (2, 0, 0))),
     )
     restart = AsyncMock(return_value=RestartResult(success=True, removed_containers=1))
     monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
@@ -390,4 +390,4 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
     await engine.restart_user_sandbox("user-1")
 
     assert restart.await_args.kwargs["recreate"] is True
-    assert build_provider.call_args.kwargs["image"] == "new-registry.example/sandbox:v1.0.0"
+    assert build_provider.call_args.kwargs["image"] == "new-registry.example/sandbox:v2.0.0"

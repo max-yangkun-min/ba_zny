@@ -135,7 +135,11 @@ class EngineComputerMixin:
                     target_image = cfg.image
                 newest = resolve_newest_local_sandbox_image(client, cfg.image)
                 if newest is not None:
-                    if current_version is None or newest[1] > current_version:
+                    if (
+                        current_repository != configured_repository
+                        or current_version is None
+                        or newest[1] > current_version
+                    ):
                         target_image = newest[0]
                 recreate = current_image is None or target_image != current_image
 
