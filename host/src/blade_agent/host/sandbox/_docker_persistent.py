@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +17,7 @@ _SEMVER_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 _persistent_container_locks: dict[tuple[str, str], asyncio.Lock] = {}
 _persistent_deps_installed: set[tuple[str, str, str, str]] = set()
+logger = logging.getLogger(__name__)
 
 
 def _sanitize_container_name_part(value: str, fallback: str) -> str:
@@ -42,6 +44,12 @@ def _persistent_lock_key(user_id: str, sandbox_type: str) -> tuple[str, str]:
     return (user_id, sandbox_type)
 
 
+def persistent_container_lock(user_id: str, sandbox_type: str = "default") -> asyncio.Lock:
+    """Return the lifecycle lock shared by ensure, reap, and user actions."""
+    key = _persistent_lock_key(user_id, sandbox_type)
+    return _persistent_container_locks.setdefault(key, asyncio.Lock())
+
+
 @dataclass(frozen=True, slots=True)
 class ResetResult:
     success: bool
@@ -59,6 +67,15 @@ class UpgradeResult:
     previous_version: str | None = None
     removed_containers: int = 0
     removed_volume: bool = False
+    cleared_memo: int = 0
+    error_msg: str | None = None
+    failed_container: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RestartResult:
+    success: bool
+    removed_containers: int = 0
     cleared_memo: int = 0
     error_msg: str | None = None
     failed_container: str | None = None
@@ -115,9 +132,6 @@ def resolve_newest_local_sandbox_image(
     configured_image: str,
 ) -> tuple[str, tuple[int, int, int]] | None:
     configured_version = _parse_semver_tag(_image_tag(configured_image))
-    if configured_version is None:
-        return None
-
     repo = _strip_image_tag(configured_image)
     candidates: list[tuple[tuple[int, int, int], str, str]] = []
     images = client.images.list(name=repo)
@@ -132,12 +146,16 @@ def resolve_newest_local_sandbox_image(
     if not candidates:
         return None
     version, full_ref, _tag = max(candidates, key=lambda item: item[0])
-    if version <= configured_version:
+    if configured_version is not None and version <= configured_version:
         return None
     return full_ref, version
 
 
-async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list[Any] | None, str | None]:
+async def _locate_persistent_containers(
+    user_id: str,
+    client: Any,
+    sandbox_type: str | None = None,
+) -> tuple[list[Any] | None, str | None]:
     volume_name = _build_user_home_volume_name(user_id)
     label_filters = {
         "label": [
@@ -153,6 +171,8 @@ async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list
 
     targets: dict[str, Any] = {}
     for container in [*by_label, *by_volume]:
+        if sandbox_type is not None and _container_labels(container).get(LABEL_TYPE, "default") != sandbox_type:
+            continue
         targets[_container_name(container)] = container
     return list(targets.values()), None
 
@@ -221,6 +241,29 @@ def read_persistent_container_version(user_id: str, client: Any, sandbox_type: s
     return _select_oldest_container_image_tag(list(targets.values()))
 
 
+def read_persistent_container_image(
+    user_id: str, client: Any, sandbox_type: str = "default"
+) -> str | None:
+    """Return the image reference used by the user's persistent container."""
+    name = _build_persistent_container_name(user_id, sandbox_type)
+    targets: dict[str, Any] = {}
+    try:
+        container = client.containers.get(name)
+        targets[_container_name(container)] = container
+    except Exception:
+        pass
+    for container in _locate_persistent_containers_sync(user_id, client):
+        if _container_labels(container).get(LABEL_TYPE, sandbox_type) == sandbox_type:
+            targets[_container_name(container)] = container
+    if not targets:
+        return None
+    for container in targets.values():
+        image = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Image")
+        if image:
+            return str(image)
+    return None
+
+
 async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
     import docker.errors
 
@@ -279,6 +322,71 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         success=True,
         removed_containers=removed_containers,
         removed_volume=removed_volume,
+        cleared_memo=cleared_memo,
+    )
+
+
+async def restart_user_computer(
+    user_id: str,
+    client: Any,
+    *,
+    recreate: bool = True,
+    lock: asyncio.Lock | None = None,
+) -> RestartResult:
+    """Restart the user's persistent container without touching its home volume."""
+    if lock is None:
+        lifecycle_lock = persistent_container_lock(user_id)
+        async with lifecycle_lock:
+            return await restart_user_computer(
+                user_id,
+                client,
+                recreate=recreate,
+                lock=lifecycle_lock,
+            )
+
+    containers, error_msg = await _locate_persistent_containers(
+        user_id,
+        client,
+        sandbox_type="default",
+    )
+    if error_msg is not None:
+        return RestartResult(success=False, error_msg=error_msg)
+
+    removed_containers = 0
+    removed_container_ids: set[str] = set()
+    for container in containers or []:
+        name = _container_name(container)
+        cid: str = container.id or container.short_id or ""
+        try:
+            if not recreate:
+                if getattr(container, "status", None) == "paused":
+                    await asyncio.to_thread(container.unpause)
+                await asyncio.to_thread(container.restart)
+            else:
+                try:
+                    await asyncio.to_thread(container.stop)
+                except Exception:
+                    logger.debug("停止持久沙盒容器 %s 失败，继续强制移除", name, exc_info=True)
+                await asyncio.to_thread(container.remove, force=True)
+                removed_containers += 1
+                if cid:
+                    removed_container_ids.add(cid)
+        except Exception as exc:
+            return RestartResult(
+                success=False,
+                removed_containers=removed_containers,
+                error_msg=f"Failed to restart persistent container {name}: {exc}",
+                failed_container=name,
+            )
+
+    cleared_memo = 0
+    for key in list(_persistent_deps_installed):
+        if key[0] in removed_container_ids:
+            _persistent_deps_installed.remove(key)
+            cleared_memo += 1
+    return RestartResult(
+        success=True,
+        removed_containers=removed_containers,
         cleared_memo=cleared_memo,
     )
 

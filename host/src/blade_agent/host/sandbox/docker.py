@@ -27,13 +27,16 @@ from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
     ResetResult,
+    RestartResult,
     UpgradeResult,
     _persistent_container_locks,
     _persistent_deps_installed,
-    _persistent_lock_key,
+    persistent_container_lock,
     read_persistent_container_version,
+    read_persistent_container_image,
     resolve_newest_local_sandbox_image,
     reset_user_computer,
+    restart_user_computer,
     upgrade_user_computer,
 )
 from ._docker_helpers import (
@@ -129,6 +132,7 @@ __all__ = [
     "resolve_mount_source",
     "safe_resolve_dir",
     "ResetResult",
+    "RestartResult",
     "SandboxCommError",
     "SandboxConfig",
     "SandboxCreateError",
@@ -136,11 +140,15 @@ __all__ = [
     "SandboxError",
     "SandboxResourceLimits",
     "UpgradeResult",
+    "_persistent_container_locks",
     "_persistent_deps_installed",
     "read_persistent_container_version",
+    "persistent_container_lock",
+    "read_persistent_container_image",
     "read_last_active",
     "resolve_newest_local_sandbox_image",
     "reset_user_computer",
+    "restart_user_computer",
     "upgrade_user_computer",
 ]
 
@@ -530,9 +538,7 @@ class DockerSandboxProvider(
         import docker.errors
 
         name = self._build_container_name(sandbox_type)
-        lock = _persistent_container_locks.setdefault(
-            _persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock()
-        )
+        lock = persistent_container_lock(self._user_id, sandbox_type)
         async with lock:
             created_and_initialized = False
             container = self._containers.get(sandbox_type)

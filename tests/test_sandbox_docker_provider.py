@@ -6,6 +6,8 @@ import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,6 +23,7 @@ from blade_agent.host.sandbox._docker_mount_validation import (
     persistent_container_mount_mismatch,
 )
 from blade_agent.host.sandbox._docker_persistent import (
+    restart_user_computer,
     resolve_newest_local_sandbox_image,
 )
 from blade_agent.host.sandbox._docker_persistent import (
@@ -36,6 +39,98 @@ from blade_agent.host.sandbox.docker_bg import (
     SUPERVISOR_CONTAINER_PATH,
 )
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_stops_and_removes_container_without_volume_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        stop=Mock(),
+        remove=Mock(),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        lambda _user_id, _client, **_kwargs: asyncio.sleep(0, result=([container], None)),
+    )
+
+    result = await restart_user_computer("user-1", SimpleNamespace())
+
+    assert result.success is True
+    assert result.removed_containers == 1
+    container.stop.assert_called_once_with()
+    container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_restarts_existing_container_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        restart=Mock(),
+        remove=Mock(),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        lambda _user_id, _client, **_kwargs: asyncio.sleep(0, result=([container], None)),
+    )
+
+    result = await restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+
+    assert result.success is True
+    assert result.removed_containers == 0
+    container.restart.assert_called_once_with()
+    container.remove.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restart_user_computer_serializes_same_user_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        restart=Mock(),
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    max_active = 0
+
+    async def locate(_user_id: str, _client: Any, **_kwargs: Any) -> tuple[list[Any], None]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        started.set()
+        await release.wait()
+        active -= 1
+        return [container], None
+
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        locate,
+    )
+    first = asyncio.create_task(
+        restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+    )
+    await started.wait()
+    second = asyncio.create_task(
+        restart_user_computer("user-1", SimpleNamespace(), recreate=False)
+    )
+    await asyncio.sleep(0)
+    assert max_active == 1
+    release.set()
+    await asyncio.gather(first, second)
 
 
 def _container_workspace(session_id: str) -> str:
@@ -424,10 +519,11 @@ def _linux_elf_header_for_current_arch() -> bytes:
     return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
 
 
-def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
+def test_resolve_newest_local_sandbox_image_scans_semver_for_latest_tag() -> None:
     image = _FakeImage(
         [
             "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+            "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
         ]
     )
     client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
@@ -437,7 +533,10 @@ def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
         "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
     )
 
-    assert result is None
+    assert result == (
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
+        (0, 0, 9),
+    )
 
 
 @pytest.mark.asyncio
