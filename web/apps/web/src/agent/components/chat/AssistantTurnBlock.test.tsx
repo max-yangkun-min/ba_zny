@@ -211,6 +211,28 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="true"')
   })
 
+  it("消息级失败默认展开执行详情", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-message-failed"
+        sessionId="execution-message-failed-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "保留的部分回复",
+            reasoning: "失败前的执行过程",
+            entry_id: "execution-message-failed-1",
+            status: "failed",
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行失败")
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain("已思考")
+  })
+
   it("forceExpanded 优先于普通视图记住的折叠状态", () => {
     const messagesWithError: ChatMessage[] = [
       {

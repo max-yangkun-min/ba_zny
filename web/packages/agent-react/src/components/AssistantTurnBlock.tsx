@@ -211,10 +211,13 @@ export function AssistantTurnBlock({
   const latestReasoningIndex = isStreaming
     ? findLatestReasoningMessageIndex(messages)
     : -1
-  const hasActionableToolCall = messages.some((message) =>
-    (message.tool_calls ?? []).some(
-      (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
-    ),
+  const hasActionableToolCall = messages.some(
+    (message) =>
+      message.status === "failed" ||
+      message.status === "interrupted" ||
+      (message.tool_calls ?? []).some(
+        (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
+      ),
   )
   const questionToolCalls = messages.flatMap((message) =>
     (message.tool_calls ?? []).filter(

@@ -247,6 +247,9 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
 
     await waitFor(() => expect(screen.getByText(/最终请求断开/)).toBeTruthy())
     expect(screen.getByText("执行失败")).toBeTruthy()
+    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+      "true",
+    )
   })
 
   it("工具轮数到顶就停下，不无限循环", async () => {

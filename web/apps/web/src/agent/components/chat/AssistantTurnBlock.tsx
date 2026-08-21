@@ -318,10 +318,15 @@ function AssistantTurnBlockBase({
   )
   const hasActionableToolCall = useMemo(
     () =>
-      detailToolCalls.some((toolCall) =>
-        toolCall.status === "error" || toolCall.status === "cancelled"
+      messages.some(
+        (message) =>
+          message.status === "failed" ||
+          message.status === "interrupted" ||
+          (message.tool_calls ?? []).some(
+            (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
+          ),
       ),
-    [detailToolCalls],
+    [messages],
   )
   const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
