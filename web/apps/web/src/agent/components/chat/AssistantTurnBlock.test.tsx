@@ -690,6 +690,73 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
+  it("子智能体失败时根轮次默认展开失败详情", () => {
+    const sessionId = "execution-child-failed-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "assistant",
+              content: "子智能体执行失败",
+              entry_id: "child-failed-message-1",
+              loop_name: "child-failed-loop",
+              status: "failed",
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-failed-loop": {
+              toolCallId: "child-failed-agent-1",
+              description: "分析任务",
+              status: "error",
+            },
+          },
+        },
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-child-failed"
+            sessionId={sessionId}
+            messages={[
+              {
+                role: "assistant",
+                content: "",
+                entry_id: "child-failed-root-1",
+                status: "completed",
+                tool_calls: [
+                  {
+                    id: "child-failed-agent-1",
+                    name: "Agent",
+                    arguments: JSON.stringify({ description: "分析任务" }),
+                    status: "done",
+                  },
+                ],
+              },
+            ]}
+          />,
+        )
+      })
+
+      expect(container.textContent).toContain("执行失败")
+      expect(
+        container
+          .querySelector('[data-testid="assistant-execution-summary"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true")
+      expect(container.textContent).toContain("子智能体执行失败")
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+
   it("点击摘要展开后显示原有执行详情", () => {
     const container = document.createElement("div")
     const root = createRoot(container)

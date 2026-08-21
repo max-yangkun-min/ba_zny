@@ -450,9 +450,27 @@ function AssistantTurnBlockBase({
     () => allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent"),
     [allToolCalls],
   )
+  const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
+  const sessionMessages = useChatStore((state) =>
+    hasAgentToolCall ? state.messages[sessionId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
+  )
+  const agentLoops = useChatStore((state) =>
+    hasAgentToolCall ? state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS : EMPTY_AGENT_LOOPS,
+  )
+  const turnMessages = useMemo(
+    () =>
+      hasAgentToolCall
+        ? collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops })
+        : messages,
+    [agentLoops, hasAgentToolCall, messages, sessionMessages],
+  )
+  const assistantTurnMessages = useMemo(
+    () => turnMessages.filter((message) => message.role === "assistant"),
+    [turnMessages],
+  )
   const hasActionableToolCall = useMemo(
     () =>
-      messages.some(
+      assistantTurnMessages.some(
         (message) =>
           message.status === "failed" ||
           message.status === "interrupted" ||
@@ -460,9 +478,8 @@ function AssistantTurnBlockBase({
             (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
           ),
       ),
-    [messages],
+    [assistantTurnMessages],
   )
-  const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     () =>
       forceExpanded
@@ -484,24 +501,6 @@ function AssistantTurnBlockBase({
     }
     wasStreamingRef.current = isStreaming
   }, [displayModeMemoryKey, forceExpanded, hasActionableToolCall, isStreaming])
-
-  const sessionMessages = useChatStore((state) =>
-    hasAgentToolCall ? state.messages[sessionId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
-  )
-  const agentLoops = useChatStore((state) =>
-    hasAgentToolCall ? state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS : EMPTY_AGENT_LOOPS,
-  )
-  const turnMessages = useMemo(
-    () =>
-      hasAgentToolCall
-        ? collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops })
-        : messages,
-    [agentLoops, hasAgentToolCall, messages, sessionMessages],
-  )
-  const assistantTurnMessages = useMemo(
-    () => turnMessages.filter((message) => message.role === "assistant"),
-    [turnMessages],
-  )
   const persistentAskUserQuestions = useMemo(
     () => getPersistentAskUserQuestions(assistantTurnMessages),
     [assistantTurnMessages],
