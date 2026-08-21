@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -32,6 +33,20 @@ CONTAINER_HOME = "/root"
 CreateError = TypeVar("CreateError", bound=Exception)
 
 
+@dataclass(frozen=True)
+class PersistentMountMismatch:
+    """Describe the first persistent mount that differs from the current spec."""
+
+    destination: str
+    expected_source: str
+    actual: dict[str, Any] | None
+
+    @property
+    def is_legacy_copy_only_skills(self) -> bool:
+        """The pre-bind-mount container layout can be migrated after it goes idle."""
+        return self.destination == GLOBAL_SKILLS_DIR and self.actual is None
+
+
 def is_mount_start_error(exc: BaseException) -> bool:
     message = str(exc).lower()
     return (
@@ -49,6 +64,17 @@ def persistent_container_mount_mismatch(
     sandbox_type: str,
     create_error_cls: type[CreateError],
 ) -> bool:
+    return persistent_container_mount_mismatch_detail(
+        provider, container, sandbox_type, create_error_cls
+    ) is not None
+
+
+def persistent_container_mount_mismatch_detail(
+    provider: Any,
+    container: docker.models.containers.Container,
+    sandbox_type: str,
+    create_error_cls: type[CreateError],
+) -> PersistentMountMismatch | None:
     expected = expected_persistent_mount_sources(
         provider, sandbox_type, create_error_cls
     )
@@ -57,6 +83,7 @@ def persistent_container_mount_mismatch(
         for item in container.attrs.get("Mounts", []) or []
         if item.get("Destination") and item.get("Source")
     }
+    mismatches: list[PersistentMountMismatch] = []
     for destination, source in expected.items():
         actual = mounts.get(destination)
         if (
@@ -64,14 +91,24 @@ def persistent_container_mount_mismatch(
             or str(actual.get("Source") or "") != source
             or (destination == GLOBAL_SKILLS_DIR and actual.get("RW") is not False)
         ):
+            mismatch = PersistentMountMismatch(destination, source, actual)
+            mismatches.append(mismatch)
             logger.info(
-                "持久沙盒容器挂载不匹配: destination=%s expected=%s actual=%s",
+                "持久沙盒容器挂载不匹配: destination=%s expected=%s actual=%s "
+                "legacy_copy_only_skills=%s",
                 destination,
                 source,
                 actual,
+                mismatch.is_legacy_copy_only_skills,
             )
-            return True
-    return False
+    if not mismatches:
+        return None
+    # A legacy skills directory is deferrable only when it is the sole drift.
+    # Never let it hide a simultaneous unsafe workspace/control mount change.
+    return next(
+        (mismatch for mismatch in mismatches if not mismatch.is_legacy_copy_only_skills),
+        mismatches[0],
+    )
 
 
 def expected_persistent_mount_sources(

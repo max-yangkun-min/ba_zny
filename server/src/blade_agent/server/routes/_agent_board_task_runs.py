@@ -64,6 +64,7 @@ from ._agent_board_runtime_binding import (
     bind_session_runtime_record,
     project_runtime,
 )
+from ._agent_board_workspace import is_sandbox_builtin_workspace
 from ._daemon_session_assets import materialize_daemon_session_assets
 
 logger = logging.getLogger(__name__)
@@ -226,6 +227,7 @@ async def _dispatch_task_run(run_id: int) -> None:
     if task is None or project is None:
         raise RuntimeError("看板任务或项目不存在")
     runtime = project_runtime(project.id, project.user_id)
+    _validate_sandbox_project_workspace(project.workspace_path, runtime)
     engine = get_engine()
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
@@ -298,6 +300,8 @@ async def _load_run_workspace(
         workspace = TaskWorkspace.from_json(persisted)
     except (TypeError, ValueError, json.JSONDecodeError):
         return None
+    _validate_sandbox_project_workspace(workspace.workspace_path, runtime)
+    _validate_sandbox_project_workspace(workspace.project_workspace_path, runtime)
     if workspace.mode == "shared_workspace":
         return workspace
     if runtime.host_home is None:
@@ -542,6 +546,18 @@ def _resolve_project_root(workspace_path: str, user_home: Path) -> Path:
     if not resolved.is_relative_to(user_home.resolve()):
         raise RuntimeError("项目工作目录越界")
     return resolved
+
+
+def _validate_sandbox_project_workspace(
+    workspace_path: str,
+    runtime: ProjectRuntime,
+) -> None:
+    """Reject legacy project records that point at the read-only builtin mount."""
+    if runtime.runtime_type != "sandbox" or not workspace_path or runtime.host_home is None:
+        return
+    candidate = _resolve_project_root(workspace_path, runtime.host_home)
+    if is_sandbox_builtin_workspace(candidate, runtime.host_home):
+        raise RuntimeError("项目工作目录不能位于内置技能目录中")
 
 
 async def _settle_run(

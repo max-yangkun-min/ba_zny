@@ -1697,7 +1697,7 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
 
 
 @pytest.mark.asyncio
-async def test_ensure_persistent_container_recreates_running_mismatched_container(
+async def test_ensure_persistent_container_defers_running_legacy_skills_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-new" / "workspace"
@@ -1720,16 +1720,9 @@ async def test_ensure_persistent_container_recreates_running_mismatched_containe
     running_container = _FakeContainer()
     running_container.status = "running"
     running_container.attrs["Mounts"] = [
-        {
-            "Source": str(
-                tmp_path / "other-session" / ".blade" / "supervisor" / "supervisor.sh"
-            ),
-            "Destination": SUPERVISOR_CONTAINER_PATH,
-        },
-        {
-            "Source": str(tmp_path / "other-session" / "workspace"),
-            "Destination": provider.CONTAINER_SESSION_DIR,
-        },
+        mount
+        for mount in _persistent_mounts_for_provider(provider)
+        if mount["Destination"] != GLOBAL_SKILLS_DIR
     ]
     fake_client.containers.by_name[provider._build_container_name("default")] = (
         running_container
@@ -1741,11 +1734,54 @@ async def test_ensure_persistent_container_recreates_running_mismatched_containe
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
-    recreated = await provider._ensure_persistent_container("default")
+    reused = await provider._ensure_persistent_container("default")
 
-    assert running_container.removed is True
-    assert recreated is fake_client.containers.created[0]
-    assert len(fake_client.containers.created) == 1
+    assert running_container.removed is False
+    assert reused is running_container
+    assert fake_client.containers.created == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_does_not_remove_running_unsafe_mount_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-new" / "workspace"
+    user_workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-new",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
+    fake_client = _FakeClient()
+    running_container = _FakeContainer()
+    running_container.status = "running"
+    running_container.attrs["Mounts"] = [
+        mount
+        for mount in _persistent_mounts_for_provider(provider)
+        if mount["Destination"] != GLOBAL_SKILLS_DIR
+    ]
+    next(
+        mount
+        for mount in running_container.attrs["Mounts"]
+        if mount["Destination"] == SUPERVISOR_CONTAINER_PATH
+    )["Source"] = str(tmp_path / "old-source")
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        running_container
+    )
+    provider._docker_client = fake_client
+
+    with pytest.raises(SandboxCreateError, match="等待安全窗口"):
+        await provider._ensure_persistent_container("default")
+
+    assert running_container.removed is False
+    assert fake_client.containers.created == []
 
 
 def test_resolve_container_user_is_root() -> None:
@@ -1805,6 +1841,37 @@ def test_persistent_provider_rebinds_workspace_without_losing_background_state(
     assert provider.CONTAINER_SESSION_DIR == "/root/projects/portal"
     assert provider._bg_streams is streams
     assert provider._bg_streams["bg-1"] is not None
+
+
+def test_persistent_provider_rejects_builtin_skills_as_workspace(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "home"
+    user_home.mkdir()
+    provider = DockerSandboxProvider(
+        root=user_home / "projects" / "portal",
+        image="blade-sandbox:default",
+        session_id="session-project",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        user_id="user-1",
+        user_home_host_path=user_home,
+    )
+
+    with pytest.raises(ValueError, match="全局内置技能目录"):
+        provider.rebind_workspace(
+            user_home / ".agents" / "skills" / "broken",
+            "/root/.agents/skills/broken",
+        )
+
+    with pytest.raises(ValueError, match="全局内置技能目录"):
+        DockerSandboxProvider(
+            root=user_home / ".agents" / "skills" / "broken",
+            image="blade-sandbox:default",
+            session_id="session-bad-project",
+            config=SandboxConfig(image="blade-sandbox:default"),
+            user_id="user-1",
+            user_home_host_path=user_home,
+        )
 
 
 def test_current_container_id_extracts_hex_from_systemd_scope(
