@@ -129,16 +129,17 @@ export function getExecutionDurationMs({
 }
 
 // 与 apps/web 的同名函数保持一致。
-function findLastToolStatusIndex(
-  messages: ChatMessage[],
-  status: "error" | "cancelled",
-) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if ((messages[index].tool_calls ?? []).some((toolCall) => toolCall.status === status)) {
-      return index
+function findLastExceptionalTool(messages: ChatMessage[]) {
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const toolCalls = messages[messageIndex].tool_calls ?? []
+    for (let toolIndex = toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
+      const status = toolCalls[toolIndex].status
+      if (status === "error" || status === "cancelled") {
+        return { messageIndex, status }
+      }
     }
   }
-  return -1
+  return null
 }
 
 // 与 apps/web 的同名函数保持一致：只把当前未回答的问题标成等待输入。
@@ -179,17 +180,15 @@ function executionSummaryLabel({
   const completedLabel = durationMs > 0
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
-  const lastErrorIndex = findLastToolStatusIndex(messages, "error")
-  if (lastErrorIndex >= 0) {
-    return messages.slice(lastErrorIndex + 1).some((message) => Boolean(getMessageText(message)))
-      ? `${completedLabel} · 部分步骤失败`
-      : "执行失败"
-  }
-  const lastCancelledIndex = findLastToolStatusIndex(messages, "cancelled")
-  if (lastCancelledIndex >= 0) {
-    return messages.slice(lastCancelledIndex + 1).some((message) => Boolean(getMessageText(message)))
-      ? `${completedLabel} · 部分步骤未完成`
-      : "执行已中断"
+  const lastExceptionalTool = findLastExceptionalTool(messages)
+  if (lastExceptionalTool) {
+    const recovered = messages
+      .slice(lastExceptionalTool.messageIndex + 1)
+      .some((message) => Boolean(getMessageText(message)))
+    if (lastExceptionalTool.status === "error") {
+      return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
+    }
+    return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
   }
   return completedLabel
 }

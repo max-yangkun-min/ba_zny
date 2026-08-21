@@ -23,6 +23,7 @@ interface Props {
   sessionId: string
   reasoning?: string
   hideAskUserQuestions?: boolean
+  hideInlineResources?: boolean
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -76,6 +77,7 @@ export function AgentLoopBlock({
   sessionId,
   reasoning,
   hideAskUserQuestions = false,
+  hideInlineResources = false,
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
@@ -323,7 +325,7 @@ export function AgentLoopBlock({
                   <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
                 )}
               </div>
-              {inlineToolUiBlocks.length > 0 ? (
+              {!hideInlineResources && inlineToolUiBlocks.length > 0 ? (
                 <div className="flex flex-col gap-2 px-4 pb-3">
                   {inlineToolUiBlocks.map((block) => (
                     <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
@@ -362,6 +364,7 @@ export function AgentLoopBlock({
                       isStreaming={message.status === "streaming"}
                       showReasoning={status !== "running" || index === latestReasoningIndex}
                       hideAskUserQuestions={hideAskUserQuestions}
+                      hideInlineResources={hideInlineResources}
                     />
                   ) : message.role === "user" ? (
                     <ExpandedChildUserMessage
@@ -410,12 +413,14 @@ function ExpandedChildAssistantMessage({
   isStreaming,
   showReasoning,
   hideAskUserQuestions,
+  hideInlineResources,
 }: {
   message: ChatMessage
   sessionId: string
   isStreaming: boolean
   showReasoning: boolean
   hideAskUserQuestions: boolean
+  hideInlineResources: boolean
 }) {
   const text =
     typeof message.content === "string"
@@ -461,6 +466,7 @@ function ExpandedChildAssistantMessage({
                 sessionId={sessionId}
                 reasoning={undefined}
                 hideAskUserQuestions={hideAskUserQuestions}
+                hideInlineResources={hideInlineResources}
               />
             ) : (
               <ToolCallBlock
@@ -475,7 +481,7 @@ function ExpandedChildAssistantMessage({
           )}
         </div>
       )}
-      {message.blocks?.some((block) => block.type === "tool_ui") ? (
+      {!hideInlineResources && message.blocks?.some((block) => block.type === "tool_ui") ? (
         <div className="flex flex-col gap-2">
           {message.blocks.map((block, index) =>
             block.type === "tool_ui" &&

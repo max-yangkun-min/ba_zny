@@ -245,6 +245,54 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.textContent).not.toBe("执行失败")
   })
 
+  it("混合异常按最后出现的取消状态显示中断", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-mixed-status-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-mixed-error-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "正在改用其他方式",
+            entry_id: "sdk-mixed-status-2",
+            status: "completed",
+          },
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "sdk-mixed-status-3",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "sdk-mixed-cancelled-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "cancelled",
+              },
+            ],
+          },
+        ]}
+        sessionId="sdk-mixed-status-session"
+      />,
+    )
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.textContent).toContain("执行已中断")
+    expect(summary.textContent).not.toContain("部分步骤失败")
+  })
+
   it("不同聊天实例不共享匿名轮次的展开状态", () => {
     const anonymousMessages: ChatMessage[] = [
       {
