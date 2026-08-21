@@ -489,8 +489,8 @@ function AssistantTurnBlockBase({
     [assistantTurnMessages],
   )
   const finalMessage = useMemo(
-    () => getLastTextMessage(assistantTurnMessages),
-    [assistantTurnMessages],
+    () => getLastTextMessage(messages),
+    [messages],
   )
   const finalMessageText = useMemo(
     () =>

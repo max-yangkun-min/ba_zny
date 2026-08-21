@@ -561,7 +561,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
-  it("展开子智能体时不渲染内部用户提示或把回答当最终回复", () => {
+  it("子智能体内部用户消息不显示且子结果不冒充最终回复", () => {
     const sessionId = "execution-child-user-session"
     act(() => {
       useChatStore.setState({
@@ -579,7 +579,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
               content: "子智能体分析过程",
               entry_id: "child-user-assistant-1",
               loop_name: "child-user-loop",
-              timestamp: "2026-08-21T10:01:00.000Z",
+              timestamp: "2026-08-21T10:03:00.000Z",
               status: "completed",
             },
             {
@@ -587,7 +587,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
               content: "内部用户回答",
               entry_id: "child-user-answer-1",
               loop_name: "child-user-loop",
-              timestamp: "2026-08-21T10:03:00.000Z",
+              timestamp: "2026-08-21T10:04:00.000Z",
             },
           ],
         },
@@ -636,6 +636,14 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(container.textContent).toContain("根智能体最终回复")
       expect(container.textContent).not.toContain("内部委派提示")
       expect(container.textContent).not.toContain("内部用户回答")
+
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      expect(container.textContent).toContain("根智能体最终回复")
+      expect(container.textContent).not.toContain("子智能体分析过程")
     } finally {
       act(() => root.unmount())
       useChatStore.setState({ messages: {}, agentLoops: {} })
