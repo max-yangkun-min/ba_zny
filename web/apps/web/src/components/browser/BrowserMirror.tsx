@@ -7,6 +7,7 @@
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
 import {
+  BROWSER_DORMANT_RECHECK_INTERVAL_MS,
   BROWSER_POLL_FAIL_LIMIT,
   isBrowserDormantError,
   isBrowserUnavailableError,
@@ -531,6 +532,38 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     setHealthMsg("")
     setReconnectGen((generation) => generation + 1)
   }
+
+  // 休眠期间 /tabs 轮询和 WS 重连两个 effect 都按住不跑（避免对着真死掉的浏览器
+  // 空转），但这样一来前端就没有任何机制感知"后端其实已经自愈了"——智能体只要
+  // 再发起一次工具调用，后端就会重新拉起 browserd 并清掉休眠标记，用户这边却
+  // 只能一直卡在休眠画面，得自己点"重新连接"才能发现浏览器早就好了。这里用一个
+  // 低频后台探测顶上：休眠期间隔一段时间探一次 /health，探到非 410（不管是 200
+  // 还是启动期的 502/503，只要不是"明确仍休眠"）就自动带用户走出休眠状态，
+  // 交给下面几个 effect 的正常重连/轮询逻辑接手。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reconnectBrowser 每次渲染重建，
+  // 加进依赖数组只会让 interval 跟着每次渲染重置；探测触发时读到的是当次渲染最新闭包，
+  // 不存在过期引用的问题。
+  useEffect(() => {
+    if (!browserDormant) return
+    let cancelled = false
+    const probe = async () => {
+      try {
+        await browserApi(sessionId, "GET", "/health")
+        if (!cancelled) reconnectBrowser()
+      } catch (error) {
+        if (cancelled || isBrowserDormantError(error)) return
+        // 非 410 的探测失败（网络抖动、启动期 502/503）不代表已恢复，也不
+        // 代表还在休眠——保持现状，下一轮再探，不误判成"已恢复"。
+      }
+    }
+    const timer = setInterval(() => {
+      void probe()
+    }, BROWSER_DORMANT_RECHECK_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [sessionId, browserDormant])
 
   // 观看目标的最近使用序（MRU，队首=当前，其后=依次上一个操作过的）。关掉当前观看
   // 的标签时据此回退到"上一个操作过的标签"，而不是最新打开的那个：比如开了 5 个 tab、
