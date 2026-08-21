@@ -1,4 +1,11 @@
-import { AlertCircle, ArrowUpRight, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
+import {
+  AlertCircle,
+  ArrowUpRight,
+  BookOpen,
+  Bot,
+  Check,
+  ChevronRight,
+} from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
@@ -59,10 +66,14 @@ const EMPTY_MESSAGES: ChatMessage[] = []
 
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
+// The message list virtualizer may unmount old turns. Keep the user's choice
+// for the lifetime of this page without making it a global preference.
+const turnDisplayModeMemory = new Map<string, TurnDisplayMode>()
+
 // 暂时隐藏轮次底部的文件交付卡片；保留组件，待交互方案优化后恢复。
 const SHOW_FILE_DELIVERY_CARDS = false
 
-// 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消）默认展开为详细模式
+// 决定 turn 折叠状态的默认值：完成后默认收起；有需关注的失败工具调用默认展开。
 export function defaultTurnDisplayMode({
   forceExpanded,
   hasActionableToolCall,
@@ -82,6 +93,73 @@ export function resolveTurnDisplayMode({
   displayMode: TurnDisplayMode
 }): TurnDisplayMode {
   return isStreaming ? "detail" : displayMode
+}
+
+export function formatExecutionDuration(durationMs: number) {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`
+}
+
+export function getExecutionDurationMs({
+  messages,
+  isStreaming,
+  now = Date.now(),
+}: {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  now?: number
+}) {
+  const knownDuration = messages.reduce(
+    (total, message) => {
+      if (typeof message.duration_ms === "number" && message.duration_ms > 0) {
+        return total + message.duration_ms
+      }
+      return (
+        total +
+        (message.tool_calls ?? []).reduce(
+          (toolTotal, toolCall) =>
+            toolTotal +
+            (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0
+              ? toolCall.duration_ms
+              : 0),
+          0,
+        )
+      )
+    },
+    0,
+  )
+  if (!isStreaming) return knownDuration
+
+  const startedAt = messages
+    .map((message) => (message.timestamp ? Date.parse(message.timestamp) : Number.NaN))
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b)[0]
+  if (startedAt === undefined) return knownDuration
+  return Math.max(knownDuration, now - startedAt)
+}
+
+function executionSummaryLabel({
+  messages,
+  isStreaming,
+  durationMs,
+}: {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  durationMs: number
+}) {
+  if (isStreaming) {
+    return durationMs > 0
+      ? `执行中 · 已用时 ${formatExecutionDuration(durationMs)}`
+      : "执行中"
+  }
+  if (messages.some((message) => message.status === "paused")) return "等待输入"
+  if (messages.some((message) => message.status === "failed")) return "执行失败"
+  if (messages.some((message) => message.status === "interrupted")) return "执行已中断"
+  return durationMs > 0
+    ? `执行完成 ${formatExecutionDuration(durationMs)}`
+    : "执行完成"
 }
 
 function getMessageText(message: ChatMessage) {
@@ -169,6 +247,7 @@ function formatToolDuration(durationMs: number) {
 }
 
 function AssistantTurnBlockBase({
+  turnKey,
   sessionId,
   messages: rawMessages,
   isStreaming = false,
@@ -200,16 +279,24 @@ function AssistantTurnBlockBase({
       ),
     [detailToolCalls],
   )
+  const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
-    defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
+    () =>
+      turnDisplayModeMemory.get(displayModeMemoryKey) ??
+      defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
   )
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
-    if (wasStreamingRef.current && !isStreaming && !forceExpanded) {
+    if (
+      wasStreamingRef.current &&
+      !isStreaming &&
+      !forceExpanded &&
+      !turnDisplayModeMemory.has(displayModeMemoryKey)
+    ) {
       setDisplayMode(defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }))
     }
     wasStreamingRef.current = isStreaming
-  }, [forceExpanded, hasActionableToolCall, isStreaming])
+  }, [displayModeMemoryKey, forceExpanded, hasActionableToolCall, isStreaming])
 
   const sessionMessages = useChatStore((state) =>
     hasAgentToolCall ? state.messages[sessionId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
@@ -242,6 +329,24 @@ function AssistantTurnBlockBase({
   )
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
+  const hasExecutionProcess =
+    detailToolCalls.length > 0 ||
+    persistentAskUserQuestions.length > 0 ||
+    messages.some((message) => Boolean(message.reasoning)) ||
+    resourceBlocks.length > 0
+  const executionDurationMs = getExecutionDurationMs({
+    messages: turnMessages,
+    isStreaming,
+  })
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    if (!isStreaming) return
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [isStreaming])
+  const liveExecutionDurationMs = isStreaming
+    ? getExecutionDurationMs({ messages: turnMessages, isStreaming, now: clock })
+    : executionDurationMs
 
   const observedMemoryRefs = useMemo(() => collectMemoryRefs(messages), [messages])
   const [cachedMemoryRefs, setCachedMemoryRefs] = useState<MemoryRefInfo[]>([])
@@ -267,19 +372,32 @@ function AssistantTurnBlockBase({
           已中断
         </div>
       )}
-      {!isStreaming && detailToolCalls.length > 0 && (
-        // 详情药丸（原型）：左对齐，展示步骤数；展开后是带左边线的步骤卡。
+      {hasExecutionProcess && (
         <button
           type="button"
-          onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
+          onClick={() => {
+            const nextMode = displayMode === "detail" ? "compact" : "detail"
+            setDisplayMode(nextMode)
+            turnDisplayModeMemory.set(displayModeMemoryKey, nextMode)
+          }}
           aria-expanded={effectiveMode === "detail"}
-          className="inline-flex h-[30px] shrink-0 select-none items-center gap-1.5 self-start rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pl-2.5 pr-3 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+          aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
+          data-testid="assistant-execution-summary"
+          className="flex min-h-12 w-full shrink-0 select-none items-center gap-3 border-b border-[hsl(var(--border)/0.75)] px-1 py-2 text-left text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
         >
-          <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" aria-hidden="true" />
-          <span>详情 · {detailToolCalls.length} 个步骤</span>
-          <ChevronDown
-            size={14}
-            className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-180")}
+          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--foreground))]" aria-hidden="true">
+            <Bot size={17} />
+          </span>
+          <span className="min-w-0 flex-1 font-medium text-[hsl(var(--foreground))]">
+            {executionSummaryLabel({
+              messages: turnMessages,
+              isStreaming,
+              durationMs: liveExecutionDurationMs,
+            })}
+          </span>
+          <ChevronRight
+            size={16}
+            className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-90")}
             aria-hidden="true"
           />
         </button>
@@ -303,6 +421,15 @@ function AssistantTurnBlockBase({
             level={level}
             showToolDetails
             hideAskUserQuestions
+            customization={customization}
+          />
+          <PersistentAskUserQuestions
+            questions={persistentAskUserQuestions}
+            sessionId={sessionId}
+            askAnswers={askAnswers}
+            onAnswer={onAnswer}
+            sessionStatus={sessionStatus}
+            level={level}
             customization={customization}
           />
         </div>
@@ -337,35 +464,6 @@ function AssistantTurnBlockBase({
         </div>
       </div>
       )}
-      {persistentAskUserQuestions.map(({ toolCall, turnBlocks }) =>
-        customization?.components?.ToolCall ? (
-          <customization.components.ToolCall
-            key={toolCall.id}
-            toolCall={toolCall}
-            answerData={askAnswers?.[toolCall.id]}
-            onAnswer={onAnswer}
-            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
-            sessionId={sessionId}
-            sessionStatus={sessionStatus}
-            level={level}
-            turnBlocks={turnBlocks}
-            customization={customization}
-          />
-        ) : (
-          <ToolCallBlock
-            key={toolCall.id}
-            toolCall={toolCall}
-            answerData={askAnswers?.[toolCall.id]}
-            onAnswer={onAnswer}
-            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
-            sessionId={sessionId}
-            sessionStatus={sessionStatus}
-            level={level}
-            turnBlocks={turnBlocks}
-            customization={customization}
-          />
-        ),
-      )}
       {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
         // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
         <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
@@ -395,6 +493,54 @@ function areAssistantTurnBlockPropsEqual(prev: Props, next: Props) {
 }
 
 export const AssistantTurnBlock = memo(AssistantTurnBlockBase, areAssistantTurnBlockPropsEqual)
+
+function PersistentAskUserQuestions({
+  questions,
+  sessionId,
+  askAnswers,
+  onAnswer,
+  sessionStatus,
+  level,
+  customization,
+}: {
+  questions: ReturnType<typeof getPersistentAskUserQuestions>
+  sessionId: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  sessionStatus?: string
+  level: 1 | 2
+  customization?: ChatViewCustomization
+}) {
+  return questions.map(({ toolCall, turnBlocks }) =>
+    customization?.components?.ToolCall ? (
+      <customization.components.ToolCall
+        key={toolCall.id}
+        toolCall={toolCall}
+        answerData={askAnswers?.[toolCall.id]}
+        onAnswer={onAnswer}
+        answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+        sessionId={sessionId}
+        sessionStatus={sessionStatus}
+        level={level}
+        turnBlocks={turnBlocks}
+        customization={customization}
+      />
+    ) : (
+      <ToolCallBlock
+        key={toolCall.id}
+        toolCall={toolCall}
+        answerData={askAnswers?.[toolCall.id]}
+        onAnswer={onAnswer}
+        answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+        sessionId={sessionId}
+        sessionStatus={sessionStatus}
+        level={level}
+        turnBlocks={turnBlocks}
+        customization={customization}
+      />
+    ),
+  )
+}
 
 function AssistantMessages({
   messages,

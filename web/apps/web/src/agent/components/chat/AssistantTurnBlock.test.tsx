@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
-import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import {
+  AssistantTurnBlock,
+  defaultTurnDisplayMode,
+  formatExecutionDuration,
+  getExecutionDurationMs,
+} from "./AssistantTurnBlock"
+
+vi.mock("../markdown/MarkdownContent", () => ({
+  MarkdownContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+}))
 
 vi.hoisted(() => {
   const values = new Map<string, string>()
@@ -140,5 +149,118 @@ describe("AssistantTurnBlock 流式思考", () => {
       act(() => root.unmount())
       useChatStore.setState({ messages: {}, agentLoops: {} })
     }
+  })
+})
+
+describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
+  const completedMessages: ChatMessage[] = [
+    {
+      role: "assistant",
+      content: "最终回复仍然可见",
+      reasoning: "中间思考应该默认藏起来",
+      entry_id: "execution-1",
+      status: "completed",
+      duration_ms: 376_000,
+      tool_calls: [
+        {
+          id: "tool-1",
+          name: "Bash",
+          arguments: "{}",
+          status: "done",
+          duration_ms: 100,
+        },
+      ],
+    },
+  ]
+
+  it("完成后默认折叠执行过程，但最终回复仍可见", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-turn"
+        sessionId="execution-session"
+        messages={completedMessages}
+      />,
+    )
+
+    expect(html).toContain("执行完成 6分16秒")
+    expect(html).toContain("最终回复仍然可见")
+    expect(html).not.toContain("中间思考应该默认藏起来")
+    expect(html).not.toContain("执行命令")
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it("forceExpanded 展开执行过程详情", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-expanded"
+        sessionId="execution-session-expanded"
+        messages={completedMessages}
+        forceExpanded
+      />,
+    )
+
+    expect(html).toContain("已思考")
+    expect(html).toContain("执行命令")
+    expect(html).toContain('aria-expanded="true"')
+  })
+
+  it("点击摘要展开后显示原有执行详情", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-click"
+            sessionId="execution-session-click"
+            messages={completedMessages}
+          />,
+        )
+      })
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      expect(container.textContent).toContain("已思考")
+      expect(container.textContent).toContain("执行命令")
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it("运行中显示进行中和已用时，不冒充执行完成", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-running"
+        sessionId="execution-session-running"
+        messages={[
+          {
+            ...completedMessages[0],
+            entry_id: "execution-running-1",
+            status: "streaming",
+            timestamp: "2026-08-21T07:00:00.000Z",
+          },
+        ]}
+        isStreaming
+      />,
+    )
+
+    expect(html).toContain("执行中")
+    expect(html).not.toContain("执行完成")
+  })
+
+  it("用消息的真实 duration_ms 累加执行耗时", () => {
+    expect(
+      getExecutionDurationMs({
+        messages: completedMessages,
+        isStreaming: false,
+      }),
+    ).toBe(376_000)
+    expect(formatExecutionDuration(376_000)).toBe("6分16秒")
+    expect(defaultTurnDisplayMode({ forceExpanded: false, hasActionableToolCall: false })).toBe(
+      "compact",
+    )
   })
 })
