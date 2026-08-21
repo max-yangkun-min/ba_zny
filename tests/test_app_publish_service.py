@@ -1908,7 +1908,7 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
     assert items[0]["analytics_app_id"] == str(row.app_id)
 
 
-def test_update_deployment_state_enables_public_route_when_service_url_ready(
+def test_update_deployment_state_keeps_ingestion_disabled_but_route_is_live(
     tmp_path: Path,
 ) -> None:
     analytics = AnalyticsStore(tmp_path / "analytics.db")
@@ -1925,8 +1925,9 @@ def test_update_deployment_state_enables_public_route_when_service_url_ready(
     row = analytics.get_by_service_key(service_key, "u1")
     assert updated is True
     assert row is not None
-    assert row.enabled is True
+    assert row.enabled is False
     assert row.service_url == "http://127.0.0.1:26054/"
+    assert analytics.get_app_by_short_id(str(row.short_id)) is not None
 
 
 @pytest.mark.asyncio
