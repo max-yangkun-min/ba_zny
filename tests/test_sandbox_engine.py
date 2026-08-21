@@ -362,3 +362,32 @@ async def test_restart_user_sandbox_honors_pinned_configured_image(
         "lock": persistent_container_lock("user-1"),
     }
     assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"
+
+
+@pytest.mark.asyncio
+async def test_restart_user_sandbox_switches_to_configured_image_repository(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(engine._config, "sandbox_image", "new-registry.example/sandbox:v1.0.0")
+    client = SimpleNamespace(close=Mock())
+    provider = SimpleNamespace(_ensure_container=AsyncMock(), disconnect=AsyncMock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_image",
+        Mock(return_value="old-registry.example/sandbox:v9.0.0"),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=None),
+    )
+    restart = AsyncMock(return_value=RestartResult(success=True, removed_containers=1))
+    monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
+    build_provider = Mock(return_value=provider)
+    monkeypatch.setattr(engine, "_build_user_sandbox_provider", build_provider)
+
+    await engine.restart_user_sandbox("user-1")
+
+    assert restart.await_args.kwargs["recreate"] is True
+    assert build_provider.call_args.kwargs["image"] == "new-registry.example/sandbox:v1.0.0"

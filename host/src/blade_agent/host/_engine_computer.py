@@ -46,6 +46,13 @@ def _image_tag_from_reference(image: str | None) -> str | None:
     return tail.rsplit(":", 1)[-1] if ":" in tail else None
 
 
+def _image_repository_from_reference(image: str | None) -> str | None:
+    if not image:
+        return None
+    tail = image.rsplit("/", 1)[-1]
+    return image.rsplit(":", 1)[0] if ":" in tail else image
+
+
 class EngineComputerMixin:
     async def cleanup_legacy_sandbox_containers(self) -> int:
         return await DockerSandboxProvider.cleanup_legacy_containers()
@@ -109,14 +116,22 @@ class EngineComputerMixin:
                 target_image = current_image or cfg.image
                 configured_version = _parse_version(_image_tag_from_reference(cfg.image))
                 current_version = _parse_version(_image_tag_from_reference(current_image))
+                configured_repository = _image_repository_from_reference(cfg.image)
+                current_repository = _image_repository_from_reference(current_image)
                 if (
                     current_image is not None
-                    and configured_version is not None
-                    and (current_version is None or current_version < configured_version)
+                    and (
+                        current_repository != configured_repository
+                        or (
+                            configured_version is not None
+                            and (current_version is None or current_version < configured_version)
+                        )
+                    )
                 ):
-                    # A pinned configured semver is itself an upgrade target. The
-                    # local-image scanner intentionally only returns tags newer than
-                    # the configured tag, so handle this candidate explicitly.
+                    # A repository change or pinned configured semver is itself an
+                    # upgrade target. The local-image scanner intentionally only
+                    # returns tags newer than the configured tag, so handle this
+                    # candidate explicitly.
                     target_image = cfg.image
                 newest = resolve_newest_local_sandbox_image(client, cfg.image)
                 if newest is not None:

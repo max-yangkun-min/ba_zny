@@ -135,6 +135,7 @@ export function SettingsDialog({
     setRestartingSandbox(true)
     try {
       await userPreferencesApi.restartSandbox()
+      await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
       toast.success("沙盒已重启，用户文件已保留；如升级镜像请重新登录浏览器")
       setRestartSandboxConfirmOpen(false)
     } catch (error) {
