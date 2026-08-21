@@ -69,6 +69,12 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
           result: "已完成竞品收集",
           status: "done",
         },
+        {
+          id: "sdk-multi-edit-1",
+          name: "multi_edit",
+          arguments: JSON.stringify({ description: "批量更新销售报告" }),
+          status: "done",
+        },
       ],
     },
   ]
@@ -86,6 +92,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
     expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
+    expect(screen.getByText("文件处理：批量更新销售报告")).toBeTruthy()
     const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
     expect(screen.queryByText("已完成竞品收集")).toBeNull()
     fireEvent.click(agentResult)

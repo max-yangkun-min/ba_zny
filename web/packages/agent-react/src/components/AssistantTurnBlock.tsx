@@ -218,6 +218,7 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
       return "内容读取"
     case "Write":
     case "Edit":
+    case "MultiEdit":
       return "文件处理"
     case "Grep":
     case "Glob":
@@ -285,7 +286,7 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
           ? <Globe2 className={iconClass} aria-hidden="true" />
           : normalizedName === "Bash" || normalizedName === "BgBash"
             ? <Terminal className={iconClass} aria-hidden="true" />
-            : normalizedName === "Write" || normalizedName === "Edit"
+            : normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit"
               ? <FilePenLine className={iconClass} aria-hidden="true" />
               : normalizedName === "Read" || normalizedName === "ReadSkill"
                 ? <BookOpen className={iconClass} aria-hidden="true" />
