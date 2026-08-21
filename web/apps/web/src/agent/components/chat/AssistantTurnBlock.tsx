@@ -34,7 +34,7 @@ import { MessageActions } from "./MessageActions"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
-import { ToolCallBlock } from "./ToolCallBlock"
+import { ToolCallBlock, ToolPreviewAction } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
 import { collectMemoryRefs } from "./memory-refs"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
@@ -245,6 +245,33 @@ function getInlineResourceBlocks(messages: ChatMessage[]) {
           ]
         : [],
     ),
+  )
+}
+
+function getPreviewToolCalls(messages: ChatMessage[]) {
+  return messages.flatMap((message) =>
+    (message.blocks ?? []).flatMap((block, index) => {
+      if (
+        block.type !== "tool_ui" ||
+        !block.tool_call_id ||
+        !isUiMeta(block.content) ||
+        block.content.target !== "preview"
+      ) {
+        return []
+      }
+      const toolCall = (message.tool_calls ?? []).find(
+        (candidate) => candidate.id === block.tool_call_id,
+      )
+      return toolCall
+        ? [
+            {
+              key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`,
+              toolCall,
+              turnBlocks: message.blocks,
+            },
+          ]
+        : []
+    }),
   )
 }
 
@@ -488,6 +515,10 @@ function AssistantTurnBlockBase({
     () => getInlineResourceBlocks(assistantTurnMessages),
     [assistantTurnMessages],
   )
+  const previewToolCalls = useMemo(
+    () => getPreviewToolCalls(assistantTurnMessages),
+    [assistantTurnMessages],
+  )
   const finalMessage = useMemo(
     () => getLastTextMessage(messages),
     [messages],
@@ -608,6 +639,19 @@ function AssistantTurnBlockBase({
         <div className="ml-10 flex flex-col gap-3">
           {resourceBlocks.map((block) => (
             <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+          ))}
+        </div>
+      ) : null}
+      {previewToolCalls.length > 0 ? (
+        <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
+          {previewToolCalls.map(({ key, toolCall, turnBlocks }) => (
+            <ToolPreviewAction
+              key={key}
+              toolCall={toolCall}
+              sessionId={sessionId}
+              turnBlocks={turnBlocks}
+              className="text-xs leading-[22px]"
+            />
           ))}
         </div>
       ) : null}

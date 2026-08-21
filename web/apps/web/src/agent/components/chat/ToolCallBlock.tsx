@@ -80,6 +80,75 @@ interface Props {
   customization?: ChatViewCustomization
 }
 
+export function ToolPreviewAction({
+  toolCall,
+  sessionId: providedSessionId,
+  turnBlocks,
+  className,
+}: {
+  toolCall: ToolCallInfo
+  sessionId?: string
+  turnBlocks?: ContentBlock[]
+  className?: string
+}) {
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const sessions = useSessionStore((s) => s.sessions)
+  const pushArtifact = useUiStore((s) => s.pushArtifact)
+  const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
+  const uiMeta = useMemo(() => {
+    const block = turnBlocks?.find(
+      (item) => item.type === "tool_ui" && item.tool_call_id === toolCall.id && isUiMeta(item.content),
+    )
+    return block && isUiMeta(block.content) ? block.content : null
+  }, [toolCall.id, turnBlocks])
+  const isAppDev = sessions.some(
+    (session) => session.id === resolvedSessionId && session.solution_id === "app-dev",
+  )
+  const displayName = getToolDisplayLabel(toolCall)
+
+  if (!uiMeta || uiMeta.target !== "preview" || !resolvedSessionId || isInternalStatusPreview(uiMeta)) {
+    return null
+  }
+
+  const label = uiMeta.title ?? displayName
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (isAppDevApplicationPreview(uiMeta, isAppDev)) {
+          useUiStore.getState().setActiveRightTab("vibe-preview")
+          return
+        }
+        const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
+        const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
+        if (isEliteDesignPreview(uiMeta)) {
+          const uiStore = useUiStore.getState()
+          uiStore.setEliteDesignPreviewUri(resolvedSessionId, content)
+          uiStore.setActiveEliteDesignPreviewUri(resolvedSessionId, content)
+          uiStore.clearRightPanelTabUnread("elite-design")
+          uiStore.setActiveRightTab("elite-design")
+          return
+        }
+        pushArtifact({
+          type,
+          content,
+          title: label,
+          key: buildToolPreviewKey(content, type, toolCall.id),
+          bridgeSessionId: resolvedSessionId,
+        })
+      }}
+      className={cn(
+        "inline-flex shrink-0 cursor-pointer items-center gap-1 text-[hsl(var(--swf-link-text))] hover:underline",
+        className,
+      )}
+      title={`打开 ${label}`}
+    >
+      <PanelRightOpen size={12} />
+      <span>{label}</span>
+    </button>
+  )
+}
+
 /**
  * 只认工具状态。改这里必须同步 packages/agent-react/src/components/ToolCallBlock.tsx
  * 的同名函数，否则同一份会话在内置页面能点、在 SDK 里点不动。
@@ -128,7 +197,6 @@ export function ToolCallBlock({
   const [expanded, setExpanded] = useState(shouldAutoExpandWhileStreaming)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const sessions = useSessionStore((s) => s.sessions)
-  const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
   const storedAnswerData = useChatStore((s) =>
     resolvedSessionId ? s.askAnswers[resolvedSessionId]?.[toolCall.id] : undefined,
@@ -145,21 +213,12 @@ export function ToolCallBlock({
   const resolvedSessionStatus =
     sessionStatus ??
     sessions.find((session) => session.id === resolvedSessionId)?.status
-  const resolvedIsAppDev =
-    sessions.find((session) => session.id === resolvedSessionId)?.solution_id === "app-dev"
   const resolvedAnswerData = answerData ?? storedAnswerData
   const resolvedAnswered =
     toolCall.status === "awaiting_answer"
       ? false
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
-  const uiMeta = useMemo(() => {
-    const block = turnBlocks?.find(
-      (item) => item.type === "tool_ui" && item.tool_call_id === toolCall.id && isUiMeta(item.content),
-    )
-    return block && isUiMeta(block.content) ? block.content : null
-  }, [toolCall.id, turnBlocks])
-
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion") {
     const askData =
@@ -285,39 +344,11 @@ export function ToolCallBlock({
             {formatToolDuration(toolCall.duration_ms)}
           </span>
         )}
-        {uiMeta?.target === "preview" && resolvedSessionId && !isInternalStatusPreview(uiMeta) ? (
-          <button
-            type="button"
-            onClick={() => {
-              if (isAppDevApplicationPreview(uiMeta, resolvedIsAppDev)) {
-                useUiStore.getState().setActiveRightTab("vibe-preview")
-                return
-              }
-              const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
-              const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
-              if (resolvedSessionId && isEliteDesignPreview(uiMeta)) {
-                const uiStore = useUiStore.getState()
-                uiStore.setEliteDesignPreviewUri(resolvedSessionId, content)
-                uiStore.setActiveEliteDesignPreviewUri(resolvedSessionId, content)
-                uiStore.clearRightPanelTabUnread("elite-design")
-                uiStore.setActiveRightTab("elite-design")
-                return
-              }
-              pushArtifact({
-                type,
-                content,
-                title: uiMeta.title ?? displayName,
-                key: buildToolPreviewKey(content, type, toolCall.id),
-                bridgeSessionId: resolvedSessionId,
-              })
-            }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[hsl(var(--swf-link-text))] hover:underline"
-            title={`打开 ${uiMeta.title ?? displayName}`}
-          >
-            <PanelRightOpen size={12} />
-            <span>{uiMeta.title ?? displayName}</span>
-          </button>
-        ) : null}
+        <ToolPreviewAction
+          toolCall={toolCall}
+          sessionId={resolvedSessionId}
+          turnBlocks={turnBlocks}
+        />
       </div>
       {expanded && (
         <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">

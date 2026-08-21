@@ -486,6 +486,46 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="false"')
   })
 
+  it("默认折叠时仍保留历史 preview 的打开入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-preview-resource"
+        sessionId="execution-session-preview-resource"
+        messages={[
+          {
+            role: "assistant",
+            content: "报告已生成",
+            entry_id: "execution-preview-resource-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "preview-resource-1",
+                name: "Write",
+                arguments: JSON.stringify({ description: "生成销售报告" }),
+                status: "done",
+              },
+            ],
+            blocks: [
+              {
+                type: "tool_ui",
+                tool_call_id: "preview-resource-1",
+                content: {
+                  target: "preview",
+                  height: 720,
+                  title: "销售报告",
+                  resourceHTML: "<p>报告内容</p>",
+                },
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="打开 销售报告"')
+  })
+
   it("展开子智能体时内联结果仍只渲染一次", () => {
     const sessionId = "execution-child-inline-session"
     act(() => {
