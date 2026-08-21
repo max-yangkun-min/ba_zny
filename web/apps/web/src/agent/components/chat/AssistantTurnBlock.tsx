@@ -471,17 +471,27 @@ function AssistantTurnBlockBase({
         : messages,
     [agentLoops, hasAgentToolCall, messages, sessionMessages],
   )
-  const persistentAskUserQuestions = useMemo(
-    () => getPersistentAskUserQuestions(turnMessages),
+  const assistantTurnMessages = useMemo(
+    () => turnMessages.filter((message) => message.role === "assistant"),
     [turnMessages],
+  )
+  const persistentAskUserQuestions = useMemo(
+    () => getPersistentAskUserQuestions(assistantTurnMessages),
+    [assistantTurnMessages],
   )
   // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
   const turnToolCalls = useMemo(
-    () => turnMessages.flatMap((m) => m.tool_calls ?? []),
-    [turnMessages],
+    () => assistantTurnMessages.flatMap((m) => m.tool_calls ?? []),
+    [assistantTurnMessages],
   )
-  const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
-  const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
+  const resourceBlocks = useMemo(
+    () => getInlineResourceBlocks(assistantTurnMessages),
+    [assistantTurnMessages],
+  )
+  const finalMessage = useMemo(
+    () => getLastTextMessage(assistantTurnMessages),
+    [assistantTurnMessages],
+  )
   const finalMessageText = useMemo(
     () =>
       finalMessage ? getTextContent(normalizeMessageContent(finalMessage.content)).trim() : "",
@@ -557,7 +567,7 @@ function AssistantTurnBlockBase({
             >
               <span className="min-w-0 truncate">
                 {executionSummaryLabel({
-                  messages: turnMessages,
+                  messages: assistantTurnMessages,
                   isStreaming,
                   durationMs: liveExecutionDurationMs,
                   sessionStatus,
@@ -580,7 +590,7 @@ function AssistantTurnBlockBase({
       {hasExecutionProcess && effectiveMode === "detail" ? (
         <div className="ml-10 flex flex-col gap-3 pt-1">
           <AssistantMessages
-            messages={turnMessages}
+            messages={assistantTurnMessages}
             isStreaming={isStreaming}
             sessionId={sessionId}
             askAnswers={askAnswers}

@@ -561,6 +561,87 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
+  it("展开子智能体时不渲染内部用户提示或把回答当最终回复", () => {
+    const sessionId = "execution-child-user-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "user",
+              content: "内部委派提示",
+              entry_id: "child-user-prompt-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:00:00.000Z",
+            },
+            {
+              role: "assistant",
+              content: "子智能体分析过程",
+              entry_id: "child-user-assistant-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:01:00.000Z",
+              status: "completed",
+            },
+            {
+              role: "user",
+              content: "内部用户回答",
+              entry_id: "child-user-answer-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:03:00.000Z",
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-user-loop": {
+              toolCallId: "child-user-agent-1",
+              description: "分析任务",
+              status: "done",
+            },
+          },
+        },
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-child-user"
+            sessionId={sessionId}
+            messages={[
+              {
+                role: "assistant",
+                content: "根智能体最终回复",
+                entry_id: "child-user-root-1",
+                timestamp: "2026-08-21T10:02:00.000Z",
+                status: "completed",
+                tool_calls: [
+                  {
+                    id: "child-user-agent-1",
+                    name: "Agent",
+                    arguments: JSON.stringify({ description: "分析任务" }),
+                    status: "done",
+                  },
+                ],
+              },
+            ]}
+            forceExpanded
+          />,
+        )
+      })
+
+      expect(container.textContent).toContain("子智能体分析过程")
+      expect(container.textContent).toContain("根智能体最终回复")
+      expect(container.textContent).not.toContain("内部委派提示")
+      expect(container.textContent).not.toContain("内部用户回答")
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+
   it("点击摘要展开后显示原有执行详情", () => {
     const container = document.createElement("div")
     const root = createRoot(container)
