@@ -1,8 +1,14 @@
 """App Dev template routes backed by Blade Hub.
 
-模板在 BH 侧的 id 是 ``<owner>/<slug>`` 两段，可见性由 BH 按调用者身份判定
-（预置精选 + 自己的 + 所在组织的 + 分享给我的）。所以这里的每次转发都要带上
-当前用户的凭证——不带就是匿名，BH 只会回预置那一批。
+模板在 BH 侧现在是单段 slug（无 org 段，模板都在专用 org 下，内部映射到
+``template--<slug>`` repo，见 blade_hub/software_factory/router.py 的文档字符串）。
+之前这里按 ``<owner>/<slug>`` 两段实现，是提前对齐了一个还在 review、尚未发布的
+BH 分支（feat/software-factory-template-user-space，PR #228）——那个分支落地后
+BH 才会真的按用户体系返回 owner，在那之前这里用两段式路由，任何模板的详情/下载/
+素材请求都会 404（真实复现过）。等 PR #228 发布后再跟进改回两段式。
+
+可见性目前由 BH 按调用者身份判定（预置精选 + 自己的 + 所在组织的 + 分享给我的）。
+所以这里的每次转发都要带上当前用户的凭证——不带就是匿名，BH 只会回预置那一批。
 """
 
 from __future__ import annotations
@@ -68,19 +74,17 @@ async def list_app_dev_templates(
     return await asyncio.to_thread(list_hub_templates, safe_offset, safe_limit, headers)
 
 
-@router.get("/{owner}/{slug}", response_model=SoftwareFactoryTemplateDetail)
+@router.get("/{slug}", response_model=SoftwareFactoryTemplateDetail)
 async def get_app_dev_template(
-    owner: str,
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     headers = await _hub_headers_for(auth_user)
-    return await asyncio.to_thread(get_hub_template, f"{owner}/{slug}", headers)
+    return await asyncio.to_thread(get_hub_template, slug, headers)
 
 
-@router.get("/{owner}/{slug}/media/{media_path:path}")
+@router.get("/{slug}/media/{media_path:path}")
 async def get_app_dev_template_media(
-    owner: str,
     slug: str,
     media_path: str,
     request: Request,
@@ -107,7 +111,7 @@ async def get_app_dev_template_media(
         )
     content, status_code, media_type, headers = await asyncio.to_thread(
         fetch_hub_template_media,
-        f"{owner}/{slug}",
+        slug,
         media_path,
         request.headers.get("range"),
         auth_headers,
@@ -120,16 +124,13 @@ async def get_app_dev_template_media(
     )
 
 
-@router.get("/{owner}/{slug}/download")
+@router.get("/{slug}/download")
 async def download_app_dev_template(
-    owner: str,
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     headers = await _hub_headers_for(auth_user)
-    zip_content = await asyncio.to_thread(
-        download_hub_template, f"{owner}/{slug}", headers
-    )
+    zip_content = await asyncio.to_thread(download_hub_template, slug, headers)
     safe_slug = slug.replace('"', "").replace("\r", "").replace("\n", "")
     return Response(
         content=zip_content,

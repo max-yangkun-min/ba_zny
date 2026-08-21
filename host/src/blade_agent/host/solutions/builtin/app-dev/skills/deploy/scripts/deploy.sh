@@ -10,6 +10,7 @@ usage() {
   deploy.sh up          [--app-dir <绝对路径>] [--title <展示名>]
                         [--url-name <英文短名>]
                         [--icon-name <图标名> --icon-background <背景色>]
+                        [--wait] [--wait-timeout <秒数，默认 180>]
   deploy.sh status
   deploy.sh verify
   deploy.sh logs        [--tail <行数，默认 200>]
@@ -46,9 +47,15 @@ usage() {
   search-icons [--category <分类>]：从 blade-os 受控图标库里浏览图标，按
   category 返回该分类下全部图标（带 name/category/tags），不传 category 就是
   全量。不做任何语义打分/关键词匹配——从返回的候选里凭自己对图标 tags 的理解
-  挑一个语义最贴切的 name，传给 --icon-name。分类取值见 SKILL.md 第 5 步。
+  挑一个语义最贴切的 name，传给 --icon-name。分类取值见 SKILL.md「图标」一节。
   不再像之前那样把整份图标目录硬编码进 SKILL.md 提示词，改成实时查询，不存在
   "目录过期"这个问题。
+
+  --wait：up 受理成功（HTTP 2xx）之后，脚本自己轮询 status 直到变成 running
+  再返回，不用你自己再手动查好几次 status——容器创建是异步的，up 返回成功
+  只代表"开始处理"，不代表已经 running。等到 --wait-timeout（默认 180 秒）还
+  没变成 running，会把最后一次查到的状态原样打出来，不当成失败处理，异步
+  收尾本来就可能比这个更久，超时不是失败信号，别因为这个 retry/down+up。
 
   --icon-name/--icon-background（up 时可选；change-icon 时必填）：search-icons
   查到的候选图标名 + 一个背景色（纯装饰，随便挑一个协调的即可）。up 时都不传
@@ -89,6 +96,8 @@ icon_name=""
 icon_background=""
 category=""
 url_name=""
+wait_for_running="false"
+wait_timeout="180"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -118,6 +127,23 @@ while [ "$#" -gt 0 ]; do
       ;;
     --category)
       category="${2:-}"
+      shift 2
+      ;;
+    --wait)
+      wait_for_running="true"
+      shift
+      ;;
+    --wait-timeout)
+      wait_timeout="${2:-}"
+      if ! [[ "$wait_timeout" =~ ^[0-9]+$ ]]; then
+        # 不能收非整数：wait_until_running 里 [ "$elapsed" -ge "$wait_timeout" ]
+        # 是 if 条件，传了非整数（比如 "1.5"）这里会报"整数表达式"错误，但因为
+        # 处在 if 条件里 set -e 不会终止脚本，结果是超时判断整个失效、轮询没有
+        # 上限——所以在这里提前拒绝，而不是让它在轮询循环里悄悄失效。
+        echo "--wait-timeout 必须是非负整数（秒），收到：$wait_timeout" >&2
+        usage >&2
+        exit 2
+      fi
       shift 2
       ;;
     -h|--help)
@@ -197,6 +223,56 @@ call_api() {
     exit 1
   fi
   echo "$body"
+}
+
+# `up --wait` 用：把"怎么等 status 变 running"这个循环挪到脚本自己做，不用让
+# LLM 在 prompt 里反复调用 status 自己判断——up 已经成功受理（HTTP 2xx），这里
+# 纯粹是等 Blade OS 后台异步把容器建起来，不是在重新判断部署有没有失败。等到
+# 超时还没到 running 就如实把最后一次查到的响应打出来，不当成失败处理（异步
+# 收尾本来就可能比 wait_timeout 长，超时不代表部署失败，见 SKILL.md「回执用户」
+# 一节——不要因为这个 retry/down+up）。
+# GET /{session_id}（status 轮询用的那个端点）不返回 archive_path——这个字段只在
+# POST 创建部署那次的响应里有（服务端没有持久化它，见 app_publish.py 的
+# BladeOsDeployResult / get_blade_os_deploy），--wait 最终打印的是轮询里最后一次
+# GET 的结果，直接用会丢掉这个字段，跟 SKILL.md「回执用户」承诺的返回内容对不上。
+# 这里把触发部署那次响应里的 archive_path 补回最终要打印的 JSON。
+merge_archive_path() {
+  local status_json="$1"
+  UP_RESPONSE="$up_response" STATUS_JSON="$status_json" python3 -c "
+import json, os
+up = json.loads(os.environ['UP_RESPONSE'])
+status = json.loads(os.environ['STATUS_JSON'])
+archive_path = up.get('archive_path')
+if archive_path is not None and 'archive_path' not in status:
+    status['archive_path'] = archive_path
+print(json.dumps(status))
+"
+}
+
+wait_until_running() {
+  local elapsed interval status_json cur_status
+  elapsed=0
+  interval=3
+  while true; do
+    status_json="$(call_api GET "$base/$BLADE_SESSION_ID")"
+    cur_status="$(echo "$status_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('status') or '')" 2>/dev/null)"
+    if [ "$cur_status" = "running" ]; then
+      merge_archive_path "$status_json"
+      return 0
+    fi
+    if [ "$cur_status" = "error" ]; then
+      echo "部署到 error（终态，不是还在异步收尾）——不要继续等，用 deploy.sh logs 看真实报错原因" >&2
+      merge_archive_path "$status_json"
+      return 1
+    fi
+    if [ "$elapsed" -ge "$wait_timeout" ]; then
+      echo "等待 ${wait_timeout}s 后仍不是 running（当前: ${cur_status:-未知}），不代表部署失败，异步收尾可能还没走完——把下面这份最新状态原样回执给用户，不要自己 retry/down+up" >&2
+      merge_archive_path "$status_json"
+      return 0
+    fi
+    sleep "$interval"
+    elapsed=$((elapsed + interval))
+  done
 }
 
 case "$action" in
@@ -286,7 +362,12 @@ case "$action" in
       fi
     done < <(find "$target_dir" -name binding.gyp -path '*/node_modules/*' -print0 2>/dev/null)
 
-    call_api POST "$base" -H "Content-Type: application/json" -d "$(json_body)"
+    up_response="$(call_api POST "$base" -H "Content-Type: application/json" -d "$(json_body)")"
+    if [ "$wait_for_running" = "true" ]; then
+      wait_until_running
+    else
+      echo "$up_response"
+    fi
     ;;
   status)
     call_api GET "$base/$BLADE_SESSION_ID"

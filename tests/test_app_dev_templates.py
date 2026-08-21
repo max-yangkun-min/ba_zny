@@ -49,8 +49,7 @@ def test_list_hub_templates_normalizes_blade_hub_templates_field(
         lambda path, params, headers=None: {
             "templates": [
                 {
-                    "id": "featured/demo",
-                    "owner": "featured",
+                    "id": "app-dev.demo",
                     "slug": "demo",
                     "title": "演示模板",
                     "summary": "快速开始",
@@ -78,8 +77,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         templates,
         "_hub_get_json",
         lambda path, params=None, headers=None: {
-            "id": "featured/coa",
-            "owner": "featured",
+            "id": "app-dev.coa",
             "slug": "coa",
             "title": "COA 翼级简报系统",
             "category": {"id": "agent", "label": "含智能体"},
@@ -89,7 +87,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         },
     )
 
-    detail = templates.get_hub_template("featured/coa")
+    detail = templates.get_hub_template("coa")
 
     assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
     assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
@@ -127,7 +125,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
     assert observed == [(0, 100)]
 
     download_response = client.get(
-        "/api/app-dev/templates/featured/demo/download",
+        "/api/app-dev/templates/demo/download",
         headers=_auth(),
     )
     assert download_response.status_code == 200
@@ -160,7 +158,7 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: client)
 
     with pytest.raises(HTTPException) as exc_info:
-        templates.download_hub_template("featured/demo")
+        templates.download_hub_template("demo")
 
     assert exc_info.value.status_code == 413
     assert stream.read_count == 2

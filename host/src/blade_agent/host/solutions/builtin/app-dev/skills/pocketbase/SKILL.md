@@ -116,7 +116,14 @@ metadata:
      `200 + 空集`，create 不命中通常为 400，view/update/delete 不命中通常为 404。
    - schema、rule 或角色变化后重跑；`blade db audit` 和完整权限矩阵都通过，才可交付或发布。
 
-5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。按 `deploy` skill 的标准流程生成 `deploy/Dockerfile`、`deploy/docker-compose.yaml`、`deploy/meta.yaml`（`FROM` 沙盒镜像，`pick-port` 要端口，`deploy.sh up` 触发部署——具体步骤见 deploy skill，这里只写 PocketBase 特有的部分）。
+5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。项目如果是从软件工厂
+   起步骨架起步的，`deploy/` 下的 `Dockerfile`/`docker-compose.yaml`/`meta.yaml`/`entrypoint.sh`
+   已经按下面这套 PocketBase 单容器规范预置好了（含超管账号随机密码认领，见下面「默认单容器」），
+   不用重新生成——只需要把 `Dockerfile` 里的 `__SANDBOX_IMAGE__` 换成 `deploy.sh sandbox-image`
+   的返回值，`docker-compose.yaml`/`meta.yaml` 里的 `__HOST_PORT__` 换成 `deploy.sh pick-port`
+   的返回值，`meta.yaml` 里的 `__SERVICE_HOST__` 换成真实可访问地址，再 `deploy.sh up`。目录里
+   没有这几个文件（从零起步、或用户指定了其他技术栈）时，才按 `deploy` skill 的标准流程从头
+   生成——具体步骤见 deploy skill，这里只写 PocketBase 特有的部分。
 
    ### ⚠️ 默认单容器，不要为了拦截管理端另起反代容器（务必遵守）
 
@@ -127,7 +134,16 @@ metadata:
 
    **不要为了"用反向代理挡住 `/_/`、`_superusers` 等管理面"而引入 nginx/独立反代容器或多容器 compose——这条路在当前平台走不通，不要重新纠结**：沙盒镜像不带 nginx，Dockerfile 里临时装 nginx 需要联网，离线沙盒里基本装不上；就算装上，也没有平台侧现成的多进程 supervisor 模板去可靠编排"反代+PocketBase"两个进程。反复来回在"单容器直接暴露管理面"和"多容器上反代"之间摇摆本身就是浪费——按下面的方式接受单容器、把风险收敛在密码强度上即可。
 
-   代价是管理端和业务 API 同端口对外，没有反代帮你挡：**用一个随机生成的高强度 superuser 密码顶上**（部署入口脚本里生成，绝不写进前端代码、绝不发给最终用户、绝不烘焙成固定值/弱密码）。这是当前平台条件下唯一验证可行、也是默认可接受的权衡；如果应用的业务数据本身高度敏感（比如真实医疗、财务数据），管理端跟着业务 API 一起暴露是否可接受，要跟用户明确后再定，不要自己默默拍板。
+   代价是管理端和业务 API 同端口对外，没有反代帮你挡：**用一个随机生成的高强度 superuser 密码顶上**
+   （部署入口脚本里生成，绝不写进前端代码、绝不发给最终用户、绝不烘焙成固定值/弱密码——不这么做的话
+   谁先访问 `/_/` 谁就能通过 PocketBase 首次启动的设置向导拿到管理员权限，是真实复现过的风险，
+   不是理论上的）。**这不是一句可以口头记住、每次现场重新写的提醒，是必须落地成 `deploy/entrypoint.sh`
+   的具体代码**——从起步骨架起步的项目这个文件已经写好（见上面「发布」），照抄它的写法（先
+   `pocketbase superuser upsert admin@example.com "$(随机生成的密码)" --dir=/app/pb_data` 认领账号，
+   再 `exec pocketbase serve ...`）；不是从这份骨架起步、需要自己新写 `Dockerfile` 的项目，也要
+   照这个模式补一份 `entrypoint.sh`，不要让 `CMD` 直接裸跑 `pocketbase serve`。这是当前平台条件下
+   唯一验证可行、也是默认可接受的权衡；如果应用的业务数据本身高度敏感（比如真实医疗、财务数据），
+   管理端跟着业务 API 一起暴露是否可接受，要跟用户明确后再定，不要自己默默拍板。
 
    `deploy/docker-compose.yaml` 用 `volumes` 声明 `pb_data` 为持久卷；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`deploy.sh up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
    > **发布前必查:前端别把 `pb_public` 留空。** 开发期前端跑在 Vite dev server,发布必须 `vite build` 到 `pb_public`,否则线上没有前端。

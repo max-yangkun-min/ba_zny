@@ -1,5 +1,5 @@
 """GET /api/deploy-to-os/search-icons —— 部署时从 blade-os 受控图标库浏览图标,
-取代把整份图标名单硬编码进 deploy skill 提示词的做法(见 SKILL.md 第 5 步)。
+取代把整份图标名单硬编码进 deploy skill 提示词的做法(见 SKILL.md「图标」一节)。
 
 跟 allocate-port/sandbox-image 一样,直接调路由函数而不是走完整 FastAPI app +
 TestClient——路由本身只是"参数校验 + 转发到 PublishService.search_icons + 错误
