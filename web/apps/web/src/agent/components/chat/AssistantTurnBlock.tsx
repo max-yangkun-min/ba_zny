@@ -41,11 +41,12 @@ import { MessageActions } from "./MessageActions"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
-import { ToolCallBlock, ToolPreviewAction } from "./ToolCallBlock"
+import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
 import { collectMemoryRefs } from "./memory-refs"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
+  extractToolFilePath,
   formatToolName,
 } from "./display-utils"
 import {
@@ -337,6 +338,10 @@ function AssistantTurnBlockBase({
     () => assistantTurnMessages.flatMap((m) => m.tool_calls ?? []),
     [assistantTurnMessages],
   )
+  const fileToolCalls = useMemo(
+    () => turnToolCalls.filter((toolCall) => Boolean(extractToolFilePath(toolCall))),
+    [turnToolCalls],
+  )
   const resourceBlocks = useMemo(
     () => getInlineResourceBlocks(assistantTurnMessages),
     [assistantTurnMessages],
@@ -477,6 +482,18 @@ function AssistantTurnBlockBase({
               sessionId={sessionId}
               turnBlocks={turnBlocks}
               className="text-xs leading-[22px]"
+            />
+          ))}
+        </div>
+      ) : null}
+      {fileToolCalls.length > 0 ? (
+        <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
+          {fileToolCalls.map((toolCall) => (
+            <ToolFilePreviewAction
+              key={toolCall.id}
+              toolCall={toolCall}
+              sessionId={sessionId}
+              className="max-w-full text-xs leading-[22px] text-[hsl(var(--swf-link-text))]"
             />
           ))}
         </div>

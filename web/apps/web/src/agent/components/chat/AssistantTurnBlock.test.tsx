@@ -501,7 +501,10 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
               {
                 id: "preview-resource-1",
                 name: "Write",
-                arguments: JSON.stringify({ description: "生成销售报告" }),
+                arguments: JSON.stringify({
+                  description: "生成销售报告",
+                  file_path: "/workspace/销售报告.html",
+                }),
                 status: "done",
               },
             ],
@@ -524,6 +527,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
 
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('title="打开 销售报告"')
+    expect(html).toContain('title="预览 /workspace/销售报告.html"')
   })
 
   it("展开子智能体时内联结果仍只渲染一次", () => {

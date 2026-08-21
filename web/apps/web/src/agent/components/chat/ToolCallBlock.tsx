@@ -63,6 +63,24 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
   )
 }
 
+export function ToolFilePreviewAction({
+  toolCall,
+  sessionId,
+  className,
+}: {
+  toolCall: ToolCallInfo
+  sessionId?: string
+  className?: string
+}) {
+  const filePath = extractToolFilePath(toolCall)
+  if (!filePath) return null
+  return (
+    <span className={cn("flex min-w-0", className)}>
+      <FilePathLink filePath={filePath} sessionId={sessionId} />
+    </span>
+  )
+}
+
 function isLivePreviewTool(toolName: string): boolean {
   return toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit"
 }
@@ -282,7 +300,6 @@ export function ToolCallBlock({
     )
   }
 
-  const filePath = extractToolFilePath(toolCall)
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = customization?.renderers?.tool?.[normalizedName] ?? getRenderer(normalizedName)
@@ -333,11 +350,11 @@ export function ToolCallBlock({
             {toolCall.status === "error" ? "（待重试）" : ""}
           </span>
         </button>
-        {filePath && (
-          <span className="flex min-w-0 max-w-[50%] text-[hsl(var(--muted-foreground))]">
-            <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
-          </span>
-        )}
+        <ToolFilePreviewAction
+          toolCall={toolCall}
+          sessionId={resolvedSessionId}
+          className="max-w-[50%] text-[hsl(var(--muted-foreground))]"
+        />
         {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
         {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
           <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
