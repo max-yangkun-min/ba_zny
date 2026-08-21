@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from blade_agent.host.solutions import (
     HubSolutionRef,
@@ -709,6 +709,154 @@ async def test_register_app_dev_preview_uses_current_service_lease(
         "host_port": 21000,
         "preview_path": "/app?view=compact",
     }
+
+
+@pytest.mark.asyncio
+async def test_register_app_dev_preview_accepts_domain_access_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """配了对外域名时,blade ui 传进来的是 acquire 的域名 access_url;端口在子域标签里
+    (URL 自己的 :81 是 nginx 端口),要按标签换算成真正的沙盒端口登记,预览地址也走域名。"""
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
+    session = SimpleNamespace(
+        id="session-1", user_id="user-1", shared=False, solution_id="app-dev"
+    )
+    engine = _FakeEngine(session)
+    captured: dict[str, object] = {}
+
+    class Store(_PortLeaseStoreBase):
+        def register_port_preview(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(host_port=21000, preview_path="/app?view=compact")
+
+    async def listening(_session_id: str):
+        return (PortListener(port=21000, pid=7, command="node vite", cwd="/root/app"),)
+
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes, "_session_host_ports", lambda _session_id: {21000}
+    )
+    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
+    monkeypatch.setattr(sessions_routes, "_sync_port_observations", lambda *_args: None)
+    monkeypatch.setattr(
+        sessions_routes, "_app_dev_port_scope", lambda _session_id: ("project", "7")
+    )
+    monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
+    monkeypatch.setattr(sessions_routes, "get_host_id", lambda: "host-1")
+
+    result = await sessions_routes.register_session_preview(
+        "session-1",
+        sessions_routes.RegisterSessionPreviewRequest(
+            url="http://21000-session-1-test.app.localhost:81/app?view=compact"
+        ),
+        "user-1",
+    )
+
+    # 登记的是标签里的沙盒端口 21000,不是 URL 里的 nginx 端口 81
+    assert captured["host_port"] == 21000
+    assert captured["preview_path"] == "/app?view=compact"
+    # 预览地址回域名形态
+    assert result == {
+        "preview_url": "http://21000-session-1-test.app.localhost:81/app?view=compact"
+    }
+
+
+def test_probe_session_url_accepts_domain_access_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    session = SimpleNamespace(
+        id="session-1", user_id="user-1", shared=False, solution_id="app-dev"
+    )
+    engine = _FakeEngine(session)
+    opened: dict[str, object] = {}
+
+    class Response:
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def fake_urlopen(req, timeout=None):
+        opened["url"] = req.full_url
+        opened["method"] = req.get_method()
+        opened["timeout"] = timeout
+        return Response()
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [(b"origin", b"http://agent.ba.test")],
+        }
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_allowed_preview_ports",
+        lambda _session_id, _session: {21000},
+    )
+    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+
+    result = sessions_routes.probe_session_url(
+        "session-1",
+        "http://21000-session-1-test.app.localhost/app?view=compact",
+        request,
+        "user-1",
+    )
+
+    assert result == {"reachable": True, "requires_proxy": False}
+    assert opened == {
+        "url": "http://127.0.0.1:21000/app?view=compact",
+        "method": "HEAD",
+        "timeout": 3,
+    }
+
+
+def test_probe_session_url_rejects_unassigned_loopback_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = SimpleNamespace(
+        id="session-1", user_id="user-1", shared=False, solution_id="app-dev"
+    )
+    engine = _FakeEngine(session)
+    opened: list[str] = []
+
+    def fake_urlopen(req, timeout=None):
+        opened.append(req.full_url)
+        raise AssertionError("unassigned port must not be probed")
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [(b"origin", b"http://agent.ba.test")],
+        }
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_allowed_preview_ports",
+        lambda _session_id, _session: {21000},
+    )
+    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes.probe_session_url(
+            "session-1",
+            "http://127.0.0.1:8020/api/version",
+            request,
+            "user-1",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert opened == []
 
 
 @pytest.mark.asyncio

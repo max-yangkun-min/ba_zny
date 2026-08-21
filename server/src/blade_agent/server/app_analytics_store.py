@@ -249,7 +249,7 @@ class AnalyticsStore:
         status: str = "",
         expected_updated_at: str | None = None,
     ) -> bool:
-        """Refresh deployment metadata without changing ingestion state.
+        """Refresh deployment metadata and enable public routing once a service URL exists.
 
         When ``expected_updated_at`` is provided, the update is rejected if a
         concurrent deploy/delete changed the lifecycle row after it was read.
@@ -274,6 +274,7 @@ class AnalyticsStore:
                     deployment_id=deployment_id or row.deployment_id,
                     service_url=service_url or row.service_url,
                     status=status[:64] or str(row.status),
+                    enabled=True if service_url else bool(row.enabled),
                     updated_at=now,
                 )
             )
@@ -388,7 +389,15 @@ class AnalyticsStore:
 
     def get_app_by_short_id(self, short_id: str) -> dict[str, Any] | None:
         """按对外域名里的 short_id 找已发布应用(不做归属校验——一期任意登录用户可访问)。
-        只返回仍在线的应用;已停用/删除(enabled=False 或 status=deleted)返回 None。"""
+        只返回仍在线的应用;发布路由只看部署状态,status=running 即可访问。
+        enabled 是统计/展示等上层维度,不决定对外域名是否能反代。"""
+        row = self.get_app_record_by_short_id(short_id)
+        if row is None or row["status"] != "running":
+            return None
+        return row
+
+    def get_app_record_by_short_id(self, short_id: str) -> dict[str, Any] | None:
+        """按 short_id 返回发布登记行,不按运行状态过滤。用于代理入口刷新 stale 状态。"""
         short_id = str(short_id or "").strip().lower()
         if not _SHORT_ID_RE.fullmatch(short_id):
             return None
@@ -398,10 +407,9 @@ class AnalyticsStore:
             )
             if row is None:
                 return None
-            if not bool(row.enabled) or str(row.status) == "deleted":
-                return None
             return {
                 "analytics_app_id": str(row.app_id),
+                "service_key": str(row.service_key) if row.service_key is not None else "",
                 "short_id": short_id,
                 "owner_id": str(row.owner_id),
                 "service_url": str(row.service_url) if row.service_url is not None else "",

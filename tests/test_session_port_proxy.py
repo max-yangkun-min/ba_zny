@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from starlette.responses import StreamingResponse
 from starlette.requests import Request
 
 from blade_agent.server.auth import AuthenticatedUser
@@ -135,63 +137,113 @@ def test_port_from_service_url(service_url: str, expected: int | None) -> None:
     assert session_port_proxy._port_from_service_url(service_url) == expected
 
 
-def _stub_store(app: dict | None) -> SimpleNamespace:
-    return SimpleNamespace(get_app_by_short_id=lambda short_id: app)
+def _stub_publish_service(app: dict | None) -> SimpleNamespace:
+    async def _get(short_id: str) -> dict | None:
+        return app
+
+    return SimpleNamespace(get_published_app_for_proxy=_get)
 
 
-def test_resolve_published_port_routes_by_trailing_short_id(
+@pytest.mark.asyncio
+async def test_resolve_published_port_routes_by_trailing_short_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, str] = {}
 
-    def _get(short_id: str) -> dict:
+    async def _get(short_id: str) -> dict:
         captured["short_id"] = short_id
         return {"service_url": "http://127.0.0.1:25010/", "status": "running"}
 
     monkeypatch.setattr(
         session_port_proxy,
-        "get_analytics_store",
-        lambda: SimpleNamespace(get_app_by_short_id=_get),
+        "get_publish_service",
+        lambda: SimpleNamespace(get_published_app_for_proxy=_get),
     )
 
     # product_name 带连字符/中文转写都不影响,只取最后一段 short_id
-    assert session_port_proxy._resolve_published_port("my-cool-app-k3m9x2ab") == 25010
+    assert await session_port_proxy._resolve_published_port("my-cool-app-k3m9x2ab") == 25010
     assert captured["short_id"] == "k3m9x2ab"
 
 
-def test_resolve_published_port_handles_label_without_product_name(
+@pytest.mark.asyncio
+async def test_resolve_published_port_handles_label_without_product_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         session_port_proxy,
-        "get_analytics_store",
-        lambda: _stub_store({"service_url": "http://127.0.0.1:25010/"}),
+        "get_publish_service",
+        lambda: _stub_publish_service({"service_url": "http://127.0.0.1:25010/"}),
     )
-    assert session_port_proxy._resolve_published_port("k3m9x2ab") == 25010
+    assert await session_port_proxy._resolve_published_port("k3m9x2ab") == 25010
 
 
-def test_resolve_published_port_missing_app_is_404(
+@pytest.mark.asyncio
+async def test_resolve_published_port_missing_app_is_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        session_port_proxy, "get_analytics_store", lambda: _stub_store(None)
+        session_port_proxy, "get_publish_service", lambda: _stub_publish_service(None)
     )
     with pytest.raises(HTTPException) as exc_info:
-        session_port_proxy._resolve_published_port("gone-abcd1234")
+        await session_port_proxy._resolve_published_port("gone-abcd1234")
     assert exc_info.value.status_code == 404
 
 
-def test_resolve_published_port_unparsable_url_is_502(
+@pytest.mark.asyncio
+async def test_resolve_published_port_unparsable_url_is_502(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         session_port_proxy,
-        "get_analytics_store",
-        lambda: _stub_store({"service_url": "http://127.0.0.1/"}),
+        "get_publish_service",
+        lambda: _stub_publish_service({"service_url": "http://127.0.0.1/"}),
     )
     with pytest.raises(HTTPException) as exc_info:
-        session_port_proxy._resolve_published_port("app-abcd1234")
+        await session_port_proxy._resolve_published_port("app-abcd1234")
     assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_published_app_proxy_preserves_public_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def _proxy_gate(request: Request, next_url: str):
+        captured["next_url"] = next_url
+        return _auth(), None
+
+    async def _resolve_published_port(label: str) -> int:
+        captured["label"] = label
+        return 25010
+
+    async def _forward_http(
+        request: Request,
+        port: int,
+        path: str,
+        *,
+        preserve_public_host: bool = False,
+    ) -> StreamingResponse:
+        captured["port"] = port
+        captured["path"] = path
+        captured["preserve_public_host"] = preserve_public_host
+        return StreamingResponse(iter([b"ok"]))
+
+    monkeypatch.setattr(session_port_proxy, "_proxy_gate", _proxy_gate)
+    monkeypatch.setattr(session_port_proxy, "_resolve_published_port", _resolve_published_port)
+    monkeypatch.setattr(session_port_proxy, "_forward_http", _forward_http)
+
+    request = _make_request(host="smart-terminal-l23g59ev.app.localhost")
+
+    response = await session_port_proxy._proxy_published_app(
+        request, "smart-terminal-l23g59ev", "dashboard"
+    )
+
+    assert response.status_code == 200
+    assert captured["label"] == "smart-terminal-l23g59ev"
+    assert captured["port"] == 25010
+    assert captured["path"] == "dashboard"
+    assert captured["preserve_public_host"] is True
 
 
 # --- 登录握手 / 未登录提示页 / 上游凭据剥除 ---------------------------------
@@ -229,6 +281,45 @@ def test_request_headers_drops_cookie_header_when_only_blade_cookie(
     assert not any(k.lower() == "cookie" for k in fwd)
 
 
+def test_request_headers_preserves_public_host_only_when_requested() -> None:
+    request = _make_request(host="smart-terminal-l23g59ev.app.localhost")
+
+    default = session_port_proxy._request_headers(request)
+    preserved = session_port_proxy._request_headers(request, preserve_public_host=True)
+
+    assert "host" not in {key.lower(): value for key, value in default.items()}
+    assert preserved["host"] == "smart-terminal-l23g59ev.app.localhost"
+    assert preserved["x-forwarded-host"] == "smart-terminal-l23g59ev.app.localhost"
+
+
+def test_response_headers_strip_platform_set_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_port_proxy, "_auth_cookie_name", lambda: "blade_session")
+    upstream_headers = httpx.Headers(
+        [
+            ("content-type", "text/plain"),
+            ("set-cookie", "theme=dark; Path=/"),
+            ("set-cookie", "blade_session=bad; Path=/"),
+            ("set-cookie", "cart=42; Path=/"),
+        ]
+    )
+
+    response = StreamingResponse(
+        iter([b"ok"]),
+        headers=session_port_proxy._response_headers_for_app_proxy(upstream_headers),
+    )
+    session_port_proxy._append_app_set_cookie_headers(response, upstream_headers)
+
+    set_cookies = [
+        value.decode("latin-1")
+        for key, value in response.raw_headers
+        if key.lower() == b"set-cookie"
+    ]
+    assert set_cookies == ["theme=dark; Path=/", "cart=42; Path=/"]
+    assert response.headers["content-type"] == "text/plain"
+
+
 def test_external_url_rebuilds_subdomain_address_from_host_and_path() -> None:
     """nginx 把外部路径重写成了 /app-proxy/... ,登录回跳地址要用 Host 头 + 原始 app
     路径还原,不能用 request.url.path。token 从回跳地址里剥掉。"""
@@ -247,19 +338,84 @@ def test_external_url_rebuilds_subdomain_address_from_host_and_path() -> None:
 
 
 def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
-    """未登录不直接跳转,先给带「登录」按钮的提示页,点了才去 /api/auth/login。"""
-    request = _make_request(headers={"accept": "text/html"})
+    """非 app 域名未登录时,给带「登录」按钮的提示页。"""
+    request = _make_request(host="agent.ba.test", headers={"accept": "text/html"})
     resp = session_port_proxy._login_challenge(
-        request, "http://x.app.localhost:81/dash"
+        request, "http://agent.ba.test/dash"
     )
     assert resp.status_code == 401
     assert resp.media_type == "text/html"
     body = resp.body.decode()
     assert "访问此页面需要登录" in body
     # 按钮指向 SDK 登录端点,next 被 URL 编码
-    assert 'href="/api/auth/login?next=' in body
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "window.location.replace" not in body
     assert "%3A" in body and "%2F" in body
     assert ">登录</a>" in body
+
+
+def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
+    request = _make_request(
+        host="21000-2026-0820-0853-ghto0vmq-test.app.ba.test",
+        headers={"accept": "text/html"},
+    )
+
+    resp = session_port_proxy._login_challenge(
+        request,
+        "http://21000-2026-0820-0853-ghto0vmq-test.app.ba.test/",
+    )
+
+    assert resp.status_code == 401
+    body = resp.body.decode()
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "sessionStorage.setItem(key,'1')" in body
+    assert "window.self!==window.top" in body
+    assert "link.target='_blank'" in body
+    assert "window.location.replace(link.href)" in body
+    assert "frame.src" not in body
+    assert (
+        "http%3A%2F%2F21000-2026-0820-0853-ghto0vmq-test.app.ba.test%2F"
+        in body
+    )
+
+
+def test_login_challenge_preserves_external_port_in_relative_login_next() -> None:
+    request = _make_request(
+        host="my-app-k3m9x2ab.app.localhost:81",
+        headers={"accept": "text/html"},
+    )
+
+    resp = session_port_proxy._login_challenge(
+        request, "http://my-app-k3m9x2ab.app.localhost:81/dash"
+    )
+
+    assert resp.status_code == 401
+    body = resp.body.decode()
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "window.location.replace(link.href)" in body
+    assert "frame.src" not in body
+    assert "http%3A%2F%2Fmy-app-k3m9x2ab.app.localhost%3A81%2Fdash" in body
+
+
+def test_login_challenge_keeps_relative_login_for_non_app_host() -> None:
+    request = _make_request(host="agent.ba.test", headers={"accept": "text/html"})
+
+    resp = session_port_proxy._login_challenge(request, "http://agent.ba.test/")
+
+    body = resp.body.decode()
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "window.location.replace" not in body
+
+
+def test_login_challenge_does_not_redirect_apps_domain() -> None:
+    request = _make_request(host="foo.apps.ba.test", headers={"accept": "text/html"})
+
+    resp = session_port_proxy._login_challenge(request, "http://foo.apps.ba.test/")
+
+    assert resp.status_code == 401
+    body = resp.body.decode()
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "window.location.replace" not in body
 
 
 def test_login_challenge_401_for_non_browser() -> None:
@@ -315,11 +471,33 @@ async def test_proxy_gate_passes_through_when_authed(
 
 
 @pytest.mark.asyncio
+async def test_proxy_gate_does_not_accept_query_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, bool] = {}
+
+    async def _auth(_request, *, allow_query_token=False):
+        captured["allow_query_token"] = allow_query_token
+        return AuthenticatedUser(
+            user_id="u1", username="u1", avatar_url=None, token="jwt.user"
+        )
+
+    monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
+    request = _make_request(query="token=jwt.user")
+
+    auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+
+    assert challenge is None
+    assert auth is not None
+    assert captured["allow_query_token"] is False
+
+
+@pytest.mark.asyncio
 async def test_proxy_gate_browser_unauth_shows_login_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_gate_auth(monkeypatch, ok=False)
-    request = _make_request(headers={"accept": "text/html"})
+    request = _make_request(host="agent.ba.test", headers={"accept": "text/html"})
     auth, challenge = await session_port_proxy._proxy_gate(
         request, "http://x.app.localhost:81/dash"
     )
@@ -328,6 +506,26 @@ async def test_proxy_gate_browser_unauth_shows_login_page(
     body = challenge.body.decode()
     assert "访问此页面需要登录" in body
     assert 'href="/api/auth/login?next=' in body
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_browser_unauth_keeps_app_subdomain_login_relative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_gate_auth(monkeypatch, ok=False)
+    request = _make_request(
+        host="21000-session-test.app.ba.test", headers={"accept": "text/html"}
+    )
+    auth, challenge = await session_port_proxy._proxy_gate(
+        request, "http://21000-session-test.app.ba.test/"
+    )
+    assert auth is None
+    assert challenge is not None and challenge.status_code == 401
+    body = challenge.body.decode()
+    assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "window.location.replace(link.href)" in body
+    assert "frame.src" not in body
+    assert "http%3A%2F%2F21000-session-test.app.ba.test%2F" in body
 
 
 @pytest.mark.asyncio

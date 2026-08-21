@@ -99,11 +99,37 @@ def test_get_app_by_short_id_only_returns_live_apps(tmp_path: Path) -> None:
     # 任意登录用户可访问,不做归属校验
     assert hit["owner_id"] == "owner"
 
+    # enabled 是统计/展示维度,发布域名反代只看部署状态。
+    store.ensure_app(
+        service_key="app/blade-app-demo",
+        owner_id="owner",
+        service_url="http://127.0.0.1:25010/",
+        status="running",
+        enabled=False,
+    )
+    assert store.get_app_by_short_id(short_id) is not None
+
+    # 非 running 不再可达。
+    store.ensure_app(
+        service_key="app/blade-app-demo",
+        owner_id="owner",
+        service_url="http://127.0.0.1:25010/",
+        status="pending",
+        enabled=True,
+    )
+    assert store.get_app_by_short_id(short_id) is None
+
     # 未知 / 非法 short_id 返回 None
     assert store.get_app_by_short_id("zzzzzzzz") is None
     assert store.get_app_by_short_id("BAD") is None
 
     # 下线后不再可达
+    store.ensure_app(
+        service_key="app/blade-app-demo",
+        owner_id="owner",
+        service_url="http://127.0.0.1:25010/",
+        status="running",
+    )
     store.mark_deleted(service_key="app/blade-app-demo", owner_id="owner")
     assert store.get_app_by_short_id(short_id) is None
 

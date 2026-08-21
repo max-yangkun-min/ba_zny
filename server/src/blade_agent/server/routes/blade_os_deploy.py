@@ -46,6 +46,9 @@ class DeployToOSRequest(BaseModel):
     # 的图标选择扩展)——都不传就是不指定,blade-os 那边自动生成兜底图标。
     icon_name: str | None = None
     icon_background: str | None = None
+    # 对外访问域名里的英文短名。只影响 app-{name}-{short_id}.<domain> 的装饰段,
+    # 不影响中文展示名(title)。
+    url_name: str | None = None
 
 
 class ChangeIconRequest(BaseModel):
@@ -94,6 +97,7 @@ async def deploy_to_os(
             username=auth.username,
             icon_name=body.icon_name,
             icon_background=body.icon_background,
+            url_name=body.url_name,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc

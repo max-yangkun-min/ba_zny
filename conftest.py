@@ -15,6 +15,8 @@ def isolate_local_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("BLADE_AGENT_DATABASE_URL", raising=False)
     monkeypatch.delenv("BLADE_DEV_LICENSE_UNLOCK", raising=False)
     monkeypatch.delenv("CHECK_LICENSE", raising=False)
+    # 影响预览地址/外部访问地址的形态,默认按「没配域名」跑,需要域名的用例自己 setenv。
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
 
     from blade_agent.host import db as host_db
 

@@ -15,6 +15,25 @@ def test_app_domain_unset_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_app_domain_normalizes_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "  App.Localhost.  ")
     assert app_domain.app_domain() == "app.localhost"
+    assert app_domain.app_scheme() == "http"
+
+
+def test_app_domain_accepts_https_url_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", " https://App.Example.com/ ")
+    assert app_domain.app_domain() == "app.example.com"
+    assert app_domain.app_scheme() == "https"
+    assert (
+        app_domain.sandbox_port_url(3000, "0312-0747-2vfg")
+        == "https://3000-0312-0747-2vfg-test.app.example.com"
+    )
+    assert (
+        app_domain.published_app_url("My Cool App!", "k3m9x2ab")
+        == "https://my-cool-app-k3m9x2ab.app.example.com"
+    )
+    assert (
+        app_domain.sandbox_port_from_host("3000-0312-0747-2vfg-test.app.example.com")
+        == 3000
+    )
 
 
 def test_sandbox_port_url_uses_test_label(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,13 +53,41 @@ def test_published_app_url_slugs_decorative_name(
         app_domain.published_app_url("My Cool App!", "k3m9x2ab")
         == "http://my-cool-app-k3m9x2ab.app.localhost"
     )
-    # 全中文名 slug 为空 → 回退 app(路由只认 short_id,前缀只是装饰)
+    # 全中文名 slug 为空 → 直接使用 short_id(路由只认 short_id,前缀只是装饰)
     assert (
         app_domain.published_app_url("我的应用", "k3m9x2ab")
-        == "http://app-k3m9x2ab.app.localhost"
+        == "http://k3m9x2ab.app.localhost"
     )
 
 
 def test_published_app_url_requires_short_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     assert app_domain.published_app_url("app", "") is None
+
+
+def test_sandbox_port_from_host_roundtrips(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
+    # sandbox_port_url 的主机名部分反解回端口(URL 里的 :81 是 nginx 端口,不参与)
+    assert (
+        app_domain.sandbox_port_from_host("21000-2026-0818-0350-gm5p58zq-test.app.localhost")
+        == 21000
+    )
+
+
+def test_sandbox_port_from_host_rejects_non_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
+    # 已发布应用形态(没有 -test)不算沙盒端口
+    assert app_domain.sandbox_port_from_host("my-app-k3m9x2ab.app.localhost") is None
+    # 别的域名
+    assert app_domain.sandbox_port_from_host("21000-s-test.other.localhost") is None
+    # 端口段不是数字
+    assert app_domain.sandbox_port_from_host("abc-s-test.app.localhost") is None
+
+
+def test_sandbox_port_from_host_none_without_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    assert app_domain.sandbox_port_from_host("21000-s-test.app.localhost") is None

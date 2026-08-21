@@ -22,8 +22,8 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
-    get_analytics_store,
     get_engine,
+    get_publish_service,
     get_sandbox_port_pool,
     get_session_runtime_index,
 )
@@ -108,7 +108,7 @@ def _port_from_service_url(service_url: str) -> int | None:
     return port
 
 
-def _resolve_published_port(label: str) -> int:
+async def _resolve_published_port(label: str) -> int:
     """把对外域名 ``{product_name}-{short_id}.<域名>`` 的最左标签解析成已发布应用的宿主端口。
 
     只按 short_id 路由——short_id 是最后一个 ``-`` 段(product_name 只是装饰前缀,可含
@@ -118,7 +118,7 @@ def _resolve_published_port(label: str) -> int:
     接入「向应用主人发起访问申请」的审批判断。
     """
     short_id = label.rsplit("-", 1)[-1].strip().lower()
-    app = get_analytics_store().get_app_by_short_id(short_id)
+    app = await get_publish_service().get_published_app_for_proxy(short_id)
     if app is None:
         raise HTTPException(404, "应用不存在或已下线")
     port = _port_from_service_url(app.get("service_url") or "")
@@ -138,6 +138,7 @@ def _resolve_published_port(label: str) -> int:
 # SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
 # 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
 _SDK_LOGIN_PATH = "/api/auth/login"
+_APP_DOMAIN_MARKER = ".app."
 
 
 def _auth_cookie_name() -> str:
@@ -173,13 +174,44 @@ def _external_url(request: Request, path: str) -> str:
     return f"{url}?{query}" if query else url
 
 
+def _is_app_subdomain_request(request: Request) -> bool:
+    host_header = request.headers.get("host", "")
+    try:
+        parsed = urlsplit(f"//{host_header}")
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return _APP_DOMAIN_MARKER in hostname
+
+
 def _login_challenge(request: Request, next_url: str) -> Response:
-    """浏览器未登录:不直接跳转,先给一个「需要登录」提示页 + 一个「登录」按钮,
-    用户点按钮才去 SDK 登录端点(同子域,由 nginx 转到 BA 真路由),登录后回到
-    next_url。非浏览器(XHR/API)不给页面,仍回 401,让调用方自己处理。"""
+    """浏览器未登录:给一个「需要登录」提示页 + 一个「登录」按钮。
+    用户点按钮后去当前 host 自己的 /api/auth/login 完成登录。
+    非浏览器(XHR/API)不给页面,仍回 401,让调用方自己处理。"""
     if not _wants_html(request):
         raise HTTPException(401, "Unauthorized")
-    login_url = f"{_SDK_LOGIN_PATH}?next={quote(next_url, safe='')}"
+    encoded_next = quote(next_url, safe="")
+    login_url = f"{_SDK_LOGIN_PATH}?next={encoded_next}"
+    auto_login_script = ""
+    if _is_app_subdomain_request(request):
+        auto_key = quote(f"blade-app-login-auto:{next_url}", safe="")
+        auto_login_script = (
+            "<script>"
+            "(function(){"
+            f"var key='{auto_key}';"
+            "try{"
+            "if(window.sessionStorage&&sessionStorage.getItem(key)==='1')return;"
+            "if(window.sessionStorage)sessionStorage.setItem(key,'1');"
+            "}catch(e){}"
+            "window.setTimeout(function(){"
+            "var link=document.getElementById('login-link');"
+            "if(!link)return;"
+            "if(window.self!==window.top){link.target='_blank';return;}"
+            "window.location.replace(link.href);"
+            "},200);"
+            "})();"
+            "</script>"
+        )
     html = (
         '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -191,10 +223,10 @@ def _login_challenge(request: Request, next_url: str) -> Response:
         '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要登录</h1>'
         '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">'
         "登录后即可访问该应用。</p>"
-        f'<a href="{login_url}" style="display:inline-block;padding:.6rem 1.6rem;'
+        f'<a id="login-link" href="{login_url}" style="display:inline-block;padding:.6rem 1.6rem;'
         "background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;"
         'font-size:.95rem">登录</a>'
-        "</div></body></html>"
+        f"</div>{auto_login_script}</body></html>"
     )
     return HTMLResponse(html, status_code=401)
 
@@ -227,7 +259,7 @@ async def _proxy_gate(
     """统一鉴权。返回 (auth, None) 放行;(None, response) 表示直接回这个响应
     (未登录浏览器 → 跳登录的 302)。"""
     try:
-        auth = await authenticate_request(request, allow_query_token=True)
+        auth = await authenticate_request(request)
     except HTTPException as exc:
         if exc.status_code == 401:
             return None, _login_challenge(request, next_url)
@@ -235,7 +267,7 @@ async def _proxy_gate(
     return auth, None
 
 
-def _request_headers(request: Request) -> dict[str, str]:
+def _request_headers(request: Request, *, preserve_public_host: bool = False) -> dict[str, str]:
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
         lower = key.lower()
@@ -246,9 +278,40 @@ def _request_headers(request: Request) -> dict[str, str]:
             if not value:
                 continue
         headers[key] = value
+    public_host = request.headers.get("host", "")
+    if preserve_public_host and public_host:
+        headers["host"] = public_host
     headers["x-forwarded-host"] = request.headers.get("host", "")
     headers["x-forwarded-proto"] = request.url.scheme
     return headers
+
+
+def _set_cookie_values(headers: httpx.Headers) -> list[str]:
+    getter = getattr(headers, "get_list", None)
+    if callable(getter):
+        return list(getter("set-cookie"))
+    return [value for key, value in headers.items() if key.lower() == "set-cookie"]
+
+
+def _is_platform_set_cookie(value: str) -> bool:
+    first = value.split(";", 1)[0]
+    name = first.split("=", 1)[0].strip()
+    return name == _auth_cookie_name()
+
+
+def _response_headers_for_app_proxy(headers: httpx.Headers) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in _response_headers(headers).items()
+        if key.lower() != "set-cookie"
+    }
+
+
+def _append_app_set_cookie_headers(response: Response, headers: httpx.Headers) -> None:
+    for value in _set_cookie_values(headers):
+        if _is_platform_set_cookie(value):
+            continue
+        response.raw_headers.append((b"set-cookie", value.encode("latin-1")))
 
 
 def _websocket_headers(websocket: WebSocket) -> dict[str, str]:
@@ -271,14 +334,20 @@ def _websocket_headers(websocket: WebSocket) -> dict[str, str]:
     return headers
 
 
-async def _forward_http(request: Request, port: int, path: str) -> Response:
+async def _forward_http(
+    request: Request,
+    port: int,
+    path: str,
+    *,
+    preserve_public_host: bool = False,
+) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query)
     try:
         req = _client.build_request(
             request.method,
             target,
-            headers=_request_headers(request),
+            headers=_request_headers(request, preserve_public_host=preserve_public_host),
             content=request.stream(),
         )
         resp = await _client.send(req, stream=True)
@@ -296,12 +365,14 @@ async def _forward_http(request: Request, port: int, path: str) -> Response:
             "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
-    return StreamingResponse(
+    response = StreamingResponse(
         resp.aiter_raw(),
         status_code=resp.status_code,
-        headers=_response_headers(resp.headers),
+        headers=_response_headers_for_app_proxy(resp.headers),
         background=BackgroundTask(resp.aclose),
     )
+    _append_app_set_cookie_headers(response, resp.headers)
+    return response
 
 
 async def _proxy_sandbox(
@@ -360,7 +431,7 @@ async def _proxy_websocket(
     path: str,
 ) -> None:
     try:
-        auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
+        auth = await authenticate_request(websocket)  # type: ignore[arg-type]
         _require_owned_sandbox_port(session_id, port, auth)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
@@ -440,7 +511,7 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
     if challenge is not None:
         return challenge
     try:
-        port = _resolve_published_port(label)
+        port = await _resolve_published_port(label)
     except HTTPException as exc:
         if not _wants_html(request):
             raise
@@ -453,7 +524,7 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
             request, exc.status_code, "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
-    return await _forward_http(request, port, path)
+    return await _forward_http(request, port, path, preserve_public_host=True)
 
 
 @router.api_route("/app-proxy/{label}", methods=_PROXY_METHODS)
@@ -489,8 +560,8 @@ async def _proxy_published_app_websocket(
     path: str,
 ) -> None:
     try:
-        await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
-        port = _resolve_published_port(label)
+        await authenticate_request(websocket)  # type: ignore[arg-type]
+        port = await _resolve_published_port(label)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return

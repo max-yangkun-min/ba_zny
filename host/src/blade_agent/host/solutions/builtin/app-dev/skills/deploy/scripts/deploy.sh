@@ -8,6 +8,7 @@ usage() {
   deploy.sh sandbox-image
   deploy.sh search-icons [--category <分类>]
   deploy.sh up          [--app-dir <绝对路径>] [--title <展示名>]
+                        [--url-name <英文短名>]
                         [--icon-name <图标名> --icon-background <背景色>]
   deploy.sh status
   deploy.sh verify
@@ -34,6 +35,9 @@ usage() {
   用户自己给项目起的名字对不上；只有用户明确要求"这次上线用一个不一样的
   展示名字"时才传 --title，用户要求的是重命名项目本身则走 project-management
   的重命名，不要传 --title（下次 up 会自动带出新项目名）。
+  --url-name 只影响对外访问域名里的英文短名：传 terminal 时，域名形如
+  terminal-xxxxxxxx.app.example；不传时直接使用短码，形如
+  xxxxxxxx.app.example。它不影响中文展示名。
   --app-dir 缺省时使用当前工作目录所在的项目根（脚本自己取 $PWD 传给服务端，
   不是服务端自己猜——服务端收不到 app_dir 时退回的是整个会话 workspace 根目录，
   项目不在 workspace 根、而是某个子目录时两者对不上，会报"找不到
@@ -84,6 +88,7 @@ tail_lines="200"
 icon_name=""
 icon_background=""
 category=""
+url_name=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -93,6 +98,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --title)
       title="${2:-}"
+      shift 2
+      ;;
+    --url-name)
+      url_name="${2:-}"
       shift 2
       ;;
     --tail)
@@ -136,6 +145,7 @@ base="${BLADE_API_URL%/}/api/deploy-to-os"
 json_body() {
   BLADE_APP_DIR="$app_dir" BLADE_TITLE="$title" \
     BLADE_ICON_NAME="$icon_name" BLADE_ICON_BACKGROUND="$icon_background" \
+    BLADE_URL_NAME="$url_name" \
     BLADE_SESSION_ID="$BLADE_SESSION_ID" python3 - <<'PY'
 import json
 import os
@@ -147,6 +157,8 @@ if os.environ.get("BLADE_APP_DIR"):
     body["app_dir"] = os.environ["BLADE_APP_DIR"]
 if os.environ.get("BLADE_TITLE"):
     body["title"] = os.environ["BLADE_TITLE"]
+if os.environ.get("BLADE_URL_NAME"):
+    body["url_name"] = os.environ["BLADE_URL_NAME"]
 if os.environ.get("BLADE_ICON_NAME"):
     body["icon_name"] = os.environ["BLADE_ICON_NAME"]
 if os.environ.get("BLADE_ICON_BACKGROUND"):

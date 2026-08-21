@@ -50,7 +50,7 @@ def test_app_localhost_nginx_routes_preview_hosts_to_session_proxy() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
 
     sandbox_server_name = (
-        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.localhost$;"
+        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;"
     )
     assert sandbox_server_name in config
     assert (
@@ -64,7 +64,7 @@ def test_app_localhost_nginx_routes_preview_hosts_to_session_proxy() -> None:
 def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
 
-    published_server_name = r"server_name ~^(?<app_label>.+)\.app\.localhost$;"
+    published_server_name = r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;"
     assert published_server_name in config
     assert (
         "proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;"
@@ -72,9 +72,21 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     )
 
     # 沙盒那条(带 -test 的更具体正则)必须排在通配 published 之前,否则会被抢先命中
-    sandbox_idx = config.index(r"-test\.app\.localhost$")
-    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.localhost$;")
+    sandbox_idx = config.index(r"-test\.app\.ba\.test$")
+    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
     assert sandbox_idx < published_idx
+
+
+def test_app_localhost_nginx_agent_login_redirects_app_next_to_app_host() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+    agent_server_idx = config.index("server_name agent.ba.test;")
+    hub_server_idx = config.index("server_name hub.ba.test;")
+    agent_server = config[agent_server_idx:hub_server_idx]
+
+    assert "location = /api/auth/login {" in agent_server
+    assert r"([^%/]+\.app\.ba\.test)" in agent_server
+    assert r"([^/]+\.app\.ba\.test)" in agent_server
+    assert "return 302 http://$1/api/auth/login?next=$arg_next;" in agent_server
 
 
 def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
