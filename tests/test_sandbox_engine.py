@@ -312,3 +312,32 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     provider.disconnect.assert_awaited_once()
     client.close.assert_called_once()
     assert preserved.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.asyncio
+async def test_restart_user_sandbox_honors_pinned_configured_image(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(engine._config, "sandbox_image", "registry.example/sandbox:v2.0.0")
+    client = SimpleNamespace(close=Mock())
+    provider = SimpleNamespace(_ensure_container=AsyncMock(), disconnect=AsyncMock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_image",
+        Mock(return_value="registry.example/sandbox:v1.0.0"),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=None),
+    )
+    restart = AsyncMock(return_value=RestartResult(success=True, removed_containers=1))
+    monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
+    build_provider = Mock(return_value=provider)
+    monkeypatch.setattr(engine, "_build_user_sandbox_provider", build_provider)
+
+    await engine.restart_user_sandbox("user-1")
+
+    restart.assert_awaited_once_with("user-1", client, recreate=True)
+    assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"

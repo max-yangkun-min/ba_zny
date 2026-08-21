@@ -104,9 +104,19 @@ class EngineComputerMixin:
                     error_msg=f"无法读取持久沙盒镜像: {exc}",
                 )
             target_image = current_image or cfg.image
+            configured_version = _parse_version(_image_tag_from_reference(cfg.image))
+            current_version = _parse_version(_image_tag_from_reference(current_image))
+            if (
+                current_image is not None
+                and configured_version is not None
+                and (current_version is None or current_version < configured_version)
+            ):
+                # A pinned configured semver is itself an upgrade target. The
+                # local-image scanner intentionally only returns tags newer than
+                # the configured tag, so handle this candidate explicitly.
+                target_image = cfg.image
             newest = resolve_newest_local_sandbox_image(client, cfg.image)
             if newest is not None:
-                current_version = _parse_version(_image_tag_from_reference(current_image))
                 if current_version is None or newest[1] > current_version:
                     target_image = newest[0]
             recreate = current_image is None or target_image != current_image
