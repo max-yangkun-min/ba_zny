@@ -73,6 +73,7 @@ describe("AssistantTurnBlock 流式思考", () => {
         sessionId="session-1"
         messages={messages}
         isStreaming
+        forceExpanded
       />,
     )
 
@@ -251,6 +252,42 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).not.toContain("执行完成")
   })
 
+  it("运行中也能真实展开和收起执行过程", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-running-toggle"
+            sessionId="execution-session-running-toggle"
+            messages={[
+              {
+                ...completedMessages[0],
+                entry_id: "execution-running-toggle-1",
+                status: "streaming",
+              },
+            ]}
+            isStreaming
+          />,
+        )
+      })
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      expect(container.textContent).toContain("执行命令")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      expect(container.textContent).not.toContain("执行命令")
+      expect(container.textContent).toContain("最终回复仍然可见")
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it("用消息的真实 duration_ms 累加执行耗时", () => {
     expect(
       getExecutionDurationMs({
@@ -262,5 +299,64 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(defaultTurnDisplayMode({ forceExpanded: false, hasActionableToolCall: false })).toBe(
       "compact",
     )
+  })
+
+  it("根轮次耗时不重复累计子智能体耗时", () => {
+    const sessionId = "execution-agent-duration-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "assistant",
+              content: "子智能体结果",
+              entry_id: "child-duration-1",
+              loop_name: "child-duration-loop",
+              status: "completed",
+              duration_ms: 20_000,
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-duration-loop": {
+              toolCallId: "agent-duration-1",
+              description: "子智能体",
+              status: "done",
+            },
+          },
+        },
+      })
+    })
+    try {
+      const html = renderToStaticMarkup(
+        <AssistantTurnBlock
+          turnKey="execution-agent-duration"
+          sessionId={sessionId}
+          messages={[
+            {
+              role: "assistant",
+              content: "最终回复",
+              entry_id: "root-duration-1",
+              status: "completed",
+              duration_ms: 10_000,
+              tool_calls: [
+                {
+                  id: "agent-duration-1",
+                  name: "Agent",
+                  arguments: JSON.stringify({ description: "子智能体" }),
+                  status: "done",
+                },
+              ],
+            },
+          ]}
+        />,
+      )
+
+      expect(html).toContain("执行完成 10秒")
+      expect(html).not.toContain("执行完成 30秒")
+    } finally {
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
   })
 })

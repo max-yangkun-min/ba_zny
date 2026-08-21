@@ -84,17 +84,18 @@ export function defaultTurnDisplayMode({
   return forceExpanded || hasActionableToolCall ? "detail" : "compact"
 }
 
-// 实际渲染采用的模式：流式中强制详细，否则完全跟随用户的显式选择（不再被 hasActionableToolCall 反向锁死）
+// 与 packages/agent-react 的同名函数保持一致：运行中也允许用户真实收起执行过程。
 export function resolveTurnDisplayMode({
-  isStreaming,
+  isStreaming: _isStreaming,
   displayMode,
 }: {
   isStreaming: boolean
   displayMode: TurnDisplayMode
 }): TurnDisplayMode {
-  return isStreaming ? "detail" : displayMode
+  return displayMode
 }
 
+// 与 packages/agent-react 的同名函数保持一致，避免两套聊天界面显示不同耗时。
 export function formatExecutionDuration(durationMs: number) {
   const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
   const minutes = Math.floor(totalSeconds / 60)
@@ -335,7 +336,9 @@ function AssistantTurnBlockBase({
     messages.some((message) => Boolean(message.reasoning)) ||
     resourceBlocks.length > 0
   const executionDurationMs = getExecutionDurationMs({
-    messages: turnMessages,
+    // 根消息的 duration 已覆盖等待子智能体的墙钟时间，不能再累计 turnMessages
+    // 里收集到的子循环，否则嵌套和并行 Agent 都会重复计时。
+    messages,
     isStreaming,
   })
   const [clock, setClock] = useState(() => Date.now())
@@ -345,7 +348,7 @@ function AssistantTurnBlockBase({
     return () => window.clearInterval(timer)
   }, [isStreaming])
   const liveExecutionDurationMs = isStreaming
-    ? getExecutionDurationMs({ messages: turnMessages, isStreaming, now: clock })
+    ? getExecutionDurationMs({ messages, isStreaming, now: clock })
     : executionDurationMs
 
   const observedMemoryRefs = useMemo(() => collectMemoryRefs(messages), [messages])
@@ -402,8 +405,7 @@ function AssistantTurnBlockBase({
           />
         </button>
       )}
-      {effectiveMode === "detail" ? (
-        // 展开态：左边线把步骤收拢成一组，和正文拉开层次（原型）。
+      {hasExecutionProcess && effectiveMode === "detail" ? (
         <div
           className={cn(
             "flex flex-col gap-3",
@@ -421,6 +423,7 @@ function AssistantTurnBlockBase({
             level={level}
             showToolDetails
             hideAskUserQuestions
+            hideMessageContentFor={finalMessage}
             customization={customization}
           />
           <PersistentAskUserQuestions
@@ -433,37 +436,18 @@ function AssistantTurnBlockBase({
             customization={customization}
           />
         </div>
-      ) : (
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-col gap-4">
-          {resourceBlocks.length > 0 ? (
-            <div className="flex flex-col gap-3">
-              {resourceBlocks.map((block) => (
-                <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
-              ))}
-            </div>
-          ) : null}
-
-          {finalMessage ? (
-            <div
-              className={cn(
-                resourceBlocks.length > 0 && "border-t border-[hsl(var(--border))] pt-4",
-              )}
-            >
-              <AssistantMessageContent
-                message={finalMessage}
-                isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
-                sessionId={sessionId}
-                reasoning={finalMessage.reasoning}
-                className={customization?.classNames?.assistantText}
-              />
-            </div>
-          ) : isStreaming ? (
-            <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
-          ) : null}
-        </div>
-      </div>
-      )}
+      ) : null}
+      {finalMessage ? (
+        <AssistantMessageContent
+          message={finalMessage}
+          isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
+          sessionId={sessionId}
+          reasoning={undefined}
+          className={customization?.classNames?.assistantText}
+        />
+      ) : isStreaming && !hasExecutionProcess ? (
+        <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
+      ) : null}
       {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
         // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
         <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
@@ -552,6 +536,7 @@ function AssistantMessages({
   level,
   showToolDetails,
   hideAskUserQuestions,
+  hideMessageContentFor,
   customization,
 }: {
   messages: ChatMessage[]
@@ -563,6 +548,7 @@ function AssistantMessages({
   level: 1 | 2
   showToolDetails: boolean
   hideAskUserQuestions?: boolean
+  hideMessageContentFor?: ChatMessage | null
   customization?: ChatViewCustomization
 }) {
   const latestReasoningIndex = isStreaming
@@ -594,13 +580,15 @@ function AssistantMessages({
                   <ReasoningContent>{reasoning}</ReasoningContent>
                 </Reasoning>
               )}
-              <AssistantMessageContent
-                message={message}
-                isStreaming={isStreamingLastMessage}
-                sessionId={sessionId}
-                reasoning={undefined}
-                className={customization?.classNames?.assistantText}
-              />
+              {message !== hideMessageContentFor ? (
+                <AssistantMessageContent
+                  message={message}
+                  isStreaming={isStreamingLastMessage}
+                  sessionId={sessionId}
+                  reasoning={undefined}
+                  className={customization?.classNames?.assistantText}
+                />
+              ) : null}
 
               {hasToolCalls && showToolDetails && (
                 <div className="flex flex-col gap-2">

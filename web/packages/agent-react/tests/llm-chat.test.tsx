@@ -31,6 +31,12 @@ function ask(text: string) {
   fireEvent.click(sendButton())
 }
 
+async function expandLatestExecutionProcess() {
+  const summaries = await screen.findAllByTestId("assistant-execution-summary")
+  const summary = summaries[summaries.length - 1]
+  if (summary.getAttribute("aria-expanded") !== "true") fireEvent.click(summary)
+}
+
 const base = { baseURL: "/api/llm", model: "test-model" }
 
 describe("LlmChat（标准 OpenAI 协议）", () => {
@@ -151,6 +157,7 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
     // 工具卡片可见
+    await expandLatestExecutionProcess()
     expect(screen.getByText(/query_orders/)).toBeTruthy()
   })
 
@@ -634,6 +641,7 @@ describe("再一轮 review 指出的收尾问题", () => {
     ask("查一下")
 
     // 没执行却显示"完成"，等于骗人说查过了
+    await expandLatestExecutionProcess()
     await waitFor(() => expect(screen.getByText(/失败|错误/)).toBeTruthy())
   })
 
