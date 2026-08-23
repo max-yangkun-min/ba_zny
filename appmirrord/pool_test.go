@@ -108,7 +108,7 @@ func TestSlotPoolAcquireWithEmptySessionIDDoesNotLookFree(t *testing.T) {
 // wsPortBase=6080）搭配默认 max=8 时天然不会撞：RFB 池是 5999-6006，
 // websockify 池是 6080-6087，两边隔着一大段空隙，不应该被拒绝。
 func TestValidatePoolPortRangesAcceptsProductionDefaults(t *testing.T) {
-	if err := validatePoolPortRanges(8, 99, 6080); err != nil {
+	if err := validatePoolPortRanges(8, 99, 6080, ":9224"); err != nil {
 		t.Fatalf("默认配置组合不应该被拒绝: %v", err)
 	}
 }
@@ -121,10 +121,10 @@ func TestValidatePoolPortRangesAcceptsProductionDefaults(t *testing.T) {
 // 一路画面的 /stream 转发实际连到了另一路的服务上。验证 max=82 应该被
 // 拒绝，81（刚好不重叠）应该被接受，把边界卡准。
 func TestValidatePoolPortRangesRejectsOverlapAtScale(t *testing.T) {
-	if err := validatePoolPortRanges(82, 99, 6080); err == nil {
+	if err := validatePoolPortRanges(82, 99, 6080, ":9224"); err == nil {
 		t.Fatal("max=82 时 RFB 池会撞上 websockify 池的第一个端口，应该被拒绝")
 	}
-	if err := validatePoolPortRanges(81, 99, 6080); err != nil {
+	if err := validatePoolPortRanges(81, 99, 6080, ":9224"); err != nil {
 		t.Fatalf("max=81 时两个池子刚好不重叠（RFB 最后一个端口 6079，websockify 第一个端口 6080），不应该被拒绝: %v", err)
 	}
 }
@@ -133,7 +133,32 @@ func TestValidatePoolPortRangesRejectsOverlapAtScale(t *testing.T) {
 // ——displayBase 配得太大时，RFB 端口（5900+displayBase+slot）可能直接超出
 // 65535 这个 TCP 端口上限。
 func TestValidatePoolPortRangesRejectsOutOfRangePort(t *testing.T) {
-	if err := validatePoolPortRanges(8, 60000, 6080); err == nil {
+	if err := validatePoolPortRanges(8, 60000, 6080, ":9224"); err == nil {
 		t.Fatal("displayBase 配得太大导致 RFB 端口超出合法范围时应该被拒绝")
+	}
+}
+
+// TestValidatePoolPortRangesRejectsOverlapWithOwnListenPort 真实存在的坑
+// （Codex review 指出）：只查 RFB 池和 websockify 池互不重叠还不够——如果
+// APPMIRRORD_WEBSOCKIFY_PORT 直接配成了文档写的默认值 9224（跟
+// APPMIRRORD_ADDR 默认监听端口撞了），或者随便哪个池子线性扩张到覆盖了
+// 9224，appmirrord 自己已经占着这个端口（/health、/internal/*、/stream
+// 都走它），那个槽位的 websockify/Xvnc 永远启动不了，分到它的每一次
+// launch/stream 都会因为端口冲突失败。验证两种覆盖方式都会被拒绝：
+// websockify 池直接从 9224 开始、以及 RFB 池线性扩张到覆盖 9224。
+func TestValidatePoolPortRangesRejectsOverlapWithOwnListenPort(t *testing.T) {
+	if err := validatePoolPortRanges(8, 99, 9224, ":9224"); err == nil {
+		t.Fatal("websockify 端口池从 9224 开始，直接撞上 appmirrord 自己的监听端口，应该被拒绝")
+	}
+	// displayBase 配得够大，让 RFB 池（5900+displayBase 起）线性扩张到
+	// 覆盖 9224，即使跟 websockify 池本身互不重叠也该被拒绝。
+	if err := validatePoolPortRanges(8, 3320, 6080, ":9224"); err == nil {
+		t.Fatal("RFB 端口池扩张到覆盖了 appmirrord 自己的监听端口，应该被拒绝")
+	}
+	// 解析不出端口号（比如空字符串、格式非法）时不拿它当校验条件——这种
+	// 情况 http.ListenAndServe 自己会更早失败退出，这里不需要重复报错，
+	// 也不应该无差别拒绝所有配置。
+	if err := validatePoolPortRanges(8, 99, 6080, "not-a-valid-addr"); err != nil {
+		t.Fatalf("APPMIRRORD_ADDR 格式非法时不应该让端口池校验本身失败: %v", err)
 	}
 }

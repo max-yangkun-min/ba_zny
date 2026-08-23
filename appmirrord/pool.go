@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 )
 
@@ -83,8 +84,9 @@ func (p *slotPool) wsPortFor(slot int) string     { return strconv.Itoa(p.wsPort
 func (p *slotPool) rfbPortFor(slot int) int { return 5900 + p.displayBase + slot }
 
 // validatePoolPortRanges 校验 RFB 端口池（5900+displayBase 起 max 个）和
-// websockify 端口池（wsPortBase 起 max 个）不重叠、且都落在合法 TCP 端口
-// 范围内。这两个池子各自的起始值分别来自
+// websockify 端口池（wsPortBase 起 max 个）不重叠、都落在合法 TCP 端口
+// 范围内、且都不包含 appmirrord 自己（APPMIRRORD_ADDR，默认 :9224）监听的
+// 那个端口。这两个池子各自的起始值分别来自
 // APPMIRRORD_DISPLAY_NUM/APPMIRRORD_WEBSOCKIFY_PORT 两个独立的环境变量，
 // 默认值 99/6080 搭配默认 max=8 时天然不会撞（RFB 池是 5999-6006，
 // websockify 池是 6080-6087），但运营方按容器规格调大
@@ -94,10 +96,20 @@ func (p *slotPool) rfbPortFor(slot int) int { return 5900 + p.displayBase + slot
 // （5900+99+81=6080）就撞上了 websockify 池的第一个端口，两个槽位各自认为
 // 自己独占的端口其实是同一个：要么其中一个进程 bind 失败启动报错，要么
 // 更隐蔽地，一路画面的 /stream 转发实际连到了另一路的服务上，把不同
-// session 的画面串在一起（Codex review 指出）。这类配置错误应该在启动时
-// 直接拒绝、给出清晰原因，不能等运营方调大并发上限之后才在某次随机的
-// 槽位分配里偶然暴露成一个难以复现的"画面串了"问题。
-func validatePoolPortRanges(max, displayBase, wsPortBase int) error {
+// session 的画面串在一起。这类配置错误应该在启动时直接拒绝、给出清晰
+// 原因，不能等运营方调大并发上限之后才在某次随机的槽位分配里偶然暴露成
+// 一个难以复现的"画面串了"问题。
+//
+// 只查两个池子互不重叠还不够——如果 APPMIRRORD_WEBSOCKIFY_PORT 直接配成
+// 了 9224（文档写的默认值），或者随便哪个池子线性扩张到覆盖了 9224，
+// 那个槽位分到的端口会跟 appmirrord 自己的 HTTP 监听端口（/health、
+// /internal/*、/stream 走的都是这一个）撞上——appmirrord 自己已经占着
+// 这个端口，那个槽位的 websockify/Xvnc 永远启动不了，分到它的每一次
+// launch/stream 都会因为端口冲突失败（Codex review 指出）。appmirrordAddr
+// 传的是 main.go 里 APPMIRRORD_ADDR 环境变量的原始值（比如 ":9224"），
+// 解析不出端口号（格式非法）时不拿它当校验条件——这种情况 http.ListenAndServe
+// 自己会在更早的地方直接失败退出，不需要这里重复报错。
+func validatePoolPortRanges(max, displayBase, wsPortBase int, appmirrordAddr string) error {
 	rfbLo, rfbHi := 5900+displayBase, 5900+displayBase+max-1
 	wsLo, wsHi := wsPortBase, wsPortBase+max-1
 	const minPort, maxPort = 1, 65535
@@ -109,6 +121,16 @@ func validatePoolPortRanges(max, displayBase, wsPortBase int) error {
 	}
 	if rfbLo <= wsHi && wsLo <= rfbHi {
 		return fmt.Errorf("RFB 端口池 %d-%d 与 websockify 端口池 %d-%d 重叠，调大 APPMIRRORD_DISPLAY_NUM/APPMIRRORD_WEBSOCKIFY_PORT 之间的间距，或调小 APPMIRRORD_MAX_CONCURRENT_TARGETS", rfbLo, rfbHi, wsLo, wsHi)
+	}
+	if _, portStr, err := net.SplitHostPort(appmirrordAddr); err == nil {
+		if ownPort, err := strconv.Atoi(portStr); err == nil {
+			if ownPort >= rfbLo && ownPort <= rfbHi {
+				return fmt.Errorf("RFB 端口池 %d-%d 覆盖了 appmirrord 自己监听的端口 %d（APPMIRRORD_ADDR），调大 APPMIRRORD_DISPLAY_NUM 或调小 APPMIRRORD_MAX_CONCURRENT_TARGETS", rfbLo, rfbHi, ownPort)
+			}
+			if ownPort >= wsLo && ownPort <= wsHi {
+				return fmt.Errorf("websockify 端口池 %d-%d 覆盖了 appmirrord 自己监听的端口 %d（APPMIRRORD_ADDR），调大 APPMIRRORD_WEBSOCKIFY_PORT 或调小 APPMIRRORD_MAX_CONCURRENT_TARGETS", wsLo, wsHi, ownPort)
+			}
+		}
 	}
 	return nil
 }
