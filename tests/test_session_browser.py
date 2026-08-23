@@ -59,7 +59,7 @@ def test_browserd_port_file_does_not_collide_across_similar_keys() -> None:
 
 def test_browserd_base_not_ready_returns_503() -> None:
     """browserd 端口未落盘（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
-    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
     class _Engine:
         pass
@@ -74,10 +74,10 @@ def test_browserd_base_not_ready_returns_503() -> None:
     mod._get_owned_session = lambda engine, sid, uid: object()
     try:
         _browserd_base(_Engine(), sid, "user-1")
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         assert exc.status_code == 503
     else:
-        raise AssertionError("browserd 未就绪时应抛 BrowserProbeError")
+        raise AssertionError("browserd 未就绪时应抛 ProbeError")
     finally:
         mod._get_owned_session = original
 
@@ -88,7 +88,7 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
 ) -> None:
     """空闲回收是明确状态，不能继续代理到旧端口制造 502。"""
     import blade_agent.host.sandbox._docker_browserd as browserd_module
-    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
     monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
 
@@ -113,7 +113,7 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
         assert is_browserd_dormant(uid)
         assert not port_file.exists()
         assert not token_file.exists()
-        with pytest.raises(BrowserProbeError) as caught:
+        with pytest.raises(ProbeError) as caught:
             _browserd_base(_Engine(), sid, uid)
         assert caught.value.status_code == 410
         assert caught.value.detail == "浏览器已休眠"

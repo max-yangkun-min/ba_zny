@@ -96,10 +96,12 @@ def test_appmirrord_port_file_does_not_collide_across_similar_keys() -> None:
 
 
 def test_appmirrord_base_not_ready_returns_503() -> None:
-    """无条件注入，没有功能开关；appmirrord 端口未落盘（沙盒未就绪）时抛 503。"""
-    from fastapi import HTTPException
-
-    from blade_agent.server.routes.session_app_mirror import _appmirrord_base
+    """无条件注入，没有功能开关；appmirrord 端口未落盘（沙盒未就绪）时走探测
+    错误，不抛 HTTPException——这个端点被前端按固定间隔轮询，"沙盒未就绪"是
+    会话刚开始时完全正常、会稳定重复出现的状态，raise HTTPException(5xx) 会
+    被 Sentry 的 Starlette integration 当成 error 记下来，同款坑 browserd 那边
+    已经踩过、修过（Codex review 指出）。"""
+    from blade_agent.server.routes.session_app_mirror import ProbeError, _appmirrord_base
 
     sid = "test-appmirror-not-ready-2026-0809"
     appmirrord_port_file(sid).unlink(missing_ok=True)
@@ -110,10 +112,10 @@ def test_appmirrord_base_not_ready_returns_503() -> None:
     mod._get_owned_session = lambda engine, sid, uid: object()
     try:
         _appmirrord_base(None, sid, "user-1")
-    except HTTPException as exc:
+    except ProbeError as exc:
         assert exc.status_code == 503
     else:
-        raise AssertionError("appmirrord 未就绪时应抛 503")
+        raise AssertionError("appmirrord 未就绪时应抛 ProbeError")
     finally:
         mod._get_owned_session = original
 
@@ -192,7 +194,14 @@ def test_appmirrord_base_attaches_token_header() -> None:
 
 def test_app_mirror_health_not_ready_returns_503_via_real_app(tmp_path: Path) -> None:
     """走真实 create_app + 真实会话（不打桩 _get_owned_session），appmirrord
-    端口未落盘时应该 503——同时验证了本人会话的鉴权真实通过。"""
+    端口未落盘时应该 503——同时验证了本人会话的鉴权真实通过。用真实 TestClient
+    发请求（不是直接调用 _appmirrord_base）还顺带验证了 ProbeError 真的被
+    app_mirror_health 自己接住转成了 Response，没有原样往外传：Starlette 的
+    TestClient 默认会把 ASGI app 里没被捕获的异常直接原样抛给调用方（不是
+    降级成 500 响应），如果路由漏了 except ProbeError，这条测试会直接因为
+    未处理异常报错，不是拿到错的状态码那么温和（Codex review 指出：ProbeError
+    如果没被 catch，就跟以前直接 raise HTTPException 一样会被 Sentry 记下来，
+    这条测试就是防止这个 catch 被悄悄删掉）。"""
     client = _make_client(tmp_path)
     session_id = _create_session(client, "owner-1")
     appmirrord_port_file(session_id).unlink(missing_ok=True)

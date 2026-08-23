@@ -33,7 +33,6 @@ from urllib.parse import parse_qsl, quote, urlencode
 import httpx
 import websockets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
-from fastapi.responses import JSONResponse
 
 from blade_agent.host.sandbox._docker_browserd import (
     is_browserd_dormant,
@@ -47,6 +46,7 @@ from blade_agent.server.deps import (
     get_session_runtime_index,
 )
 from blade_agent.server.routes._session_ws_proxy import (
+    ProbeError,
     pump_bidirectional,
     safe_close_websocket,
 )
@@ -59,22 +59,6 @@ router = APIRouter(tags=["session-browser"])
 _TIMEOUT = httpx.Timeout(10.0)
 _ALLOWED_TAB_OPS = frozenset({"activate", "reload", "back", "forward", "navigate"})
 _ALLOWED_MANUAL_CONTROL_OPS = frozenset({"start", "stop"})
-
-
-class BrowserProbeError(Exception):
-    """探测类失败：前端靠状态码判断标签/面板，不是未处理崩溃。
-
-    必须用 JSONResponse 直接返回，不能 raise HTTPException(5xx)——
-    Sentry 的 Starlette integration 会把后者收成 error。
-    """
-
-    def __init__(self, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
-
-    def to_response(self) -> JSONResponse:
-        return JSONResponse(status_code=self.status_code, content={"detail": self.detail})
 
 
 def _session_q(session_id: str) -> str:
@@ -120,7 +104,7 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
     """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
 
     会话权限失败仍走 HTTPException（真正的 4xx）。
-    探测类状态（未就绪 / 已休眠）走 BrowserProbeError，避免进 Sentry。
+    探测类状态（未就绪 / 已休眠）走 ProbeError，避免进 Sentry。
     """
     # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建。
     # 前端只把 200/503 当可用，404 会藏标签；daemon 会话直接 404，避免挂一个永远断的标签。
@@ -129,12 +113,12 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
     if user_id and is_browserd_dormant(user_id):
-        raise BrowserProbeError(410, "浏览器已休眠")
+        raise ProbeError(410, "浏览器已休眠")
     # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
     # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
     host_port = read_browserd_host_port(session_id, user_id)
     if host_port is None:
-        raise BrowserProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
+        raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     token = read_browserd_token(session_id, user_id)
     headers = {"X-Browserd-Token": token} if token else {}
     return f"http://{_PROXY_HOST}:{host_port}", headers
@@ -148,7 +132,7 @@ async def _passthrough(
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, content=body, headers=headers)
     except httpx.HTTPError as exc:
-        return BrowserProbeError(502, f"browserd 不可达: {exc}").to_response()
+        return ProbeError(502, f"browserd 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
     return Response(
         content=resp.content, status_code=resp.status_code, media_type=media
@@ -164,7 +148,7 @@ async def _proxy_browser(
 ) -> Response:
     try:
         base, headers = _browserd_base(get_engine(), session_id, user_id)
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         return exc.to_response()
     return await _passthrough(method, f"{base}{path}", request, headers)
 
@@ -254,7 +238,7 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         await websocket.close(code=1008, reason=exc.detail)
         return
     query = _strip_session_param(websocket.url.query or "")

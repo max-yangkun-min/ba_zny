@@ -48,6 +48,7 @@ from blade_agent.server.deps import (
     get_session_runtime_index,
 )
 from blade_agent.server.routes._session_ws_proxy import (
+    ProbeError,
     pump_bidirectional,
     safe_close_websocket,
 )
@@ -96,7 +97,13 @@ def _strip_extra_params(raw_query: str) -> str:
 def _appmirrord_base(
     engine, session_id: str, user_id: str
 ) -> tuple[str, dict[str, str]]:
-    """校验会话归属，返回该会话 appmirrord 的 (基址, 鉴权头)。失败抛 HTTPException。
+    """校验会话归属，返回该会话 appmirrord 的 (基址, 鉴权头)。
+
+    会话权限失败仍走 HTTPException（真正的 4xx）。
+    探测类状态（未就绪）走 ProbeError，避免进 Sentry——见 ProbeError 头注释：
+    这个端点被 RightPanel.tsx 按固定间隔轮询，"沙盒还没创建/appmirrord 还没
+    起来"在会话刚开始的这段时间是完全正常、会稳定重复出现的状态，不是
+    异常（Codex review 指出，同款坑 browserd 那边已经踩过、修过）。
 
     没有 browser_mirror_enabled 那种总开关判断——appmirrord 无条件注入，
     "功能关闭"这个状态本身不存在（需求 2.1）。
@@ -106,9 +113,7 @@ def _appmirrord_base(
     _get_owned_session(engine, session_id, user_id)
     host_port = read_appmirrord_host_port(session_id, user_id)
     if host_port is None:
-        raise HTTPException(
-            503, "通用应用镜像尚未就绪（沙盒未创建或 appmirrord 未启动）"
-        )
+        raise ProbeError(503, "通用应用镜像尚未就绪（沙盒未创建或 appmirrord 未启动）")
     token = read_appmirrord_token(session_id, user_id)
     headers = {"X-Appmirrord-Token": token} if token else {}
     return f"http://{_PROXY_HOST}:{host_port}", headers
@@ -122,7 +127,7 @@ async def _passthrough(
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, content=body, headers=headers)
     except httpx.HTTPError as exc:
-        raise HTTPException(502, f"appmirrord 不可达: {exc}") from exc
+        return ProbeError(502, f"appmirrord 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
     return Response(
         content=resp.content, status_code=resp.status_code, media_type=media
@@ -162,7 +167,10 @@ async def _appmirrord_target_running(
 async def app_mirror_health(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+    try:
+        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+    except ProbeError as exc:
+        return exc.to_response()
     # 两次探测互不依赖（各自开自己的 httpx.AsyncClient），并发发出去而不是
     # 串行等两轮——这个端点被 RightPanel.tsx 按固定间隔轮询，串行等于让每次
     # 轮询都白白多付一轮网络延迟。/health 失败时下面直接把 running 探测结果
@@ -200,6 +208,9 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
         base, headers = _appmirrord_base(engine, session_id, auth.user_id)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
+        return
+    except ProbeError as exc:
+        await websocket.close(code=1008, reason=exc.detail)
         return
     # session 必须是这里、用路径参数里已经鉴权过的 session_id 显式拼上去的
     # 那个，不能采信 websocket.url.query 里客户端可能带的同名参数（那个已经

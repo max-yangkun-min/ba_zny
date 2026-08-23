@@ -11,6 +11,30 @@ import asyncio
 
 import websockets
 from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+
+
+class ProbeError(Exception):
+    """探测类失败：前端靠状态码判断标签/面板要不要出现，是正常的轮询结果，
+    不是未处理崩溃——沙盒未创建、镜像服务还没启动这类状态在会话生命周期里
+    会稳定重复出现（比如前端每几秒探测一次），必须用 JSONResponse 直接
+    返回，不能 raise HTTPException(5xx)：Sentry 的 Starlette integration
+    会把后者当成 error 记下来，量大了会淹没真正的故障告警（Codex review
+    指出，appmirrord 那边这条探测复用 browserd 已经踩过的同一条坑，两边
+    共用这一个类，不要各写一份）。
+
+    session_browser.py/session_app_mirror.py 共用同一个类——这类"探测型
+    失败"的语义（前端怎么解读状态码、要不要进 Sentry）跟具体探测的是哪个
+    子系统无关。
+    """
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+    def to_response(self) -> JSONResponse:
+        return JSONResponse(status_code=self.status_code, content={"detail": self.detail})
 
 
 async def pump_bidirectional(client: WebSocket, upstream) -> None:
