@@ -38,6 +38,7 @@ from blade_agent.server.bridge import (
     shared_viewer_token_room,
     status_room,
     token_room,
+    user_room,
 )
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
@@ -726,6 +727,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "connected_at_monotonic": started,
             },
         )
+        await sio.enter_room(sid, user_room(user_id))
         log.info("authenticated user=%s sid=%s", username, sid)
         socket_trace(
             _SOCKET_TRACE_ENABLED,

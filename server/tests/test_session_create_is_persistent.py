@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from blade_agent.server import deps
+from blade_agent.server.bridge import user_room
 from blade_agent.server.routes import sessions
 
 
@@ -37,10 +38,16 @@ class DummySandboxPortPool:
         del session_id
 
 
+class DummySocket:
+    async def emit(self, event: str, payload: dict[str, str], *, room: str) -> None:
+        del event, payload, room
+
+
 def _client(
     engine: DummyEngine,
     monkeypatch: pytest.MonkeyPatch,
     user_db: DummyUserDB | None = None,
+    socket: object | None = None,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
@@ -48,6 +55,7 @@ def _client(
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions, "get_user_db", lambda: user_db or DummyUserDB())
     monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: DummySandboxPortPool())
+    monkeypatch.setattr(deps, "get_socketio_server", lambda: socket or DummySocket())
     return TestClient(app)
 
 
@@ -60,6 +68,30 @@ def test_create_session_hides_sandbox_lifecycle(monkeypatch: pytest.MonkeyPatch)
     assert response.status_code == 200
     assert response.json() == {"session_id": "session-1"}
     assert "is_persistent" not in engine.calls[0]
+
+
+def test_create_session_broadcasts_to_all_user_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[tuple[str, dict[str, str], str]] = []
+
+    class FakeSocket:
+        async def emit(self, event: str, payload: dict[str, str], *, room: str) -> None:
+            emitted.append((event, payload, room))
+
+    engine = DummyEngine()
+    client = _client(engine, monkeypatch, socket=FakeSocket())
+
+    response = client.post("/api/sessions", json={"intent": "hello"})
+
+    assert response.status_code == 200
+    assert emitted == [
+        (
+            "session:created",
+            {"session_id": "session-1"},
+            user_room("user-1"),
+        )
+    ]
 
 
 def test_create_session_rejects_is_persistent(monkeypatch: pytest.MonkeyPatch) -> None:

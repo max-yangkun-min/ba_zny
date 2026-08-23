@@ -180,6 +180,39 @@ function invalidateSessionSkills(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
 }
 
+let sessionListRefreshPromise: Promise<void> | null = null
+let sessionListRefreshQueued = false
+
+async function refreshSessionListsOnce() {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  await Promise.all([
+    useSessionStore.getState().fetchAllSessions().catch(() => undefined),
+    queryClient
+      ?.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+      .catch(() => undefined),
+    queryClient
+      ?.invalidateQueries({ queryKey: ["sessions", "mobile-drawer"] })
+      .catch(() => undefined),
+  ])
+}
+
+function refreshSessionLists() {
+  if (sessionListRefreshPromise) {
+    sessionListRefreshQueued = true
+    return
+  }
+
+  const run = async () => {
+    do {
+      sessionListRefreshQueued = false
+      await refreshSessionListsOnce()
+    } while (sessionListRefreshQueued)
+  }
+  sessionListRefreshPromise = run().finally(() => {
+    sessionListRefreshPromise = null
+  })
+}
+
 /**
  * ship-attack v2：首次 skill 绑定后，`GET /api/sessions/:id` 返回的
  * `primary_skill_snapshot` 从 null 变为 skill 配置快照。useSessionSkillMeta
@@ -991,6 +1024,13 @@ export class AgentSocket {
       }
     })
 
+    s.on("session:created", (data: { session_id?: string }) => {
+      if (!data.session_id) return
+      // This user-scoped event may come from another browser or device. REST
+      // remains authoritative for list fields and filters.
+      refreshSessionLists()
+    })
+
     // ship-attack v2：首次触发 skill 自动绑定后后端广播；前端原地 patch
     // sessions 缓存里的 intent / bound_skill_id，避免成果表改名需要刷新才能看到。
     s.on(
@@ -1146,6 +1186,7 @@ export class AgentSocket {
       this.joinedSessions.clear()
       this.requestedJoins.clear()
       this.pendingJoins.clear()
+      refreshSessionLists()
       const sessionId = this.subscribedSession
       if (sessionId) {
         useSessionStore.getState().setActiveSession(sessionId)

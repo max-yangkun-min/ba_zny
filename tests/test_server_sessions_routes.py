@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from fastapi import HTTPException, Request
+from fastapi import BackgroundTasks, HTTPException, Request
 
 from blade_agent.host.solutions import (
     HubSolutionRef,
@@ -1264,6 +1264,27 @@ class _ReplayPreviewEngine:
         if self._snapshot_error is not None:
             raise self._snapshot_error
         return object()
+
+
+def test_create_replay_session_queues_session_created_broadcast(monkeypatch) -> None:
+    source = SimpleNamespace(id="session-1", user_id="user-1")
+    engine = SimpleNamespace(
+        get_session=lambda session_id: source if session_id == source.id else None,
+        create_replay_session=lambda *_args, **_kwargs: "replay-1",
+    )
+    background_tasks = BackgroundTasks()
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+
+    result = sessions_routes.create_replay_session(
+        "session-1",
+        sessions_routes.CreateReplaySessionRequest(),
+        background_tasks,
+        user_id="user-1",
+    )
+
+    assert result == {"session_id": "replay-1"}
+    assert len(background_tasks.tasks) == 1
+    assert background_tasks.tasks[0].args == ("user-1", "replay-1")
 
 
 def _replay_preview(monkeypatch, engine, *, user_id: str, validate=lambda *_a, **_k: None):

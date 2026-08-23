@@ -117,6 +117,10 @@ class SessionUpdated(_AllowExtraModel):
     project_name: str | None = None
 
 
+class SessionCreated(_AllowExtraModel):
+    session_id: str
+
+
 class WorkspaceFilesChanged(_AllowExtraModel):
     session_id: str
     file_path: str | None = None
@@ -213,6 +217,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
     "chat:append:ack": None,
+    "session:created": SessionCreated,
     "session:updated": SessionUpdated,
     "workspace:files_changed": WorkspaceFilesChanged,
     "system:error": SystemError,
@@ -264,6 +269,7 @@ __all__ = [
     "SessionSubscribe",
     "SessionSubscribeBatch",
     "SessionUnsubscribe",
+    "SessionCreated",
     "SessionUpdated",
     "SystemError",
     "SystemNotification",

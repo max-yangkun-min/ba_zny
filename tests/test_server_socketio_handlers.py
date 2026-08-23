@@ -19,6 +19,7 @@ from blade_agent.server.bridge import (
     shared_viewer_token_room,
     status_room,
     token_room,
+    user_room,
 )
 from blade_agent.server import socketio_handlers
 from blade_agent.server import socketio_chat_handlers
@@ -1963,6 +1964,7 @@ async def test_connect_accepts_casdoor_token(
     socketio_handlers.register_handlers(sio)
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
+    entered_rooms: list[tuple[str, str]] = []
 
     provisioned_user = SimpleNamespace(
         id="casdoor-user-1",
@@ -2021,7 +2023,11 @@ async def test_connect_accepts_casdoor_token(
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
         saved_sessions.append((sid, session_data))
 
+    async def fake_enter_room(sid: str, room: str) -> None:
+        entered_rooms.append((sid, room))
+
     sio.save_session = fake_save_session  # type: ignore[method-assign]
+    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
 
     connected = await sio.handlers["/"]["connect"](
         "sid-casdoor",
@@ -2041,6 +2047,7 @@ async def test_connect_accepts_casdoor_token(
     assert session_data["access_host"] is None
     assert session_data["auth_token"] == "casdoor-token"
     assert isinstance(session_data["connected_at_monotonic"], float)
+    assert entered_rooms == [("sid-casdoor", user_room("casdoor-user-1"))]
 
 
 async def _verify_and_provision(

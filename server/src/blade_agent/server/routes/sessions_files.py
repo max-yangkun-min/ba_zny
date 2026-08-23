@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
@@ -23,10 +23,12 @@ from blade_agent.host.solutions import (
     solution_ref_from_dict,
     solution_ref_manifest_id,
 )
+from blade_agent.server.bridge import broadcast_session_created
 from blade_agent.server.deps import (
     get_agent_board_store_optional,
     get_current_user_id, get_current_user_id_with_query_token,
     get_engine,
+    get_socketio_server,
 )
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
@@ -781,6 +783,7 @@ def _parse_import_solution_ref(raw_ref: str) -> str:
 
 @router.post("/import")
 def import_session(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     name: str = Form(""),
     solution_id: str | None = Form(None),
@@ -813,7 +816,7 @@ def import_session(
         if solution_snapshot is None:
             raise HTTPException(422, "来源会话没有可复制的 Solution")
         solution_snapshot_biz_role_id = source_session.biz_role_id
-    return import_session_archive(
+    result = import_session_archive(
         engine,
         file,
         name,
@@ -822,6 +825,13 @@ def import_session(
         solution_snapshot=solution_snapshot,
         solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
     )
+    background_tasks.add_task(
+        broadcast_session_created,
+        get_socketio_server(),
+        user_id,
+        result["session_id"],
+    )
+    return result
 
 
 @router.get("/{session_id}/files/{file_path:path}")

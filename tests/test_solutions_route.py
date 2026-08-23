@@ -154,6 +154,9 @@ def test_import_solution_ref_uses_structured_hub_coordinate() -> None:
 async def test_create_session_uses_owned_session_runtime_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def _broadcast_user_session_created(*_args: object) -> None:
+        return None
+
     solution = SimpleNamespace(
         id="temporary-draft",
         roles=(SimpleNamespace(id="default"),),
@@ -192,6 +195,11 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
         sessions,
         "get_session_runtime_index",
         lambda: SimpleNamespace(bind=lambda **_kwargs: None),
+    )
+    monkeypatch.setattr(
+        sessions,
+        "broadcast_user_session_created",
+        _broadcast_user_session_created,
     )
 
     result = await sessions.create_session(

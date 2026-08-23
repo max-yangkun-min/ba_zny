@@ -211,6 +211,16 @@ export namespace ChatEndPayloadSchema {
 }
 export type ChatEndPayload = ChatEndPayloadSchema.ChatEndPayload
 
+export namespace SessionCreatedPayloadSchema {
+  export type SessionId = string
+
+  export interface SessionCreatedPayload {
+  session_id: SessionId
+  [k: string]: unknown
+  }
+}
+export type SessionCreatedPayload = SessionCreatedPayloadSchema.SessionCreatedPayload
+
 export namespace SessionUpdatedPayloadSchema {
   export type SessionId = string
   export type Model = (string | null)
@@ -462,6 +472,7 @@ export interface ServerToClientEvents {
   "chat:start": (payload: ChatStartPayload) => void
   "chat:end": (payload: ChatEndPayload) => void
   "chat:append:ack": (payload: unknown) => void
+  "session:created": (payload: SessionCreatedPayload) => void
   "session:updated": (payload: SessionUpdatedPayload) => void
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void

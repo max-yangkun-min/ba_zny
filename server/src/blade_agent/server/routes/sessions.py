@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
@@ -66,7 +66,7 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionManifestError,
 )
 from blade_agent.server.auth import AuthenticatedUser, resolve_admin
-from blade_agent.server.bridge import create_socket_bridge
+from blade_agent.server.bridge import broadcast_user_session_created, create_socket_bridge
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
@@ -1086,6 +1086,8 @@ async def create_session(
     finally:
         await _release_staged_solution(engine, staged_solution)
 
+    await broadcast_user_session_created(user_id, session_id)
+
     return {"session_id": session_id}
 
 
@@ -1888,6 +1890,7 @@ def put_result_feedback(
 def create_replay_session(
     session_id: str,
     body: CreateReplaySessionRequest,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
@@ -1902,6 +1905,11 @@ def create_replay_session(
         raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
+    background_tasks.add_task(
+        broadcast_user_session_created,
+        user_id,
+        replay_session_id,
+    )
     return {"session_id": replay_session_id}
 
 

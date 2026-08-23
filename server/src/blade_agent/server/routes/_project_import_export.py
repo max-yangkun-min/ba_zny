@@ -732,6 +732,7 @@ def import_project(
     user_id: str,
     resolve_dir_path_fn,
     workspace_dir_mapping: dict[str, str] | None = None,
+    created_session_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     content = file.file.read()
     try:
@@ -748,6 +749,7 @@ def import_project(
             user_id,
             resolve_dir_path_fn,
             workspace_dir_mapping,
+            created_session_ids,
         )
     finally:
         tf.close()
@@ -761,6 +763,7 @@ def _import_from_tar(
     user_id: str,
     resolve_dir_path_fn,
     workspace_dir_mapping: dict[str, str] | None = None,
+    created_session_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     # Find root prefix
     prefix = _tar_strip_prefix(tf)
@@ -893,6 +896,8 @@ def _import_from_tar(
                     defer_solution_init=archived_solution_input is not None,
                 )
             old_session_to_new[old_sid] = new_sid
+            if created_session_ids is not None:
+                created_session_ids.append(new_sid)
             imported_session_solution_ids[old_sid] = imported_solution_id
 
             # Extract session metadata (.blade/ etc.)

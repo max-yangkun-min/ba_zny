@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.host.instructions.discovery import discover_instruction_files
@@ -217,9 +217,13 @@ def test_create_skill_test_session_is_atomic(tmp_path: Path, monkeypatch) -> Non
     )
     monkeypatch.setattr(skill_data, "get_engine", lambda: engine)
 
-    result = skill_data.create_skill_test_session("source", {}, "user-1")
+    background_tasks = BackgroundTasks()
+    result = skill_data.create_skill_test_session(
+        "source", {}, background_tasks, "user-1"
+    )
 
     assert result == {"test_session_id": "test"}
+    assert len(background_tasks.tasks) == 1
     assert (tmp_path / "test" / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
     assert (tmp_path / "source" / ".agent" / "SKILL_TEST_SESSION_ID").read_text(
         encoding="utf-8"
@@ -262,6 +266,8 @@ def test_create_skill_test_session_removes_partial_session(
     )
 
     with pytest.raises(HTTPException, match="Failed to create skill test session"):
-        skill_data.create_skill_test_session("source", {}, "user-1")
+        skill_data.create_skill_test_session(
+            "source", {}, BackgroundTasks(), "user-1"
+        )
 
     assert engine.deleted == ["test"]

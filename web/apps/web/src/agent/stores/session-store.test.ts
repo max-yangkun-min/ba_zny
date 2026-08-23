@@ -2,6 +2,7 @@
 
 import { QueryClient } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import * as sessionsApi from "../api/sessions"
 import type { SessionInfo } from "../schemas/session"
 
 vi.hoisted(() => {
@@ -34,6 +35,123 @@ function session(overrides: Partial<SessionInfo>): SessionInfo {
     ...overrides,
   }
 }
+
+describe("fetchAllSessions", () => {
+  it("请求期间切换会话时不把 activeSessionId 恢复成请求开始时的旧值", async () => {
+    let resolveSessions: (sessions: SessionInfo[]) => void = () => undefined
+    const pendingSessions = new Promise<SessionInfo[]>((resolve) => {
+      resolveSessions = resolve
+    })
+    const listSessions = vi.spyOn(sessionsApi, "listSessions").mockReturnValue(pendingSessions)
+    useSessionStore.setState({
+      sessions: [session({ id: "sess-old" })],
+      activeSessionId: "sess-old",
+    })
+
+    const refresh = useSessionStore.getState().fetchAllSessions()
+    useSessionStore.setState({ activeSessionId: "sess-new" })
+    resolveSessions([session({ id: "sess-old" }), session({ id: "sess-new" })])
+    await refresh
+
+    expect(useSessionStore.getState().activeSessionId).toBe("sess-new")
+    listSessions.mockRestore()
+  })
+
+  it("并发刷新乱序完成时丢弃旧响应，不让旧列表覆盖新会话", async () => {
+    let resolveOlder: (sessions: SessionInfo[]) => void = () => undefined
+    let resolveNewer: (sessions: SessionInfo[]) => void = () => undefined
+    const olderResponse = new Promise<SessionInfo[]>((resolve) => {
+      resolveOlder = resolve
+    })
+    const newerResponse = new Promise<SessionInfo[]>((resolve) => {
+      resolveNewer = resolve
+    })
+    const listSessions = vi
+      .spyOn(sessionsApi, "listSessions")
+      .mockReturnValueOnce(olderResponse)
+      .mockReturnValueOnce(newerResponse)
+    useSessionStore.setState({ sessions: [session({ id: "sess-old" })] })
+
+    const olderRefresh = useSessionStore.getState().fetchAllSessions()
+    const newerRefresh = useSessionStore.getState().fetchAllSessions()
+    resolveNewer([session({ id: "sess-old" }), session({ id: "sess-new" })])
+    await newerRefresh
+    resolveOlder([session({ id: "sess-old" })])
+    await olderRefresh
+
+    expect(useSessionStore.getState().sessions.map(({ id }) => id)).toEqual([
+      "sess-old",
+      "sess-new",
+    ])
+    listSessions.mockRestore()
+  })
+
+  it("较新刷新失败时仍提交较旧的成功响应", async () => {
+    let resolveOlder: (sessions: SessionInfo[]) => void = () => undefined
+    let rejectNewer: (error: Error) => void = () => undefined
+    const olderResponse = new Promise<SessionInfo[]>((resolve) => {
+      resolveOlder = resolve
+    })
+    const newerResponse = new Promise<SessionInfo[]>((_resolve, reject) => {
+      rejectNewer = reject
+    })
+    const listSessions = vi
+      .spyOn(sessionsApi, "listSessions")
+      .mockReturnValueOnce(olderResponse)
+      .mockReturnValueOnce(newerResponse)
+    useSessionStore.setState({ sessions: [session({ id: "sess-old" })] })
+
+    const olderRefresh = useSessionStore.getState().fetchAllSessions()
+    const newerRefresh = useSessionStore.getState().fetchAllSessions()
+    rejectNewer(new Error("temporary failure"))
+    await expect(newerRefresh).rejects.toThrow("temporary failure")
+    resolveOlder([session({ id: "sess-old" }), session({ id: "sess-new" })])
+    await olderRefresh
+
+    expect(useSessionStore.getState().sessions.map(({ id }) => id)).toEqual([
+      "sess-old",
+      "sess-new",
+    ])
+    expect(useSessionStore.getState().loading).toBe(false)
+    listSessions.mockRestore()
+  })
+})
+
+describe("deleteSession", () => {
+  it("删除刷新被更新世代取代时也不会重新选中刚删除的会话", async () => {
+    let resolveDeleteRefresh: (sessions: SessionInfo[]) => void = () => undefined
+    let resolveWinningRefresh: (sessions: SessionInfo[]) => void = () => undefined
+    const deleteRefresh = new Promise<SessionInfo[]>((resolve) => {
+      resolveDeleteRefresh = resolve
+    })
+    const winningRefresh = new Promise<SessionInfo[]>((resolve) => {
+      resolveWinningRefresh = resolve
+    })
+    const deleteRequest = vi
+      .spyOn(sessionsApi, "deleteSession")
+      .mockResolvedValue({ deleted: true })
+    const listSessions = vi
+      .spyOn(sessionsApi, "listSessions")
+      .mockReturnValueOnce(deleteRefresh)
+      .mockReturnValueOnce(winningRefresh)
+    useSessionStore.setState({
+      sessions: [session({ id: "sess-deleted" })],
+      activeSessionId: "sess-deleted",
+    })
+
+    const deletion = useSessionStore.getState().deleteSession("sess-deleted")
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledOnce())
+    const newerRefresh = useSessionStore.getState().fetchAllSessions()
+    resolveDeleteRefresh([session({ id: "sess-deleted" })])
+    await deletion
+
+    expect(useSessionStore.getState().activeSessionId).toBeNull()
+    resolveWinningRefresh([])
+    await newerRefresh
+    deleteRequest.mockRestore()
+    listSessions.mockRestore()
+  })
+})
 
 describe("updateSessionStatus", () => {
   let queryClient: QueryClient

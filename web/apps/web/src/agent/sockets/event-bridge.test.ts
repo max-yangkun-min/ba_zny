@@ -116,6 +116,94 @@ function fakeClient(
   } as unknown as BladeClient
 }
 
+describe("AgentSocket session list sync", () => {
+  it("其它客户端创建会话后刷新本地列表与 React Query 列表缓存", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    useSessionStore.setState({ fetchAllSessions })
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("session:created")?.({ session_id: "session-from-another-client" })
+
+      await vi.waitFor(() => expect(fetchAllSessions).toHaveBeenCalledOnce())
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "home-sidebar"],
+      })
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "mobile-drawer"],
+      })
+    } finally {
+      useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+    }
+  })
+
+  it("首次连接和重连都补拉连接窗口内可能漏掉的新会话", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    useSessionStore.setState({ fetchAllSessions })
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("connect")?.()
+      await vi.waitFor(() => expect(fetchAllSessions).toHaveBeenCalledOnce())
+
+      handlers.get("connect")?.()
+      await vi.waitFor(() => expect(fetchAllSessions).toHaveBeenCalledTimes(2))
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "home-sidebar"],
+      })
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "mobile-drawer"],
+      })
+    } finally {
+      useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+    }
+  })
+
+  it("一批创建事件到达时合并在途刷新，只追加一次尾随对账", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    let resolveFirstRefresh: () => void = () => undefined
+    const firstRefresh = new Promise<void>((resolve) => {
+      resolveFirstRefresh = resolve
+    })
+    const fetchAllSessions = vi
+      .fn()
+      .mockReturnValueOnce(firstRefresh)
+      .mockResolvedValue(undefined)
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    useSessionStore.setState({ fetchAllSessions })
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("session:created")?.({ session_id: "session-1" })
+      handlers.get("session:created")?.({ session_id: "session-2" })
+      handlers.get("session:created")?.({ session_id: "session-3" })
+      expect(fetchAllSessions).toHaveBeenCalledOnce()
+
+      resolveFirstRefresh()
+      await vi.waitFor(() => expect(fetchAllSessions).toHaveBeenCalledTimes(2))
+      expect(invalidateQueries).toHaveBeenCalledTimes(4)
+    } finally {
+      useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+    }
+  })
+})
+
 describe("AgentSocket reconnect recovery", () => {
   it("空闲会话重新订阅后也会恢复等待回答的持久化投影", async () => {
     const sessionId = "session-paused"

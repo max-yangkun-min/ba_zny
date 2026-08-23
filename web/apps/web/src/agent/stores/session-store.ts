@@ -92,6 +92,10 @@ export function sessionHistoryQueryKey(sessionId: string) {
  * 消息，必须作废并重新请求。世代在发起时同步取，与请求返回的先后无关。
  */
 const historyGenerations = new Map<string, number>()
+let sessionListGeneration = 0
+// 只有成功提交的更新世代才能淘汰更旧响应；后发请求失败时，旧成功结果仍可落地。
+let committedSessionListGeneration = 0
+let sessionListRequestsInFlight = 0
 
 function currentHistoryGeneration(sessionId: string): number {
   return historyGenerations.get(sessionId) ?? 0
@@ -400,13 +404,23 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   _freshSessions: new Set(),
 
   fetchAllSessions: async () => {
+    const generation = ++sessionListGeneration
+    sessionListRequestsInFlight += 1
     set({ loading: true })
     try {
-      const currentState = get()
+      const sessionsBeforeRefresh = get().sessions
       const [sessions, viewerSessions] = await Promise.all([
         sessionsApi.listSessions(),
-        revalidateViewerSessions(currentState.sessions),
+        revalidateViewerSessions(sessionsBeforeRefresh),
       ])
+      // The active session can change while the REST request is in flight (for
+      // example, the creating client receives session:created before its POST
+      // returns). Always merge against the latest navigation-sensitive state.
+      const currentState = get()
+      if (generation < committedSessionListGeneration) {
+        return
+      }
+      committedSessionListGeneration = generation
       const knownSessionIds = new Set(sessions.map((session) => session.id))
       const mergedSessions = [
         ...sessions,
@@ -428,7 +442,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       let nextState: Partial<SessionState> = {
         sessions: mergedSessions,
         activeSessionId: currentState.activeSessionId,
-        loading: false,
+        loading: currentState.loading,
         modes: currentState.modes,
         rewindDrafts: currentState.rewindDrafts,
         _freshSessions: currentState._freshSessions,
@@ -458,9 +472,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       }
 
       invalidateHomeSidebarSessions()
-    } catch (error) {
-      set({ loading: false })
-      throw error
+    } finally {
+      sessionListRequestsInFlight -= 1
+      if (sessionListRequestsInFlight === 0) {
+        set({ loading: false })
+      }
     }
   },
 
@@ -530,7 +546,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       return
     }
 
-    const nextId = get().sessions[0]?.id ?? null
+    // A newer refresh can supersede the one awaited above before it commits.
+    // Never navigate back to the session whose deletion already succeeded.
+    const nextId = get().sessions.find((session) => session.id !== id)?.id ?? null
     if (nextId) {
       get().setActiveSession(nextId)
       return
@@ -639,6 +657,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   reset: () => {
+    sessionListGeneration += 1
+    committedSessionListGeneration = sessionListGeneration
     set({
       sessions: [],
       activeSessionId: null,

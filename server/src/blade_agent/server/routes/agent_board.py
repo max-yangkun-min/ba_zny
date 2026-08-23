@@ -14,7 +14,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -32,6 +32,10 @@ from blade_agent.host.agent_board.task_workspace import (
 )
 from blade_agent.host.solutions import BuiltinSolutionRef, SolutionSourceFilter
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.bridge import (
+    broadcast_session_created,
+    broadcast_user_session_created,
+)
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import (
     UNNAMED_TITLE,
@@ -2254,6 +2258,7 @@ async def start_board_task(
     )
     if updated is not None:
         await emit_board_task_changed(project_id, updated, "updated")
+    await broadcast_session_created(get_socketio_server(), user_id, session_id)
     return {"session_id": session_id, "task": _task_payload(updated or task)}
 
 
@@ -2787,13 +2792,17 @@ async def preview_import(file: UploadFile):
 
 @router.post("/projects/import")
 async def do_import_project(
-    file: UploadFile, request: Request, user_id: str = Depends(get_current_user_id)
+    file: UploadFile,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_current_user_id),
 ):
     form = await request.form()
     workspace_path = str(form.get("workspace_path", "/root"))
     raw = str(form.get("workspace_dir_mapping", ""))
     ws_mapping = json.loads(raw) if raw else None
-    return import_project(
+    created_session_ids: list[str] = []
+    result = import_project(
         engine=get_engine(),
         store=get_agent_board_store(),
         file=file,
@@ -2801,4 +2810,12 @@ async def do_import_project(
         user_id=user_id,
         resolve_dir_path_fn=_resolve_user_home,
         workspace_dir_mapping=ws_mapping,
+        created_session_ids=created_session_ids,
     )
+    for session_id in created_session_ids:
+        background_tasks.add_task(
+            broadcast_user_session_created,
+            user_id,
+            session_id,
+        )
+    return result

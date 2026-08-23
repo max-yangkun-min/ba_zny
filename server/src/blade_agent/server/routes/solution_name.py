@@ -23,11 +23,12 @@ from typing import Any
 
 import yaml
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.bridge import broadcast_user_session_created
 from blade_agent.host.skills.registry_url import (
     normalized_registry_url,
     registry_enabled,
@@ -392,6 +393,7 @@ async def solution_publish(
 def create_solution_test_session(
     session_id: str,
     body: dict,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
     """创建一个跟正常 solution 完全等价的"临时"测试会话。
@@ -490,6 +492,11 @@ def create_solution_test_session(
             role_file = agent_dir / "SOLUTION_TEST_BIZ_ROLE_ID"
             if role_file.exists():
                 role_file.unlink()
+        background_tasks.add_task(
+            broadcast_user_session_created,
+            user_id,
+            test_session_id,
+        )
         return {"test_session_id": test_session_id}
     except HTTPException:
         raise

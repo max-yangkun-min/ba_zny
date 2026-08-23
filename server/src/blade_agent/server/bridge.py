@@ -150,6 +150,52 @@ def status_room(session_id: str) -> str:
     return f"{session_id}:status"
 
 
+def user_room(user_id: str) -> str:
+    """Room shared by all authenticated Socket.IO clients for one user."""
+    return f"user:{user_id}"
+
+
+async def broadcast_session_created(
+    sio: socketio.AsyncServer,
+    user_id: str,
+    session_id: str,
+) -> None:
+    """Notify every connected client after a user-visible session is ready."""
+    try:
+        await sio.emit(
+            "session:created",
+            {"session_id": session_id},
+            room=user_room(user_id),
+        )
+    except Exception:
+        # Session creation is already durable. Realtime notification failure
+        # must not turn the creating request into an error.
+        logger.warning(
+            "failed to broadcast session creation: user=%s session=%s",
+            user_id,
+            session_id,
+            exc_info=True,
+        )
+
+
+async def broadcast_user_session_created(user_id: str, session_id: str) -> None:
+    """Resolve the app Socket.IO server when a background task runs."""
+    from .deps import get_socketio_server
+
+    try:
+        sio = get_socketio_server()
+    except Exception:
+        logger.warning(
+            "failed to resolve Socket.IO server for session creation: "
+            "user=%s session=%s",
+            user_id,
+            session_id,
+            exc_info=True,
+        )
+        return
+    await broadcast_session_created(sio, user_id, session_id)
+
+
 def create_socket_bridge(
     sio: socketio.AsyncServer,
     engine: Any,

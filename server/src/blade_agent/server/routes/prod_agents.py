@@ -12,16 +12,18 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.bridge import broadcast_session_created
 from blade_agent.server.deps import (
     get_agent_biz_role_store,
     get_agent_platform_service,
     get_current_auth,
     get_current_user_id,
     get_engine,
+    get_socketio_server,
 )
 from blade_agent.host.skills import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
@@ -1003,6 +1005,7 @@ def delete_prod_agent(
 @router.post("/{record_id}/start-session")
 def start_prod_agent_session(
     record_id: str,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
     if record_id == GENERAL_BLADEAI_AGENT_ID:
@@ -1064,5 +1067,11 @@ def start_prod_agent_session(
         engine=engine,
         session_id=session_id,
         initial_mode=record.initial_mode,
+    )
+    background_tasks.add_task(
+        broadcast_session_created,
+        get_socketio_server(),
+        user_id,
+        session_id,
     )
     return {"session_id": session_id, "route_solution_id": route_solution_id}

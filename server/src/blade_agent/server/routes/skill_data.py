@@ -8,11 +8,12 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.bridge import broadcast_user_session_created
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
@@ -291,6 +292,7 @@ def skill_delete_resource(
 def create_skill_test_session(
     session_id: str,
     body: dict,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
     del body
@@ -308,6 +310,7 @@ def create_skill_test_session(
             f"SKILL Test for {source_session_id}",
             user_id=user_id,
         )
+        assert isinstance(test_session_id, str)
 
         test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
         skill_id = _sync_skill_data_to_test_session(
@@ -320,6 +323,11 @@ def create_skill_test_session(
         agent_dir = source_sandbox / ".agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         (agent_dir / "SKILL_TEST_SESSION_ID").write_text(test_session_id, encoding="utf-8")
+        background_tasks.add_task(
+            broadcast_user_session_created,
+            user_id,
+            test_session_id,
+        )
         return {"test_session_id": test_session_id}
     except HTTPException:
         if test_session_id is not None:

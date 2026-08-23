@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
+from blade_agent.server.routes import agent_board
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -93,7 +94,17 @@ def _build_archive() -> bytes:
     return buffer.getvalue()
 
 
-def test_imported_sessions_use_project_workspace(tmp_path: Path) -> None:
+def test_imported_sessions_use_project_workspace(tmp_path: Path, monkeypatch) -> None:
+    broadcasts: list[tuple[str, str]] = []
+
+    async def record_broadcast(user_id: str, session_id: str) -> None:
+        broadcasts.append((user_id, session_id))
+
+    monkeypatch.setattr(
+        agent_board,
+        "broadcast_user_session_created",
+        record_broadcast,
+    )
     client = _make_client(tmp_path)
 
     response = client.post(
@@ -111,6 +122,7 @@ def test_imported_sessions_use_project_workspace(tmp_path: Path) -> None:
     linked = store.list_sessions(body["project_id"])
     assert len(linked) == 1
     session_id = linked[0].session_id
+    assert broadcasts == [("u1", session_id)]
     assert engine.session_manager.index.get(session_id).workspace_path is None
     workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     assert (workspace / "app.txt").read_text(encoding="utf-8") == "restored\n"

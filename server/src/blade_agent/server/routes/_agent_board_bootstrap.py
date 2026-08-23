@@ -8,7 +8,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
-from blade_agent.server.bridge import create_socket_bridge, status_room
+from blade_agent.server.bridge import (
+    broadcast_session_created,
+    create_socket_bridge,
+    status_room,
+)
 
 from ..deps import (
     get_agent_board_store,
@@ -115,6 +119,7 @@ async def start_project_bootstrap(
         original_requirement=original_requirement,
     )
     sio = get_socketio_server()
+    await broadcast_session_created(sio, user_id, session_id)
     bridge = create_socket_bridge(sio, engine, session_id)
     async def _run_bootstrap() -> None:
         try:
