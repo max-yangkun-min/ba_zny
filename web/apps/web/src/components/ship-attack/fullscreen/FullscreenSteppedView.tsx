@@ -1,15 +1,10 @@
 import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@/agent"
-import {
-  AssistantTurnBlock,
-  ErrorMessageBlock,
-  UserMessageBubble,
-  isErrorMessage,
-  isUserMessage,
-} from "@/agent/components/chat"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { ChevronDown, FileText, Image as ImageIcon, Layers, MessagesSquare } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
+import { ShipAttackRootMessage } from "../ShipAttackRootMessage"
 import type { StepMessageRange } from "../hooks/use-message-step-map"
 import { FigurePairCarousel, FileCard, pairFigureExplanation, sortFiles } from "../right/FileCard"
 import { type StepInfo, useShipAttackStore } from "../store"
@@ -21,7 +16,7 @@ interface Props {
   stepRanges: StepMessageRange[]
   steps: StepInfo[]
   isStreaming: boolean
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }
 
@@ -235,7 +230,7 @@ function StepCard({
   stepIndex: number
   sessionId?: string
   groups: MessageGroup[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   const [open, setOpen] = useState(true)
@@ -336,7 +331,7 @@ function ConversationSection({
 }: {
   groups: MessageGroup[]
   sessionId?: string
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   return (
@@ -354,22 +349,16 @@ function ConversationSection({
               data-entry-id={group.root?.entry_id ?? undefined}
               className="msg-animate"
             >
-              {group.root &&
-                (group.root.role === "assistant" ? (
-                  <AssistantTurnBlock
-                    turnKey={group.root.entry_id ?? `fullscreen-${gIdx}`}
-                    sessionId={sessionId ?? "ship-attack"}
-                    messages={[group.root]}
-                    isStreaming={group.root.status === "streaming"}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                    forceExpanded
-                  />
-                ) : isUserMessage(group.root) ? (
-                  <UserMessageBubble message={group.root} />
-                ) : isErrorMessage(group.root) ? (
-                  <ErrorMessageBlock message={group.root} />
-                ) : null)}
+              {group.root && (
+                <ShipAttackRootMessage
+                  message={group.root}
+                  turnKey={group.root.entry_id ?? `fullscreen-${gIdx}`}
+                  sessionId={sessionId ?? "ship-attack"}
+                  onAnswer={onAnswer}
+                  sessionStatus={sessionStatus}
+                  forceExpanded
+                />
+              )}
               {group.childLoops.map((loop) => (
                 <LoopGroup
                   key={loop.loopName}
@@ -396,7 +385,7 @@ function NoStepGroup({
 }: {
   groups: MessageGroup[]
   sessionId?: string
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   if (groups.length === 0) return null
@@ -408,22 +397,16 @@ function NoStepGroup({
           data-entry-id={group.root?.entry_id ?? undefined}
           className="msg-animate"
         >
-          {group.root &&
-            (group.root.role === "assistant" ? (
-              <AssistantTurnBlock
-                turnKey={group.root.entry_id ?? `fullscreen-pre-${gIdx}`}
-                sessionId={sessionId ?? "ship-attack"}
-                messages={[group.root]}
-                isStreaming={group.root.status === "streaming"}
-                onAnswer={onAnswer}
-                sessionStatus={sessionStatus}
-                forceExpanded
-              />
-            ) : isUserMessage(group.root) ? (
-              <UserMessageBubble message={group.root} />
-            ) : isErrorMessage(group.root) ? (
-              <ErrorMessageBlock message={group.root} />
-            ) : null)}
+          {group.root && (
+            <ShipAttackRootMessage
+              message={group.root}
+              turnKey={group.root.entry_id ?? `fullscreen-pre-${gIdx}`}
+              sessionId={sessionId ?? "ship-attack"}
+              onAnswer={onAnswer}
+              sessionStatus={sessionStatus}
+              forceExpanded
+            />
+          )}
           {group.childLoops.map((loop) => (
             <LoopGroup
               key={loop.loopName}
@@ -503,7 +486,7 @@ function LoopGroup({
   sessionId?: string
   loopName: string
   messages: ChatMessage[]
-  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
 }) {
   // 全屏模式下默认全展开，让用户一眼看清每步的完整上下文
@@ -528,21 +511,15 @@ function LoopGroup({
           <div className="flex flex-col gap-3">
             {messages.map((message, idx) => (
               <div key={message.entry_id ?? `${loopName}-${message.timestamp}`}>
-                {message.role === "assistant" ? (
-                  <AssistantTurnBlock
-                    turnKey={message.entry_id ?? `${loopName}-${idx}`}
-                    sessionId={sessionId ?? loopName}
-                    messages={[message]}
-                    isStreaming={false}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                    forceExpanded
-                  />
-                ) : isUserMessage(message) ? (
-                  <UserMessageBubble message={message} />
-                ) : isErrorMessage(message) ? (
-                  <ErrorMessageBlock message={message} />
-                ) : null}
+                <ShipAttackRootMessage
+                  message={message}
+                  turnKey={message.entry_id ?? `${loopName}-${idx}`}
+                  sessionId={sessionId ?? loopName}
+                  isStreaming={false}
+                  onAnswer={onAnswer}
+                  sessionStatus={sessionStatus}
+                  forceExpanded
+                />
               </div>
             ))}
           </div>

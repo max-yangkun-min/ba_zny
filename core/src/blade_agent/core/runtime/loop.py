@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from ..events import EventHandler, emit
 from ..hooks import LlmRequestHookInput, HookContext, HookRunner, copy_messages
@@ -432,6 +432,8 @@ def _append_entry(
 ) -> Any:
     """追加条目并返回 on_entry 的返回值（host 侧为持久化后的 entry_id）。"""
     entry_id = on_entry(entry) if on_entry is not None else None
+    if isinstance(entry_id, str) and entry_id:
+        entry["_entry_id"] = entry_id
     history.append(entry)
     return entry_id
 
@@ -482,25 +484,6 @@ def _append_background_completion_reminder(
         task_id = str(task.get("task_id") or task.get("id") or "").strip()
         if task_id:
             confirm_notified(task_id)
-
-
-def _merge_adjacent_user_messages(messages: list[Entry]) -> list[Entry]:
-    merged: list[Entry] = []
-    for message in messages:
-        current = dict(message)
-        if (
-            merged
-            and merged[-1].get("role") == "user"
-            and current.get("role") == "user"
-            and isinstance(merged[-1].get("content"), str)
-            and isinstance(current.get("content"), str)
-        ):
-            previous = dict(merged[-1])
-            previous["content"] = f"{previous['content']}\n\n{current['content']}"
-            merged[-1] = previous
-            continue
-        merged.append(current)
-    return merged
 
 
 async def _append_background_follow_up_if_needed(
@@ -555,6 +538,10 @@ async def agent_loop(
     suppress_llm_error: Callable[[Exception], bool] | None = None,
     system_prompt_resolver: Callable[[], str | Awaitable[str]] | None = None,
     on_workspace_path_changed: Callable[[], None | Awaitable[None]] | None = None,
+    decision_trace_resolver: Callable[
+        [], dict[str, Any] | Awaitable[dict[str, Any]]
+    ]
+    | None = None,
 ) -> AgentLoopResult:
     """Run the minimal LLM -> tool -> history loop with injected dependencies."""
 
@@ -702,8 +689,13 @@ async def agent_loop(
                 if llm_request_hook_output.changed:
                     conversation = copy_messages(llm_request_hook_output.messages)
                     hook_ctx.history = conversation
-            request_conversation = _merge_adjacent_user_messages(conversation)
-            prepared_history = llm.prepare_history(request_conversation, config=llm_config)
+            request_conversation = copy_messages(conversation)
+            if decision_trace_resolver is not None and request_conversation:
+                decision_trace = decision_trace_resolver()
+                if isinstance(decision_trace, Awaitable):
+                    decision_trace = await decision_trace
+                if decision_trace:
+                    request_conversation[0]["_decision_trace"] = decision_trace
             current_tool_specs = (
                 get_tool_specs()
                 if get_tool_specs is not None
@@ -711,13 +703,22 @@ async def agent_loop(
             )
             try:
                 raw_response = await llm.complete(
-                    prepared_history,
+                    request_conversation,
                     tools=current_tool_specs or None,
                     config=llm_config,
                     on_delta=_on_delta,
                     on_reasoning_delta=_on_reasoning_delta,
                     on_tool_call_created=_on_tool_call_created,
                 )
+                take_repaired_messages = getattr(llm, "take_repaired_messages", None)
+                if callable(take_repaired_messages):
+                    repaired_messages = take_repaired_messages()
+                    if isinstance(repaired_messages, list):
+                        conversation = copy_messages(
+                            cast(list[dict[str, Any]], repaired_messages)
+                        )
+                        if hook_ctx is not None:
+                            hook_ctx.history = conversation
             # 用户点停止走的是 CancelledError，它不是 Exception 的子类。这里必须
             # 显式列出来，否则中断时已经流到屏幕上的文本不会落盘，刷新后整轮消失。
             except (Exception, asyncio.CancelledError) as exc:

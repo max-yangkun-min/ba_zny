@@ -9,8 +9,8 @@
 <p id="agent-error" role="alert"></p>
 <div id="chat"></div>
 <script>
-  // 必须替换成整体提示词注入的真实浏览器访问地址；没有 hostname 时写成空字符串。
-  const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+  // 必须替换成 public.agent 或当前请求 origin；两者都没有时写成空字符串。
+  const DEFAULT_BA_URL = "<真实浏览器可访问的 Blade Agent origin>"
   const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
   const normalizeBaUrl = (raw) => {
     const url = new URL(raw.trim())
@@ -181,6 +181,12 @@ Context 按钮使用固定、可理解的名称：`session.attach("求职目标"
 
 ## BA 地址设置
 
-默认地址必须是整体提示词给出的真实浏览器访问协议、IP 和端口 `8020`，不能用 `location.hostname` 猜测。整体提示词没有 hostname 时把 `DEFAULT_BA_URL` 写成空字符串；上例会保持地址编辑器可用，不加载 SDK。localStorage key 中的 `resume-assistant` 要替换成应用自己的稳定 ID，避免同源预览的应用互相覆盖。上例先读取用户保存的覆盖值，再动态加载对应 Server 的 SDK；必须等待 `ready` 后才能读取 `window.BladeAgent`。地址输入框、保存和恢复默认始终可见；切换地址通过刷新页面重建唯一客户端，不在同一页面并存多个客户端。
+默认地址必须是整体提示词 `<platform-services>` 中浏览器公开的 `agent`，缺失时使用当前请求
+origin，不能固定拼 `8020` 或用 `location.hostname` 猜测。两者都没有时把 `DEFAULT_BA_URL`
+写成空字符串；上例会保持地址编辑器可用，不加载 SDK。localStorage key 中的
+`resume-assistant` 要替换成应用自己的稳定 ID，避免同源预览的应用互相覆盖。上例先读取用户
+保存的覆盖值，再动态加载对应 Server 的 SDK；必须等待 `ready` 后才能读取
+`window.BladeAgent`。地址输入框、保存和恢复默认始终可见；切换地址通过刷新页面重建唯一
+客户端，不在同一页面并存多个客户端。
 
 加载失败、地址无效、未登录、授权被拒、会话创建失败都要把原因显示在页面上并留重试入口。不要写"本地规则助手"这类兜底分支——它会把真实故障伪装成正常。

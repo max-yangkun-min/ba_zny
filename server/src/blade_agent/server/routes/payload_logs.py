@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from blade_agent.host.sessions import PayloadLogStore
@@ -66,11 +66,12 @@ def _fence_for(text: str) -> str:
 @router.get("/api/sessions/{session_id}/payloads")
 def list_payloads(
     session_id: str,
+    include_counts: bool = Query(default=True),
     user_id: str = Depends(get_current_user_id),
     store: PayloadLogStore = Depends(get_payload_log_store),
 ) -> list[dict[str, Any]]:
     _check_session_owner(session_id, user_id)
-    return store.list_payloads(session_id)
+    return store.list_payloads(session_id, include_body_counts=include_counts)
 
 
 @router.get("/api/sessions/{session_id}/annotations")

@@ -90,30 +90,16 @@ def test_old_version_hotfix_also_publishes_sdk_packages() -> None:
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
     ).read_text(encoding="utf-8")
 
-    assert "EVENT_TARGET" in release_workflow
-    assert "^release/[0-9]+[.][0-9]+$" in release_workflow
+    # 旧交付线按 major 判定：latest 必须恒等于当前 LTS，不看 target 分支名或发布时间
+    assert "max_released_major" in release_workflow
+    assert "^release/[0-9]+[.][0-9]+$" not in release_workflow
     assert "is_maintenance=true" in release_workflow
     assert "needs.prepare.outputs.is_maintenance != 'true'" in release_workflow
     assert "publish_packages" not in release_workflow
     assert "-hotfix[.]" not in release_workflow
 
 
-def test_v2610_release_is_temporarily_limited_to_zero_point_zero_prereleases() -> None:
-    release_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
-    ).read_text(encoding="utf-8")
-    tag_guard = (REPO_ROOT / ".github" / "workflows" / "v-tag-guard.yml").read_text(
-        encoding="utf-8"
-    )
-
-    for workflow in (release_workflow, tag_guard):
-        assert '"${' in workflow
-        assert "v2610[.]0[.]0-(alpha|beta)[.]" in workflow
-        assert "v2610.0.0 正式版发布前" in workflow
-        assert "创建正式版 Release 前必须先删除这段临时限制" in workflow
-
-
-def test_alpha_beta_and_stable_use_the_same_release_pipeline() -> None:
+def test_beta_rc_and_stable_use_the_same_release_pipeline() -> None:
     release_workflow = (
         REPO_ROOT / ".github" / "workflows" / "app-image-release.yml"
     ).read_text(encoding="utf-8")
@@ -123,16 +109,16 @@ def test_alpha_beta_and_stable_use_the_same_release_pipeline() -> None:
 
     assert not (REPO_ROOT / ".github" / "workflows" / "app-image-develop.yml").exists()
     assert "workflow_dispatch:" not in release_workflow
-    assert "vX.Y.Z-alpha.N、vX.Y.Z-beta.N 或 vX.Y.Z" in release_workflow
-    assert "npm_dist_tag=alpha" in release_workflow
+    assert "vYYMM.M.N、vYYMM.0.0-beta.N 或 vYYMM.0.0-rc.N" in release_workflow
     assert "npm_dist_tag=beta" in release_workflow
+    assert "npm_dist_tag=next" in release_workflow
     assert "npm_dist_tag=maintenance" in release_workflow
     assert "if: needs.prepare.outputs.publish_packages" not in release_workflow
     assert "Smoke test" not in release_workflow
     assert "/api/health" not in release_workflow
     assert "path: .release-tooling" in release_workflow
     assert 'BLADE_SOURCE_ROOT="${GITHUB_WORKSPACE}"' in release_workflow
-    assert "alpha|beta" in package_builder
+    assert "beta|rc" in package_builder
     assert "process.env.BLADE_SOURCE_ROOT" in package_builder
 
 
@@ -208,7 +194,7 @@ def test_frontend_skill_requires_sandbox_login_authorization_automation() -> Non
     assert "SDK 还在加载" in operations
 
 
-def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url() -> None:
+def test_frontend_skill_uses_platform_agent_url_and_exposes_editable_ba_url() -> None:
     skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     operations = (skill_root / "references" / "operations.md").read_text(
@@ -220,7 +206,10 @@ def test_frontend_skill_uses_injected_browser_host_and_exposes_editable_ba_url()
     ]
 
     assert "整体提示词" in skill
-    assert "当前浏览器 hostname" in skill
+    assert "<platform-services>" in skill
+    assert "浏览器公开的 `agent`" in skill
+    assert "当前请求 origin" in skill
+    assert "不要固定拼接 `8020`" in skill
     assert "不要用 `location.hostname`" in skill
     assert "Blade Agent 服务地址" in skill
     assert "允许用户修改" in skill

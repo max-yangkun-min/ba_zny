@@ -824,7 +824,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
     ) -> dict[str, Any]:
         # 思考档位只决定用户可选的思考强度。模型能否聊天由基础
         # 流式回复探针判断，不能因为没有档位就禁用整个模型。
-        return {"reasoning_effort_map": level_map}
+        return {"supports_reasoning": True, "reasoning_effort_map": level_map}
 
     async def _probe_tool_continuation(
         self,

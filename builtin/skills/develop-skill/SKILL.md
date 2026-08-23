@@ -41,4 +41,5 @@ metadata:
 - 用至少一个应触发和一个不应触发的真实请求检查 description。
 - 实际运行新增脚本，并验证失败路径不泄露凭证、不破坏用户文件。
 - 检查所有正文引用的文件存在，删除占位内容和无关说明。
+- 文件写完后运行 `blade skill validate <skill目录>`，根据 Server 返回的问题修正并重跑，直到明确显示校验通过。Skill Editor 中直接运行 `blade skill validate`，默认校验 `skill_data/`。
 - 发布命令与参数以 `blade hub skill --help` 和对应子命令帮助为准，不在 Skill 中复制可能过期的 CLI 手册。

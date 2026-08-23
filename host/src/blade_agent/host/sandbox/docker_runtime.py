@@ -82,19 +82,45 @@ def remap_to_host_from_env(
     return Path(host_dir) / rel
 
 
+def resolve_host_path(
+    target_path: Path,
+    mounts: Sequence[CurrentContainerMount],
+    *,
+    running_in_container: bool,
+    label: str,
+) -> Path:
+    """Resolve a container path to the real host path used for bind mounts.
+
+    A source-mounted server can also carry data mounts such as ``/app/workspace``.
+    Those explicit Docker mounts are more specific than ``BLADE_AGENT_HOST_DIR``;
+    remapping the data path through the source checkout silently points sibling
+    sandboxes at an empty directory.
+    """
+    if running_in_container:
+        mounted_source = resolve_mount_source(target_path, mounts)
+        if mounted_source is not None:
+            return mounted_source
+
+    remapped = remap_to_host_from_env(target_path)
+    if remapped is not None:
+        return remapped
+    if running_in_container:
+        raise ValueError(f"{label} 路径未出现在当前容器挂载中，拒绝继续: {target_path}")
+    return target_path
+
+
 def resolve_host_bind_path(target_path: Path, client: Any, label: str) -> Path:
     """Return the host-visible path to use for Docker bind mounts."""
 
     resolved = safe_resolve_dir(target_path, label)
-    remapped = remap_to_host_from_env(resolved)
-    if remapped is not None:
-        return remapped
-    if current_container_id() is None:
-        return resolved
-    source = resolve_mount_source(resolved, load_current_container_mounts(client))
-    if source is None:
-        raise ValueError(f"{label} 路径未出现在当前容器挂载中，拒绝继续创建容器: {resolved}")
-    return source
+    running_in_container = current_container_id() is not None
+    mounts = load_current_container_mounts(client) if running_in_container else ()
+    return resolve_host_path(
+        resolved,
+        mounts,
+        running_in_container=running_in_container,
+        label=label,
+    )
 
 
 def resolve_container_user() -> str:

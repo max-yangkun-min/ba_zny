@@ -30,7 +30,7 @@ class ExtensionChatSendRequest(BaseModel):
     model: str | None = None
     browser_safety_context: str | None = None
     # 网页内直接回答 AskUserQuestion（高风险确认/澄清）时携带，语义与 Socket.IO chat:send
-    # 的 askuser_answer 完全一致：{tool_call_id, selections, custom}，由 engine.chat 续答挂起的问题。
+    # 的 askuser_answer 完全一致：{tool_call_id, selections, custom, note?}，由 engine.chat 续答挂起的问题。
     askuser_answer: dict[str, Any] | None = None
 
 

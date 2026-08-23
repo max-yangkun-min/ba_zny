@@ -124,6 +124,51 @@ def test_search_finds_session_only_by_message_content(tmp_path: Path) -> None:
     assert hit.match.snippet.role == "user"
 
 
+def test_search_ignores_generated_context_content(tmp_path: Path) -> None:
+    workspace = _new_workspace(tmp_path)
+    index = _make_index(workspace)
+    index.create("s1", "无关标题", user_id="u1")
+    history_dir = workspace / "s1" / ".blade" / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    (history_dir / "session.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"kind": "session_header", "id": "s1"}),
+                json.dumps(
+                    {
+                        "kind": "context",
+                        "message": {
+                            "role": "user",
+                            "content": "runtime-context-only-keyword",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "kind": "message",
+                        "message": {"role": "user", "content": "请帮我核对合同"},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = search_sessions(
+        workspace=workspace,
+        index=index,
+        user_id="u1",
+        template_id_prefix=None,
+        q="runtime-context-only-keyword",
+        limit=20,
+        offset=0,
+    )
+
+    assert result.hits == []
+    assert result.total == 0
+
+
 def test_search_title_hits_carry_title_snippet(tmp_path: Path) -> None:
     """标题命中也产出 snippet（来自 intent），让前端列表项有一行
     ``…关键词…`` 兜底——即使标题被 truncate 把关键词砍掉，snippet 行

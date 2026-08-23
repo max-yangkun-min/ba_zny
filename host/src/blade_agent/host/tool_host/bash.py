@@ -69,7 +69,11 @@ def _resolve_cwd(
 def _coerce_description(value: Any) -> str:
     description = str(value or "").strip()
     if not description:
-        raise ValueError("description 参数必填")
+        # 只报"必填"不给下一步动作时，弱一点的模型实测会在连续几次重试里持续漏填
+        # 这个字段（尤其是同一轮里紧跟着上一条已经成功的调用后再发一条），命令本身
+        # 没问题却白白重试好几次——点名具体该怎么改，帮它一次就改对。
+        raise ValueError("description 参数必填：这次调用漏填了 description 字段，"
+                          "补上一句话说明这条命令要做什么（command 和其它参数不用变），重新调用")
     return description
 
 

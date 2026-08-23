@@ -476,6 +476,7 @@ function trackPersistedMessages(sessionId: string, events: RawEvent[]) {
 function trackStartedRuns(sessionId: string, events: RawEvent[]) {
   for (const event of events) {
     if (event.type !== "chat:start") continue
+    useChatStore.getState().markBackendRunStarted(sessionId)
     const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
     if (!chatRunId) continue
     trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
@@ -792,6 +793,7 @@ export class AgentSocket {
     s.on("chat:start", (data?: { session_id?: string; chat_run_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
+      useChatStore.getState().markBackendRunStarted(sessionId)
       const chatRunId = String(data?.chat_run_id ?? "").trim()
       if (chatRunId) {
         trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
@@ -1813,7 +1815,7 @@ export class AgentSocket {
       const current = useChatStore.getState().askAnswers[sessionId] ?? {}
       useChatStore.getState().setAskAnswers(sessionId, {
         ...current,
-        [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string> },
+        [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string>; note?: string },
       })
     }
     useRuntimeStore.getState().addEvent(sessionId, {

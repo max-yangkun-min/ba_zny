@@ -6,12 +6,14 @@
 npm install @blade-hq/agent-client@<version> @blade-hq/agent-react@<version>
 ```
 
-在独立模块创建唯一客户端；其他文件只导入它，禁止再次 `new BladeClient`。`DEFAULT_BA_URL` 必须在开发时替换成整体提示词注入的真实浏览器访问地址，不要保留示例值；没有注入 hostname 时写成空字符串：
+在独立模块创建唯一客户端；其他文件只导入它，禁止再次 `new BladeClient`。`DEFAULT_BA_URL`
+必须在开发时替换成整体提示词 `<platform-services>` 中的公开 `agent`，缺失时用当前请求 origin；
+不要保留示例值，两者都没有时写成空字符串：
 
 ```ts
 // src/blade.ts
 import { BladeClient } from "@blade-hq/agent-client"
-export const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+export const DEFAULT_BA_URL = "<真实浏览器可访问的 Blade Agent origin>"
 const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
 
 function normalizeBaUrl(raw: string) {

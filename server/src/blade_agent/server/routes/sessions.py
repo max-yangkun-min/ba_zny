@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
+from blade_agent.host import app_domain
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -91,7 +92,6 @@ from blade_agent.server.routes._session_import_export import (
 )
 from blade_agent.server.routes._session_preview_probe import preview_requires_proxy
 from blade_agent.server.routes.sessions_helpers import (
-    _fallback_history_token_breakdown,
     _get_owned_session,
     console_source,
     derive_run_state,
@@ -392,9 +392,17 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
     return listeners
 
 
-def _port_lease_url(port: int, preview_path: str | None) -> str | None:
+def _port_lease_url(
+    port: int, preview_path: str | None, session_id: str
+) -> str | None:
     if preview_path is None:
         return None
+    # 配了对外域名:预览地址走域名代理(宿主端口已不对外开放,{HOST}:port 连不上)。
+    # 没配域名:维持原样 {HOST}:port,前端把 {HOST} 换成 window.location.hostname——
+    # 老部署无感,这条向前兼容路径不能动。
+    base = app_domain.sandbox_port_url(port, session_id)
+    if base is not None:
+        return f"{base}{preview_path}"
     return f"http://{{HOST}}:{port}{preview_path}"
 
 
@@ -410,7 +418,7 @@ def _registered_app_dev_preview_url(
     )
     if lease is None:
         return None
-    return _port_lease_url(lease.host_port, lease.preview_path)
+    return _port_lease_url(lease.host_port, lease.preview_path, session_id)
 
 
 def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN001
@@ -426,6 +434,23 @@ def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN00
             runtime_user_id=session.user_id,
         )
     }
+
+
+def _preview_probe_port(parsed) -> int | None:  # noqa: ANN001
+    domain_port = app_domain.sandbox_port_from_host(parsed.hostname or "")
+    if domain_port is not None:
+        return domain_port
+    if parsed.port is not None:
+        return parsed.port
+
+    first_label = (parsed.hostname or "").split(".", 1)[0].lower()
+    if not first_label.endswith("-test"):
+        return None
+    port_str = first_label.split("-", 1)[0]
+    if not port_str.isdigit():
+        return None
+    port = int(port_str)
+    return port if 1 <= port <= 65535 else None
 
 
 def _session_port_payload(
@@ -468,7 +493,7 @@ def _session_port_payload(
                     (lease.last_command or "") if current_scope and lease else ""
                 ),
                 "preview_url": (
-                    _port_lease_url(port, lease.preview_path)
+                    _port_lease_url(port, lease.preview_path, session_id)
                     if current_scope and lease
                     else None
                 ),
@@ -1474,12 +1499,16 @@ async def acquire_session_port(
             409,
             "没有可安全分配的端口；请停止不再使用的服务并归还它的端口后重试",
         ) from exc
-    access_host = get_session_access_host_store().get(session_id)
-    access_url = (
-        f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
-        if access_host is not None
-        else None
-    )
+    # 配了对外域名就用域名地址(nginx 反代到沙盒端口);没配则维持原来「从请求头
+    # 推导的 {HOST}:port」行为,离线部署无感。
+    access_url = app_domain.sandbox_port_url(lease.host_port, session_id)
+    if access_url is None:
+        access_host = get_session_access_host_store().get(session_id)
+        access_url = (
+            f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
+            if access_host is not None
+            else None
+        )
     held = await run_in_threadpool(
         _held_port_summaries,
         session_id,
@@ -1567,12 +1596,21 @@ async def register_session_preview(
     session = _get_owned_session(engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise HTTPException(400, "无效的预览地址") from exc
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
-        raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
+    # blade ui 传进来的可能是 acquire 的域名 access_url(配了 BLADE_APP_DOMAIN 时)——
+    # 这种形态真正的沙盒端口在子域标签里,URL 自己的 :端口是 nginx 端口,要按标签换算。
+    # 没配域名(domain_port 为 None)时走原来的「URL 自带端口」逻辑,行为完全不变。
+    domain_port = app_domain.sandbox_port_from_host(parsed.hostname or "")
+    if domain_port is not None:
+        if parsed.scheme not in {"http", "https"}:
+            raise HTTPException(400, "预览地址必须包含 http(s) 协议")
+        port: int | None = domain_port
+    else:
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise HTTPException(400, "无效的预览地址") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
+            raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
     if parsed.username is not None or parsed.password is not None:
         raise HTTPException(400, "预览地址不能包含账号信息")
     if port not in _session_host_ports(session_id):
@@ -1609,7 +1647,7 @@ async def register_session_preview(
         )
         if lease is None:
             raise HTTPException(409, "请先用 blade port acquire 申请这个端口")
-        normalized_url = _port_lease_url(port, preview_path)
+        normalized_url = _port_lease_url(port, preview_path, session_id)
         assert normalized_url is not None
     else:
         engine.session_manager.write_preview_url(session_id, normalized_url)
@@ -1958,25 +1996,6 @@ def get_session_history(session_id: str, user_id: str = Depends(get_current_user
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     payload = engine.list_history(session_id)
-    nodes = payload.get("nodes", [])
-    try:
-        system_stats = engine.get_session_system_prompt_tokens(session_id)
-        tools_stats = engine.estimate_session_tools_tokens(session_id)
-        system_tokens = system_stats.get("system_prompt_tokens")
-        tools_tokens = tools_stats.get("tools_tokens_estimate")
-        if (
-            not isinstance(system_tokens, int)
-            or system_tokens < 0
-            or not isinstance(tools_tokens, int)
-            or tools_tokens < 0
-        ):
-            raise ValueError("invalid history token breakdown")
-        payload["system_prompt_tokens"] = system_tokens
-        payload["tools_tokens"] = tools_tokens
-        payload["tokenizer_model"] = system_stats.get("model")
-    except Exception:
-        payload.update(_fallback_history_token_breakdown(nodes))
-        payload["tokenizer_model"] = None
     return payload
 
 
@@ -2214,15 +2233,19 @@ def probe_session_url(
     if session.solution_id != "app-dev" and session.user_id != user_id:
         raise HTTPException(403, "只有会话属主可以检测这个访问地址")
     parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or parsed.port is None:
+    try:
+        port = _preview_probe_port(parsed)
+    except ValueError as exc:
+        raise HTTPException(400, "无效的访问地址") from exc
+    if parsed.scheme not in {"http", "https"} or port is None:
         raise HTTPException(400, "无效的访问地址")
-    if parsed.port not in _allowed_preview_ports(session_id, session):
-        raise HTTPException(403, "只能检测当前会话的访问地址")
+    if port not in _allowed_preview_ports(session_id, session):
+        raise HTTPException(400, "无效的访问地址")
 
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
-    target = f"{parsed.scheme}://127.0.0.1:{parsed.port}{path}"
+    target = f"{parsed.scheme}://127.0.0.1:{port}{path}"
     requires_proxy = False
     try:
         req = urllib.request.Request(target, method="HEAD")

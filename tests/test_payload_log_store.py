@@ -18,6 +18,7 @@ from blade_agent.host.llm.payload_log import (
     capture_final_request,
     capture_provider_response,
 )
+from blade_agent.host.llm import LLMProfile, OpenAICompatLLMClient
 
 
 def _record(session_id: str, text: str, *, loop_name: str = "root") -> PayloadRecord:
@@ -145,6 +146,28 @@ class _ConfigCapturingLLM(_CapturingLLM):
         return await super().complete(messages, config=config, **kwargs)
 
 
+class _NoNetworkOpenAICompatLLMClient(OpenAICompatLLMClient):
+    async def _do_stream(
+        self,
+        profile: Any,
+        compat: Any,
+        kwargs: dict[str, Any],
+        request_options: dict[str, Any],
+        prepared_messages: list[dict[str, Any]],
+        **_callbacks: Any,
+    ) -> dict[str, Any]:
+        del profile, compat, request_options
+        capture_final_request(
+            {
+                "model": kwargs["model"],
+                "messages": prepared_messages,
+                "tools": kwargs.get("tools", []),
+            },
+            "https://example.test/v1/chat/completions",
+        )
+        return {"role": "assistant", "content": "ok", "_finish_reason": "stop"}
+
+
 @pytest.mark.asyncio
 async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
@@ -218,6 +241,96 @@ async def test_payload_logging_client_records_final_provider_body(
             "total_cached_tokens": 6,
             "cache_hit_rate": 60.0,
         }
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_log_links_assembly_canonical_entries_and_wire_repair(
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    inner = _NoNetworkOpenAICompatLLMClient(
+        LLMProfile(model="test-model", supports_vision=False)
+    )
+    client = PayloadLoggingLLMClient(inner, store)
+    assembly_trace = {
+        "system_sections": [
+            {
+                "name": "platform:base",
+                "order": 100,
+                "status": "included",
+                "chars": 6,
+            }
+        ],
+        "contexts": [
+            {
+                "name": "agent-instructions",
+                "order": 100,
+                "status": "present",
+                "chars": 9,
+                "error_code": None,
+            }
+        ],
+    }
+    messages = [
+        {
+            "role": "system",
+            "content": "system",
+            "_decision_trace": {"assembly": assembly_trace},
+        },
+        {
+            "role": "user",
+            "content": "context-1",
+            "_entry_id": "ctx-1",
+            "_context": True,
+        },
+        {
+            "role": "user",
+            "content": "context-2",
+            "_entry_id": "ctx-2",
+            "_context": True,
+        },
+        {
+            "role": "user",
+            "content": "direct",
+            "_entry_id": "user-3",
+        },
+    ]
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "root")
+    )
+    try:
+        await client.complete(messages, config=config)
+        await store.aclose()
+
+        [summary] = store.list_payloads("s1")
+        detail = store.get_payload("s1", summary["id"])
+        assert detail is not None
+        assert detail["decision_trace"]["assembly"] == assembly_trace
+        assert detail["decision_trace"]["repairs"] == [
+            {
+                "kind": "user_messages_merged",
+                "detail": "合并相邻的 3 条用户消息",
+                "source_entry_ids": ["ctx-1", "ctx-2", "user-3"],
+                "output_index": 1,
+            }
+        ]
+        assert [
+            message["role"] for message in detail["request_body"]["messages"]
+        ] == ["system", "user"]
+        forbidden = {
+            "_entry_id",
+            "_context",
+            "_decision_trace",
+            "source",
+            "display",
+            "revision",
+        }
+        assert all(
+            forbidden.isdisjoint(message)
+            for message in detail["request_body"]["messages"]
+        )
     finally:
         await store.aclose()
 

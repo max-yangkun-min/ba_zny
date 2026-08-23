@@ -312,7 +312,17 @@ class PayloadLogStore:
     # 读取 / 标注（在用：payload 调试面板）
     # ------------------------------------------------------------------
 
-    def list_payloads(self, session_id: str) -> list[dict[str, Any]]:
+    def list_payloads(
+        self,
+        session_id: str,
+        *,
+        include_body_counts: bool = True,
+    ) -> list[dict[str, Any]]:
+        request_body = (
+            LlmPayload.request_body_json
+            if include_body_counts
+            else sa.null().label("request_body_json")
+        )
         annotation_count = (
             sa.select(sa.func.count(PayloadAnnotationRow.id))
             .where(PayloadAnnotationRow.payload_id == LlmPayload.id)
@@ -327,7 +337,7 @@ class PayloadLogStore:
                     LlmPayload.loop_name,
                     LlmPayload.chat_run_id,
                     LlmPayload.model,
-                    LlmPayload.request_body_json,
+                    request_body,
                     LlmPayload.response_summary_json,
                     LlmPayload.started_at,
                     LlmPayload.finished_at,
@@ -796,7 +806,7 @@ class PayloadLogStore:
 
     @staticmethod
     def _payload_summary(row: Any) -> dict[str, Any]:
-        request_body = json.loads(str(row[5]))
+        request_body = json.loads(str(row[5])) if row[5] is not None else None
         response = json.loads(str(row[6])) if row[6] else {}
         return {
             "id": row[0],
@@ -809,8 +819,8 @@ class PayloadLogStore:
             "duration_ms": row[9],
             "error": row[10],
             "request_url": row[11],
-            "message_count": len(request_body.get("messages") or []),
-            "tools_count": len(request_body.get("tools") or []),
+            "message_count": len(request_body.get("messages") or []) if request_body is not None else None,
+            "tools_count": len(request_body.get("tools") or []) if request_body is not None else None,
             "finish_reason": response.get("finish_reason"),
             "dialect": _trace_field(row[12], "dialect"),
             "repair_count": len(_trace_field(row[12], "repairs") or []),

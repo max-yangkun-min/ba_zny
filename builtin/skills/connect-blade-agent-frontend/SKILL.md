@@ -20,7 +20,7 @@ metadata:
 - 先 `curl ${BA_URL}/api/version` 读出 `version`，SDK 装这个版本并在 `package.json` 里钉死，不要用 `^`、`latest` 或手填版本号——NPM 的 `latest` 常落后于 Server，装错版本会出现授权、事件与工具行为对不上的问题。这个版本号只用于决定装哪个包，不要写进应用代码做版本比较。
 - 联网：`pnpm add @blade-hq/agent-client@<version>`；React 再装 `@blade-hq/agent-react@<version>`。
 - 断网：React/Vue 读取 `${BA_URL}/sdk/npm/manifest.json` 并安装其中的 tgz（版本已与 Server 一致）。Vue/HTML 的聊天 UI 加载 `${BA_URL}/sdk/blade-agent.js`。
-- Git Release Tag 同时决定镜像和 SDK 包版本；Server ≥1.1.1 要求 SDK ≥1.1.1，未声明版本的旧 SDK 会被拒绝。
+- Git Release Tag 同时决定镜像和 SDK 包版本；始终按 `/api/version` 返回值钉死配套 SDK，不在应用里另做版本握手或比较。
 
 ## 规则
 
@@ -36,7 +36,7 @@ metadata:
 10. Vue/HTML 必须把 `BladeAgent.getChat(<blade-chat>)` 返回值作为可见 `session`；否则 `attach()` 不会进入输入框，`getContext` 也不会绑定到实际发送消息的会话实例。
 11. 只在用户点击下载按钮时调用 `downloadFile()`，不要轮询并反复自动下载。
 12. 完成前运行类型检查或构建，确认没有占位函数。
-13. `BA_URL` 默认值使用整体提示词给出的访问协议和`当前浏览器 hostname`（盒子部署中就是用户访问 IP），加 Blade Server 端口 `8020`，并把本轮得到的完整地址字面量写入应用。不要复制文档里的占位符，不要用 `location.hostname` 猜测，也不要读取沙盒里的 `BLADE_API_URL`；后者通常是 `host.docker.internal` 或 loopback，只供沙盒命令使用。整体提示词尚未给出 hostname 时明确显示“未配置”，不要猜地址。
+13. `BA_URL` 默认值优先使用整体提示词 `<platform-services>` 中浏览器公开的 `agent`；没有公开 `agent` 时使用当前请求 origin，并把本轮得到的完整地址字面量写入应用。两者都没有时明确显示“未配置”。不要固定拼接 `8020`，不要用 `location.hostname` 猜测，也不要读取内部 `agent` 或沙盒里的 `BLADE_API_URL`；后者只供平台后端或沙盒命令使用。
 14. 设置弹窗必须始终提供“Blade Agent 服务地址”设置，且入口在未配置、未登录、SDK 加载失败时同样可以打开：显示当前 `BA_URL`，允许用户修改为另一台机器上浏览器可访问的 HTTP(S) Server 根地址，并提供“恢复默认”。默认值就是上一条的注入地址；保存覆盖值时使用包含稳定应用 ID 的 localStorage key，避免同源预览的多个应用互相覆盖，然后刷新页面，以新地址重建唯一的 `BladeClient`。存储不可用、覆盖值无效或 SDK 拒绝地址时仍要保留设置 UI。不要把 token、API Key 或其他密钥放进 UI。
 15. SDK 必须先就绪、业务代码才能用。优先用同步 `<script src="${BA_URL}/sdk/blade-agent.js"></script>`，放在业务脚本之前。只有地址来自运行时配置、必须动态注入时，才用就绪 Promise（见 [原生 HTML](references/html.md)），业务代码 `await` 它再读 `window.BladeAgent`。禁止 `async` 注入后立刻读 `window.BladeAgent`——SDK 约 1MB，那一刻它必然是 `undefined`。
 16. 界面默认按 [默认界面布局](references/layout.md) 实现：左边业务界面、右边对话面板、中间可拖动分割线，对话面板顶部左侧是会话菜单（新建对话 + 历史对话列表），右侧是设置弹窗（服务地址 + 模型）。用户明确要求别的布局时才偏离。历史列表用 `listSessionsPaginated({ solution_id })` 按应用自己的 Solution 过滤；打开历史会话只换 sessionId，并且每次换会话后都要在新的可见 session 上重新 `attachApp`。

@@ -52,6 +52,17 @@ describe("ChatInput", () => {
     expect(onSend).not.toHaveBeenCalled()
   })
 
+  it("IME 合成期 Enter 不发送，即使浏览器只提供 keyCode=229", () => {
+    const onSend = vi.fn()
+    render(<Harness onSend={onSend} />)
+
+    const textarea = screen.getByLabelText("聊天输入")
+    fireEvent.change(textarea, { target: { value: "候选词" } })
+    fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 })
+
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
   it("空内容不发送", () => {
     const onSend = vi.fn()
     render(<Harness onSend={onSend} />)

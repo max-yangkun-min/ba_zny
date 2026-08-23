@@ -46,6 +46,9 @@ class DeployToOSRequest(BaseModel):
     # 的图标选择扩展)——都不传就是不指定,blade-os 那边自动生成兜底图标。
     icon_name: str | None = None
     icon_background: str | None = None
+    # 对外访问域名里的英文短名。只影响 app-{name}-{short_id}.<domain> 的装饰段,
+    # 不影响中文展示名(title)。
+    url_name: str | None = None
 
 
 class ChangeIconRequest(BaseModel):
@@ -94,6 +97,7 @@ async def deploy_to_os(
             username=auth.username,
             icon_name=body.icon_name,
             icon_background=body.icon_background,
+            url_name=body.url_name,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc
@@ -145,6 +149,36 @@ async def get_sandbox_image(
     session_id 吃掉。
     """
     return {"image": EngineConfig().sandbox_image}
+
+
+@router.get("/search-icons")
+async def search_deploy_to_os_icons(
+    category: str | None = Query(default=None),
+    _auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+) -> dict:
+    """从 Blade OS 受控图标库里浏览图标——部署时挑一个语义贴切的图标用,取代
+    把整份图标名单硬编码进 deploy skill 提示词的做法(见 SKILL.md 第 5 步)。
+    按 category 返回该分类下全部图标(带 tags),不传就是全量;不做任何语义
+    打分/关键词匹配,选哪个是调用方(执行部署任务的 LLM)自己的判断。
+
+    跟 ``/allocate-port``/``/sandbox-image`` 一样,路由必须写在 ``/{session_id}``
+    之前——不然 "search-icons" 会被当成 session_id 吃掉。不像图标相关的其它端点
+    (``change_deploy_to_os_icon``),这里跟具体部署会话无关,不需要归属校验。
+    """
+    # 临时排查日志:确认部署流程真的走到了这个新端点,而不是 LLM 绕开
+    # search-icons 直接凭记忆传 --icon-name(跟 deploy_to_blade_os/
+    # change_blade_os_icon 里新加的"提交了什么 icon_name"日志一起看)。
+    logger.info("search-icons called: category=%r", category)
+    try:
+        result = await service.search_icons(category=category)
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("检索图标", exc) from exc
+    names = [r.get("name") for r in result.get("results", [])] if isinstance(result, dict) else []
+    logger.info("search-icons results: category=%r count=%d names=%s", category, len(names), names)
+    return result
 
 
 @router.get("/{session_id}")

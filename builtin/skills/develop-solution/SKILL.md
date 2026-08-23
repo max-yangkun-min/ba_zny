@@ -24,4 +24,5 @@ Solution 是平台公共能力之上的业务工作包，不是另一套运行�
 - 使用仓库当前的 Solution manifest 和内置示例作为结构真源，不复制旧版 SessionTemplate 设计。
 - 分别验证 Solution Prompt 追加在公共平台 Prompt 之后，并仍能看到 Mode、工具和全局 Skill 目录。
 - 验证本地 Skills 只对声明它们的角色可见，初始化资源不会覆盖用户已有文件。
+- 文件写完后运行 `blade solution validate <solution目录>`，根据 Server 返回的问题修正并重跑，直到明确显示校验通过。Solution Editor 中直接运行 `blade solution validate`，默认校验 `solution_name/`。
 - 发布命令与参数以 `blade hub solution --help` 为准；发布前验证清单、角色、模板渲染和打开后的首轮体验。

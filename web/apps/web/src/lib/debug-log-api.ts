@@ -30,8 +30,8 @@ export interface PayloadSummary {
   request_url?: string | null
   started_at: string
   duration_ms?: number | null
-  message_count: number
-  tools_count: number
+  message_count: number | null
+  tools_count: number | null
   finish_reason?: string | null
   annotation_count: number
   error?: string | null

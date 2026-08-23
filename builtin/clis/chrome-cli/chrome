@@ -642,7 +642,8 @@ def require_no_human_control(page) -> None:
     if human_active_on(target_id):
         raise ChromeError(
             "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
-            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+            "跟用户说清楚这一点（比如「请先把浏览器操作权交给 Blade AI，我再继续」），"
+            "然后结束这一轮，不要在这里反复重试等用户操作完。"
         )
     touch_tab_id(target_id)
 
@@ -1027,7 +1028,8 @@ def shared_screenshot(ctx, page, flags, pos, timeout_ms):
     if (device or vp) and is_shared_cdp(flags) and session_human_active():
         raise ChromeError(
             "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
-            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+            "跟用户说清楚这一点（比如「请先把浏览器操作权交给 Blade AI，我再继续」），"
+            "然后结束这一轮，不要在这里反复重试等用户操作完。"
         )
 
     if device:
@@ -1230,7 +1232,8 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
     if is_shared_cdp(flags) and session_human_active() and verb not in VERBS_SAFE_DURING_TAKEOVER:
         raise ChromeError(
             "用户正在这个标签页上手动操作浏览器，智能体已暂停对它的操作。"
-            "请等待用户操作完成、或先向用户说明情况，不要在此时继续发送指令。"
+            "跟用户说清楚这一点（比如「请先把浏览器操作权交给 Blade AI，我再继续」），"
+            "然后结束这一轮，不要在这里反复重试等用户操作完。"
         )
     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
     global _last_dialog, _accept_dialog

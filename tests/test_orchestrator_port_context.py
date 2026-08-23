@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
-from blade_agent.host.orchestrator.port_context import build_sandbox_port_mappings
+from blade_agent.host.orchestrator.port_context import (
+    build_access_origin,
+    build_sandbox_port_mappings,
+)
 
 
 class _SessionManager:
@@ -50,3 +53,16 @@ def test_daemon_runtime_hides_sandbox_port_block() -> None:
     ports = build_sandbox_port_mappings(manager, "session-1", None)
 
     assert ports == ()
+
+
+def test_access_origin_preserves_request_port() -> None:
+    assert (
+        build_access_origin(
+            SimpleNamespace(
+                scheme="https",
+                host="agent.example.com",
+                port=8443,
+            )
+        )
+        == "https://agent.example.com:8443"
+    )

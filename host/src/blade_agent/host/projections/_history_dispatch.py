@@ -17,6 +17,7 @@ from ._child_pause import (
     parse_child_pause_entry as _parse_child_pause_entry,
 )
 from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._context import build_context_turn as _build_context_turn
 from ._tool_bridge import (
     apply_history_tool_bridge_entry as _apply_history_tool_bridge_entry,
 )
@@ -258,6 +259,16 @@ def build_turns_from_history(
                 entry,
                 next_sequence=builder._next_sequence,
             )
+            continue
+
+        if kind == "context":
+            projection = _build_context_turn(
+                entry,
+                sequence=builder._next_sequence(),
+                fallback_turn_id=lambda: builder._next_turn_id("context"),
+            )
+            if projection is not None:
+                projections.append(projection)
             continue
 
         if kind == "compaction":

@@ -25,6 +25,7 @@ import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
+import { ContextCard } from "./ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
@@ -109,6 +110,7 @@ function getMessagesResetSignature(messages: ChatMessage[]) {
 
 function estimateRenderBlockSize(block: RenderBlock) {
   if (block.type === "assistant_turn") return 320
+  if (block.type === "context") return 72
   if (block.type === "compaction") return 96
   if (block.type === "planning_divider") return 64
   return 120
@@ -1494,6 +1496,14 @@ function MessageListContent({
           />
         </div>
       )
+    }
+
+    if (block.type === "context") {
+      return block.message.context ? (
+        <div className="msg-animate" data-entry-id={block.message.entry_id}>
+          <ContextCard context={block.message.context} />
+        </div>
+      ) : null
     }
 
     return <PlanningDivider kind={block.kind} />

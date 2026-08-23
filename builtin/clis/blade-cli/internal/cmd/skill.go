@@ -100,7 +100,7 @@ func newHubCmd() *cobra.Command {
 		Short: "Blade Hub：搜索、安装和发布远端资源",
 	}
 	c.AddCommand(newHubSkillCmd())
-	c.AddCommand(newSolutionCmd())
+	c.AddCommand(newHubSolutionCmd())
 	c.AddCommand(newTemplateCmd())
 	return c
 }

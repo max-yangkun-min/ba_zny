@@ -27,13 +27,16 @@ from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
     ResetResult,
+    RestartResult,
     UpgradeResult,
     _persistent_container_locks,
     _persistent_deps_installed,
-    _persistent_lock_key,
+    persistent_container_lock,
     read_persistent_container_version,
+    read_persistent_container_image,
     resolve_newest_local_sandbox_image,
     reset_user_computer,
+    restart_user_computer,
     upgrade_user_computer,
 )
 from ._docker_helpers import (
@@ -55,6 +58,7 @@ from ._docker_mount_validation import (
     SKILLS_MOUNT_PATH,
     is_mount_start_error,
     persistent_container_mount_mismatch,
+    persistent_container_mount_mismatch_detail,
 )
 from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
 from ._docker_stats import (
@@ -129,6 +133,7 @@ __all__ = [
     "resolve_mount_source",
     "safe_resolve_dir",
     "ResetResult",
+    "RestartResult",
     "SandboxCommError",
     "SandboxConfig",
     "SandboxCreateError",
@@ -136,11 +141,15 @@ __all__ = [
     "SandboxError",
     "SandboxResourceLimits",
     "UpgradeResult",
+    "_persistent_container_locks",
     "_persistent_deps_installed",
     "read_persistent_container_version",
+    "persistent_container_lock",
+    "read_persistent_container_image",
     "read_last_active",
     "resolve_newest_local_sandbox_image",
     "reset_user_computer",
+    "restart_user_computer",
     "upgrade_user_computer",
 ]
 
@@ -263,8 +272,9 @@ class DockerSandboxProvider(
         extra_app_mounts: Sequence[tuple[str, str]] | None = None,
     ) -> None:
         self._root = root.resolve()
-        self._root.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
+        self._validate_workspace_root(self._root)
+        self._root.mkdir(parents=True, exist_ok=True)
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
         if is_persistent and user_home_host_path is not None:
             self._session_root = user_home_host_path
@@ -365,6 +375,17 @@ class DockerSandboxProvider(
                 )
         return container_workspace_path(self._session_id)
 
+    def _validate_workspace_root(self, resolved: Path) -> None:
+        """Never use the read-only global builtin-skill mount as a project cwd."""
+        if self._user_home_host_path is None:
+            return
+        agents_root = (self._user_home_host_path / ".agents").resolve()
+        try:
+            resolved.relative_to(agents_root)
+        except ValueError:
+            return
+        raise ValueError("工作目录不能位于全局内置技能目录")
+
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
     # ------------------------------------------------------------------
@@ -406,6 +427,7 @@ class DockerSandboxProvider(
                 resolved.relative_to(self._user_home_host_path.resolve())
             except ValueError as exc:
                 raise ValueError("工作目录不在当前用户 Home 下") from exc
+            self._validate_workspace_root(resolved)
         elif resolved != self._root:
             raise ValueError("当前沙盒未挂载用户 Home，不能切换工作目录")
         self._root = resolved
@@ -531,9 +553,7 @@ class DockerSandboxProvider(
         import docker.errors
 
         name = self._build_container_name(sandbox_type)
-        lock = _persistent_container_locks.setdefault(
-            _persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock()
-        )
+        lock = persistent_container_lock(self._user_id, sandbox_type)
         async with lock:
             created_and_initialized = False
             container = self._containers.get(sandbox_type)
@@ -556,27 +576,62 @@ class DockerSandboxProvider(
             try:
                 container = await _to_thread(client.containers.get, name)
                 container_was_running = container.status == "running"
-                if persistent_container_mount_mismatch(
-                    self, container, sandbox_type, SandboxCreateError
-                ):
-                    old_id = container.id or container.short_id or name
-                    logger.warning(
-                        "持久沙盒容器 %s 的挂载已过期，自动移除后重建 "
-                        "(user=%s, type=%s, status=%s)",
-                        old_id,
-                        self._user_id,
-                        sandbox_type,
-                        container.status,
+                # Keep the historical module-level predicate as the first gate:
+                # embedders and tests monkeypatch it to disable mount validation.
+                # Once it reports a mismatch, collect the structured reason used
+                # to distinguish legacy skills from unsafe mount drift.
+                mount_mismatch = (
+                    persistent_container_mount_mismatch_detail(
+                        self, container, sandbox_type, SandboxCreateError
                     )
-                    await self._remove_stale_persistent_container(
-                        container, sandbox_type, old_id
+                    if persistent_container_mount_mismatch(
+                        self, container, sandbox_type, SandboxCreateError
                     )
-                    (
-                        container,
-                        created_and_initialized,
-                    ) = await self._create_persistent_container_with_retry(
-                        sandbox_type, name
-                    )
+                    else None
+                )
+                if mount_mismatch is not None:
+                    # Containers created before builtin skills became a read-only
+                    # bind mount have the skills directory in their writable layer.
+                    # Keep a running legacy container alive and migrate it after it
+                    # reaches a safe (stopped) window.  The directory is still a
+                    # valid, writable skill root, and killing it here would also
+                    # kill unrelated foreground/background work.
+                    if (
+                        container.status == "running"
+                        and mount_mismatch.is_legacy_copy_only_skills
+                    ):
+                        logger.warning(
+                            "持久沙盒容器 %s 使用旧的 copy-only skills 目录，"
+                            "延迟到容器停止后迁移 (user=%s, type=%s)",
+                            container.id or container.short_id or name,
+                            self._user_id,
+                            sandbox_type,
+                        )
+                    elif container.status == "running":
+                        old_id = container.id or container.short_id or name
+                        raise SandboxCreateError(
+                            "持久沙盒容器挂载发生不安全漂移，当前仍在运行，"
+                            f"等待安全窗口后再迁移: {old_id}"
+                        )
+                    else:
+                        old_id = container.id or container.short_id or name
+                        logger.warning(
+                            "持久沙盒容器 %s 的挂载已过期，自动移除后重建 "
+                            "(user=%s, type=%s, status=%s)",
+                            old_id,
+                            self._user_id,
+                            sandbox_type,
+                            container.status,
+                        )
+                        await self._remove_stale_persistent_container(
+                            container, sandbox_type, old_id
+                        )
+                        (
+                            container,
+                            created_and_initialized,
+                        ) = await self._create_persistent_container_with_retry(
+                            sandbox_type, name
+                        )
                 if container.status != "running":
                     try:
                         await _to_thread(container.start)
@@ -907,8 +962,12 @@ class DockerSandboxProvider(
             ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
         ]
         blade_source = self._resolve_blade_cli_binary()
-        if blade_source is not None:
-            files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
+        if blade_source is None:
+            raise SandboxCreateError(
+                "blade CLI 二进制不存在：请先执行 "
+                "make -C builtin/clis/blade-cli build-all 构建 dist/blade"
+            )
+        files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
 
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:

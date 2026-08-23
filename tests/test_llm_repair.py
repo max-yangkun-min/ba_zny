@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from blade_agent.host.llm.compat import DIALECTS, OpenAICompat
+from blade_agent.host.llm.messages import prepare_messages_for_request
 from blade_agent.host.llm.repair import (
     SYNTHETIC_TOOL_RESULT,
     repair_messages,
@@ -93,6 +94,74 @@ def test_consecutive_user_messages_are_merged() -> None:
     assert len(repaired) == 1
     assert repaired[0]["content"] == "第一句\n\n第二句"
     assert [item.kind for item in repairs] == ["user_messages_merged"]
+
+
+def test_context_merge_maps_entry_ids_and_shifts_multimodal_indices() -> None:
+    messages = [
+        {"role": "system", "content": "system"},
+        {
+            "role": "user",
+            "content": "context-1",
+            "_entry_id": "ctx-1",
+            "_context": True,
+            "source": {"key": "one"},
+        },
+        {
+            "role": "user",
+            "content": "context-2",
+            "_entry_id": "ctx-2",
+            "_context": True,
+            "display": {"title": "two"},
+        },
+        {
+            "role": "user",
+            "content": "context-3",
+            "_entry_id": "ctx-3",
+            "_context": True,
+            "revision": "sha256:three",
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "direct-user"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.test/image.png"},
+                },
+            ],
+            "_entry_id": "user-4",
+            "_image_part_indices": [1],
+        },
+    ]
+
+    repaired, [repair] = repair_messages(messages)
+
+    assert repair.as_dict() == {
+        "kind": "user_messages_merged",
+        "detail": "合并相邻的 4 条用户消息",
+        "source_entry_ids": ["ctx-1", "ctx-2", "ctx-3", "user-4"],
+        "output_index": 1,
+    }
+    assert repaired[1]["_image_part_indices"] == [2]
+    assert repaired[1]["content"][0]["text"] == (
+        "context-1\n\ncontext-2\n\ncontext-3"
+    )
+    assert repaired[1]["content"][1]["text"] == "direct-user"
+
+    wire = prepare_messages_for_request(
+        messages,
+        OpenAICompat(supports_image_input=True),
+    )
+    assert wire[1]["content"][2]["type"] == "image_url"
+    forbidden = {
+        "_entry_id",
+        "_context",
+        "_image_part_indices",
+        "source",
+        "display",
+        "revision",
+    }
+    assert all(forbidden.isdisjoint(message) for message in wire)
 
 
 def test_null_content_becomes_empty_string() -> None:
@@ -188,6 +257,40 @@ def test_invalid_entries_are_dropped() -> None:
 
     assert [item["role"] for item in repaired] == ["user"]
     assert {item.kind for item in repairs} == {"drop_invalid_message"}
+
+
+def test_message_and_tool_repairs_inherit_source_entry_ids() -> None:
+    assistant = {
+        "role": "assistant",
+        "content": "",
+        "_entry_id": "assistant-entry",
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": '{"command":"pwd",'},
+            }
+        ],
+    }
+    messages = [
+        {"role": "wizard", "content": "?", "_entry_id": "invalid-entry"},
+        {"role": "user", "content": "跑", "_entry_id": "user-entry"},
+        assistant,
+        {
+            "role": "tool",
+            "tool_call_id": "ghost",
+            "content": "orphan",
+            "_entry_id": "tool-entry",
+        },
+    ]
+
+    _repaired, repairs = repair_messages(messages)
+
+    by_kind = {repair.kind: repair for repair in repairs}
+    assert by_kind["drop_invalid_message"].source_entry_ids == ("invalid-entry",)
+    assert by_kind["tool_arguments_repaired"].source_entry_ids == ("assistant-entry",)
+    assert by_kind["orphan_tool_result_dropped"].source_entry_ids == ("tool-entry",)
+    assert by_kind["synthetic_tool_result"].source_entry_ids == ("assistant-entry",)
 
 
 # --- fuzzing -------------------------------------------------------------

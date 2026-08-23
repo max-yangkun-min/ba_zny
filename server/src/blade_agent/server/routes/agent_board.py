@@ -76,6 +76,7 @@ from ._agent_board_uploads import (
     validate_project_uploads,
     write_project_uploads,
 )
+from ._agent_board_workspace import is_sandbox_builtin_workspace
 from ._session_file_helpers import _normalize_upload_relative_path
 from ._session_daemon_files import (
     daemon_rpc_file_size_limit,
@@ -272,8 +273,11 @@ def _reject_platform_state_workspace(
     try:
         candidate.relative_to(state_root)
     except ValueError:
-        return
-    raise HTTPException(422, "项目文件夹不能放在 Blade 平台状态目录中")
+        pass
+    else:
+        raise HTTPException(422, "项目文件夹不能放在 Blade 平台状态目录中")
+    if is_sandbox_builtin_workspace(candidate, runtime.host_home):
+        raise HTTPException(422, "项目文件夹不能放在内置技能目录中")
 
 
 async def _canonical_daemon_directory(
@@ -1714,6 +1718,7 @@ async def register_project_session(
         raise HTTPException(409, "会话正在运行，暂时不能加入软件工厂项目")
     project_execution = project_runtime(project.id, user_id)
     session_execution = session_runtime(session_id, user_id)
+    _reject_platform_state_workspace(project_execution, project.workspace_path)
     if (
         project_execution.runtime_type != session_execution.runtime_type
         or project_execution.daemon_id != session_execution.daemon_id
@@ -2193,6 +2198,7 @@ async def start_board_task(
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
     runtime = project_runtime(project_id, user_id)
+    _reject_platform_state_workspace(runtime, project.workspace_path)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)

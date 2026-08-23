@@ -150,7 +150,11 @@ def is_skill_md_path(path: Path) -> bool:
     return path.parts[-2:] == ("skill_data", "SKILL.md")
 
 
-def validate_skill_md(content: str) -> tuple[str | None, str | None]:
+def validate_skill_md(
+    content: str,
+    *,
+    workflow_titles: tuple[str, ...] = ("执行流程",),
+) -> tuple[str | None, str | None]:
     normalized = content.replace("\r\n", "\n")
     lines = normalized.splitlines()
     if not lines or lines[0].strip() != "---":
@@ -183,9 +187,22 @@ def validate_skill_md(content: str) -> tuple[str | None, str | None]:
     if when_to_use is None:
         return None, "SKILL.md 缺少必选章节：## 何时使用。"
 
-    execution_flow = extract_markdown_section(normalized, "执行流程")
+    workflow_title = next(
+        (
+            title
+            for title in workflow_titles
+            if extract_markdown_section(normalized, title) is not None
+        ),
+        None,
+    )
+    execution_flow = (
+        extract_markdown_section(normalized, workflow_title)
+        if workflow_title is not None
+        else None
+    )
     if execution_flow is None:
-        return None, "SKILL.md 缺少必选章节：## 执行流程。"
+        expected = " / ".join(f"## {title}" for title in workflow_titles)
+        return None, f"SKILL.md 缺少必选章节：{expected}。"
 
     mermaid_matches = re.findall(
         r"```mermaid\s*\n(.*?)```",
@@ -193,7 +210,7 @@ def validate_skill_md(content: str) -> tuple[str | None, str | None]:
         flags=re.DOTALL,
     )
     if not mermaid_matches:
-        return None, "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+        return None, f"SKILL.md 的 ## {workflow_title} 章节必须包含 Mermaid 代码块。"
 
     for block in mermaid_matches:
         first_line = next((line.strip() for line in block.splitlines() if line.strip()), "")
@@ -204,7 +221,7 @@ def validate_skill_md(content: str) -> tuple[str | None, str | None]:
             return None, mermaid_error
         summary = (
             f"解析结果: 技能名称 {name.strip()}\n"
-            "- 已识别必选章节：何时使用、执行流程\n"
+            f"- 已识别必选章节：何时使用、{workflow_title}\n"
             f"- 已检测 Mermaid {first_line}"
         )
         return summary, None

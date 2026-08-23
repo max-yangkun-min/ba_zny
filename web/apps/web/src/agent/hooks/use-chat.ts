@@ -60,7 +60,7 @@ export function useChat(sessionId: string) {
   }, [isStreaming, sessionId])
 
   const answer = useCallback(
-    (msg: string, toolCallId: string, answerData: { selections: Record<number, number[]>; custom: Record<number, string> }) => {
+    (msg: string, toolCallId: string, answerData: { selections: Record<number, number[]>; custom: Record<number, string>; note?: string }) => {
       send(msg, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, send],

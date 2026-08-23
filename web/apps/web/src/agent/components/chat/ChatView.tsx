@@ -28,6 +28,11 @@ const FullMessageList = lazy(async () => {
   return { default: module.MessageList }
 })
 
+const DeveloperMessageList = lazy(async () => {
+  const module = await import("./DeveloperMessageList")
+  return { default: module.DeveloperMessageList }
+})
+
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
   renderAttachments?: () => ReactNode
@@ -72,6 +77,7 @@ export function ChatView({
   const globalRenderMode = useRenderModeStore((state) => state.renderMode)
   const renderMode = requestedRenderMode ?? globalRenderMode
   const lite = renderMode === "lite"
+  const developer = renderMode === "developer"
   const {
     messages,
     isStreaming,
@@ -84,6 +90,8 @@ export function ChatView({
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
+  const turns = useChatStore((s) => s.turns[sessionId] ?? [])
+  const acceptedRunVersion = useChatStore((s) => s.acceptedRunVersion[sessionId] ?? 0)
   const [newUserMessageKey, setNewUserMessageKey] = useState(0)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
@@ -194,7 +202,29 @@ export function ChatView({
           <span>{errorMessage}</span>
         </div>
       )}
-      {lite ? (
+      {developer ? (
+        <Suspense fallback={<ChatHistoryLoading />}>
+          <DeveloperMessageList
+            key={sessionId}
+            sessionId={sessionId}
+            turns={turns}
+            isViewer={isViewer}
+            isLoadingHistory={isLoadingHistory}
+            isStreaming={isStreaming}
+            acceptedRunVersion={acceptedRunVersion}
+            sessionStatus={sessionStatus}
+            onAnswer={
+              isViewer
+                ? undefined
+                : (msg, toolCallId, answerData) =>
+                    send(msg, mode, {
+                      tool_call_id: toolCallId,
+                      ...answerData,
+                    })
+            }
+          />
+        </Suspense>
+      ) : lite ? (
         <LiteMessageList
           key={sessionId}
           sessionId={sessionId}

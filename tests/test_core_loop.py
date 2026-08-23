@@ -20,6 +20,8 @@ from blade_agent.core.runtime.types import (
     ToolCallContext,
     ToolResult,
 )
+from blade_agent.host.llm import ContextLengthExceeded
+from blade_agent.host.orchestrator.chat_retry import CompactionRetryLLMClient
 
 from _core_loop_helpers import (
     _BackgroundFollowUpManager,
@@ -39,20 +41,6 @@ class _ContextPreparer:
 
     async def prepare_llm_request(self, request):
         return await self._prepare(request)
-
-
-class _PrepareLimitLLM(_FakeLLM):
-    def prepare_history(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        config: Any = None,
-    ) -> list[dict[str, Any]]:
-        if any(
-            "原始大上下文" in str(message.get("content", "")) for message in messages
-        ):
-            raise RuntimeError("context length exceeded before hook")
-        return super().prepare_history(messages, config=config)
 
 
 class _ToolCapturingLLM(_FakeLLM):
@@ -183,6 +171,8 @@ async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues(
     )
 
     assert result.output == "已修正"
+    assert len(llm.complete_calls) == 2
+    assert llm.prepare_calls == []
     assert tool_caller.calls == []
     replay_messages = llm.complete_calls[1]
     assistant = next(
@@ -447,7 +437,7 @@ async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and
         on_entry=sanitize_tool_entry,
     )
 
-    second_turn_history = llm.prepare_calls[1]
+    second_turn_history = llm.complete_calls[1]
     tool_message = next(
         message for message in second_turn_history if message.get("role") == "tool"
     )
@@ -632,6 +622,74 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert tool_start_event.payload["arguments"] == {"text": "hello"}
     assert tool_done_event.payload["is_error"] is False
     assert tool_done_event.payload["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_forced_retry_replaces_core_conversation_without_rerunning_tools() -> None:
+    inner = _FakeLLM(
+        [
+            ContextLengthExceeded("too long"),
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "once"})],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+
+    class Compactor:
+        async def run(self, **_: Any) -> Any:
+            return type("Result", (), {"new_branch_tip": "archive-tip"})()
+
+    class Store:
+        active_branch = "archive-tip"
+
+    wrapper = CompactionRetryLLMClient(
+        inner,
+        compactor=Compactor(),
+        session_id="session-1",
+        history_store=Store(),
+        branch_tip_ref=["old-tip"],
+        event_handler=None,
+        rehydrate=lambda _messages: _async_rehydrated_history(),
+    )
+    caller = _ToolCaller(lambda _name, arguments: ToolResult(output=arguments["text"]))
+
+    result = await agent_loop(
+        llm=wrapper,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system",
+        history=[{"role": "user", "content": "old branch payload"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+    )
+
+    assert result.output == "done"
+    assert len(caller.calls) == 1
+    assert [message["content"] for message in inner.complete_calls[0]] == [
+        "system",
+        "old branch payload",
+    ]
+    assert all(
+        "old branch payload" not in str(message.get("content"))
+        for call in inner.complete_calls[1:]
+        for message in call
+    )
+    assert inner.complete_calls[1][1]["content"] == "rebuilt from archive-tip"
+
+
+def _rehydrated_history() -> list[dict[str, Any]]:
+    return [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "rebuilt from archive-tip"},
+    ]
+
+
+async def _async_rehydrated_history() -> list[dict[str, Any]]:
+    return _rehydrated_history()
 
 
 @pytest.mark.asyncio
@@ -1138,9 +1196,9 @@ async def test_agent_loop_applies_llm_request_hook_after_tool_result() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None:
+async def test_agent_loop_passes_hook_output_to_host_without_preparing_in_core() -> None:
     recorder = _EventRecorder()
-    llm = _PrepareLimitLLM([{"role": "assistant", "content": "已完成"}])
+    llm = _FakeLLM([{"role": "assistant", "content": "已完成"}])
 
     async def prepare_llm_request(request):
         return LlmRequestHookOutput(
@@ -1166,8 +1224,34 @@ async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None
     )
 
     assert result.output == "已完成"
-    assert llm.prepare_calls[0][-1]["content"] == "整理后的上下文"
+    assert llm.prepare_calls == []
     assert llm.complete_calls[0][-1]["content"] == "整理后的上下文"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_carries_decision_trace_only_in_internal_request() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM([{"role": "assistant", "content": "已完成"}])
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "开始"}],
+        tool_specs=[],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+        decision_trace_resolver=lambda: {
+            "assembly": {"system_sections": [], "contexts": []}
+        },
+    )
+
+    assert llm.prepare_calls == []
+    assert llm.complete_calls[0][0]["_decision_trace"] == {
+        "assembly": {"system_sections": [], "contexts": []}
+    }
 
 
 @pytest.mark.asyncio
@@ -1221,7 +1305,7 @@ async def test_agent_loop_waits_for_background_follow_up_before_returning() -> N
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_request() -> (
+async def test_agent_loop_leaves_adjacent_users_for_host_request_repair() -> (
     None
 ):
     llm = _FakeLLM([{"role": "assistant", "content": "已处理"}])
@@ -1260,9 +1344,13 @@ async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_r
     assert [entry["role"] for entry in entries] == ["user", "assistant"]
     assert entries[0]["content"].startswith("<system-reminder>")
     request_messages = llm.complete_calls[0]
-    assert [message["role"] for message in request_messages] == ["system", "user"]
+    assert [message["role"] for message in request_messages] == [
+        "system",
+        "user",
+        "user",
+    ]
+    assert request_messages[-2]["content"] == "你的源是什么？"
     assert request_messages[-1]["content"] == (
-        "你的源是什么？\n\n"
         "<system-reminder>\n"
         "以下后台任务已完成：\n"
         "- bg-1: 安装前端依赖 (succeeded)\n"

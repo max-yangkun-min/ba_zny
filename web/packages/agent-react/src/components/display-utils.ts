@@ -15,6 +15,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   glob: "Glob",
   grep: "Grep",
   ls: "Ls",
+  multi_edit: "MultiEdit",
   read: "Read",
   read_skill: "ReadSkill",
   web_fetch: "WebFetch",
@@ -29,6 +30,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Read: "读取文件",
   Write: "写入文件",
   Edit: "编辑文件",
+  MultiEdit: "编辑文件",
   Ls: "列出目录",
   Glob: "匹配文件",
   Grep: "搜索文本",
@@ -43,6 +45,17 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   GetSessionHistory: "读取会话历史",
 }
 
+const PRIORITY_FILE_KEYS = [
+  "file_path",
+  "output_file",
+  "output_path",
+  "path",
+  "filepath",
+  "target_file",
+  "destination",
+  "filename",
+]
+
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
 function safeParseJson(value: string | null | undefined): unknown {
@@ -54,9 +67,66 @@ function safeParseJson(value: string | null | undefined): unknown {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false): string | null {
+  if (depth > 3) return null
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (allowPlainString || trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+      return trimmed
+    }
+    return null
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findFileLikeValue(item, depth + 1, allowPlainString)
+      if (found) return found
+    }
+    return null
+  }
+  if (isPlainObject(value)) {
+    for (const key of PRIORITY_FILE_KEYS) {
+      const direct = findFileLikeValue(value[key], depth + 1, true)
+      if (direct) return direct
+    }
+    for (const nested of Object.values(value)) {
+      const found = findFileLikeValue(nested, depth + 1, allowPlainString)
+      if (found) return found
+    }
+  }
+  return null
+}
+
 function getStringArgValue(args: Record<string, unknown> | null, key: string): string {
   const value = args?.[key]
   return typeof value === "string" ? value.trim() : ""
+}
+
+/** 技能的入口文件名（registry 认这两个）。 */
+const SKILL_ENTRY_FILE_NAMES = new Set(["skill.md", "command.md"])
+
+/** 这些目录名只是容器，不是技能名。 */
+const NON_SKILL_DIR_NAMES = new Set([".", "..", ".agent", ".agents", ".claude", "skill_data", "skills"])
+
+/**
+ * 技能入口文件的所在目录就是技能名（`.agent/skills/<技能名>/SKILL.md`）。
+ * 只显示 "SKILL.md" 用户看不出读的是哪个技能。
+ *
+ * 改这里必须同步 apps/web/src/agent/components/chat/display-utils.ts 的同名函数。
+ */
+export function getSkillNameFromFilePath(filePath: string | null | undefined): string | null {
+  if (!filePath) return null
+  // Windows 原生 daemon 传的是反斜杠路径（C:\\Users\\...\\skills\\<技能名>\\SKILL.md）
+  const segments = filePath.split(/[\\/]+/).filter(Boolean)
+  const fileName = segments.pop()
+  if (!fileName || !SKILL_ENTRY_FILE_NAMES.has(fileName.toLowerCase())) return null
+  const dirName = segments.pop()
+  if (!dirName || NON_SKILL_DIR_NAMES.has(dirName.toLowerCase())) return null
+  return dirName
 }
 
 /** 归一化工具名：去掉命名空间前缀并映射到别名表（如 "fork:Agent" → "Agent"）。 */
@@ -72,6 +142,22 @@ export function formatToolName(name: string): string {
     .toLowerCase()
 
   return TOOL_NAME_ALIASES[normalized] ?? stripped
+}
+
+// 与 apps/web 的同名函数保持一致：只从文件读写工具提取用户可定位的路径。
+export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
+  const formattedName = formatToolName(toolCall.name)
+  if (
+    formattedName !== "Read" &&
+    formattedName !== "Write" &&
+    formattedName !== "Edit" &&
+    formattedName !== "MultiEdit"
+  ) {
+    return null
+  }
+  const filePath = findFileLikeValue(safeParseJson(toolCall.arguments))
+  if (!filePath || filePath.split("/").pop()?.toLowerCase() === "phase.json") return null
+  return filePath
 }
 
 /**
@@ -96,6 +182,13 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   if (normalized === "ReadSkill") {
     const skillName = getStringArgValue(args, "skill") || getStringArgValue(args, "skill_name")
     return skillName ? `${baseLabel}「${skillName}」` : baseLabel
+  }
+  if (normalized === "Read") {
+    // Read 也接受 path 这个旧参数名，两个都要看
+    const skillName = getSkillNameFromFilePath(
+      getStringArgValue(args, "file_path") || getStringArgValue(args, "path"),
+    )
+    if (skillName) return `读取技能「${skillName}」`
   }
   if (normalized === "FinishTask") {
     const title = getStringArgValue(args, "title")

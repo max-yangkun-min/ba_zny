@@ -653,6 +653,55 @@ def test_catalog_without_snapshot_preserves_saved_gateway_overrides() -> None:
     assert catalog.incomplete is True
 
 
+def test_inconclusive_probe_does_not_override_provider_reasoning_declaration() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="gateway/reasoning"),
+        auth_mode="none",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/reasoning",
+                supports_reasoning=False,
+                probed_at="2026-08-21T09:00:00Z",
+            ),
+        ),
+    )
+    capabilities = ExtractedModels(
+        ids=["gateway/reasoning"],
+        reasoning_by_id={"gateway/reasoning": True},
+    )
+
+    model = build_effective_catalog(settings, capabilities).get("gateway/reasoning")
+
+    assert model is not None
+    assert model.supports_reasoning is True
+    assert model.reasoning_capability_probed is False
+
+
+def test_manual_reasoning_map_overrides_provider_declaration_without_probe() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="gateway/reasoning"),
+        auth_mode="none",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/reasoning",
+                reasoning_effort_map={"high": "custom-high"},
+            ),
+        ),
+    )
+    capabilities = ExtractedModels(
+        ids=["gateway/reasoning"],
+        reasoning_effort_map_by_id={
+            "gateway/reasoning": {"high": "high", "xhigh": "xhigh"}
+        },
+    )
+
+    model = build_effective_catalog(settings, capabilities).get("gateway/reasoning")
+
+    assert model is not None
+    assert model.reasoning_effort_map == {"high": "custom-high"}
+    assert model.supports_reasoning is True
+
+
 def test_catalog_marks_batch_only_models_unavailable_for_chat() -> None:
     settings = RuntimeModelSettings(
         service_config=EngineConfig(model="auto"),

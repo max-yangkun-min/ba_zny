@@ -35,6 +35,9 @@ class _RecordingPromptBuilder:
         self.calls.append(kwargs)
         return self._builder.build_prompt(**kwargs)
 
+    async def assemble(self, context: Any):
+        return await self._builder.assemble(context)
+
 
 class _ToolRegistryStub:
     def list_tools(self, *, include_providers=None) -> list[Any]:
@@ -164,9 +167,13 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert len(prompt_builder.calls) == 1
     prompt_kwargs = prompt_builder.calls[0]
     assert prompt_kwargs["cwd"] == "$HOME/智能助手工作空间/session-1"
-    assert "<workspace-info>" in captured["system_prompt"]
-    assert "当前工作目录: $HOME/智能助手工作空间/session-1" in captured["system_prompt"]
-    assert "Docker 沙盒" in captured["system_prompt"]
+    child_user_prompt = captured["history"][0]["content"]
+    assert "<workspace-info>" in child_user_prompt
+    assert "当前工作目录: $HOME/智能助手工作空间/session-1" in child_user_prompt
+    assert "Docker 沙盒" in child_user_prompt
+    assert child_user_prompt.index("<workspace-info>") < child_user_prompt.index(
+        "# 你的任务"
+    )
     assert prompt_kwargs["solution"].id == "general_chat"
     assert prompt_kwargs["is_child_agent"] is True
 
@@ -323,8 +330,16 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
 
     assert result.output == "done"
     assert prompt_builder.calls[0]["biz_role_id"] == "frontend"
-    assert "snapshot frontend prompt" in captured["system_prompt"]
-    assert "live frontend prompt" not in captured["system_prompt"]
+    inline = prompt_builder.calls[0]["instruction_inline_sources"]
+    assert len(inline) == 1
+    assert inline[0].scope == "solution-role"
+    assert inline[0].content == "snapshot frontend prompt"
+    child_user_prompt = captured["history"][0]["content"]
+    assert "snapshot frontend prompt" in child_user_prompt
+    assert "live frontend prompt" not in child_user_prompt
+    assert child_user_prompt.index("snapshot frontend prompt") < child_user_prompt.index(
+        "# 你的任务"
+    )
 
 
 @pytest.mark.asyncio
@@ -396,6 +411,7 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     assert ports[0].container_port == 21000
     assert ports[0].host_port == 21000
     assert ports[0].access_url == "https://session-1.example.com:21000"
+    assert prompt_builder.calls[0]["request_origin"] == "https://session-1.example.com"
 
 
 @pytest.mark.asyncio

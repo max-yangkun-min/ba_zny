@@ -75,6 +75,37 @@ def test_history_indexing_does_not_materialize_external_tool_results(
     assert "可见问题" in row.body
 
 
+def test_context_entries_do_not_leak_into_conversation_search(
+    tmp_path: Path,
+) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "普通标题", user_id="u1")
+    store = _history(workspace, "s1")
+    store.append(
+        {
+            "kind": "context",
+            "source": {
+                "kind": "runtime-context",
+                "form": "snapshot",
+                "key": "内部说明密钥",
+            },
+            "message": {"role": "user", "content": "内部说明密钥"},
+            "data": {
+                "contribution_name": "runtime-context",
+                "display": {"title": "内部说明密钥", "sources": []},
+            },
+        }
+    )
+    store.append(
+        {"kind": "message", "message": {"role": "user", "content": "用户可见问题"}}
+    )
+
+    search_index.rebuild_conversation("s1")
+
+    assert search_index.search(user_id="u1", q="内部说明").items == []
+    assert search_index.search(user_id="u1", q="用户可见").items
+
+
 def test_history_signature_detects_append_after_reserved_sequence(
     tmp_path: Path,
 ) -> None:

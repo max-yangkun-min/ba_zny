@@ -21,6 +21,7 @@ VISIBLE_HISTORY_KINDS = frozenset(
         "planning_exit",
         "plan_status",
         "planning_summary",
+        "context",
         "compaction",
         "ask_user_answer",
         "child_pause",

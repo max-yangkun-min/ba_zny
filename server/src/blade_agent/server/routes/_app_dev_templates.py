@@ -105,9 +105,9 @@ class SoftwareFactoryTemplateOutput(_LiftStr):
 
 
 class SoftwareFactoryTemplateSummary(BaseModel):
-    # BH 的模板 id 是 `<owner>/<slug>` 两段（owner = 预置 org / 个人空间 / 组织）。
+    # BH 现在是单段 slug，见 app_dev_templates.py 模块文档字符串。id 是 manifest
+    # 自己声明的展示用标识（可以不等于 slug，比如 "app-dev.<slug>"），不能拿去拼路由。
     id: str = ""
-    owner: str = ""
     slug: str
     title: str
     summary: str = ""
@@ -151,9 +151,9 @@ def _hub_api_url(path: str) -> str:
     return f"{_hub_base_url()}/api/software-factory{path}"
 
 
-def _quote_id(template_id: str) -> str:
-    """`owner/slug` → 逐段 quote 的 URL 片段（斜杠要保留，不能整体 quote）。"""
-    return "/".join(quote(part, safe="") for part in template_id.split("/") if part)
+def _quote_id(slug: str) -> str:
+    """quote 单段 slug 成 URL 片段。"""
+    return quote(slug, safe="")
 
 
 def _raise_hub_error(exc: httpx.HTTPStatusError) -> None:

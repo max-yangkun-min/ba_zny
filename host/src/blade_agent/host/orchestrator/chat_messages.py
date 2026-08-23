@@ -19,7 +19,7 @@ def replace_current_user_content(
     for index in range(len(replaced) - 1, -1, -1):
         message = replaced[index]
         if message.get("role") == "user" and message.get("content") == runtime_content:
-            replaced[index] = dict(runtime_user_message)
+            replaced[index] = {**message, **runtime_user_message}
             return replaced
     replaced.append(dict(runtime_user_message))
     return replaced

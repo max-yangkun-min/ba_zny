@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -18,7 +19,7 @@ from .docker_runtime import (
     current_container_id,
     load_current_container_mounts,
     resolve_host_bind_path,
-    resolve_mount_source,
+    resolve_host_path,
     safe_resolve_dir,
 )
 
@@ -35,6 +36,20 @@ CreateError = TypeVar("CreateError", bound=Exception)
 #: 默认值，见 appmirrord/main.go），仅用于 persistent_container_mount_mismatch
 #: 的反向核对启发式——Python 侧不强制这条约定，只是文档约定的默认值。
 _APPMIRRORD_APP_ROOT_PREFIX = "/opt/apps/"
+
+
+@dataclass(frozen=True)
+class PersistentMountMismatch:
+    """Describe the first persistent mount that differs from the current spec."""
+
+    destination: str
+    expected_source: str
+    actual: dict[str, Any] | None
+
+    @property
+    def is_legacy_copy_only_skills(self) -> bool:
+        """The pre-bind-mount container layout can be migrated after it goes idle."""
+        return self.destination == GLOBAL_SKILLS_DIR and self.actual is None
 
 
 def is_mount_start_error(exc: BaseException) -> bool:
@@ -54,6 +69,17 @@ def persistent_container_mount_mismatch(
     sandbox_type: str,
     create_error_cls: type[CreateError],
 ) -> bool:
+    return persistent_container_mount_mismatch_detail(
+        provider, container, sandbox_type, create_error_cls
+    ) is not None
+
+
+def persistent_container_mount_mismatch_detail(
+    provider: Any,
+    container: docker.models.containers.Container,
+    sandbox_type: str,
+    create_error_cls: type[CreateError],
+) -> PersistentMountMismatch | None:
     expected = expected_persistent_mount_sources(
         provider, sandbox_type, create_error_cls
     )
@@ -62,6 +88,7 @@ def persistent_container_mount_mismatch(
         for item in container.attrs.get("Mounts", []) or []
         if item.get("Destination") and item.get("Source")
     }
+    mismatches: list[PersistentMountMismatch] = []
     for destination, source in expected.items():
         actual = mounts.get(destination)
         if (
@@ -69,13 +96,16 @@ def persistent_container_mount_mismatch(
             or str(actual.get("Source") or "") != source
             or (destination == GLOBAL_SKILLS_DIR and actual.get("RW") is not False)
         ):
+            mismatch = PersistentMountMismatch(destination, source, actual)
+            mismatches.append(mismatch)
             logger.info(
-                "持久沙盒容器挂载不匹配: destination=%s expected=%s actual=%s",
+                "持久沙盒容器挂载不匹配: destination=%s expected=%s actual=%s "
+                "legacy_copy_only_skills=%s",
                 destination,
                 source,
                 actual,
+                mismatch.is_legacy_copy_only_skills,
             )
-            return True
     # 反向核对：extra_app_mounts 被从配置里整条移除/清空时，上面的正向核对看不
     # 出来——expected 里只是少了那一条 key，不代表实际容器上的旧挂载会跟着消失，
     # Docker 不会自动收回一个已创建容器的挂载，只有重建才行。真实后果：licensed
@@ -108,8 +138,23 @@ def persistent_container_mount_mismatch(
             "持久沙盒容器上存在已从配置移除的 extra_app_mount 挂载: %s",
             stale_extra,
         )
-        return True
-    return False
+        # 用空字符串占位 expected_source：这类挂载的问题是"不该存在"，不是
+        # "指向了错误的 source"，没有对应的期望值可填。is_legacy_copy_only_skills
+        # 只在 destination == GLOBAL_SKILLS_DIR 时可能为真，这里的 destination
+        # 落在 APPMIRRORD_APP_ROOT 前缀下，恒为 False，不会被下面的"优先非
+        # legacy"选择逻辑意外延后处理。
+        mismatches.extend(
+            PersistentMountMismatch(destination, "", mounts.get(destination))
+            for destination in stale_extra
+        )
+    if not mismatches:
+        return None
+    # A legacy skills directory is deferrable only when it is the sole drift.
+    # Never let it hide a simultaneous unsafe workspace/control mount change.
+    return next(
+        (mismatch for mismatch in mismatches if not mismatch.is_legacy_copy_only_skills),
+        mismatches[0],
+    )
 
 
 def expected_persistent_mount_sources(
@@ -132,16 +177,14 @@ def expected_persistent_mount_sources(
 
     try:
         workspace_resolved = safe_resolve_dir(provider._root, "workspace")
-        host_remapped = provider._remap_to_host(workspace_resolved)
-        if host_remapped is not None:
-            workspace_str = str(host_remapped)
-        else:
-            workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
-            if running_in_container and workspace_source is None:
-                raise create_error_cls(
-                    f"workspace 路径未出现在当前容器挂载中，拒绝继续复用持久 sandbox: {workspace_resolved}"
-                )
-            workspace_str = str(workspace_source or workspace_resolved)
+        workspace_str = str(
+            resolve_host_path(
+                workspace_resolved,
+                current_mounts,
+                running_in_container=running_in_container,
+                label="workspace",
+            )
+        )
     except ValueError as exc:
         raise create_error_cls(str(exc)) from exc
 
@@ -187,17 +230,14 @@ def expected_persistent_mount_sources(
     if provider._skills_root is not None:
         try:
             skills_resolved = safe_resolve_dir(provider._skills_root, "skills_root")
-            skills_host = provider._remap_to_host(skills_resolved)
-            if skills_host is not None:
-                skills_str = str(skills_host)
-            else:
-                skills_source = resolve_mount_source(skills_resolved, current_mounts)
-                if running_in_container and skills_source is None:
-                    raise create_error_cls(
-                        "skills_root 路径未出现在当前容器挂载中，拒绝继续复用持久 sandbox: "
-                        f"{skills_resolved}"
-                    )
-                skills_str = str(skills_source or skills_resolved)
+            skills_str = str(
+                resolve_host_path(
+                    skills_resolved,
+                    current_mounts,
+                    running_in_container=running_in_container,
+                    label="skills_root",
+                )
+            )
         except ValueError as exc:
             raise create_error_cls(str(exc)) from exc
         expected[SKILLS_MOUNT_PATH] = skills_str

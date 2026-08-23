@@ -12,13 +12,13 @@ const outputDir = process.env.SDK_STATIC_OUTPUT_DIR
   ? join(repoRoot, process.env.SDK_STATIC_OUTPUT_DIR)
   : join(webRoot, "apps", "web", "public", "sdk", "npm")
 const packageVersion = process.env.PACKAGE_VERSION
-// alpha/beta 序号不允许前导零，01 不是合法 SemVer prerelease 标识符。
+// beta/rc 序号不允许前导零，01 不是合法 SemVer prerelease 标识符。
 if (
   !packageVersion ||
-  !/^\d+\.\d+\.\d+(?:-(?:alpha|beta)\.(?:0|[1-9]\d*))?$/.test(packageVersion)
+  !/^\d+\.\d+\.\d+(?:-(?:beta|rc)\.(?:0|[1-9]\d*))?$/.test(packageVersion)
 ) {
   throw new Error(
-    `PACKAGE_VERSION 必须来自发布入口的 vX.Y.Z-alpha.N、vX.Y.Z-beta.N 或 vX.Y.Z，当前为 ${packageVersion}`,
+    `PACKAGE_VERSION 必须来自发布入口的 vYYMM.M.N、vYYMM.0.0-beta.N 或 vYYMM.0.0-rc.N，当前为 ${packageVersion}`,
   )
 }
 

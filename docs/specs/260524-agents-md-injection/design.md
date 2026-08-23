@@ -1,5 +1,7 @@
 # 技术设计 - AGENTS.md 注入与运行时环境感知
 
+> 本 spec 已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代：当前 AGENTS.md 类正文、Skill catalog 和 runtime context 均作为 sourced User Context，不再进入 system prompt。本文仅保留为历史决策记录。
+
 ## 架构概览
 
 新增能力分布在两条独立的路径上：

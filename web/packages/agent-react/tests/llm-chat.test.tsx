@@ -31,6 +31,12 @@ function ask(text: string) {
   fireEvent.click(sendButton())
 }
 
+async function expandLatestExecutionProcess() {
+  const summaries = await screen.findAllByTestId("assistant-execution-summary")
+  const summary = summaries[summaries.length - 1]
+  if (summary.getAttribute("aria-expanded") !== "true") fireEvent.click(summary)
+}
+
 const base = { baseURL: "/api/llm", model: "test-model" }
 
 describe("LlmChat（标准 OpenAI 协议）", () => {
@@ -150,8 +156,103 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       },
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
-    // 工具卡片可见
-    expect(screen.getByText(/query_orders/)).toBeTruthy()
+    // 执行详情只展示面向用户的意图行，不泄露原始工具名
+    await expandLatestExecutionProcess()
+    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
+    expect(screen.queryByText(/query_orders/)).toBeNull()
+  })
+
+  it("工具执行轮次显示从请求开始计算的耗时", async () => {
+    let now = 1_000
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now)
+    try {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(
+          sse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "timed-call-1",
+                        function: { name: "query_orders", arguments: "{}" },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ]),
+        )
+        .mockResolvedValueOnce(sse(textReply("查询完成")))
+      const onToolCall = vi.fn(async () => {
+        now = 7_000
+        return { total: 1 }
+      })
+
+      render(
+        <LlmChat
+          {...base}
+          tools={[{ type: "function", function: { name: "query_orders" } }]}
+          onToolCall={onToolCall}
+          fetchImpl={fetchImpl as unknown as typeof fetch}
+        />,
+      )
+      ask("查询订单")
+
+      await waitFor(() => expect(screen.getByText("查询完成")).toBeTruthy())
+      expect(screen.getByText("执行完成 6秒")).toBeTruthy()
+    } finally {
+      dateNow.mockRestore()
+    }
+  })
+
+  it("工具成功但最终模型请求失败时整轮显示失败", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        sse([
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "final-request-failure-call-1",
+                      function: { name: "query_orders", arguments: "{}" },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+          "data: [DONE]\n\n",
+        ]),
+      )
+      .mockRejectedValueOnce(new Error("最终请求断开"))
+
+    render(
+      <LlmChat
+        {...base}
+        tools={[{ type: "function", function: { name: "query_orders" } }]}
+        onToolCall={async () => ({ total: 1 })}
+        fetchImpl={fetchImpl as unknown as typeof fetch}
+      />,
+    )
+    ask("查询订单")
+
+    await waitFor(() => expect(screen.getByText(/最终请求断开/)).toBeTruthy())
+    expect(screen.getByText("执行失败")).toBeTruthy()
+    await waitFor(() =>
+      expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
+        "true",
+      ),
+    )
   })
 
   it("工具轮数到顶就停下，不无限循环", async () => {
@@ -634,7 +735,8 @@ describe("再一轮 review 指出的收尾问题", () => {
     ask("查一下")
 
     // 没执行却显示"完成"，等于骗人说查过了
-    await waitFor(() => expect(screen.getByText(/失败|错误/)).toBeTruthy())
+    await expandLatestExecutionProcess()
+    await waitFor(() => expect(screen.getByText("执行失败")).toBeTruthy())
   })
 
   it("reset 之后不会再把「已停止」补回已清空的对话", async () => {

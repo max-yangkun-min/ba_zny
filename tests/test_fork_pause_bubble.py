@@ -156,7 +156,15 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     assert pause_state.parent_loop_name == "root"
     assert pause_state.parent_tool_call_id == "fork-call-1"
     assert pause_state.description == "检查订单数据"
-    assert pause_state.initial_user_prompt == "请确认订单编号"
+    child_user_prompt = next(
+        message["content"]
+        for message in llm.complete_calls[1]
+        if message.get("role") == "user"
+    )
+    # Resume must rebuild the exact complete first user message sent at spawn.
+    assert pause_state.initial_user_prompt == child_user_prompt
+    assert "# 你的任务" in pause_state.initial_user_prompt
+    assert "请确认订单编号" in pause_state.initial_user_prompt
     assert pause_state.pause_tool["tool_call_id"] == "ask-child-1"
     assert pause_state.max_turns_remaining > 0
 

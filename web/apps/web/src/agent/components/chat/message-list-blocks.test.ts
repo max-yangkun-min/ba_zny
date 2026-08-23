@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest"
+import { renderToStaticMarkup } from "react-dom/server"
+import { createElement } from "react"
+import { getContextDisplayState } from "@blade-hq/agent-client"
+import { ContextCard as AgentReactContextCard } from "@blade-hq/agent-react"
 import type { ChatMessage } from "../../schemas/message"
 import {
   RECENT_RESIDENT_TURNS,
@@ -10,6 +14,7 @@ import {
   snapshotMessageListRenderPlan,
   startIndexOfLastNCompleteTurns,
 } from "./message-list-blocks"
+import { ContextCard } from "./ContextCard"
 
 function message(
   role: ChatMessage["role"],
@@ -43,6 +48,54 @@ function blocks(messages: ChatMessage[], sessionIsStreaming = false) {
 }
 
 describe("message list block planning", () => {
+  it.each([
+    ["agent-instructions", "published"],
+    ["skill-catalog", "retained"],
+    ["runtime-context", "removed"],
+  ])("内置 Web ContextCard 与 SDK 使用同一 display state（%s/%s）", (kind, action) => {
+    const context = {
+      context_kind: kind,
+      context_key: "matrix",
+      context_name: kind,
+      context_order: 100,
+      context_action: action as "published" | "retained" | "removed",
+      context_revision: `sha256:${kind}`,
+      sources: [{ scope: "workspace" }],
+    }
+    const display = getContextDisplayState(context)
+    const html = [
+      renderToStaticMarkup(createElement(ContextCard, { context })),
+      renderToStaticMarkup(createElement(AgentReactContextCard, { context })),
+    ]
+
+    for (const card of html) {
+      expect(card).toContain(display.title)
+      expect(card).toContain(display.summary)
+      expect(card).toContain(display.detail)
+      expect(card).not.toMatch(/source\.kind|revision|published|retained/)
+    }
+  })
+
+  it("Context 单独生成卡片 block，不落入用户消息 block", () => {
+    const renderBlocks = blocks([
+      message("assistant", "context-1", "", {
+        kind: "context",
+        context: {
+          context_kind: "runtime-context",
+          context_key: "session-runtime",
+          context_name: "runtime-context",
+          context_order: 300,
+          context_action: "published",
+          context_revision: "sha256:runtime",
+          sources: [],
+        },
+      }),
+      message("user", "user-1", "请继续"),
+    ])
+
+    expect(renderBlocks.map((block) => block.type)).toEqual(["context", "message"])
+  })
+
   it("用户消息使用乐观阶段保留下来的稳定渲染 key", () => {
     const renderBlocks = blocks([
       message("user", "server-user-1", "你好", { render_id: "local-user-request-1" }),

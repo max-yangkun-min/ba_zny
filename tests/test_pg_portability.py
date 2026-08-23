@@ -20,6 +20,7 @@ server 与 host 两批表共用同一个 ``Base.metadata``/Alembic 版本链：
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -635,6 +636,145 @@ def test_agent_board_project_cascade_delete_clears_children(tmp_path: Path) -> N
     assert _raw_count("agent_board_agent_config", project_id=project.id) == 0
     assert _raw_count("agent_board_task", project_id=project.id) == 0
     assert _raw_count("agent_board_task_event", project_id=project.id) == 0
+
+
+def test_market_version_claim_has_no_lost_update_under_concurrent_writers(
+    tmp_path: Path,
+) -> None:
+    """两个"进程"(线程模拟,各自拿连接池里独立的连接)几乎同时对同一个
+    project 认领不同版本——不管两个线程的执行顺序怎么交错,版本号更大的
+    那次认领必须始终是最终生效的那个,不能被后提交、但基于更早快照判断
+    的旧版本覆盖掉。
+
+    这条测试验证的是"条件 UPDATE 实现在真实 PG 并发下总是给出正确结果",
+    不是能可靠揪出"先 SELECT、Python 里判断、再写回去"这种旧写法 bug 的
+    回归测试——实测过:旧实现下这条测试大概率也会通过,因为
+    ``threading.Barrier`` 只能同步两个线程的启动时刻,两次"SELECT →
+    Python 判断 → UPDATE → commit"各自的实际耗时差异,往往不足以让它们
+    在数据库事务层面真正产生读到同一份旧快照的重叠窗口——竞态窗口本来
+    就很窄,不代表旧写法没问题,只是这种黑盒测试没法稳定地在这么窄的
+    窗口里抓包。旧写法在跨进程并发下不安全是数据库领域的常识判断(两个
+    并发事务各自基于 REPEATABLE READ/READ COMMITTED 快照独立判断、独立
+    提交,后提交的必然覆盖先提交的判断结果),不依赖这条测试来证明。"""
+    from blade_agent.host.agent_board.store import AgentBoardStore
+
+    store = AgentBoardStore(tmp_path / "market-claim-race.db")
+    project = store.create("u1", "proj", "desc", "/tmp/x", "blank")
+
+    barrier = threading.Barrier(2)
+    tokens: dict[int, str | None] = {}
+
+    def worker(version: int) -> None:
+        barrier.wait()
+        tokens[version] = store.try_claim_market_version(
+            project.id, "listing-race", version, stale_after_seconds=300
+        )
+
+    threads = [threading.Thread(target=worker, args=(v,)) for v in (2, 3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert tokens[3] is not None  # 版本更大的一方在任何交错顺序下都该成功
+    assert store.is_market_version_still_claimed(project.id, "listing-race", 3, tokens[3])
+    if tokens[2] is not None:
+        # version 2 如果先于 version 3 短暂认领成功过,必须已经被顶替掉。
+        assert not store.is_market_version_still_claimed(project.id, "listing-race", 2, tokens[2])
+
+
+def test_market_version_lock_serializes_across_connections() -> None:
+    """PG 模式下 ``market_version_lock`` 用会话级 ``pg_advisory_lock``——
+    同一个 project_id 的并发获取必须被数据库串行化,不能靠进程内
+    ``asyncio.Lock``(那管不到另一个连接/进程)。用多个各自起独立事件
+    循环的线程模拟"不同 ba 实例",验证任意时刻只有一个能进临界区。"""
+    from blade_agent.host.agent_board.store import AgentBoardStore
+
+    store = AgentBoardStore(Path("/tmp/unused-market-lock.db"))
+    project = store.create("u1", "proj", "desc", "/tmp/x", "blank")
+
+    order: list[str] = []
+    order_lock = threading.Lock()
+    barrier = threading.Barrier(3)
+
+    def worker(name: str, hold_seconds: float) -> None:
+        async def _run() -> None:
+            barrier.wait()
+            async with store.market_version_lock(project.id):
+                with order_lock:
+                    order.append(f"{name}-enter")
+                await asyncio.sleep(hold_seconds)
+                with order_lock:
+                    order.append(f"{name}-exit")
+
+        asyncio.run(_run())
+
+    threads = [
+        threading.Thread(target=worker, args=("a", 0.2)),
+        threading.Thread(target=worker, args=("b", 0.0)),
+        threading.Thread(target=worker, args=("c", 0.0)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(order) == 6
+    for i, event in enumerate(order):
+        if event.endswith("-enter"):
+            name = event.split("-")[0]
+            assert order[i + 1] == f"{name}-exit"  # 自己的 enter 后紧跟自己的 exit,不会被别人插队
+
+
+def test_market_version_lock_does_not_exhaust_shared_connection_pool() -> None:
+    """``market_version_lock`` 必须用独立的 ``NullPool`` 连接,不能借共享
+    应用连接池的配额(``host/db.py`` 配的是 5+5=10)——好几个不同 project
+    同时重算评价总结时,各自的锁都要横跨一次网络请求占住一个连接;如果
+    借用共享池,超过池容量的并发就会在拿连接这一步排队,拖累跟这件事
+    完全无关的其它数据库操作(Codex review 抓到的问题)。
+
+    用 12 个不同 project(超过池容量 10)同时持锁——如果误用了共享池,
+    第 11/12 个会卡在拿连接上,永远等不到全部 12 个都进临界区;用独立
+    NullPool 连接则不受池容量限制,应该都能立即进入。全部持锁期间,一次
+    跟锁完全无关的查询也应该立即返回。"""
+    from blade_agent.host.agent_board.store import AgentBoardStore
+
+    store = AgentBoardStore(Path("/tmp/unused-market-lock-pool.db"))
+    projects = [
+        store.create("u1", f"lock-pool-proj-{i}", "desc", f"/tmp/lp{i}", "blank")
+        for i in range(12)
+    ]
+
+    entered_count = {"n": 0}
+    entered_lock = threading.Lock()
+    all_entered = threading.Event()
+    release = threading.Event()
+
+    def worker(project_id: int) -> None:
+        async def _run() -> None:
+            async with store.market_version_lock(project_id):
+                with entered_lock:
+                    entered_count["n"] += 1
+                    if entered_count["n"] == len(projects):
+                        all_entered.set()
+                await asyncio.to_thread(release.wait, 5)
+
+        asyncio.run(_run())
+
+    threads = [threading.Thread(target=worker, args=(p.id,)) for p in projects]
+    for t in threads:
+        t.start()
+    try:
+        assert all_entered.wait(5), (
+            "12 个并发持锁没能全部进入临界区——像是卡在共享池只有 10 个连接上"
+        )
+        # 12 把锁都还占着的时候,一次跟锁完全无关的查询应该立即返回,不该
+        # 因为共享池被锁占满而排队等 pool_timeout。
+        assert store.list_sessions(projects[0].id) == []
+    finally:
+        release.set()
+        for t in threads:
+            t.join(timeout=5)
 
 
 # ---------------------------------------------------------------------------

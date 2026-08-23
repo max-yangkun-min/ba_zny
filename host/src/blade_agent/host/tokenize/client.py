@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
-import importlib.util
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +23,9 @@ class TokenizerClientConfig:
     model: str = "qwen3.5"
     add_generation_prompt: bool = True
     enable_thinking: bool | None = None
+    # Normal reads are strictly local.  Only explicit engine/Docker warmup may
+    # opt into downloading missing assets.
+    download_missing: bool = False
 
 
 class TokenizerClient:
@@ -177,24 +180,31 @@ class TokenizerClient:
         encoding_path = model_data_dir / "encoding" / "encoding_dsv4.py"
         if not encoding_path.exists():
             return None
-        spec = importlib.util.spec_from_file_location(
-            "blade_agent_deepseek_v4_encoding",
-            encoding_path,
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError(f"failed to load DSV4 encoding from {encoding_path}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = ModuleType("blade_agent_deepseek_v4_encoding")
+        module.__file__ = str(encoding_path)
+        source = encoding_path.read_text(encoding="utf-8")
+        exec(compile(source, str(encoding_path), "exec"), module.__dict__)
         return module
 
     def _ensure_tokenizer_json(self, model_data_dir: Path) -> Path:
-        tokenizer_path = model_data_dir / "tokenizer.json"
+        bundled_path = model_data_dir / "tokenizer.json"
         expected_sha256 = self._EXPECTED_TOKENIZER_SHA256.get(self.model_dir)
+        if bundled_path.exists():
+            self._validate_tokenizer_file(bundled_path, expected_sha256)
+            return bundled_path
+
+        tokenizer_path = self._tokenizer_cache_root() / self.model_dir / "tokenizer.json"
         if tokenizer_path.exists():
             self._validate_tokenizer_file(tokenizer_path, expected_sha256)
             return tokenizer_path
 
-        model_data_dir.mkdir(parents=True, exist_ok=True)
+        download_missing = getattr(getattr(self, "config", None), "download_missing", False)
+        if not download_missing:
+            raise FileNotFoundError(
+                f"tokenizer.json not found in {model_data_dir} or {tokenizer_path.parent}"
+            )
+
+        tokenizer_path.parent.mkdir(parents=True, exist_ok=True)
         download_errors: list[str] = []
         for url in self._candidate_tokenizer_urls():
             try:
@@ -204,7 +214,14 @@ class TokenizerClient:
                 download_errors.append(f"{url}: {exc}")
 
         detail = "; ".join(download_errors) if download_errors else "no candidate URL"
-        raise FileNotFoundError(f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}")
+        raise FileNotFoundError(
+            f"tokenizer.json not found in {model_data_dir} or {tokenizer_path.parent}, "
+            f"and auto-download failed: {detail}"
+        )
+
+    @staticmethod
+    def _tokenizer_cache_root() -> Path:
+        return Path.home() / ".cache" / "blade-agent" / "tokenizers"
 
     @staticmethod
     def _validate_tokenizer_file(
@@ -240,7 +257,16 @@ class TokenizerClient:
         actual_sha256 = TokenizerClient._sha256_hex(content)
         if expected_sha256 and actual_sha256 != expected_sha256:
             raise ValueError(f"sha256 mismatch: expected {expected_sha256}, got {actual_sha256}")
-        target_path.write_bytes(content)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = target_path.with_name(
+            f".{target_path.name}.tmp-{secrets.token_hex(8)}"
+        )
+        try:
+            temporary_path.write_bytes(content)
+            temporary_path.replace(target_path)
+        except BaseException:
+            temporary_path.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _sha256_hex(content: bytes) -> str:

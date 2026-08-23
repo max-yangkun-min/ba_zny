@@ -26,14 +26,20 @@ function resolveLevel(ratio: number, compactionRatio: number): TokenPressureLeve
 }
 
 export function useTokenPressure(sessionId: string | null | undefined): TokenPressure {
-  const { data } = useContextStats(sessionId)
+  const { data, loading, error } = useContextStats(sessionId)
+  const tokensUsed = data?.tokens_used ?? 0
+  const contextWindow = data?.context_window ?? 0
+  const compactionRatio = data?.compaction_ratio ?? 0
 
   return useMemo(() => {
+    if (loading || error || !data) {
+      return { ratio: 0, level: "normal" as const }
+    }
     const ratio =
-      data.context_window > 0 ? clampRatio(data.tokens_used / data.context_window) : 0
+      contextWindow > 0 ? clampRatio(tokensUsed / contextWindow) : 0
     return {
       ratio,
-      level: resolveLevel(ratio, data.compaction_ratio),
+      level: resolveLevel(ratio, compactionRatio),
     }
-  }, [data.compaction_ratio, data.context_window, data.tokens_used])
+  }, [compactionRatio, contextWindow, data, error, loading, tokensUsed])
 }

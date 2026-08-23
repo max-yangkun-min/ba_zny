@@ -96,7 +96,8 @@ class ModelDetailsResponse(BaseModel):
     context_window: int
     supports_text: bool = True
     supports_vision: bool
-    supports_reasoning: bool = True
+    supports_reasoning: bool = False
+    reasoning_capability_probed: bool = False
     # "" 表示跟随服务默认；effective_* 是实际生效值，供管理员核对。
     dialect: str = ""
     effective_dialect: str = "default"
@@ -203,7 +204,8 @@ class ModelDetailsInput(BaseModel):
     context_window: Annotated[int | None, Field(ge=1, le=10_000_000)] = None
     supports_text: bool = True
     supports_vision: bool = True
-    supports_reasoning: bool = True
+    supports_reasoning: bool | None = None
+    reasoning_capability_probed: bool | None = None
     # 留空 / None 表示跟随服务默认，不写入模型级覆盖。
     dialect: str = ""
     reasoning_level: str = ""
@@ -410,6 +412,18 @@ def _entry_response(
         dialect=(override.dialect if override and override.dialect else service.dialect),
         thinking_request_format=service.thinking_request_format,
     )
+    detected_reasoning_map = (
+        dict(override.reasoning_effort_map)
+        if override is not None
+        and override.probed_at is not None
+        and override.reasoning_effort_map is not None
+        else dict(item.reasoning_effort_map)
+    )
+    supported_reasoning_levels = [
+        level
+        for level in REASONING_LEVELS
+        if detected_reasoning_map.get(level) is not None
+    ]
     return ModelConfigResponse(
         id=item.id,
         provider_id=item.provider_id,
@@ -436,18 +450,13 @@ def _entry_response(
                 else "text" in item.input_modalities
             ),
             supports_vision=item.supports_vision,
-            supports_reasoning=(
-                override.supports_reasoning
-                if override is not None and override.supports_reasoning is not None
-                else bool(resolution.compat.thinking_request_format != "none")
-            ),
+            supports_reasoning=item.supports_reasoning,
+            reasoning_capability_probed=item.reasoning_capability_probed,
             dialect=(override.dialect if override and override.dialect else ""),
             effective_dialect=resolution.match.dialect,
             dialect_matched_by=resolution.match.matched_by,
             dialect_evidence=resolution.match.evidence,
-            supported_reasoning_levels=list(
-                resolution.compat.supported_reasoning_levels()
-            ),
+            supported_reasoning_levels=supported_reasoning_levels,
             reasoning_level=(
                 override.reasoning_level if override and override.reasoning_level else ""
             ),
@@ -456,10 +465,7 @@ def _entry_response(
                 if override is not None and override.reasoning_effort_map
                 else {}
             ),
-            effective_reasoning_effort_map={
-                **_reasoning_effort_map(resolution.compat),
-                **(override.reasoning_effort_map or {} if override is not None else {}),
-            },
+            effective_reasoning_effort_map=detected_reasoning_map,
             supports_developer_role=(
                 override.supports_developer_role
                 if override is not None and override.supports_developer_role is not None
@@ -469,7 +475,7 @@ def _entry_response(
                 override.supports_reasoning_effort
                 if override is not None
                 and override.supports_reasoning_effort is not None
-                else bool(resolution.compat.thinking_levels)
+                else any(value is not None for value in detected_reasoning_map.values())
             ),
             supports_stream_usage=(
                 override.supports_stream_usage
@@ -625,7 +631,9 @@ def _model_override_from_body(
         if gateway_item is not None
         else "unknown"
     )
-    enabled = body.enabled and availability == "available"
+    # 未检测（unknown）不是不可用：手动填写或已有配置的模型可以先启用，
+    # 只有探测明确判定不支持/不健康时才由系统阻止使用。
+    enabled = body.enabled and availability not in {"unsupported", "unhealthy"}
     manually_disabled = existing is not None and existing.enabled and not body.enabled
     return RuntimeModelOverride(
         model_id=body.id,
@@ -688,6 +696,11 @@ def _model_override_from_body(
             else None
         ),
         supports_reasoning=body.supports_reasoning,
+        reasoning_capability_probed=(
+            body.reasoning_capability_probed
+            if body.reasoning_capability_probed is not None
+            else existing.reasoning_capability_probed if existing else False
+        ),
         custom=custom,
         dialect=body.dialect or None,
         reasoning_level=body.reasoning_level or None,

@@ -23,7 +23,8 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.runtime.types import ToolResult
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
-from .service_endpoints import optional_service_url
+from .orchestrator.port_context import build_access_origin
+from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxProvider
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host import (
@@ -183,11 +184,13 @@ class EngineRuntimeMixin:
         api_url = str(env.get("BLADE_API_URL") or "").strip()
         if api_url:
             urls.append(api_url)
+        public_api_url = public_service_url("agent") or ""
+        if public_api_url:
+            urls.append(public_api_url)
         access_host = self._resolve_session_access_host(session_id)
-        scheme = str(getattr(access_host, "scheme", "") or "")
-        host = str(getattr(access_host, "host", "") or "")
-        if scheme in {"http", "https"} and host:
-            urls.append(f"{scheme}://{host}:8020")
+        request_origin = build_access_origin(access_host)
+        if request_origin:
+            urls.append(request_origin)
 
         return {
             "token": token,
@@ -224,12 +227,13 @@ class EngineRuntimeMixin:
         root: Path,
         user_home: Path,
         port_bindings: Sequence[Any] | None = None,
+        image: str | None = None,
     ) -> DockerSandboxProvider:
         return DockerSandboxProvider(
             root,
             skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
-            image=self._config.sandbox_image,
+            image=image or self._config.sandbox_image,
             session_id=_PLATFORM_SESSION_ID,
             config=build_sandbox_config(
                 self._config,
@@ -627,6 +631,12 @@ class EngineRuntimeMixin:
             ),
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
+            instruction_runtime_resolver=self._instruction_runtime_for_session,
+            sandbox_agents_md_resolver=getattr(
+                self._execution_runtime,
+                "sandbox_agents_md_for_session",
+                None,
+            ),
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

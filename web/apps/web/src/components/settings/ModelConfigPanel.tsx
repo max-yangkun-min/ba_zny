@@ -75,6 +75,7 @@ interface ModelFormState {
   supportsText: boolean
   supportsVision: boolean
   supportsReasoning: boolean
+  reasoningCapabilityProbed: boolean
   reasoningEffortMap: Record<string, string>
   supportsDeveloperRole: boolean
   supportsReasoningEffort: boolean
@@ -109,7 +110,8 @@ const EMPTY_MODEL_FORM: ModelFormState = {
   contextWindow: "",
   supportsText: true,
   supportsVision: true,
-  supportsReasoning: true,
+  supportsReasoning: false,
+  reasoningCapabilityProbed: false,
   reasoningEffortMap: {},
   supportsDeveloperRole: true,
   supportsReasoningEffort: true,
@@ -146,6 +148,16 @@ export function serializeReasoningEffortMap(
   )
 }
 
+export function resolveReasoningEffortMap(
+  explicit: Record<string, string>,
+  inherited: Record<string, string | null> | undefined,
+  dialect: Record<string, string | null> | undefined,
+): Record<string, string | null> {
+  if (Object.keys(explicit).length > 0) return serializeReasoningEffortMap(explicit)
+  if (inherited && Object.keys(inherited).length > 0) return { ...inherited }
+  return { ...(dialect || {}) }
+}
+
 interface ModelAvailabilityPresentation {
   label: string
   listLabel: string | null
@@ -169,8 +181,8 @@ export function getModelAvailabilityPresentation(
     return { label, listLabel: label, probePassed: false, canEnable: false }
   }
   if (model.chat_availability === "unknown") {
-    const label = model.probed_at ? "检测未通过，请检查模型配置" : "需要自动检测后才允许开启"
-    return { label, listLabel: label, probePassed: false, canEnable: false }
+    const label = model.probed_at ? "检测结果未确认，仍可使用" : "尚未检测，仍可使用"
+    return { label, listLabel: model.enabled ? null : label, probePassed: false, canEnable: true }
   }
 
   const probePassed = Boolean(model.probed_at)
@@ -189,7 +201,7 @@ export function getModelAvailabilityPresentation(
 export function isModelEnabledForDisplay(
   model: Pick<RuntimeModelConfig["model"], "chat_availability" | "enabled">,
 ): boolean {
-  return model.enabled && model.chat_availability === "available"
+  return model.enabled && !["unsupported", "unhealthy"].includes(model.chat_availability)
 }
 
 export function withOptimisticDefaultModel(
@@ -205,7 +217,7 @@ export function withOptimisticDefaultModel(
   }
 }
 
-function modelFormFromConfig(config: RuntimeModelConfig): ModelFormState {
+export function modelFormFromConfig(config: RuntimeModelConfig): ModelFormState {
   return {
     model: config.model.id,
     displayName: config.model.display_name || config.model.label,
@@ -213,8 +225,8 @@ function modelFormFromConfig(config: RuntimeModelConfig): ModelFormState {
     contextWindow: config.model.context_window > 0 ? String(config.model.context_window) : "",
     supportsText: config.model.supports_text ?? true,
     supportsVision: config.model.supports_vision,
-    supportsReasoning:
-      config.model.supports_reasoning ?? config.model.supported_reasoning_levels.length > 0,
+    supportsReasoning: config.model.supports_reasoning ?? false,
+    reasoningCapabilityProbed: config.model.reasoning_capability_probed ?? false,
     reasoningEffortMap: Object.fromEntries(
       Object.entries(config.model.reasoning_effort_map || {}).map(([key, value]) => [
         key,
@@ -410,7 +422,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     : null
   const selectedEnabled = selected
     ? isModelEnabledForDisplay({ ...selected.model, enabled: modelForm.enabled })
-    : false
+    : modelForm.enabled
 
   const applyCollection = (collection: RuntimeModelConfigCollection) => {
     queryClient.setQueryData(QUERY_KEY, collection)
@@ -425,6 +437,15 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
       ...value,
       ...(patch.supportsText !== undefined ? { supportsText: patch.supportsText } : {}),
       ...(patch.supportsVision !== undefined ? { supportsVision: patch.supportsVision } : {}),
+      ...(patch.supportsReasoning !== undefined
+        ? { supportsReasoning: patch.supportsReasoning }
+        : {}),
+      ...(patch.supportsReasoning !== undefined
+        ? { reasoningCapabilityProbed: true }
+        : {}),
+      ...(metadata.reasoningCapabilityProbed !== undefined
+        ? { reasoningCapabilityProbed: metadata.reasoningCapabilityProbed }
+        : {}),
       ...(patch.supportsStreamUsage !== undefined
         ? { supportsStreamUsage: patch.supportsStreamUsage }
         : {}),
@@ -585,6 +606,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           supports_text: item.model.supports_text,
           supports_vision: item.model.supports_vision,
           supports_reasoning: item.model.supports_reasoning,
+          reasoning_capability_probed: item.model.reasoning_capability_probed,
           dialect: item.model.dialect,
           reasoning_level: item.model.reasoning_level,
           reasoning_effort_map: item.model.reasoning_effort_map,
@@ -637,7 +659,11 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     () => ({
       dialect: modelForm.params.dialect,
       reasoning_level: modelForm.params.reasoningLevel,
-      reasoning_effort_map: serializeReasoningEffortMap(modelForm.reasoningEffortMap),
+      ...(Object.keys(modelForm.reasoningEffortMap).length > 0
+        ? {
+            reasoning_effort_map: serializeReasoningEffortMap(modelForm.reasoningEffortMap),
+          }
+        : {}),
       supports_developer_role: modelForm.supportsDeveloperRole,
       supports_reasoning_effort: modelForm.supportsReasoningEffort,
       supports_stream_usage: modelForm.supportsStreamUsage,
@@ -789,6 +815,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           supports_text: modelForm.supportsText,
           supports_vision: modelForm.supportsVision,
           supports_reasoning: modelForm.supportsReasoning,
+          reasoning_capability_probed: modelForm.reasoningCapabilityProbed,
           dialect: params.dialect,
           reasoning_level: params.reasoningLevel,
           reasoning_effort_map: serializeReasoningEffortMap(modelForm.reasoningEffortMap),
@@ -859,16 +886,18 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
         : undefined
   const effectiveDialectId =
     modelForm.params.dialect || selected?.model.effective_dialect || "default"
-  const dialectReasoningEffortMap =
-    query.data.dialects.find((item) => item.id === effectiveDialectId)?.reasoning_effort_map ||
-    selected?.model.effective_reasoning_effort_map ||
-    {}
+  const effectiveReasoningEffortMap = resolveReasoningEffortMap(
+    modelForm.reasoningEffortMap,
+    selected?.model.effective_reasoning_effort_map,
+    query.data.dialects.find((item) => item.id === effectiveDialectId)?.reasoning_effort_map,
+  )
   const buildEffectiveConfig = (form: ModelFormState) => {
     const dialectId = form.params.dialect || selected?.model.effective_dialect || "default"
-    const dialectMap =
-      query.data.dialects.find((item) => item.id === dialectId)?.reasoning_effort_map ||
-      selected?.model.effective_reasoning_effort_map ||
-      {}
+    const reasoningMap = resolveReasoningEffortMap(
+      form.reasoningEffortMap,
+      selected?.model.effective_reasoning_effort_map,
+      query.data.dialects.find((item) => item.id === dialectId)?.reasoning_effort_map,
+    )
     return {
       provider: {
         id: modelProviderId,
@@ -897,10 +926,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           send_tool_choice: form.params.sendToolChoice,
           extra_body: parseJsonObject(form.params.extraBody),
         },
-        thinking_level_map: {
-          ...dialectMap,
-          ...serializeReasoningEffortMap(form.reasoningEffortMap),
-        },
+        thinking_level_map: reasoningMap,
         compat: {
           dialect: dialectId,
           max_tokens_field:
@@ -1049,7 +1075,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               <p className="min-w-0 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
                 <b className="font-semibold text-[hsl(var(--foreground))]">{runtimeProviders.length}</b> 个 Provider ·{" "}
                 <b className="font-semibold text-[hsl(var(--foreground))]">{query.data.items.length}</b> 个模型 ·{" "}
-                <b className="font-semibold text-[hsl(var(--foreground))]">{query.data.items.filter((item) => item.model.enabled && item.model.chat_availability === "available").length}</b> 个可用
+                <b className="font-semibold text-[hsl(var(--foreground))]">{query.data.items.filter((item) => isModelEnabledForDisplay(item.model)).length}</b> 个可用
               </p>
               <button
                 type="button"
@@ -1255,8 +1281,9 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               sendToolChoice: modelForm.params.toolChoice === "auto",
               supportsText: modelForm.supportsText,
               supportsVision: modelForm.supportsVision,
+              supportsReasoning: modelForm.supportsReasoning,
               supportsStreamUsage: modelForm.supportsStreamUsage,
-              reasoningEffortMap: serializeReasoningEffortMap(modelForm.reasoningEffortMap),
+              reasoningEffortMap: effectiveReasoningEffortMap,
             }}
             dialectReasoningMaps={Object.fromEntries(
               query.data.dialects.map((item) => [item.id, item.reasoning_effort_map]),
@@ -1305,14 +1332,16 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                     <button
                       type="button"
                       disabled={
-                        selectedId === null || !selectedAvailability?.canEnable
+                        !modelForm.model.trim() || Boolean(selectedAvailability && !selectedAvailability.canEnable)
                       }
                       onClick={() => setModelForm((value) => ({ ...value, enabled: !value.enabled }))}
                       className="flex h-10 w-full items-center justify-between rounded-lg border border-[hsl(var(--border))] px-3 text-left text-xs font-normal disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <span>
                         {selectedId === null
-                          ? "保存并完成自动检测后可启用"
+                          ? modelForm.enabled
+                            ? "保存后可供用户选择"
+                            : "保存后保持停用"
                           : selectedAvailability?.label}
                       </span>
                       <SwitchVisual enabled={selectedEnabled} />
@@ -1338,7 +1367,9 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                 <div className="grid gap-3 sm:grid-cols-3">
                   <CapabilityCard label="文本输入" checked={modelForm.supportsText} onChange={(checked) => setModelForm((value) => ({ ...value, supportsText: checked }))} />
                   <CapabilityCard label="图片输入" checked={modelForm.supportsVision} onChange={(checked) => setModelForm((value) => ({ ...value, supportsVision: checked }))} />
-                  <CapabilityCard label="思考能力" checked={modelForm.supportsReasoning} onChange={(checked) => setModelForm((value) => ({ ...value, supportsReasoning: checked }))} />
+                  {modelForm.supportsReasoning ? (
+                    <CapabilityCard label="思考能力（已检测或由服务声明）" checked readOnly />
+                  ) : null}
                 </div>
               </Card>
             </div>
@@ -1348,7 +1379,10 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
             <div>
               <Card title="每次请求的默认值" description="会话可以临时覆盖；这里定义当前模型的起始值。">
                 <div className="grid gap-5 sm:grid-cols-2">
-                  <SelectField label="默认思考强度" value={modelForm.params.reasoningLevel} onChange={(reasoningLevel) => updateParams(setModelForm, { reasoningLevel })} options={[{ value: "", label: "跟随服务默认" }, ...REASONING_LEVELS.map((value) => ({ value, label: reasoningLevelLabel(value) }))]} />
+                  <SelectField label="默认思考强度" value={modelForm.params.reasoningLevel} onChange={(reasoningLevel) => updateParams(setModelForm, { reasoningLevel })} options={[{ value: "", label: "跟随服务默认" }, ...REASONING_LEVELS.filter((level) => {
+                    const mapped = effectiveReasoningEffortMap[level]
+                    return typeof mapped === "string" && mapped.trim() && mapped.trim().toLowerCase() !== "null"
+                  }).map((value) => ({ value, label: reasoningLevelLabel(value) }))]} />
                   <TextField label="最大回复长度" value={modelForm.params.maxTokens} inputMode="numeric" onChange={(maxTokens) => updateParams(setModelForm, { maxTokens })} />
                   <TextField label="Temperature" value={modelForm.params.temperature} inputMode="decimal" placeholder="留空：不发送" onChange={(temperature) => updateParams(setModelForm, { temperature })} />
                   <TextField label="Top P" value={modelForm.params.topP} inputMode="decimal" placeholder="留空：不发送" onChange={(topP) => updateParams(setModelForm, { topP })} />
@@ -1365,11 +1399,9 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                 <div className="divide-y divide-[hsl(var(--border))] overflow-hidden rounded-xl border border-[hsl(var(--border))]">
                   {REASONING_LEVELS.map((level) => {
                     const customized = Object.hasOwn(modelForm.reasoningEffortMap, level)
-                    const mapped = customized
-                      ? modelForm.reasoningEffortMap[level]
-                      : dialectReasoningEffortMap[level] ?? ""
+                    const mapped = effectiveReasoningEffortMap[level] ?? ""
                     const unavailable = !mapped || mapped.trim().toLowerCase() === "null"
-                    return <div key={level} className="grid grid-cols-3 items-center gap-3 p-3"><span className="text-xs"><b>{reasoningLevelLabel(level)}</b><span className="ml-1.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">{level}</span></span><input value={mapped} placeholder="不支持（留空或 null）" onChange={(event) => setModelForm((value) => ({ ...value, reasoningEffortMap: { ...value.reasoningEffortMap, [level]: event.target.value } }))} className="h-9 rounded-lg border border-[hsl(var(--border))] bg-transparent px-3 font-mono text-xs" /><span className="text-xs text-[hsl(var(--muted-foreground))]">{unavailable ? "用户不可选择" : mapped === level ? customized ? "原样映射" : "沿用方言默认" : customized ? `映射为 ${mapped}` : `方言默认映射为 ${mapped}`}</span></div>
+                    return <div key={level} className="grid grid-cols-3 items-center gap-3 p-3"><span className="text-xs"><b>{reasoningLevelLabel(level)}</b><span className="ml-1.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">{level}</span></span><input value={mapped} placeholder="不支持（留空或 null）" onChange={(event) => setModelForm((value) => ({ ...value, reasoningEffortMap: { ...(Object.keys(value.reasoningEffortMap).length > 0 ? value.reasoningEffortMap : Object.fromEntries(Object.entries(effectiveReasoningEffortMap).map(([key, inherited]) => [key, inherited ?? ""]))), [level]: event.target.value } }))} className="h-9 rounded-lg border border-[hsl(var(--border))] bg-transparent px-3 font-mono text-xs" /><span className="text-xs text-[hsl(var(--muted-foreground))]">{unavailable ? "用户不可选择" : mapped === level ? customized ? "原样映射" : "沿用当前映射" : customized ? `映射为 ${mapped}` : `当前映射为 ${mapped}`}</span></div>
                   })}
                 </div>
               </Card>

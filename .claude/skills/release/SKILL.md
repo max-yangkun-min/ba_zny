@@ -1,11 +1,29 @@
 ---
 name: release
-description: "按 Blade Agent 的永久规则建议并确认准确 tag，再执行 alpha、beta、新交付线正式版和交付线 fix。用户提到发版、发布版本、发布 alpha/beta、正式版、hotfix、交付线、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
+description: "按 Blade Agent 的永久规则建议并确认准确 tag，再执行 beta、rc、LTS 正式版和 LTS fix。用户提到发版、发布版本、发布 beta/rc、正式版、hotfix、交付线、LTS、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
 ---
 
 # Blade Agent 发版
 
 本 Skill 是项目分支与发版规则的唯一完整来源。收到发版请求时必须完整阅读，并先取得用户对完整 tag 的明确确认。
+
+## 三条线
+
+| 线 | 节奏 | 受众 | tag 形态 |
+|---|---|---|---|
+| main | 随需，想打就打 | 研发自测 | `vYYMM.0.0-beta.N` |
+| 短期版 | 两周 | 公司内部试用后上线公网 | `vYYMM.0.0-rc.N` |
+| LTS | 两月 | 离线现场交付客户 | `vYYMM.0.0`、`vYYMM.M.N` |
+
+beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X` 验证，这是现行做法（`v2608.0.7-beta.1` 就是这么来的）。rc 只用于两周一发的短期版，永远是 `vYYMM.0.0-rc.N`。
+
+三条线共用一条 CalVer 序列，排序天然正确：
+
+```
+2612.0.0-beta.9 < 2612.0.0-rc.0 < 2612.0.0 < 2612.0.1 < 2612.1.0 < 2702.0.0-beta.0
+```
+
+`beta.N` 和 `rc.N` 各自从 0 独立计数，互不影响。main 上 rc 之后继续打的 beta 排序会低于该 rc，这是已知且无害的：npm 走 dist-tag 指针不做范围解析，`pip install --pre` 拿到更稳的 rc 正是期望行为，镜像 tag 不参与排序。
 
 ## 永久规则
 
@@ -13,41 +31,82 @@ description: "按 Blade Agent 的永久规则建议并确认准确 tag，再执�
 
 - `main` 是唯一功能开发分支，所有功能和常规修复通过 PR 合入，禁止直接 push。
 - 版本号采用 CalVer `YYMM.MINOR.PATCH`。major 是这条线开始交付的年月（`2608` = 2026 年 8 月），**一个 major 就是一条交付线**。历史上的 `1.x` 已停止，不再新增 `1.x` 版本。
-- **tag 必须是三段**。CI 有两道相同的正则强制这一点（`app-image-release.yml` 与 `v-tag-guard.yml`）：`^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(alpha|beta)[.](0|[1-9][0-9]*))?$`。`v2608.1`、`v2610-beta.1` 这类少段写法会被直接拒绝。
-- main 上开发下一条交付线，依次使用 `vYYMM.0.0-alpha.N`、`vYYMM.0.0-beta.N`、`vYYMM.0.0`。
-- 交付线正式版发布后，从该 tag 创建常驻分支，**分支名就是 major**（如 `2608`）。之后这条线只收 fix，递增 patch：`v2608.0.1`、`v2608.0.2`。确有一个不得不加的小功能时递增 minor（`v2608.1.0`），但这是例外不是常态。
-- 交付线分支只接受正确性、崩溃、数据损坏、安全和严重性能问题的必要修复，不接重构或无关依赖升级。修复先进 main，再通过独立 backport PR 进入交付线分支，避免下一条线丢掉修复。
-- **交付线分支名不要写成 `release/X.Y`**。CI 用 `^release/[0-9]+[.][0-9]+$` 判定「旧维护线」并把 npm dist-tag 从 `latest` 改成 `maintenance`。当前正在交付的线必须占住 `latest`。
-- alpha 和 beta 的 `N` 分别递增，允许不连续，但已经发布的 tag 不覆盖、不复用。不使用 `-hotfix.N`。
+- **tag 必须是三段主体号 + 可选 `-beta.N` / `-rc.N`**。CI 有两道相同的正则强制这一点（`app-image-release.yml` 与 `v-tag-guard.yml`）：`^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(beta|rc)[.](0|[1-9][0-9]*))?$`。`v2608.1`、`v2610-rc.1` 这类少段写法会被直接拒绝。
+- **`-alpha.N` 已停用**，CI 拒绝新的 alpha tag。历史 alpha tag 和 npm 的 `alpha` dist-tag 保留不删、不复用、不维护。停用的代价是重跑某个历史 alpha Release 会被正则拒绝，这属于可接受的罕见操作。
+- `beta.N` 和 `rc.N` 各自递增，允许不连续，但已经发布的 tag 不覆盖、不复用。打之前先 `git fetch origin --tags` 确认当前最大号——beta 可能来自 main，也可能来自短期版 hotfix，序号是全局的。不使用 `-hotfix.N`。
 - Git tag 和镜像 tag 保留 `v` 前缀；SDK 包版本和运行时版本去掉 `v`。
 - 版本号只表达交付线和成熟度，不新增 Server/SDK 版本相等校验；现有 `1.1.1` SDK 断点是唯一运行时版本断点。CI 里那段断点判断对 CalVer 天然通过，不要去改它。
 
+### 分支形态
+
+- **`main`**：功能开发。研发自测直接在 main 上打 `vYYMM.0.0-beta.N`。
+- **`rc/YYMM.N`**：每两周从 main 切一条，短生命周期，在这个点发 `vYYMM.0.0-rc.N`。**它存在的唯一目的是给 hotfix 一个落脚点**——rc 上公网后出问题，在这条分支上 cherry-pick 修复、发下一个 rc，不带 main 这两周的新功能。直接在 main 上打 rc 就没有这个能力。发完不删也不维护。
+- **`YYMM`**：LTS 转正后从正式版 tag 建的常驻分支，分支名就是 major。之后这条线只收 fix，递增 patch（`v2608.0.1`、`v2608.0.2`）。确有一个不得不加的小功能时递增 minor（`v2608.1.0`），但这是例外不是常态。
+- 交付线分支只接受正确性、崩溃、数据损坏、安全和严重性能问题的必要修复，不接重构或无关依赖升级。
+
+### 两周周期
+
+1. 从 main 切 `rc/YYMM.N`，发 `vYYMM.0.0-rc.N`（Pre-release）。
+2. **先只在公司内部部署**，观察。
+3. 通过后同一个产物上线公网。**不发新版本号**——上公网是部署动作，不是发布动作。
+4. 期间发现问题：先进 main 修复，再 cherry-pick 到 `rc/YYMM.N`，发 `rc.N+1`。
+5. 下个周期从 main 重新切分支，序号接着往下（被 hotfix 占用的号跳过）。
+
+### 两月转正
+
+- 第四个 rc 在公网跑满两周且没有未决问题后**原地转正**：用**它那个已经在公网跑过的 SHA** 发 `vYYMM.0.0`，**不从 main 重新取**。否则 LTS 的内容是转正当天从 main 抓的一把，没有被真实用户验证过。
+- 转正后建常驻分支：`git branch YYMM vYYMM.0.0 && git push origin YYMM`。
+- LTS 内容由两周节奏决定，不接受「再多稳一周」。想多稳一周通常说明这个版本本来就不该转正。
+
+### LTS 指针
+
+**任何时刻恰好一条线是当前 LTS，只有它能占住 npm `latest`。**
+
+判定按 major 大小，不按发布时间：发布正式版（含 fix）时，只有它的 major **不小于所有已发布正式版的 major** 才写 `latest`，否则写 `maintenance`。这段逻辑在 `app-image-release.yml` 的 prepare job 里，**不要改回按分支名或发布时间判定**——按发布时间判定会让「新线转正后旧线再发一个 fix」把 `latest` 拉回旧交付线，交付同事默认 `npm i` 装到错误的线上，全程无报错。
+
+三个 dist-tag 对应三条线：
+
+| dist-tag | 指向 | 谁在用 |
+|---|---|---|
+| `latest` | 当前 LTS | 交付同事，默认命中 |
+| `next` | 最新 rc | 公网第三方接入方 |
+| `beta` | 最新 beta | 研发 |
+
+**默认路径必须落在当前 LTS 上。** 交付同事和他们的 CC/Codex 不读文档、不跑技能，敲的就是 `npm i @blade-hq/agent-client` 和 `pip install agent-kit-python`。任何改动先问一句「会不会让这两行的结果变」。
+
+不要为了「不让人无脑装」去删 `latest`：npm 解析不到 latest 会直接报错，而智能体遇到 install 失败不会停下来问人，它会从版本列表里自己挑一个装上，结果更不可控。
+
+### 回流
+
+- **所有修复先进 main**，通过 PR。禁止在 `rc/*` 或 `YYMM` 分支上原创修复。
+- 要进短期线：从 main cherry-pick 到当前 `rc/*`。
+- 要进 LTS：**必须先确认它已经在当前短期版里**，或显式说明为什么对短期线不适用。
+
+强制顺序，不强制路径。目的是让「进了 LTS 的修复一定也在跑着的短期版里」可以机械检查，避免给厂内客户修好了、公网用户还在踩。
+
 ### 发布结果
 
-| 阶段 | GitHub | tag | 发布分支 | 完整产物 |
-|---|---|---|---|---|
-| alpha | Pre-release | `vYYMM.0.0-alpha.N` | main | GHCR、ACR、JavaScript SDK、Python SDK |
-| beta | Pre-release | `vYYMM.0.0-beta.N` | main | GHCR、ACR、JavaScript SDK、Python SDK |
-| 新交付线正式版 | Release | `vYYMM.0.0` | main | GHCR、ACR、JavaScript SDK、Python SDK |
-| 交付线 fix | Release | `vYYMM.0.N` | `YYMM` | GHCR、ACR、JavaScript SDK、Python SDK |
+| 阶段 | GitHub | tag | 发布分支 | npm dist-tag | 完整产物 |
+|---|---|---|---|---|---|
+| 研发自测 | Pre-release | `vYYMM.0.0-beta.N` | main | `beta` | GHCR、ACR、JavaScript SDK、Python SDK |
+| LTS fix 验证 | Pre-release | `vYYMM.M.N-beta.X` | `YYMM` | `beta` | GHCR、ACR、JavaScript SDK、Python SDK |
+| 短期版 | Pre-release | `vYYMM.0.0-rc.N` | `rc/YYMM.N` | `next` | GHCR、ACR、JavaScript SDK、Python SDK |
+| LTS 首发 | Release | `vYYMM.0.0` | 最后一个 rc 的 SHA | `latest` | GHCR、ACR、JavaScript SDK、Python SDK |
+| LTS fix | Release | `vYYMM.M.N` | `YYMM` | `latest` 或 `maintenance` | GHCR、ACR、JavaScript SDK、Python SDK |
 
-- alpha、beta、正式版和交付线 fix 都从各自明确的 commit 重新构建，不提升或复用上一阶段镜像。
-- 镜像和 SDK 使用同一版本号。**npm dist-tag 由 CI 按版本后缀和 target 分支自动决定**（`-alpha.N` → `alpha`，`-beta.N` → `beta`，`release/X.Y` 上的正式版 → `maintenance`，其余正式版 → `latest`），发布命令写死在 workflow 里。不要手工 `npm publish` 或 `npm dist-tag add`。PyPI alpha/beta 使用 prerelease 版本，pip 默认跳过，无需额外渠道。
+- 每个阶段都从各自明确的 commit 重新构建，不提升或复用上一阶段镜像。唯一例外是 LTS 首发必须用最后一个 rc 的同一 SHA（重新构建，但 source 相同）。
+- 镜像和 SDK 使用同一版本号。**npm dist-tag 由 CI 自动决定**，发布命令写死在 workflow 里。不要手工 `npm publish` 或 `npm dist-tag add`。PyPI 的 beta/rc 是 prerelease 版本，pip 默认跳过，无需额外渠道。
 - 只有 `agent-kit-python` 一个包发到 PyPI；npm 只发 `@blade-hq/agent-client` 和 `@blade-hq/agent-react`。仓库里其它 `pyproject.toml` 的 `version = "0.1.0"` 是 workspace 占位，不参与发版，也不需要跟着改。
-- **接入方按 `GET /api/version` 返回的版本钉死 SDK**，不依赖 npm `latest`。所以 dist-tag 指向哪里不影响接入流程，但仍要保证当前交付线占住 `latest`，避免 npm 页面显示与实际交付线不符。
-- 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。
-- 不增加 nightly、定时 alpha 或其他发布阶段。
+- **接入方按 `GET /api/version` 返回的版本钉死 SDK**，不依赖 npm `latest`。但交付同事用 CC/Codex 在自己机器上开发时不会跑到那个技能，所以 dist-tag 指向哪里仍然是实打实的第一道防线。
+- 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。厂内交付走事先构建好的确定离线包。
+- 不增加 nightly、定时发布或其他发布阶段。
 - 镜像运行依赖 Blade OAuth 等完整部署配置，发布 CI 不启动镜像做健康检查。
-- 新交付线正式版使用已经通过 beta 验证的同一 source SHA；交付线 fix 的 target 使用对应的 `YYMM` 分支。
-- 正式版和 fix 长期保留；beta 保留到对应交付线 EOL；alpha 保留到对应正式版发布并完成一个月观察期。删除历史预发布后仍不复用原 tag。
+- 正式版和 fix 长期保留；rc 保留到对应 LTS EOL；beta 保留到对应 LTS 发布并完成一个月观察期。删除历史预发布后仍不复用原 tag。
 - EOL 记录在客户台账和交付文档中，不写入镜像运行时逻辑。fix 不延长所属交付线的支持期限。
 
-### 双线并行期间的两个已知问题
+### 已知问题
 
-从旧交付线还在收 fix、main 同时在做下一条线开始，下面两件事会静默出错，发布前必须确认：
-
-- **沙盒镜像跟发会算错基准。** `sandbox-followup` 用 `git diff <最新 sandbox-v* tag> HEAD -- docker/sandbox-images/` 判断有无变更。main 上打的 sandbox tag 比交付线分叉点新时，「交付线缺少 main 的沙盒改动」也会被算成变更，于是用交付线的旧沙盒内容打出一个更高的 sandbox 版本号——版本号前进、内容回退，不报错。**在交付线上发 fix 前，先确认本次是否真的动了 `docker/sandbox-images/`；没动就要盯着这个 job 有没有误触发。**
-- **下一条线转正后，旧线的 fix 会把 npm `latest` 拉回旧版本。** 例如 `2610.0.0` 发布后再发 `2608.0.5`，因为 `2608` 分支名不匹配 `release/X.Y`，CI 仍判为主线并把 `latest` 指向 `2608.0.5`。**新交付线转正时必须先决定旧线的 dist-tag 归属再继续发它的 fix**，否则会静默降级所有按 `latest` 安装的用户。
+- **沙盒镜像跟发会算错基准。** `sandbox-followup` 用 `git diff <最新 sandbox-v* tag> HEAD -- docker/sandbox-images/` 判断有无变更。旧交付线（`is_maintenance=true`）现在已经不触发这个 job，但**当前 LTS 分支上发 fix 仍会触发**，而交付线分支的分叉点比 main 上的 sandbox tag 旧，于是「交付线缺少 main 的沙盒改动」也会被算成变更，用交付线的旧沙盒内容打出一个更高的 sandbox 版本号——版本号前进、内容回退，不报错。**在当前 LTS 上发 fix 前，先确认本次是否真的动了 `docker/sandbox-images/`；没动就要盯着这个 job 有没有误触发。**
 
 ## 建议并确认 tag
 
@@ -57,6 +116,7 @@ description: "按 Blade Agent 的永久规则建议并确认准确 tag，再执�
 git fetch origin --prune --tags
 git status --short --branch
 git branch -r --list 'origin/[0-9][0-9][0-9][0-9]'
+git branch -r --list 'origin/rc/*'
 gh release list --limit 100 --json tagName,isPrerelease,isDraft,publishedAt
 gh run list --workflow app-image-release.yml --limit 50 \
   --json displayTitle,headSha,status,conclusion,createdAt
@@ -65,9 +125,9 @@ gh run list --workflow app-image-release.yml --limit 50 \
 确定发布类型、建议的完整 tag、完整 source SHA 和产物范围：
 
 - 用户给出合法的完整 tag 时，将它作为建议 tag；仍须说明校验理由并要求用户确认。
-- 用户只说“发布新 alpha/beta”，且只有一个有效目标序列时，建议保持 `YYMM.0.0` 不变，只递增对应的 `alpha.N` 或 `beta.N`。
-- 正式版建议使用已通过 beta 验证的同一 source SHA，并去掉 `-beta.N`。
-- 交付线 fix 建议从用户指定的受支持 `YYMM` 分支最新正式版递增 patch，target 用该分支。
+- 用户只说「发布新 beta/rc」，且只有一个有效目标序列时，建议保持 `YYMM.0.0` 不变，只递增对应的 `beta.N` 或 `rc.N`。
+- LTS 首发建议使用最后一个 rc 的同一 source SHA，并去掉 `-rc.N`。
+- LTS fix 建议从用户指定的受支持 `YYMM` 分支最新正式版递增 patch，target 用该分支。
 - 用户已指出误发的 Release、tag 或 workflow 结果时，排除它，不得作为建议基准。
 - 不根据改动规模擅自改变用户已经使用的目标版本主体。
 
@@ -76,10 +136,11 @@ gh run list --workflow app-image-release.yml --limit 50 \
 统一使用以下确认格式：
 
 ```text
-建议 tag：vYYMM.MINOR.PATCH[-alpha.N|-beta.N]
+建议 tag：vYYMM.MINOR.PATCH[-beta.N|-rc.N]
 理由：<交付线与版本序列依据，以及关键假设>
 source SHA：<40 位 commit SHA>
-发布分支：<main 或 YYMM>
+发布分支：<main、rc/YYMM.N 或 YYMM>
+npm dist-tag：<beta、next、latest 或 maintenance>
 产物：GHCR、ACR、JavaScript SDK、Python SDK
 
 请明确回复要发布的完整 tag；可以直接回复上述建议 tag，或给出另一个完整 tag。
@@ -93,53 +154,60 @@ source SHA：<40 位 commit SHA>
 
 所有 GitHub 操作使用本地 `gh` CLI。`v*` tag 只能由 GitHub Release/Pre-release 创建，禁止手动 push。
 
-### Alpha
+### Beta（研发自测）
 
-alpha 不需要人工维护 Release Notes 文件，直接让 GitHub 生成说明：
-
-```bash
-gh release create vYYMM.0.0-alpha.N \
-  --target <40位commit SHA> \
-  --title "vYYMM.0.0-alpha.N" \
-  --prerelease \
-  --generate-notes
-```
-
-### Beta
-
-beta 不需要人工维护 Release Notes 文件，直接让 GitHub 生成说明：
+不需要人工维护 Release Notes，直接让 GitHub 生成说明：
 
 ```bash
 gh release create vYYMM.0.0-beta.N \
-  --target <已经完成alpha验证的40位commit SHA> \
+  --target <40位commit SHA> \
   --title "vYYMM.0.0-beta.N" \
   --prerelease \
   --generate-notes
 ```
 
-### 新交付线正式版
+### RC（两周一发的短期版）
 
-创建中文 Release Notes 临时文件，再创建 GitHub Release：
+先从 main 切分支，再从这个分支发布：
+
+```bash
+git fetch origin main
+git branch rc/YYMM.N origin/main && git push origin rc/YYMM.N
+
+gh release create vYYMM.0.0-rc.N \
+  --target rc/YYMM.N \
+  --title "vYYMM.0.0-rc.N" \
+  --prerelease \
+  --generate-notes
+```
+
+同一个 rc 出现问题需要 hotfix 时，修复先进 main，再 cherry-pick 到 `rc/YYMM.N`，然后从同一分支发下一个 rc 号。
+
+### LTS 首发
+
+创建中文 Release Notes 临时文件，再创建 GitHub Release。**source SHA 必须是最后一个 rc 的那个**：
 
 ```bash
 gh release create vYYMM.0.0 \
-  --target <已通过beta验证的40位commit SHA> \
+  --target <最后一个rc的40位commit SHA> \
   --title "vYYMM.0.0" \
   --notes-file <release-notes-file>
 ```
 
-发布成功后从该 tag 创建常驻交付线分支，之后这条线的 fix 都发在这个分支上：
+发布成功后从该 tag 创建常驻交付线分支：
 
 ```bash
 git branch YYMM vYYMM.0.0 && git push origin YYMM
 ```
 
-### 交付线 fix
+新 LTS 转正当天，上一条线自动退成 `maintenance`（CI 按 major 判定，无需人工干预）。但仍要确认一次 npm dist-tag 的实际结果符合预期。
+
+### LTS fix
 
 ```bash
-gh release create vYYMM.0.N \
+gh release create vYYMM.M.N \
   --target YYMM \
-  --title "vYYMM.0.N" \
+  --title "vYYMM.M.N" \
   --notes-file <release-notes-file>
 ```
 
@@ -155,6 +223,6 @@ gh run watch <run-id> --exit-status
 gh run view <run-id> --log-failed
 ```
 
-成功后报告版本和 source SHA、GHCR/ACR 镜像、JavaScript/Python SDK、GitHub Release/Pre-release 和 workflow 结果。
+成功后报告版本和 source SHA、GHCR/ACR 镜像、JavaScript/Python SDK、npm dist-tag 实际归属、GitHub Release/Pre-release 和 workflow 结果。
 
 失败时分析日志。tag 或产物一旦发布，禁止覆盖或复用；修复后建议一个新 tag，并再次取得用户对完整 tag 的明确确认。

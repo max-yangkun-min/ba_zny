@@ -970,7 +970,8 @@ select:not(:disabled) {
     line-height: 1.55;
   }
   /* iOS Safari 会放大 16px 以下的可编辑控件；问题卡正文可以紧凑，输入框不能。 */
-  .chat-compact .ask-user-question input {
+  .chat-compact .ask-user-question input,
+  .chat-compact .ask-user-question textarea {
     font-size: 16px;
     line-height: 1.55;
   }

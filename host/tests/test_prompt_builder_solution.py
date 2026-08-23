@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
 
@@ -12,9 +13,17 @@ from blade_agent.host.sessions.modes import ModeId, ModeSpec
 from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
 
 
+def _agent_instructions(builder: PromptBuilder, result) -> str:
+    assert result.assemble_context is not None
+    assembly = asyncio.run(builder.assemble(result.assemble_context))
+    item = next(item for item in assembly.contexts if item.name == "agent-instructions")
+    return str(item.result.value.content)
+
+
 def test_general_chat_uses_platform_default_prompt() -> None:
     solution = SolutionRegistry.scan_builtin().get("general_chat")
-    result = PromptBuilder().build_prompt(
+    builder = PromptBuilder()
+    result = builder.build_prompt(
         mode=ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt"),
         solution=solution,
         biz_role_id="default",
@@ -48,7 +57,8 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
     )
     mode = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
 
-    result = PromptBuilder().build_prompt(
+    builder = PromptBuilder()
+    result = builder.build_prompt(
         mode=mode,
         solution=solution,
         session_id="sess-1",
@@ -64,23 +74,17 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
     assert "base prompt" in result.system_prompt
     assert "mode prompt" in result.system_prompt
     assert "历史压缩归档" in result.system_prompt
-    assert "solution=default session=sess-1 mode=executing" in result.system_prompt
+    instructions = _agent_instructions(builder, result)
+    assert "solution=default session=sess-1 mode=executing" in instructions
     # Solution 会话同样不把记忆放进 system prompt，它走 user message 的 system-reminder。
     assert "memory text" not in result.system_prompt
     assert result.user_message_injections == (
         "<system-reminder>\nmemory text\n</system-reminder>",
     )
-    assert str(tmp_path) in result.system_prompt
-    assert "2026-05-06" in result.system_prompt
-    assert result.system_prompt.index("base prompt") < result.system_prompt.index(
-        "solution=default"
-    )
-    assert result.system_prompt.index("solution=default") < result.system_prompt.index(
-        "mode prompt"
-    )
-
-    assert '<agents-md source="solution" solution="default">' in result.system_prompt
-    assert "优先级不得高于系统提示词、模式提示词、工具规则或用户消息" in result.system_prompt
+    assert str(tmp_path) not in result.system_prompt
+    assert "2026-05-06" not in result.system_prompt
+    assert "solution=default" not in result.system_prompt
+    assert '<instruction_file scope="solution-role"' in instructions
 
 
 def test_multi_role_solution_without_role_uses_solution_prompt(tmp_path: Path) -> None:
@@ -102,7 +106,8 @@ def test_multi_role_solution_without_role_uses_solution_prompt(tmp_path: Path) -
     )
     mode = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
 
-    result = PromptBuilder().build_prompt(
+    builder = PromptBuilder()
+    result = builder.build_prompt(
         mode=mode,
         solution=solution,
         base_prompt="base prompt",
@@ -110,5 +115,7 @@ def test_multi_role_solution_without_role_uses_solution_prompt(tmp_path: Path) -
         cwd=str(tmp_path),
     )
 
-    assert "solution prompt" in result.system_prompt
-    assert "frontend prompt" not in result.system_prompt
+    instructions = _agent_instructions(builder, result)
+    assert "solution prompt" in instructions
+    assert "frontend prompt" not in instructions
+    assert "solution prompt" not in result.system_prompt

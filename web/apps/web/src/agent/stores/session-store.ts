@@ -281,9 +281,12 @@ function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswe
   for (const turn of turns) {
     for (const block of turn.blocks) {
       if (block.type !== "ask_user_answer" || typeof block.tool_call_id !== "string") continue
+      const content = isPlainRecord(block.content) ? block.content : undefined
+      const note = typeof content?.note === "string" ? content.note.trim() : ""
       answers[block.tool_call_id] = {
-        selections: toSelectionMap(isPlainRecord(block.content) ? block.content.selections : undefined),
-        custom: toCustomMap(isPlainRecord(block.content) ? block.content.custom : undefined),
+        selections: toSelectionMap(content?.selections),
+        custom: toCustomMap(content?.custom),
+        ...(note ? { note } : {}),
       }
     }
   }

@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol
 
 from PIL import Image
 
+from ..context import LLM_CONTEXT_KINDS
 from .types import CompactionConfig
 
 SAFETY_FACTOR = 1.3
@@ -311,7 +312,7 @@ def _delta_messages_after_baseline(
     """
     delta_count = 0
     for entry in history_entries[baseline_index + 1 :]:
-        if entry.get("kind") not in {"message", "planning_summary", "compaction"}:
+        if entry.get("kind") not in LLM_CONTEXT_KINDS:
             continue
         message = entry.get("message")
         if isinstance(message, dict):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from blade_agent.core.runtime.types import AgentLoopResult
 from blade_agent.host.llm import ContextLengthExceeded
 from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuildResult
+from blade_agent.host.orchestrator.chat_compaction import run_forced_retry_compaction
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
 
@@ -279,6 +281,7 @@ def _build_orchestrator(
     contexts_by_tip: dict[str | None, list[dict[str, Any]]],
     compactor: _FakeCompactor,
     prompt_builder: Any | None = None,
+    llm: Any | None = None,
 ) -> ChatOrchestrator:
     entries_by_tip: dict[str | None, list[dict[str, Any]]] = {}
     for tip, messages in contexts_by_tip.items():
@@ -296,7 +299,7 @@ def _build_orchestrator(
         entries_by_tip=entries_by_tip,
     )
     return ChatOrchestrator(
-        llm=_StubLLM(),
+        llm=llm or _StubLLM(),
         session_manager=session_manager,
         tool_registry=_ToolRegistry(),
         prompt_builder=prompt_builder or _PromptBuilder(),
@@ -305,7 +308,7 @@ def _build_orchestrator(
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_forced_retry_preserves_user_message_injections(
+async def test_chat_orchestrator_does_not_retry_core_loop_after_provider_overflow(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -320,10 +323,7 @@ async def test_chat_orchestrator_forced_retry_preserves_user_message_injections(
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
 
-    compactor = _FakeCompactor(
-        should_run_results=[False, False],
-        run_results=[SimpleNamespace(new_branch_tip="cmp-retry")],
-    )
+    compactor = _FakeCompactor(should_run_results=[False])
     orchestrator = _build_orchestrator(
         tmp_path,
         contexts_by_tip={
@@ -342,22 +342,12 @@ async def test_chat_orchestrator_forced_retry_preserves_user_message_injections(
         prompt_builder=_InjectingPromptBuilder(),
     )
 
-    result = await orchestrator.chat(
-        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
-    )
-
-    assert result.output == "ok"
-    assert calls == [
-        [
-            {"role": "assistant", "content": "before"},
-            {"role": "user", "content": "请严格遵守审查要求。\n\nhello"},
-        ],
-        [
-            {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
-            {"role": "user", "content": "请严格遵守审查要求。\n\nhello"},
-        ],
-    ]
-    assert compactor.run_calls[0]["trigger"] == "forced_retry"
+    with pytest.raises(ContextLengthExceeded, match="too long"):
+        await orchestrator.chat(
+            ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
+        )
+    assert len(calls) == 1
+    assert compactor.run_calls == []
 
 
 @pytest.mark.asyncio
@@ -384,7 +374,50 @@ async def test_chat_orchestrator_raises_clear_error_when_retry_still_overflows(
         compactor=compactor,
     )
 
-    with pytest.raises(RuntimeError, match="上下文整理后仍超出模型限制，请开启新会话"):
+    with pytest.raises(ContextLengthExceeded, match="still too long"):
         await orchestrator.chat(
             ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
         )
+
+
+@pytest.mark.asyncio
+async def test_forced_retry_compaction_propagates_cancellation() -> None:
+    class CancelledCompactor:
+        async def run(self, **_: Any) -> Any:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_forced_retry_compaction(
+            compactor=CancelledCompactor(),
+            session_id="session-1",
+            branch_tip="tip",
+        )
+
+
+@pytest.mark.asyncio
+async def test_forced_retry_cancellation_marks_session_interrupted(
+    tmp_path: Path,
+) -> None:
+    class OverflowLLM:
+        default_model = "default-model"
+
+        async def complete(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise ContextLengthExceeded("too long")
+
+    compactor = _FakeCompactor(
+        should_run_results=[False],
+        run_results=[asyncio.CancelledError()],
+    )
+    orchestrator = _build_orchestrator(
+        tmp_path,
+        contexts_by_tip={None: []},
+        compactor=compactor,
+        llm=OverflowLLM(),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+    assert orchestrator._session_manager.index.status_updates[-1] == (
+        "session-1",
+        SessionStatus.INTERRUPTED,
+    )

@@ -6,6 +6,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLUSTER_NGINX_CONFIG = REPO_ROOT / "cluster_mode" / "nginx" / "ba-nginx.conf"
 MESS_NGINX_CONFIG = REPO_ROOT / "mess_mode" / "nginx" / "ba-nginx.conf"
+APP_LOCALHOST_NGINX_CONFIG = REPO_ROOT / "docker" / "nginx" / "app-localhost.conf"
 
 
 def test_cluster_nginx_proxies_backend_entrypoints() -> None:
@@ -43,3 +44,57 @@ def test_deployed_nginx_serves_public_config_and_disables_html_cache() -> None:
             'add_header Cache-Control "public, max-age=31536000, immutable" always;'
             in assets_block
         )
+
+
+def test_app_localhost_nginx_routes_preview_hosts_to_session_proxy() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+
+    sandbox_server_name = (
+        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;"
+    )
+    assert sandbox_server_name in config
+    assert (
+        "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
+        in config
+    )
+    assert "server host.docker.internal:8020;" in config
+    assert "proxy_set_header Upgrade $http_upgrade;" in config
+
+
+def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+
+    published_server_name = r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;"
+    assert published_server_name in config
+    assert (
+        "proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;"
+        in config
+    )
+
+    # 沙盒那条(带 -test 的更具体正则)必须排在通配 published 之前,否则会被抢先命中
+    sandbox_idx = config.index(r"-test\.app\.ba\.test$")
+    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
+    assert sandbox_idx < published_idx
+
+
+def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+
+    sandbox_idx = config.index(r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;")
+    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
+    sandbox_block = config[sandbox_idx:published_idx]
+    published_block = config[published_idx:]
+
+    for block in (sandbox_block, published_block):
+        assert "location ^~ /api/auth/ {" in block
+        assert "proxy_pass http://blade_agent_backend;" in block
+        assert "proxy_set_header Host $http_host;" in block
+
+
+def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
+    """子域自己的 Casdoor 登录:/api/auth/* 直接转 BA 真路由(两个 server 各一条),
+    不进 /proxy、/app-proxy,好让 BA 按子域 Host 拼 redirect_uri、种该子域 cookie。"""
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+    assert config.count("location ^~ /api/auth/ {") == 2
+    # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
+    assert "proxy_pass http://blade_agent_backend;" in config

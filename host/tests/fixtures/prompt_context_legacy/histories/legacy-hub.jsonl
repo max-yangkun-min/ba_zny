@@ -1,0 +1,3 @@
+{"kind":"session_header","id":"legacy-hub","timestamp":"2026-08-16T00:03:00+00:00","model":"fixture-model","intent":"旧 Hub 方案"}
+{"kind":"message","id":"hub-u1","parent_id":null,"timestamp":"2026-08-16T00:03:01+00:00","loop_name":"root","message":{"role":"user","content":"旧费用问题"}}
+{"kind":"message","id":"hub-a1","parent_id":"hub-u1","timestamp":"2026-08-16T00:03:02+00:00","loop_name":"root","message":{"role":"assistant","content":"旧费用回答"}}

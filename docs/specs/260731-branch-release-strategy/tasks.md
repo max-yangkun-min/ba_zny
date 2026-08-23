@@ -1,5 +1,7 @@
 # 实施计划
 
+> **已被取代。** 本文档记录 2026-07-31 当时的 SemVer + `release/X.Y` 方案，现行的三条线（beta / rc / LTS）规则见 `.claude/skills/release/SKILL.md`。
+
 - [x] 1. 固化分支与版本规则
   - 将完整规则收敛到 release Skill
   - 明确 main、懒创建 release 分支、SemVer、支持周期与保留策略

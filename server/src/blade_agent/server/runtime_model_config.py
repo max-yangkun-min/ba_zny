@@ -72,6 +72,7 @@ class RuntimeModelOverride:
     supports_text: bool | None = None
     supports_vision: bool | None = None
     supports_reasoning: bool | None = None
+    reasoning_capability_probed: bool = False
     custom: bool = False
     # 以下为模型级请求参数；None 表示沿用服务默认。
     dialect: str | None = None
@@ -309,6 +310,7 @@ class RuntimeModelSettingsStore:
                     "supports_text": item.supports_text,
                     "supports_vision": item.supports_vision,
                     "supports_reasoning": item.supports_reasoning,
+                    "reasoning_capability_probed": item.reasoning_capability_probed,
                     "custom": item.custom,
                     "probed_at": item.probed_at,
                     "probe_summary": item.probe_summary,
@@ -492,6 +494,7 @@ def _override_from_payload(route_id: str, value: dict[str, Any]) -> RuntimeModel
             if value.get("supports_reasoning") is not None
             else None
         ),
+        reasoning_capability_probed=bool(value.get("reasoning_capability_probed", False)),
         custom=bool(value.get("custom", False)),
         dialect=_optional_str(value.get("dialect")),
         reasoning_level=_optional_str(value.get("reasoning_level")),

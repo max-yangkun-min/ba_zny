@@ -27,6 +27,11 @@ class ResetComputerResponse(BaseModel):
     cleared_memo: int
 
 
+class RestartSandboxResponse(BaseModel):
+    removed_containers: int
+    cleared_memo: int
+
+
 class ComputerUpgradeStatusResponse(BaseModel):
     upgrade_available: bool
     reason: str
@@ -91,6 +96,20 @@ async def reset_my_computer(
     return ResetComputerResponse(
         removed_containers=result.removed_containers,
         removed_volume=result.removed_volume,
+        cleared_memo=result.cleared_memo,
+    )
+
+
+@router.post("/api/users/me/restart-sandbox")
+async def restart_my_sandbox(
+    user_id: str = Depends(deps.get_current_user_id),
+    engine=Depends(deps.get_engine),
+) -> RestartSandboxResponse:
+    result = await engine.restart_user_sandbox(user_id)
+    if not result.success:
+        raise HTTPException(409, result.error_msg or "Restart sandbox failed")
+    return RestartSandboxResponse(
+        removed_containers=result.removed_containers,
         cleared_memo=result.cleared_memo,
     )
 

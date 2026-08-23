@@ -1505,12 +1505,7 @@ export function FactoryWorkspaceSidebar({
                       type="button"
                       onClick={() => {
                         setSearchOpen(false)
-                        navigate(
-                          `/projects/templates/${template.id
-                            .split("/")
-                            .map(encodeURIComponent)
-                            .join("/")}`,
-                        )
+                        navigate(`/projects/templates/${encodeURIComponent(template.slug)}`)
                       }}
                       className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                     >

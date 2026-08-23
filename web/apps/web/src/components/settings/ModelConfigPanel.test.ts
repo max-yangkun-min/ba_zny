@@ -4,6 +4,8 @@ import {
   clampModelPanelWidth,
   getModelAvailabilityPresentation,
   isModelEnabledForDisplay,
+  modelFormFromConfig,
+  resolveReasoningEffortMap,
   runtimeProvidersFromCollection,
   serializeReasoningEffortMap,
   toggleProviderExpanded,
@@ -104,6 +106,43 @@ describe("serializeReasoningEffortMap", () => {
   })
 })
 
+describe("resolveReasoningEffortMap", () => {
+  it("keeps a non-empty inherited map until the administrator edits it", () => {
+    expect(
+      resolveReasoningEffortMap({}, { high: "high" }, { high: "high", xhigh: "xhigh" }),
+    ).toEqual({ high: "high" })
+  })
+
+  it("falls back to the selected dialect when the inherited map is empty", () => {
+    expect(resolveReasoningEffortMap({}, {}, { high: "high", xhigh: null })).toEqual({
+      high: "high",
+      xhigh: null,
+    })
+  })
+
+  it("uses the explicit map as a complete override", () => {
+    expect(resolveReasoningEffortMap({ high: "HIGH", xhigh: "" }, { low: "low" }, {})).toEqual({
+      high: "HIGH",
+      xhigh: null,
+    })
+  })
+})
+
+describe("modelFormFromConfig", () => {
+  it("keeps inherited reasoning levels out of the editable override", () => {
+    const config = {
+      ...collection.items[0],
+      model: {
+        ...collection.items[0].model,
+        reasoning_effort_map: {},
+        effective_reasoning_effort_map: { high: "high", xhigh: null },
+      },
+    }
+
+    expect(modelFormFromConfig(config).reasoningEffortMap).toEqual({})
+  })
+})
+
 describe("withOptimisticDefaultModel", () => {
   it("updates the visible and administrator default immediately", () => {
     const updated = withOptimisticDefaultModel(collection, "z-ai/glm-5.2")
@@ -126,10 +165,10 @@ describe("getModelAvailabilityPresentation", () => {
         probed_at: "2026-07-30T10:00:00Z",
       }),
     ).toEqual({
-      label: "检测未通过，请检查模型配置",
-      listLabel: "检测未通过，请检查模型配置",
+      label: "检测结果未确认，仍可使用",
+      listLabel: "检测结果未确认，仍可使用",
       probePassed: false,
-      canEnable: false,
+      canEnable: true,
     })
   })
 
@@ -141,7 +180,7 @@ describe("getModelAvailabilityPresentation", () => {
         enabled: false,
         probed_at: null,
       }).label,
-    ).toBe("需要自动检测后才允许开启")
+    ).toBe("尚未检测，仍可使用")
   })
 
   it("only marks an available probed model as passed", () => {
@@ -191,6 +230,15 @@ describe("isModelEnabledForDisplay", () => {
     expect(
       isModelEnabledForDisplay({
         chat_availability: "available",
+        enabled: true,
+      }),
+    ).toBe(true)
+  })
+
+  it("allows an enabled model before its availability has been probed", () => {
+    expect(
+      isModelEnabledForDisplay({
+        chat_availability: "unknown",
         enabled: true,
       }),
     ).toBe(true)

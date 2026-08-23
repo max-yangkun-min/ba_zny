@@ -11,13 +11,16 @@ import pytest
 from blade_agent.core.runtime.types import LLMRequestConfig
 import blade_agent.host.fork_resume as fork_resume_module
 from blade_agent.host.engine import Engine
+from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.fork_pause import ChildPauseState, build_child_pause_entry
 from blade_agent.host.llm import EngineConfig
+from blade_agent.host.orchestrator.chat_types import WorkspaceRuntimeContext
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
 from blade_agent.host.tool_host import DynamicToolEntry
 from blade_agent.host.user_profile import UserProfileProvider
 from tests.test_orchestrator_chat import _RecordingEventHandler
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 class _FileOnlyRuntime:
@@ -162,6 +165,46 @@ def _ask_call(tool_call_id: str) -> dict[str, Any]:
     }
 
 
+def _llm_context_names(
+    messages: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+) -> list[str]:
+    by_id = {entry.get("id"): entry for entry in entries}
+    return [
+        str(by_id[message.get("_entry_id")]["data"]["contribution_name"])
+        for message in messages
+        if message.get("_context") is True and message.get("_entry_id") in by_id
+    ]
+
+
+def _assert_child_context_order(text: str) -> None:
+    positions = [
+        text.find("CHILD PARITY INSTRUCTIONS"),
+        text.find("<available_skills>"),
+        text.find("<runtime-context>"),
+    ]
+    assert positions == sorted(positions)
+    assert positions[0] >= 0
+
+
+def _bind_native_workspace(
+    engine: Engine,
+    session_id: str,
+    workspace: Path,
+    runtime_home: Path,
+) -> None:
+    engine.session_manager.update_workspace_path(session_id, str(workspace))
+    context = WorkspaceRuntimeContext(
+        host_path=workspace,
+        tool_cwd=str(workspace),
+        lease_binding="native:parity",
+        validate_host_path=False,
+        runtime_home=str(runtime_home),
+        path_namespace="native",
+    )
+    engine._chat_orchestrator._workspace_context_resolver = lambda _session_id: context
+
+
 @pytest.mark.asyncio
 async def test_root_tool_round_uses_profile_saved_after_first_llm_request(
     tmp_path: Path,
@@ -239,10 +282,17 @@ async def test_fork_pause_resume_completes_child_then_parent(
     tmp_path: Path,
 ) -> None:
     answer_message = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
+    skill_dir = tmp_path / "skills" / "parity-child"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: parity-child\ndescription: child parity skill\n---\nbody\n",
+        encoding="utf-8",
+    )
 
     def _parent_complete(messages: list[dict[str, Any]]) -> dict[str, Any]:
-        assert messages[-1]["role"] == "tool"
-        assert messages[-1]["content"] == "child completed"
+        non_context = [message for message in messages if message.get("_context") is not True]
+        assert non_context[-1]["role"] == "tool"
+        assert non_context[-1]["content"] == "child completed"
         return {"role": "assistant", "content": "parent completed"}
 
     llm = _QueuedLLM(
@@ -262,17 +312,49 @@ async def test_fork_pause_resume_completes_child_then_parent(
         return dict(profile)
 
     profile_provider = UserProfileProvider(_read_profile, ttl_seconds=60)
+    runtime_root = tmp_path / "runtime-root"
+    runtime_home = tmp_path / "runtime-home"
+    native_workspace = tmp_path / "native-workspace"
+    runtime_home.mkdir()
+    native_workspace.mkdir()
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=llm,
-        execution_runtime=_FileOnlyRuntime(),
+        execution_runtime=LocalExecutionRuntime(
+            runtime_root,
+            provider=fake_runtime_provider(runtime_root),
+        ),
         user_profile_provider=profile_provider,
     )
     session_id = engine.create_session("intent", user_id="user-1")
+    _bind_native_workspace(engine, session_id, native_workspace, runtime_home)
+    (native_workspace / "AGENTS.md").write_text(
+        "CHILD PARITY INSTRUCTIONS",
+        encoding="utf-8",
+    )
+    handler = _RecordingEventHandler()
 
-    paused = await engine.chat(session_id, "开始处理")
+    paused = await engine.chat(session_id, "开始处理", event_handler=handler)
+    pause_state = engine._get_fork_pause_state("ask-child-1")
+    assert pause_state is not None
+    assert any(
+        entry.get("kind") == "context"
+        for entry in engine.session_manager.history_store(session_id).all_entries()
+    )
+    assert not any(
+        message.get("_context") is True
+        for message in pause_state.parent_llm_history_snapshot
+    )
+    _assert_child_context_order(pause_state.initial_user_prompt)
+    _assert_child_context_order(
+        next(
+            str(message.get("content") or "")
+            for message in llm.complete_calls[1]
+            if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
+        )
+    )
     profile["work_identity"] = "新资料"
     profile_provider.invalidate("user-1")
     session_llm_calls: list[tuple[str, str | None]] = []
@@ -292,6 +374,7 @@ async def test_fork_pause_resume_completes_child_then_parent(
             "selections": {"0": [0]},
             "custom": {},
         },
+        event_handler=handler,
     )
 
     assert paused.status == "paused"
@@ -301,14 +384,24 @@ async def test_fork_pause_resume_completes_child_then_parent(
     assert session_llm_calls[0] == (session_id, "override-model")
 
     child_resume_history = llm.complete_calls[2]
+    _assert_child_context_order(
+        next(
+            str(message.get("content") or "")
+            for message in child_resume_history
+            if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
+        )
+    )
     assert "新资料" in child_resume_history[0]["content"]
     assert child_resume_history[-1]["role"] == "tool"
     assert child_resume_history[-1]["content"] == answer_message
 
     parent_resume_history = llm.complete_calls[3]
     assert "新资料" in parent_resume_history[0]["content"]
-    assert parent_resume_history[-1]["role"] == "tool"
-    assert parent_resume_history[-1]["content"] == "child completed"
+    parent_non_context = [
+        message for message in parent_resume_history if message.get("_context") is not True
+    ]
+    assert parent_non_context[-1]["role"] == "tool"
+    assert parent_non_context[-1]["content"] == "child completed"
     assert not any(
         message.get("role") == "user" and message.get("content") == answer_message
         for message in parent_resume_history
@@ -326,6 +419,26 @@ async def test_fork_pause_resume_completes_child_then_parent(
         and entry.get("data", {}).get("answer") == answer_message
         for entry in entries
     )
+    durable_contexts = [entry for entry in entries if entry.get("kind") == "context"]
+    assert [
+        entry.get("data", {}).get("contribution_name") for entry in durable_contexts
+    ] == [
+        "agent-instructions",
+        "skill-catalog",
+        "runtime-context",
+        "runtime-context",
+    ]
+    assert {entry.get("loop_name") for entry in durable_contexts} == {"root"}
+    context_events = [event for event in handler.events if event.type == "context:entry"]
+    assert [
+        event.payload["entry"]["data"]["contribution_name"] for event in context_events
+    ] == [
+        "agent-instructions",
+        "skill-catalog",
+        "runtime-context",
+        "runtime-context",
+    ]
+    assert {event.payload.get("loop_name") for event in context_events} == {"root"}
     assert any(
         entry.get("kind") == "child_pause"
         and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
@@ -493,6 +606,12 @@ async def test_fork_resume_repause_refreshes_dynamic_tool_snapshot(
 
     first_pause = await engine.chat(session_id, "开始处理")
     assert first_pause.status == "paused"
+    first_pause_state = engine._get_fork_pause_state("ask-child-1")
+    assert first_pause_state is not None
+    assert "<runtime-context>" in first_pause_state.initial_user_prompt
+    assert first_pause_state.initial_user_prompt.index(
+        "<runtime-context>"
+    ) < first_pause_state.initial_user_prompt.index("# 你的任务")
 
     async def _repause_agent_loop(**kwargs: Any):
         registry = kwargs["context"].tool_registry
@@ -714,6 +833,12 @@ def test_history_pending_fork_pause_respects_branch_tip(tmp_path: Path) -> None:
 async def test_fork_pause_resume_clears_registry_after_rewind(
     tmp_path: Path,
 ) -> None:
+    skill_dir = tmp_path / "skills" / "rewind-parity"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: rewind-parity\ndescription: rewind parity skill\n---\nbody\n",
+        encoding="utf-8",
+    )
     llm = _QueuedLLM(
         [
             _fork_call(),
@@ -721,30 +846,74 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
             {"role": "assistant", "content": "rewind completed"},
         ]
     )
+    runtime_root = tmp_path / "runtime-root"
+    runtime_home = tmp_path / "runtime-home"
+    native_workspace = tmp_path / "native-workspace"
+    runtime_home.mkdir()
+    native_workspace.mkdir()
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=llm,
-        execution_runtime=_FileOnlyRuntime(),
+        execution_runtime=LocalExecutionRuntime(
+            runtime_root,
+            provider=fake_runtime_provider(runtime_root),
+        ),
     )
     session_id = engine.create_session("intent")
+    _bind_native_workspace(engine, session_id, native_workspace, runtime_home)
+    instructions = native_workspace / "AGENTS.md"
+    instructions.write_text("REWIND INSTRUCTIONS V1", encoding="utf-8")
 
     paused = await engine.chat(session_id, "开始处理")
     history_entries = engine.session_manager.history_store(session_id).entries()
+    user_checkpoint = next(
+        entry["id"]
+        for entry in history_entries
+        if entry.get("kind") == "message"
+        and entry.get("message", {}).get("role") == "user"
+    )
 
     assert paused.status == "paused"
     assert engine._get_fork_pause_state("ask-child-1") is not None
 
-    await engine.rewind(session_id, history_entries[0]["id"])
+    instructions.write_text("REWIND INSTRUCTIONS V2", encoding="utf-8")
+    await engine.rewind(session_id, user_checkpoint)
 
     assert engine._get_fork_pause_state("ask-child-1") is None
     assert not engine._session_has_pending_fork_pause(session_id)
 
-    resumed = await engine.chat(session_id, "rewind 后继续")
+    handler = _RecordingEventHandler()
+    resumed = await engine.chat(session_id, "rewind 后继续", event_handler=handler)
 
     assert resumed.status == "completed"
     assert resumed.output == "rewind completed"
+    visible_entries = engine.session_manager.history_store(session_id).entries()
+    context_names = _llm_context_names(llm.complete_calls[2], visible_entries)
+    assert context_names[:3] == [
+        "agent-instructions",
+        "skill-catalog",
+        "runtime-context",
+    ]
+    assert context_names[3:] == ["agent-instructions", "runtime-context"]
+    instruction_context_messages = [
+        message
+        for message in llm.complete_calls[2]
+        if message.get("_context") is True
+        and "<agent_instructions>" in str(message.get("content"))
+    ]
+    assert "REWIND INSTRUCTIONS V1" in instruction_context_messages[0]["content"]
+    assert "REWIND INSTRUCTIONS V2" in instruction_context_messages[-1]["content"]
+    assert "REWIND INSTRUCTIONS V1" not in instruction_context_messages[-1]["content"]
+    changed_events = [event for event in handler.events if event.type == "context:entry"]
+    assert [
+        event.payload["entry"]["data"]["contribution_name"]
+        for event in changed_events
+    ] == ["agent-instructions", "runtime-context"]
+    assert {
+        event.payload["entry"]["data"]["action"] for event in changed_events
+    } == {"published"}
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,9 @@ from blade_agent.core.runtime.types import (
     ToolResult,
     ToolSpec,
 )
+from blade_agent.host.engine import Engine
+from blade_agent.host.execution import LocalExecutionRuntime
+from blade_agent.host.llm import EngineConfig
 from blade_agent.host.orchestrator.replay import (
     ReplayModeError,
     build_initial_replay_state,
@@ -22,8 +25,16 @@ from blade_agent.host.orchestrator.replay import (
     validate_replay_source,
 )
 from blade_agent.host.orchestrator.chat_types import WorkspaceRuntimeContext
+from blade_agent.host.projections import ProjectionBuilder, TurnProjection
 from blade_agent.host.sessions import SessionManager, SessionStatus
 from blade_agent.host.tool_host.registry import DynamicToolEntry, ToolRegistry
+from tests._helpers.fake_sandbox import fake_runtime_provider
+from tests.test_fork_pause_resume import (
+    _QueuedLLM,
+    _bind_native_workspace,
+    _llm_context_names,
+)
+from tests.test_orchestrator_chat import _RecordingEventHandler
 
 
 class _CollectingHandler:
@@ -290,6 +301,113 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
     assert next_state["status"] == "autonomous"
     assert next_state["autonomous_reason"] == "completed"
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_replay_skips_context_and_first_autonomous_request_publishes_baseline(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / "skills" / "replay-parity"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: replay-parity\ndescription: replay parity skill\n---\nbody\n",
+        encoding="utf-8",
+    )
+    runtime_root = tmp_path / "runtime-root"
+    runtime_home = tmp_path / "runtime-home"
+    source_workspace = tmp_path / "source-workspace"
+    replay_workspace = tmp_path / "replay-workspace"
+    runtime_home.mkdir()
+    source_workspace.mkdir()
+    replay_workspace.mkdir()
+    llm = _QueuedLLM(
+        [
+            {"role": "assistant", "content": "历史回答"},
+            {"role": "assistant", "content": "自主回答"},
+        ]
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "engine-workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=LocalExecutionRuntime(
+            runtime_root,
+            provider=fake_runtime_provider(runtime_root),
+        ),
+    )
+    source_id = engine.create_session("回放素材")
+    _bind_native_workspace(engine, source_id, source_workspace, runtime_home)
+    (source_workspace / "AGENTS.md").write_text(
+        "SOURCE REPLAY INSTRUCTIONS",
+        encoding="utf-8",
+    )
+    source_result = await engine.chat(source_id, "历史提问")
+    assert source_result.output == "历史回答"
+    assert [
+        entry.get("data", {}).get("contribution_name")
+        for entry in engine.session_manager.history_store(source_id).entries()
+        if entry.get("kind") == "context"
+    ] == ["agent-instructions", "skill-catalog", "runtime-context"]
+
+    replay_id = engine.create_replay_session(source_id)
+    next_state = await engine.run_replay_turn(replay_id, "历史提问")
+    assert next_state is not None
+    assert next_state["status"] == "autonomous"
+    replay_history = engine.session_manager.history_store(replay_id)
+    assert all(entry.get("kind") != "context" for entry in replay_history.all_entries())
+
+    _bind_native_workspace(engine, replay_id, replay_workspace, runtime_home)
+    (replay_workspace / "AGENTS.md").write_text(
+        "AUTONOMOUS REPLAY INSTRUCTIONS",
+        encoding="utf-8",
+    )
+    handler = _RecordingEventHandler()
+    autonomous = await engine.chat(replay_id, "自主请求", event_handler=handler)
+    assert autonomous.output == "自主回答"
+    visible_entries = replay_history.entries()
+    assert _llm_context_names(llm.complete_calls[1], visible_entries) == [
+        "agent-instructions",
+        "skill-catalog",
+        "runtime-context",
+    ]
+    assert "AUTONOMOUS REPLAY INSTRUCTIONS" in next(
+        str(message.get("content"))
+        for message in llm.complete_calls[1]
+        if message.get("_context") is True
+        and "<agent_instructions>" in str(message.get("content"))
+    )
+
+    history_contexts = [
+        turn
+        for turn in ProjectionBuilder().from_history(replay_history)
+        if turn.kind == "context"
+    ]
+    live_contexts = [
+        projected
+        for event in handler.events
+        if event.type == "context:entry"
+        if (projected := ProjectionBuilder().on_event(event)) is not None
+    ]
+    assert [turn.context_kind for turn in history_contexts] == [
+        "agent-instructions",
+        "skill-catalog",
+        "runtime-context",
+    ]
+    assert [turn.context_action for turn in history_contexts] == [
+        "published",
+        "published",
+        "published",
+    ]
+
+    def without_sequence(turn: TurnProjection) -> dict[str, object]:
+        payload = turn.model_dump(mode="json")
+        payload.pop("sequence", None)
+        return payload
+
+    assert [without_sequence(turn) for turn in live_contexts] == [
+        without_sequence(turn) for turn in history_contexts
+    ]
 
 
 @pytest.mark.asyncio

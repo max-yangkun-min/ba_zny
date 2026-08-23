@@ -128,6 +128,26 @@ def test_estimate_tokens_combines_usage_baseline_and_delta_messages() -> None:
     )
 
 
+def test_estimate_tokens_includes_context_after_usage_baseline() -> None:
+    context_message = {
+        "role": "user",
+        "content": "Current context snapshot.\n\n" + ("instruction " * 200),
+        "_context": True,
+    }
+    llm_messages = [
+        {"role": "assistant", "content": "已有回复", "_usage": {"prompt_tokens": 320}},
+        context_message,
+    ]
+    history_entries = [
+        {"kind": "message", "message": llm_messages[0]},
+        {"kind": "context", "message": context_message},
+    ]
+
+    assert estimate_tokens(llm_messages, history_entries=history_entries) == 320 + rough_estimate(
+        [context_message]
+    )
+
+
 def test_tool_call_json_is_not_severely_underestimated() -> None:
     message = {
         "role": "assistant",

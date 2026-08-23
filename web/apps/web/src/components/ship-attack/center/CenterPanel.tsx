@@ -1,4 +1,5 @@
 import { type ChatMessage, getSocket, useChatStore, useSessionStore, useSkills } from "@/agent"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { PlanVisualization, extractLatestPlanMessages } from "@/agent/components/plan"
 import { BrainCircuit, Layers, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef } from "react"
@@ -57,7 +58,7 @@ function PlanningView({ sessionId }: { sessionId: string }) {
   )
 
   const onAnswer = useCallback(
-    (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
+    (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
       getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],

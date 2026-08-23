@@ -1801,6 +1801,32 @@ def test_project_creation_rejects_platform_state_directory(
     ).exists()
 
 
+def test_project_creation_rejects_global_builtin_skills_directory(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    engine = get_engine()
+    source = engine.session_manager.local_user_home("u1") / "智能助手工作空间" / "s1"
+    source.mkdir(parents=True)
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="普通对话",
+        user_id="u1",
+        is_persistent=True,
+        workspace_path="/root/智能助手工作空间/s1",
+    )
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=_auth(),
+        json={"session_id": "s1", "path": "/root/.agents/skills/broken"},
+    )
+
+    assert response.status_code == 422
+    assert "内置技能目录" in response.json()["detail"]
+    assert get_agent_board_store().get_by_session("s1") is None
+
+
 def test_daemon_project_rejects_platform_state_directory() -> None:
     runtime = ProjectRuntime(
         runtime_type="daemon",

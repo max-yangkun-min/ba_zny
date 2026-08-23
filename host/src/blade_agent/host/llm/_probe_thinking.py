@@ -290,6 +290,7 @@ class ThinkingProbeMixin:
                     "thinking_request_format": name,
                     "reasoning_field": stream_reasoning_field(call.body),
                     "dialect": dialect_id,
+                    "supports_reasoning": True,
                 },
             )
 
@@ -304,7 +305,9 @@ class ThinkingProbeMixin:
                 "或代理层已经把推理内容裁掉。保守起见不发送任何思考参数。"
             ),
             request={"attempts": attempts},
-            suggests={"thinking_request_format": "none"},
+            suggests={
+                "thinking_request_format": "none",
+            },
         )
 
     def _thinking_body(
@@ -500,7 +503,7 @@ class ThinkingProbeMixin:
     ) -> dict[str, Any]:
         # 思考档位探测只判断思考选项。模型是否能用于聊天由基础流式
         # 回复探针单独决定，不能因为没有验证出档位就禁用整个模型。
-        return {"reasoning_effort_map": level_map}
+        return {"supports_reasoning": True, "reasoning_effort_map": level_map}
 
     async def _probe_thinking_off(
         self,

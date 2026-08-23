@@ -146,27 +146,14 @@ function formatTokens(n: number): string {
   return String(n)
 }
 
-function deriveFallbackSystemTokens(nodes: HistoryNode[]): number {
-  if (nodes.length === 0) return 0
-  const nodeIds = new Set(nodes.map((n) => n.id))
-  const roots = nodes.filter((n) => !n.parent_id || !nodeIds.has(n.parent_id))
-  const readPrompt = (n: HistoryNode) =>
-    typeof n.usage?.prompt_tokens === "number" && n.usage.prompt_tokens > 0
-      ? n.usage.prompt_tokens
-      : 0
-  const rootCandidates = roots.map(readPrompt).filter((n) => n > 0)
-  if (rootCandidates.length > 0) return Math.min(...rootCandidates)
-  const allCandidates = nodes.map(readPrompt).filter((n) => n > 0)
-  return allCandidates.length > 0 ? Math.min(...allCandidates) : 0
+function formatOptionalTokens(n: number | null | undefined): string {
+  return typeof n === "number" ? formatTokens(n) : "—"
 }
 
 function NodeDetailDialog({
   node,
-  systemTokens = 0,
-  toolsTokens = 0,
   onClose,
-}: { node: HistoryNode; systemTokens?: number; toolsTokens?: number; onClose: () => void }) {
-  const isSystemRoot = node.id === "__system_root__"
+}: { node: HistoryNode; onClose: () => void }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -239,51 +226,25 @@ function NodeDetailDialog({
           {node.usage && (
             <div className="mb-4 rounded-lg border border-[hsl(var(--border))] p-3">
               <h4 className="mb-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                上下文用量
+                模型请求用量
               </h4>
-              <div className="grid grid-cols-4 gap-2 text-xs">
-                {isSystemRoot ? (
-                  <>
-                    <div>
-                      <div className="text-[hsl(var(--muted-foreground))]">系统</div>
-                      <div className="font-mono font-medium">
-                        {formatTokens(systemTokens)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[hsl(var(--muted-foreground))]">工具</div>
-                      <div className="font-mono font-medium">
-                        {formatTokens(toolsTokens)}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <div className="text-[hsl(var(--muted-foreground))]">输入</div>
-                      <div className="font-mono font-medium">
-                        {formatTokens(node.usage.prompt_tokens ?? 0)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[hsl(var(--muted-foreground))]">输出</div>
-                      <div className="font-mono font-medium">
-                        {formatTokens(node.usage.completion_tokens ?? 0)}
-                      </div>
-                    </div>
-                  </>
-                )}
+              <div className="grid grid-cols-3 gap-2 text-xs">
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">合计</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">输入</div>
                   <div className="font-mono font-medium">
-                    {formatTokens(node.total_tokens)}
+                    {formatOptionalTokens(node.usage.prompt_tokens)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">变化</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">输出</div>
                   <div className="font-mono font-medium">
-                    {node.token_diff > 0 ? "+" : ""}
-                    {formatTokens(node.token_diff)}
+                    {formatOptionalTokens(node.usage.completion_tokens)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[hsl(var(--muted-foreground))]">合计</div>
+                  <div className="font-mono font-medium">
+                    {formatOptionalTokens(node.usage.total_tokens)}
                   </div>
                 </div>
               </div>
@@ -383,58 +344,18 @@ export function HistoryPage() {
     enabled: !!sessionId,
   })
 
-  // Inject a virtual "system" root node showing initial context size
-  const nodesWithSystemRoot = useMemo(() => {
-    if (!data || data.nodes.length === 0) return data?.nodes ?? []
-    const systemTokens = (() => {
-      if (typeof data.system_prompt_tokens === "number" && data.system_prompt_tokens >= 0) {
-        return data.system_prompt_tokens
-      }
-      return deriveFallbackSystemTokens(data.nodes)
-    })()
-    const toolsTokens = (() => {
-      if (typeof data.tools_tokens === "number" && data.tools_tokens >= 0) {
-        return data.tools_tokens
-      }
-      return 0
-    })()
-    const systemAndToolsTokens = systemTokens + toolsTokens
-    // Find the actual root nodes (no parent or parent not in set)
-    const nodeIds = new Set(data.nodes.map((n) => n.id))
-    const roots = data.nodes.filter((n) => !n.parent_id || !nodeIds.has(n.parent_id))
-    const systemNode: HistoryNode = {
-      id: "__system_root__",
-      parent_id: null,
-      kind: "message",
-      role: "system",
-      timestamp: roots[0]?.timestamp ?? "",
-      preview: "初始上下文（系统+工具）",
-      content: "",
-      tool_calls: null,
-      usage: systemAndToolsTokens > 0 ? { prompt_tokens: systemAndToolsTokens, total_tokens: systemAndToolsTokens } : null,
-      total_tokens: systemAndToolsTokens,
-      token_diff: systemAndToolsTokens,
-      is_deprecated: false,
-      loop_name: "root",
-    }
-    // Re-parent original roots to the system node
-    const patched = data.nodes.map((n) =>
-      roots.includes(n) ? { ...n, parent_id: "__system_root__" } : n,
-    )
-    return [systemNode, ...patched]
-  }, [data])
+  const historyNodes = data?.nodes ?? []
 
   const { layoutNodes, colCount } = useMemo(() => {
     if (!data) return { layoutNodes: [], colCount: 0 }
-    return buildLayout(nodesWithSystemRoot, data.active_branch)
-  }, [data, nodesWithSystemRoot])
+    return buildLayout(historyNodes, data.active_branch)
+  }, [data, historyNodes])
 
-  // Build a map: nodeId → { prompt: next child's prompt_tokens, diff: delta from current node's prompt }
+  // Build a map from each node to the next assistant message's provider prompt usage.
   const nextPromptMap = useMemo(() => {
-    const map = new Map<string, { prompt: number; diff: number }>()
+    const map = new Map<string, number>()
     if (!data) return map
-    const nodes = nodesWithSystemRoot
-    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const nodes = historyNodes
     // childrenMap: parentId → children nodes
     const childrenOf = new Map<string, HistoryNode[]>()
     for (const n of nodes) {
@@ -444,34 +365,20 @@ export function HistoryPage() {
         childrenOf.set(n.parent_id, arr)
       }
     }
-    // Find nearest ancestor with prompt_tokens, falling back to system node's prompt
-    const systemPrompt = byId.get("__system_root__")?.usage?.prompt_tokens ?? 0
-    function findAncestorPrompt(nodeId: string): number {
-      let cur = byId.get(nodeId)?.parent_id
-      while (cur) {
-        if (cur === "__system_root__") return systemPrompt
-        const entry = byId.get(cur)
-        if (!entry) break
-        const pt = entry.usage?.prompt_tokens
-        if (typeof pt === "number" && pt > 0) return pt
-        cur = entry.parent_id
-      }
-      return systemPrompt
-    }
+    // Show only provider prompt usage from the next assistant message.
     for (const n of nodes) {
       const children = childrenOf.get(n.id)
       if (!children) continue
       for (const child of children) {
         const prompt = child.usage?.prompt_tokens
-        if (typeof prompt === "number" && prompt > 0) {
-          const prevPrompt = findAncestorPrompt(child.id)
-          map.set(n.id, { prompt, diff: prompt - prevPrompt })
+        if (child.role === "assistant" && typeof prompt === "number" && prompt > 0) {
+          map.set(n.id, prompt)
           break
         }
       }
     }
     return map
-  }, [data, nodesWithSystemRoot])
+  }, [data, historyNodes])
 
   const filteredLayoutNodes = useMemo(() => {
     if (!filter) return layoutNodes
@@ -658,27 +565,17 @@ export function HistoryPage() {
                   </span>
                   {/* Token badges: completion (this node) + prompt (next node) */}
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
-                    {(ln.node.usage?.completion_tokens ?? 0) > 0 && (
+                    {typeof ln.node.usage?.completion_tokens === "number" &&
+                      ln.node.usage.completion_tokens > 0 && (
                       <span className="text-[hsl(var(--swf-success))]" title="Completion tokens">
-                        +{formatTokens(ln.node.usage!.completion_tokens!)}
+                        +{formatTokens(ln.node.usage.completion_tokens)}
                       </span>
                     )}
-                    {ln.node.id === "__system_root__"
-                      ? (ln.node.usage?.prompt_tokens ?? 0) > 0 && (
-                          <span className="text-[hsl(var(--muted-foreground))]" title="Prompt tokens">
-                            上下文 {formatTokens(ln.node.usage!.prompt_tokens!)}
-                          </span>
-                        )
-                      : nextPromptMap.has(ln.node.id) && (() => {
-                          const info = nextPromptMap.get(ln.node.id)!
+                    {nextPromptMap.has(ln.node.id) && (() => {
+                          const prompt = nextPromptMap.get(ln.node.id)!
                           return (
-                            <span className="text-[hsl(var(--muted-foreground))]" title="下一轮 Prompt tokens">
-                              上下文 {formatTokens(info.prompt)}
-                              {info.diff !== 0 && (
-                                <span className="text-[hsl(var(--swf-success))]">
-                                  ({info.diff > 0 ? "+" : ""}{formatTokens(info.diff)})
-                                </span>
-                              )}
+                            <span className="text-[hsl(var(--muted-foreground))]" title="下一次模型请求输入">
+                              本次模型请求输入 {formatTokens(prompt)}
                             </span>
                           )
                         })()}
@@ -694,16 +591,6 @@ export function HistoryPage() {
       {selectedNode && (
         <NodeDetailDialog
           node={selectedNode}
-          systemTokens={
-            typeof data?.system_prompt_tokens === "number" && data.system_prompt_tokens >= 0
-              ? data.system_prompt_tokens
-              : 0
-          }
-          toolsTokens={
-            typeof data?.tools_tokens === "number" && data.tools_tokens >= 0
-              ? data.tools_tokens
-              : 0
-          }
           onClose={() => setSelectedNode(null)}
         />
       )}

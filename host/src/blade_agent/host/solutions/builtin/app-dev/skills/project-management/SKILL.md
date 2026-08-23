@@ -20,10 +20,21 @@ metadata:
    Session ID、UUID 或其他内部标识。
 2. 禁止原地保存：当前 Workspace 不能作为目标项目路径。
 3. 调用保存命令前确认新项目目录的父目录存在；缺失时只创建父目录，不要预先创建目标目录。
-4. 当前 Workspace 还没有任何成果时，第 4、5 步无事可做，直接往下走。已有成果时：保存前
-   停止从当前 Workspace 运行的成果服务。PocketBase 应用要先确认 `pb_migrations`
-   可以重建数据结构；需要保留的可重复示例数据写入不含凭据的 seed 脚本。平台保存时会排除
-   `.pb` 和 `pb_data`，不得把管理员凭据、运行记录或上传文件复制进项目源码。
+4. 当前 Workspace 还没有任何成果时：用户没有明确要求导入现有代码、连已有 Git 仓库或指定了
+   其他技术栈，就先播种软件工厂默认起步骨架（PocketBase + React + Vite + TypeScript +
+   Tailwind CSS v4 + shadcn/ui，这是统一起步框架，不要凭空另选）再往下走：
+
+   ```bash
+   curl -fsS -H "Authorization: Bearer $BLADE_API_TOKEN" \
+     "${BLADE_API_URL%/}/api/app-dev/templates/software-factory-starter/download" \
+     -o /tmp/starter.zip && unzip -q /tmp/starter.zip -d . && rm -f /tmp/starter.zip
+   ```
+
+   下载失败（网络问题、模板中心没配好等）就照旧退化成空目录起步，不要因此重试或卡住。这种
+   从零起步的情况下第 5 步也无事可做，直接往下走。已有成果时：保存前停止从当前 Workspace
+   运行的成果服务。PocketBase 应用要先确认 `pb_migrations` 可以重建数据结构；需要保留的
+   可重复示例数据写入不含凭据的 seed 脚本。平台保存时会排除 `.pb` 和 `pb_data`，不得把
+   管理员凭据、运行记录或上传文件复制进项目源码。
 5. 当前已有可运行成果时，保存成功后从新 Workspace 重启并复验，失败时从原 Workspace 恢复。
    PocketBase 应用在新 Workspace 重新启动实例、应用迁移和安全 seed，不复用原 Workspace 的管理员凭据。
 6. 使用 `blade project create <新项目目录的绝对路径> --name "<业务名称>"` 保存成果并关联当前

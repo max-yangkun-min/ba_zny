@@ -114,6 +114,17 @@ export {
   normalizeMessageContent,
   transformSlashCommand,
 } from "./schemas/message-utils"
+export {
+  contextProjectionData,
+  getContextDisplayState,
+} from "./schemas/context"
+export type {
+  ContextAction,
+  ContextDisplayState,
+  ContextProjectionData,
+  ContextProjectionFields,
+  ContextSourceInfo,
+} from "./schemas/context"
 export type {
   ParsedTextAttachment,
   ParsedTextContext,

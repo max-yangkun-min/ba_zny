@@ -1,4 +1,5 @@
 import type { ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
+import type { ContextProjectionData } from "@blade-hq/agent-client"
 
 export interface TextContentPart {
   type: "text"
@@ -113,4 +114,6 @@ export interface ChatMessage {
   blocks?: ContentBlock[]
   /** Compaction metadata for compaction turns. */
   compaction?: CompactionInfo
+  /** Sourced Context metadata for its folded card. */
+  context?: ContextProjectionData
 }

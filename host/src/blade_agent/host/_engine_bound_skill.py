@@ -1,8 +1,12 @@
-"""Engine helpers for ship-attack v2 首次触发 skill 自动绑定。
+"""Engine helpers for primary-skill snapshots and ship-attack v2 binding.
 
-从 engine.py 抽出以保持单文件不超过 900 行（CI 强制）。
+从 engine.py 抽出以保持单文件不超过 900 行（CI 强制）。创建期的 primary
+skill 快照与首次触发的绑定逻辑放在同一个 sidecar，避免两条路径维护重复
+的 snapshot 结构。
 
 两个入口：
+- `ensure_primary_skill_ready()`：创建 session 时准备 primary skill snapshot。
+- `build_primary_skill_snapshot()`：把 SkillMeta 序列化为落盘结构。
 - `set_bound_skill()`：原子写入 bound_skill_id + 写 primary-skill.json（幂等 +
   SQLite 仲裁 + 落盘失败回滚）。
 - `maybe_bind_first_skill()`：供 SkillToolProvider.on_first_skill_use 回调
@@ -14,15 +18,72 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import Any
 
 from .sessions import TemplateId
+from .sessions.manager import SessionManager
+from .skills import SkillRegistry
+from .skills.registry import SkillMeta
 
 if TYPE_CHECKING:
     from .engine import Engine
 
 logger = logging.getLogger(__name__)
+
+
+def ensure_primary_skill_ready(
+    *,
+    session_id: str,
+    primary_skill_id: str,
+    user_workspace: Path,
+    session_manager: SessionManager,
+    skill_registry: SkillRegistry,
+) -> None:
+    """Resolve 主 skill 到 session workspace + 把 frontmatter 快照到 .blade/primary-skill.json。
+
+    调用时机：`Engine.create_session()` 内部，在基础 session layout 已建好、
+    但还没进入 template-specific init 之前。失败（skill 不存在）会让外层
+    rollback 清理半创建的 session 目录。
+    """
+    del user_workspace
+    skills_dir = session_manager.sandbox_skill_root(session_id)
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    meta = skill_registry.resolve_skill(primary_skill_id, skills_dir)
+    if meta is None:
+        raise ValueError(f"Primary skill '{primary_skill_id}' not found while syncing")
+    snapshot = build_primary_skill_snapshot(meta)
+    session_manager.write_primary_skill_snapshot(session_id, snapshot)
+
+
+def build_primary_skill_snapshot(meta: SkillMeta) -> dict[str, Any]:
+    """Serialize SkillMeta into the on-disk snapshot structure.
+
+    Structure aligned with design-v2.md §2.3. Keeping it tuple-free so the
+    snapshot round-trips cleanly through JSON.
+    """
+    return {
+        "version": 1,
+        "skill_id": meta.skill_id,
+        "title": meta.display_name or meta.skill_id,
+        "description": meta.description,
+        "stages": [
+            {
+                "id": stage.id,
+                "name": stage.name,
+                "steps": [{"n": step.n, "label": step.label} for step in stage.steps],
+            }
+            for stage in meta.stages
+        ],
+        "parallel_modes": [
+            {"id": mode.id, "name": mode.name, "prompt_hint": mode.prompt_hint}
+            for mode in meta.parallel_modes
+        ],
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def set_bound_skill(engine: Engine, session_id: str, skill_id: str) -> bool:
@@ -68,8 +129,6 @@ def set_bound_skill(engine: Engine, session_id: str, skill_id: str) -> bool:
             skill_id,
             canonical_skill_id,
         )
-    from ._engine_primary_skill import build_primary_skill_snapshot
-
     snapshot = build_primary_skill_snapshot(meta)
     display_name = meta.display_name or canonical_skill_id
     # 先在 SQLite 里以 "WHERE bound_skill_id IS NULL" 原子决出胜者；

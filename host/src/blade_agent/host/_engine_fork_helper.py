@@ -22,13 +22,14 @@ from blade_agent.core.tracing import (
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.chat_messages import inject_user_message
-from .orchestrator.port_context import build_sandbox_port_mappings
+from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,
 )
 from .paths import with_home_alias
+from .prompting.diagnostics import assembly_trace_as_dict
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from .user_profile import UserProfileProvider, resolve_user_profile_prompt
@@ -127,6 +128,24 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
     )
 
 
+def _child_context_texts(assembly: Any) -> list[str]:
+    texts: list[str] = []
+    for item in getattr(assembly, "contexts", ()):
+        value = getattr(getattr(item, "result", None), "value", None)
+        content = getattr(value, "content", None)
+        if isinstance(content, str) and content.strip():
+            texts.append(content.strip())
+        elif isinstance(content, list):
+            text = "\n".join(
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ).strip()
+            if text:
+                texts.append(text)
+    return texts
+
+
 async def spawn_fork_agent(
     *,
     request: Any,
@@ -146,6 +165,8 @@ async def spawn_fork_agent(
     tool_registry_token: str | None = None,
     user_profile_provider: UserProfileProvider | None = None,
     user_profile_subject_resolver: Callable[[str], str | None] | None = None,
+    instruction_runtime_resolver: Callable[[str], Any] | None = None,
+    sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -250,10 +271,15 @@ async def spawn_fork_agent(
                 len(mem_result["general_memories"]),
             )
 
+    access_host = (
+        session_access_host_resolver(session_id)
+        if session_access_host_resolver is not None
+        else None
+    )
     sandbox_ports = build_sandbox_port_mappings(
         session_manager,
         session_id,
-        session_access_host_resolver,
+        lambda _session_id: access_host,
     )
     get_session_skills = getattr(skill_registry, "get_session_skills", None)
     get_skill_root = getattr(session_manager, "sandbox_skill_root", None)
@@ -271,6 +297,26 @@ async def spawn_fork_agent(
         if request.context.path_namespace == "native"
         else str(user_workspace)
     )
+    from blade_agent.host.instructions.prompt_contribution import (
+        build_instruction_inputs,
+    )
+
+    instruction_config, instruction_inline_sources = build_instruction_inputs(
+        session_id=session_id,
+        session_manager=session_manager,
+        workspace=request.context,
+        runtime=(
+            instruction_runtime_resolver(session_id)
+            if instruction_runtime_resolver is not None
+            else None
+        ),
+    )
+    sandbox_agents_md = (
+        await sandbox_agents_md_resolver(session_id)
+        if sandbox_agents_md_resolver is not None
+        else None
+    )
+
     def _build_child_prompt(*, user_profile: str | None = None) -> Any:
         return prompt_builder.build_prompt(
             template=template,
@@ -292,8 +338,14 @@ async def spawn_fork_agent(
             path_namespace=request.context.path_namespace,
             user_workspace=user_workspace,
             sandbox_ports=sandbox_ports,
+            request_origin=build_access_origin(access_host),
             is_child_agent=True,
             user_profile=user_profile,
+            loop_name=loop_name,
+            child_skill_layer=skill_layer,
+            sandbox_agents_md=sandbox_agents_md,
+            instruction_config=instruction_config,
+            instruction_inline_sources=instruction_inline_sources,
         )
 
     def _build_child_prompt_with_current_profile() -> Any:
@@ -309,18 +361,30 @@ async def spawn_fork_agent(
         child_prompt = await asyncio.to_thread(
             _build_child_prompt_with_current_profile
         )
-        return "\n\n".join(
-            part for part in (child_prompt.system_prompt, skill_layer) if part
-        )
+        return child_prompt.system_prompt
 
     prompt = await asyncio.to_thread(_build_child_prompt_with_current_profile)
-    system_prompt = "\n\n".join(
-        part for part in (prompt.system_prompt, skill_layer) if part
+    assemble_context = getattr(prompt, "assemble_context", None)
+    assemble = getattr(prompt_builder, "assemble", None)
+    assembly = (
+        await assemble(assemble_context)
+        if assemble_context is not None and callable(assemble)
+        else getattr(prompt, "assembly", None)
+    )
+    system_prompt = (
+        assembly.system_prompt if assembly is not None else prompt.system_prompt
+    )
+    child_decision_trace = (
+        {"assembly": assembly_trace_as_dict(assembly.trace)}
+        if assembly is not None
+        else {}
     )
 
     user_prompt_parts: list[str] = []
     if parent_history_summary:
         user_prompt_parts.append(parent_history_summary)
+    if assembly is not None:
+        user_prompt_parts.extend(_child_context_texts(assembly))
     user_prompt_parts.append(f"# 你的任务\n\n{request.prompt}")
     # 记忆已不在 system prompt 里，改由 user_message_injections 承载（见
     # PromptBuilder.build_prompt）。子 agent 自己拼 user prompt，必须一并消费，
@@ -417,6 +481,7 @@ async def spawn_fork_agent(
             plan_progress_tracker=request.plan_progress_tracker,
             tracing_provider=tracing_provider,
             system_prompt_resolver=_resolve_child_system_prompt,
+            decision_trace_resolver=lambda: child_decision_trace,
         )
         if result.finish_reason == "paused" and result.pause_tool is not None:
             child_pause_tool = dict(result.pause_tool)
@@ -454,11 +519,7 @@ async def spawn_fork_agent(
                         parent_tool_call_id=str(request.parent_tool_call_id or ""),
                         description=request.description,
                         skill_id=request.skill_id,
-                        system_prompt="\n\n".join(
-                            part
-                            for part in (pause_prompt.system_prompt, skill_layer)
-                            if part
-                        ),
+                        system_prompt=pause_prompt.system_prompt,
                         tool_registry_token=tool_registry_token,
                         llm_config=llm_config,
                         mode=request.context.mode,
@@ -471,9 +532,11 @@ async def spawn_fork_agent(
                             if request.context.trace_context is not None
                             else None
                         ),
-                        initial_user_prompt=request.prompt,
+                        initial_user_prompt=user_prompt,
                         parent_llm_history_snapshot=[
-                            dict(message) for message in parent_llm_history
+                            dict(message)
+                            for message in parent_llm_history
+                            if not message.get("_context")
                         ],
                         pause_tool=child_pause_tool,
                         runtime_tool_names=frozenset(

@@ -284,6 +284,18 @@ class BladeOsClient:
             },
         )
 
+    async def search_icons(self, *, category: str | None = None) -> BladeOsResult:
+        """受控图标目录浏览——部署时挑图标用,取代把整份图标名单硬编码进
+        deploy skill 提示词的做法。按 category 返回该分类下全部图标(带
+        tags),不传 category 就是全量;不做任何语义打分/关键词匹配,选哪个
+        是调用方(部署任务的 LLM)自己的判断。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        params: dict[str, Any] = {}
+        if category:
+            params["category"] = category
+        return await self._request("GET", "/api/v1/internal/icons/search", params=params)
+
     # ------------------------------------------------------------------
     # 应用市场(market)——软件工厂对话式发布(spec 260723 v4)。跟上面
     # services/managed 那组是两回事:那组管的是"服务本身是否上线/可访问",
@@ -323,6 +335,29 @@ class BladeOsClient:
         if username:
             payload["username"] = username
         return await self._request("POST", "/api/v1/market/listings", json=payload)
+
+    async def list_market_reviews(self, listing_id: str) -> BladeOsResult:
+        """拉一个市场条目当前的全部评价——给 AI 评价总结用(应用发了真正的
+        新版本时,PublishService 拿这批文本喂给会话自己的 LLM 总结)。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request(
+            "GET", f"/api/v1/market/listings/{listing_id}/reviews"
+        )
+
+    async def update_review_summary(
+        self, listing_id: str, *, ai_review_summary: str,
+    ) -> BladeOsResult:
+        """回写 AI 评价总结——不是 blade-os 自己拿用户 PAT 调 LLM 网关(那套
+        机制从未真正生效过),是 PublishService 用发布会话自己的 LLM 生成后
+        推回来的。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request(
+            "PATCH",
+            f"/api/v1/market/listings/{listing_id}/ai-review-summary",
+            json={"ai_review_summary": ai_review_summary},
+        )
 
     async def unpublish_from_market(
         self, listing_id: str, *, username: str | None = None, reason: str | None = None,

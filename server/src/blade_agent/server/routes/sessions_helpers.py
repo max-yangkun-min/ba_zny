@@ -633,41 +633,6 @@ def _safe_copy_tree(source: Path, target: Path) -> None:
         raise HTTPException(500, "Failed to copy file") from exc
 
 
-def _fallback_system_prompt_tokens(nodes: list[dict[str, Any]]) -> int:
-    if not nodes:
-        return 0
-    node_ids = {str(node.get("id")) for node in nodes if node.get("id")}
-    roots = [node for node in nodes if not node.get("parent_id") or str(node.get("parent_id")) not in node_ids]
-
-    def _prompt_tokens(node: dict[str, Any]) -> int:
-        usage = node.get("usage")
-        if not isinstance(usage, dict):
-            return 0
-        value = usage.get("prompt_tokens")
-        return value if isinstance(value, int) and value > 0 else 0
-
-    root_prompts = [_prompt_tokens(node) for node in roots]
-    root_candidates = [value for value in root_prompts if value > 0]
-    if root_candidates:
-        return min(root_candidates)
-
-    all_prompts = [_prompt_tokens(node) for node in nodes]
-    all_candidates = [value for value in all_prompts if value > 0]
-    return min(all_candidates) if all_candidates else 0
-
-
-def _fallback_history_token_breakdown(nodes: list[dict[str, Any]]) -> dict[str, int]:
-    """Fallback for split token fields in history response.
-
-    When accurate decomposition is unavailable, keep consistency by assigning
-    the whole baseline to `system_prompt_tokens` and `tools_tokens` to 0.
-    """
-    return {
-        "system_prompt_tokens": _fallback_system_prompt_tokens(nodes),
-        "tools_tokens": 0,
-    }
-
-
 def _reject_symlink_path(path: Path) -> None:
     if path.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")

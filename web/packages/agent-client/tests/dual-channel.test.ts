@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
+import { contextProjectionData, getContextDisplayState } from "../src/schemas/context"
 import {
   addUserMessage,
   applyTurnPatch,
   createInitialSessionState,
+  reconcileOptimisticUserTurns,
   upsertTurn,
   withTurns,
 } from "../src/session/state"
@@ -56,6 +58,117 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("Context 实时事件与 REST 历史生成深度相同的 projection", async () => {
+    const entry = {
+      id: "context-1",
+      kind: "context",
+      loop_name: "root",
+      source: {
+        kind: "agent-instructions",
+        form: "instructions",
+        key: "baseline",
+        version: 1,
+      },
+      data: {
+        contribution_name: "agent-instructions",
+        order: 100,
+        action: "published",
+        revision: "sha256:context-1",
+        display: {
+          title: "项目说明",
+          summary: "已读取项目说明",
+          sources: [{ scope: "workspace", adopted: true }],
+        },
+      },
+    }
+    const streamed = new ClientProjectionBuilder().processBatch([
+      { type: "context:entry", payload: { loop_name: "root", entry } },
+    ])
+    const update = streamed.find((item) => item.kind === "upsert")
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([entry])
+
+    if (!update || update.kind !== "upsert") throw new Error("missing Context turn")
+    expect(update.turn).toEqual(historical[0])
+    expect(update.turn).toMatchObject({
+      kind: "context",
+      role: "system",
+      blocks: [],
+      context_kind: "agent-instructions",
+      context_action: "published",
+      display_title: "项目说明",
+    })
+  })
+
+  it.each([
+    ["agent-instructions", "instructions", "published", "项目说明"],
+    ["skill-catalog", "catalog", "retained", "可用能力"],
+    ["runtime-context", "snapshot", "removed", "当前工作环境"],
+  ])(
+    "Context parity 矩阵：%s/%s 不因刷新或重复 raw event 产生重复卡片",
+    async (kind, form, action, title) => {
+      const entry = {
+        id: `context-${kind}`,
+        kind: "context",
+        loop_name: "root",
+        source: { kind, form, key: "matrix", version: 1 },
+        data: {
+          contribution_name: kind,
+          order: kind === "agent-instructions" ? 100 : kind === "skill-catalog" ? 200 : 300,
+          action,
+          revision: `sha256:${kind}`,
+          display: { title, summary: "业务可见摘要", sources: [{ scope: "workspace" }] },
+        },
+      }
+      const raw = { type: "context:entry", payload: { loop_name: "root", entry } }
+      const live = new ClientProjectionBuilder()
+        .processBatch([raw])
+        .filter((update) => update.kind === "upsert")
+      const duplicate = new ClientProjectionBuilder()
+        .processBatch([raw, raw])
+        .filter((update) => update.kind === "upsert")
+      const { projectHistory } = await import("../src/shared/projection/history")
+      const historical = projectHistory([entry])
+
+      expect(live).toHaveLength(1)
+      expect(live[0]?.kind === "upsert" ? live[0].turn : null).toEqual(historical[0])
+      expect(live[0]?.kind === "upsert" ? live[0].turn.context_action : null).toBe(action)
+      expect(duplicate).toHaveLength(1)
+      if (live[0]?.kind === "upsert") {
+        const displayData = contextProjectionData(live[0].turn)
+        if (!displayData) throw new Error("missing Context display data")
+        const display = getContextDisplayState(displayData)
+        expect(JSON.stringify(display)).not.toMatch(/source\.kind|revision|workspace_path/)
+      }
+    },
+  )
+
+  it("Context 不会认领真实用户消息的 optimistic render id", () => {
+    const optimistic = makeTurn({
+      turn_id: "local-user-request-1",
+      kind: "message",
+      role: "user",
+    })
+    const context = makeTurn({
+      turn_id: "context-1",
+      kind: "context",
+      role: "user",
+    })
+    const confirmed = makeTurn({
+      turn_id: "user-1",
+      kind: "message",
+      role: "user",
+    })
+
+    const [reconciledContext, reconciledUser] = reconcileOptimisticUserTurns(
+      [optimistic],
+      [context, confirmed],
+    )
+
+    expect(reconciledContext?.client_render_id).toBeUndefined()
+    expect(reconciledUser?.client_render_id).toBe("local-user-request-1")
+  })
+
   it("没有 token 增量时从完整响应构建文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "lite-turn" } },

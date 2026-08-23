@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
@@ -326,6 +327,17 @@ def _build_runtime_models_config(
     profiles_by_route = {
         (profile.config_id or profile.model): profile for profile in profiles
     }
+    # Provider 显示名只用来区分「不同服务提供的同名模型」（见模型配置里该字段的说明），
+    # 所以只有重名时才往标签里拼。无脑拼上去的话，管理员没填显示名时会退化成模型服务
+    # 地址的 hostname（_provider_name），下拉里就变成 `blade-pro · 127.0.0.1` 这种
+    # 把部署细节写在用户脸上、又毫无区分作用的标签。
+    ambiguous_wire_models = {
+        wire_model
+        for wire_model, count in Counter(
+            item.wire_model for item in catalog.models if item.chat_available
+        ).items()
+        if count > 1
+    }
     options: list[ModelOption] = []
     for item in catalog.models:
         if not item.chat_available:
@@ -358,20 +370,14 @@ def _build_runtime_models_config(
                     or manual_reasoning_levels
                 )
             )
-            if thinking_available:
-                if profile.reasoning_effort_map:
-                    # 模型级显式映射是管理员确认后的唯一真相，优先级高于
-                    # supports_reasoning_effort。管理员手动填入档位后必须立即
-                    # 对用户可见；值为 null 的档位必须立即消失。
-                    reasoning_levels = [
-                        level
-                        for level in REASONING_LEVELS
-                        if profile.reasoning_effort_map.get(level) is not None
-                    ]
-                elif profile.supports_reasoning_effort is not False:
-                    reasoning_levels = list(
-                        resolution.compat.supported_reasoning_levels()
-                    )
+            if thinking_available and profile.reasoning_effort_map:
+                # 只有探测或 Provider 目录明确给出的映射才进入用户能力列表。
+                # 不再用方言的完整能力表把 xhigh 映射到 high 后冒充独立档位。
+                reasoning_levels = [
+                    level
+                    for level in REASONING_LEVELS
+                    if profile.reasoning_effort_map.get(level) is not None
+                ]
             # 管理员没设默认档位时保持为空：开启思考但不发送档位，
             # 由服务端按自身默认深度处理，而不是替用户选一个最低档。
             if profile.reasoning_level in reasoning_levels:
@@ -382,7 +388,11 @@ def _build_runtime_models_config(
         options.append(
             ModelOption(
                 id=item.id,
-                label=f"{item.wire_model} · {item.provider_name}",
+                label=(
+                    f"{item.wire_model} · {item.provider_name}"
+                    if item.wire_model in ambiguous_wire_models and item.provider_name
+                    else item.wire_model
+                ),
                 inputModalities=list(item.input_modalities),
                 supportsImage=item.supports_vision,
                 thinkingAvailable=thinking_available,

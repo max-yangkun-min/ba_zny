@@ -17,6 +17,7 @@ import {
   Loader2,
   Monitor,
   MonitorX,
+  RotateCcw,
   Settings,
   UserRound,
   Variable,
@@ -73,6 +74,8 @@ export function SettingsDialog({
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [resettingComputer, setResettingComputer] = useState(false)
+  const [restartSandboxConfirmOpen, setRestartSandboxConfirmOpen] = useState(false)
+  const [restartingSandbox, setRestartingSandbox] = useState(false)
   const [upgradeConfirmOpen, setUpgradeConfirmOpen] = useState(false)
   const [upgradeTargetVersion, setUpgradeTargetVersion] = useState<string | null>(null)
   const queryClient = useQueryClient()
@@ -124,6 +127,21 @@ export function SettingsDialog({
       toast.error(await getResetComputerErrorMessage(error))
     } finally {
       setResettingComputer(false)
+    }
+  }
+
+  const handleRestartSandbox = async () => {
+    if (restartingSandbox) return
+    setRestartingSandbox(true)
+    try {
+      await userPreferencesApi.restartSandbox()
+      await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
+      toast.success("沙盒已重启，用户文件已保留；如升级镜像请重新登录浏览器")
+      setRestartSandboxConfirmOpen(false)
+    } catch (error) {
+      toast.error(await getComputerActionErrorMessage(error, "重启沙盒失败"))
+    } finally {
+      setRestartingSandbox(false)
     }
   }
 
@@ -226,10 +244,12 @@ export function SettingsDialog({
                 isSavingConfig={isSavingConfig}
                 configLoading={configLoading}
                 resettingComputer={resettingComputer}
+                restartingSandbox={restartingSandbox}
                 upgradingComputer={upgradeMutation.isPending}
                 onSave={() => void handleSaveConfig()}
                 onCancel={() => onOpenChange(false)}
                 onRequestResetComputer={() => setResetConfirmOpen(true)}
+                onRequestRestartSandbox={() => setRestartSandboxConfirmOpen(true)}
                 onRequestUpgradeComputer={(targetVersion) => {
                   setUpgradeTargetVersion(targetVersion)
                   setUpgradeConfirmOpen(true)
@@ -271,6 +291,15 @@ export function SettingsDialog({
             if (!resettingComputer) setResetConfirmOpen(false)
           }}
           onConfirm={() => void handleResetComputer()}
+        />
+      ) : null}
+      {restartSandboxConfirmOpen ? (
+        <RestartSandboxConfirmDialog
+          restarting={restartingSandbox}
+          onCancel={() => {
+            if (!restartingSandbox) setRestartSandboxConfirmOpen(false)
+          }}
+          onConfirm={() => void handleRestartSandbox()}
         />
       ) : null}
       {upgradeConfirmOpen ? (
@@ -430,6 +459,51 @@ function UpgradeComputerConfirmDialog({
   )
 }
 
+function RestartSandboxConfirmDialog({
+  restarting,
+  onCancel,
+  onConfirm,
+}: {
+  restarting: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
+      onClick={onCancel}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
+          <RotateCcw size={16} className="text-[hsl(var(--primary))]" />
+          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">重启沙盒</h3>
+        </div>
+        <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
+          <p>重启会中断正在运行的进程；如果有更新的沙盒镜像，会自动使用新版本。</p>
+          <p>用户文件和产品登录状态会保留；重启当前镜像时已安装工具也会保留。</p>
+          <p>如果切换到更新的镜像，写在旧容器层里的系统级软件需要重新安装。</p>
+          <p>浏览器登录态默认不持久化；切换到更新镜像后需要重新登录。</p>
+          <p>确定重启沙盒吗？</p>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button type="button" onClick={onCancel} disabled={restarting} className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50">取消</button>
+          <button type="button" onClick={onConfirm} disabled={restarting} className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50">
+            {restarting ? <Loader2 size={13} className="animate-spin" /> : null}
+            确认重启
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function TabButton({
   icon,
   label,
@@ -470,10 +544,12 @@ interface GeneralPanelProps {
   isSavingConfig: boolean
   configLoading: boolean
   resettingComputer: boolean
+  restartingSandbox: boolean
   upgradingComputer: boolean
   onSave: () => void
   onCancel: () => void
   onRequestResetComputer: () => void
+  onRequestRestartSandbox: () => void
   onRequestUpgradeComputer: (targetVersion: string | null) => void
   onEnterPressed: () => void
   onEscPressed: () => void
@@ -494,10 +570,12 @@ function GeneralPanel(props: GeneralPanelProps) {
     isSavingConfig,
     configLoading,
     resettingComputer,
+    restartingSandbox,
     upgradingComputer,
     onSave,
     onCancel,
     onRequestResetComputer,
+    onRequestRestartSandbox,
     onRequestUpgradeComputer,
     onEnterPressed,
     onEscPressed,
@@ -629,6 +707,23 @@ function GeneralPanel(props: GeneralPanelProps) {
             className="shrink-0 rounded-md border border-[hsl(var(--destructive))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
           >
             重置
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-sm text-[hsl(var(--foreground))]">重启沙盒</div>
+            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              中断正在运行的进程；保留个人文件和登录状态，当前镜像重启会保留已装工具，有新镜像时自动升级。
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestRestartSandbox}
+            disabled={configLoading || isSavingConfig || restartingSandbox}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {restartingSandbox ? <Loader2 size={13} className="animate-spin" /> : null}
+            重启
           </button>
         </div>
         <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
@@ -801,14 +896,19 @@ function AdvancedPanel({
         <div className="grid gap-2 sm:grid-cols-2">
           {([
             {
-              value: "lite" as const,
-              title: "轻量模式",
-              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
+              value: "developer" as const,
+              title: "开发者",
+              description: "按轮次查看实际进入模型的提示词块、上下文、工具调用和结果。",
             },
             {
-              value: "full" as const,
-              title: "完整模式",
-              description: "显示工具步骤、思考过程、计划和完整对话细节。",
+              value: "normal" as const,
+              title: "常规",
+              description: "显示完整的聊天工作台，包括工具步骤、思考过程、计划和对话细节。",
+            },
+            {
+              value: "lite" as const,
+              title: "精简",
+              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
             },
           ]).map((option) => (
             <button
@@ -832,7 +932,7 @@ function AdvancedPanel({
           ))}
         </div>
         <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
-          也可通过 URL 的 ?render_mode=lite 或 ?render_mode=full 切换；选择会保存在当前浏览器。
+          选择会保存在当前浏览器；也可通过 URL 的 ?render_mode=developer、normal 或 lite 临时切换。
         </p>
       </div>
 

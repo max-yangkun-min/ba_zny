@@ -428,6 +428,69 @@ describe("历史状态恢复", () => {
     expect(state.status).toBe("waiting_for_input")
   })
 
+  it("从 ask_user_answer 历史还原选项、自定义输入和补充说明", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "q1",
+        blocks: [
+          {
+            type: "ask_user_answer",
+            tool_call_id: "ask-1",
+            content: {
+              selections: { 0: [1] },
+              custom: { 1: "别的方案" },
+              note: "  再压一点  ",
+            },
+          },
+        ],
+      }),
+    ])
+
+    expect(state.askAnswers["ask-1"]).toEqual({
+      selections: { 0: [1] },
+      custom: { 1: "别的方案" },
+      note: "再压一点",
+    })
+  })
+
+  it("空补充说明不写入 askAnswers.note", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "q1",
+        blocks: [
+          {
+            type: "ask_user_answer",
+            tool_call_id: "ask-1",
+            content: { selections: {}, custom: {}, note: "   " },
+          },
+        ],
+      }),
+    ])
+
+    expect(state.askAnswers["ask-1"]).toEqual({ selections: {}, custom: {} })
+  })
+
+  it("历史尚未带回答案时保留本地乐观作答", () => {
+    const localAnswer = {
+      selections: { 0: [0] },
+      custom: {},
+      note: "再压一点",
+    }
+    const state = withTurns(
+      {
+        ...createInitialSessionState("s1"),
+        askAnswers: { "ask-1": localAnswer },
+      },
+      [
+        makeTurn({
+          tool_calls: [makeToolCall({ id: "ask-1", status: "awaiting_answer" })],
+        }),
+      ],
+    )
+
+    expect(state.askAnswers["ask-1"]).toEqual(localAnswer)
+  })
+
   it("失败的子智能体历史消息恢复为 error", () => {
     const state = stateWith([
       makeTurn({

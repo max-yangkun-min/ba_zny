@@ -40,6 +40,7 @@ from ._engine_helpers import (
     EngineHelperMixin,
     extract_message_text,
     generate_conversation_followup,
+    generate_review_summary_text,
     generate_session_title_from_message,
     prepare_builtin_skill_mount,
     prepare_sandbox_skill_mount,
@@ -392,6 +393,7 @@ class Engine(
             session_skill_display_root_resolver=self._session_skill_display_root,
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
+            instruction_runtime_resolver=self._instruction_runtime_for_session,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -412,6 +414,17 @@ class Engine(
             if self._pending_user_message_drainer
             else lambda: []
         )
+
+    def _instruction_runtime_for_session(self, session_id: str) -> Any | None:
+        runtime_for_session = getattr(
+            self._execution_runtime, "runtime_for_session", None
+        )
+        runtime = (
+            runtime_for_session(session_id)
+            if callable(runtime_for_session)
+            else self._execution_runtime
+        )
+        return runtime if callable(getattr(runtime, "run_command", None)) else None
 
     @property
     def tool_registry(self) -> ToolRegistry:
@@ -1106,6 +1119,27 @@ class Engine(
             }
         )
         return title
+
+    async def generate_market_review_summary(
+        self, session_id: str, reviews: list[str],
+    ) -> str | None:
+        """给 ``PublishService`` 用:应用发了真正的新版本时,用这个会话自己的
+        LLM 把当前评价列表总结成一段话,回写 blade-os 的 ``ai_review_summary``。
+        跟 ``generate_early_session_title`` 同一个模式(``_get_session_llm``
+        拿绑定当前会话用户 PAT 的 client),但不需要那边"会话必须还存在 /
+        intent 判重"那套早期标题专用的状态机——这是一次性的后台总结任务,
+        不影响会话本身,失败静默返回 None(锦上添花,不阻断部署)。
+        """
+        if self.get_session(session_id) is None:
+            return None
+        llm_config = LLMRequestConfig(
+            model=self._session_manager.get_session_config(session_id).model
+        )
+        return await generate_review_summary_text(
+            self._get_session_llm(session_id, llm_config.model),
+            reviews,
+            llm_config=llm_config,
+        )
 
     async def finalize_pending_session_title(
         self,

@@ -2,69 +2,69 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..llm import ContextLengthExceeded
 from .chat_compaction import run_forced_retry_compaction
 from .chat_hooks import latest_branch_tip
-from .chat_messages import replace_current_user_content
 
-logger = logging.getLogger(__name__)
+class CompactionRetryLLMClient:
+    """Retry only the provider call inside the current core turn.
 
+    The core protocol remains unchanged: this is a forwarding host wrapper
+    with the same ``complete``/``prepare_history``/``default_model`` surface.
+    """
 
-async def run_agent_with_compaction_retry(
-    *,
-    call_agent_loop: Callable[[list[dict[str, Any]]], Awaitable[Any]],
-    llm_history: list[dict[str, Any]],
-    runtime_user_message: dict[str, Any] | None,
-    history_store: Any,
-    current_branch_tip_ref: list[str | None],
-    compactor: Any | None,
-    session_id: str,
-    event_handler: Any,
-    context_builder: Any,
-) -> Any:
-    """Retry one agent run after forced compaction on context overflow."""
+    def __init__(
+        self,
+        inner: Any,
+        *,
+        compactor: Any,
+        session_id: str,
+        history_store: Any,
+        branch_tip_ref: list[str | None],
+        event_handler: Any,
+        rehydrate: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]],
+    ) -> None:
+        self._inner = inner
+        self._compactor = compactor
+        self._session_id = session_id
+        self._history_store = history_store
+        self._branch_tip_ref = branch_tip_ref
+        self._event_handler = event_handler
+        self._rehydrate = rehydrate
+        self._repaired_messages: list[dict[str, Any]] | None = None
 
-    try:
-        return await call_agent_loop(
-            [*llm_history, runtime_user_message]
-            if runtime_user_message is not None
-            else list(llm_history)
-        )
-    except ContextLengthExceeded as exc:
+    @property
+    def default_model(self) -> str:
+        return self._inner.default_model
+
+    def prepare_history(self, messages: list[dict[str, Any]], *, config: Any = None) -> list[dict[str, Any]]:
+        return self._inner.prepare_history(messages, config=config)
+
+    async def complete(self, messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
         try:
-            retry_branch_tip_input = latest_branch_tip(
-                history_store,
-                current_branch_tip_ref[0],
-            )
+            return await self._inner.complete(messages, **kwargs)
+        except ContextLengthExceeded as exc:
+            branch_tip = latest_branch_tip(self._history_store, self._branch_tip_ref[0])
             retry_branch_tip = await run_forced_retry_compaction(
-                compactor=compactor,
-                session_id=session_id,
-                branch_tip=retry_branch_tip_input,
-                event_handler=event_handler,
+                compactor=self._compactor,
+                session_id=self._session_id,
+                branch_tip=branch_tip,
+                event_handler=self._event_handler,
             )
-        except Exception:
-            logger.exception(
-                "forced retry compaction failed for session %s",
-                session_id,
-            )
-            raise
-        if retry_branch_tip is None:
-            raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
-        current_branch_tip_ref[0] = retry_branch_tip
-        try:
-            retry_history = context_builder.build_llm_context(
-                branch_tip=retry_branch_tip
-            )
-            retry_history = replace_current_user_content(
-                retry_history,
-                runtime_user_message=runtime_user_message,
-            )
-            return await call_agent_loop(retry_history)
-        except ContextLengthExceeded as retry_exc:
-            raise RuntimeError(
-                "上下文整理后仍超出模型限制，请开启新会话"
-            ) from retry_exc
+            if retry_branch_tip is None:
+                raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
+            self._branch_tip_ref[0] = retry_branch_tip
+            retry_messages = await self._rehydrate(messages)
+            self._repaired_messages = retry_messages
+            try:
+                return await self._inner.complete(retry_messages, **kwargs)
+            except ContextLengthExceeded as retry_exc:
+                raise RuntimeError("上下文整理后仍超出模型限制，请开启新会话") from retry_exc
+
+    def take_repaired_messages(self) -> list[dict[str, Any]] | None:
+        repaired = self._repaired_messages
+        self._repaired_messages = None
+        return repaired

@@ -96,15 +96,6 @@ class _FakeLLM:
             raise self.error
         return self.response
 
-    def prepare_history(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        config: LLMRequestConfig | None = None,
-    ) -> list[dict[str, Any]]:
-        del config
-        return list(messages)
-
     @property
     def default_model(self) -> str:
         return "fake-model"
@@ -170,6 +161,18 @@ async def test_tracing_llm_client_injects_headers_and_callbacks() -> None:
     assert provider.requests[0]["model"] == "override-model"
     assert provider.responses[0]["response"] == {"role": "assistant", "content": "ok"}
     assert provider.responses[0]["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_tracing_wrapper_preserves_single_prepare_boundary() -> None:
+    provider = _RecordingTracingProvider()
+    inner = _FakeLLM()
+    client = TracingLLMClient(inner, provider)
+
+    await client.complete([{"role": "user", "content": "hello"}])
+
+    assert inner.complete_calls[0]["messages"] == [{"role": "user", "content": "hello"}]
+    assert provider.requests[0]["messages"] == inner.complete_calls[0]["messages"]
 
 
 @pytest.mark.asyncio

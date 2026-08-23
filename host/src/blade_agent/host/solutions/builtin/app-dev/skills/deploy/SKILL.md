@@ -45,6 +45,13 @@ description: >-
 
 ## 标准流程
 
+`deploy/` 下已经有 `Dockerfile`/`docker-compose.yaml`/`meta.yaml` 时（从软件工厂起步骨架
+起步的项目会自带，见 `pocketbase` skill「发布」一节），先看这是不是当前应用真正在用的部署
+形态——是的话直接替换里面的占位符（沙盒镜像标签、端口、访问地址），不用整套重新生成；
+应用的架构已经偏离骨架默认形态（比如加了骨架没有的独立后端服务）才需要在已有基础上调整
+或改写。目录里没有这几个文件（从零起步，或用户明确要求了其他技术栈）才从下面第 1 步开始
+从头生成。
+
 ### 1. 生成专属 Dockerfile
 
 大多数应用是单个服务，一个 Dockerfile 就够；只有真的需要多个组件独立运行时（比如前端
@@ -207,47 +214,23 @@ health_check:
 `target` 必须是完整 URL(直接传给探活逻辑发请求),通常跟 `service_url` 一致;只写一个
 路径(比如 `/`或 `/healthz`)会探活失败,报错里能看到具体原因。
 
-### 5. 挑一个图标
+### 5. 触发部署
 
-应用上线时要从 Blade OS 受控的图标库里挑一个语义贴切的图标，展示在用户桌面和
-应用市场——这是标准步骤，不是可有可无的装饰，**即使前面几步遇到报错、重试折腾了
-几轮，也不要因为想尽快跑通部署就把这一步漏掉**。只有图标名/背景色确实被服务端
-拒绝（422，多半是这份列表过期了）这种选不出来的情况，才跳过继续部署——这时
-Blade OS 会按应用名自动生成一个兜底图标（不报错，只是不一定精确贴题），是兜底
-手段，不是默认路径。
-
-事后想换一个更贴切的图标，**不需要重新走 `deploy.sh up`**（那样等于为了换个图标
-白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
-矛盾）——用 `deploy.sh change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
-单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
-
-从下面的图标库里，根据应用的实际用途选一个语义上最贴切的 `<图标名>`，再配一个
-`<背景色>`（纯装饰，不影响识别，随便挑一个看着协调的即可）：
-
-**背景色**：`ocean`、`sunset`、`violet`、`forest`、`rose`、`amber`、`slate`、
-`teal`、`indigo`、`crimson`
-
-**图标库**（按类目分组，选其中一个 `<图标名>`）：
-
-- 办公效率：calendar, clipboard-check, file-text, mail, users, plane, clock, calendar-event, checklist, notebook, printer, phone, video, presentation, bell, bookmark, archive, inbox, send, certificate, alarm, calendar-month, calendar-time, id-badge, signature, paperclip, mailbox, note, notes, timeline, speakerphone, coffee, desk, contract, address-book, clipboard-list, clipboard-text, headset, device-desktop, qrcode, file-check, layout-kanban, layout-list, adjustments, volume, folder-open, clipboard-data
-- 业务系统：briefcase, building, shopping-cart, wallet, package, receipt, credit-card, coin, cash, file-invoice, truck, building-store, building-bank, users-group, scale, target, report-money, shopping-bag, basket, building-warehouse, building-factory, building-skyscraper, buildings, cash-banknote, cash-register, discount, currency-dollar, percentage, award, trophy, gift, businessplan, moneybag, coins, tax, building-community, building-estate, premium-rights, gift-card, stairs, license, umbrella
-- 数据看板：chart-bar, chart-pie, database, table, trending-up, chart-line, chart-dots, chart-area, chart-histogram, report, list-numbers, filter, gauge, chart-candle, sum, chart-donut, activity, analyze, chart-arcs, chart-bubble, chart-scatter, chart-radar, chart-funnel, chart-treemap, chart-sankey, chart-infographic, report-analytics, presentation-analytics, chart-column, trending-down, chart-cohort, chart-circles, database-export, database-import, affiliate, table-export
-- 智能体应用：robot, sparkles, message-circle, network, brain, bulb, wand, ghost, message-chatbot, atom, cpu, eye, microphone, messages, rocket, bolt, fingerprint, face-id, language, scan, scan-eye, augmented-reality, vocabulary, robot-face, message-dots, aperture, hexagon-3d, chess, chess-knight, wave-sine, flask, test-pipe, microscope, planet, math-function, calculator, function, abacus, variable, vector-triangle, math-symbols
-- 开发工具：code, terminal, git-branch, server, cloud, settings, bug, git-commit, git-merge, git-pull-request, api, webhook, key, lock, binary, tool, terminal-2, sql, json, html, brackets, regex, command, container, cloud-computing, source-code, versions, server-bolt, server-cog, world-www, topology-star, device-laptop, template, sitemap, git-fork, file-diff, router, stack, file-code, database-cog, git-compare
-- 军事/国防：ship, submarine, tank, radar, radar-2, drone, anchor, binoculars, crosshair, satellite, helicopter, parachute, military-award, military-rank, target-arrow, antenna, bomb, shield-checkered, flag-2, building-fortress, building-castle, fence, barrier-block, map-shield, antenna-bars-5, shield-lock, helicopter-landing, route-scan, focus-2, device-cctv, alert-triangle, world-pin
-- 其他：apps, grid-dots, folder, search, shield, puzzle, home, flag, map, compass, camera, palette, music, book, world, layout-grid, cube, share, link, wifi, bluetooth, battery, plug, barcode, radio, rss, location, gps, route, device-mobile, device-tablet, photo, movie, brush, device-tv, browser, typography, recycle, leaf, droplet, sun, moon, temperature
-
-这份目录跟 Blade OS 那边保持同步维护——如果发现某次调用因为图标名/背景色不合法
-被拒绝（`deploy.sh up` 报 422），大概率是这份列表过期了，跳过这一步（不传
-`--icon-name`/`--icon-background`）继续部署即可，不影响上线本身。
-
-### 6. 触发部署
+图标一般这时候已经在 `start-app` 阶段选过了（见下面「图标」一节），有就直接传
+`--icon-name`/`--icon-background`；没有就先跳到「图标」一节选完再回来。
 
 ```bash
 bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
-  --icon-name "<图标名>" --icon-background "<背景色>"
+  --url-name "<英文短名>" \
+  --icon-name "<图标名>" --icon-background "<背景色>" --wait
 ```
 
+- `--wait`：容器创建是异步的，`up` 受理成功不代表已经跑起来。加这个参数让脚本
+  自己轮询到 `status` 变成 `running` 再返回，不用你自己再手动调好几次 `status`
+  去确认；默认最多等 180 秒，超时也不代表失败，脚本会把最后查到的状态原样
+  打出来，正常继续按下一节回执用户就行。`status` 变成 `error` 是明确的终态
+  （不是还在异步收尾），脚本会立刻停止轮询、不等满 180 秒退出码也会是非零，
+  这种情况才是真的失败，按 `deploy.sh logs` 定位报错。
 - 应用身份跟着当前软件工厂项目走，没有 `--app-name` 这个参数（不是可选，是压根
   不存在）：同一个项目重新执行 `up` 永远是「重新部署」（保留访问地址和数据）——
   一个项目只对应一个应用，想部署新的独立应用要开新的项目/会话，不是在同一个
@@ -256,16 +239,24 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
   用户明确要求"这次上线用一个不一样的展示名字"时才传 `--title "<展示名>"`；用户要求
   的是"重命名这个项目"本身，走 project-management 的重命名能力，不要传 `--title`——
   重命名之后下次执行 `up` 会自动带出新的项目名，不需要在这里手动同步。
+- 对外访问域名里的英文短名建议传 `--url-name "<英文短名>"`。它只影响
+  `<英文短名>-<short_id>.<域名>` 这一段，不影响中文展示名。优先使用用户明确给出的
+  英文产品名、英文简称或项目中已经存在的英文 slug；没有可靠英文名时不要硬编，服务端
+  会直接使用 `<short_id>.<域名>`。
 - 默认在当前工作目录（`deploy/` 所在的项目根）下操作；如果 `deploy/` 不在当前目录，加
   `--app-dir <绝对路径>` 指定。
 - 这个脚本内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
   `$BLADE_API_URL`/`$BLADE_API_TOKEN`，跟 `blade` 命令行同一套凭证），不会、也不能直接
   连 Blade OS——转发和鉴权都在 server 端完成，脚本和沙盒都碰不到 Blade OS 的密钥。
 
-### 7. 回执用户
+### 6. 回执用户
 
 命令成功会返回 JSON，包含 `service_url`（可能暂时为空，Blade OS 还在异步构建/启动）、
-`verify_url`、`status` 和 `archive_path`。把 `service_url` 告诉用户；`archive_path`（形如
+`external_url`、`verify_url`、`status` 和 `archive_path`。**回执给用户的访问地址：响应里
+有 `external_url`（非空）就报它，否则报 `service_url`**——部署环境配了对外域名时后端会给出
+`external_url`（形如 `http://<短码>.app.localhost` 或 `http://<英文短名>-<短码>.app.localhost`，这是给用户浏览器用的域名地址），
+没配域名时 `external_url` 为空、继续用 `service_url`（形如 `http://127.0.0.1:<端口>/`）。
+`archive_path`（形如
 `deploy/<slug>.zip`）是这次上传给 Blade OS 的归档在项目里的一份副本，出现在"项目文件"
 面板里，用户可以自己下载去手动部署——项目本身被删除时这份文件会一起消失，不需要单独清理，
 不必特意提醒用户去删。如果响应是错误（比如端口冲突、compose 字段不支持），把报错信息转述给
@@ -273,8 +264,69 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 
 **`status` 字段是判断部署是否成功的唯一权威依据，`running` 就是成功，不要再自己找别的
 方式二次确认**——`deploy.sh up`/`deploy.sh status` 返回 `running`，说明 Blade OS 自己的
-探活已经通过了，直接把 `service_url` 回执给用户就完事，不需要、也不应该再自己
+探活已经通过了，直接把响应里的用户访问地址回执给用户就完事：有 `external_url`（非空）就报
+`external_url`，否则报 `service_url`。不需要、也不应该再自己
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
+
+## 图标
+
+**这一步应该在 `start-app` 阶段项目骨架成型时就做完**（见 `start-app` skill），不要拖到
+上面「触发部署」才第一次选。应用上线时要从 Blade OS 受控的图标库里挑一个语义贴切的图标，
+展示在用户桌面和应用市场——这是标准步骤，不是可有可无的装饰，**即使前面几步遇到报错、
+重试折腾了几轮，也不要因为想尽快跑通部署就把这一步漏掉**，至少要按下面的步骤认真查一次
+候选列表。只有两种情况允许跳过继续部署：认真查过候选后确实没有满意的（具体到什么
+程度算"认真查过"，见下文「不要在分类之间来回试探、空转」），或者图标名/背景色确实
+被服务端拒绝（422）——这两种情况下 Blade OS 都会按应用名自动生成一个兜底图标（不
+报错，只是不一定精确贴题），是兜底手段，不是默认路径。
+
+事后想换一个更贴切的图标，**不需要重新走 `deploy.sh up`**（那样等于为了换个图标
+白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
+矛盾）——用 `deploy.sh change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
+单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
+
+从 Blade OS 的受控图标库里浏览一个语义贴切的图标，分两步：
+
+1. 先根据应用的实际用途，自己判断它属于下面哪一个分类（括号里是这个分类下图标
+   典型代表的场景，帮助判断，不是穷举）：
+
+   - **办公效率**：日程/审批/考勤/邮件/文档/会议/行政类（比如学生登记、请假审批、
+     培训签到）
+   - **业务系统**：订单/财务/商城/库存/合同/发票类（比如进销存、CRM、电商后台）
+   - **数据看板**：统计报表/监控大屏/数据分析/可视化类（比如运营指标看板、图表
+     展示）
+   - **智能体应用**：AI/机器人/对话/助手/科研计算类（比如聊天机器人、AI 评测工具、
+     智能问答）
+   - **开发工具**：代码/部署/运维/服务器/接口/终端类（比如 CI/CD 面板、API 网关、
+     日志查看器）
+   - **军事**：舰艇/雷达/无人机/国防/指挥类（军事化系统专用，跟前面几类明显不搭边
+     才考虑这个）
+   - **其他**：不属于以上任何一类的通用工具/媒体/地图/安全类兜底分类
+
+   拿不准选哪个类目很正常——这些分类边界本来就模糊（比如"AI 数据分析平台"既沾
+   智能体应用也沾数据看板），**选一个大致贴近的就行，不需要纠结到底哪个绝对精确**。
+
+2. 用这个分类去查该分类下的全部图标（带 `name`/`category`/`tags`）：
+
+   ```bash
+   bash .agents/skills/deploy/scripts/deploy.sh search-icons --category "<上面选的分类>"
+   ```
+
+拿到候选列表后，凭自己对每个图标 `tags` 的理解，从中挑一个语义上最贴切的 `<图标名>`，
+再配一个 `<背景色>`（纯装饰，不影响识别，随便挑一个看着协调的即可）——**这一步是你
+自己的判断，Blade OS 那边不会替你打分排序**：
+
+**背景色**：`ocean`、`sunset`、`violet`、`forest`、`rose`、`amber`、`slate`、
+`teal`、`indigo`、`crimson`
+
+**不要在分类之间来回试探、空转**：这一步的目标是"选一个过得去的图标"，不是"选出
+理论最优解"。第一次选的分类里如果没有特别贴切的，**从当前候选里挑一个相对最接近的
+就行**，最多再额外查一次 `--category "其他"` 或不传 `--category` 看全量兜底，都还
+没有满意的就直接放弃这一步、不传 `--icon-name`/`--icon-background` 继续部署——不要
+反复切换分类重新查、更不要因为图标选不出来卡住整个部署流程。
+
+如果发现某次调用因为图标名/背景色不合法被拒绝（`deploy.sh up` 报 422），跳过这一步
+（不传 `--icon-name`/`--icon-background`）继续部署即可，不影响上线本身——图标只是
+装饰，不是部署是否成功的信号。
 
 如果确实想在当前沙盒里确认一下能不能连通（不是必须步骤），**用
 `deploy.sh verify`，不要自己拿响应里的 `service_url` 手动
@@ -290,8 +342,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 的端口"（`_session_host_ports`），部署到 Blade OS 的应用是完全独立的另一个容器，端口
 根本不在这个白名单里——不管传 `service_url` 还是 `verify_url` 都一样直接 403，换地址
 解决不了。`--preview` 是给沙盒里自己起的本地开发服务器（Vite/Express 这类）用的，别拿它
-展示部署完的应用。回执用户直接打字告诉他 `service_url` 就行（这是给用户自己电脑上的
-浏览器用的地址，是对的，不用换）；如果他在对话里点这个链接、选"在浏览器中打开"（那是
+展示部署完的应用。回执用户直接打字告诉他响应里的用户访问地址就行：有 `external_url`
+（非空）就报 `external_url`，否则报 `service_url`。这是给用户自己电脑上的浏览器用的地址，
+不用换；如果他在对话里点这个链接、选"在浏览器中打开"（那是
 当前会话的沙盒浏览器，不是他自己电脑的浏览器）失败了，是前端已知问题，不是这次部署本身
 出错，不需要因此重新部署。
 
@@ -324,9 +377,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 - "停用" → `deploy.sh stop`（保留容器和数据，停止运行）
 - "重新上线/重启" → `deploy.sh start`；如果之前状态是异常/失败，用 `deploy.sh retry`
 - "下线/删掉" → `deploy.sh down`（彻底删除容器、卷、访问地址）
-- "换个图标"/"图标不太贴切，换一个" → `deploy.sh change-icon
-  --icon-name "<图标名>" --icon-background "<背景色>"`（见上面第 5 步的图标目录挑；
-  不需要重新 `up`，不影响服务运行状态）
+- "换个图标"/"图标不太贴切，换一个" → 先 `deploy.sh search-icons --category "<分类>"`
+  挑一个新的 `<图标名>`，再 `deploy.sh change-icon --icon-name "<图标名>"
+  --icon-background "<背景色>"`（见上面「图标」一节；不需要重新 `up`，不影响服务运行状态）
 
 ## 常见问题
 
@@ -347,7 +400,10 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
   `running` 就是成功，`deploy.sh verify` 返回 `reachable: false` 也不是失败信号，
   不要因为这个去 `retry`/`stop`+`up`/`down`+`up`。
 - **`deploy.sh change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报
-  422**：图标名/背景色不在当前受控图标库里，大概率是 SKILL.md 这份列表过期了——
-  跳过图标这一步（`up` 不传这两个参数，或者放弃这次 `change-icon`）即可，不影响
-  服务本身；不要因为这个失败去 `retry`/`stop`+`up`/`down`+`up`，图标只是装饰，
-  不是部署是否成功的信号。
+  422**：图标名/背景色不在当前受控图标库里——重新跑一次 `deploy.sh search-icons`
+  拿最新候选，或者跳过图标这一步（`up` 不传这两个参数，或者放弃这次
+  `change-icon`）即可，不影响服务本身；不要因为这个失败去
+  `retry`/`stop`+`up`/`down`+`up`，图标只是装饰，不是部署是否成功的信号。
+- **遇到上面这份清单里没有的报错**：先 `deploy.sh logs --tail 200` 拿完整日志，
+  照着日志里的真实报错去定位，不要凭猜测直接改代码或反复 `retry`/`down`+`up`——
+  这份清单只覆盖已知的几种情况，日志才是唯一权威的排查依据。

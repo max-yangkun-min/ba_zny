@@ -140,6 +140,7 @@ uv run python scripts/check_test_shards.py
 - **禁止直接推 main**，一律走 PR。
 - **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
 - **PR 开出来之后用 `.claude/skills/babysit-pr/SKILL.md` 跟到底**：盯 review 和 CI，判断反馈该不该修，逐条回复。
+- **Codex review 意见数（不含作者自己的回复）超过 20 条，不再逐条打补丁，先停下来重新审视架构、必要时重写这部分改动。** 意见数这么多通常说明问题出在设计层面，逐条按评论修只是在一个不合适的架构上不断打补丁，改的越多、结构越乱，用不了多久就会垮掉；这时候该做的是回到设计本身重新想一遍，而不是继续对着 20+ 条意见一条条改。
 - **`merge`、`rebase`、`reset --hard`、打 tag 仍需用户明确指示**——这几个会改写已有历史或直接影响 main。
 - **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。合并动作本身要用户确认。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。

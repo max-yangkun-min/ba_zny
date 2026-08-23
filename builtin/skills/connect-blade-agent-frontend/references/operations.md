@@ -47,11 +47,13 @@ Solution 和 Skill 使用同一种文本文件格式。Solution 必须包含根�
 
 ## 可修改的 Blade Agent 服务地址
 
-把整体提示词给出的访问协议、`当前浏览器 hostname` 和端口 `8020` 组成字面量默认值；不要在源码里保留占位符，也不要用 `location.hostname` 或沙盒 `BLADE_API_URL` 推导。统一使用下面的地址状态：
+优先把整体提示词 `<platform-services>` 中浏览器公开的 `agent` 写成字面量默认值；没有公开
+`agent` 时使用当前请求 origin。不要在源码里保留占位符，不要固定拼 `8020`，也不要用
+`location.hostname`、内部 `agent` 或沙盒 `BLADE_API_URL` 推导。统一使用下面的地址状态：
 
 ```ts
-// 必须替换成整体提示词中的真实值；没有注入 hostname 时写成空字符串。
-export const DEFAULT_BA_URL = "<整体提示词中的访问协议>://<当前浏览器 hostname>:8020"
+// 必须替换成整体提示词中的 public.agent 或当前请求 origin；两者都没有时写成空字符串。
+export const DEFAULT_BA_URL = "<真实浏览器可访问的 Blade Agent origin>"
 // 使用应用自己的稳定 ID；不要让同源预览的不同应用共享这个 key。
 export const BA_URL_STORAGE_KEY = "blade-app:resume-assistant:ba-url"
 

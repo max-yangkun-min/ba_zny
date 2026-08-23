@@ -64,7 +64,7 @@ type solutionUploadResp struct {
 	Message string `json:"message"`
 }
 
-func newSolutionCmd() *cobra.Command {
+func newHubSolutionCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "solution",
 		Short: "解决方案：发布到解决方案库",

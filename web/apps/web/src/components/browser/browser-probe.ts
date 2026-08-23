@@ -5,6 +5,9 @@ export const BROWSER_POLL_FAIL_LIMIT = 3
 export const BROWSER_HEALTH_RETRY_LIMIT = 2
 const POLL_OK_INTERVAL_MS = 3000
 const POLL_BACKOFF_CAP_MS = 30_000
+/** 休眠期间的后台自愈探测间隔——不必太密：只有智能体发起新动作、后端
+ *  self-heal 重新拉起 browserd 后才可能恢复，用户在这中间不会手动点。 */
+export const BROWSER_DORMANT_RECHECK_INTERVAL_MS = 5000
 
 export function statusOf(error: unknown): number | undefined {
   return (error as { status?: number })?.status

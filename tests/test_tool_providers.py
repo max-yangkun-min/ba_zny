@@ -345,7 +345,8 @@ async def test_bash_tool_provider_requires_description(
     )
 
     assert result.is_error is True
-    assert json.loads(result.output) == {"error": "description 参数必填"}
+    error = json.loads(result.output)["error"]
+    assert error.startswith("description 参数必填")
 
 
 @pytest.mark.asyncio

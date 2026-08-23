@@ -76,7 +76,7 @@
 服务，端口上还有进程在监听时这个命令会拒绝执行。长时间没有服务监听的端口平台也会
 自动收回，所以不必为了省端口反复申请和归还同一个服务。
 
-启动服务时监听 `0.0.0.0:<该服务的端口>`。{% if sandbox.hostname %}访问和展示时使用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<该服务的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}
+启动服务时监听 `0.0.0.0:<该服务的端口>`。访问和展示时使用 `blade port acquire` 返回的 `访问地址`——平台按当前环境算好了，直接用它交给用户、也用它 `blade ui --preview`，不要自己拼地址。{% if sandbox.hostname %}只有在没走 `blade port acquire`（拿不到 `访问地址`）时，才回退用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<该服务的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}
 {% else %}
 当前运行环境没有平台分配的沙盒端口，不要执行 `blade port acquire`。沿用该运行环境本身的端口与访问方式。
 {% endif %}

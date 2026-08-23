@@ -18,7 +18,7 @@ from ._engine_helpers import (
     sync_session_skills,
     write_session_skill_sources_manifest,
 )
-from ._engine_primary_skill import ensure_primary_skill_ready
+from ._engine_bound_skill import ensure_primary_skill_ready
 from .sessions import ModeId, TEMPLATES, TemplateId
 from .solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from .solutions import (

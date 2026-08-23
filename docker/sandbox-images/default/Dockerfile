@@ -9,6 +9,9 @@
 #   - requirements-media.txt     图像 / 音视频 / OCR / OpenCV
 #   - requirements-web.txt       FastAPI / Flask / Django / DB / 队列 / HTTP
 #   - requirements-ai.txt        LangChain / LLM SDK / NLP / 向量库
+#   - frontend-template-package.json / -pnpm-lock.yaml
+#                                software-factory-starter 模板（Blade Hub）用到的
+#                                前端依赖，预热 pnpm store，跟模板仓库版本保持同步
 #
 # 拆开层的策略：变化频率低的(apt + sci + office)放前,变化频率高的(web + ai)放后,
 # 让常改的应用层 dep 不打掉重依赖缓存。
@@ -150,6 +153,37 @@ RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}" && \
     node --version && \
     pnpm --version
 
+# pnpm 默认 store 在 $HOME/.local/share/pnpm/store，也就是 /root/... 下——但持久沙盒
+# 启动时会把整个 /root 用宿主机上的用户目录整体 bind-mount 覆盖掉（见
+# host/src/blade_agent/host/sandbox/_docker_mount_validation.py 的 CONTAINER_HOME），
+# 这一步在镜像构建期往 /root 下写的任何东西，运行期都会被这层挂载完全遮住，等于
+# 白预热（实测复现过：真实把一个空目录挂到 /root 上，/root/.local/share/pnpm/store
+# 确实变空）。改用 /opt/blade/ 下的路径——这一层不在挂载范围内，会随镜像层一起
+# 保留下来，构建期和运行期都吃得到。
+ENV PNPM_HOME=/opt/blade/pnpm-home \
+    npm_config_store_dir=/opt/blade/pnpm-store
+
+# ---- 前端起步模板依赖预热 --------------------------------------------------
+# software-factory-starter 模板（Blade Hub `software-factory` org 下
+# `template--software-factory-starter`：React + Vite + Tailwind CSS v4 +
+# shadcn/ui + PocketBase）用到的包版本，跟 pip 那几份 requirements 文件是同一个
+# 目的——deploy.sh 的 `up` 每次都会无条件重跑一遍 pnpm hoisted 转换（切
+# node-linker 模式后 `pnpm install --offline`，见 deploy/SKILL.md 和 deploy.sh
+# 里"打包前先转 hoisted"那段），这一步认的是 pnpm 本地 store 里有没有缓存过对应
+# 包版本，不是 node_modules 里有没有文件——不预热，模板项目在完全离线的部署
+# 环境里这一步会失败。这里直接复用模板仓库本身的 package.json + pnpm-lock.yaml
+# （而不是手动罗列一份包清单），保证预热的版本跟模板实际用的版本不会漂移：
+# 模板升级依赖时，把这两个文件同步更新一遍即可，不用维护第二份清单。
+COPY docker/sandbox-images/default/frontend-template-package.json /tmp/frontend-template/package.json
+COPY docker/sandbox-images/default/frontend-template-pnpm-lock.yaml /tmp/frontend-template/pnpm-lock.yaml
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: frontend-template-packages $(date -Is)"; \
+    cd /tmp/frontend-template && pnpm install --frozen-lockfile; \
+    cd /; rm -rf /tmp/frontend-template; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: frontend-template-packages $(date -Is) elapsed=$((step_end - step_start))s"
+
 RUN set -e; \
     step_start="$(date +%s)"; \
     echo "sandbox build step start: upgrade pip $(date -Is)"; \
@@ -288,6 +322,8 @@ COPY docker/sandbox-images/default/apt-packages.txt \
      docker/sandbox-images/default/requirements-media.txt \
      docker/sandbox-images/default/requirements-web.txt \
      docker/sandbox-images/default/requirements-ai.txt \
+     docker/sandbox-images/default/frontend-template-package.json \
+     docker/sandbox-images/default/frontend-template-pnpm-lock.yaml \
      /opt/blade/sandbox-meta/
 
 ENV HOME=/root \

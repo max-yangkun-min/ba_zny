@@ -137,6 +137,14 @@
 - [x] 消息内容、工具调用、Agent 回复都正确渲染
 - [x] 流式渲染的内容和历史加载的内容**结构一致**
 
+### 5.3 Prompt / Context 兼容
+- [ ] 新会话首轮在用户消息前依次出现「项目说明」「可用能力」「当前工作环境」三张卡片，默认折叠
+- [ ] 刷新页面后，REST 历史加载出的三张卡片与 WebSocket 实时形态和顺序一致
+- [ ] Context 卡片不显示成用户气泡，界面不出现 revision、source.kind、published/retained 等内部词
+- [ ] 从升级前会话继续发送一条消息，旧消息不变，首轮先补三条完整 Context baseline 再写用户消息
+- [ ] 压缩后继续对话，三类 Context 自动恢复；摘要正文不重复包含旧 Context
+- [ ] system prompt 对相同 Solution / Mode / 工具集合保持稳定，不包含 AGENTS.md 正文、Skill catalog、cwd、日期或 runtime context
+
 ### 5.3 删除会话
 - [x] 删除一个会话
 - [x] 会话从列表消失
@@ -339,7 +347,7 @@
 - [ ] 记忆存储到 SQLite（MemoryStore）
 
 ### 17.2 记忆注入
-- [ ] 新对话的 system prompt 中包含之前提取的记忆
+- [ ] 新对话的当前用户消息运行时内容中包含之前提取的记忆，普通 UI 不显示该 reminder
 - [ ] 记忆按 hit_count 排序（最常用的排前面）
 - [ ] skill 相关记忆在子 agent 中也能注入
 

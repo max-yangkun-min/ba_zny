@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Final, Literal, TypeAlias
 from urllib.parse import urlsplit
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +23,7 @@ ServiceName: TypeAlias = Literal[
     "oauth",
     "llmGateway",
     "gitea",
+    "tile",
 ]
 
 SERVICE_NAMES: Final[tuple[ServiceName, ...]] = (
@@ -28,6 +33,7 @@ SERVICE_NAMES: Final[tuple[ServiceName, ...]] = (
     "oauth",
     "llmGateway",
     "gitea",
+    "tile",
 )
 DEFAULT_PUBLIC_ENDPOINTS_PATH: Final = Path("/etc/blade/endpoints.json")
 
@@ -38,6 +44,7 @@ _SERVICE_ENV_NAMES: Final[dict[ServiceName, str]] = {
     "oauth": "BLADE_SERVICE_OAUTH_URL",
     "llmGateway": "BLADE_SERVICE_LLM_GATEWAY_URL",
     "gitea": "BLADE_SERVICE_GITEA_URL",
+    "tile": "BLADE_SERVICE_TILE_URL",
 }
 
 _warned_runtime_messages: set[str] = set()
@@ -85,12 +92,31 @@ def service_url(name: ServiceName) -> str:
     return value
 
 
+def internal_service_urls() -> dict[ServiceName, str]:
+    """Return the configured internal projection in stable service-name order."""
+
+    services: dict[ServiceName, str] = {}
+    for name in SERVICE_NAMES:
+        value = optional_service_url(name)
+        if value:
+            services[name] = value
+    return services
+
+
 def _validate_service_url(value: object, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise PublicEndpointsError(f"{field} 必须是非空字符串")
     normalized = _normalize_url(value)
+    if "\\" in normalized:
+        raise PublicEndpointsError(f"{field} 不能包含反斜杠")
     if "?" in normalized or "#" in normalized:
         raise PublicEndpointsError(f"{field} 不能包含 query 或 fragment 分隔符")
+    try:
+        httpx.URL(normalized)
+    except httpx.InvalidURL as exc:
+        raise PublicEndpointsError(
+            f"{field} 必须是浏览器可解析的有效的 HTTP(S) URL"
+        ) from exc
     try:
         parsed = urlsplit(normalized)
         port = parsed.port
@@ -102,7 +128,52 @@ def _validate_service_url(value: object, *, field: str) -> str:
         raise PublicEndpointsError(f"{field} 端口超出范围")
     if parsed.username is not None or parsed.password is not None:
         raise PublicEndpointsError(f"{field} 不能包含账号信息")
+    _validate_service_hostname(
+        parsed.hostname,
+        bracketed=parsed.netloc.startswith("["),
+        field=field,
+    )
     return normalized
+
+
+def _validate_service_hostname(
+    hostname: str, *, bracketed: bool, field: str
+) -> None:
+    if bracketed:
+        try:
+            IPv6Address(hostname)
+        except ValueError as exc:
+            raise PublicEndpointsError(f"{field} 必须使用有效的 IPv6 地址") from exc
+        return
+
+    try:
+        ascii_hostname = hostname.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise PublicEndpointsError(f"{field} 主机名无效") from exc
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", ascii_hostname):
+        raise PublicEndpointsError(f"{field} 主机名包含浏览器不支持的字符")
+    if ascii_hostname.endswith(".."):
+        raise PublicEndpointsError(f"{field} 主机名无效")
+    labels = ascii_hostname.rstrip(".").split(".")
+    if not labels or any(not label or len(label) > 63 for label in labels):
+        raise PublicEndpointsError(f"{field} 主机名无效")
+    if labels[-1].isdigit():
+        try:
+            ipv4 = IPv4Address(ascii_hostname)
+        except ValueError as exc:
+            raise PublicEndpointsError(f"{field} 必须使用标准 IPv4 地址") from exc
+        if str(ipv4) != ascii_hostname:
+            raise PublicEndpointsError(f"{field} 必须使用标准 IPv4 地址")
+    for label in labels:
+        if not label.lower().startswith("xn--"):
+            continue
+        try:
+            decoded = label.encode("ascii").decode("idna")
+            roundtrip = decoded.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise PublicEndpointsError(f"{field} punycode 主机名无效") from exc
+        if roundtrip.lower() != label.lower():
+            raise PublicEndpointsError(f"{field} punycode 主机名无效")
 
 
 def validate_public_endpoints(payload: object) -> dict[str, object]:
@@ -113,10 +184,13 @@ def validate_public_endpoints(payload: object) -> dict[str, object]:
     raw_services = payload["services"]
     if not isinstance(raw_services, dict):
         raise PublicEndpointsError("services 必须是对象")
-    services = {
-        str(name): _validate_service_url(value, field=f"services.{name}")
-        for name, value in raw_services.items()
-    }
+    services: dict[str, str] = {}
+    for raw_name, value in raw_services.items():
+        name = str(raw_name)
+        normalized = _validate_service_url(value, field=f"services.{name}")
+        if name == "agent" and urlsplit(normalized).path not in {"", "/"}:
+            raise PublicEndpointsError("services.agent 必须是 origin，不能包含路径")
+        services[name] = normalized
     document = dict(payload)
     document["services"] = services
     return document
@@ -151,10 +225,11 @@ def load_public_endpoints() -> dict[str, object]:
         "development-public-endpoints-projection",
         f"{DEFAULT_PUBLIC_ENDPOINTS_PATH} 不存在；非生产环境临时从服务环境变量投影 /config.json",
     )
-    return {"services": services}
+    return validate_public_endpoints({"services": services})
 
 
-def validate_public_endpoints_at_startup() -> None:
+def validate_service_endpoints_at_startup() -> None:
+    internal_service_urls()
     load_public_endpoints()
 
 
@@ -163,3 +238,15 @@ def public_service_url(name: ServiceName) -> str | None:
     assert isinstance(services, dict)
     value = services.get(name)
     return value if isinstance(value, str) else None
+
+
+def public_service_urls() -> dict[ServiceName, str]:
+    """Return the known browser projection without exposing shared future fields."""
+
+    raw_services = load_public_endpoints()["services"]
+    assert isinstance(raw_services, dict)
+    return {
+        name: value
+        for name in SERVICE_NAMES
+        if isinstance((value := raw_services.get(name)), str)
+    }

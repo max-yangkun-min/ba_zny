@@ -57,6 +57,7 @@ class _FakeClient:
     def __init__(self) -> None:
         self.containers = _FakeContainers()
         self.api = SimpleNamespace()
+        self.images = SimpleNamespace(list=lambda name=None: [])
 
 
 def _make_provider(

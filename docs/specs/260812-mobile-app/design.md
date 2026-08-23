@@ -8,7 +8,7 @@
 flowchart TB
     subgraph 手机
         A[Capacitor 壳<br/>Android / iOS]
-        A -->|WebView 加载| B[a.bladeai.com.cn:8020 等环境<br/>现有移动端网页]
+        A -->|WebView 加载| B[day.bladeai.com.cn:8020 等环境<br/>现有移动端网页]
         A -.原生能力.-> C[录音 / 剪贴板 / 文件 / 推送]
     end
     B -->|REST + Socket.IO| D[Blade Agent Server]
@@ -80,6 +80,17 @@ iOS 写在 `AppDelegate` 而非新建 ViewController 子类，是因为 shake �
 | `network_security_config` | `base-config` 全放开（`src/debug/res` 覆盖同名资源），便于连局域网地址 | `false` + 仅 `bladeai.com.cn` 及子域 |
 
 已实际构建两种包并用 `aapt2` 核对过生效结果。
+
+### OAuth 顶层导航白名单
+
+Capacitor 对不在 `server.allowNavigation` 内的顶层导航会交给系统浏览器。Blade 的飞书
+登录实际经过 `day:8020 → day:19000 → open.feishu.cn → accounts.feishu.cn →
+day:19000 callback → day:8020 callback`；如果只放行 Blade 域名，飞书授权和 callback
+会分属浏览器与 App 两套 Cookie/localStorage，App 永远拿不到登录态。
+
+正式壳只额外放行飞书/Lark 的开放平台与账号页四个 HTTPS 主机，不使用
+`*.feishu.cn` 这类宽泛规则。页面内部的 CDN、统计等子资源不是顶层导航，不进入这份
+白名单。
 
 ## 明文 HTTP 下的设备能力
 

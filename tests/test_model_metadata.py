@@ -27,6 +27,28 @@ def test_extract_model_metadata_from_models_payload() -> None:
     assert models.supports_image("deepseek/deepseek-v4-pro") is False
 
 
+def test_extracts_llm2_camel_case_window_and_reasoning_declaration() -> None:
+    models = extract_model_capabilities(
+        {
+            "data": [
+                {
+                    "id": "qwen3.5-122b",
+                    "contextWindow": 131_072,
+                    "maxModelLen": 262_144,
+                    "reasoning": True,
+                    "thinkingLevelMap": {"high": "high"},
+                }
+            ]
+        }
+    )
+
+    assert models is not None
+    assert models.context_window("qwen3.5-122b") == 131_072
+    assert models.supports_reasoning("qwen3.5-122b") is True
+    assert models.reasoning_effort_map("qwen3.5-122b") == {"high": "high"}
+    assert "xhigh" not in models.reasoning_effort_map("qwen3.5-122b")
+
+
 def test_model_metadata_resolves_unique_provider_prefixed_model_id() -> None:
     models = extract_model_capabilities(
         {

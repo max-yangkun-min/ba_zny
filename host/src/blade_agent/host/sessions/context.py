@@ -10,7 +10,14 @@ from blade_agent.core.protocols.history import HistoryStore
 from .mode_helpers import is_planning_enter, is_planning_exit
 
 LLM_CONTEXT_KINDS = frozenset(
-    {"message", "planning_summary", "compaction", "ask_user_answer", "tool_result"}
+    {
+        "message",
+        "context",
+        "planning_summary",
+        "compaction",
+        "ask_user_answer",
+        "tool_result",
+    }
 )
 TOOL_RESULT_ARCHIVE_KIND = "tool_result_archive"
 IMAGE_PART_INDICES_FIELD = "_image_part_indices"
@@ -39,12 +46,27 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
-        messages = self._entries_to_messages(
+        return self.build_llm_context_from_entries(
             self.build_llm_context_entries(branch_tip=branch_tip),
+            branch_tip=branch_tip,
+        )
+
+    def build_llm_context_from_entries(
+        self,
+        visible_entries: list[dict[str, Any]],
+        *,
+        branch_tip: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Convert already-folded entries through the canonical LLM view.
+
+        Compaction and the normal request path must not maintain separate
+        entry-to-message converters.  ``visible_entries`` is the result of
+        ``build_llm_context_entries``; this method only applies the same
+        branch-scoped deprecation and tool-sequence repair as the live path.
+        """
+        messages = self._entries_to_messages(
+            visible_entries,
             include_non_root_synthetic=False,
-            # 按 branch_tip 过滤 deprecated：rewind 到 what-if rerun 之前的
-            # checkpoint 时，rerun 当时的 mark_deprecated 事件不在新分支祖先
-            # 链里，不应用其 ids —— 让 LLM 看到用户刻意回到的原始时间线。
             deprecated_ids=self._deprecated_ids(branch_tip=branch_tip),
         )
         return self._repair_openai_tool_sequences(messages)
@@ -308,6 +330,10 @@ class ContextBuilder:
             return entries[last_compaction_index:]
 
         start_id, end_id = summary_range
+        preserve_context_entries = (
+            isinstance(entries[last_compaction_index].get("data"), dict)
+            and entries[last_compaction_index]["data"].get("trigger") == "forced_retry"
+        )
         id_to_index = {
             entry_id: index
             for index, entry in enumerate(entries)
@@ -325,6 +351,12 @@ class ContextBuilder:
             if index == last_compaction_index:
                 continue
             if start_index <= index <= end_index:
+                # A forced retry happens after the current direct user entry
+                # is already durable. Keep Context snapshots inside that
+                # folded range in place so the retry branch remains
+                # Context -> direct user without appending a duplicate user.
+                if preserve_context_entries and entry.get("kind") == "context":
+                    result.append(entry)
                 continue
             result.append(entry)
         return result
@@ -379,9 +411,15 @@ class ContextBuilder:
                     copied.get("content")
                 ).strip():
                     continue
+                if entry.get("kind") == "context":
+                    copied["_context"] = True
                 entry_id = entry.get("id")
-                if isinstance(entry_id, str) and entry_id in deprecated_ids:
-                    copied["content"] = cls._prefix_deprecated(copied.get("content"))
+                if isinstance(entry_id, str):
+                    copied["_entry_id"] = entry_id
+                    if entry_id in deprecated_ids:
+                        copied["content"] = cls._prefix_deprecated(
+                            copied.get("content")
+                        )
                 result.append(copied)
                 continue
 
@@ -401,6 +439,11 @@ class ContextBuilder:
                 result,
                 tool_call_id=tool_call_id,
                 content=content,
+                entry_id=(
+                    str(entry["id"])
+                    if isinstance(entry.get("id"), str)
+                    else None
+                ),
             )
         return result
 
@@ -499,6 +542,7 @@ class ContextBuilder:
         *,
         tool_call_id: str,
         content: str | list,
+        entry_id: str | None = None,
     ) -> None:
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
@@ -508,6 +552,8 @@ class ContextBuilder:
                 continue
             updated = dict(message)
             updated["content"] = content
+            if entry_id is not None:
+                updated["_entry_id"] = entry_id
             cls._annotate_image_part_indices(updated)
             messages[index] = updated
             return
@@ -516,6 +562,8 @@ class ContextBuilder:
             "tool_call_id": tool_call_id,
             "content": content,
         }
+        if entry_id is not None:
+            message["_entry_id"] = entry_id
         cls._annotate_image_part_indices(message)
         messages.append(message)
 

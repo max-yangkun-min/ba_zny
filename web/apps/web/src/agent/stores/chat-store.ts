@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import {
+  contextProjectionData,
   latestPostChatFollowup,
   reconcileOptimisticUserTurns,
 } from "@blade-hq/agent-client"
@@ -37,6 +38,7 @@ interface ChatState extends ClientAwareState {
   messages: Record<string, ChatMessage[]>
   askAnswers: Record<string, Record<string, AskUserAnswerData>>
   isStreaming: Record<string, boolean>
+  acceptedRunVersion: Record<string, number>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
   activeCompactions: Record<string, ActiveCompactionState | null>
   pendingCompactions: Record<string, boolean>
@@ -54,6 +56,7 @@ interface ChatState extends ClientAwareState {
   markInterrupted: (sessionId: string) => void
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
+  markBackendRunStarted: (sessionId: string) => void
   setCompactionPending: (sessionId: string, pending: boolean) => void
   setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
   clearMessages: (sessionId: string) => void
@@ -179,6 +182,19 @@ function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing"
 }
 
 function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (turn.kind === "context") {
+    const context = contextProjectionData(turn)
+    if (!context) return null
+    return {
+      role: "assistant",
+      content: "",
+      kind: "context",
+      context,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+    }
+  }
   if (turn.kind === "compaction" && turn.compaction_id) {
     return {
       role: "assistant",
@@ -494,6 +510,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   messages: {},
   askAnswers: {},
   isStreaming: {},
+  acceptedRunVersion: {},
   agentLoops: {},
   activeCompactions: {},
   pendingCompactions: {},
@@ -660,6 +677,15 @@ export const useChatStore = create<ChatState>()((set) => ({
     }))
   },
 
+  markBackendRunStarted: (sessionId) => {
+    set((state) => ({
+      acceptedRunVersion: {
+        ...state.acceptedRunVersion,
+        [sessionId]: (state.acceptedRunVersion[sessionId] ?? 0) + 1,
+      },
+    }))
+  },
+
   setCompactionPending: (sessionId, pending) => {
     set((state) => ({
       pendingCompactions: { ...state.pendingCompactions, [sessionId]: pending },
@@ -684,6 +710,8 @@ export const useChatStore = create<ChatState>()((set) => ({
       const { [sessionId]: _compaction, ...restCompactions } = state.activeCompactions
       const { [sessionId]: _pendingCompaction, ...restPendingCompactions } =
         state.pendingCompactions
+      const { [sessionId]: _acceptedRunVersion, ...restAcceptedRunVersions } =
+        state.acceptedRunVersion
       return {
         turns: restTurns,
         messages: restMessages,
@@ -691,6 +719,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         agentLoops: restLoops,
         activeCompactions: restCompactions,
         pendingCompactions: restPendingCompactions,
+        acceptedRunVersion: restAcceptedRunVersions,
       }
     })
   },

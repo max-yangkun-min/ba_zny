@@ -35,6 +35,8 @@ export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"
+export { ContextCard } from "./components/ContextCard"
+export type { ContextCardProps } from "./components/ContextCard"
 
 // ============================== 判定逻辑（不许各写一份） ==============================
 // apps/web 目前尚未从这个包实际 import 任何内容（历史遗留，见仓库 CLAUDE.md

@@ -30,6 +30,8 @@ _FORWARDED_EVENTS = (
     "task:synced",
     "task:updated",
     "turn:end",
+    # Context entries travel as raw events inside this batch; they are not a
+    # standalone Socket.IO event. Keep routed subscriptions on the raw channel.
     "turn:events",
     "turn:patch",
     "turn:start",
@@ -151,7 +153,7 @@ class SocketSessionRouteProxy:
             return
         await route.client.call(
             "session:subscribe",
-            {"session_id": route.session_id, "event_format": "projection"},
+            {"session_id": route.session_id, "event_format": "raw"},
             timeout=30,
         )
         route.subscribed = True

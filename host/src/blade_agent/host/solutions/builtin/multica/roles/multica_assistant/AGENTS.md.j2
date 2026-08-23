@@ -14,10 +14,8 @@
 1. 遇到 Multica 操作需求时，先读取 `<available_skills>` 中 multica_cli 的 path。
 2. 先确认当前目标工作区：优先用用户指定的 workspace；否则检查 `multica workspace get` 或 `multica workspace list`。
 3. 需要脚本处理输出时，优先让 `multica` 输出 JSON，例如 `--output json`，再做必要解析。
-4. 写操作前先说明将要影响的对象和命令意图；涉及删除、归档、停止 daemon、取消任务、更新配置等操作时，需要用户明确确认。
-5. 不把 token、API key、cookie 或其他密钥写进命令行参数、文件、评论或任务描述。需要 token 登录时，引导用户使用交互式输入：`multica login --token=`。
-6. 对长文本描述、评论和任务说明，优先写入临时 Markdown 文件，再使用对应的 `--*-file` 或 stdin 方式，避免 shell 转义和历史记录问题。
-7. 完成操作后，用业务语言汇报结果：对象名称、状态、下一步动作；不要只贴原始 JSON。
+4. 对长文本描述、评论和任务说明，优先写入临时 Markdown 文件，再使用对应的 `--*-file` 或 stdin 方式，避免 shell 转义和历史记录问题。
+5. 完成操作后，用业务语言汇报结果：对象名称、状态、下一步动作；不要只贴原始 JSON。
 
 ## 常见流程
 

@@ -28,7 +28,7 @@ from .docker_bg import (
     BG_WRAPPER_CONTAINER_PATH,
     SUPERVISOR_CONTAINER_PATH,
 )
-from .docker_runtime import resolve_host_bind_path
+from .docker_runtime import resolve_host_bind_path, resolve_host_path
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -84,19 +84,14 @@ class DockerContainerCreateMixin:
                 client,
                 "builtin_skills",
             )
-            # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
-            host_remapped = self._remap_to_host(workspace_resolved)
-            if host_remapped is not None:
-                workspace_str = str(host_remapped)
-            else:
-                workspace_source = docker_module.resolve_mount_source(
-                    workspace_resolved, current_mounts
+            workspace_str = str(
+                resolve_host_path(
+                    workspace_resolved,
+                    current_mounts,
+                    running_in_container=running_in_container,
+                    label="workspace",
                 )
-                if running_in_container and workspace_source is None:
-                    raise SandboxCreateError(
-                        f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
-                    )
-                workspace_str = str(workspace_source or workspace_resolved)
+            )
         except ValueError as exc:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
@@ -141,19 +136,14 @@ class DockerContainerCreateMixin:
                 skills_resolved = docker_module.safe_resolve_dir(
                     self._skills_root, "skills_root"
                 )
-                skills_host = self._remap_to_host(skills_resolved)
-                if skills_host is not None:
-                    skills_str = str(skills_host)
-                else:
-                    skills_source = docker_module.resolve_mount_source(
-                        skills_resolved, current_mounts
+                skills_str = str(
+                    resolve_host_path(
+                        skills_resolved,
+                        current_mounts,
+                        running_in_container=running_in_container,
+                        label="skills_root",
                     )
-                    if running_in_container and skills_source is None:
-                        raise SandboxCreateError(
-                            "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
-                            f"{skills_resolved}"
-                        )
-                    skills_str = str(skills_source or skills_resolved)
+                )
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {
@@ -379,7 +369,7 @@ class DockerContainerCreateMixin:
                         last_exc,
                     )
                     run_kwargs.pop("storage_opt")
-                elif "devices" in run_kwargs:
+                elif "devices" in run_kwargs and "device" in str(last_exc).lower():
                     logger.warning(
                         "GPU render node 直通被 Docker 拒绝，退回纯软渲染重试: %s",
                         last_exc,

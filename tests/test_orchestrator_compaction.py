@@ -490,7 +490,7 @@ async def test_chat_orchestrator_compacts_existing_history_before_current_turn(
     )
 
     assert compactor.should_run_calls[0]["messages"] == [
-        {"role": "assistant", "content": "before"}
+        {"role": "assistant", "content": "before"},
     ]
     assert compactor.run_calls == [
         {
@@ -502,7 +502,7 @@ async def test_chat_orchestrator_compacts_existing_history_before_current_turn(
     ]
     assert captured["history"] == [
         {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
-        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "hello", "_entry_id": "entry-1"},
     ]
 
 

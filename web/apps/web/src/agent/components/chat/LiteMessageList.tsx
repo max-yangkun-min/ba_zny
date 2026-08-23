@@ -21,6 +21,7 @@ import {
   toolCallAnswered,
 } from "./assistant-turn-questions"
 import { buildMessageListBlocks } from "./message-list-blocks"
+import { ContextCard } from "./ContextCard"
 import { getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -65,7 +66,19 @@ type ToolDescriptionRow = {
   running: boolean
 }
 
-type LiteRow = TextRow | FollowupRow | HistoricalFeedbackRow | QuestionRow | ToolDescriptionRow
+type ContextRow = {
+  type: "context"
+  key: string
+  context: NonNullable<ChatMessage["context"]>
+}
+
+type LiteRow =
+  | TextRow
+  | FollowupRow
+  | HistoricalFeedbackRow
+  | QuestionRow
+  | ToolDescriptionRow
+  | ContextRow
 
 const LITE_LOADING_INDICATOR_HEIGHT = 38
 
@@ -126,6 +139,12 @@ export function buildLiteRows({
           }
         }
       }
+    } else if (block.type === "context" && block.message.context) {
+      rows.push({
+        type: "context",
+        key: block.key,
+        context: block.message.context,
+      })
     } else if (block.type === "assistant_turn") {
       block.messages.forEach((message, index) => {
         if (
@@ -274,7 +293,9 @@ export function LiteMessageList({
           ? `${row.key}:${row.toolCall.status ?? ""}`
           : row.type === "tool-description"
             ? `${row.key}:${row.running ? 1 : 0}`
-            : row.type === "historical-feedback"
+            : row.type === "context"
+              ? `${row.key}:${row.context.context_revision}`
+              : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
               : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
     )
@@ -349,6 +370,8 @@ export function LiteMessageList({
                   </Suspense>
                 ) : row.type === "tool-description" ? (
                   <ToolDescription row={row} />
+                ) : row.type === "context" ? (
+                  <ContextCard context={row.context} />
                 ) : row.type === "historical-feedback" ? (
                   <HistoricalResultFeedback feedback={row.feedback} />
                 ) : (

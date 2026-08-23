@@ -38,6 +38,12 @@ from ..memory import (
     MemoryStore,
 )
 from ..paths import with_home_alias
+from ..prompting.context_projector import ContextProjector
+from ..prompting.diagnostics import (
+    assembly_trace_as_dict,
+    context_projection_trace_as_dict,
+)
+from ..prompting.types import AssemblyTrace, AssembledPrompt
 from ..sessions import (
     ContextBuilder,
     ModeId,
@@ -78,6 +84,7 @@ from .chat_history import (
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
+    ContextProjectionLlmRequestHook,
     compact_history_before_turn,
 )
 from .chat_llm_config import build_llm_config
@@ -86,7 +93,7 @@ from .chat_messages import (
     message_preview,
     message_text_for_memory,
 )
-from .chat_retry import run_agent_with_compaction_retry
+from .chat_retry import CompactionRetryLLMClient
 from .chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,
@@ -103,7 +110,9 @@ from .headless_setup import (
     make_no_tool_call_retry,
 )
 from .multimodal_policy import build_multimodal_policy_async
+from .open_step import open_step
 from .plan_progress import PlanProgressTracker
+from .port_context import build_access_origin
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
     DEFAULT_BASE_PROMPT,
@@ -131,6 +140,20 @@ def _resolve_session_solution(
 
 
 logger = logging.getLogger(__name__)
+
+
+async def _rehydrate_after_forced_compaction(
+    hook: ContextProjectionLlmRequestHook,
+    messages: list[dict[str, Any]],
+    event_handler: Any,
+) -> list[dict[str, Any]]:
+    output = await hook.rehydrate_messages(
+        messages,
+        event_handler=event_handler,
+        force_rebuild=True,
+    )
+    assert output is not None
+    return output.messages
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
@@ -183,6 +206,7 @@ class ChatOrchestrator:
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
+        instruction_runtime_resolver: Callable[[str], Any] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -193,11 +217,13 @@ class ChatOrchestrator:
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
+        self._instruction_runtime_resolver = instruction_runtime_resolver
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
         self._tool_registry = tool_registry
         self._prompt_builder = prompt_builder or PromptBuilder()
+        self._context_projector = ContextProjector()
         self._skill_registry = skill_registry
         self._solution_registry = solution_registry
         # engine._session_local_solutions 的访问入口(create_session 写入的
@@ -247,6 +273,25 @@ class ChatOrchestrator:
             tool_cwd=str(host_path),
             lease_binding="sandbox",
             validate_host_path=True,
+        )
+
+    async def _complete_prompt_assembly(
+        self,
+        prompt: PromptBuildResult,
+    ) -> AssembledPrompt:
+        context = prompt.assemble_context
+        assemble = getattr(self._prompt_builder, "assemble", None)
+        if context is not None and callable(assemble):
+            assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
+            if prompt.assembly is not None and callable(assemble_contexts):
+                return await assemble_contexts(context, system=prompt.assembly)
+            return await assemble(context)
+        if prompt.assembly is not None:
+            return prompt.assembly
+        return AssembledPrompt(
+            system_prompt=prompt.system_prompt,
+            contexts=(),
+            trace=AssemblyTrace(system_sections=(), contexts=()),
         )
 
     def apply_model_config(
@@ -364,6 +409,7 @@ class ChatOrchestrator:
         self._workspace_tree_injected_sessions.discard(session_id)
         self._paused_root_dynamic_tools.pop(session_id, None)
         self._compaction_tasks.pop(session_id, None)
+        self._context_projector.clear_session(session_id)
 
     async def run_manual_compaction(
         self,
@@ -444,7 +490,7 @@ class ChatOrchestrator:
         handler = event_handler or self._event_handler
         # history_store() eagerly reads + json.loads()整个 session.jsonl，
         # 单 session 也可能几十毫秒；同步调用会卡住事件循环，影响其它并发 session。
-        prestart_timing: dict[str, float] = {}
+        prestart_timing: dict[str, float] = {"compaction_ms": 0.0}
 
         stage_started = time.monotonic()
         history_store = await asyncio.to_thread(
@@ -602,23 +648,6 @@ class ChatOrchestrator:
             if self._compactor_factory is not None
             else None
         )
-        stage_started = time.monotonic()
-        if compactor is not None:
-            compacted_tip = await compact_history_before_turn(
-                compactor=compactor,
-                session_id=request.session_id,
-                branch_tip=current_branch_tip,
-                history_store=history_store,
-                context_builder=context_builder,
-                event_handler=handler,
-            )
-            if compacted_tip is not None:
-                current_branch_tip = compacted_tip
-                llm_history = await asyncio.to_thread(
-                    context_builder.build_llm_context, branch_tip=current_branch_tip
-                )
-        prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
-
         # Skill 记忆随本地读取或 Hub use 返回，不再扫描历史工具调用归因
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
@@ -779,7 +808,7 @@ class ChatOrchestrator:
                 )
             )
             interaction_messages = [{"role": "user", "content": display_content}]
-        current_turn_start_entry_id: str | None = None
+        direct_user_entry: dict[str, Any] | None = None
         if request.message is not None:
             # Snapshot skill_data/ keyed by the tip BEFORE this message: disk now
             # reflects the end of the previous turn = the "before this message"
@@ -808,15 +837,47 @@ class ChatOrchestrator:
             }
             if runtime_content != display_content:
                 stored_user_message["_runtime_content"] = runtime_content
-            current_turn_start_entry_id = history_store.append(
-                {
-                    "kind": "message",
-                    "loop_name": "root",
-                    "message": stored_user_message,
-                },
-                branch_tip=current_branch_tip,
+            direct_user_entry = {
+                "kind": "message",
+                "loop_name": "root",
+                "message": stored_user_message,
+            }
+
+        current_branch_tip_ref = [current_branch_tip]
+        # Compact the already-closed history before opening this turn.  The
+        # atomic open_step below then projects Context and appends the direct
+        # user entry, preserving Context -> direct user in durable history.
+        stage_started = time.monotonic()
+        if compactor is not None:
+            compacted_tip = await compact_history_before_turn(
+                compactor=compactor,
+                session_id=request.session_id,
+                branch_tip=current_branch_tip_ref[0],
+                history_store=history_store,
+                context_builder=context_builder,
+                event_handler=handler,
             )
-            current_branch_tip = current_turn_start_entry_id
+            if compacted_tip is not None:
+                current_branch_tip_ref[0] = compacted_tip
+                current_branch_tip = compacted_tip
+        prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
+
+        opened_step = await open_step(
+            session_id=request.session_id,
+            assemble=lambda: self._complete_prompt_assembly(prompt),
+            projector=self._context_projector,
+            context_builder=context_builder,
+            history_store=history_store,
+            branch_tip=current_branch_tip,
+            direct_user_entry=direct_user_entry,
+            event_handler=handler,
+        )
+        prompt_assembly = opened_step.assembly
+        current_branch_tip = opened_step.branch_tip
+        current_branch_tip_ref[0] = current_branch_tip
+        current_turn_start_entry_id = opened_step.user_entry_id
+        llm_history = opened_step.history
+        if request.message is not None:
             if not request.headless:
                 emit(
                     handler,
@@ -840,7 +901,7 @@ class ChatOrchestrator:
                 },
                 branch_tip=current_branch_tip,
             )
-        current_branch_tip_ref = [current_branch_tip]
+            current_branch_tip_ref[0] = current_branch_tip
         plan_progress_tracker: PlanProgressTracker | None = None
         plan_path = user_workspace / "PLAN.yaml"
         if mode.id == ModeId.EXECUTING and plan_path.exists():
@@ -912,16 +973,40 @@ class ChatOrchestrator:
             return entry_id
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
-        initial_system_prompt_pending = True
         loop_workspace_tree = initial_workspace_tree
+        latest_step_assembly: AssembledPrompt | None = prompt_assembly
+        latest_request_assembly_trace = assembly_trace_as_dict(
+            prompt_assembly.trace
+        )
+        latest_request_projection_trace = context_projection_trace_as_dict(
+            opened_step.projection
+        )
+        initial_projection_trace_pending = True
+        initial_system_prompt_pending = True
 
-        async def _refresh_system_prompt() -> str:
-            nonlocal initial_system_prompt_pending
-            if initial_system_prompt_pending:
-                # The initial prompt was just built for this request. Reuse it
-                # for the first request, then rebuild dynamic sections below.
-                initial_system_prompt_pending = False
-                return prompt.system_prompt
+        def _record_request_assembly(assembly: AssembledPrompt) -> None:
+            nonlocal latest_request_assembly_trace
+            latest_request_assembly_trace = assembly_trace_as_dict(
+                assembly.trace
+            )
+
+        def _record_request_projection(projection: Any) -> None:
+            nonlocal latest_request_projection_trace
+            nonlocal initial_projection_trace_pending
+            trace = context_projection_trace_as_dict(projection)
+            if initial_projection_trace_pending:
+                initial_projection_trace_pending = False
+                if all(item.action == "retained" for item in projection.projected):
+                    return
+            latest_request_projection_trace = trace
+
+        def _request_decision_trace() -> dict[str, Any]:
+            return {
+                "assembly": latest_request_assembly_trace,
+                "projection": latest_request_projection_trace,
+            }
+
+        async def _build_current_assembly() -> AssembledPrompt:
             refreshed_workspace = self._workspace_context(request.session_id).host_path
             refreshed_agents_md = (
                 await self._sandbox_agents_md_resolver(session_info.id)
@@ -960,7 +1045,25 @@ class ChatOrchestrator:
                 compaction_enabled=compaction_enabled,
                 workspace_tree=loop_workspace_tree,
             )
-            return refreshed_prompt.system_prompt
+            return await self._complete_prompt_assembly(refreshed_prompt)
+
+        async def _refresh_system_prompt() -> str:
+            nonlocal initial_system_prompt_pending, latest_step_assembly
+            if initial_system_prompt_pending:
+                initial_system_prompt_pending = False
+            else:
+                latest_step_assembly = await _build_current_assembly()
+            if latest_step_assembly is None:
+                latest_step_assembly = await _build_current_assembly()
+            return latest_step_assembly.system_prompt
+
+        async def _consume_context_assembly() -> AssembledPrompt:
+            nonlocal latest_step_assembly
+            if latest_step_assembly is None:
+                latest_step_assembly = await _build_current_assembly()
+            assembly = latest_step_assembly
+            latest_step_assembly = None
+            return assembly
 
         active_workspace_lease: MovableWorkspaceLease | None = None
 
@@ -987,6 +1090,17 @@ class ChatOrchestrator:
                         current_turn_start_entry_id=current_turn_start_entry_id,
                     )
                 )
+            context_projection_hook = ContextProjectionLlmRequestHook(
+                session_id=request.session_id,
+                history_store=history_store,
+                context_builder=context_builder,
+                projector=self._context_projector,
+                current_branch_tip_ref=current_branch_tip_ref,
+                assemble=_consume_context_assembly,
+                on_assembly=_record_request_assembly,
+                on_projection=_record_request_projection,
+            )
+            llm_request_hooks.append(context_projection_hook)
             hook_runner = (
                 HookRunner([], llm_request_hooks=llm_request_hooks)
                 if llm_request_hooks
@@ -1014,8 +1128,23 @@ class ChatOrchestrator:
             )
 
             workspace_context = self._workspace_context(request.session_id)
+            active_llm = session_llm
+            if compactor is not None:
+                active_llm = CompactionRetryLLMClient(
+                    session_llm,
+                    compactor=compactor,
+                    session_id=request.session_id,
+                    history_store=history_store,
+                    branch_tip_ref=current_branch_tip_ref,
+                    event_handler=handler,
+                    rehydrate=lambda messages: _rehydrate_after_forced_compaction(
+                        context_projection_hook,
+                        messages,
+                        handler,
+                    ),
+                )
             return await agent_loop(
-                llm=session_llm,
+                llm=active_llm,
                 llm_config=llm_config,
                 system_prompt=prompt.system_prompt,
                 history=history,
@@ -1073,6 +1202,7 @@ class ChatOrchestrator:
                 suppress_llm_error=lambda exc: isinstance(exc, ContextLengthExceeded),
                 system_prompt_resolver=_refresh_system_prompt,
                 on_workspace_path_changed=_move_workspace_lease,
+                decision_trace_resolver=_request_decision_trace,
             )
 
         started = time.monotonic()
@@ -1139,17 +1269,7 @@ class ChatOrchestrator:
             ) as acquired_lease:
                 active_workspace_lease = acquired_lease
                 try:
-                    loop_result = await run_agent_with_compaction_retry(
-                        call_agent_loop=_call_agent_loop,
-                        llm_history=llm_history,
-                        runtime_user_message=runtime_user_message,
-                        history_store=history_store,
-                        current_branch_tip_ref=current_branch_tip_ref,
-                        compactor=compactor,
-                        session_id=request.session_id,
-                        event_handler=handler,
-                        context_builder=context_builder,
-                    )
+                    loop_result = await _call_agent_loop(llm_history)
                 finally:
                     active_workspace_lease = None
         except asyncio.CancelledError:
@@ -1429,7 +1549,26 @@ class ChatOrchestrator:
                     "env resolver failed while building prompt", exc_info=True
                 )
         resolver = self._session_access_host_resolver
-        sandbox_ports = build_ports(self._session_manager, session_id, resolver)
+        access_host = resolver(session_id) if resolver is not None else None
+        sandbox_ports = build_ports(
+            self._session_manager,
+            session_id,
+            lambda _session_id: access_host,
+        )
+        from blade_agent.host.instructions.prompt_contribution import (
+            build_instruction_inputs,
+        )
+
+        instruction_config, instruction_inline_sources = build_instruction_inputs(
+            session_id=session_id,
+            session_manager=self._session_manager,
+            workspace=workspace_context,
+            runtime=(
+                self._instruction_runtime_resolver(session_id)
+                if self._instruction_runtime_resolver is not None
+                else None
+            ),
+        )
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1459,6 +1598,7 @@ class ChatOrchestrator:
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,
+            request_origin=build_access_origin(access_host),
             headless=headless,
             output_schema=output_schema,
             user_profile=resolve_user_profile_prompt(
@@ -1466,6 +1606,8 @@ class ChatOrchestrator:
                 self._user_profile_subject_resolver,
                 session_id,
             ),
+            instruction_config=instruction_config,
+            instruction_inline_sources=instruction_inline_sources,
         )
         return prompt, injection_result
 

@@ -11,6 +11,8 @@ from uuid import uuid4
 from blade_agent.core.events import emit
 
 from ..mode_helpers import is_planning_enter, is_planning_exit
+from ..context import ContextBuilder
+from ...prompting.context_projector import latest_visible_context_entries
 from .archive import ARCHIVE_THRESHOLD_BYTES, Archiver
 from .cut_point import find_cut_point
 from .summarizer import Summarizer
@@ -82,8 +84,17 @@ class Compactor:
             history_entries=entries,
             branch_tip=branch_tip,
         )
-        messages = _messages_from_entries(context_entries)
-        tokens_before = self._count_tokens(messages)
+        messages = _canonical_messages(
+            self._context_builder,
+            context_entries,
+            branch_tip=branch_tip,
+        )
+        active_context_messages = _active_context_messages(
+            self._context_builder,
+            context_entries,
+            branch_tip=branch_tip,
+        )
+        tokens_before = await self._count_tokens_async(messages)
         compaction_id = uuid4().hex
         inline_result = None
         if tokens_before > self._config.trigger_threshold and (
@@ -91,7 +102,7 @@ class Compactor:
         ):
             inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
         if inline_result is not None and inline_result.archived_tool_calls:
-            tokens_after = self._count_tokens(inline_result.rewritten_messages)
+            tokens_after = await self._count_tokens_async(inline_result.rewritten_messages)
             if tokens_after > self._config.trigger_threshold:
                 if inline_result.txn is not None and not inline_result.txn.committed:
                     self._archiver.rollback(inline_result.txn)
@@ -111,9 +122,15 @@ class Compactor:
             self._archiver.rollback(inline_result.txn)
 
         try:
-            cut = find_cut_point(messages, self._config, count_tokens=self._count_tokens)
+            cut = await asyncio.to_thread(
+                find_cut_point,
+                messages,
+                self._config,
+                count_tokens=self._count_tokens,
+                active_context_messages=active_context_messages,
+            )
         except CompactionSkipped:
-            tokens_before = self._count_tokens(messages)
+            tokens_before = await self._count_tokens_async(messages)
             if tokens_before <= self._config.trigger_threshold:
                 raise
             # forced_retry 意味着 LLM 已经真的报了超窗错误，这是比 token 估算
@@ -145,7 +162,11 @@ class Compactor:
                 trigger,
             )
             summary_range = _summary_range_for_cut(context_entries, keep_from_index=len(context_entries))
-            return self._truncation_fallback(
+            if _summary_range_includes_current_user(context_entries, summary_range):
+                raise CompactionSkipped(
+                    "无法在保留当前请求的前提下压缩上下文"
+                )
+            return await self._truncation_fallback(
                 session_id=session_id,
                 branch_tip=branch_tip,
                 compaction_id=compaction_id,
@@ -157,8 +178,9 @@ class Compactor:
         # 注意：tokens_before 使用 cut.tokens_before（rough_estimate）以保持与 tokens_after
         # 同尺度可比；estimate_tokens 基于 LLM 真实 usage 的基线估算更精确，但与 rough 不可直接相除
         tokens_before = cut.tokens_before
-        context_keep_from_index = _context_index_for_message_cut(
+        context_keep_from_index = _history_boundary_for_cut(
             context_entries,
+            messages=messages,
             keep_from_message_index=cut.keep_from_index,
         )
         summary_range = _summary_range_for_cut(
@@ -176,9 +198,11 @@ class Compactor:
         )
 
         try:
-            to_summarize = _with_serialize_indexes(
-                _full_messages_from_entries(context_entries[:context_keep_from_index])
-            )
+            summary_messages = [
+                message for message in messages[:cut.keep_from_index]
+                if not message.get("_context")
+            ]
+            to_summarize = _with_serialize_indexes(summary_messages)
             archived_files = self._archiver.plan(to_summarize, compaction_id)
             txn = self._archiver.write(archived_files, to_summarize, compaction_id)
             summary = await self._summarizer.summarize(
@@ -187,7 +211,12 @@ class Compactor:
                 cancel_event=cancel_event,
             )
             content = _wrap_summary(summary)
-            tokens_after = self._count_tokens([{"role": "user", "content": content}]) + cut.tokens_kept
+            post_history = _with_rehydrated_context(
+                [*({"role": "user", "content": content},), *messages[cut.keep_from_index:]],
+                messages[:cut.keep_from_index],
+                active_context_messages,
+            )
+            tokens_after = await self._count_tokens_async(post_history)
             entry = {
                 "kind": "compaction",
                 "loop_name": "root",
@@ -242,7 +271,7 @@ class Compactor:
                 self._archiver.rollback(txn)
             state = self._load_state()
             next_failures = state["consecutive_failures"] + 1
-            if next_failures >= 3:
+            if next_failures >= 3 and trigger == "forced_retry":
                 # 降级为截断前必须把真实异常落日志：这是唯一能看到"成功"响应
                 # 背后原因的地方（HTTP 层返回的是 200 + 占位摘要）。异常原文只
                 # 到此为止——事件和会话历史都会流向共享观看者和分享链接，而
@@ -255,7 +284,7 @@ class Compactor:
                     session_id,
                     compaction_id,
                 )
-                return self._truncation_fallback(
+                return await self._truncation_fallback(
                     session_id=session_id,
                     branch_tip=branch_tip,
                     compaction_id=compaction_id,
@@ -295,7 +324,11 @@ class Compactor:
         if not self._config.enabled:
             return None
 
-        messages = _messages_from_entries(context_entries)
+        messages = _canonical_messages(
+            self._context_builder,
+            context_entries,
+            branch_tip=branch_tip,
+        )
         if not _has_large_regular_tool_result(messages):
             return None
 
@@ -319,7 +352,7 @@ class Compactor:
             trigger=trigger,
         )
 
-    def _truncation_fallback(
+    async def _truncation_fallback(
         self,
         *,
         session_id: str,
@@ -342,7 +375,9 @@ class Compactor:
         placeholder = f"<compaction-summary>\n{summary_text}\n</compaction-summary>"
         txn = self._archiver.write([], [], compaction_id)
         try:
-            tokens_after = self._count_tokens([{"role": "user", "content": placeholder}])
+            tokens_after = await self._count_tokens_async(
+                [{"role": "user", "content": placeholder}]
+            )
             new_branch_tip = self._history_store.append(
                 {
                     "kind": "compaction",
@@ -461,6 +496,9 @@ class Compactor:
 
     def _count_tokens(self, messages: list[dict[str, Any]]) -> int:
         return self._token_counter.count_messages(messages).tokens
+
+    async def _count_tokens_async(self, messages: list[dict[str, Any]]) -> int:
+        return await asyncio.to_thread(self._count_tokens, messages)
 
     def _append_tool_result_archive_entry(
         self,
@@ -592,6 +630,8 @@ def _tool_name_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
 def _is_real_user_message(message: dict[str, Any]) -> bool:
     if message.get("role") != "user":
         return False
+    if message.get("_context"):
+        return False
     content = message.get("content")
     if isinstance(content, str) and content.lstrip().startswith("<compaction-summary>"):
         return False
@@ -630,7 +670,8 @@ def _fallback_context_entries(
     candidates = [
         dict(entry)
         for entry in history_entries
-        if entry.get("kind") in {"message", "planning_summary", "compaction"}
+        if entry.get("kind")
+        in {"message", "context", "planning_summary", "compaction"}
         and isinstance(entry.get("message"), dict)
     ]
     if len(candidates) == len(messages):
@@ -650,80 +691,135 @@ def _fallback_context_entries(
     return matched
 
 
-def _messages_from_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for entry in entries:
-        message = entry.get("message")
-        if isinstance(message, dict):
-            copied = dict(message)
-            entry_id = entry.get("id")
-            if isinstance(entry_id, str):
-                copied["_entry_id"] = entry_id
-            result.append(copied)
-    return result
-
-
-def _full_messages_from_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Like _messages_from_entries but also converts data-only tool_result/ask_user_answer entries."""
-    result: list[dict[str, Any]] = []
-    for entry in entries:
-        message = entry.get("message")
-        if isinstance(message, dict):
-            copied = dict(message)
-            entry_id = entry.get("id")
-            if isinstance(entry_id, str):
-                copied["_entry_id"] = entry_id
-            result.append(copied)
-            continue
-        data = entry.get("data")
-        if not isinstance(data, dict):
-            continue
-        tool_call_id = data.get("tool_call_id")
-        if not isinstance(tool_call_id, str) or not tool_call_id:
-            continue
-        kind = str(entry.get("kind") or "")
-        if kind == "tool_result":
-            raw = data.get("content")
-            content = str(raw or "") if not isinstance(raw, list) else str(raw)
-        else:
-            answer = data.get("answer")
-            content = answer if isinstance(answer, str) and answer.strip() else json.dumps(
-                {k: v for k, v in data.items() if k != "tool_call_id"},
-                ensure_ascii=False,
-            )
-        result.append({
-            "role": "tool",
-            "tool_call_id": tool_call_id,
-            "content": content,
-        })
-    return result
-
-
-def _context_index_for_message_cut(
+def _history_boundary_for_cut(
     context_entries: list[dict[str, Any]],
     *,
+    messages: list[dict[str, Any]],
     keep_from_message_index: int,
 ) -> int:
-    """Map a message-list cut point back to the full context entry list.
-
-    `find_cut_point()` sees only entries with a `message` dict. Context entries
-    can also contain data-only tool results, so a message cut after 2 messages
-    may correspond to `context_entries[:4]`, for example:
-    [user, assistant(tool_calls), tool_result, tool_result, user].
-    """
+    """Map the canonical cut back by persisted entry id, including data-only rows."""
     if keep_from_message_index <= 0:
         return 0
-
-    message_index = 0
-    for entry_index, entry in enumerate(context_entries):
-        if not isinstance(entry.get("message"), dict):
-            continue
-        if message_index == keep_from_message_index:
-            return entry_index
-        message_index += 1
-    if message_index == keep_from_message_index:
+    kept = messages[keep_from_message_index:]
+    first_kept_id = next(
+        (
+            message.get("_entry_id")
+            for message in kept
+            if isinstance(message.get("_entry_id"), str)
+        ),
+        None,
+    )
+    if first_kept_id is None:
         return len(context_entries)
-    raise RuntimeError("failed to map compaction cut point to context entries")
+    for index, entry in enumerate(context_entries):
+        if entry.get("id") == first_kept_id:
+            return index
+    raise RuntimeError("failed to map canonical compaction cut point to history entry")
+
+
+def _active_context_messages(
+    context_builder: Any,
+    context_entries: list[dict[str, Any]],
+    *,
+    branch_tip: str | None,
+) -> list[dict[str, Any]]:
+    latest = latest_visible_context_entries(context_entries)
+    active_entries = [
+        entry
+        for entry in latest.values()
+        if isinstance(entry.get("data"), dict)
+        and entry["data"].get("action") != "removed"
+    ]
+    if not active_entries:
+        return []
+    return [
+        message
+        for message in _canonical_messages(
+            context_builder,
+            active_entries,
+            branch_tip=branch_tip,
+        )
+        if message.get("_context")
+    ]
+
+
+def _canonical_messages(
+    context_builder: Any,
+    entries: list[dict[str, Any]],
+    *,
+    branch_tip: str | None,
+) -> list[dict[str, Any]]:
+    builder = getattr(context_builder, "build_llm_context_from_entries", None)
+    if callable(builder):
+        return builder(entries, branch_tip=branch_tip)
+    # Minimal test doubles may expose only build_llm_context_entries.  Reuse
+    # the production converter itself rather than maintaining a second one.
+    return ContextBuilder._repair_openai_tool_sequences(  # noqa: SLF001
+        ContextBuilder._entries_to_messages(entries),  # noqa: SLF001
+    )
+
+
+def _with_rehydrated_context(
+    kept_messages: list[dict[str, Any]],
+    cut_prefix: list[dict[str, Any]],
+    active_context_messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    kept_ids = {
+        message.get("_entry_id")
+        for message in kept_messages
+        if isinstance(message.get("_entry_id"), str)
+    }
+    prefix_ids = {
+        message.get("_entry_id")
+        for message in cut_prefix
+        if isinstance(message.get("_entry_id"), str)
+    }
+    rehydrated = [
+        message
+        for message in active_context_messages
+        if message.get("_entry_id") in prefix_ids
+        and message.get("_entry_id") not in kept_ids
+    ]
+    if not rehydrated:
+        return kept_messages
+    direct_user_index = next(
+        (
+            index
+            for index, message in enumerate(kept_messages)
+            if message.get("role") == "user" and not message.get("_context")
+        ),
+        len(kept_messages),
+    )
+    return [
+        *kept_messages[:direct_user_index],
+        *rehydrated,
+        *kept_messages[direct_user_index:],
+    ]
+
+
+def _summary_range_includes_current_user(
+    context_entries: list[dict[str, Any]],
+    summary_range: dict[str, str],
+) -> bool:
+    current_user_indices = [
+        index
+        for index, entry in enumerate(context_entries)
+        if (
+            str(entry.get("kind") or "message") == "message"
+            and isinstance(entry.get("message"), dict)
+            and entry["message"].get("role") == "user"
+            and not entry["message"].get("_context")
+        )
+    ]
+    if not current_user_indices:
+        return False
+    id_to_index = {
+        entry.get("id"): index
+        for index, entry in enumerate(context_entries)
+        if isinstance(entry.get("id"), str)
+    }
+    end_index = id_to_index.get(summary_range.get("end_entry_id"))
+    return end_index is not None and end_index >= current_user_indices[-1]
 
 
 def _summary_range_for_cut(

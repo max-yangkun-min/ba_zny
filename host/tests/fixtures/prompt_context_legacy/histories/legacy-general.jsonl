@@ -1,0 +1,3 @@
+{"kind":"session_header","id":"legacy-general","timestamp":"2026-08-16T00:00:00+00:00","model":"fixture-model","intent":"旧通用对话"}
+{"kind":"message","id":"general-u1","parent_id":null,"timestamp":"2026-08-16T00:00:01+00:00","loop_name":"root","message":{"role":"user","content":"旧问题"}}
+{"kind":"message","id":"general-a1","parent_id":"general-u1","timestamp":"2026-08-16T00:00:02+00:00","loop_name":"root","message":{"role":"assistant","content":"旧回答"}}

@@ -1,0 +1,8 @@
+{
+  "virtual_solution": true,
+  "solution_id": "legacy-virtual-role",
+  "biz_role_id": "default",
+  "biz_role_name": "虚拟角色",
+  "role_setup_dir": "/runtime/legacy-virtual-role",
+  "prompt_source": "# 虚拟角色说明\n\n沿用冻结的虚拟 setup snapshot。"
+}

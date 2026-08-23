@@ -14,6 +14,26 @@ interface Props {
   className?: string
 }
 
+interface ChatInputKeyboardEvent {
+  key: string
+  shiftKey: boolean
+  isComposing: boolean
+  keyCode?: number
+}
+
+// Keep these predicates in sync with apps/web/src/agent/components/chat/input-keyboard.ts.
+// They intentionally stay local to this package so the SDK remains independently buildable.
+function isImeCompositionKey(event: ChatInputKeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229
+}
+
+function shouldSubmitChatInput(
+  event: ChatInputKeyboardEvent,
+  menuOpen: boolean,
+): boolean {
+  return event.key === "Enter" && !event.shiftKey && !menuOpen && !isImeCompositionKey(event)
+}
+
 /**
  * 轻量聊天输入框：textarea（Enter 发送 / Shift+Enter 换行）+ 发送/停止按钮。
  * 不含第一方版本的富文本编辑、@ 补全、技能菜单、语音输入与模型选择。
@@ -40,8 +60,13 @@ export function ChatInput({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // 输入法组合中回车用于选字，不能触发发送
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // 输入法组合中回车用于选字，不能触发发送。
+    if (shouldSubmitChatInput({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      isComposing: event.nativeEvent.isComposing,
+      keyCode: event.nativeEvent.keyCode,
+    }, false)) {
       event.preventDefault()
       void handleSend()
     }

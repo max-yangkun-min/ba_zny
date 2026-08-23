@@ -29,6 +29,7 @@ export type RenderBlock =
       anchorId: string | null
     })
   | AssistantTurnRenderBlock
+  | (RenderBlockBase & { type: "context"; message: ChatMessage })
   | (RenderBlockBase & { type: "compaction"; message: ChatMessage })
   | (RenderBlockBase & {
       type: "planning_divider"
@@ -90,6 +91,7 @@ export function buildMessageListBlocks({
     if (loopName !== "root") return false
     if (agentLoopNames.has(loopName)) return false
     if (isHiddenInternalMessage(message)) return false
+    if (message.kind === "context") return Boolean(message.context)
     if (message.kind === "compaction") return true
     return message.role !== "tool" || getPlanningDividerKind(message) !== null
   })
@@ -147,6 +149,19 @@ export function buildMessageListBlocks({
         key: persistentId ?? `compaction-${blocks.length}`,
         persistentId,
         isStreaming: message.status === "streaming",
+      })
+      continue
+    }
+
+    if (message.kind === "context" && message.context) {
+      flushAssistant()
+      const persistentId = message.entry_id ?? null
+      blocks.push({
+        type: "context",
+        message,
+        key: persistentId ?? `context-${blocks.length}`,
+        persistentId,
+        isStreaming: false,
       })
       continue
     }

@@ -31,7 +31,7 @@ from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
-from blade_agent.host.service_endpoints import validate_public_endpoints_at_startup
+from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
@@ -66,6 +66,7 @@ from .routes import (
     admin_web_access,
     admin_sentry,
     app_analytics,
+    authoring_validation,
     api_keys,
     blade_os_deploy,
     config,
@@ -103,6 +104,7 @@ from .routes import (
     session_assets,
     session_browser,
     session_extra_info,
+    session_port_proxy,
     sessions,
     sessions_files,
     share,
@@ -487,7 +489,7 @@ def create_app(
 
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
-    validate_public_endpoints_at_startup()
+    validate_service_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
     # Initialize shared deps
     init_deps(workspace, skill_config, memory_client=memory_client)
@@ -729,6 +731,10 @@ def create_app(
                     await route_proxy.close()
                 except Exception:
                     logger.debug("session route proxy close failed", exc_info=True)
+            try:
+                await session_port_proxy.close_proxy_client()
+            except Exception:
+                logger.debug("session port proxy close failed", exc_info=True)
             # 释放 auth/api_keys/scheduled_tasks/prod_solution/workspace_assistant/multica
             # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
             try:
@@ -864,10 +870,12 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(sessions_files.router)
     app.include_router(app_cli.router)
+    app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
     app.include_router(session_app_mirror.router)
     app.include_router(session_extra_info.router)
+    app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
     app.include_router(user_config.router)

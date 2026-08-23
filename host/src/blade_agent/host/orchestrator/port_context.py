@@ -8,6 +8,19 @@ from typing import Any
 from ..solutions import PortMapping
 
 
+def build_access_origin(access_host: Any | None) -> str:
+    origin = getattr(access_host, "origin", None)
+    if isinstance(origin, str) and origin:
+        return origin
+    scheme = getattr(access_host, "scheme", None)
+    host = getattr(access_host, "host", None)
+    port = getattr(access_host, "port", None)
+    if scheme not in {"http", "https"} or not isinstance(host, str) or not host:
+        return ""
+    suffix = f":{port}" if isinstance(port, int) else ""
+    return f"{scheme}://{host}{suffix}"
+
+
 def build_access_url(access_host: Any | None, host_port: int) -> str:
     scheme = getattr(access_host, "scheme", None)
     host = getattr(access_host, "host", None)

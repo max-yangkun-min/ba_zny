@@ -49,6 +49,15 @@ PG_ADMIN_BOOTSTRAP_LOCK_KEY = 728314
 # sandbox_port_pool 分配段用它做跨进程串行化（04-payload日志与端口池.md §2）。
 PG_PORT_POOL_LOCK_KEY = 728315
 PG_VIBE_PORT_LOCK_KEY = 728316
+# PublishService 的 AI 评价总结重算:"校验认领是否仍然有效 → PATCH 回写
+# blade-os → 落库 complete" 这段关键区间跨进程/跨实例互斥用(第二个参数
+# 传 project_id,同一个 key 配不同 project_id 天然实现按 project 分段)。
+# 会话级锁(不是 xact 版本)——这段区间横跨一次到 blade-os 的网络请求,
+# 不能包进数据库事务里；cluster_mode 下同一个 project 的不同协作者可能
+# 被 gateway 按 user_id 路由到不同 ba 实例,进程内锁管不到这种情况。见
+# host/src/blade_agent/host/agent_board/_project_market_version_store.py
+# 的 market_version_lock。
+PG_MARKET_REVIEW_SUMMARY_LOCK_KEY = 728317
 
 
 def get_host_id() -> str:

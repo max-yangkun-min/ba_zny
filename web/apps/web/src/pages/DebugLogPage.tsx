@@ -164,8 +164,8 @@ function PayloadCard({
           </div>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[hsl(var(--muted-foreground))]">
             <span>{formatDate(payload.started_at)}</span>
-            <span>{payload.message_count} messages</span>
-            <span>{payload.tools_count} tools</span>
+            <span>{payload.message_count ?? "?"} messages</span>
+            <span>{payload.tools_count ?? "?"} tools</span>
             <span
               className={payload.error != null ? "text-[hsl(var(--swf-danger))]" : undefined}
             >

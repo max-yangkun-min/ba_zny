@@ -1,5 +1,7 @@
 # 技术设计文档
 
+> 本文中“AGENTS.md.j2 进入 system prompt”的部分已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代；当前渲染正文进入 `agent-instructions` User Context。Solution 架构的其余历史决策保留不变。
+
 > 与 [requirements.md](./requirements.md) 配套使用，决策编号 D-XX 沿用需求文档定义。
 
 ## 1. 架构概览

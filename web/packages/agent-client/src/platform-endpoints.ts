@@ -5,6 +5,7 @@ export const PLATFORM_SERVICE_NAMES = [
   "oauth",
   "llmGateway",
   "gitea",
+  "tile",
 ] as const
 
 export type PlatformServiceName = (typeof PLATFORM_SERVICE_NAMES)[number]
@@ -55,6 +56,7 @@ export function parsePlatformEndpoints(value: unknown): PlatformEndpoints | null
     if (!(name in value.services)) continue
     const url = normalizeServiceUrl(value.services[name])
     if (!url) return null
+    if (name === "agent" && new URL(url).pathname !== "/") return null
     services[name] = url
   }
 

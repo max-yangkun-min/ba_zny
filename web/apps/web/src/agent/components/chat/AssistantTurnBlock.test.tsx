@@ -1,13 +1,28 @@
 // @vitest-environment jsdom
 
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
-import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import {
+  AssistantTurnBlock,
+  defaultTurnDisplayMode,
+  formatExecutionDuration,
+  getExecutionDurationMs,
+} from "./AssistantTurnBlock"
+
+vi.mock("../markdown/MarkdownContent", () => ({
+  MarkdownContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+}))
+
+vi.mock("./ResourceIframe", () => ({
+  ResourceIframe: ({ ui }: { ui: { title?: string } }) => (
+    <div data-testid="inline-resource">{ui.title ?? "内联结果"}</div>
+  ),
+}))
 
 vi.hoisted(() => {
   const values = new Map<string, string>()
@@ -57,18 +72,18 @@ describe("AssistantTurnBlock 流式思考", () => {
     reasoningMessage("assistant-2", "最后的思考", "streaming"),
   ]
 
-  it("流式中只展示最新思考及其字数", () => {
+  it("流式中默认展开且只展示最新思考状态", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="turn-1"
         sessionId="session-1"
         messages={messages}
         isStreaming
+        forceExpanded
       />,
     )
 
-    expect(html).not.toContain("3 字")
-    expect(html).toContain("5 字")
+    expect(html).not.toContain(">已思考<")
     expect(html).toContain("正在思考")
   })
 
@@ -86,8 +101,7 @@ describe("AssistantTurnBlock 流式思考", () => {
       />,
     )
 
-    expect(html).toContain("3 字")
-    expect(html).toContain("5 字")
+    expect(html.match(/>已思考</g)).toHaveLength(2)
   })
 
   it("展开的流式子智能体也只展示最新思考", () => {
@@ -138,6 +152,880 @@ describe("AssistantTurnBlock 流式思考", () => {
       expect(container.textContent).toContain("5 字")
     } finally {
       act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+})
+
+describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
+  const completedMessages: ChatMessage[] = [
+    {
+      role: "assistant",
+      content: "最终回复仍然可见",
+      reasoning: "中间思考应该默认藏起来",
+      entry_id: "execution-1",
+      status: "completed",
+      duration_ms: 376_000,
+      tool_calls: [
+        {
+          id: "tool-1",
+          name: "Bash",
+          arguments: JSON.stringify({ description: "分析订单数据" }),
+          status: "done",
+          duration_ms: 100,
+        },
+      ],
+    },
+  ]
+
+  it("完成后默认折叠执行过程，但最终回复仍可见", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-turn"
+        sessionId="execution-session"
+        messages={completedMessages}
+      />,
+    )
+
+    expect(html).toContain("执行完成 6分16秒")
+    expect(html).toContain("最终回复仍然可见")
+    expect(html).not.toContain("中间思考应该默认藏起来")
+    expect(html).not.toContain("执行命令")
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it("纯图片最终回复始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-image-result"
+        sessionId="execution-image-result-session"
+        messages={[
+          {
+            role: "assistant",
+            content: [{ type: "image_url", image_url: { url: "https://example.com/result.png" } }],
+            entry_id: "execution-image-result-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "execution-image-tool-1",
+                name: "Bash",
+                arguments: JSON.stringify({ description: "生成结果图片" }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('src="https://example.com/result.png"')
+  })
+
+  it("纯文件最终回复始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-file-result"
+        sessionId="execution-file-result-session"
+        messages={[
+          {
+            role: "assistant",
+            content: [{ type: "file", name: "结果报告.pdf", data: "data:application/pdf;base64,AA==" }],
+            entry_id: "execution-file-result-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "execution-file-tool-1",
+                name: "Bash",
+                arguments: JSON.stringify({ description: "生成结果报告" }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="结果报告.pdf"')
+  })
+
+  it("forceExpanded 展开执行过程详情", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-expanded"
+        sessionId="execution-session-expanded"
+        messages={completedMessages}
+        forceExpanded
+      />,
+    )
+
+    expect(html).toContain("已思考")
+    expect(html).toContain("命令执行：分析订单数据")
+    expect(html).not.toContain(">参数<")
+    expect(html).toContain('aria-expanded="true"')
+  })
+
+  it("消息级失败默认展开执行详情", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-message-failed"
+        sessionId="execution-message-failed-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "保留的部分回复",
+            reasoning: "失败前的执行过程",
+            entry_id: "execution-message-failed-1",
+            status: "failed",
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行失败")
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain("已思考")
+  })
+
+  it("forceExpanded 优先于普通视图记住的折叠状态", () => {
+    const messagesWithError: ChatMessage[] = [
+      {
+        ...completedMessages[0],
+        entry_id: "execution-force-memory-1",
+        tool_calls: [{ ...completedMessages[0].tool_calls![0], status: "error" }],
+      },
+    ]
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        <AssistantTurnBlock
+          turnKey="execution-force-memory"
+          sessionId="execution-force-memory-session"
+          messages={messagesWithError}
+        />,
+      )
+    })
+    const summary = container.querySelector<HTMLButtonElement>(
+      '[data-testid="assistant-execution-summary"]',
+    )
+    expect(summary?.getAttribute("aria-expanded")).toBe("true")
+    act(() => summary?.click())
+    expect(summary?.getAttribute("aria-expanded")).toBe("false")
+    act(() => root.unmount())
+
+    const fullscreenRoot = createRoot(container)
+    try {
+      act(() => {
+        fullscreenRoot.render(
+          <AssistantTurnBlock
+            turnKey="execution-force-memory"
+            sessionId="execution-force-memory-session"
+            messages={messagesWithError}
+            forceExpanded
+          />,
+        )
+      })
+      expect(
+        container
+          .querySelector('[data-testid="assistant-execution-summary"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true")
+    } finally {
+      act(() => fullscreenRoot.unmount())
+    }
+  })
+
+  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-recovered-error"
+        sessionId="execution-recovered-error-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-recovered-error-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "recovered-error-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "已换用其他方式完成任务",
+            entry_id: "execution-recovered-error-2",
+            status: "completed",
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行完成 · 部分步骤失败")
+    expect(html).not.toContain(">执行失败<")
+  })
+
+  it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-message-recovered"
+        sessionId="execution-message-recovered-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "子智能体执行失败",
+            entry_id: "execution-message-recovered-1",
+            status: "failed",
+          },
+          {
+            role: "assistant",
+            content: "根智能体已改用其他方式完成任务",
+            entry_id: "execution-message-recovered-2",
+            status: "completed",
+            reasoning: "重新规划执行路径",
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行完成 · 部分步骤失败")
+    expect(html).not.toContain(">执行失败<")
+  })
+
+  it("混合异常按最后出现的取消状态显示中断", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-error-then-cancelled"
+        sessionId="execution-error-then-cancelled-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-error-then-cancelled-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "mixed-error-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "error",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "正在改用其他方式",
+            entry_id: "execution-error-then-cancelled-2",
+            status: "completed",
+          },
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-error-then-cancelled-3",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "mixed-cancelled-1",
+                name: "Bash",
+                arguments: "{}",
+                status: "cancelled",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行已中断")
+    expect(html).not.toContain("部分步骤失败")
+  })
+
+  it("等待输入时问题卡始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-question"
+        sessionId="execution-session-question"
+        messages={[
+          {
+            role: "assistant",
+            content: "需要确认输出格式",
+            entry_id: "execution-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "ask-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "awaiting_answer",
+              },
+            ],
+          },
+        ]}
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(html).toContain("等待输入")
+    expect(html).toContain("请选择格式")
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it("已回答的历史提问不再显示等待输入", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-answered-question"
+        sessionId="execution-session-answered-question"
+        messages={[
+          {
+            role: "assistant",
+            content: "已按 PDF 格式继续执行",
+            entry_id: "execution-answered-question-1",
+            status: "paused",
+            tool_calls: [
+              {
+                id: "answered-question-1",
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(html).toContain("执行完成")
+    expect(html).not.toContain("等待输入")
+  })
+
+  it("内联结果始终显示在折叠区外", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-inline-resource"
+        sessionId="execution-session-inline-resource"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-inline-resource-1",
+            status: "completed",
+            blocks: [
+              {
+                type: "tool_ui",
+                tool_call_id: "inline-resource-1",
+                content: {
+                  target: "inline",
+                  height: 320,
+                  title: "财务报告",
+                  resourceHTML: "<p>报告内容</p>",
+                },
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain("执行完成")
+    expect(html).toContain("财务报告")
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it("默认折叠时仍保留历史 preview 的打开入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-preview-resource"
+        sessionId="execution-session-preview-resource"
+        messages={[
+          {
+            role: "assistant",
+            content: "报告已生成",
+            entry_id: "execution-preview-resource-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "preview-resource-1",
+                name: "Write",
+                arguments: JSON.stringify({
+                  description: "生成销售报告",
+                  file_path: "/workspace/销售报告.html",
+                }),
+                status: "done",
+              },
+              {
+                id: "preview-input-1",
+                name: "Read",
+                arguments: JSON.stringify({ file_path: "/workspace/输入资料.md" }),
+                status: "done",
+              },
+              {
+                id: "preview-pending-output-1",
+                name: "Write",
+                arguments: JSON.stringify({ file_path: "/workspace/未完成报告.html" }),
+                status: "pending",
+              },
+            ],
+            blocks: [
+              {
+                type: "tool_ui",
+                tool_call_id: "preview-resource-1",
+                content: {
+                  target: "preview",
+                  height: 720,
+                  title: "销售报告",
+                  resourceHTML: "<p>报告内容</p>",
+                },
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="打开 销售报告"')
+    expect(html).toContain('title="预览 /workspace/销售报告.html"')
+    expect(html).not.toContain("输入资料.md")
+    expect(html).not.toContain("未完成报告.html")
+  })
+
+  it("默认折叠时保留成功 MultiEdit 的文件入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-multi-edit-output"
+        sessionId="execution-multi-edit-output-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "已批量更新报告",
+            entry_id: "execution-multi-edit-output-1",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "multi-edit-output-1",
+                name: "MultiEdit",
+                arguments: JSON.stringify({
+                  description: "批量更新销售报告",
+                  file_path: "/workspace/销售报告.md",
+                  edits: [],
+                }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('title="预览 /workspace/销售报告.md"')
+  })
+
+  it("展开子智能体时内联结果仍只渲染一次", () => {
+    const sessionId = "execution-child-inline-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "assistant",
+              content: "子智能体已生成报告",
+              entry_id: "child-inline-message-1",
+              loop_name: "child-inline-loop",
+              status: "completed",
+              blocks: [
+                {
+                  type: "tool_ui",
+                  tool_call_id: "child-inline-tool-1",
+                  content: {
+                    target: "inline",
+                    height: 320,
+                    title: "子智能体报告",
+                    resourceHTML: "<p>报告内容</p>",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-inline-loop": {
+              toolCallId: "child-inline-agent-1",
+              description: "生成报告",
+              status: "done",
+            },
+          },
+        },
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-child-inline"
+            sessionId={sessionId}
+            messages={[
+              {
+                role: "assistant",
+                content: "最终回复",
+                entry_id: "child-inline-root-1",
+                status: "completed",
+                tool_calls: [
+                  {
+                    id: "child-inline-agent-1",
+                    name: "Agent",
+                    arguments: JSON.stringify({ description: "生成报告" }),
+                    status: "done",
+                  },
+                ],
+              },
+            ]}
+            forceExpanded
+          />,
+        )
+      })
+
+      expect(container.querySelectorAll('[data-testid="inline-resource"]')).toHaveLength(1)
+      expect(container.textContent).toContain("子智能体报告")
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+
+  it("子智能体内部用户消息不显示且子结果不冒充最终回复", () => {
+    const sessionId = "execution-child-user-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "user",
+              content: "内部委派提示",
+              entry_id: "child-user-prompt-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:00:00.000Z",
+            },
+            {
+              role: "assistant",
+              content: "子智能体分析过程",
+              entry_id: "child-user-assistant-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:03:00.000Z",
+              status: "completed",
+            },
+            {
+              role: "user",
+              content: "内部用户回答",
+              entry_id: "child-user-answer-1",
+              loop_name: "child-user-loop",
+              timestamp: "2026-08-21T10:04:00.000Z",
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-user-loop": {
+              toolCallId: "child-user-agent-1",
+              description: "分析任务",
+              status: "done",
+            },
+          },
+        },
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-child-user"
+            sessionId={sessionId}
+            messages={[
+              {
+                role: "assistant",
+                content: "根智能体最终回复",
+                entry_id: "child-user-root-1",
+                timestamp: "2026-08-21T10:02:00.000Z",
+                status: "completed",
+                tool_calls: [
+                  {
+                    id: "child-user-agent-1",
+                    name: "Agent",
+                    arguments: JSON.stringify({ description: "分析任务" }),
+                    status: "done",
+                  },
+                ],
+              },
+            ]}
+            forceExpanded
+          />,
+        )
+      })
+
+      expect(container.textContent).toContain("子智能体分析过程")
+      expect(container.textContent).toContain("根智能体最终回复")
+      expect(container.textContent).not.toContain("内部委派提示")
+      expect(container.textContent).not.toContain("内部用户回答")
+
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      expect(container.textContent).toContain("根智能体最终回复")
+      expect(container.textContent).not.toContain("子智能体分析过程")
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+
+  it("子智能体失败时根轮次默认展开失败详情", () => {
+    const sessionId = "execution-child-failed-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "assistant",
+              content: "子智能体执行失败",
+              entry_id: "child-failed-message-1",
+              loop_name: "child-failed-loop",
+              status: "failed",
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-failed-loop": {
+              toolCallId: "child-failed-agent-1",
+              description: "分析任务",
+              status: "error",
+            },
+          },
+        },
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-child-failed"
+            sessionId={sessionId}
+            messages={[
+              {
+                role: "assistant",
+                content: "",
+                entry_id: "child-failed-root-1",
+                status: "completed",
+                tool_calls: [
+                  {
+                    id: "child-failed-agent-1",
+                    name: "Agent",
+                    arguments: JSON.stringify({ description: "分析任务" }),
+                    status: "done",
+                  },
+                ],
+              },
+            ]}
+          />,
+        )
+      })
+
+      expect(container.textContent).toContain("执行失败")
+      expect(
+        container
+          .querySelector('[data-testid="assistant-execution-summary"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true")
+      expect(container.textContent).toContain("子智能体执行失败")
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ messages: {}, agentLoops: {} })
+    }
+  })
+
+  it("点击摘要展开后显示原有执行详情", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-click"
+            sessionId="execution-session-click"
+            messages={completedMessages}
+          />,
+        )
+      })
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      expect(container.textContent).toContain("已思考")
+      expect(container.textContent).toContain("命令执行：分析订单数据")
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it("运行中显示进行中和已用时，不冒充执行完成", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-running"
+        sessionId="execution-session-running"
+        messages={[
+          {
+            ...completedMessages[0],
+            entry_id: "execution-running-1",
+            status: "streaming",
+            timestamp: "2026-08-21T07:00:00.000Z",
+          },
+        ]}
+        isStreaming
+      />,
+    )
+
+    expect(html).toContain("正在执行")
+    expect(html).not.toContain("执行完成")
+    expect(html).toContain('aria-expanded="true"')
+  })
+
+  it("运行中也能真实展开和收起执行过程", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <AssistantTurnBlock
+            turnKey="execution-running-toggle"
+            sessionId="execution-session-running-toggle"
+            messages={[
+              {
+                ...completedMessages[0],
+                entry_id: "execution-running-toggle-1",
+                status: "streaming",
+              },
+            ]}
+            isStreaming
+          />,
+        )
+      })
+      const summary = container.querySelector<HTMLButtonElement>(
+        '[data-testid="assistant-execution-summary"]',
+      )
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("false")
+      expect(container.textContent).not.toContain("分析订单数据")
+      act(() => summary?.click())
+      expect(summary?.getAttribute("aria-expanded")).toBe("true")
+      expect(container.textContent).toContain("命令执行：分析订单数据")
+      expect(container.textContent).toContain("最终回复仍然可见")
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it("用消息的真实 duration_ms 累加执行耗时", () => {
+    expect(
+      getExecutionDurationMs({
+        messages: completedMessages,
+        isStreaming: false,
+      }),
+    ).toBe(376_000)
+    expect(formatExecutionDuration(376_000)).toBe("6分16秒")
+    expect(
+      defaultTurnDisplayMode({
+        forceExpanded: false,
+        hasActionableToolCall: false,
+        isStreaming: false,
+      }),
+    ).toBe("compact")
+    expect(
+      defaultTurnDisplayMode({
+        forceExpanded: false,
+        hasActionableToolCall: false,
+        isStreaming: true,
+      }),
+    ).toBe("detail")
+  })
+
+  it("根轮次耗时不重复累计子智能体耗时", () => {
+    const sessionId = "execution-agent-duration-session"
+    act(() => {
+      useChatStore.setState({
+        messages: {
+          [sessionId]: [
+            {
+              role: "assistant",
+              content: "子智能体结果",
+              entry_id: "child-duration-1",
+              loop_name: "child-duration-loop",
+              status: "completed",
+              duration_ms: 20_000,
+            },
+          ],
+        },
+        agentLoops: {
+          [sessionId]: {
+            "child-duration-loop": {
+              toolCallId: "agent-duration-1",
+              description: "子智能体",
+              status: "done",
+            },
+          },
+        },
+      })
+    })
+    try {
+      const html = renderToStaticMarkup(
+        <AssistantTurnBlock
+          turnKey="execution-agent-duration"
+          sessionId={sessionId}
+          messages={[
+            {
+              role: "assistant",
+              content: "最终回复",
+              entry_id: "root-duration-1",
+              status: "completed",
+              duration_ms: 10_000,
+              tool_calls: [
+                {
+                  id: "agent-duration-1",
+                  name: "Agent",
+                  arguments: JSON.stringify({ description: "子智能体" }),
+                  status: "done",
+                },
+              ],
+            },
+          ]}
+        />,
+      )
+
+      expect(html).toContain("执行完成 10秒")
+      expect(html).not.toContain("执行完成 30秒")
+    } finally {
       useChatStore.setState({ messages: {}, agentLoops: {} })
     }
   })
