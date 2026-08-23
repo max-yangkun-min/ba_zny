@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -736,4 +737,89 @@ func TestArgsEqual(t *testing.T) {
 			t.Errorf("argsEqual(%v, %v) = %v, want %v", c.a, c.b, got, c.want)
 		}
 	}
+}
+
+// TestLaunchKillsXvncWhenSocketHealthCheckFailsDuringGrace 真实存在的坑
+// （Codex review 指出）：xvncAliveFor 同时查 socket 文件和进程存活，任一为假
+// 就判定"不健康"。宽限期结束时这项复查失败，之前只杀了目标进程，没有一并
+// 收 Xvnc——如果 Xvnc 进程本身其实还活着，只是它的 socket 文件被外部删掉了
+// （沙盒内代码误删 /tmp/.X11-unix/X<display> 这类场景），这个真实存活的
+// Xvnc 会带着它的 display/RFB 端口变成孤儿，池子里这个槽位却已经被释放，
+// 下一个 launch 分到同一个 display 时会撞车。验证：宽限期内删掉 socket 文件
+// （不杀 Xvnc 进程本身），launch 应该失败，且 Xvnc 进程本身也应该被杀掉，
+// 不能留成孤儿。
+func TestLaunchKillsXvncWhenSocketHealthCheckFailsDuringGrace(t *testing.T) {
+	root := setupStubEnv(t)
+	origGrace := launchGrace
+	launchGrace = 300 * time.Millisecond
+	t.Cleanup(func() { launchGrace = origGrace })
+
+	displayBase := 205
+	actor := newTestActor(t, 4, displayBase, 16005)
+
+	xvncPidFile := filepath.Join(root, "xvnc.pid")
+	stubXvnc := filepath.Join(root, "stub-xvnc-record-pid.sh")
+	writeExecutable(t, stubXvnc, `#!/bin/sh
+echo $$ > "`+xvncPidFile+`"
+mkdir -p "$STUB_X11_DIR"
+touch "$STUB_X11_DIR/X${1#:}"
+sleep 300
+`)
+	xvncBin = stubXvnc
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	socketPath := x11SocketPath(strconv.Itoa(displayBase))
+	go func() {
+		// 宽限期中途只删 socket 文件，不碰 Xvnc 进程本身——模拟"进程还活着，
+		// 探活判据（socket 文件）先失效"这个真实场景，跟旁边那条直接杀掉
+		// 整个进程的测试（TestLaunchFailsWhenXvncDiesDuringGracePeriod）
+		// 区分开。
+		//
+		// 不能一看到 socket 出现就立刻删——那会跟 startXvnc 自己的就绪轮询
+		// （xvncReadyPollDelay=100ms 一轮）竞争，可能在 startXvnc 还没来得及
+		// 探测到 socket 存在、判定"启动成功"之前就被删掉，那样命中的是
+		// startXvnc 自己的启动超时失败路径（它内部本来就会自己收拾），不是
+		// 这里要验证的"宽限期内启动已经成功、之后 socket 才消失"这条路径。
+		// 等 xvnc pid 文件出现（进程已经起来，startXvnc 大概率已经在这之后
+		// 的第一轮检查里就判定成功）之后，再等一段安全余量，确保这个删除
+		// 发生在 startXvnc 成功返回之后、宽限期结束之前。
+		if _, err := waitForFileContent(t, xvncPidFile, 2*time.Second); err != nil {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+		_ = os.Remove(socketPath)
+	}()
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err == nil {
+		t.Fatal("Xvnc 探活失败（socket 文件消失）时，launch 应该报错，不能发布成 running")
+	}
+
+	xvncPidRaw, err := waitForFileContent(t, xvncPidFile, 2*time.Second)
+	if err != nil {
+		t.Fatalf("没能读到 Xvnc pid: %v", err)
+	}
+	xvncPid, err := strconv.Atoi(strings.TrimSpace(xvncPidRaw))
+	if err != nil {
+		t.Fatalf("解析 Xvnc pid 失败: %v", err)
+	}
+
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(xvncPid) }) {
+		t.Fatal("socket 探活失败导致 launch 失败后，Xvnc 进程本身也应该被杀掉，" +
+			"不能留成孤儿一直占着 display/端口")
+	}
+}
+
+// waitForFileContent 轮询等文件出现且非空，返回其内容。
+func waitForFileContent(t *testing.T, path string, timeout time.Duration) (string, error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+			return string(b), nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return "", fmt.Errorf("等待文件 %s 出现内容超时", path)
 }

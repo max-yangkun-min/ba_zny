@@ -52,6 +52,19 @@ type sessionState struct {
 	cmd           *exec.Cmd
 	xvncCmd       *exec.Cmd
 	websockifyCmd *exec.Cmd
+	// websockifyGeneration 是 websockify 这一个子进程自己的世代计数器，跟
+	// sessionState.generation（整个 session 的拉起尝试世代）是两回事——
+	// websockify 懒启动/自愈重启（handleStreamInfo/handleWebsockifyRestarted）
+	// 不会、也不该去动外层 generation（目标/Xvnc 都没变，仍然是同一次拉起
+	// 尝试）。每次 handleWebsockifyRestarted 成功换上一个新实例就 +1，
+	// websockifyExitedMsg 带着它发起监听时的那个值一起回传——不这样区分的
+	// 话，旧实例意外死亡触发自愈重启、新实例已经换上之后，旧实例的退出
+	// 消息才姗姗来迟（两个 goroutine 各自往 inbox 发消息，先后顺序不保证），
+	// handleWebsockifyExited 光凭外层 generation 相同就会把刚换上的新实例
+	// 句柄当"死了"给清掉——下一次 /stream 请求会在这个还活着的端口上再起
+	// 一个 websockify，actor 从此彻底失去对这个正常工作实例的追踪（Codex
+	// review 指出）。
+	websockifyGeneration uint64
 	// pendingStreamInfoReplies 是 handleStreamInfo 懒重启 websockify 期间
 	// 排队等结果的 reply 列表——两个 /stream 请求在同一个 session 上前后脚
 	// 到达、都撞见 websockifyCmd 已死时，第一个触发 startWebsockify（约
@@ -215,6 +228,8 @@ type xvncExitedMsg struct {
 type websockifyExitedMsg struct {
 	sessionID  string
 	generation uint64
+	// websockifyGeneration 见 sessionState.websockifyGeneration 字段头注释。
+	websockifyGeneration uint64
 }
 type teardownDoneMsg struct {
 	sessionID  string
@@ -569,7 +584,17 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 		// 杀掉）。发布成功之前重新确认一次，死了的话按跟宽限期内直接退出
 		// 同样的失败语义处理，不发布这次尝试——只是把窗口从两秒缩到这几行
 		// 代码的执行时间，不是彻底消除竞态。
+		//
+		// xvncAliveFor 同时查 socket 文件和进程存活，两者任一为假就返回
+		// false——socket 文件被外部删掉（比如沙盒内代码误删
+		// /tmp/.X11-unix/X<display>）时，Xvnc 进程本身可能还活着，只杀目标
+		// 进程不够：这个真实存活的 Xvnc 会带着它的 display/RFB 端口一起变成
+		// 孤儿，而 applyLaunchResult 的失败分支会把这次占的槽位放回池子，
+		// 下一个 launch 分到这个槽位、复用同一个 display 号时要么直接启动
+		// 失败、要么意外连到这个孤儿上（Codex review 指出）。不管 Xvnc 到底
+		// 是真死了还是只是探活判据失败，这条失败路径上都无条件收一次。
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killXvncProcessAndWaitForExit(xvncCmd)
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen,
 			err: errLaunchFailed("虚拟显示器在目标应用启动过程中意外退出，请重试")}
 		return
@@ -779,11 +804,13 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 	}
 	s.websockifyCmd = m.cmd
 	s.lastBusyMs = time.Now().UnixMilli()
+	// 换上一个新实例，见 sessionState.websockifyGeneration 字段头注释。
+	s.websockifyGeneration++
 
-	gen, sessionID, inbox, exited := s.generation, m.sessionID, a.inbox, m.exited
+	gen, wsGen, sessionID, inbox, exited := s.generation, s.websockifyGeneration, m.sessionID, a.inbox, m.exited
 	go func() {
 		<-exited
-		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen}
+		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen, websockifyGeneration: wsGen}
 	}()
 	for _, reply := range waiters {
 		// 预占：见 activeStreams 字段头注释。每个 waiter 各自代表一次独立的
@@ -858,6 +885,13 @@ func (a *daemonActor) handleXvncExited(m xvncExitedMsg) {
 func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation {
+		return
+	}
+	// websockifyGeneration 不匹配：这条退出消息说的是一个更早的 websockify
+	// 实例，在消息送达之前就已经被 handleWebsockifyRestarted 换成了新的
+	// 一个（见 sessionState.websockifyGeneration 字段头注释）——当前
+	// s.websockifyCmd 是那个新实例，还活着，不能被这条迟到的旧消息清掉。
+	if s.websockifyGeneration != m.websockifyGeneration {
 		return
 	}
 	// 沿用旧代码语义：websockify 单独死掉不牵连 target/xvnc，下次

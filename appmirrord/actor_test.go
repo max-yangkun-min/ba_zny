@@ -788,3 +788,93 @@ func TestActorShutdownKillsInFlightLaunchBeforeItCompletes(t *testing.T) {
 	case <-time.After(3 * time.Second):
 	}
 }
+
+// TestActorIgnoresStaleWebsockifyExitAfterSelfHealRestart 真实存在的坑
+// （Codex review 指出）：websockify 意外死亡触发的退出消息和自愈重启各自走
+// 独立的 goroutine 往 actor.inbox 发消息，先后顺序不保证——如果旧实例的退出
+// 消息在自愈重启换上新实例之后才被 actor 处理到，光凭 sessionState.generation
+// （只在整个 session 重新 launch 时才变，websockify 单独重启不会碰它）判断
+// 是否作废是不够的，会把刚换上的、活得好好的新实例句柄当"死了"清掉——下一次
+// /stream 请求会在这个还活着的端口上再起一个 websockify，actor 从此彻底
+// 失去对这个正常工作实例的追踪。验证：模拟旧实例的退出消息在新实例已经换上
+// 之后才送达，不该清掉新实例的句柄；对应新实例自己的退出消息则应该正常清掉。
+func TestActorIgnoresStaleWebsockifyExitAfterSelfHealRestart(t *testing.T) {
+	root := setupStubEnv(t)
+	setupWebsockifyStub(t, root)
+	actor := newTestActor(t, 4, 260, 16600)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	streamInfo := func() streamInfoReply {
+		reply := make(chan streamInfoReply, 1)
+		actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply}
+		return <-reply
+	}
+
+	if res := streamInfo(); res.err != nil {
+		t.Fatalf("第一次 streamInfoReq 应该成功懒启动 websockify: %v", res.err)
+	}
+
+	var gen, wsGen1 uint64
+	var firstPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["s1"]
+		gen = s.generation
+		wsGen1 = s.websockifyGeneration
+		firstPID = s.websockifyCmd.Process.Pid
+	})
+
+	if err := exec.Command("kill", "-9", strconv.Itoa(firstPID)).Run(); err != nil {
+		t.Fatalf("杀 websockify 失败: %v", err)
+	}
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(firstPID) }) {
+		t.Fatal("websockify 应该已经被杀死")
+	}
+
+	if res := streamInfo(); res.err != nil {
+		t.Fatalf("自愈重启应该成功: %v", res.err)
+	}
+
+	var wsGen2 uint64
+	var secondPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["s1"]
+		wsGen2 = s.websockifyGeneration
+		secondPID = s.websockifyCmd.Process.Pid
+	})
+	if secondPID == firstPID || secondPID == 0 {
+		t.Fatalf("自愈应该换上一个新实例: first=%d second=%d", firstPID, secondPID)
+	}
+	if wsGen2 == wsGen1 {
+		t.Fatal("websockifyGeneration 应该在换实例后递增")
+	}
+
+	// 模拟第一个（已死）实例的退出消息姗姗来迟，在第二个实例已经换上之后
+	// 才被 actor 处理到。
+	actor.inbox <- websockifyExitedMsg{sessionID: "s1", generation: gen, websockifyGeneration: wsGen1}
+	var cmdAfterStaleExit *exec.Cmd
+	runOnActor(t, actor, func(a *daemonActor) {
+		cmdAfterStaleExit = a.targets["s1"].websockifyCmd
+	})
+	if cmdAfterStaleExit == nil {
+		t.Fatal("来自旧实例的过期退出消息不该清掉刚换上的新实例句柄")
+	}
+	if cmdAfterStaleExit.Process.Pid != secondPID {
+		t.Fatalf("句柄应该仍然指向新实例: 期望 pid=%d 实际 pid=%d", secondPID, cmdAfterStaleExit.Process.Pid)
+	}
+
+	// 真正对应当前实例的退出消息，应该照常清掉。
+	actor.inbox <- websockifyExitedMsg{sessionID: "s1", generation: gen, websockifyGeneration: wsGen2}
+	var cmdAfterRealExit *exec.Cmd
+	runOnActor(t, actor, func(a *daemonActor) {
+		cmdAfterRealExit = a.targets["s1"].websockifyCmd
+	})
+	if cmdAfterRealExit != nil {
+		t.Fatal("对应当前实例的退出消息应该正常清掉句柄")
+	}
+}
