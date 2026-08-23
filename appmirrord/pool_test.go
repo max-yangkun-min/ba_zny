@@ -103,3 +103,37 @@ func TestSlotPoolAcquireWithEmptySessionIDDoesNotLookFree(t *testing.T) {
 		t.Fatal("正确 release 之后，槽位应该重新可用")
 	}
 }
+
+// TestValidatePoolPortRangesAcceptsProductionDefaults 默认值组合（displayBase=99,
+// wsPortBase=6080）搭配默认 max=8 时天然不会撞：RFB 池是 5999-6006，
+// websockify 池是 6080-6087，两边隔着一大段空隙，不应该被拒绝。
+func TestValidatePoolPortRangesAcceptsProductionDefaults(t *testing.T) {
+	if err := validatePoolPortRanges(8, 99, 6080); err != nil {
+		t.Fatalf("默认配置组合不应该被拒绝: %v", err)
+	}
+}
+
+// TestValidatePoolPortRangesRejectsOverlapAtScale 真实存在的坑（Codex
+// review 指出）：默认 displayBase=99/wsPortBase=6080 组合下，
+// APPMIRRORD_MAX_CONCURRENT_TARGETS 调到 82 时，RFB 池最后一个端口
+// （5900+99+81=6080）撞上 websockify 池的第一个端口——两个槽位各自认为
+// 自己独占的端口其实是同一个，要么其中一个进程 bind 失败，要么更隐蔽地，
+// 一路画面的 /stream 转发实际连到了另一路的服务上。验证 max=82 应该被
+// 拒绝，81（刚好不重叠）应该被接受，把边界卡准。
+func TestValidatePoolPortRangesRejectsOverlapAtScale(t *testing.T) {
+	if err := validatePoolPortRanges(82, 99, 6080); err == nil {
+		t.Fatal("max=82 时 RFB 池会撞上 websockify 池的第一个端口，应该被拒绝")
+	}
+	if err := validatePoolPortRanges(81, 99, 6080); err != nil {
+		t.Fatalf("max=81 时两个池子刚好不重叠（RFB 最后一个端口 6079，websockify 第一个端口 6080），不应该被拒绝: %v", err)
+	}
+}
+
+// TestValidatePoolPortRangesRejectsOutOfRangePort 校验端口范围本身也要卡住
+// ——displayBase 配得太大时，RFB 端口（5900+displayBase+slot）可能直接超出
+// 65535 这个 TCP 端口上限。
+func TestValidatePoolPortRangesRejectsOutOfRangePort(t *testing.T) {
+	if err := validatePoolPortRanges(8, 60000, 6080); err == nil {
+		t.Fatal("displayBase 配得太大导致 RFB 端口超出合法范围时应该被拒绝")
+	}
+}

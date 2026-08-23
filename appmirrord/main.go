@@ -89,7 +89,11 @@ func handleGracefulShutdown() {
 }
 
 func main() {
-	pool := newSlotPool(maxConcurrentTargets(), displayNumBase(), websockifyPortBase())
+	max, base, wsBase := maxConcurrentTargets(), displayNumBase(), websockifyPortBase()
+	if err := validatePoolPortRanges(max, base, wsBase); err != nil {
+		log.Fatalf("端口池配置无效: %v", err)
+	}
+	pool := newSlotPool(max, base, wsBase)
 	globalActor = newDaemonActor(pool)
 	go globalActor.run()
 

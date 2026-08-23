@@ -2,7 +2,10 @@
 // goroutine 调用，不需要锁——acquire/release 都是纯逻辑，没有并发访问。
 package main
 
-import "strconv"
+import (
+	"fmt"
+	"strconv"
+)
 
 const defaultMaxConcurrentTargets = 8
 
@@ -78,3 +81,34 @@ func (p *slotPool) wsPortFor(slot int) string     { return strconv.Itoa(p.wsPort
 // rfbPortFor 是 TigerVNC 按 display 号换算的默认 RFB 端口（5900+display），
 // 不是单独配置项——这是 TigerVNC 的既定规则，不是本项目的选型。
 func (p *slotPool) rfbPortFor(slot int) int { return 5900 + p.displayBase + slot }
+
+// validatePoolPortRanges 校验 RFB 端口池（5900+displayBase 起 max 个）和
+// websockify 端口池（wsPortBase 起 max 个）不重叠、且都落在合法 TCP 端口
+// 范围内。这两个池子各自的起始值分别来自
+// APPMIRRORD_DISPLAY_NUM/APPMIRRORD_WEBSOCKIFY_PORT 两个独立的环境变量，
+// 默认值 99/6080 搭配默认 max=8 时天然不会撞（RFB 池是 5999-6006，
+// websockify 池是 6080-6087），但运营方按容器规格调大
+// APPMIRRORD_MAX_CONCURRENT_TARGETS（见 maxConcurrentTargets 头注释"落地前
+// 建议实测单路资源占用再定案"，暗示这个值会被调）时，两个池子会各自线性
+// 扩张——默认值组合下 max 达到 82 时，RFB 池的最后一个端口
+// （5900+99+81=6080）就撞上了 websockify 池的第一个端口，两个槽位各自认为
+// 自己独占的端口其实是同一个：要么其中一个进程 bind 失败启动报错，要么
+// 更隐蔽地，一路画面的 /stream 转发实际连到了另一路的服务上，把不同
+// session 的画面串在一起（Codex review 指出）。这类配置错误应该在启动时
+// 直接拒绝、给出清晰原因，不能等运营方调大并发上限之后才在某次随机的
+// 槽位分配里偶然暴露成一个难以复现的"画面串了"问题。
+func validatePoolPortRanges(max, displayBase, wsPortBase int) error {
+	rfbLo, rfbHi := 5900+displayBase, 5900+displayBase+max-1
+	wsLo, wsHi := wsPortBase, wsPortBase+max-1
+	const minPort, maxPort = 1, 65535
+	if rfbLo < minPort || rfbHi > maxPort {
+		return fmt.Errorf("RFB 端口池 %d-%d 超出合法端口范围(%d-%d)，检查 APPMIRRORD_DISPLAY_NUM 和 APPMIRRORD_MAX_CONCURRENT_TARGETS 的搭配", rfbLo, rfbHi, minPort, maxPort)
+	}
+	if wsLo < minPort || wsHi > maxPort {
+		return fmt.Errorf("websockify 端口池 %d-%d 超出合法端口范围(%d-%d)，检查 APPMIRRORD_WEBSOCKIFY_PORT 和 APPMIRRORD_MAX_CONCURRENT_TARGETS 的搭配", wsLo, wsHi, minPort, maxPort)
+	}
+	if rfbLo <= wsHi && wsLo <= rfbHi {
+		return fmt.Errorf("RFB 端口池 %d-%d 与 websockify 端口池 %d-%d 重叠，调大 APPMIRRORD_DISPLAY_NUM/APPMIRRORD_WEBSOCKIFY_PORT 之间的间距，或调小 APPMIRRORD_MAX_CONCURRENT_TARGETS", rfbLo, rfbHi, wsLo, wsHi)
+	}
+	return nil
+}
