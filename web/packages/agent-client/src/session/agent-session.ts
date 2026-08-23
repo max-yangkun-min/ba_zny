@@ -385,13 +385,11 @@ export class AgentSession {
     let optimisticTurnId: string | null = null
     let optimisticAskAnswer: AskUserAnswerData | undefined
     let previousAskAnswer: AskUserAnswerData | undefined
-    if (!(askUserAnswer && typeof askUserAnswer.tool_call_id === "string")) {
-      this.update((state) => {
-        const next = addUserMessage(state, content)
-        optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
-        return next
-      })
-    }
+    this.update((state) => {
+      const next = addUserMessage(state, content)
+      optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
+      return next
+    })
     this.update((s) => ({ ...s, isStreaming: true }))
     if (askUserAnswer && typeof askUserAnswer.tool_call_id === "string") {
       const { tool_call_id, ...rest } = askUserAnswer

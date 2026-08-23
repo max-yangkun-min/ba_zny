@@ -11,6 +11,7 @@ import {
   useChatStore,
 } from "../../stores/chat-store"
 import { ChatInput, type ChatSendOptions } from "./ChatInput"
+import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { SessionReplayBar } from "./SessionReplayBar"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
@@ -92,7 +93,6 @@ export function ChatView({
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const turns = useChatStore((s) => s.turns[sessionId] ?? [])
   const acceptedRunVersion = useChatStore((s) => s.acceptedRunVersion[sessionId] ?? 0)
-  const [newUserMessageKey, setNewUserMessageKey] = useState(0)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
@@ -141,36 +141,47 @@ export function ChatView({
       saved,
     ])
   }, [])
-  const onConfirmPlan = useCallback(
-    (action: "execute" | "revise", text?: string) => {
-      if (action === "execute") {
-        send("计划已确认，开始执行", "executing")
-      } else if (text) {
-        send(text, "planning")
-      }
-    },
-    [send],
-  )
-  const sendNewUserMessage = useCallback(
-    async (
+  const sendUserMessage = useCallback(
+    (
       message: MessageContent,
+      targetMode: string,
+      answerData?: Record<string, unknown>,
       options?: ChatSendOptions,
     ) => {
-      // 乐观置顶：key 先行递增，乐观用户消息一渲染就顶置，不等服务端 ack
-      // （弱网/握手慢时 ack 可达数秒）。发送被拒时不会出现新的用户消息锚点，
-      // MessageList 的去重守卫（observedLatestUserAnchorRef）会自动忽略这次递增。
-      setNewUserMessageKey((key) => key + 1)
-      return send(message, mode, undefined, {
+      return send(message, targetMode, answerData, {
         model: options?.model || undefined,
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
       })
     },
-    [send, mode],
+    [send],
+  )
+  const onConfirmPlan = useCallback(
+    (action: "execute" | "revise", text?: string) => {
+      if (action === "execute") {
+        void sendUserMessage("计划已确认，开始执行", "executing")
+      } else if (text) {
+        void sendUserMessage(text, "planning")
+      }
+    },
+    [sendUserMessage],
+  )
+  const sendNewUserMessage = useCallback(
+    (message: MessageContent, options?: ChatSendOptions) =>
+      sendUserMessage(message, mode, undefined, options),
+    [mode, sendUserMessage],
+  )
+  const answerQuestion = useCallback(
+    (msg: string, toolCallId: string, answerData: AskUserAnswerData) => {
+      void sendUserMessage(msg, mode, {
+        tool_call_id: toolCallId,
+        ...answerData,
+      })
+    },
+    [mode, sendUserMessage],
   )
   const appendNewUserMessage = useCallback(
     (message: string) => {
-      setNewUserMessageKey((key) => key + 1)
       append(message)
     },
     [append],
@@ -213,15 +224,8 @@ export function ChatView({
             isStreaming={isStreaming}
             acceptedRunVersion={acceptedRunVersion}
             sessionStatus={sessionStatus}
-            onAnswer={
-              isViewer
-                ? undefined
-                : (msg, toolCallId, answerData) =>
-                    send(msg, mode, {
-                      tool_call_id: toolCallId,
-                      ...answerData,
-                    })
-            }
+            onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
+              send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
           />
         </Suspense>
       ) : lite ? (
@@ -236,15 +240,7 @@ export function ChatView({
           sessionStatus={sessionStatus}
           resultFeedbackByEntry={resultFeedbackByEntry}
           onResultFeedbackSaved={handleResultFeedbackSaved}
-          onAnswer={
-            isViewer
-              ? undefined
-              : (msg, toolCallId, answerData) =>
-                  send(msg, mode, {
-                    tool_call_id: toolCallId,
-                    ...answerData,
-                  })
-          }
+          onAnswer={isViewer ? undefined : answerQuestion}
         />
       ) : (
         <Suspense fallback={<ChatHistoryLoading />}>
@@ -252,21 +248,12 @@ export function ChatView({
             key={sessionId}
             sessionId={sessionId}
             messages={messages}
-            onAnswer={
-              isViewer
-                ? undefined
-                : (msg, toolCallId, answerData) =>
-                    send(msg, mode, {
-                      tool_call_id: toolCallId,
-                      ...answerData,
-                    })
-            }
+            onAnswer={isViewer ? undefined : answerQuestion}
             sessionStatus={sessionStatus}
             onConfirmPlan={isViewer ? undefined : onConfirmPlan}
             customization={customization}
             scrollToStartKey={scrollToStartKey}
             scrollToEntryKey={scrollToEntryKey}
-            newUserMessageKey={newUserMessageKey}
             postChatFollowup={postChatFollowup}
             resultFeedbackByEntry={resultFeedbackByEntry}
             onResultFeedbackSaved={handleResultFeedbackSaved}

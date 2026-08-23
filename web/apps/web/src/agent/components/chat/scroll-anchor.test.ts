@@ -5,7 +5,6 @@ import {
   calculateAnimatedScrollTop,
   calculateStickyAwareMargin,
   calculateTrailingSpacerHeight,
-  resolveNewUserMessageKey,
   shouldAnimateNewTurnScroll,
   shouldHandOverToFollow,
 } from "./scroll-anchor"
@@ -112,9 +111,4 @@ describe("聊天消息滚动锚点", () => {
     expect(half).toBeLessThan(900)
   })
 
-  it("仅将真实发送序号或乐观用户消息识别为新发言", () => {
-    expect(resolveNewUserMessageKey({ requestedKey: 2, latestEntryId: "turn-2" })).toBe(2)
-    expect(resolveNewUserMessageKey({ requestedKey: 0, latestEntryId: "local-user-request-1" })).toBe(1)
-    expect(resolveNewUserMessageKey({ requestedKey: 0, latestEntryId: "history-turn-1" })).toBe(0)
-  })
 })

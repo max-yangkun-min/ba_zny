@@ -35,9 +35,10 @@ export function calculateTrailingSpacerHeight({
   /** 当前滚动位置：空白不能收到把它挤出可滚动范围，否则浏览器会把页面拽回去。 */
   currentScrollTop?: number
 }) {
-  const maxScrollTop = Math.max(0, scrollHeight - clientHeight)
-  const anchorNeed = Math.max(0, targetScrollTop - maxScrollTop)
-  const keepCurrentReachable = Math.max(0, currentScrollTop - maxScrollTop)
+  // 与 agent-react/MessageList.tsx 保持同名同签名；这里不能先把负的可滚动
+  // 高度夹成 0，否则内容不足一屏时会漏算“填满视口”所需的空白。
+  const anchorNeed = Math.max(0, targetScrollTop + clientHeight - scrollHeight)
+  const keepCurrentReachable = Math.max(0, currentScrollTop + clientHeight - scrollHeight)
   return Math.max(anchorNeed, keepCurrentReachable)
 }
 
@@ -100,17 +101,6 @@ export function calculateAnimatedScrollTop({
   const progress = Math.min(1, Math.max(0, elapsedMs / durationMs))
   const eased = 1 - (1 - progress) ** 3
   return fromScrollTop + (targetScrollTop - fromScrollTop) * eased
-}
-
-export function resolveNewUserMessageKey({
-  requestedKey,
-  latestEntryId,
-}: {
-  requestedKey: number
-  latestEntryId: string | undefined
-}) {
-  if (requestedKey > 0) return requestedKey
-  return latestEntryId?.startsWith("local-user-") ? 1 : 0
 }
 
 /** 导航跳转（点击右侧发言导航）用的平滑滚动时长。

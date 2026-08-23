@@ -798,6 +798,35 @@ select:not(:disabled) {
   animation: msg-in 0.15s ease-out forwards;
 }
 
+/* Running-state sweep, borrowed from deepseek-harness's ReasoningRow. */
+.status-sweep::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 260px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    hsl(var(--primary) / 0.08) 50%,
+    transparent
+  );
+  animation: status-sweep 2.6s ease-out infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes status-sweep {
+  0% { transform: translateX(-100%); }
+  90%, 100% { transform: translateX(500%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-sweep::after {
+    animation: none;
+  }
+}
+
 /* Shimmer text effect */
 @keyframes shimmer-slide {
   0% {

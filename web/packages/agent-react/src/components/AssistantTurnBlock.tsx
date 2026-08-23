@@ -413,11 +413,17 @@ export function AssistantTurnBlock({
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
   const executionDurationMs = getExecutionDurationMs({ messages, isStreaming })
   const [clock, setClock] = useState(() => Date.now())
+  const hasLiveStartTime = messages.some(
+    (message) => message.timestamp != null && Number.isFinite(Date.parse(message.timestamp)),
+  )
   useEffect(() => {
-    if (!isStreaming) return
+    // Without a timestamp there is no live duration to update. Avoid keeping an
+    // interval alive for synthetic/optimistic rows, which also makes fake-timer
+    // tests and short-lived streaming placeholders deterministic.
+    if (!isStreaming || !hasLiveStartTime) return
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [isStreaming])
+  }, [hasLiveStartTime, isStreaming])
   const liveExecutionDurationMs = isStreaming
     ? getExecutionDurationMs({ messages, isStreaming, now: clock })
     : executionDurationMs

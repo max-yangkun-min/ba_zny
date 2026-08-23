@@ -1,0 +1,198 @@
+import type { ChatMessage } from "@blade-hq/agent-client"
+import { act, fireEvent, render } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { MessageList } from "../src/components/MessageList"
+
+function message(role: ChatMessage["role"], entryId: string, content: string): ChatMessage {
+  return {
+    role,
+    entry_id: entryId,
+    content,
+    status: "completed",
+    loop_name: "root",
+  }
+}
+
+describe("SDK MessageList 新发言顶置", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(performance.now()), 16),
+    )
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it("题卡回答的乐观用户消息到达时补足空白并放到视口顶部", () => {
+    const initialMessages = Array.from({ length: 4 }, (_, index) => [
+      message("user", `user-${index + 1}`, `第 ${index + 1} 问`),
+      message("assistant", `assistant-${index + 1}`, `第 ${index + 1} 答`),
+    ]).flat()
+    const questionMessage: ChatMessage = {
+      ...message("assistant", "assistant-question", "请确认"),
+      status: "paused",
+      tool_calls: [
+        {
+          id: "ask-1",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                question: "是否继续？",
+                options: [{ label: "继续", description: "保持当前方式" }],
+              },
+            ],
+          }),
+          status: "awaiting_answer",
+        },
+      ],
+    }
+    const onAnswer = vi.fn()
+    const view = render(
+      <MessageList
+        sessionId="s1"
+        messages={[...initialMessages, questionMessage]}
+        isStreaming={false}
+        sessionStatus="waiting_for_input"
+        onAnswer={onAnswer}
+      />,
+      { reactStrictMode: true },
+    )
+    let content = view.container.querySelector(
+      ".blade-chat-messages-scroll",
+    ) as HTMLElement
+    let scroller = content.parentElement as HTMLElement
+    let baseScrollHeight = 900
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 })
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () =>
+        baseScrollHeight +
+        (Number.parseFloat(content.style.getPropertyValue("--blade-chat-pin-spacer")) || 0),
+    })
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 320, 400)
+      if (this.classList.contains("blade-chat-user-row")) {
+        const rows = Array.from(content.querySelectorAll(".blade-chat-user-row"))
+        const index = rows.indexOf(this)
+        return new DOMRect(0, index * 200 - scroller.scrollTop + 24, 320, 80)
+      }
+      return new DOMRect(0, 0, 320, 80)
+    })
+
+    fireEvent.click(view.getByRole("button", { name: /继续\s+保持当前方式/ }))
+    fireEvent.click(view.getByRole("button", { name: "确认" }))
+    expect(onAnswer).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      view.rerender(
+        <MessageList
+          sessionId="s1"
+          messages={[
+            ...initialMessages,
+            questionMessage,
+            message("user", "local-user-answer-5", "第五问"),
+          ]}
+          isStreaming
+          sessionStatus="running"
+          onAnswer={onAnswer}
+        />,
+      )
+    })
+    act(() => vi.runAllTimers())
+
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("300px")
+    expect(scroller.scrollTop).toBe(800)
+    expect(
+      content.querySelectorAll<HTMLElement>(".blade-chat-user-row").item(4)
+        .getBoundingClientRect().top,
+    ).toBe(24)
+
+    const answerMessage = {
+      ...message("user", "answer-turn-5", "第五问"),
+      render_id: "local-user-answer-5",
+    }
+    baseScrollHeight = 1100
+    act(() => {
+      view.rerender(
+        <MessageList
+          sessionId="s1"
+          messages={[
+            ...initialMessages,
+            questionMessage,
+            answerMessage,
+            message("assistant", "assistant-5", "第五答"),
+            message("user", "local-user-request-6", "第六问"),
+          ]}
+          isStreaming
+          sessionStatus="running"
+          onAnswer={onAnswer}
+        />,
+      )
+    })
+    act(() => vi.runAllTimers())
+    expect(scroller.scrollTop).toBe(1000)
+    expect(
+      content.querySelectorAll<HTMLElement>(".blade-chat-user-row").item(5)
+        .getBoundingClientRect().top,
+    ).toBe(24)
+
+    baseScrollHeight = 500
+    const previousScroller = scroller
+    act(() =>
+      view.rerender(
+        <MessageList
+          sessionId="s2"
+          messages={[
+            message("user", "server-history-user", "新会话历史问题"),
+            message("assistant", "server-history-assistant", "新会话历史回答"),
+          ]}
+          isStreaming={false}
+        />,
+      ),
+    )
+    content = view.container.querySelector(".blade-chat-messages-scroll") as HTMLElement
+    scroller = content.parentElement as HTMLElement
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 })
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () =>
+        baseScrollHeight +
+        (Number.parseFloat(content.style.getPropertyValue("--blade-chat-pin-spacer")) || 0),
+    })
+    act(() => vi.runAllTimers())
+    expect(scroller).not.toBe(previousScroller)
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("")
+
+    baseScrollHeight = 0
+    act(() =>
+      view.rerender(<MessageList sessionId="s2" messages={[]} isStreaming={false} />),
+    )
+    act(() => vi.runAllTimers())
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("")
+
+    baseScrollHeight = 100
+    act(() =>
+      view.rerender(
+        <MessageList
+          sessionId="s2"
+          messages={[{ ...message("user", "reset-user", "重置后的第一问"), entry_id: undefined }]}
+          isStreaming
+        />,
+      ),
+    )
+    act(() => vi.runAllTimers())
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("300px")
+    expect(
+      content.querySelector<HTMLElement>(".blade-chat-user-row")?.getBoundingClientRect().top,
+    ).toBe(24)
+
+  })
+})

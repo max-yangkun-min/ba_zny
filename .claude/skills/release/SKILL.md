@@ -72,7 +72,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 | `next` | 最新 rc | 公网第三方接入方 |
 | `beta` | 最新 beta | 研发 |
 
-**默认路径必须落在当前 LTS 上。** 交付同事和他们的 CC/Codex 不读文档、不跑技能，敲的就是 `npm i @blade-hq/agent-client` 和 `pip install agent-kit-python`。任何改动先问一句「会不会让这两行的结果变」。
+**默认路径必须落在当前 LTS 上。** 交付同事和他们的 CC/Codex 不读文档、不跑技能，敲的就是 `npm i @blade-hq/agent-client` 和 `pip install blade-agent-kit`。任何改动先问一句「会不会让这两行的结果变」。
 
 不要为了「不让人无脑装」去删 `latest`：npm 解析不到 latest 会直接报错，而智能体遇到 install 失败不会停下来问人，它会从版本列表里自己挑一个装上，结果更不可控。
 
@@ -96,7 +96,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 
 - 每个阶段都从各自明确的 commit 重新构建，不提升或复用上一阶段镜像。唯一例外是 LTS 首发必须用最后一个 rc 的同一 SHA（重新构建，但 source 相同）。
 - 镜像和 SDK 使用同一版本号。**npm dist-tag 由 CI 自动决定**，发布命令写死在 workflow 里。不要手工 `npm publish` 或 `npm dist-tag add`。PyPI 的 beta/rc 是 prerelease 版本，pip 默认跳过，无需额外渠道。
-- 只有 `agent-kit-python` 一个包发到 PyPI；npm 只发 `@blade-hq/agent-client` 和 `@blade-hq/agent-react`。仓库里其它 `pyproject.toml` 的 `version = "0.1.0"` 是 workspace 占位，不参与发版，也不需要跟着改。
+- 只有 `agent-kit-python/` 目录下的 `blade-agent-kit` 一个包发到 PyPI（**包名是 `blade-agent-kit`，不是目录名**）；npm 只发 `@blade-hq/agent-client` 和 `@blade-hq/agent-react`。仓库里其它 `pyproject.toml` 的 `version = "0.1.0"` 是 workspace 占位，不参与发版，也不需要跟着改。
 - **接入方按 `GET /api/version` 返回的版本钉死 SDK**，不依赖 npm `latest`。但交付同事用 CC/Codex 在自己机器上开发时不会跑到那个技能，所以 dist-tag 指向哪里仍然是实打实的第一道防线。
 - 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。厂内交付走事先构建好的确定离线包。
 - 不增加 nightly、定时发布或其他发布阶段。
@@ -104,9 +104,16 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 - 正式版和 fix 长期保留；rc 保留到对应 LTS EOL；beta 保留到对应 LTS 发布并完成一个月观察期。删除历史预发布后仍不复用原 tag。
 - EOL 记录在客户台账和交付文档中，不写入镜像运行时逻辑。fix 不延长所属交付线的支持期限。
 
-### 已知问题
+### 沙盒镜像跟发
 
-- **沙盒镜像跟发会算错基准。** `sandbox-followup` 用 `git diff <最新 sandbox-v* tag> HEAD -- docker/sandbox-images/` 判断有无变更。旧交付线（`is_maintenance=true`）现在已经不触发这个 job，但**当前 LTS 分支上发 fix 仍会触发**，而交付线分支的分叉点比 main 上的 sandbox tag 旧，于是「交付线缺少 main 的沙盒改动」也会被算成变更，用交付线的旧沙盒内容打出一个更高的 sandbox 版本号——版本号前进、内容回退，不报错。**在当前 LTS 上发 fix 前，先确认本次是否真的动了 `docker/sandbox-images/`；没动就要盯着这个 job 有没有误触发。**
+`sandbox-followup` 判断 `docker/sandbox-images/` 有没有变更，有就自动 bump patch 并跟发。
+
+它取两个**不同**的 sandbox tag，不要合并成一个——合并的那一刻就会静默出错：
+
+- **变更检测基准**用从本次发布 commit 可达的最新 sandbox tag（`git tag --merged HEAD`）。用全局最高的那个，会把「本条线还没有另一条线的沙盒改动」也算成变更，于是拿本条线的旧沙盒内容打出更高的版本号——版本号前进、内容回退，不报错。
+- **版本号分配基准**用全局最高的 sandbox tag。用可达的那个，会在另一条线已经占住更高版本号时重复分配，或者让版本号倒退。
+
+交付线自己改了沙盒也会正常跟发，版本号从全局最高递增，不会跟别的线撞号。
 
 ## 建议并确认 tag
 

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 190 个公开声明。
+共 192 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1854,6 +1854,29 @@ messages: ChatMessage[]
 reset: () => void
 send: (text: string) => Promise<boolean>
 stop: () => void
+```
+
+## `useMessagePin` (function)
+
+```ts
+useMessagePin: ({ targetKey, pinTarget, layoutKey, getScrollElement, getContentElement, getTargetElement, getTargetScrollTop, getSpacerHeight, setSpacerHeight, stopAutoScroll, scrollToBottom, margin, }: UseMessagePinOptions) => { release: () => void; isActive: () => boolean; }
+```
+
+## `UseMessagePinOptions` (interface)
+
+```ts
+getContentElement: (() => HTMLElement | null) | undefined
+getScrollElement: () => HTMLElement | null
+getSpacerHeight: () => number
+getTargetElement: () => HTMLElement | null
+getTargetScrollTop: ((scroll: HTMLElement) => number | null) | undefined
+layoutKey: string | undefined
+margin: number | undefined
+pinTarget: boolean
+scrollToBottom: () => void
+setSpacerHeight: (height: number) => void
+stopAutoScroll: () => void
+targetKey: string | null
 ```
 
 ## `useReplay` (function)

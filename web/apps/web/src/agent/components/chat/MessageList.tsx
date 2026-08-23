@@ -48,7 +48,6 @@ import {
   calculateStickyAwareMargin,
   calculateTrailingSpacerHeight,
   normalizeScrollEntryKey,
-  resolveNewUserMessageKey,
   SETTLE_CREEP_PX,
   SETTLE_STEP_MS,
   shouldAnimateNewTurnScroll,
@@ -148,7 +147,6 @@ interface Props {
   customization?: ChatViewCustomization
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
-  newUserMessageKey?: number
   postChatFollowup?: PostChatFollowup | null
   resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
@@ -166,7 +164,6 @@ export function MessageList({
   customization,
   scrollToStartKey,
   scrollToEntryKey,
-  newUserMessageKey = 0,
   postChatFollowup = null,
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
@@ -271,10 +268,9 @@ export function MessageList({
   }, [renderBlocks])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
-  const effectiveNewUserMessageKey = resolveNewUserMessageKey({
-    requestedKey: newUserMessageKey,
-    latestEntryId: latestUserBlock?.message.entry_id,
-  })
+  const effectiveNewUserMessageKey = latestUserIsOptimistic
+    ? latestUserBlock?.key ?? latestUserAnchorId
+    : null
 
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLElement | null>(null)
@@ -321,7 +317,7 @@ export function MessageList({
    * 做开关：乐观 entry 被服务端 entry 替换时 placement effect 会重写它。
    */
   const newTurnPinActiveRef = useRef(false)
-  const appliedNewUserMessageKeyRef = useRef(0)
+  const appliedNewUserMessageKeyRef = useRef<string | null>(null)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
   )
@@ -720,7 +716,7 @@ export function MessageList({
   const scheduleNewTurnSpacerUpdate = useEffectEvent(() => {
     const anchorId = observedLatestUserAnchorRef.current
     if (!newTurnPinActiveRef.current) return
-    if (appliedNewUserMessageKeyRef.current <= 0 || !anchorId) return
+    if (!appliedNewUserMessageKeyRef.current || !anchorId) return
     if (newTurnSpacerFrameRef.current != null) {
       window.cancelAnimationFrame(newTurnSpacerFrameRef.current)
     }
@@ -947,7 +943,7 @@ export function MessageList({
     // 取消掉还没执行的滚动就等于这次没做成，去重守卫要跟着回退，
     // 否则开发环境 StrictMode 重放 effect 时会永久跳过这次滚动。
     if (hadPending) {
-      appliedNewUserMessageKeyRef.current = 0
+      appliedNewUserMessageKeyRef.current = null
       observedLatestUserAnchorRef.current = null
     }
   }, [])
@@ -992,8 +988,16 @@ export function MessageList({
   // 待执行的帧统一由 cancelPendingNewTurnScroll 在下一次发言和卸载时清理。
   // biome-ignore lint/correctness/useExhaustiveDependencies: placeLatestUserAtTop 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
-    if (effectiveNewUserMessageKey <= 0) {
+    if (!effectiveNewUserMessageKey) {
+      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行。
+      // 只要锚点没有消失或换成另一行，就继续维护已有顶置；真正回滚时
+      // latestUserAnchorId 会退回上一行，才释放 spacer。
+      const acknowledgedSameTarget =
+        newTurnPinActiveRef.current &&
+        latestUserAnchorId != null &&
+        observedLatestUserAnchorRef.current === latestUserAnchorId
       observedLatestUserAnchorRef.current = latestUserAnchorId
+      if (!acknowledgedSameTarget) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
@@ -1019,6 +1023,7 @@ export function MessageList({
     cancelPendingNewTurnScroll,
     effectiveNewUserMessageKey,
     latestUserAnchorId,
+    releaseNewTurnPin,
   ])
 
   // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。

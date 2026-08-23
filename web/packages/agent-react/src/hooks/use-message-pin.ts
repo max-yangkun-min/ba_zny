@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useRef } from "react"
+
+const DEFAULT_MARGIN_PX = 24
+const MANUAL_SCROLL_TOLERANCE_PX = 2
+
+export interface UseMessagePinOptions {
+  targetKey: string | null
+  pinTarget: boolean
+  layoutKey?: string
+  getScrollElement: () => HTMLElement | null
+  getContentElement?: () => HTMLElement | null
+  getTargetElement: () => HTMLElement | null
+  getTargetScrollTop?: (scroll: HTMLElement) => number | null
+  getSpacerHeight: () => number
+  setSpacerHeight: (height: number) => void
+  stopAutoScroll: () => void
+  scrollToBottom: () => void
+  margin?: number
+}
+
+/**
+ * 用户发言顶置的共享状态机。SDK 和内置轻量列表只提供 DOM/虚拟列表适配器，
+ * 触发、调度、resize、手动接管和跟随交还的决策只在这里维护。
+ */
+export function useMessagePin({
+  targetKey,
+  pinTarget,
+  layoutKey,
+  getScrollElement,
+  getContentElement,
+  getTargetElement,
+  getTargetScrollTop,
+  getSpacerHeight,
+  setSpacerHeight,
+  stopAutoScroll,
+  scrollToBottom,
+  margin = DEFAULT_MARGIN_PX,
+}: UseMessagePinOptions) {
+  const pinActiveRef = useRef(false)
+  const frameRef = useRef<number | null>(null)
+  const retryTimeoutRef = useRef<number | null>(null)
+  const manualScrollCheckTimeoutRef = useRef<number | null>(null)
+  const repositionPendingRef = useRef(false)
+  const pinnedTargetScrollTopRef = useRef<number | null>(null)
+  const appliedTargetKeyRef = useRef<string | null>(null)
+  const initialObservedTargetKeyRef = useRef<string | null>(pinTarget ? null : targetKey)
+  const observedTargetKeyRef = useRef<string | null>(initialObservedTargetKeyRef.current)
+  const setSpacerHeightRef = useRef(setSpacerHeight)
+  setSpacerHeightRef.current = setSpacerHeight
+
+  const release = useCallback(() => {
+    if (!pinActiveRef.current) return
+    pinActiveRef.current = false
+    repositionPendingRef.current = false
+    pinnedTargetScrollTopRef.current = null
+    if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
+    frameRef.current = null
+    if (manualScrollCheckTimeoutRef.current != null) {
+      clearTimeout(manualScrollCheckTimeoutRef.current)
+      manualScrollCheckTimeoutRef.current = null
+    }
+    setSpacerHeightRef.current(0)
+  }, [])
+
+  const reposition = useCallback(
+    () => {
+      const scroll = getScrollElement()
+      const target = getTargetElement()
+      if (!scroll || !pinActiveRef.current) return
+
+      const targetScrollTop = target
+        ? Math.max(
+            0,
+            scroll.scrollTop +
+              target.getBoundingClientRect().top -
+              scroll.getBoundingClientRect().top -
+              margin,
+          )
+        : getTargetScrollTop?.(scroll)
+      if (targetScrollTop == null) return
+      const previousSpacerHeight = getSpacerHeight()
+      const baseScrollHeight = scroll.scrollHeight - previousSpacerHeight
+      const nextSpacerHeight = Math.max(
+        0,
+        targetScrollTop + scroll.clientHeight - baseScrollHeight,
+      )
+      setSpacerHeightRef.current(nextSpacerHeight)
+      pinnedTargetScrollTopRef.current = targetScrollTop
+
+      stopAutoScroll()
+      scroll.scrollTop = targetScrollTop
+      // A zero spacer on the first placement is valid: the target may already
+      // fill the viewport, and releasing here would immediately scroll its
+      // beginning away. Hand over only after an existing positive spacer has
+      // been consumed by response growth.
+      if (nextSpacerHeight === 0 && previousSpacerHeight > 0) {
+        pinActiveRef.current = false
+        scrollToBottom()
+      }
+    },
+    [
+      getScrollElement,
+      getSpacerHeight,
+      getTargetElement,
+      getTargetScrollTop,
+      margin,
+      scrollToBottom,
+      stopAutoScroll,
+    ],
+  )
+
+  const scheduleReposition = useCallback(
+    () => {
+      if (!pinActiveRef.current) return
+      repositionPendingRef.current = true
+      if (frameRef.current != null) return
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null
+        const shouldReposition = repositionPendingRef.current
+        repositionPendingRef.current = false
+        if (shouldReposition) reposition()
+      })
+    },
+    [reposition],
+  )
+
+  useEffect(() => {
+    if (!targetKey) {
+      release()
+      appliedTargetKeyRef.current = null
+      observedTargetKeyRef.current = null
+      return
+    }
+    if (!pinTarget) {
+      if (
+        pinActiveRef.current &&
+        appliedTargetKeyRef.current != null &&
+        appliedTargetKeyRef.current !== targetKey
+      ) {
+        release()
+      }
+      observedTargetKeyRef.current = targetKey
+      return
+    }
+    if (appliedTargetKeyRef.current === targetKey) {
+      observedTargetKeyRef.current = targetKey
+      return
+    }
+    if (observedTargetKeyRef.current === targetKey) return
+
+    appliedTargetKeyRef.current = targetKey
+    observedTargetKeyRef.current = targetKey
+    pinActiveRef.current = true
+    stopAutoScroll()
+    scheduleReposition()
+    if (retryTimeoutRef.current != null) clearTimeout(retryTimeoutRef.current)
+    retryTimeoutRef.current = window.setTimeout(() => {
+      retryTimeoutRef.current = null
+      scheduleReposition()
+    }, 80)
+  }, [pinTarget, release, scheduleReposition, stopAutoScroll, targetKey])
+
+  useEffect(() => {
+    if (layoutKey !== undefined) scheduleReposition()
+  }, [layoutKey, scheduleReposition])
+
+  useEffect(() => {
+    const scroll = getScrollElement()
+    if (!scroll) return
+    const content = getContentElement?.()
+    const observer = new ResizeObserver(scheduleReposition)
+    observer.observe(scroll)
+    if (content && content !== scroll) observer.observe(content)
+    window.addEventListener("resize", scheduleReposition)
+    window.visualViewport?.addEventListener("resize", scheduleReposition)
+
+    const handleScroll = () => {
+      if (!pinActiveRef.current) return
+      if (manualScrollCheckTimeoutRef.current != null) {
+        clearTimeout(manualScrollCheckTimeoutRef.current)
+      }
+      manualScrollCheckTimeoutRef.current = window.setTimeout(() => {
+        manualScrollCheckTimeoutRef.current = null
+        if (!pinActiveRef.current || repositionPendingRef.current) return
+        const targetScrollTop = pinnedTargetScrollTopRef.current
+        if (
+          targetScrollTop != null &&
+          Math.abs(scroll.scrollTop - targetScrollTop) > MANUAL_SCROLL_TOLERANCE_PX
+        ) {
+          release()
+        }
+      }, 0)
+    }
+    scroll.addEventListener("scroll", handleScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener("resize", scheduleReposition)
+      window.visualViewport?.removeEventListener("resize", scheduleReposition)
+      scroll.removeEventListener("scroll", handleScroll)
+    }
+  }, [getContentElement, getScrollElement, release, scheduleReposition])
+
+  useEffect(
+    () => () => {
+      if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
+      frameRef.current = null
+      if (retryTimeoutRef.current != null) clearTimeout(retryTimeoutRef.current)
+      retryTimeoutRef.current = null
+      if (manualScrollCheckTimeoutRef.current != null) {
+        clearTimeout(manualScrollCheckTimeoutRef.current)
+      }
+      manualScrollCheckTimeoutRef.current = null
+      repositionPendingRef.current = false
+      pinnedTargetScrollTopRef.current = null
+      appliedTargetKeyRef.current = null
+      observedTargetKeyRef.current = initialObservedTargetKeyRef.current
+      pinActiveRef.current = false
+      setSpacerHeightRef.current(0)
+    },
+    [],
+  )
+
+  const isActive = useCallback(() => pinActiveRef.current, [])
+  return { release, isActive }
+}

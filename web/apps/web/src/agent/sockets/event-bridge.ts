@@ -1806,9 +1806,7 @@ export class AgentSocket {
     }
     const clientRequestId = createClientRequestId()
     this.pendingChatRequestIds.set(sessionId, clientRequestId)
-    if (!(askuserAnswer && typeof askuserAnswer.tool_call_id === "string")) {
-      useChatStore.getState().addUserMessage(sessionId, message, clientRequestId)
-    }
+    useChatStore.getState().addUserMessage(sessionId, message, clientRequestId)
     useChatStore.getState().setStreaming(sessionId, true)
     if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
       const { tool_call_id, ...rest } = askuserAnswer

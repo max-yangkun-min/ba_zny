@@ -8,6 +8,12 @@ Python SDK for Blade Agent Server. The SDK is async-only and uses API tokens cre
 pip install blade-agent-kit
 ```
 
+This installs the current long-term support (LTS) release, which is what offline on-site
+deployments run. To follow the two-week public release line, use `pip install --pre blade-agent-kit`.
+
+The safest approach is to read `GET /api/version` from the server you target and pin that exact
+version — PyPI's default resolution does not necessarily match the environment you deploy to.
+
 For local repository examples, run scripts from the repository root:
 
 ```bash

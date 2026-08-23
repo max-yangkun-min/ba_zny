@@ -458,6 +458,29 @@ describe("AgentSocket running state recovery", () => {
     })
   })
 
+  it("题卡回答也注入乐观用户消息", async () => {
+    const sessionId = "session-ask-answer-optimistic"
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false))
+
+    await expect(
+      agentSocket.send(sessionId, "继续", undefined, {
+        tool_call_id: "ask-1",
+        selections: { 0: [0] },
+        custom: {},
+      }),
+    ).resolves.toBe(true)
+
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "user",
+      content: "继续",
+      entry_id: expect.stringMatching(/^local-user-/),
+    })
+    expect(useChatStore.getState().askAnswers[sessionId]?.["ask-1"]).toEqual({
+      selections: { 0: [0] },
+      custom: {},
+    })
+  })
+
   it("历史首次确认用户消息时保留乐观渲染 ID", async () => {
     const sessionId = "session-history-user-reconcile"
     const agentSocket = new AgentSocket(fakeClient(async () => [], false))
