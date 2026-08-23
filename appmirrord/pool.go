@@ -29,19 +29,33 @@ type slotPool struct {
 	max         int
 	displayBase int
 	wsPortBase  int
-	owner       []string // "" = 空闲，否则是持有它的 sessionID
+	// occupied[i] 才是"这个槽位是不是空闲"的唯一判据。owner 只在
+	// occupied[i] 为 true 时才有意义——computer CLI 在没有 BLADE_SESSION_ID
+	// （用户手动终端调试）时会故意用空字符串当 sessionID（见
+	// cmd/computer/cache.go），空字符串本身是一个合法的 sessionID 取值，
+	// 不能借用它来表示"空闲"：早期实现直接用 owner[i]=="" 判断空闲，
+	// acquire("") 占用一个槽位之后这个槽位在外界看来又变回了"空闲"，
+	// 后续任何一次 acquire（不管是不是空字符串）都会把同一个槽位分给别的
+	// session，两边在同一个 display/RFB 端口上各起一份 Xvnc，要么互相
+	// bind 冲突启动失败，要么谁的连的其实是对方的画面（Codex review 指出）。
+	occupied []bool
+	owner    []string
 }
 
 func newSlotPool(max, displayBase, wsPortBase int) *slotPool {
 	if max < 1 {
 		max = 1
 	}
-	return &slotPool{max: max, displayBase: displayBase, wsPortBase: wsPortBase, owner: make([]string, max)}
+	return &slotPool{
+		max: max, displayBase: displayBase, wsPortBase: wsPortBase,
+		occupied: make([]bool, max), owner: make([]string, max),
+	}
 }
 
 func (p *slotPool) acquire(sessionID string) (slot int, ok bool) {
-	for i, o := range p.owner {
-		if o == "" {
+	for i, taken := range p.occupied {
+		if !taken {
+			p.occupied[i] = true
 			p.owner[i] = sessionID
 			return i, true
 		}
@@ -49,10 +63,11 @@ func (p *slotPool) acquire(sessionID string) (slot int, ok bool) {
 	return -1, false
 }
 
-// release 只在 owner 确实还是 sessionID 时才清空槽位——防止一次迟到/重复的
-// release 调用误放掉一个已经被别的 session 抢到的槽位。
+// release 只在这个槽位确实还被 sessionID 占着时才清空——防止一次迟到/重复
+// 的 release 调用误放掉一个已经被别的 session 抢到的槽位。
 func (p *slotPool) release(slot int, sessionID string) {
-	if slot >= 0 && slot < len(p.owner) && p.owner[slot] == sessionID {
+	if slot >= 0 && slot < len(p.owner) && p.occupied[slot] && p.owner[slot] == sessionID {
+		p.occupied[slot] = false
 		p.owner[slot] = ""
 	}
 }
