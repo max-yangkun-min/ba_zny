@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._docker_provider_utils import (
+    legacy_endpoint_file_key,
     resolve_browserd_binary,
     resolve_chrome_cli_script,
     safe_endpoint_file_key,
@@ -94,20 +95,33 @@ def user_port_key(user_id: str) -> str:
     return f"user-{user_id}"
 
 
+def _legacy_browserd_port_file(session_id: str) -> Path:
+    """只用于读取兼容 fallback，见 legacy_endpoint_file_key 头注释——绝不用来
+    发布新文件。"""
+    safe = legacy_endpoint_file_key(session_id)
+    return Path(tempfile.gettempdir()) / "blade-browserd-ports" / f"{safe}.port"
+
+
 def _read_port_file(key: str) -> int | None:
-    try:
-        port = int(browserd_port_file(key).read_text().strip())
-        return port if port > 0 else None
-    except (OSError, ValueError):
-        return None
+    for path in (browserd_port_file(key), _legacy_browserd_port_file(key)):
+        try:
+            port = int(path.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if port > 0:
+            return port
+    return None
 
 
 def _read_token_file(key: str) -> str | None:
-    try:
-        token = browserd_token_file(key).read_text().strip()
-        return token or None
-    except OSError:
-        return None
+    for path in (browserd_token_file(key), _legacy_browserd_port_file(key).with_suffix(".token")):
+        try:
+            token = path.read_text().strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    return None
 
 
 def read_browserd_token(session_id: str, user_id: str | None = None) -> str | None:

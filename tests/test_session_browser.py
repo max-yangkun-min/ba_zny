@@ -16,8 +16,10 @@ from blade_agent.host.sandbox._docker_browserd import (
     is_browserd_dormant,
     mark_browserd_dormant,
     read_browserd_host_port,
+    read_browserd_token,
     user_port_key,
 )
+from blade_agent.host.sandbox._docker_provider_utils import legacy_endpoint_file_key
 
 
 def test_read_browserd_host_port_roundtrip() -> None:
@@ -55,6 +57,39 @@ def test_browserd_port_file_does_not_collide_across_similar_keys() -> None:
     long_a = "a" * 200 + "-user-a"
     long_b = "a" * 200 + "-user-b"
     assert browserd_port_file(long_a) != browserd_port_file(long_b)
+
+
+def test_read_browserd_host_port_falls_back_to_legacy_key_file() -> None:
+    """真实的滚动升级缺口（Codex review 指出，appmirrord 侧同款见
+    test_session_app_mirror.py 同名测试）：safe_endpoint_file_key 上线之前
+    落盘的端口/token 文件用的是旧编码，镜像升级只替换宿主侧代码、不会重建
+    已经在跑的持久沙盒容器——这些容器对应的端口/token 文件在升级前就已经在
+    旧路径上了。验证：新键路径下没有文件时，读取应该退回旧键路径也能找到，
+    不能让已经打开的电脑镜像面板在纯代码升级后突然读不到端口、开始 503。"""
+    sid = "test-browserd-legacy-fallback-2026-0823"
+    new_path = browserd_port_file(sid)
+    new_path.unlink(missing_ok=True)
+    legacy_path = new_path.with_name(f"{legacy_endpoint_file_key(sid)}.port")
+    try:
+        legacy_path.write_text("49180")
+        assert read_browserd_host_port(sid) == 49180
+    finally:
+        legacy_path.unlink(missing_ok=True)
+        new_path.unlink(missing_ok=True)
+
+
+def test_read_browserd_token_falls_back_to_legacy_key_file() -> None:
+    """跟上面端口的场景同款，token 走的是同一套编码方案。"""
+    sid = "test-browserd-legacy-token-fallback-2026-0823"
+    new_path = browserd_token_file(sid)
+    new_path.unlink(missing_ok=True)
+    legacy_path = new_path.with_name(f"{legacy_endpoint_file_key(sid)}.token")
+    try:
+        legacy_path.write_text("legacy-token-value")
+        assert read_browserd_token(sid) == "legacy-token-value"
+    finally:
+        legacy_path.unlink(missing_ok=True)
+        new_path.unlink(missing_ok=True)
 
 
 def test_browserd_base_not_ready_returns_503() -> None:

@@ -19,7 +19,9 @@ from auth_test_utils import get_current_auth_harness
 from blade_agent.host.sandbox._docker_appmirrord import (
     appmirrord_port_file,
     read_appmirrord_host_port,
+    read_appmirrord_token,
 )
+from blade_agent.host.sandbox._docker_provider_utils import legacy_endpoint_file_key
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_session_runtime_index, get_user_db
 
@@ -93,6 +95,39 @@ def test_appmirrord_port_file_does_not_collide_across_similar_keys() -> None:
     long_a = "a" * 200 + "-user-a"
     long_b = "a" * 200 + "-user-b"
     assert appmirrord_port_file(long_a) != appmirrord_port_file(long_b)
+
+
+def test_read_appmirrord_host_port_falls_back_to_legacy_key_file() -> None:
+    """真实的滚动升级缺口（Codex review 指出）：safe_endpoint_file_key 上线之前
+    落盘的端口/token 文件用的是旧编码（非法字符替换成 `_` 再截断），镜像升级
+    只替换宿主侧代码、不会重建已经在跑的持久沙盒容器——这些容器对应的端口/
+    token 文件在升级前就已经在旧路径上了。验证：新键路径下没有文件时，读取
+    应该退回旧键路径也能找到，不能让已经在用的电脑镜像面板在纯代码升级后
+    突然读不到端口、开始 503。"""
+    sid = "test-appmirror-legacy-fallback-2026-0823"
+    new_path = appmirrord_port_file(sid)
+    new_path.unlink(missing_ok=True)
+    legacy_path = new_path.with_name(f"{legacy_endpoint_file_key(sid)}.port")
+    try:
+        legacy_path.write_text("49170")
+        assert read_appmirrord_host_port(sid) == 49170
+    finally:
+        legacy_path.unlink(missing_ok=True)
+        new_path.unlink(missing_ok=True)
+
+
+def test_read_appmirrord_token_falls_back_to_legacy_key_file() -> None:
+    """跟上面端口的场景同款，token 走的是同一套编码方案。"""
+    sid = "test-appmirror-legacy-token-fallback-2026-0823"
+    new_path = appmirrord_port_file(sid).with_suffix(".token")
+    new_path.unlink(missing_ok=True)
+    legacy_path = new_path.with_name(f"{legacy_endpoint_file_key(sid)}.token")
+    try:
+        legacy_path.write_text("legacy-token-value")
+        assert read_appmirrord_token(sid) == "legacy-token-value"
+    finally:
+        legacy_path.unlink(missing_ok=True)
+        new_path.unlink(missing_ok=True)
 
 
 def test_appmirrord_base_not_ready_returns_503() -> None:

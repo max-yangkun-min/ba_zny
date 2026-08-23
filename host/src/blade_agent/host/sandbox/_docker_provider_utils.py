@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from typing import Any
 
 from ._docker_helpers import (
@@ -54,6 +55,20 @@ def safe_endpoint_file_key(raw: str) -> str:
     任意长度输入都能得到定长、碰撞概率可忽略的结果。
     """
     return hashlib.sha256((raw or "anon").encode("utf-8")).hexdigest()
+
+
+def legacy_endpoint_file_key(raw: str) -> str:
+    """safe_endpoint_file_key 上线前用过的端口/token 文件名编码——不是单射
+    （见 safe_endpoint_file_key 头注释），已经不再用来生成新文件，只在读取
+    时当作兼容 fallback：镜像升级只替换宿主侧的 Python 代码，不会重建已经
+    在跑的持久沙盒容器，这些容器对应的宿主侧端口/token 文件在升级前是按
+    这套旧编码落的盘——只升级镜像版本、不重建容器的话，代理这次改动之前
+    一直用新键去找，找不到就会一直 503 或者鉴权失败，直到这个持久容器下次
+    因为别的原因触发端口/token 重新发布（Codex review 指出）。读取时按新键
+    找不到再退回这个旧键试一次；发布（写入）永远只用新键，旧文件会在这个
+    持久容器下一次重新发布时被新键文件取代，不需要额外的迁移脚本。
+    """
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", raw or "anon")[:128]
 
 
 def build_provider_container_name(
