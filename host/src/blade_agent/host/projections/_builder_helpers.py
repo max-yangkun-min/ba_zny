@@ -24,9 +24,8 @@ def projection_from_assistant_message(
         ToolCallProjection(
             id=str(tool_call.get("id") or ""),
             tool_name=str((tool_call.get("function") or {}).get("name") or ""),
-            display_name=display_name(
-                str((tool_call.get("function") or {}).get("name") or "")
-            ),
+            display_name=str(tool_call.get("display_name") or "")
+            or display_name(str((tool_call.get("function") or {}).get("name") or "")),
             arguments=str((tool_call.get("function") or {}).get("arguments") or ""),
             status="pending",
             result=None,

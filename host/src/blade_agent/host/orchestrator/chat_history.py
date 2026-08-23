@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,35 @@ def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]
         return None
     entry["content"] = sanitized
     return bridges
+
+
+def with_persisted_tool_display_names(
+    entry: dict[str, Any],
+    display_name_resolver: Callable[[str], str] | None,
+) -> dict[str, Any]:
+    """Enrich the persisted copy without adding provider-private message fields."""
+    persisted = dict(entry)
+    if entry.get("role") != "assistant" or display_name_resolver is None:
+        return persisted
+    tool_calls = entry.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return persisted
+    persisted_tool_calls: list[Any] = []
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            persisted_tool_calls.append(tool_call)
+            continue
+        persisted_tool_call = dict(tool_call)
+        function = tool_call.get("function")
+        if isinstance(function, dict):
+            tool_name = str(function.get("name") or "")
+            if tool_name:
+                persisted_tool_call["display_name"] = (
+                    display_name_resolver(tool_name) or tool_name
+                )
+        persisted_tool_calls.append(persisted_tool_call)
+    persisted["tool_calls"] = persisted_tool_calls
+    return persisted
 
 
 def normalize_runtime_entry_in_place(entry: dict[str, Any]) -> RuntimeEntryNormalization:

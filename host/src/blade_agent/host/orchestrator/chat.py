@@ -81,6 +81,7 @@ from .chat_history import (
     _persist_runtime_entry,
     annotate_image_part_indices,
     normalize_runtime_entry_in_place,
+    with_persisted_tool_display_names,
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
@@ -207,6 +208,7 @@ class ChatOrchestrator:
         user_profile_provider: UserProfileProvider | None = None,
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
+        display_name_resolver: Callable[[str], str] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -218,6 +220,7 @@ class ChatOrchestrator:
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
+        self._display_name_resolver = display_name_resolver
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -931,7 +934,10 @@ class ChatOrchestrator:
             record_interaction: bool = False,
         ) -> str:
             normalized = normalize_runtime_entry_in_place(entry)
-            entry_payload = dict(normalized.entry)
+            entry_payload = with_persisted_tool_display_names(
+                normalized.entry,
+                self._display_name_resolver,
+            )
             if record_interaction and not isinstance(entry_payload.get("kind"), str):
                 interaction_messages.append(dict(entry_payload))
             if isinstance(entry_payload.get("kind"), str):

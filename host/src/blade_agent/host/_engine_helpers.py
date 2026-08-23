@@ -34,6 +34,7 @@ from .orchestrator.chat_history import (
     _emit_and_persist_tool_bridge,
     _emit_and_persist_tool_ui,
     normalize_runtime_entry_in_place,
+    with_persisted_tool_display_names,
 )
 from .sandbox import SandboxConfig, SandboxResourceLimits
 from .sessions.compaction.token_budget import estimate_tokens
@@ -1192,7 +1193,10 @@ class EngineHelperMixin(CheckpointHelperMixin):
     ) -> str:
         history_store = self._session_manager.history_store(session_id)
         normalized = normalize_runtime_entry_in_place(entry)
-        entry_payload = dict(normalized.entry)
+        entry_payload = with_persisted_tool_display_names(
+            normalized.entry,
+            self.display_name_for_tool,
+        )
         if isinstance(entry_payload.get("kind"), str):
             payload = dict(entry_payload)
             payload["loop_name"] = loop_name

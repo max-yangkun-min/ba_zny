@@ -556,7 +556,18 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         captured["first_system_prompt"] = await kwargs["system_prompt_resolver"]()
         captured["second_system_prompt"] = await kwargs["system_prompt_resolver"]()
         await kwargs["on_workspace_path_changed"]()
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
+        assistant_entry = {
+            "role": "assistant",
+            "content": "assistant-output",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "function": {"name": "Bash", "arguments": "{}"},
+                }
+            ],
+        }
+        captured["assistant_entry"] = assistant_entry
+        kwargs["on_entry"](assistant_entry)
         return AgentLoopResult(output="final-output", turns_used=2)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
@@ -603,6 +614,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
             host="agent.example.com",
             port=8443,
         ),
+        display_name_resolver=lambda name: {"Bash": "执行命令"}.get(name, name),
     )
 
     result = await orchestrator.chat(
@@ -667,8 +679,19 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert history_entries[3] == {
         "kind": "message",
         "loop_name": "root",
-        "message": {"role": "assistant", "content": "assistant-output"},
+        "message": {
+            "role": "assistant",
+            "content": "assistant-output",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "display_name": "执行命令",
+                    "function": {"name": "Bash", "arguments": "{}"},
+                }
+            ],
+        },
     }
+    assert "display_name" not in captured["assistant_entry"]["tool_calls"][0]
     append_calls = session_manager._history_store.append_calls
     assert len(append_calls) == 3
     assert append_calls[0] == (
@@ -690,7 +713,17 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         {
             "kind": "message",
             "loop_name": "root",
-            "message": {"role": "assistant", "content": "assistant-output"},
+            "message": {
+                "role": "assistant",
+                "content": "assistant-output",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "display_name": "执行命令",
+                        "function": {"name": "Bash", "arguments": "{}"},
+                    }
+                ],
+            },
         },
         "3",  # branch_tip after memory_inject
     )

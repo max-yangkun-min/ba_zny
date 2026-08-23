@@ -394,6 +394,7 @@ class Engine(
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
             instruction_runtime_resolver=self._instruction_runtime_for_session,
+            display_name_resolver=self.display_name_for_tool,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)

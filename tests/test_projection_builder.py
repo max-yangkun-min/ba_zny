@@ -804,6 +804,33 @@ def test_projection_builder_from_history_reconstructs_final_turns() -> None:
     assert turns[3].blocks[0].content == {"from": "planning", "to": "executing"}
 
 
+def test_projection_builder_keeps_persisted_tool_display_name() -> None:
+    history = FakeHistoryStore(
+        [
+            {
+                "id": "a1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "display_name": "执行命令",
+                            "function": {"name": "Bash", "arguments": "{}"},
+                        }
+                    ],
+                },
+            }
+        ]
+    )
+
+    turns = ProjectionBuilder(lambda _name: "新的工具名称").from_history(history)
+
+    assert turns[0].tool_calls[0].display_name == "执行命令"
+
+
 def test_projection_builder_from_history_attaches_tool_ui_to_assistant_turn() -> None:
     history = FakeHistoryStore(
         [

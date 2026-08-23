@@ -936,6 +936,34 @@ def test_prepare_messages_removes_image_indices_for_vision_models() -> None:
     ]
 
 
+def test_prepare_messages_strips_persisted_tool_display_name_from_wire() -> None:
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "display_name": "执行命令",
+                    "function": {"name": "Bash", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, OpenAICompat())
+
+    assert prepared[0]["tool_calls"] == [
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "Bash", "arguments": "{}"},
+        }
+    ]
+    assert messages[0]["tool_calls"][0]["display_name"] == "执行命令"
+
+
 def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> None:
     compat = OpenAICompat(
         supports_image_input=True,

@@ -58,6 +58,58 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("工具展示名在实时、历史回填和旧历史回落中保持一致", async () => {
+    const live = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "call-1",
+          display_name: "执行命令",
+          function: { name: "Bash", arguments: "{}" },
+        },
+      },
+    ])
+    const liveTurn = [...live].reverse().find((update) => update.kind === "upsert")
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const history = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call-1",
+              display_name: "执行命令",
+              function: { name: "Bash", arguments: "{}" },
+            },
+          ],
+        },
+      },
+    ])
+    const legacy = projectHistory([
+      {
+        id: "legacy-a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "legacy-call", function: { name: "Bash", arguments: "{}" } }],
+        },
+      },
+    ])
+
+    if (!liveTurn || liveTurn.kind !== "upsert") throw new Error("missing live tool turn")
+    expect(liveTurn.turn.tool_calls[0].display_name).toBe("执行命令")
+    expect(history[0].tool_calls[0].display_name).toBe("执行命令")
+    expect(legacy[0].tool_calls[0].display_name).toBe("Bash")
+  })
+
   it("Context 实时事件与 REST 历史生成深度相同的 projection", async () => {
     const entry = {
       id: "context-1",

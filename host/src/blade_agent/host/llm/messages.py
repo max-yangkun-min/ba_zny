@@ -32,6 +32,26 @@ _WIRE_INTERNAL_FIELDS = frozenset(
         "revision",
     }
 )
+_WIRE_TOOL_CALL_INTERNAL_FIELDS = frozenset({"display_name"})
+
+
+def _strip_wire_internal_fields(message: dict[str, Any]) -> dict[str, Any]:
+    sanitized = {
+        key: value for key, value in message.items() if key not in _WIRE_INTERNAL_FIELDS
+    }
+    tool_calls = sanitized.get("tool_calls")
+    if isinstance(tool_calls, list):
+        sanitized["tool_calls"] = [
+            {
+                key: value
+                for key, value in tool_call.items()
+                if key not in _WIRE_TOOL_CALL_INTERNAL_FIELDS
+            }
+            if isinstance(tool_call, dict)
+            else tool_call
+            for tool_call in tool_calls
+        ]
+    return sanitized
 
 
 def merge_reasoning_detail_fragments(
@@ -210,11 +230,4 @@ def prepare_messages_for_request(
         repaired = strip_images(repaired)
     else:
         repaired = compress_message_images(repaired)
-    return [
-        {
-            key: value
-            for key, value in message.items()
-            if key not in _WIRE_INTERNAL_FIELDS
-        }
-        for message in repaired
-    ]
+    return [_strip_wire_internal_fields(message) for message in repaired]
