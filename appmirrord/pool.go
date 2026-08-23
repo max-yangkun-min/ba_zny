@@ -4,14 +4,17 @@ package main
 
 import "strconv"
 
-const defaultMaxConcurrentTargets = 4
+const defaultMaxConcurrentTargets = 8
 
 // maxConcurrentTargets 读取并发目标上限。每一路目标都对应一份真实的
 // Xvnc+websockify+目标应用进程资源占用，默认给一个保守值，运营方按容器规格
 // 通过环境变量调大——这个默认值目前没有实测数据支撑，落地前建议在真实环境
-// 用真实应用测一下单路资源占用再定案。
+// 用真实应用测一下单路资源占用再定案。池子满了不是硬拒绝：actor 会先在
+// 没有活跃 /stream 连接的会话里挑一个最久没动静的自动腾位置（见
+// daemonActor.findEvictionCandidate），只有连这样的候选都找不到（所有槽位
+// 都正被人看着）才会真的拒绝，所以这个默认值不必设得特别激进。
 func maxConcurrentTargets() int {
-	n, err := strconv.Atoi(envOr("APPMIRRORD_MAX_CONCURRENT_TARGETS", "4"))
+	n, err := strconv.Atoi(envOr("APPMIRRORD_MAX_CONCURRENT_TARGETS", "8"))
 	if err != nil || n < 1 {
 		return defaultMaxConcurrentTargets
 	}

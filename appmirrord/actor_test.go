@@ -327,6 +327,10 @@ func TestActorIdleReapOnlyAffectsExpiredSessions(t *testing.T) {
 // TestActorCapacityExceededReturnsStructuredError 池子灌满之后，新 session
 // 应该收到结构化的 capacity_exceeded 错误；已经在池子里的 session 幂等
 // 复用不受影响。
+// TestActorCapacityExceededReturnsStructuredError 池子满了、且所有已占用
+// 槽位当前都有活跃 /stream 连接（真的有人在看）时，找不到可驱逐的候选，
+// 应该如实拒绝——这是自动驱逐机制的边界情况：不能为了腾位置把用户正盯着
+// 看的画面强行踢掉。
 func TestActorCapacityExceededReturnsStructuredError(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 2, 210, 16450)
@@ -344,10 +348,14 @@ func TestActorCapacityExceededReturnsStructuredError(t *testing.T) {
 	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
 		t.Fatalf("session b launch 应该成功: %v", err)
 	}
+	// 标记 a、b 都有人正在看——没有可驱逐的候选，池子满了应该如实拒绝，
+	// 不能为了腾位置强行踢掉正被人看着的画面。
+	markActiveStream(t, actor, "a")
+	markActiveStream(t, actor, "b")
 
 	_, err := testLaunch(t, actor, "c", appC, nil, 800, 600)
 	if err == nil {
-		t.Fatal("池子已满（max=2），第三个 session 应该被拒绝")
+		t.Fatal("池子已满且没有可驱逐的候选时，第三个 session 应该被拒绝")
 	}
 	var apiErr *apiError
 	if !asAPIError(err, &apiErr) || apiErr.Code != "capacity_exceeded" {
@@ -358,6 +366,74 @@ func TestActorCapacityExceededReturnsStructuredError(t *testing.T) {
 	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
 		t.Fatalf("已在池子里的 session 幂等复用不应该受满池影响: %v", err)
 	}
+}
+
+// TestActorAutoEvictsLeastRecentlyUsedUnwatchedSessionWhenPoolFull 池子满了
+// 但里面有没人正在看画面的会话时，不应该硬拒绝新的 launch——应该自动挑
+// lastBusyMs 最老的那个没人看的会话腾出槽位，让新请求成功，不需要用户/
+// agent 做任何主动"关闭"操作。
+func TestActorAutoEvictsLeastRecentlyUsedUnwatchedSessionWhenPoolFull(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 2, 212, 16452)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+	appC := filepath.Join(root, "app-c.sh")
+	writeExecutable(t, appC, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
+		t.Fatalf("session b launch 应该成功: %v", err)
+	}
+	// a 比 b 更久没动静，且都没有活跃 /stream 连接——a 应该是被自动驱逐的
+	// 候选。
+	setLastBusyAt(t, actor, "a", time.Now().Add(-time.Hour))
+	setLastBusyAt(t, actor, "b", time.Now().Add(-time.Minute))
+
+	res, err := testLaunch(t, actor, "c", appC, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("池子里有没人看的候选时，新 launch 应该自动腾位置成功，而不是报错: %v", err)
+	}
+	if res.display == "" {
+		t.Fatal("应该拿到正常的 display")
+	}
+
+	statusA := testStatus(t, actor, "a")
+	if statusA.running {
+		t.Fatal("session a（最久没动静且没人看）应该被自动驱逐，不应该还在跑")
+	}
+	statusB := testStatus(t, actor, "b")
+	if !statusB.running {
+		t.Fatal("session b 不该被牵连，应该还在跑")
+	}
+}
+
+// markActiveStream/setLastBusyAt：白盒测试辅助，统一走 runOnActor 避免跟
+// actor 自己的 goroutine 产生数据竞争（同 stream_test.go 的既有约定）。
+func markActiveStream(t *testing.T, actor *daemonActor, sessionID string) {
+	t.Helper()
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets[sessionID]
+		if s == nil {
+			t.Fatalf("session %s 应该已经存在", sessionID)
+		}
+		s.activeStreams++
+	})
+}
+
+func setLastBusyAt(t *testing.T, actor *daemonActor, sessionID string, at time.Time) {
+	t.Helper()
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets[sessionID]
+		if s == nil {
+			t.Fatalf("session %s 应该已经存在", sessionID)
+		}
+		s.lastBusyMs = at.UnixMilli()
+	})
 }
 
 // TestActorConcurrentLaunchSameSessionRejected 同一 session 并发两个

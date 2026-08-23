@@ -26,6 +26,10 @@ type sessionPhase int
 
 const (
 	phaseIdle sessionPhase = iota
+	// phaseWaitingForSlot：池子满了，正在等一个被自动驱逐的会话腾出槽位
+	// （见 findEvictionCandidate/resumeNextWaitingLaunch），这次的
+	// launch 参数存在 pendingLaunch 里，槽位腾出来后继续走正常流程。
+	phaseWaitingForSlot
 	phaseLaunching
 	phaseRunning
 	phaseStopping
@@ -67,9 +71,29 @@ type sessionState struct {
 	// 面对的调用方语义不一样，不需要用同一种应对模式。
 	pendingStreamInfoReplies []chan streamInfoReply
 
+	// activeStreams 是当前打开着的 /stream 连接数（stream.go 在连接建立/
+	// 结束时通过 streamConnectedMsg/streamDisconnectedMsg 上报）。>0 表示
+	// 真的有人在看画面/操作，findEvictionCandidate 挑"没人正在用"的自动
+	// 驱逐对象时，只在这个值为 0 的会话里选——不能池子紧张就把用户正盯着
+	// 看的画面强行踢掉，那比直接拒绝新请求体验更差。
+	activeStreams int
+
+	// pendingLaunch 只在 phase == phaseWaitingForSlot 时有效，存着这次
+	// 排队等槽位的 launch 参数——槽位腾出来后（resumeNextWaitingLaunch）
+	// 从这里取出参数继续走 startLaunchWorker，跟 phaseIdle 直接有槽位可用
+	// 时是同一段收尾代码。
+	pendingLaunch *pendingLaunchIntent
+
 	lastBusyMs int64
 
 	inFlightReply chan launchReply
+}
+
+type pendingLaunchIntent struct {
+	exec          string
+	args          []string
+	width, height int
+	reply         chan launchReply
 }
 
 // ---- 消息类型 ----
@@ -109,7 +133,25 @@ type streamInfoReq struct {
 }
 type streamInfoReply struct {
 	websockifyPort string
-	err            *apiError
+	// generation 让 stream.go 后续上报 streamConnectedMsg/streamDisconnectedMsg
+	// 时能带上"这是对应哪一次拉起尝试"，防止这次 /stream 连接跨越了一次
+	// session 被回收又重新 launch 的边界时，错误地改动了新一轮 session 的
+	// activeStreams 计数。
+	generation uint64
+	err        *apiError
+}
+
+// streamConnectedMsg/streamDisconnectedMsg：stream.go 的 handleStream 在
+// /stream 这条 WS 连接真正建立、以及连接结束时上报，用来维护
+// sessionState.activeStreams——这个计数是 findEvictionCandidate 判断"这个
+// 会话现在是不是真的有人在看"的唯一依据。
+type streamConnectedMsg struct {
+	sessionID  string
+	generation uint64
+}
+type streamDisconnectedMsg struct {
+	sessionID  string
+	generation uint64
 }
 
 // touchBusyReq 是非阻塞 fire-and-forget 消息，见 daemonActor.touchBusyAsync。
@@ -253,6 +295,10 @@ func (a *daemonActor) run() {
 			a.handleTeardownDone(m)
 		case websockifyRestartedMsg:
 			a.handleWebsockifyRestarted(m)
+		case streamConnectedMsg:
+			a.handleStreamConnected(m)
+		case streamDisconnectedMsg:
+			a.handleStreamDisconnected(m)
 		case testRunMsg:
 			m.fn(a)
 			close(m.done)
@@ -281,6 +327,8 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 	}
 
 	switch s.phase {
+	case phaseWaitingForSlot:
+		m.reply <- launchReply{err: errLaunchInProgress("正在等待可用的并发目标槽位，请稍后重试")}
 	case phaseLaunching:
 		m.reply <- launchReply{err: errLaunchInProgress("已有一个 launch 请求正在处理中，请稍后重试")}
 	case phaseStopping:
@@ -293,22 +341,88 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		}
 		m.reply <- launchReply{err: errTargetConflict(fmt.Sprintf("%s %v", s.exec, s.args))}
 	case phaseIdle:
-		if s.slot < 0 {
-			slot, ok := a.pool.acquire(m.sessionID)
-			if !ok {
-				m.reply <- launchReply{err: errCapacityExceeded(a.pool.max)}
+		a.beginLaunchOrQueue(s, resolved, m.args, width, height, m.reply)
+	}
+}
+
+// beginLaunchOrQueue 尝试给 s 分配一个槽位并起 launchWorker；池子满了但
+// 找得到"没人正在看画面、最久没动静"的驱逐对象时，先异步收掉那个对象，
+// 把这次的 launch 参数存进 s.pendingLaunch 排队等——等它真正腾出槽位后
+// （resumeNextWaitingLaunch）恢复；实在找不到可驱逐的对象（所有槽位都
+// 正被人看着）才如实拒绝。
+func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args []string, width, height int, reply chan launchReply) {
+	slot := s.slot
+	if slot < 0 {
+		var ok bool
+		slot, ok = a.pool.acquire(s.sessionID)
+		if !ok {
+			candidate := a.findEvictionCandidate()
+			if candidate == nil {
+				reply <- launchReply{err: errCapacityExceeded(a.pool.max)}
 				return
 			}
-			s.slot = slot
+			s.phase = phaseWaitingForSlot
+			s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: args, width: width, height: height, reply: reply}
+			a.beginTeardown(candidate, true, true, true)
+			return
 		}
-		s.generation++
-		s.phase = phaseLaunching
-		s.inFlightReply = m.reply
-		gen := s.generation
-		displayNum := a.pool.displayNumFor(s.slot)
-		wsPort := a.pool.wsPortFor(s.slot)
-		rfbPort := a.pool.rfbPortFor(s.slot)
-		go launchWorker(a.inbox, m.sessionID, gen, resolved, m.args, width, height, displayNum, wsPort, rfbPort)
+	}
+	s.slot = slot
+	a.startLaunchWorker(s, resolved, args, width, height, reply)
+}
+
+// findEvictionCandidate 在所有 phaseRunning 且当前没有活跃 /stream 连接
+// 的会话里，挑 lastBusyMs 最老（最久没被 touch 过）的一个。找不到符合
+// 条件的候选（所有正在跑的会话要么当前有人在看，要么已经在被别的驱逐/
+// 排队占用）时返回 nil。
+func (a *daemonActor) findEvictionCandidate() *sessionState {
+	var oldest *sessionState
+	for _, s := range a.targets {
+		if s.phase != phaseRunning || s.activeStreams > 0 {
+			continue
+		}
+		if oldest == nil || s.lastBusyMs < oldest.lastBusyMs {
+			oldest = s
+		}
+	}
+	return oldest
+}
+
+// startLaunchWorker 是 phaseIdle 直接有槽位可用、和排队等到槽位之后两条
+// 路径共用的收尾：占好槽位、切到 phaseLaunching、起 launchWorker。
+func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args []string, width, height int, reply chan launchReply) {
+	s.activeStreams = 0
+	s.generation++
+	s.phase = phaseLaunching
+	s.inFlightReply = reply
+	gen := s.generation
+	displayNum := a.pool.displayNumFor(s.slot)
+	wsPort := a.pool.wsPortFor(s.slot)
+	rfbPort := a.pool.rfbPortFor(s.slot)
+	go launchWorker(a.inbox, s.sessionID, gen, resolved, args, width, height, displayNum, wsPort, rfbPort)
+}
+
+// resumeNextWaitingLaunch 在刚释放一个槽位之后（handleTeardownDone），
+// 看看有没有 session 正在 phaseWaitingForSlot 排队——如果有，把这个新腾
+// 出来的槽位给它，继续走 launchWorker。map 遍历顺序随机，找到"任意一个"
+// 就恢复：正常情况下同一时刻只会有很少的 session 在排队，谁先谁后不影响
+// 正确性，只影响极端并发下的公平性，不值得为此再维护一个有序队列。一次
+// 只恢复一个——这次释放的只有一个槽位，多个等待者留到下次有槽位释放时
+// 再恢复。
+func (a *daemonActor) resumeNextWaitingLaunch() {
+	for _, s := range a.targets {
+		if s.phase != phaseWaitingForSlot || s.pendingLaunch == nil {
+			continue
+		}
+		newSlot, ok := a.pool.acquire(s.sessionID)
+		if !ok {
+			continue
+		}
+		intent := s.pendingLaunch
+		s.pendingLaunch = nil
+		s.slot = newSlot
+		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.reply)
+		return
 	}
 }
 
@@ -495,7 +609,7 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 	}
 	if s.websockifyCmd != nil && s.websockifyCmd.Process != nil && processAlive(s.websockifyCmd.Process.Pid) {
 		s.lastBusyMs = time.Now().UnixMilli()
-		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
+		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort, generation: s.generation}
 		return
 	}
 	if len(s.pendingStreamInfoReplies) > 0 {
@@ -546,7 +660,30 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen}
 	}()
 	for _, reply := range waiters {
-		reply <- streamInfoReply{websockifyPort: s.websockifyPort}
+		reply <- streamInfoReply{websockifyPort: s.websockifyPort, generation: s.generation}
+	}
+}
+
+// handleStreamConnected/handleStreamDisconnected 维护
+// sessionState.activeStreams——只在 generation 仍然匹配时才动它，防止一条
+// 跨越了"session 被回收又重新 launch"边界的迟到消息，错误地改动新一轮
+// session 的计数（同一个 sessionID 复用同一个 *sessionState，但 generation
+// 变了就代表逻辑上是另一次拉起）。
+func (a *daemonActor) handleStreamConnected(m streamConnectedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		return
+	}
+	s.activeStreams++
+}
+
+func (a *daemonActor) handleStreamDisconnected(m streamDisconnectedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		return
+	}
+	if s.activeStreams > 0 {
+		s.activeStreams--
 	}
 }
 
@@ -632,6 +769,10 @@ func (a *daemonActor) handleTeardownDone(m teardownDoneMsg) {
 		a.pool.release(s.slot, m.sessionID)
 	}
 	delete(a.targets, m.sessionID)
+	// 刚释放的这个槽位可能正好是别的 session 在排队等的那一个（池子满了
+	// 触发自动驱逐、或者单纯自然退出/idle 回收恰好让排队的请求捡到便宜）——
+	// 不管这次回收是为什么触发的，都要检查一下有没有人在等。
+	a.resumeNextWaitingLaunch()
 }
 
 // reapIdle 按 session 各自维护的 lastBusyMs 逐个判断空闲，替代旧代码全局

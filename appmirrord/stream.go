@@ -53,6 +53,15 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer upstreamConn.Close()
 
+	// 上报"这个 session 现在真的有人在看"——findEvictionCandidate 挑自动
+	// 驱逐对象时只看这个计数，池子紧张时不会把正开着的这路画面强行踢掉。
+	// 用 defer 保证不管 handleStream 从哪条路径返回，断开都恰好上报一次，
+	// 不会因为两路 pumpWS 各自可能触发返回而重复上报导致计数算多。
+	globalActor.inbox <- streamConnectedMsg{sessionID: sessionID, generation: res.generation}
+	defer func() {
+		globalActor.inbox <- streamDisconnectedMsg{sessionID: sessionID, generation: res.generation}
+	}()
+
 	// 真实复现过的 bug：两路各自阻塞在自己的 Read 上，任一方向出错只会让那一路
 	// 的 pumpWS 自己返回，不会影响另一路——它在读另一个连接，压根不知道对方已经
 	// 结束。目标被空闲回收（websockify 先退出）或 websockify 自身异常退出时，

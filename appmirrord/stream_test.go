@@ -91,7 +91,37 @@ func launchWithFakeUpstream(t *testing.T, handler http.HandlerFunc) (root string
 	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
 		t.Fatalf("launch 失败: %v", err)
 	}
+	// handleStream 的 defer（含新增的 streamDisconnectedMsg 上报）要等底层
+	// 连接真正关闭之后才会跑完——WS 升级会 hijack 掉底层连接，标准库对
+	// hijack 过的连接不再保证生命周期跟踪，测试里 streamSrv.Close()/
+	// clientConn.Close() 不保证这段 defer 已经跑完。如果不等，下一个测试
+	// 调 setGlobalActorForTest 换掉 globalActor 时，这个还没跑完的
+	// goroutine 仍然在读旧的 globalActor，会被 -race 抓到（真实撞到过：
+	// 单纯加一个新的 globalActor 读点就把这个既有的时序缝隙撞开了）。
+	// t.Cleanup 保证在测试函数自己的 defer（关闭连接）都跑完之后才执行，
+	// 这里再等 activeStreams 归零，间接确认对应的 defer 链已经走完。
+	t.Cleanup(func() { waitForActiveStreamsZero(t, actor, "s1") })
 	return root, actor, port
+}
+
+// waitForActiveStreamsZero 轮询等 session 的 activeStreams 归零——见
+// launchWithFakeUpstream 里的调用点说明。
+func waitForActiveStreamsZero(t *testing.T, actor *daemonActor, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		runOnActor(t, actor, func(a *daemonActor) {
+			if s := a.targets[sessionID]; s != nil {
+				n = s.activeStreams
+			}
+		})
+		if n == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("等待 session %s 的 activeStreams 归零超时", sessionID)
 }
 
 func TestHandleStreamProxiesBytesBothWays(t *testing.T) {
