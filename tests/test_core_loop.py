@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import json
 import asyncio
-import time
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -340,7 +339,9 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
             {"role": "assistant", "content": "完成"},
         ]
     )
-    started: list[tuple[str, float]] = []
+    started: list[str] = []
+    overlap_reached = asyncio.Event()
+    active_tools = 0
 
     async def call_tool(
         tool_name: str,
@@ -348,12 +349,18 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
         *,
         context: ToolCallContext,
     ) -> ToolResult:
+        nonlocal active_tools
         del tool_name, arguments
-        started.append((context.tool_call_id or "", time.monotonic()))
-        await asyncio.sleep(0.2)
-        return ToolResult(output=f"{context.tool_call_id} done")
+        started.append(context.tool_call_id or "")
+        active_tools += 1
+        if active_tools == 2:
+            overlap_reached.set()
+        try:
+            await asyncio.wait_for(overlap_reached.wait(), timeout=1)
+            return ToolResult(output=f"{context.tool_call_id} done")
+        finally:
+            active_tools -= 1
 
-    started_at = time.monotonic()
     result = await agent_loop(
         llm=llm,
         llm_config=LLMRequestConfig(model="fake"),
@@ -365,12 +372,10 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
         max_turns=3,
         event_handler=recorder,
     )
-    elapsed = time.monotonic() - started_at
 
     assert result.output == "完成"
-    assert [item[0] for item in started] == ["fork-frontend", "fork-backend"]
-    assert abs(started[0][1] - started[1][1]) < 0.05
-    assert elapsed < 0.35
+    assert started == ["fork-frontend", "fork-backend"]
+    assert overlap_reached.is_set()
     start_events = [event for event in recorder.events if event.type == "tool:start"]
     assert [event.payload["tool_call_id"] for event in start_events] == [
         "fork-frontend",

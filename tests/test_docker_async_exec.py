@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
+import shutil
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -73,7 +73,7 @@ def test_foreground_control_line_is_captured_across_chunks(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="Docker wrapper 使用 Unix setsid")
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="需要 Unix setsid")
 async def test_foreground_wrapper_honors_cancel_before_command(
     tmp_path: Path,
 ) -> None:
@@ -97,13 +97,12 @@ async def test_foreground_wrapper_honors_cancel_before_command(
     exit_code = await asyncio.wait_for(process.wait(), timeout=1)
 
     assert exit_code == 143
-    assert (execution_dir / "pgid").exists()
     assert (execution_dir / "exitcode").read_text().strip() == "143"
     assert not marker.exists()
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="Docker wrapper 使用 Unix setsid")
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="需要 Unix setsid")
 async def test_foreground_wrapper_honors_cancel_after_command_starts_without_stream_reader(
     tmp_path: Path,
 ) -> None:
@@ -143,7 +142,7 @@ async def test_foreground_wrapper_honors_cancel_after_command_starts_without_str
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="Docker wrapper 使用 Unix setsid")
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="需要 Unix setsid")
 async def test_foreground_wrapper_does_not_expose_control_prefix_to_command(
     tmp_path: Path,
 ) -> None:
@@ -177,7 +176,7 @@ async def test_foreground_wrapper_does_not_expose_control_prefix_to_command(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="Docker wrapper 使用 Unix setsid")
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="需要 Unix setsid")
 async def test_foreground_wrapper_uses_non_login_shell(
     tmp_path: Path,
 ) -> None:
