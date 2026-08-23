@@ -75,6 +75,17 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     # 决策本身无关（见 test_verifies_new_process_health_after_restart）。
     before_nohup = command.split("nohup", 1)[0]
     assert "curl" not in before_nohup
+    # 不能一上来就 SIGKILL（Codex review 指出）：appmirrord 收到能被捕获
+    # 的信号才有机会先收拾自己管的目标/Xvnc/websockify 子进程再退出，不然
+    # 这些独立成组的子进程会变成孤儿，新起的进程对它们一无所知，下次
+    # launch 在同一个 display 上撞车。不带 -9 的 pkill（SIGTERM）必须先于
+    # 兜底的 pkill -9（SIGKILL）出现。
+    plain_pkill = f'pkill -f "^{APPMIRRORD_CONTAINER_PATH}"'
+    force_pkill = f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}"'
+    assert command.index(plain_pkill) < command.index(force_pkill), (
+        "应该先发不带 -9 的 pkill（SIGTERM）让 appmirrord 有机会优雅退出，"
+        "SIGKILL 只能是超时后的兜底"
+    )
 
 
 @pytest.mark.asyncio
@@ -106,6 +117,114 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     command = _command_of(container)
     assert "pkill" not in command
     assert "curl" in command and "health" in command
+
+
+def test_restart_command_gives_process_a_chance_to_clean_up_before_force_kill(
+    tmp_path: Path,
+) -> None:
+    """真实验证 SIGTERM 优先于 SIGKILL 这条改动本身有意义（Codex review 指出）：
+    appmirrord 收到 SIGTERM 时会先收拾自己管的目标/Xvnc/websockify 子进程再
+    退出（见 appmirrord/main.go handleGracefulShutdown）——不满足于命令字符串
+    里 SIGTERM 出现在 SIGKILL 之前，这里真的起一个会 trap SIGTERM、写一个
+    "已清理"标记文件再退出的假进程，验证：① 只发 SIGTERM 就足够让它优雅退出、
+    标记文件被写出来了，全程不需要用到 SIGKILL 兜底；② 对照组——一个完全
+    忽略 SIGTERM 的进程，SIGKILL 兜底仍然能把它杀掉。
+    """
+    # 用 #!/bin/sh 脚本直接当 fake_binary 会撞上跟
+    # test_restart_command_does_not_kill_its_own_invoking_shell 头注释同一个
+    # 坑：shebang 脚本被 exec 时，内核实际起的是解释器进程，cmdline 是
+    # "/bin/sh <脚本路径>"，脚本路径不在开头，`^` 锚定匹配不上。但这里又
+    # 确实需要脚本本身的 trap 逻辑（不能像那条测试一样直接复制 /bin/sleep
+    # 应付过去）——改用 `exec -a NAME` 显式把进程的 argv[0]／cmdline 首段
+    # 设成 fake_binary 的路径，未改变实际执行的是这份脚本。
+    fake_binary = tmp_path / "fake-appmirrord-graceful"
+    fake_binary.write_text(
+        "#!/bin/sh\n"
+        f'trap \'touch "{tmp_path}/cleaned-up"; exit 0\' TERM\n'
+        "while true; do sleep 0.05; done\n"
+    )
+    fake_binary.chmod(0o755)
+
+    restart_command = (
+        f'pkill -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f">/dev/null 2>&1 || break; sleep 0.1; done"
+    )
+
+    old_proc = subprocess.Popen(
+        ["bash", "-c", f'exec -a "{fake_binary}" bash "{fake_binary}"']
+    )
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "假进程应该先正常启动"
+
+        result = subprocess.run(
+            ["sh", "-c", restart_command], capture_output=True, text=True, timeout=5
+        )
+        assert result.returncode == 0
+
+        marker = tmp_path / "cleaned-up"
+        assert marker.exists(), (
+            "进程 trap 了 SIGTERM 并会自己优雅退出，只发 SIGTERM 就该等到它"
+            "自己写出清理标记，不该直接跳到 SIGKILL 把它粗暴杀掉——那样标记"
+            "文件永远不会被写出来（SIGKILL 不给进程任何清理机会）"
+        )
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
+
+
+def test_restart_command_force_kills_process_that_ignores_sigterm(
+    tmp_path: Path,
+) -> None:
+    """跟上一条对称的兜底路径：进程完全不理会 SIGTERM（可能是旧版本 appmirrord，
+    还没有 handleGracefulShutdown；也可能是卡死在收拾子进程的过程中）时，
+    不能永远等下去——2 秒预算耗尽后必须补一次真正的 SIGKILL，确保重启流程
+    本身不会被一个拒不退出的旧进程卡住。
+    """
+    fake_binary = tmp_path / "fake-appmirrord-stubborn"
+    fake_binary.write_text(
+        "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 0.05; done\n"
+    )
+    fake_binary.chmod(0o755)
+
+    restart_command = (
+        f'pkill -f "^{fake_binary}" >/dev/null 2>&1; '
+        # 测试环境不用真等 appmirrord 那边 2 秒的预算，缩短成几轮就够验证
+        # "等了几轮还活着→兜底 SIGKILL"这条路径本身，不是在测具体等多久。
+        f'for i in $(seq 1 3); do pgrep -f "^{fake_binary}" '
+        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f">/dev/null 2>&1 || break; sleep 0.1; done"
+    )
+
+    # 同上一条测试：用 exec -a 让 argv[0]/cmdline 首段匹配 fake_binary 路径，
+    # 绕开 shebang 脚本被解释器 exec 后路径不在 cmdline 开头的问题。
+    old_proc = subprocess.Popen(
+        ["bash", "-c", f'exec -a "{fake_binary}" bash "{fake_binary}"']
+    )
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "假进程应该先正常启动"
+
+        subprocess.run(
+            ["sh", "-c", restart_command], capture_output=True, text=True, timeout=5
+        )
+
+        time.sleep(0.2)
+        assert old_proc.poll() is not None, (
+            "进程忽略 SIGTERM 时，兜底的 SIGKILL 应该最终还是把它杀掉，"
+            "不能让重启流程被一个拒不退出的旧进程卡住"
+        )
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
 
 
 def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) -> None:

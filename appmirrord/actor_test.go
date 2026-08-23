@@ -145,6 +145,58 @@ func TestActorTwoSessionsIndependentDisplays(t *testing.T) {
 	}
 }
 
+// TestActorShutdownKillsAllManagedProcessGroups 真实存在的坑（Codex review
+// 指出）：appmirrord 二进制升级时，宿主机侧只是把这个进程本身杀掉、换上新
+// 二进制重新起——新起的 actor 对旧 actor 管过的目标/Xvnc/websockify 进程
+// 一无所知，这些子进程各自 Setpgid 独立成组，不会因为 appmirrord 自己被杀
+// 就跟着退出，会变成孤儿一直占着 display/端口，下次 launch 在同一个
+// display 上撞车。验证 shutdownMsg 会把所有 session（不止一个）当前持有的
+// 目标和 Xvnc 进程组都收拾掉。
+func TestActorShutdownKillsAllManagedProcessGroups(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 190, 16420)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
+		t.Fatalf("session b launch 应该成功: %v", err)
+	}
+
+	var targetPidA, xvncPidA, targetPidB, xvncPidB int
+	runOnActor(t, actor, func(a *daemonActor) {
+		targetPidA = a.targets["a"].cmd.Process.Pid
+		xvncPidA = a.targets["a"].xvncCmd.Process.Pid
+		targetPidB = a.targets["b"].cmd.Process.Pid
+		xvncPidB = a.targets["b"].xvncCmd.Process.Pid
+	})
+	for _, pid := range []int{targetPidA, xvncPidA, targetPidB, xvncPidB} {
+		if !processAlive(pid) {
+			t.Fatalf("pid %d 关闭前应该还活着", pid)
+		}
+	}
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该很快完成，不该超时")
+	}
+
+	for _, pid := range []int{targetPidA, xvncPidA, targetPidB, xvncPidB} {
+		ok := waitUntil(t, 2*time.Second, func() bool { return !processAlive(pid) })
+		if !ok {
+			t.Fatalf("pid %d 应该被 shutdownMsg 杀掉，但还活着——升级重启后会变成孤儿、跟新进程撞车", pid)
+		}
+	}
+}
+
 // TestActorSessionAXvncDeathDoesNotAffectSessionB 是这次重写要验证的核心
 // 正确性：两个 session 都在跑时，A 的 Xvnc 意外死掉，只能牵连 A 自己——B
 // 的目标进程、display、状态必须完全不受影响。旧的单目标模型下这个问题根本

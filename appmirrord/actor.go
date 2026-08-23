@@ -212,6 +212,15 @@ type testRunMsg struct {
 	done chan struct{}
 }
 
+// shutdownMsg：进程收到 SIGTERM（main.go 的 handleGracefulShutdown）时发给
+// actor，同步杀掉所有 session 当前持有的目标/Xvnc/websockify 进程组再让
+// main() 退出——appmirrord 二进制升级时宿主机侧只是杀掉这个进程本身、换上
+// 新二进制重新起，新进程的 actor 对旧进程管过的子进程一无所知；这些子进程
+// 各自 Setpgid 独立成组，不会因为 appmirrord 自己被杀就跟着退出，会变成
+// 孤儿一直占着 display/端口，下次 launch 在同一个 display 上撞车（Codex
+// review 指出）。见 handleShutdown。
+type shutdownMsg struct{ done chan struct{} }
+
 // ---- 结构化错误 ----
 
 func errLaunchInProgress(msg string) *apiError {
@@ -293,6 +302,8 @@ func (a *daemonActor) run() {
 			a.handleStreamConnected(m)
 		case streamDisconnectedMsg:
 			a.handleStreamDisconnected(m)
+		case shutdownMsg:
+			a.handleShutdown(m)
 		case testRunMsg:
 			m.fn(a)
 			close(m.done)
@@ -770,6 +781,27 @@ func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 	if s.phase == phaseRunning {
 		s.websockifyCmd = nil
 	}
+}
+
+// handleShutdown 进程优雅退出前的最后一步：同步杀掉所有 session 当前持有
+// 的目标/Xvnc/websockify 进程组。不走 beginTeardown 那套 phase/generation/
+// 消息回传流程——进程马上就要整个退出了，不需要再维护 sessionState 一致性，
+// 只需要确保这些子进程不会变成下一个 appmirrord 进程认不出来的孤儿。逐个
+// syscall.Kill 都是本地非阻塞调用，不等它们真正退出（main.go 那边有整体
+// 超时兜底，这里没必要重复等待拖慢关闭）。
+func (a *daemonActor) handleShutdown(m shutdownMsg) {
+	for _, s := range a.targets {
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		if s.xvncCmd != nil && s.xvncCmd.Process != nil {
+			_ = syscall.Kill(-s.xvncCmd.Process.Pid, syscall.SIGKILL)
+		}
+		if s.websockifyCmd != nil && s.websockifyCmd.Process != nil {
+			_ = s.websockifyCmd.Process.Kill()
+		}
+	}
+	close(m.done)
 }
 
 func (a *daemonActor) beginTeardown(s *sessionState, killTarget, killXvnc, killWs bool) {

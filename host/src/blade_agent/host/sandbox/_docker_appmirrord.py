@@ -391,9 +391,24 @@ class DockerAppmirrordMixin:
             # shell 命令本身跑没跑成功"，看不出新进程是不是刚起来就死了，
             # appmirrord 会一直不可用，要等到下一次 _ensure_appmirrord_alive
             # 的存活探测周期（最长 60s）才会被发现、重新拉起（Codex review
-            # 指出）。这里等旧进程真的从进程表里消失再往下走，预算给到 1 秒
-            # （10×100ms），足够覆盖正常的内核回收延迟。
+            # 指出）。
+            #
+            # 先发不带 -9 的 pkill（SIGTERM），不能一上来就 SIGKILL——SIGKILL
+            # 没法被进程自己捕获处理，appmirrord 的 actor 当前管着的目标/Xvnc/
+            # websockify 全是各自 Setpgid 独立成组的子进程，appmirrord 自己被
+            # SIGKILL 不会牵连它们，会变成孤儿一直占着 display/端口，新起的
+            # 进程对它们一无所知，下次 launch 在同一个 display 上直接撞车
+            # （Codex review 指出，appmirrord 侧配套加了 SIGTERM 处理：收到信号
+            # 先收拾所有子进程再退出，见 main.go handleGracefulShutdown）。给
+            # 2 秒预算等它自己优雅退出（10×200ms）——旧版本 appmirrord 不认
+            # SIGTERM 时走的是默认行为（立即终止，同 SIGKILL 效果），pgrep 探测
+            # 会在第一轮就发现进程已经不在了，不会真的等满 2 秒。2 秒后如果还
+            # 活着（比如卡在收拾子进程的过程中），兜底补一次真正的 SIGKILL，
+            # 再给 1 秒确认。
             restart_prefix = (
+                f'pkill -f "^{APPMIRRORD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 10); do pgrep -f "^{APPMIRRORD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.2; done; "
                 f'pkill -9 -f "^{APPMIRRORD_CONTAINER_PATH}" >/dev/null 2>&1; '
                 f'for i in $(seq 1 10); do pgrep -f "^{APPMIRRORD_CONTAINER_PATH}" '
                 f">/dev/null 2>&1 || break; sleep 0.1; done; "
