@@ -73,3 +73,26 @@ func TestStartWebsockifyExitedChannelClosesOnProcessDeath(t *testing.T) {
 		t.Fatal("进程被杀死后，exited channel 应该在合理时间内关闭")
 	}
 }
+
+// TestStartWebsockifyFailsWhenProcessDiesDuringReadyWait 真实存在的坑
+// （Codex review 指出）：固定端口已经被沙盒里别的不可信进程占了时，
+// c.Start() 只是 fork+exec 成功，websockify 自己真正 bind 失败会异步
+// 退出——旧实现只是睡一觉就无条件把这个（可能已经死了的）cmd 当成功
+// 返回，actor 会把这个端口发布出去，/stream 拨号时可能连到了另一个
+// 在这段窗口里抢先绑上同一个端口的不可信进程，把用户的输入/画面暴露
+// 给它。验证：桩程序模拟"启动后很快自己退出"（bind 失败的真实行为），
+// startWebsockify 应该返回错误，不能把一个已经死了的 cmd 当成功返回。
+func TestStartWebsockifyFailsWhenProcessDiesDuringReadyWait(t *testing.T) {
+	root := t.TempDir()
+	stub := filepath.Join(root, "stub-websockify-dies.sh")
+	writeExecutable(t, stub, "#!/bin/sh\nexit 1\n")
+	websockifyBin = stub
+
+	cmd, exited, err := startWebsockify("16082", 5999)
+	if err == nil {
+		t.Fatal("进程在就绪等待期间已经退出（模拟端口被占用导致 bind 失败），应该返回错误")
+	}
+	if cmd != nil || exited != nil {
+		t.Fatal("失败时不应该返回可用的 cmd/exited，调用方不能误以为拿到了一个可用实例")
+	}
+}
