@@ -40,6 +40,18 @@ var (
 	launchInFlightPollDelay = 200 * time.Millisecond
 )
 
+// waitTouchInterval：cmdWait 期间周期性重新调用 ensureAlive() 的间隔，必须
+// 明显小于 appmirrord 那边 actor.go 的 interactionLeaseMs（5s）——wait 是
+// 唯一一个设计上要占用超过几秒的交互动词（最长 maxWaitSeconds=30s），早期
+// 实现只在开始时 touch 一次 busy，wait 睡够 5s 保护窗口过期之后，池子满时
+// 一次并发 launch 就能把这个正在被 wait 有意保留的目标驱逐掉，等 wait 醒来
+// 后续动词（比如 screenshot）看到的是被静默重启、状态全新的进程，不是
+// wait 本来要保留的那个状态（Codex review 指出）。周期性重新触达能让
+// appmirrord 持续认为这个 session"刚被用过"，不需要 appmirrord 那边为
+// wait 这一个动词单独放宽保护窗口——放宽会连带削弱对所有更短动词的驱逐
+// 及时性。定义成 var（同 launchInFlightMaxWait）是为了单测能调小。
+var waitTouchInterval = 2 * time.Second
+
 // ensureAlive 保证本会话缓存的目标当前在 appmirrord 侧存活。本会话从未 launch
 // 过任何目标时直接报错引导（不凭空发明 exec/args，见 design.md 第 3 节）；
 // 已经 launch 过但 appmirrord 侧不在运行（如被空闲回收）时，用缓存的 exec/args
@@ -354,6 +366,26 @@ func cmdWait(args []string) int {
 		die(err.Error())
 		return 1
 	}
-	time.Sleep(time.Duration(secs * float64(time.Second)))
+	// 分段睡、每段之间重新 ensureAlive()，不是一次性睡完——见
+	// waitTouchInterval 头注释：wait 最长能睡 30s，appmirrord 那边的驱逐
+	// 保护窗口只有 5s，光靠进来时那一次 touch 盖不住整个等待期。
+	// ensureAlive() 幂等命中时只是内存比较（见 sessionState.rawExec 头
+	// 注释），不会重新校验 exec、不会有额外开销。
+	remaining := time.Duration(secs * float64(time.Second))
+	for remaining > 0 {
+		step := waitTouchInterval
+		if step > remaining {
+			step = remaining
+		}
+		time.Sleep(step)
+		remaining -= step
+		if remaining <= 0 {
+			break
+		}
+		if _, err := ensureAlive(); err != nil {
+			die(err.Error())
+			return 1
+		}
+	}
 	return 0
 }

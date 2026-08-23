@@ -192,6 +192,37 @@ func TestCmdWaitWakesCachedTargetBeforeSleeping(t *testing.T) {
 	}
 }
 
+// TestCmdWaitPeriodicallyTouchesTargetDuringLongWait 真实存在的坑（Codex
+// review 指出）：wait 最长能睡 maxWaitSeconds=30s，appmirrord 那边
+// actor.go 的驱逐保护窗口（interactionLeaseMs）只有 5s——早期实现只在
+// wait 开始时唤醒一次，之后整段睡眠期间 appmirrord 完全不知道这个 session
+// 还在被使用，5s 保护窗口一过，池子满时一次并发 launch 就能把这个正在被
+// wait 有意保留的目标驱逐掉。验证 wait 期间会按 waitTouchInterval 周期性
+// 重新调用 ensureAlive()，不是只在开始时唤醒一次就单纯睡到底。
+func TestCmdWaitPeriodicallyTouchesTargetDuringLongWait(t *testing.T) {
+	seedCacheForEnsureAlive(t)
+	origInterval := waitTouchInterval
+	waitTouchInterval = 20 * time.Millisecond
+	t.Cleanup(func() { waitTouchInterval = origInterval })
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&callCount, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 800, Height: 600},
+		})
+	})
+
+	// 睡 0.1s，20ms 一次 touch，期望至少唤醒一次（开始时那次）+ 中途至少
+	// 再触达几次。
+	if code := cmdWait([]string{"0.1"}); code != 0 {
+		t.Fatalf("wait 应该成功，got exit code %d", code)
+	}
+	if got := atomic.LoadInt32(&callCount); got < 3 {
+		t.Fatalf("wait 期间应该按 waitTouchInterval 周期性重新触达目标，不能只在开始时唤醒一次就单纯睡到底，实际只调用了 %d 次", got)
+	}
+}
+
 // TestCmdWaitFailsWithoutPriorLaunch wait 跟其它交互动词保持一致：本会话从
 // 未 launch 过任何目标时应该报错引导，不能静默跳过唤醒直接睡。
 func TestCmdWaitFailsWithoutPriorLaunch(t *testing.T) {

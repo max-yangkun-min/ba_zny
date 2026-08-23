@@ -1272,3 +1272,83 @@ func TestActorShutdownNeverOrphansProcessEvenWhenRacingLaunchCompletion(t *testi
 		}()
 	}
 }
+
+// TestActorRejectsNewLaunchAfterShutdownBegins 真实存在的坑（Codex review
+// 指出）：handleShutdown 杀完 a.targets 里已有的进程之后，起一个 goroutine
+// 等 asyncWorkers.Wait() 再 close(m.done)，但这一刻 HTTP 服务器和 actor
+// 消息循环都还在正常运行——main.go 的 handleGracefulShutdown 只是发一条
+// shutdownMsg、等它完成就直接 os.Exit(0)，从来没有先停掉 http.ListenAndServe。
+// 如果这时候一个新的 launchReq 排在 shutdownMsg 后面到达 inbox，仍然会走到
+// startLaunchWorker 里 asyncWorkers.Add(1) 那一步；如果 Wait() 恰好在这次
+// Add(1) 之前那一刻因为"当时没有在途 worker"而返回、close(m.done) 触发
+// main() 走到 os.Exit，这个新起的 Xvnc/目标进程会在它自己的 shutdownGuard
+// 来得及收拾之前就被 os.Exit 直接拍死——变成真正在 OS 层面留下的孤儿。
+// 验证：shutdownMsg 处理完之后再发一条新 session 的 launchReq，应该立刻
+// 收到 shutting_down 错误，且这次请求点名的可执行文件从未被真正拉起过
+// （不会产生 pid 文件）。
+func TestActorRejectsNewLaunchAfterShutdownBegins(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 300, 17000)
+
+	pidFile := filepath.Join(root, "target.pid")
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\necho $$ > \""+pidFile+"\"\nsleep 300\n")
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该很快完成（没有在途 worker），不该超时")
+	}
+
+	_, err := testLaunch(t, actor, "new-after-shutdown", app, nil, 800, 600)
+	if err == nil {
+		t.Fatal("shutdown 已经开始之后，新 session 的 launchReq 应该被拒绝，不能继续拉起新进程")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "shutting_down" {
+		t.Fatalf("应该收到 shutting_down 错误，实际: %v", err)
+	}
+	if _, statErr := os.Stat(pidFile); statErr == nil {
+		t.Fatal("shutdown 之后的新 launch 不该真的拉起目标进程——pid 文件不该存在")
+	}
+}
+
+// TestActorRejectsWebsockifyRestartAfterShutdownBegins 跟上一条同一个坑的
+// 另一条路径：handleStreamInfo 懒重启 websockify 也是独立的
+// asyncWorkers.Add(1) 来源，必须单独挡，不能只挡 launch 那一条（Codex
+// review 原话："launch and stream requests"）。验证 shutdown 开始之后，
+// 一个尚未真正建立 /stream 连接、websockify 已死的 running session 收到
+// streamInfoReq 时会被立刻拒绝，不会真的再拉起一个 websockify 进程。
+func TestActorRejectsWebsockifyRestartAfterShutdownBegins(t *testing.T) {
+	root := setupStubEnv(t)
+	setupWebsockifyStub(t, root)
+	actor := newTestActor(t, 4, 301, 17010)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	// 直接把 shuttingDown 标记拨成 true，不走真实的 shutdownMsg 杀进程
+	// 流程——目标/Xvnc 被真正杀掉之后，它们各自的退出监听 goroutine 会
+	// 异步发 targetExitedMsg/xvncExitedMsg 给 actor，可能先于本测试紧接着
+	// 发的 streamInfoReq 被处理、把 session 转入收尾状态，让这条测试变得
+	// 时序敏感、偶发失败于一个本测试根本不关心的路径。这里只想验证
+	// handleStreamInfo 里那道 shuttingDown 检查本身，用 runOnActor 直接
+	// 操纵标记位是确定性的写法。
+	runOnActor(t, actor, func(a *daemonActor) { a.shuttingDown = true })
+
+	streamReply := make(chan streamInfoReply, 1)
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: streamReply}
+	res := <-streamReply
+	if res.err == nil {
+		t.Fatal("shutdown 已经开始之后，streamInfoReq 应该被拒绝，不能再拉起新的 websockify")
+	}
+	var apiErr *apiError
+	if !asAPIError(res.err, &apiErr) || apiErr.Code != "shutting_down" {
+		t.Fatalf("应该收到 shutting_down 错误，实际: %v", res.err)
+	}
+}

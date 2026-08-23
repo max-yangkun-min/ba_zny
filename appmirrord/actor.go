@@ -301,6 +301,9 @@ func errLaunchFailed(msg string) *apiError {
 func errInvalidRequest(msg string) *apiError {
 	return &apiError{Message: msg, Code: "invalid_request"}
 }
+func errShuttingDown() *apiError {
+	return &apiError{Message: "appmirrord 正在关闭，请稍后重试", Code: "shutting_down"}
+}
 
 // ---- actor 本体 ----
 
@@ -327,6 +330,24 @@ type daemonActor struct {
 	// 注释里的具体实现。
 	shutdownCh   chan struct{}
 	asyncWorkers sync.WaitGroup
+
+	// shuttingDown 只由 actor 自己这一个 goroutine 读写，不需要锁——它要
+	// 解决的是 shutdownCh/asyncWorkers 解决不了的另一个窗口：handleShutdown
+	// 遍历 a.targets 杀完现有进程之后，起一个 goroutine 等 asyncWorkers.Wait()
+	// 再 close(m.done)，但这一刻 HTTP 服务器和 actor 消息循环都还在正常运行
+	// ——如果这时候一个新的 launchReq/streamInfoReq 排在 shutdownMsg 后面
+	// 到达 inbox，仍然会走到 startLaunchWorker/handleStreamInfo 里
+	// asyncWorkers.Add(1) 那一步。如果 Wait() 恰好在这次 Add(1) 之前那一刻
+	// 因为"当时没有在途 worker"而返回、close(m.done) 触发 main() 走到
+	// os.Exit，这个新起的 Xvnc/目标进程会在它自己的 shutdownGuard 来得及
+	// 收拾之前就被 os.Exit 直接拍死——os.Exit 不等其它 goroutine，不会给
+	// shutdownGuard 的清理协程留出运行窗口，变成真正在 OS 层面留下的孤儿
+	// （Codex review 指出）。handleShutdown 里设成 true 之后，靠 actor 消息
+	// 严格按 inbox 顺序串行处理这一点，保证它在此之后处理的任何一条消息
+	// 都能看到这个标记——处理这些消息的 handleLaunch/handleStreamInfo 直接
+	// 拒绝，不再走到 Add(1) 那一步，Wait() 的这次快照就是最终的，不会再被
+	// 事后追加的 Add() 弄错。
+	shuttingDown bool
 }
 
 func newDaemonActor(pool *slotPool) *daemonActor {
@@ -541,6 +562,18 @@ func (a *daemonActor) findEvictionCandidate() *sessionState {
 // startLaunchWorker 是 phaseIdle 直接有槽位可用、和排队等到槽位之后两条
 // 路径共用的收尾：占好槽位、切到 phaseLaunching、起 launchWorker。
 func (a *daemonActor) startLaunchWorker(s *sessionState, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
+	// 见 daemonActor.shuttingDown 头注释：这是 beginLaunchOrQueue 的直接
+	// 路径和 resumeNextWaitingLaunch 的排队恢复路径唯一共同经过的收口，
+	// 两条路径都必须在这里挡住，不能只挡其中一条——排队恢复路径触发的
+	// 时机（另一个 session 的 teardown 完成）不受 handleLaunch 入口检查
+	// 控制。
+	if a.shuttingDown {
+		if s.slot >= 0 {
+			a.pool.release(s.slot, s.sessionID)
+		}
+		reply <- launchReply{err: errShuttingDown()}
+		return
+	}
 	s.activeStreams = 0
 	s.generation++
 	s.phase = phaseLaunching
@@ -945,6 +978,13 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 		s.pendingStreamInfoReplies = append(s.pendingStreamInfoReplies, m.reply)
 		return
 	}
+	// 见 daemonActor.shuttingDown 头注释：websockify 重启 worker 是另一条
+	// 独立于 launch 的 asyncWorkers.Add(1) 路径，必须单独挡，不能只挡
+	// launch 那一条。
+	if a.shuttingDown {
+		m.reply <- streamInfoReply{err: errShuttingDown()}
+		return
+	}
 	s.pendingStreamInfoReplies = []chan streamInfoReply{m.reply}
 	gen, sessionID := s.generation, s.sessionID
 	wsPort, rfbPort := s.websockifyPort, s.rfbPort
@@ -1118,6 +1158,10 @@ func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 // 消息永远排不上号处理。main.go 那边有整体超时兜底，即使这个 goroutine
 // 迟迟等不到也不会无限期卡住整个进程。
 func (a *daemonActor) handleShutdown(m shutdownMsg) {
+	// 见 daemonActor.shuttingDown 头注释——必须在这里设置，不能指望
+	// shutdownCh：那是给已经在途的 worker 用的信号，挡不住 actor 之后
+	// 处理的新 launchReq/streamInfoReq 走到 asyncWorkers.Add(1)。
+	a.shuttingDown = true
 	close(a.shutdownCh)
 	for _, s := range a.targets {
 		if s.cmd != nil && s.cmd.Process != nil {
