@@ -40,16 +40,18 @@ var (
 	launchInFlightPollDelay = 200 * time.Millisecond
 )
 
-// waitTouchInterval：cmdWait 期间周期性重新调用 ensureAlive() 的间隔，必须
-// 明显小于 appmirrord 那边 actor.go 的 interactionLeaseMs（5s）——wait 是
-// 唯一一个设计上要占用超过几秒的交互动词（最长 maxWaitSeconds=30s），早期
-// 实现只在开始时 touch 一次 busy，wait 睡够 5s 保护窗口过期之后，池子满时
-// 一次并发 launch 就能把这个正在被 wait 有意保留的目标驱逐掉，等 wait 醒来
-// 后续动词（比如 screenshot）看到的是被静默重启、状态全新的进程，不是
-// wait 本来要保留的那个状态（Codex review 指出）。周期性重新触达能让
-// appmirrord 持续认为这个 session"刚被用过"，不需要 appmirrord 那边为
-// wait 这一个动词单独放宽保护窗口——放宽会连带削弱对所有更短动词的驱逐
-// 及时性。定义成 var（同 launchInFlightMaxWait）是为了单测能调小。
+// waitTouchInterval：cmdWait 分段睡眠、withInteractionLease 后台续期共用的
+// 周期，必须明显小于 appmirrord 那边 actor.go 的 interactionLeaseMs（5s）。
+// wait 最长能睡 maxWaitSeconds=30s，其它交互动词理论上也没有任何机制保证
+// 一定跑得比 5s 保护窗口快（比如 type 输入长文本、系统负载高时任意一次
+// xdotool 调用）——早期实现只在动作开始时 touch 一次 busy，保护窗口过期后
+// 池子满时一次并发 launch 就能把这个正在交互中的目标驱逐掉，动作剩下的
+// 步骤可能被送进另一个 session 的窗口（Codex review 指出，先在 wait 上
+// 发现，后来发现是所有交互动词共有的问题，不是 wait 一个的特例）。周期性
+// 重新触达能让 appmirrord 持续认为这个 session"刚被用过"，不需要
+// appmirrord 那边为某个动词单独放宽保护窗口——放宽会连带削弱对所有更短
+// 动词的驱逐及时性。定义成 var（同 launchInFlightMaxWait）是为了单测能
+// 调小。
 var waitTouchInterval = 2 * time.Second
 
 // ensureAlive 保证本会话缓存的目标当前在 appmirrord 侧存活。本会话从未 launch
@@ -93,6 +95,45 @@ func ensureAlive() (*cachedTarget, error) {
 		_ = saveCache(*cached)
 	}
 	return cached, nil
+}
+
+// withInteractionLease 在 fn（真正跟 X11 打交道的那一步，比如 runXdotool/
+// import）执行期间按 waitTouchInterval 周期性重新调用 ensureAlive()，防止
+// 单次交互动作跑得比 appmirrord 那边 interactionLeaseMs（5s）保护窗口还久，
+// 被中途插入的并发 launch 请求把目标驱逐掉。真实存在的坑（Codex review
+// 指出，跟 cmdWait 那条同一类问题）：`type` 输入的文本长度完全由 agent
+// 决定，没有上限——xdotool 逐字符模拟按键，几百上千字符的文本轻松超过
+// 5 秒；其它动词（click 的双击间隔、scroll 的 --repeat 次数、drag 的多步
+// mousemove）理论上也没有任何机制保证一定跑得比保护窗口快，只是"通常很
+// 快"这个假设本身就是当初 wait 那次教训想避免的——不能靠事后观察某个动词
+// "看起来总是很快"就默认它安全，appmirrord 那边池子满、目标被驱逐后
+// display 号会被复用给别的 session，此时如果 fn 还没跑完，xdotool 剩下的
+// 步骤可能被送进另一个 session 的窗口。统一给所有真正执行 X11 操作的动词
+// 包一层，而不是只修 type 这一个——fn 执行得比一个 ticker 周期还快时
+// （绝大多数调用），ticker 一次都不会触发，没有额外开销。
+func withInteractionLease(fn func() error) error {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(waitTouchInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				// 这里的 ensureAlive() 只是为了续期保护窗口，不代表这次交互
+				// 本身成不成功——真正的成败由 fn 的返回值决定，续期失败
+				// （比如目标恰好在这个瞬间被回收）就顺其自然，不打断 fn。
+				_, _ = ensureAlive()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	err := fn()
+	close(stop)
+	<-done
+	return err
 }
 
 func checkBounds(t *cachedTarget, x, y int) error {
@@ -149,9 +190,16 @@ func cmdScreenshot(args []string) int {
 		path = fmt.Sprintf("/tmp/blade-computer-screenshot%s-%d.png", sessionSuffix(), time.Now().UnixNano())
 	}
 	importBin := envOr("APPMIRRORD_IMPORT_BIN", "import")
-	cmd := exec.Command(importBin, "-window", "root", "-display", t.Display, path)
-	if combined, err := cmd.CombinedOutput(); err != nil {
-		die(fmt.Sprintf("截图失败: %v: %s", err, strings.TrimSpace(string(combined))))
+	err = withInteractionLease(func() error {
+		cmd := exec.Command(importBin, "-window", "root", "-display", t.Display, path)
+		combined, cmdErr := cmd.CombinedOutput()
+		if cmdErr != nil {
+			return fmt.Errorf("%w: %s", cmdErr, strings.TrimSpace(string(combined)))
+		}
+		return nil
+	})
+	if err != nil {
+		die(fmt.Sprintf("截图失败: %v", err))
 		return 1
 	}
 	fmt.Printf("截图已保存: %s（%dx%d，供坐标换算）\n", path, t.Width, t.Height)
@@ -190,7 +238,7 @@ func cmdClick(args []string) int {
 		clickArgs = append(clickArgs, "--repeat", "2", "--delay", "100")
 	}
 	clickArgs = append(clickArgs, fmt.Sprint(btnNum))
-	if err := runXdotool(t.Display, clickArgs...); err != nil {
+	if err := withInteractionLease(func() error { return runXdotool(t.Display, clickArgs...) }); err != nil {
 		die(fmt.Sprintf("点击失败: %v", err))
 		return 1
 	}
@@ -213,7 +261,7 @@ func cmdType(args []string) int {
 		die(err.Error())
 		return 1
 	}
-	if err := runXdotool(t.Display, "type", "--", *text); err != nil {
+	if err := withInteractionLease(func() error { return runXdotool(t.Display, "type", "--", *text) }); err != nil {
 		die(fmt.Sprintf("输入失败: %v", err))
 		return 1
 	}
@@ -231,7 +279,7 @@ func cmdKey(args []string) int {
 		die(err.Error())
 		return 1
 	}
-	if err := runXdotool(t.Display, "key", "--", args[0]); err != nil {
+	if err := withInteractionLease(func() error { return runXdotool(t.Display, "key", "--", args[0]) }); err != nil {
 		die(fmt.Sprintf("按键失败: %v", err))
 		return 1
 	}
@@ -255,27 +303,34 @@ func cmdScroll(args []string) int {
 		die(err.Error())
 		return 1
 	}
-	if *dy != 0 {
-		btn := 4 // 上
-		if *dy > 0 {
-			btn = 5 // 下
+	// 垂直/水平两段滚动是同一次交互的两步，用同一个 lease 包住整段，不是
+	// 各自单独续期——见 withInteractionLease 头注释。
+	err = withInteractionLease(func() error {
+		if *dy != 0 {
+			btn := 4 // 上
+			if *dy > 0 {
+				btn = 5 // 下
+			}
+			clicks := scrollClicksFor(*dy, "dy")
+			if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
+				return fmt.Errorf("垂直滚动失败: %w", err)
+			}
 		}
-		clicks := scrollClicksFor(*dy, "dy")
-		if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
-			die(fmt.Sprintf("垂直滚动失败: %v", err))
-			return 1
+		if *dx != 0 {
+			btn := 6 // 左
+			if *dx > 0 {
+				btn = 7 // 右
+			}
+			clicks := scrollClicksFor(*dx, "dx")
+			if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
+				return fmt.Errorf("水平滚动失败: %w", err)
+			}
 		}
-	}
-	if *dx != 0 {
-		btn := 6 // 左
-		if *dx > 0 {
-			btn = 7 // 右
-		}
-		clicks := scrollClicksFor(*dx, "dx")
-		if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
-			die(fmt.Sprintf("水平滚动失败: %v", err))
-			return 1
-		}
+		return nil
+	})
+	if err != nil {
+		die(err.Error())
+		return 1
 	}
 	fmt.Println("已滚动，用 screenshot 确认结果")
 	return 0
@@ -330,11 +385,17 @@ func cmdDrag(args []string) int {
 		{"mousemove", "--sync", fmt.Sprint(*toX), fmt.Sprint(*toY)},
 		{"mouseup", "1"},
 	}
-	for _, s := range steps {
-		if err := runXdotool(t.Display, s...); err != nil {
-			die(fmt.Sprintf("拖动失败: %v", err))
-			return 1
+	err = withInteractionLease(func() error {
+		for _, s := range steps {
+			if err := runXdotool(t.Display, s...); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		die(fmt.Sprintf("拖动失败: %v", err))
+		return 1
 	}
 	fmt.Println("已拖动，用 screenshot 确认结果")
 	return 0

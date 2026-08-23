@@ -223,6 +223,67 @@ func TestCmdWaitPeriodicallyTouchesTargetDuringLongWait(t *testing.T) {
 	}
 }
 
+// TestWithInteractionLeasePeriodicallyTouchesTargetDuringSlowInteraction 真实
+// 存在的坑（Codex review 指出）：只修 cmdWait 不够——`computer type` 输入的
+// 文本长度完全由 agent 决定，没有上限，xdotool 逐字符模拟按键，几百上千
+// 字符的文本轻松超过 appmirrord 那边 5s 的驱逐保护窗口；其它动词（click 的
+// 双击间隔、scroll 的 --repeat 次数、drag 的多步 mousemove）理论上也没有
+// 任何机制保证一定跑得比保护窗口快。验证 withInteractionLease 包住的一段
+// 耗时操作期间，会按 waitTouchInterval 周期性重新触达目标，不是只在动作
+// 开始前 ensureAlive() 一次就不管了。
+func TestWithInteractionLeasePeriodicallyTouchesTargetDuringSlowInteraction(t *testing.T) {
+	seedCacheForEnsureAlive(t)
+	origInterval := waitTouchInterval
+	waitTouchInterval = 20 * time.Millisecond
+	t.Cleanup(func() { waitTouchInterval = origInterval })
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&callCount, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 800, Height: 600},
+		})
+	})
+
+	err := withInteractionLease(func() error {
+		time.Sleep(100 * time.Millisecond) // 模拟一次耗时的 xdotool 调用（比如输入长文本）
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("withInteractionLease 不应该改变 fn 本身的成功结果: %v", err)
+	}
+	if got := atomic.LoadInt32(&callCount); got < 3 {
+		t.Fatalf("fn 执行期间应该按 waitTouchInterval 周期性重新触达目标，实际只调用了 %d 次", got)
+	}
+}
+
+// TestWithInteractionLeaseStopsTouchingOnceFnReturns 验证 fn 返回之后不会
+// 再有额外的 ensureAlive() 调用——续期只在 fn 真正执行期间发生，不能在
+// fn 已经跑完之后还继续占用后台 goroutine/发多余的请求。
+func TestWithInteractionLeaseStopsTouchingOnceFnReturns(t *testing.T) {
+	seedCacheForEnsureAlive(t)
+	origInterval := waitTouchInterval
+	waitTouchInterval = 20 * time.Millisecond
+	t.Cleanup(func() { waitTouchInterval = origInterval })
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&callCount, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 800, Height: 600},
+		})
+	})
+
+	if err := withInteractionLease(func() error { return nil }); err != nil {
+		t.Fatalf("fn 本身应该成功: %v", err)
+	}
+	afterReturn := atomic.LoadInt32(&callCount)
+	time.Sleep(100 * time.Millisecond) // 给足几个 ticker 周期的时间
+	if got := atomic.LoadInt32(&callCount); got != afterReturn {
+		t.Fatalf("fn 返回之后不该再有额外的续期调用，返回时 %d 次，等待之后变成了 %d 次", afterReturn, got)
+	}
+}
+
 // TestCmdWaitFailsWithoutPriorLaunch wait 跟其它交互动词保持一致：本会话从
 // 未 launch 过任何目标时应该报错引导，不能静默跳过唤醒直接睡。
 func TestCmdWaitFailsWithoutPriorLaunch(t *testing.T) {
