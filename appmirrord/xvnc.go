@@ -152,13 +152,20 @@ const (
 	fitWindowStableRounds = 3 // 连续这么多轮尺寸都对，才认为应用不会再自己改回去
 )
 
+// fitWindow 的 pid 参数在 Setpgid:true 拉起时同时也是进程组 ID（新进程是自己
+// 那个组的组长）。不少桌面启动器会 fork 出真正的 GUI 子进程后自己退出——这种
+// daemonizing 交接场景下，传进来的 pid 本身可能已经退出，只有同组的子进程还
+// 活着，窗口也是子进程创建的，只按这一个 pid 探活/搜窗口会立刻判定"目标已
+// 退出"直接返回，从不给交接后的真实 GUI 进程 resize（Codex review 指出）。
+// 存活判断放宽成"这个 pid 本身还在，或者它所在的进程组还有成员活着"；窗口
+// 搜索放宽成在 pid 本身 + 同组全部成员里找面积最大的那个。
 func fitWindow(bin string, pid int, display string, width, height int) {
 	stable := 0
 	for i := 0; i < fitWindowMaxAttempts; i++ {
-		if !processAlive(pid) {
-			return // 目标已经退出，别再白等
+		if !processAlive(pid) && !processGroupAlive(pid) {
+			return // 目标（及其进程组）已经退出，别再白等
 		}
-		id, curW, curH, ok := largestWindowForPID(bin, pid, display)
+		id, curW, curH, ok := largestWindowForProcessGroup(bin, pid, display)
 		if !ok {
 			stable = 0
 			time.Sleep(fitWindowRetryDelay)
@@ -182,6 +189,31 @@ func fitWindow(bin string, pid int, display string, width, height int) {
 		_ = sizeCmd.Run()
 		time.Sleep(fitWindowRetryDelay)
 	}
+}
+
+// largestWindowForProcessGroup 在 pid 本身 + 它所在进程组的全部现存成员
+// （processGroupMemberPIDs）里各查一次 largestWindowForPID，取面积最大的那个
+// ——覆盖 daemonizing 启动器交接后窗口归属于另一个子进程 PID 的情况，同时
+// pid 本身仍然纳入搜索范围，不改变非 daemonizing（直接子进程持有窗口）时
+// 的行为。
+func largestWindowForProcessGroup(bin string, pid int, display string) (id string, width, height int, ok bool) {
+	candidates := []int{pid}
+	for _, member := range processGroupMemberPIDs(pid) {
+		if member != pid {
+			candidates = append(candidates, member)
+		}
+	}
+	bestID, bestW, bestH, bestArea := "", 0, 0, -1
+	for _, candidate := range candidates {
+		wid, w, h, wok := largestWindowForPID(bin, candidate, display)
+		if !wok {
+			continue
+		}
+		if area := w * h; area > bestArea {
+			bestID, bestW, bestH, bestArea = wid, w, h, area
+		}
+	}
+	return bestID, bestW, bestH, bestID != ""
 }
 
 // largestWindowForPID 返回 pid 名下面积最大的窗口 ID（xdotool 认的字符串形式）

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -203,6 +204,49 @@ func watchProcessGroupExit(pgid int) <-chan error {
 		}
 	}()
 	return ch
+}
+
+// processGroupMemberPIDs 枚举 /proc 下当前哪些 PID 属于给定进程组——daemonizing
+// 启动器交接场景要用到：真正的 GUI 窗口属于 fork 出来的子进程，不是已经退出的
+// 启动器本身那个 PID（fitWindow 按 pid 搜窗口会找不到任何窗口，见 xvnc.go
+// fitWindow 头注释；Codex review 指出）。只要子进程还在同一个 Setpgid 建出来
+// 的进程组里，这里就能枚举到它。读取失败（权限/进程刚好退出）的条目直接跳过，
+// 不当作错误——这本来就是"尽力而为"的快照，调用方（fitWindow）会每隔
+// fitWindowRetryDelay 重新枚举一次，漏一轮不影响最终收敛。
+func processGroupMemberPIDs(pgid int) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			continue
+		}
+		// /proc/[pid]/stat 格式是 "pid (comm) state ppid pgrp ..."——comm 字段
+		// 本身可能含空格或右括号，不能直接按空格切分，从最后一个 ')' 之后开始
+		// 数字段才安全（同 Linux proc(5) 文档推荐的解析方式）。state/ppid/pgrp
+		// 依次是右括号之后的第 1/2/3 个字段。
+		idx := bytes.LastIndexByte(data, ')')
+		if idx < 0 {
+			continue
+		}
+		fields := strings.Fields(string(data[idx+1:]))
+		if len(fields) < 3 {
+			continue
+		}
+		pgrp, err := strconv.Atoi(fields[2])
+		if err != nil || pgrp != pgid {
+			continue
+		}
+		pids = append(pids, pid)
+	}
+	return pids
 }
 
 type launchRequest struct {

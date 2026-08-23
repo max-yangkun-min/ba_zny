@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -357,5 +359,85 @@ func TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped(t *testing.T) {
 			"killXvncProcessAndWaitForExit 应该真正等到进程被收割再返回，实际只等了 %v（预期至少 %v）",
 			elapsed, reapDelay,
 		)
+	}
+}
+
+// TestFitWindowFindsWindowOwnedByDaemonizedChildProcess 真实存在的坑（Codex
+// review 指出）：不少桌面启动器会 fork 出真正的 GUI 子进程后自己退出（正常的
+// daemonizing 交接，见 launchWorker 里 processGroupAlive 那段注释），交接完成
+// 后 fitWindow 收到的 pid 是已经退出的启动器本身，真正持有窗口的是同组的
+// 子进程。这里用一个真实的 Setpgid 子进程模拟这个交接：启动器脚本后台起一个
+// 长驻子进程后立刻退出，验证 fitWindow 拿着已退出的启动器 pid 调用时，仍然
+// 能在同一进程组里找到子进程持有的窗口并完成 resize，而不是一上来就判定
+// "目标已退出"直接返回。
+func TestFitWindowFindsWindowOwnedByDaemonizedChildProcess(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "child.pid")
+	launcher := filepath.Join(root, "launcher.sh")
+	writeExecutable(t, launcher, "#!/bin/sh\n"+
+		"sleep 300 &\n"+
+		"echo $! > \""+pidFile+"\"\n"+
+		"exit 0\n")
+
+	cmd := exec.Command(launcher)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动 launcher 失败: %v", err)
+	}
+	launcherPID := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("launcher 应该正常退出（模拟 daemonizing 交接）: %v", err)
+	}
+
+	var childPIDRaw string
+	if !waitUntil(t, 2*time.Second, func() bool {
+		data, err := os.ReadFile(pidFile)
+		if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+			return false
+		}
+		childPIDRaw = strings.TrimSpace(string(data))
+		return true
+	}) {
+		t.Fatal("没能等到 launcher 写出子进程 pid")
+	}
+	if _, err := strconv.Atoi(childPIDRaw); err != nil {
+		t.Fatalf("解析子进程 pid 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-launcherPID, syscall.SIGKILL) })
+	if !processGroupAlive(launcherPID) {
+		t.Fatal("子进程应该仍在启动器留下的进程组里存活，测试前置条件不成立")
+	}
+
+	log := filepath.Join(root, "xdotool.log")
+	stub := filepath.Join(root, "stub-xdotool-daemonized.sh")
+	// 只对真正的子进程 pid 有响应，对已退出的 launcher pid 搜索返回空——
+	// 这样测试能证明 fitWindow 确实是按进程组里发现的子进程 pid 找到窗口的，
+	// 不是碰巧一个忽略 pid 的桩糊弄过去的。
+	writeExecutable(t, stub, "#!/bin/sh\n"+
+		"echo \"$@\" >> \""+log+"\"\n"+
+		"case \"$1\" in\n"+
+		"  search)\n"+
+		"    if [ \"$3\" = \""+childPIDRaw+"\" ]; then echo win1; fi\n"+
+		"    ;;\n"+
+		"  getwindowgeometry)\n"+
+		"    echo WIDTH=1920\n"+
+		"    echo HEIGHT=1080\n"+
+		"    ;;\n"+
+		"esac\n")
+
+	done := make(chan struct{})
+	go func() {
+		fitWindow(stub, launcherPID, ":99", 1920, 1080)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(fitWindowMaxAttempts*fitWindowRetryDelay + 5*time.Second):
+		t.Fatal("fitWindow 应该在找到 daemonizing 子进程的窗口后收敛返回，而不是卡住")
+	}
+
+	logContent, _ := os.ReadFile(log)
+	if !strings.Contains(string(logContent), "search --pid "+childPIDRaw) {
+		t.Fatalf("fitWindow 应该按进程组里发现的子进程 pid 搜索窗口，日志里没有找到对应调用: %s", logContent)
 	}
 }
