@@ -49,4 +49,13 @@ Chrome 按用户一台（登录态跨会话共享），标签页按会话分组�
 | `BLADE_SESSION_ID` | 后端注入 | 会话号（tab 归属与 daemon 隔离维度） |
 | `CHROME_BIN` | 自动探测 | `--fresh` 私有实例的 Chrome 路径 |
 
+## 输入语义
+
+- `chrome fill <选择器> <文本>` 会先聚焦并清空目标，再输入新文本；
+- `chrome type <选择器> <文本>` 会先聚焦，从当前光标位置追加文本；
+- 两个命令都支持 `input`、`textarea` 和 `contenteditable` 的 `div` / `span`。
+  `contenteditable` 使用键盘清空和逐字输入，不依赖表单元素的 `value`；
+- 原生 `date`、`month`、`week`、`time`、`datetime-local` 仍按完整值填写，
+  不使用会导致分段错位的逐字键入。
+
 用法见 `chrome help`；LLM 侧使用规范见内置 skill `browser`。

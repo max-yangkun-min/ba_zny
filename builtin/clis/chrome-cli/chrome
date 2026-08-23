@@ -1379,6 +1379,10 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         "操作到这个框了"）→ 可选清空 → 短文本逐字键入（肉眼可见在打字）。
         空值/长文本（如代码）直接设值（逐字无意义还慢）；任何异常兜底原生 fill/type。
 
+        contenteditable 没有 input/textarea 的 value setter，不能用 fill 清空后再走
+        原生 value 路径。它保持真实焦点，用全选 + Backspace 清空，并继续走下面同一套
+        逐字输入节奏；fill 是替换，type 是从当前光标追加。
+
         原生 date/month/week/time/datetime-local 输入框按分段接收数字键盘输入
         （年/月/日各自一段，输满自动跳下一段），不认字面字符——逐字敲
         "2026-08-10" 这种 ISO 字符串会把 "-" 之类分隔符当成无意义按键，数字错位
@@ -1389,6 +1393,29 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
         try:
             page.click(selector, timeout=timeout_ms)
             loc = page.locator(selector).first
+            editable = loc.evaluate(
+                """(el, clear) => {
+                    if (el.matches("input, textarea") || !el.isContentEditable) {
+                        return {editable: false, selected: false};
+                    }
+                    if (!clear) return {editable: true, selected: false};
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    const selection = window.getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    return {editable: true, selected: !range.collapsed};
+                }""",
+                clear,
+            )
+            if editable["editable"]:
+                if editable["selected"]:
+                    loc.press("Backspace")
+                if 0 < len(text) <= 30:
+                    loc.press_sequentially(text, delay=55)
+                elif text:
+                    loc.press_sequentially(text)
+                return
             if clear:
                 loc.fill("", timeout=3000)
             input_type = ""

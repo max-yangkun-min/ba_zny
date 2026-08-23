@@ -816,6 +816,135 @@ def test_chrome_cli_help_documents_reload_and_default_tab() -> None:
     assert "当前操作的 tab" in result.stdout
 
 
+def test_chrome_cli_contenteditable_fill_and_type_keep_human_typing_semantics() -> None:
+    """contenteditable div/span 要像普通输入框一样先 focus，再按 fill/type 语义输入。
+
+    回归 #932：旧实现用 locator.fill() 清空 contenteditable，失败后又落到
+    page.fill() 的同一条不支持路径。这里让 fake 的 fill 明确失败，证明新路径不再
+    依赖 value setter；同时锁住 fill 会清空、type 会追加，以及短文本仍逐字延迟输入。
+    """
+    out = _run_snippet(
+        "from types import SimpleNamespace\n"
+        "calls = []\n"
+        "class FakeLocator:\n"
+        "    first = property(lambda self: self)\n"
+        "    def __init__(self, contenteditable, input_type=None, fill_supported=False):\n"
+        "        self.contenteditable = contenteditable; self.input_type = input_type; self.fill_supported = fill_supported\n"
+        "    def wait_for(self, **kwargs): calls.append(('visible', kwargs.get('state')))\n"
+        "    def bounding_box(self, **kwargs): return None\n"
+        "    def evaluate(self, script, clear=False):\n"
+        "        calls.append(('selection', clear, 'range.selectNodeContents(el)' in script))\n"
+        "        native_guard = 'el.matches(\"input, textarea\")' in script\n"
+        "        calls.append(('native-guard', native_guard))\n"
+        "        editable = self.contenteditable and not (self.input_type is not None and native_guard)\n"
+        "        return {'editable': editable, 'selected': editable and clear}\n"
+        "    def get_attribute(self, name): return self.input_type if name == 'type' else None\n"
+        "    def fill(self, text, **kwargs):\n"
+        "        if not self.fill_supported: raise RuntimeError('value setter unsupported')\n"
+        "        calls.append(('fill', text))\n"
+        "    def press(self, key, **kwargs): calls.append(('press', key))\n"
+        "    def press_sequentially(self, text, **kwargs): calls.append(('type', text, kwargs.get('delay')))\n"
+        "class FakePage:\n"
+        "    def __init__(self, contenteditable, input_type=None, fill_supported=False):\n"
+        "        self.loc = FakeLocator(contenteditable, input_type, fill_supported)\n"
+        "        self.mouse = SimpleNamespace(); self.url = 'about:blank'\n"
+        "    def locator(self, selector): return self.loc\n"
+        "    def click(self, selector, **kwargs): calls.append(('focus', selector))\n"
+        "    def fill(self, selector, text, **kwargs): raise RuntimeError('page.fill unsupported')\n"
+        "    def type(self, selector, text, **kwargs): raise RuntimeError('page.type unsupported')\n"
+        "    def on(self, *args): pass\n"
+        "class FakeContext:\n"
+        "    def __init__(self, page): self.pages = [page]\n"
+        "    def on(self, *args): pass\n"
+        "    def add_init_script(self, *args): pass\n"
+        "def run(tag, verb, contenteditable=True, input_type=None, fill_supported=False):\n"
+        "    calls.clear(); page = FakePage(contenteditable, input_type, fill_supported)\n"
+        "    ctx = FakeContext(page); browser = SimpleNamespace(contexts=[ctx])\n"
+        "    m.session_pages = lambda browser, ctx: [page]\n"
+        "    m.resolve_page_ids = lambda browser, ctx: {id(page): ('tab-1', '')}\n"
+        "    m._load_current = lambda: None\n"
+        "    m._mru_page = lambda pages, tid_of: pages[0]\n"
+        "    m.browserd_watching = lambda: False\n"
+        "    m.require_no_human_control = lambda page: None\n"
+        "    m.execute_verb(browser, verb, {}, ['#' + tag, '新内容'], 5000)\n"
+        "    print(tag, verb, calls)\n"
+        "for tag in ('div', 'span'):\n"
+        "    run(tag, 'fill')\n"
+        "    run(tag, 'type')\n"
+        "run('input', 'fill', False, 'text', True)\n"
+        "run('input', 'type', False, 'text', True)\n"
+        "run('date', 'type', False, 'date', True)\n"
+        "run('nested-date', 'type', True, 'date', True)\n",
+        None,
+    )
+    lines = out.splitlines()
+    for tag in ("div", "span"):
+        fill = next(line for line in lines if line.startswith(f"{tag} fill "))
+        append = next(line for line in lines if line.startswith(f"{tag} type "))
+        assert "('focus', '#" + tag + "')" in fill
+        assert "('selection', True, True)" in fill
+        assert "('press', 'Backspace')" in fill
+        assert "('type', '新内容', 55)" in fill
+        assert "('selection', False, True)" in append
+        assert "('press'," not in append
+        assert "('type', '新内容', 55)" in append
+    input_fill = next(line for line in lines if line.startswith("input fill "))
+    input_append = next(line for line in lines if line.startswith("input type "))
+    date_type = next(line for line in lines if line.startswith("date type "))
+    nested_date_type = next(line for line in lines if line.startswith("nested-date type "))
+    assert "('fill', '')" in input_fill and "('type', '新内容', 55)" in input_fill
+    assert "('fill'," not in input_append and "('type', '新内容', 55)" in input_append
+    assert "('fill', '新内容')" in date_type and "('type'," not in date_type
+    assert "('native-guard', True)" in nested_date_type
+    assert "('fill', '新内容')" in nested_date_type and "('type'," not in nested_date_type
+
+
+def test_chrome_cli_type_keeps_invisible_and_unsupported_errors_distinct() -> None:
+    """不可见目标由快速预检报错；可见但不可编辑的目标保留类型错误。"""
+    out = _run_snippet(
+        "from types import SimpleNamespace\n"
+        "class FakeLocator:\n"
+        "    first = property(lambda self: self)\n"
+        "    def __init__(self, visible): self.visible = visible\n"
+        "    def wait_for(self, **kwargs):\n"
+        "        if not self.visible: raise RuntimeError('hidden')\n"
+        "    def bounding_box(self, **kwargs): return None\n"
+        "    def evaluate(self, script, clear=False): return {'editable': False, 'selected': False}\n"
+        "    def get_attribute(self, name): return None\n"
+        "    def press_sequentially(self, text, **kwargs): raise RuntimeError('unsupported input type')\n"
+        "class FakePage:\n"
+        "    def __init__(self, visible):\n"
+        "        self.loc = FakeLocator(visible); self.mouse = SimpleNamespace(); self.url = 'about:blank'\n"
+        "    def locator(self, selector): return self.loc\n"
+        "    def click(self, selector, **kwargs): pass\n"
+        "    def type(self, selector, text, **kwargs): raise RuntimeError('unsupported input type')\n"
+        "    def on(self, *args): pass\n"
+        "class FakeContext:\n"
+        "    def __init__(self, page): self.pages = [page]\n"
+        "    def on(self, *args): pass\n"
+        "    def add_init_script(self, *args): pass\n"
+        "def run(visible):\n"
+        "    page = FakePage(visible); ctx = FakeContext(page); browser = SimpleNamespace(contexts=[ctx])\n"
+        "    m.session_pages = lambda browser, ctx: [page]\n"
+        "    m.resolve_page_ids = lambda browser, ctx: {id(page): ('tab-1', '')}\n"
+        "    m._load_current = lambda: None; m._mru_page = lambda pages, tid_of: pages[0]\n"
+        "    m.browserd_watching = lambda: False; m.require_no_human_control = lambda page: None\n"
+        "    try: m.execute_verb(browser, 'type', {}, ['#target', 'x'], 5000)\n"
+        "    except Exception as exc: print(type(exc).__name__, str(exc).splitlines()[0])\n"
+        "run(False)\n"
+        "run(True)\n",
+        None,
+    )
+    hidden, unsupported = out.splitlines()
+    assert hidden.startswith("ChromeError 选择器 '#target' 在 2500ms 内一直不可见")
+    assert unsupported == "RuntimeError unsupported input type"
+
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    human_type = source.split("    def human_type(", 1)[1].split("    def human_read_scroll(", 1)[0]
+    assert "range.selectNodeContents(el)" in human_type
+    assert 'loc.press("Control+A")' not in human_type
+
+
 def test_chrome_cli_html_serializes_shadow_dom() -> None:
     """`chrome html` 必须带上 Web Component 内部结构。
 
