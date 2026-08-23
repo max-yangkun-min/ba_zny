@@ -8,9 +8,60 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+// hostHeartbeatFile 是宿主侧持久沙盒回收器（_docker_reaper.py 的
+// reap_orphans）判定容器是否空闲的心跳文件——宿主侧正常靠命令执行路径
+// （docker_exec.py 的 _persist_heartbeat）刷新它，appmirrord 的 /stream
+// 走的是纯 WS 字节转发，完全不经过那条命令执行路径，人在「电脑镜像」
+// 面板里看画面、操作应用的这段时间宿主侧对此一无所知：appmirrord 自己的
+// idleReaper 靠 touchBusyAsync 保护得住会话内部状态，但持久容器本身会在
+// 默认 30 分钟无命令执行后被 _reap_containers 直接 stop 掉，正在被镜像的
+// GUI 应用未保存状态一起被摧毁（Codex review 指出）。appmirrord 进程本身
+// 就跑在容器里，直接原生文件写入这个路径即可，不需要经过宿主侧任何 RPC；
+// 格式跟 docker_exec.py `_persist_heartbeat_now` 写入时一致（epoch 秒的
+// 十进制字符串），宿主侧读取只是 `cat` 完 `float()` 解析，不关心是谁写的。
+// 定义成 var（而不是 const）只是为了单测能把路径重定向到临时目录、把间隔
+// 调小，不必真的写系统 /tmp 或等 60s——跟 interact.go 的 launchInFlightMaxWait
+// 是同一个约定，生产环境永远用这里的默认值，不暴露成环境变量。
+var (
+	hostHeartbeatFile = "/tmp/.blade_last_active"
+	// hostHeartbeatInterval 节流写入频率——WS 画面帧天然高频（远超每秒
+	// 一次），每帧都写文件没有必要也浪费 I/O。跟宿主侧 docker_exec.py 的
+	// _HEARTBEAT_DEBOUNCE_SECS（60s）保持一个量级，远小于 30 分钟的默认
+	// 回收超时，留足安全余量。
+	hostHeartbeatInterval = 60 * time.Second
+)
+
+// lastHostHeartbeatWriteNano 是最近一次成功写入的 UnixNano 时间戳，多个
+// /stream 连接（同一 session 内两个方向的 pumpWS、或者不同 session 各自的
+// /stream）会并发调用 touchHostHeartbeat，用 CAS 保证节流窗口内只有一个
+// goroutine 真正去写文件，其余直接跳过——不需要额外的锁。
+var lastHostHeartbeatWriteNano atomic.Int64
+
+// touchHostHeartbeat 见 hostHeartbeatFile 头注释。写入失败（比如 /tmp 只读
+// 这种反常情况）只记日志，不影响画面转发本身——心跳只是"尽量让宿主侧知道
+// 有人在用"，不是这条链路的关键路径。
+func touchHostHeartbeat() {
+	now := time.Now()
+	last := lastHostHeartbeatWriteNano.Load()
+	if now.UnixNano()-last < hostHeartbeatInterval.Nanoseconds() {
+		return
+	}
+	if !lastHostHeartbeatWriteNano.CompareAndSwap(last, now.UnixNano()) {
+		return // 另一个 goroutine 抢先刷新了这一轮，不重复写
+	}
+	content := strconv.FormatFloat(float64(now.UnixNano())/1e9, 'f', 6, 64)
+	if err := os.WriteFile(hostHeartbeatFile, []byte(content), 0o644); err != nil {
+		log.Printf("刷新宿主心跳文件失败: %v", err)
+	}
+}
 
 // streamUpgrader 不在这里判断请求来源——跨源/token 校验已经在 main.go 的
 // requireAuth 中间件完成（loopback 免鉴权、非 loopback 需 token），这里重复判断
@@ -103,6 +154,7 @@ func pumpWS(src, dst *websocket.Conn, sessionID string) {
 			return
 		}
 		globalActor.touchBusyAsync(sessionID)
+		touchHostHeartbeat()
 		if err := dst.WriteMessage(mt, data); err != nil {
 			return
 		}

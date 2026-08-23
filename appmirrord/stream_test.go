@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -270,6 +272,78 @@ func TestHandleStreamTouchesBusyOnFrameTraffic(t *testing.T) {
 
 	if age := time.Now().UnixMilli() - readLastBusyMs(t, actor, "s1"); age > 5000 {
 		t.Fatalf("转发过帧之后 lastBusyMs 应该被刷新到最近，实际距今 %dms", age)
+	}
+}
+
+// TestHandleStreamRefreshesHostHeartbeatFileOnFrameTraffic 真实存在的坑
+// （Codex review 指出）：宿主侧持久沙盒回收器（_docker_reaper.py 的
+// reap_orphans，默认超时 30 分钟）判定容器是否空闲，靠的是容器内
+// /tmp/.blade_last_active 这个心跳文件，正常由宿主侧命令执行路径
+// （docker_exec.py 的 _persist_heartbeat）刷新。appmirrord 的 /stream 走
+// 纯 WS 字节转发，完全不经过那条命令执行路径——只刷新 appmirrord 自己
+// 进程内的 lastBusyMs（保护得住 appmirrord 自己的 idleReaper），宿主侧对
+// "有人正在看画面/操作应用"这件事一无所知，容器本身可能在人还盯着屏幕操作
+// 的时候被 _reap_containers 直接 stop 掉，正在被镜像的 GUI 应用未保存状态
+// 全部丢失。验证：/stream 转发帧确实会刷新这个心跳文件（appmirrord 进程
+// 本身就跑在容器里，原生文件写入即可，不需要经过宿主侧任何 RPC）。
+func TestHandleStreamRefreshesHostHeartbeatFileOnFrameTraffic(t *testing.T) {
+	origFile, origInterval := hostHeartbeatFile, hostHeartbeatInterval
+	heartbeatFile := filepath.Join(t.TempDir(), "blade_last_active")
+	hostHeartbeatFile = heartbeatFile
+	hostHeartbeatInterval = 0 // 测试不关心节流本身，只关心"帧流量确实会触发写入"
+	lastHostHeartbeatWriteNano.Store(0)
+	t.Cleanup(func() {
+		hostHeartbeatFile, hostHeartbeatInterval = origFile, origInterval
+		lastHostHeartbeatWriteNano.Store(0)
+	})
+
+	echoUpgrader := websocket.Upgrader{}
+	_, _, _ = launchWithFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := echoUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			_ = conn.WriteMessage(mt, data)
+		}
+	})
+
+	streamSrv := httptest.NewServer(http.HandlerFunc(handleStream))
+	defer streamSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http") + "?session=s1"
+
+	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer clientConn.Close()
+
+	if _, statErr := os.Stat(heartbeatFile); statErr == nil {
+		t.Fatal("转发帧之前心跳文件不该存在")
+	}
+
+	if err := clientConn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
+		t.Fatalf("写消息失败: %v", err)
+	}
+	if _, _, err := clientConn.ReadMessage(); err != nil {
+		t.Fatalf("读回程消息失败: %v", err)
+	}
+
+	content, err := waitForFileContent(t, heartbeatFile, 1*time.Second)
+	if err != nil {
+		t.Fatalf("转发过帧之后应该刷新宿主心跳文件，但没有: %v", err)
+	}
+	ts, err := strconv.ParseFloat(strings.TrimSpace(content), 64)
+	if err != nil {
+		t.Fatalf("心跳文件内容应该是可解析的 epoch 秒浮点数，实际: %q, err=%v", content, err)
+	}
+	if age := time.Since(time.Unix(0, int64(ts*1e9))); age < 0 || age > 5*time.Second {
+		t.Fatalf("心跳文件里的时间戳应该是刚刚写入的，实际距今 %v", age)
 	}
 }
 
