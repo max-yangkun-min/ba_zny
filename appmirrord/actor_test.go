@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -722,14 +721,15 @@ func TestActorReservesStreamSlotBeforeConnectionEstablishes(t *testing.T) {
 
 // TestActorShutdownKillsInFlightLaunchBeforeItCompletes 真实存在的坑（Codex
 // review 指出）：session 处于 phaseLaunching 期间（Xvnc/目标进程已经真实
-// 拉起，还没跑完宽限期判定），这两个进程句柄之前只活在 launchWorker 自己的
-// 局部变量里，要等 applyLaunchResult 才会写进 sessionState——这个窗口期内
-// 如果 appmirrord 收到 SIGTERM（二进制升级重启），handleShutdown 遍历
-// targets 看到的 s.cmd/s.xvncCmd 还是 nil，杀不到这两个已经真实存在的
-// 进程，会变成孤儿一直占着 display/端口，下次 launch 在同一个 display 上
-// 撞车。验证：故意拉长 launchGrace 把 session 卡在 phaseLaunching，确认此时
-// 已经能从 sessionState 里读到目标/Xvnc 的进程句柄，且 shutdownMsg 确实
-// 能把它们杀掉。
+// 拉起，还没跑完宽限期判定）时如果 appmirrord 收到 SIGTERM（二进制升级
+// 重启），这两个进程不能变成孤儿一直占着 display/端口，不然下次 launch 在
+// 同一个 display 上会撞车。验证：故意拉长 launchGrace 把 session 卡在
+// phaseLaunching，确认此时已经真实拉起的目标/Xvnc 进程在 shutdownMsg 发出
+// 后确实会被杀掉——不通过读 sessionState 内部字段验证（launchWorker 在途
+// 期间不再把进程句柄写进 sessionState，见 shutdownGuard 头注释：这类窗口期
+// 现在由 worker 自己响应 shutdownCh 收尾，不依赖 actor 是否已经知道这个
+// 进程存在），而是让目标/Xvnc 桩程序各自把自己的 pid 写到文件里，从外部
+// 黑盒验证真实的进程生死。
 func TestActorShutdownKillsInFlightLaunchBeforeItCompletes(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 200, 16500)
@@ -738,34 +738,51 @@ func TestActorShutdownKillsInFlightLaunchBeforeItCompletes(t *testing.T) {
 	launchGrace = 3 * time.Second // 撑住宽限期，保证 shutdown 发生在 phaseLaunching 期间
 	t.Cleanup(func() { launchGrace = oldGrace })
 
+	xvncPidFile := filepath.Join(root, "xvnc.pid")
+	stubXvnc := filepath.Join(root, "stub-xvnc-record-pid.sh")
+	writeExecutable(t, stubXvnc, `#!/bin/sh
+echo $$ > "`+xvncPidFile+`"
+mkdir -p "$STUB_X11_DIR"
+touch "$STUB_X11_DIR/X${1#:}"
+sleep 300
+`)
+	xvncBin = stubXvnc
+
+	targetPidFile := filepath.Join(root, "target.pid")
 	app := filepath.Join(root, "app.sh")
-	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+	writeExecutable(t, app, "#!/bin/sh\necho $$ > \""+targetPidFile+"\"\nsleep 300\n")
 
 	reply := make(chan launchReply, 1)
 	actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply}
 
-	var targetPID, xvncPID int
-	if !waitUntil(t, 2*time.Second, func() bool {
-		var phase sessionPhase
-		runOnActor(t, actor, func(a *daemonActor) {
-			s := a.targets["s1"]
-			if s == nil {
-				return
-			}
-			phase = s.phase
-			if s.cmd != nil && s.cmd.Process != nil {
-				targetPID = s.cmd.Process.Pid
-			}
-			if s.xvncCmd != nil && s.xvncCmd.Process != nil {
-				xvncPID = s.xvncCmd.Process.Pid
-			}
-		})
-		return phase == phaseLaunching && targetPID != 0 && xvncPID != 0
-	}) {
-		t.Fatal("没能等到 phaseLaunching 期间目标/Xvnc 进程句柄被提前写入 sessionState")
+	xvncPIDRaw, err := waitForFileContent(t, xvncPidFile, 2*time.Second)
+	if err != nil {
+		t.Fatalf("没能读到 Xvnc pid: %v", err)
+	}
+	targetPIDRaw, err := waitForFileContent(t, targetPidFile, 2*time.Second)
+	if err != nil {
+		t.Fatalf("没能读到目标进程 pid: %v", err)
+	}
+	xvncPID, err := strconv.Atoi(strings.TrimSpace(xvncPIDRaw))
+	if err != nil {
+		t.Fatalf("解析 Xvnc pid 失败: %v", err)
+	}
+	targetPID, err := strconv.Atoi(strings.TrimSpace(targetPIDRaw))
+	if err != nil {
+		t.Fatalf("解析目标进程 pid 失败: %v", err)
 	}
 	if !processAlive(targetPID) || !processAlive(xvncPID) {
 		t.Fatal("前置条件不成立：目标/Xvnc 进程应该都还活着")
+	}
+
+	var phase sessionPhase
+	runOnActor(t, actor, func(a *daemonActor) {
+		if s := a.targets["s1"]; s != nil {
+			phase = s.phase
+		}
+	})
+	if phase != phaseLaunching {
+		t.Fatalf("前置条件不成立：这次 launch 应该还卡在 phaseLaunching，实际 phase=%v", phase)
 	}
 
 	done := make(chan struct{})
@@ -940,73 +957,132 @@ func TestActorShutdownKillsXvncDirectlyNotAsProcessGroup(t *testing.T) {
 	}
 }
 
-// TestActorShutdownWaitsForLateArrivingLaunchWorkerRegistration 真实存在的坑
-// （Codex review 指出）：handleShutdown 只杀"当前 sessionState 里已经看得到"
-// 的进程——如果某个 launchWorker 正卡在 cmd.Start() 已经成功、但对应的
-// targetStartedMsg 还没被 actor 处理到这个窗口，这一轮遍历完全看不到它，
-// 会变成孤儿。验证：shutdownMsg 发出后，在这条姗姗来迟的 targetStartedMsg
-// 真正被处理、进程被杀、对应的 asyncWorkers.Done() 被调用之前，
-// shutdownMsg.done 不应该关闭；一旦这条消息被处理，进程应该立刻被杀掉，
-// done 也应该随即关闭。
-func TestActorShutdownWaitsForLateArrivingLaunchWorkerRegistration(t *testing.T) {
-	actor := newTestActor(t, 4, 280, 16800)
+// TestActorShutdownKillsInFlightWebsockifyRestart 跟
+// TestActorShutdownKillsInFlightLaunchBeforeItCompletes 是同一类场景在
+// websockify 懒重启 worker 上的对应验证：故意用一个慢 websockify 桩把重启
+// 卡在"进程已经真实拉起、还没来得及把结果报回 actor"这个窗口，确认
+// shutdownMsg 发出后这个进程也会被杀掉，不会变成占着端口不放的孤儿。
+func TestActorShutdownKillsInFlightWebsockifyRestart(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 291, 16901)
 
-	// 模拟一个"卡在 cmd.Start() 已经成功、还没来得及上报"的 launchWorker：
-	// 手动 Add(1)（真实 startLaunchWorker 会在起 goroutine 之前做这件事），
-	// 真的起一个进程代表它拉起的目标，但故意不立刻发 targetStartedMsg——
-	// 这段延迟就是 Codex review 指出的那个窗口。
-	fakeTarget := exec.Command("sleep", "300")
-	// 真实目标进程用 Setpgid:true 拉起（见 launchWorker），handleTargetStarted
-	// 的 shuttingDown 分支按这个假设用负数 pid 去杀——假目标也得配一样，
-	// 不然验证的就不是真实场景。
-	fakeTarget.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := fakeTarget.Start(); err != nil {
-		t.Fatalf("启动假目标进程失败: %v", err)
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
 	}
-	go func() { _ = fakeTarget.Wait() }() // 同 xvnc 那条隔离测试：不 reap 会变僵尸
-	targetPid := fakeTarget.Process.Pid
-	t.Cleanup(func() {
-		if processAlive(targetPid) {
-			_ = syscall.Kill(-targetPid, syscall.SIGKILL)
-		}
-	})
 
-	runOnActor(t, actor, func(a *daemonActor) {
-		a.targets["s1"] = &sessionState{
-			sessionID: "s1", phase: phaseLaunching, slot: -1, generation: 1,
-		}
-		a.asyncWorkers.Add(1)
-	})
+	wsPidFile := filepath.Join(root, "ws.pid")
+	stub := filepath.Join(root, "stub-websockify-slow-record-pid.sh")
+	writeExecutable(t, stub, "#!/bin/sh\necho $$ > \""+wsPidFile+"\"\nsleep 300\n")
+	websockifyBin = stub
+
+	reply := make(chan streamInfoReply, 1)
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply}
+
+	wsPIDRaw, err := waitForFileContent(t, wsPidFile, 2*time.Second)
+	if err != nil {
+		t.Fatalf("没能读到 websockify pid: %v", err)
+	}
+	wsPID, err := strconv.Atoi(strings.TrimSpace(wsPIDRaw))
+	if err != nil {
+		t.Fatalf("解析 websockify pid 失败: %v", err)
+	}
+	if !processAlive(wsPID) {
+		t.Fatal("前置条件不成立：websockify 进程应该还活着")
+	}
 
 	done := make(chan struct{})
 	actor.inbox <- shutdownMsg{done: done}
-
-	// 这条消息还没处理，asyncWorkers 计数还没清零——done 不该在这个时间点
-	// 就关闭。给一点点余量确认不是碰巧还没轮到 select，而是真的在等。
-	select {
-	case <-done:
-		t.Fatal("还有一个 launchWorker 没有交出它的进程句柄，shutdownMsg 不应该这么快就完成")
-	case <-time.After(200 * time.Millisecond):
-	}
-	if !processAlive(targetPid) {
-		t.Fatal("姗姗来迟的目标进程在它自己上报之前不该被杀——这里验证的是上报之后才杀")
-	}
-
-	// 现在补发这条"迟到"的注册消息，模拟 launchWorker 终于追上来了。
-	actor.inbox <- targetStartedMsg{sessionID: "s1", generation: 1, cmd: fakeTarget}
-	// 真实 launchWorker 在自己的 cmd.Wait() 检测到进程被杀之后才会调用
-	// asyncWorkers.Done()（defer 在 launchWorker 函数体里）——这里手动模拟
-	// 这最后一步，不需要把整个 launchWorker 的宽限期/失败路径都跑一遍。
-	runOnActor(t, actor, func(a *daemonActor) { a.asyncWorkers.Done() })
-
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("补发注册消息、asyncWorkers 清零之后，shutdownMsg 应该很快完成")
+		t.Fatal("shutdownMsg 应该很快完成，不该超时")
 	}
 
-	if !waitUntil(t, 1*time.Second, func() bool { return !processAlive(targetPid) }) {
-		t.Fatal("迟到的目标进程一旦上报就应该立刻被 handleShutdown 补杀，但它还活着——" +
-			"升级重启后会变成孤儿，可能跟新进程的 display/应用进程撞车")
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(wsPID) }) {
+		t.Fatal("重启中的 websockify 应该被 shutdownMsg 杀掉，但它还活着——" +
+			"升级重启后会变成孤儿，占着端口不放")
+	}
+
+	// 排空这次被 shutdown 打断而失败的 /stream 请求。
+	select {
+	case <-reply:
+	case <-time.After(1 * time.Second):
+	}
+}
+
+// TestShutdownGuardRunsCleanupWhenShutdownFires 验证 shutdownGuard 的基本
+// 行为：register 之后关掉 shutdownCh，登记的清理函数应该被执行。
+func TestShutdownGuardRunsCleanupWhenShutdownFires(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	g := newShutdownGuard(shutdownCh)
+	defer g.stop()
+
+	ran := make(chan struct{}, 1)
+	g.register(func() { ran <- struct{}{} })
+
+	close(shutdownCh)
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownCh 关闭后，已登记的清理函数应该被执行")
+	}
+}
+
+// TestShutdownGuardRunsCleanupImmediatelyIfAlreadyShutDown 验证"先关闭
+// shutdownCh、后 register"这个顺序也不会漏——不能真的排队等一个不会再来的
+// 信号，得立刻执行。
+func TestShutdownGuardRunsCleanupImmediatelyIfAlreadyShutDown(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	close(shutdownCh)
+	g := newShutdownGuard(shutdownCh)
+	defer g.stop()
+
+	// 给 guard 内部的监听 goroutine 一点时间先跑到 select 命中 shutdownCh、
+	// 把 g.shutdown 置为 true——不然这条测试无法区分"确实是靠 register 内部
+	// 的立即执行分支"还是"碰巧还没关闭就注册上了"。
+	time.Sleep(50 * time.Millisecond)
+
+	ran := make(chan struct{}, 1)
+	g.register(func() { ran <- struct{}{} })
+
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown 已经发生之后才 register 的清理函数也应该立刻执行")
+	}
+}
+
+// TestShutdownGuardStopPreventsCleanup 验证正常收尾路径：worker 自己确定
+// 不会再 register 新资源（真实场景是 launch 成功、资源所有权转交给
+// sessionState）之后调用 stop，之后（不是紧跟着的同一时刻，而是真正过了
+// 一段时间）才发生的 shutdown 不应该再触发已经登记过的清理函数——不然会
+// 误杀一个已经转交给 sessionState、应该由 handleShutdown 自己那一轮遍历
+// 来处理的进程。
+//
+// stop() 和 close(shutdownCh) 紧挨着发生（同一微小时间窗口内）时，内部
+// select 命中哪个分支本身就是无法约束的竞态——这不是这个类型需要保证的
+// 不变量：real 场景下 worker 调 stop() 后随即返回，若这时 shutdown 恰好
+// 也在同一瞬间发生，不管 guard 选中哪个分支，进程最终都会被杀掉（要么是
+// 这里的清理函数，要么是 handleShutdown 自己那轮遍历，因为这两件事本来
+// 就没有严格的先后关系）——真正要保证的是"隔了一段时间之后才发生的 shutdown
+// 不会翻旧账"，用一点点延迟把这条测试和上面这种良性竞态区分开。
+func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	g := newShutdownGuard(shutdownCh)
+
+	ran := make(chan struct{}, 1)
+	g.register(func() { ran <- struct{}{} })
+	g.stop()
+	// 给内部监听 goroutine 充分时间真正从 select 的 <-g.done 分支退出，
+	// 避免跟紧接着的 close(shutdownCh) 撞上前面说的那种良性竞态。
+	time.Sleep(100 * time.Millisecond)
+
+	close(shutdownCh)
+	select {
+	case <-ran:
+		t.Fatal("worker 已经正常收尾（调用过 stop）之后，不该再执行登记过的清理函数")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
