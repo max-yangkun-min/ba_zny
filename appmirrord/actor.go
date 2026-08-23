@@ -93,6 +93,7 @@ type pendingLaunchIntent struct {
 	exec          string
 	args          []string
 	width, height int
+	cwd           string
 	reply         chan launchReply
 }
 
@@ -107,6 +108,7 @@ type launchReq struct {
 	exec          string
 	args          []string
 	width, height int
+	cwd           string
 	reply         chan launchReply
 }
 type launchReply struct {
@@ -353,10 +355,10 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		// 不经过 appmirrord 自己的收尾流程，agent 体感上是"莫名其妙重启
 		// 了一次"。先收掉旧目标，收完直接用同一个槽位启新的，调用方全程
 		// 只是等得久一点，不需要自己动手杀进程、也不需要重试。
-		s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: m.args, width: width, height: height, reply: m.reply}
+		s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: m.args, width: width, height: height, cwd: m.cwd, reply: m.reply}
 		a.beginTeardown(s, true, true, true)
 	case phaseIdle:
-		a.beginLaunchOrQueue(s, resolved, m.args, width, height, m.reply)
+		a.beginLaunchOrQueue(s, resolved, m.args, width, height, m.cwd, m.reply)
 	}
 }
 
@@ -365,7 +367,7 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 // 把这次的 launch 参数存进 s.pendingLaunch 排队等——等它真正腾出槽位后
 // （resumeNextWaitingLaunch）恢复；实在找不到可驱逐的对象（所有槽位都
 // 正被人看着）才如实拒绝。
-func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args []string, width, height int, reply chan launchReply) {
+func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
 	slot := s.slot
 	if slot < 0 {
 		var ok bool
@@ -377,13 +379,13 @@ func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args 
 				return
 			}
 			s.phase = phaseWaitingForSlot
-			s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: args, width: width, height: height, reply: reply}
+			s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: args, width: width, height: height, cwd: cwd, reply: reply}
 			a.beginTeardown(candidate, true, true, true)
 			return
 		}
 	}
 	s.slot = slot
-	a.startLaunchWorker(s, resolved, args, width, height, reply)
+	a.startLaunchWorker(s, resolved, args, width, height, cwd, reply)
 }
 
 // findEvictionCandidate 在所有 phaseRunning 且当前没有活跃 /stream 连接
@@ -405,7 +407,7 @@ func (a *daemonActor) findEvictionCandidate() *sessionState {
 
 // startLaunchWorker 是 phaseIdle 直接有槽位可用、和排队等到槽位之后两条
 // 路径共用的收尾：占好槽位、切到 phaseLaunching、起 launchWorker。
-func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args []string, width, height int, reply chan launchReply) {
+func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
 	s.activeStreams = 0
 	s.generation++
 	s.phase = phaseLaunching
@@ -414,7 +416,7 @@ func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args [
 	displayNum := a.pool.displayNumFor(s.slot)
 	wsPort := a.pool.wsPortFor(s.slot)
 	rfbPort := a.pool.rfbPortFor(s.slot)
-	go launchWorker(a.inbox, s.sessionID, gen, resolved, args, width, height, displayNum, wsPort, rfbPort)
+	go launchWorker(a.inbox, s.sessionID, gen, resolved, args, width, height, cwd, displayNum, wsPort, rfbPort)
 }
 
 // resumeNextWaitingLaunch 在刚释放一个槽位之后（handleTeardownDone），
@@ -436,7 +438,7 @@ func (a *daemonActor) resumeNextWaitingLaunch() {
 		intent := s.pendingLaunch
 		s.pendingLaunch = nil
 		s.slot = newSlot
-		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.reply)
+		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
 		return
 	}
 }
@@ -445,7 +447,7 @@ func (a *daemonActor) resumeNextWaitingLaunch() {
 // websockify），不持有任何共享状态，只通过 inbox 把结果回传给 actor。
 // 内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有逻辑，只是
 // display 号/端口从全局单值改成了参数传入。
-func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved string, args []string, width, height int, displayNum, wsPort string, rfbPort int) {
+func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
 	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
 	if err != nil {
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
@@ -454,6 +456,20 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 
 	stderr := &boundedWriter{limit: stderrCaptureLimit}
 	cmd := exec.Command(resolved, args...)
+	// cwd 是发起这次 launch 请求的 computer CLI 进程当时的工作目录（见
+	// app.go launchRequest.Cwd 头注释）。appmirrord 是常驻进程，同一个持久
+	// 沙盒容器会被多个不同 session 复用，不显式设置 cmd.Dir 的话，目标进程
+	// 会默认继承 appmirrord 自己启动那一刻的 cwd——那可能是某个更早、完全
+	// 不相关的 session 的工作目录，目标程序用相对路径读写文件时会读写到
+	// 错误 session 的工作区（Codex review 指出，真实撞过：AFSIM 的想定/
+	// 回放文件）。只在这个目录真实存在时才设置——旧版本 CLI 没有这个字段、
+	// 或者目录在请求发出后被删掉这类边缘情况，退回 Go 默认行为（继承
+	// appmirrord 自身 cwd），不能让一个不可靠的 cwd 参数拖累整次 launch。
+	if cwd != "" {
+		if info, statErr := os.Stat(cwd); statErr == nil && info.IsDir() {
+			cmd.Dir = cwd
+		}
+	}
 	cmd.Env = append(os.Environ(), "DISPLAY=:"+displayNum)
 	cmd.Stdout = nil
 	cmd.Stderr = stderr
@@ -846,7 +862,7 @@ func (a *daemonActor) handleTeardownDone(m teardownDoneMsg) {
 		// resumeNextWaitingLaunch。
 		intent := s.pendingLaunch
 		s.pendingLaunch = nil
-		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.reply)
+		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
 		return
 	}
 	if s.slot >= 0 {

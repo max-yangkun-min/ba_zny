@@ -291,6 +291,66 @@ func TestLaunchRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
 }
 
 // TestLaunchCleansUpDisplayWhenTargetExitsOnItsOwn 真实复现过的资源泄漏（旧
+// TestLaunchSetsTargetWorkingDirectoryFromRequestCwd 真实存在的坑（Codex
+// review 指出）：appmirrord 是常驻进程，同一个持久沙盒容器会被多个不同
+// session 复用。旧实现从不设置 cmd.Dir，目标进程默认继承 appmirrord 自己
+// 启动那一刻的 cwd（某个更早、可能完全不相关的 session 的工作目录）——
+// 用相对路径读写文件的目标程序（真实撞过：AFSIM 的想定/回放文件）会读写
+// 到错误 session 的工作区。验证 launchReq.cwd 真的被用来设置目标进程的
+// 工作目录：起一个把自己 $PWD 写进标记文件的假应用，检查标记文件内容
+// 就是请求里指定的 cwd，不是 appmirrord 进程自己的 cwd。
+func TestLaunchSetsTargetWorkingDirectoryFromRequestCwd(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16009)
+
+	app := filepath.Join(root, "app.sh")
+	markerFile := filepath.Join(root, "pwd.marker")
+	writeExecutable(t, app, "#!/bin/sh\npwd > '"+markerFile+"'\nsleep 300\n")
+
+	otherSessionCwd := t.TempDir()
+
+	reply := make(chan launchReply, 1)
+	actor.inbox <- launchReq{
+		sessionID: "s1", exec: app, width: 800, height: 600,
+		cwd: otherSessionCwd, reply: reply,
+	}
+	res := <-reply
+	if res.err != nil {
+		t.Fatalf("launch 应该成功: %v", res.err)
+	}
+
+	ok := waitUntil(t, 2*time.Second, func() bool {
+		data, err := os.ReadFile(markerFile)
+		return err == nil && len(data) > 0
+	})
+	if !ok {
+		t.Fatal("标记文件应该已经被目标进程写出来")
+	}
+
+	got := strings.TrimSpace(readFile(t, markerFile))
+	want := otherSessionCwd
+	// macOS 上 t.TempDir() 可能带 /private 前缀的符号链接，Linux CI 不会；
+	// 用 EvalSymlinks 规整两边再比较，避免因为链接展开方式不同误判。
+	if resolved, err := filepath.EvalSymlinks(want); err == nil {
+		want = resolved
+	}
+	if gotResolved, err := filepath.EvalSymlinks(got); err == nil {
+		got = gotResolved
+	}
+	if got != want {
+		t.Fatalf("目标进程的工作目录应该是请求里指定的 cwd，实际 pwd=%q，期望=%q", got, want)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取 %s 失败: %v", path, err)
+	}
+	return string(data)
+}
+
 // 场景：TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn）：目标应用宽限
 // 期后正常退出，Xvnc/websockify 不能留成孤儿。新模型下这条清理路径是 actor
 // 收到 targetExitedMsg 后触发 beginTeardown，最终整个 session 从 targets 里

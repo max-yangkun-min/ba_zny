@@ -44,7 +44,7 @@ func ensureAlive() (*cachedTarget, error) {
 	if cached == nil {
 		return nil, fmt.Errorf("本会话还没有 launch 过任何目标，先调用 computer launch --exec <path> [-- ARG...]")
 	}
-	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height}
+	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height, Cwd: currentCwd()}
 	deadline := time.Now().Add(launchInFlightMaxWait)
 	var resp *launchResponse
 	for {

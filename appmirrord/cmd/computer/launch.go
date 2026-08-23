@@ -31,7 +31,7 @@ func cmdLaunch(args []string) int {
 		return 1
 	}
 
-	resp, err := callLaunch(launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height})
+	resp, err := callLaunch(launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height, Cwd: currentCwd()})
 	if err != nil {
 		die(err.Error())
 		return 1

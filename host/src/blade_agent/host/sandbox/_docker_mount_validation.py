@@ -130,7 +130,15 @@ def persistent_container_mount_mismatch_detail(
     stale_extra = [
         destination
         for destination in mounts
-        if destination.startswith(_APPMIRRORD_APP_ROOT_PREFIX)
+        if (
+            destination.startswith(_APPMIRRORD_APP_ROOT_PREFIX)
+            # 直接挂在 app root 本身（不带尾部斜杠，比如 <host>:/opt/apps）
+            # 这条合法配置，startswith 前缀（带尾斜杠）匹配不上自己——
+            # "/opt/apps" 比 "/opt/apps/" 短，不满足 startswith。撤掉这条
+            # 挂载时会被反向核对漏掉，旧的（可能是 licensed 软件）挂载会在
+            # 持久容器里一直留到有人手工删容器（Codex review 指出）。
+            or destination == _APPMIRRORD_APP_ROOT_PREFIX.rstrip("/")
+        )
         and destination not in current_extra_destinations
     ]
     if stale_extra:

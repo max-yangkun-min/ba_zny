@@ -24,12 +24,30 @@ func envOr(k, d string) string {
 	return d
 }
 
+// currentCwd 供 launch.go/interact.go 构造 launchRequest.Cwd 时调用——最佳
+// 努力，取不到（极少见，比如当前目录被并发删掉）就返回空字符串，appmirrord
+// 侧把空字符串当"没带这个字段"处理，不阻断 launch 本身。
+func currentCwd() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
+}
+
 type launchRequest struct {
 	SessionID string   `json:"session_id"`
 	Exec      string   `json:"exec"`
 	Args      []string `json:"args"`
 	Width     int      `json:"width"`
 	Height    int      `json:"height"`
+	// Cwd 是这个 CLI 进程当前的工作目录，appmirrord 侧用它设置目标进程的
+	// cmd.Dir——appmirrord 是常驻进程，同一个持久沙盒容器会被多个 session
+	// 复用，不带上这个字段的话目标进程会默认继承 appmirrord 自己启动那一刻
+	// 的 cwd（某个更早、不相关 session 的工作目录），用相对路径读写文件的
+	// 目标程序会读写错工作区（Codex review 指出）。callLaunch 调用方（launch.go/
+	// interact.go）负责用 os.Getwd() 现取，这里只是透传字段。
+	Cwd string `json:"cwd"`
 }
 
 type launchResponse struct {

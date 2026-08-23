@@ -202,6 +202,15 @@ type launchRequest struct {
 	Args      []string `json:"args"`
 	Width     int      `json:"width"`
 	Height    int      `json:"height"`
+	// Cwd 是发起这次 launch 请求的 computer CLI 进程当时的工作目录（调用方
+	// 用 os.Getwd() 现取，见 cmd/computer/launch.go、interact.go 的
+	// ensureAlive）。appmirrord 是常驻进程，同一个持久沙盒容器会被多个不同
+	// session 复用，不能让目标进程默认继承 appmirrord 自己启动时那一刻的
+	// cwd（那是某个更早、可能完全不相关的 session 的工作目录）——目标程序
+	// 如果用相对路径读写文件（真实撞过：AFSIM 的想定/回放文件），会读写
+	// 到错误 session 的工作区（Codex review 指出）。空字符串（旧版本 CLI
+	// 没有这个字段）时不强制要求，交给 actor 侧走原来的默认行为。
+	Cwd string `json:"cwd"`
 }
 
 type launchResponse struct {
@@ -219,7 +228,7 @@ func handleLaunch(w http.ResponseWriter, r *http.Request) {
 	reply := make(chan launchReply, 1)
 	globalActor.inbox <- launchReq{
 		sessionID: req.SessionID, exec: req.Exec, args: req.Args,
-		width: req.Width, height: req.Height, reply: reply,
+		width: req.Width, height: req.Height, cwd: req.Cwd, reply: reply,
 	}
 	res := <-reply
 	if res.err != nil {

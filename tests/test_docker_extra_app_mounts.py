@@ -314,3 +314,35 @@ def test_persistent_container_recreated_when_extra_app_mount_removed_from_config
     assert persistent_container_mount_mismatch(
         provider, stale_container, "default", SandboxCreateError
     )
+
+
+def test_persistent_container_recreated_when_extra_app_mount_removed_from_app_root_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """跟上一条对称的边界情况（Codex review 指出）：extra_app_mount 直接挂在
+    app root 本身（<host>:/opt/apps，不带子目录，这是合法配置）时被撤下——
+    "/opt/apps" 本身不以带尾斜杠的前缀 "/opt/apps/" 开头（比它还短），反向核对
+    的 startswith 判断漏掉这条，跟前一条测试同一类坑，只是踩的是前缀匹配的
+    边界，不是普通子目录。"""
+    app_dir = tmp_path / "some-gui-app-root"
+    app_dir.mkdir()
+    provider, _ = _make_provider(tmp_path, monkeypatch, extra_app_mounts=None)
+
+    expected = expected_persistent_mount_sources(
+        provider, "default", SandboxCreateError
+    )
+    stale_root_mount = {
+        "Destination": "/opt/apps",
+        "Source": str(app_dir.resolve()),
+        "RW": True,
+    }
+    mounts = [
+        {"Destination": dest, "Source": source, "RW": dest != GLOBAL_SKILLS_DIR}
+        for dest, source in expected.items()
+    ]
+    mounts.append(stale_root_mount)
+    stale_container = SimpleNamespace(attrs={"Mounts": mounts})
+
+    assert persistent_container_mount_mismatch(
+        provider, stale_container, "default", SandboxCreateError
+    )
